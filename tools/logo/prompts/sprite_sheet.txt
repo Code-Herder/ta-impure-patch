@@ -1,0 +1,10 @@
+This is a sprite sheet: every white shape in the layout is a separate game sprite. Paint each white shape as the object it is, in the style of the reference logo. Do not change any shape: every edge, notch, hole, tooth and gap stays exactly where the layout has it, nothing is added outside a shape, nothing is moved, and the black between the shapes stays plain flat black. Treat the shapes as shapes, not as letters of a font.
+
+What the shapes are, in the reference's materials:
+- The six large blocky shapes in the top rows and the long plate with a word cut into it: dark gunmetal panels with brushed grain and light grime, a narrow bright chrome bevel just inside every edge, engraved panel lines, a few small rivets and thin magenta and cyan neon strips. The thin dark lines crossing some panels are grooves: paint them as glowing purple-blue veins set into the metal.
+- The toothed wheels: worn polished steel gears with a hub; the large one has a toothed rim and spokes.
+- The long thin bar, the short bar, the small square block, the small dot and the short rod: polished steel machine parts (connecting rods, crosshead, crank pin, piston rod).
+- The bent ribbed tube: a braided steel hose with chrome ferrules at its ends. The domed shape with a pipe on top: a steel boiler cap. The pipe with a round dial: a pressure gauge with a glass face. The shape with stubs on top: a steel steam cylinder.
+- The rounded blob, the flat fleshy shape with drips, the clawed shape and the two long thorny strands: glistening organic tissue in pink, magenta and purple with faint glowing cyan veins and small glowing pustules.
+
+Even lighting from the upper left on every sprite, no cast shadows on the background. No text, no labels, no numbers, no frames, no extra objects, no second copies.

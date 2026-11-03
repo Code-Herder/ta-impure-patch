@@ -1,0 +1,12 @@
+Keep everything outside the marked region exactly as it is, pixel for pixel. Inside the marked region there are five new white shapes on black. Paint each one as the object named here, in the style of the sprites already on this sheet. Keep every shape's exact outline. The black around the shapes stays plain flat black.
+
+From left to right:
+1. The round disc: the face of the pressure gauge already on this sheet, seen straight on. A polished chrome bezel ring around its edge, a pale glass dial face with a cool reflection, fine black tick marks around three quarters of the dial and one short red zone at the high end. NO needle and no hub in the middle: the dial centre is empty. No numbers, no text.
+2. The thin upright pointer with a round hub at its lower end: the gauge's needle, alone. A slim dark steel pointer with a bright red tip, a round polished chrome hub cap, a short counterweight tail below the hub. Pointing straight up.
+3, 4 and 5: the same evil eye three times, set into a fleshy organic lid, like the eye in the attached eye reference: glistening pink and purple wet flesh with faint glowing cyan veins and a heavy brooding upper lid.
+ - 3: wide open. A blood-red and amber reptilian iris filling most of the opening, a thin black vertical slit pupil, a glossy wet highlight, a thin glowing magenta ring around the iris. Menacing, looking straight at the viewer.
+ - 4: half closed. The same eye, the heavy upper lid lowered over the top half of the iris, the slit pupil still visible below it.
+ - 5: fully closed. The upper lid meets the lower lid in one curved seam with a few short dark lashes along it; no iris visible.
+All three eyes have exactly the same outline and the same flesh around them, so they can be swapped as animation frames.
+
+Even lighting from the upper left, no cast shadows on the background. No text, no labels, no frames, no extra objects.

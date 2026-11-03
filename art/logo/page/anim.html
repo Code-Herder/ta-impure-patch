@@ -1,0 +1,335 @@
+<title>Impure Logo Animation</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* one dark look by design: the logo lives on the render's black backdrop */
+  :root { --bg: #0b0c10; --fg: #d9dbe3; --muted: #8a8ea0; --line: #23252e; --accent: #c84bd8; --stage: #050507; color-scheme: dark; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         padding-block: 16px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  main { margin: 0 auto; min-width: 0; }
+  .stage { position: relative; max-width: 100%; background: var(--stage); border-radius: 6px; overflow: auto; }
+  canvas { display: block; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 12px 0 0; color: var(--muted); font-size: 14px; }
+  .bar label { display: inline-flex; align-items: center; gap: 6px; }
+  .bar input[type=range] { width: 140px; accent-color: var(--accent); }
+  .bar button { background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+  .bar button:hover, .bar button:focus-visible { border-color: var(--accent); outline: none; }
+  h1 { font-size: 18px; margin: 18px 0 4px; font-weight: 600; }
+  p { margin: 4px 0; color: var(--muted); max-width: 70ch; }
+  .legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .legend b { color: var(--fg); font-weight: 600; }
+</style>
+<main>
+  <div class="stage"><canvas id="c" width="2752" height="1536" aria-label="Animated Impure patch logo"></canvas></div>
+  <div class="bar">
+    <button id="play">Pause</button>
+    <label>Speed <input id="speed" type="range" min="0.2" max="3" step="0.05" value="1"><span id="speedv">1.0×</span></label>
+    <label><input id="plate" type="checkbox"> plate only</label>
+    <label><input id="reonly" type="checkbox"> re-rendered parts only</label>
+    <label><input id="fit" type="checkbox"> fit to page width</label>
+    <label><input id="dbg" type="checkbox"> show pivots</label>
+    <span id="status">loading…</span>
+  </div>
+  <h1>Impure patch logo, animated</h1>
+  <p>Every sprite comes from one 2K sprite sheet painted by Nano Banana 2.1 over the construction's vector shapes, with the Cyberpunk render as style reference. Each sprite is cut from the sheet by its own vector silhouette and placed at 2752 × 1536; the static ones form the plate, the moving ones are driven by the construction's metadata: gear centres and ratios, the crank pin, the rod ends, the knot's tendril paths. The steam is drawn procedurally.</p>
+  <div class="legend">
+    <div><b>Gear train</b> — seven gears and the flywheel turn at their tooth ratios from the crank gear.</div>
+    <div><b>Piston</b> — a crank pin on the crank gear drives the conrod, crosshead and piston rod (slider-crank, exact).</div>
+    <div><b>Crank rod</b> — pinned to the flywheel's rim, it swings about its hidden end under the heart and telescopes through its knuckle.</div>
+    <div><b>Organism</b> — the heart tissue and the knot breathe; veins and pustules glow in pulses.</div>
+    <div><b>Tendrils</b> — the knot's tendrils and the thorny one beside the R are strip meshes skinned on their paths. The knot's sway a little and curl gently, in parallel, so they never touch; the one beside the R is rigid along its first half and its outer half slowly curls in and unrolls.</div>
+    <div><b>Gauge</b> — boiler pressure builds over each crank turn and the needle climbs into the red, with a slight tremble.</div>
+    <div><b>Eye</b> — the evil eye on the badge blinks: open, half, closed, half, open; once a double blink.</div>
+    <div><b>Steam</b> — the chimney smokes constantly, thicker as the pressure rises; the cylinder exhales once per stroke; a wind of slowly varying strength carries all of it to the right.</div>
+    <div><b>Plate only</b> — the static sprites from the sheet on a flat backdrop: letters, plate, boiler, gauge, hose and cylinder.</div>
+    <div><b>Re-rendered parts only</b> — every sheet sprite, animated, without the steam and glow passes.</div>
+  </div>
+</main>
+<script>
+(async function () {
+  const rig = await (await fetch('rig.json')).json();
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const W = rig.w, H = rig.h;
+  // The canvas is shown one canvas pixel per screen pixel: its backing store is the rig at
+  // 2752 x 1536 and its CSS size is that divided by the screen's pixel density, so the browser
+  // never rescales it (a stretched canvas is resampled crudely). "Fit to page width" instead sizes
+  // the backing store to the stage's width in device pixels and draws every layer into it at that
+  // scale with high-quality smoothing, so the shrink happens once, from the sharp assets.
+  const stage = cv.parentElement, fitBox = document.getElementById('fit');
+  const FULL = W >= 2000 ? 1 : 2;
+  let S = FULL;
+  function sizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    if (fitBox.checked) {
+      const cssW = stage.clientWidth;
+      cv.width = Math.round(cssW * dpr); S = cv.width / W; cv.height = Math.round(H * S);
+      cv.style.width = cssW + 'px'; cv.style.height = (cv.height / dpr) + 'px';
+    } else {
+      S = FULL; cv.width = W * S; cv.height = H * S;
+      cv.style.width = (cv.width / dpr) + 'px'; cv.style.height = (cv.height / dpr) + 'px';
+    }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  }
+  sizeCanvas();
+  // at real size the canvas is wider than most screens: open it centred on the logo
+  stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
+  fitBox.onchange = sizeCanvas;
+  window.addEventListener('resize', () => { if (fitBox.checked) sizeCanvas(); });
+  const setT = (a, b, c, d, e, f) => ctx.setTransform(S * a, S * b, S * c, S * d, S * e, S * f);
+  const status = document.getElementById('status');
+
+  const load = (src) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+  const imgs = {};
+  const names = new Set(rig.layers.map(l => l.name));
+  Object.keys(rig.sprites).forEach(n => names.add(n));
+  const bg = await load(rig.bg);
+  await Promise.all([...names].map(async n => {
+    const l = rig.layers.find(x => x.name === n) || rig.sprites[n];
+    if (l && l.file) imgs[n] = await load(l.file);
+  }));
+  status.textContent = `${rig.layers.length - 1} layers · ${Object.keys(rig.sprites).length} steam sprites`;
+
+  // --- drivers: the same maths as animate.py, in canvas space (y down) ---
+  const mul = (a, b) => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+  const Id = () => [1, 0, 0, 1, 0, 0];
+  const T = (x, y) => [1, 0, 0, 1, x, y];
+  const Rabout = (cx, cy, a) => { const c = Math.cos(a), s = Math.sin(a); return mul(T(cx, cy), mul([c, s, -s, c, 0, 0], T(-cx, -cy))); };
+  const Sabout = (cx, cy, sx, sy) => mul(T(cx, cy), mul([sx, 0, 0, sy, 0, 0], T(-cx, -cy)));
+
+  // boiler pressure 0..1, shared by the gauge needle and the chimney: eases up over the turn's first
+  // `rise`, then the chimney vents while it eases back down over the rest
+  const ease = x => x * x * (3 - 2 * x);
+  function pressure(phi) {
+    const p = rig.pressure, u = ((((phi - p.phase0) / (2 * Math.PI)) % 1) + 1) % 1;
+    return u < p.rise ? ease(u / p.rise) : 1 - ease((u - p.rise) / (1 - p.rise));
+  }
+  const wave = (d, t, phi) => d.sync === 'pressure' ? 2 * pressure(phi) - 1 : d.sync === 'crank' ? Math.cos(phi + (d.phase || 0)) : Math.sin(2 * Math.PI * t / (d.period || 2) + (d.phase || 0));
+  const crankPin = (d, phi) => { const a = d.a0 + (d.omega ?? 1) * phi; return [d.gear[0] + d.r * Math.cos(a), d.gear[1] + d.r * Math.sin(a)]; };
+  const sliderX = (d, phi) => { const [px, py] = crankPin(d, phi); return px - Math.sqrt(Math.max(d.L * d.L - (py - d.axis_y) ** 2, 0)); };
+  const fwPin = (d, phi) => { const a = d.pin_a0 + d.omega * phi; return [d.wheel[0] + d.pin_r * Math.cos(a), d.wheel[1] + d.pin_r * Math.sin(a)]; };
+
+  // gauge needle, clockwise from straight up: pressure rising and falling with the crank, plus a tremble
+  const needleDeg = (d, t, phi) => d.mid + d.amp * wave(d, t, phi) + d.tremble * Math.sin(2 * Math.PI * d.tremble_hz * t);
+  // which eye frame shows at t: 0 open, else the blink sequence's frame for the time since a blink began
+  function blinkFrame(d, t) {
+    const u = ((t % d.period) + d.period) % d.period;
+    for (const b of d.times) for (const [end, f] of d.seq) if (u >= b && u < b + end) return f;
+    return 0;
+  }
+
+  // a knot tendril's centreline at t (rig px, before the knot's pulse): over the driver's period it
+  // sweeps left to right and back, the sweep travelling out along it and growing from nothing at the
+  // base; its tip is curled toward the body at the left end and unrolls as it travels right. A branch
+  // starts where its parent's sample `attach` has moved to and turns with the parent there. With the
+  // driver's free_from set, the tendril is rigid up to that fraction of its length and all of this
+  // happens over the rest.
+  const STRAND_LAG = 1.2, STRAND_RAMP = 0.35, CURL_EXP = 1.8;
+  function strandPose(g, d, t, parentPose) {
+    const P = g.path, n = P.length - 1, w0 = 2 * Math.PI * t / d.period + g.phase;
+    const curl = 0.5 - 0.5 * Math.sin(w0);
+    let rot = 0, start = P[0];
+    if (parentPose) {
+      const pP = d.parent_strand.path, a = Math.min(g.attach, pP.length - 2);
+      rot = Math.atan2(parentPose[a + 1][1] - parentPose[a][1], parentPose[a + 1][0] - parentPose[a][0])
+          - Math.atan2(pP[a + 1][1] - pP[a][1], pP[a + 1][0] - pP[a][0]);
+      start = parentPose[g.attach];
+    }
+    const out = [start];
+    let [x, y] = start;
+    for (let i = 0; i < n; i++) {
+      const dx = P[i + 1][0] - P[i][0], dy = P[i + 1][1] - P[i][1], ln = Math.hypot(dx, dy);
+      const f = d.free_from || 0, u = Math.min(1, Math.max(0, ((i + 0.5) / n - f) / (1 - f)));
+      const r = Math.min(1, u / STRAND_RAMP), ramp = r * r * (3 - 2 * r);
+      const th = Math.atan2(dy, dx) + rot + d.sway_deg * Math.PI / 180 * Math.sin(w0 - STRAND_LAG * u) * ramp
+               + g.curl_sign * d.curl_deg * Math.PI / 180 * curl * Math.pow(u, CURL_EXP);
+      x += ln * Math.cos(th); y += ln * Math.sin(th);
+      out.push([x, y]);
+    }
+    return out;
+  }
+  // the strip's triangles around a centreline: two per segment, from its left and right edges
+  function strandTris(P, hw) {
+    const L = [], R = [];
+    for (let i = 0; i < P.length; i++) {
+      const a = P[Math.max(i - 1, 0)], b = P[Math.min(i + 1, P.length - 1)];
+      const dx = b[0] - a[0], dy = b[1] - a[1], m = Math.hypot(dx, dy) || 1;
+      const nx = -dy / m * hw[i], ny = dx / m * hw[i];
+      L.push([P[i][0] + nx, P[i][1] + ny]); R.push([P[i][0] - nx, P[i][1] - ny]);
+    }
+    const tris = [];
+    for (let i = 0; i < P.length - 1; i++) tris.push([L[i], R[i], L[i + 1]], [R[i], R[i + 1], L[i + 1]]);
+    return tris;
+  }
+  // draw a sprite through a triangle mesh: per triangle, clip to it (grown 0.7 px to cover the seams)
+  // and draw the sprite under the affine map that takes its source triangle onto it
+  function drawMesh(img, src, dst) {
+    for (let k = 0; k < src.length; k++) {
+      const [s0, s1, s2] = src[k], [d0, d1, d2] = dst[k];
+      const cx = (d0[0] + d1[0] + d2[0]) / 3, cy = (d0[1] + d1[1] + d2[1]) / 3;
+      ctx.save();
+      setT(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      for (const [px, py] of [d0, d1, d2]) {
+        const m = Math.hypot(px - cx, py - cy) || 1;
+        ctx.lineTo(px + (px - cx) / m * 0.7, py + (py - cy) / m * 0.7);
+      }
+      ctx.closePath(); ctx.clip();
+      const ux = s1[0] - s0[0], uy = s1[1] - s0[1], vx = s2[0] - s0[0], vy = s2[1] - s0[1];
+      const det = ux * vy - vx * uy;
+      const a = ((d1[0] - d0[0]) * vy - (d2[0] - d0[0]) * uy) / det, c = ((d2[0] - d0[0]) * ux - (d1[0] - d0[0]) * vx) / det;
+      const b = ((d1[1] - d0[1]) * vy - (d2[1] - d0[1]) * uy) / det, d = ((d2[1] - d0[1]) * ux - (d1[1] - d0[1]) * vx) / det;
+      setT(a, b, c, d, d0[0] - a * s0[0] - c * s0[1], d0[1] - b * s0[0] - d * s0[1]);
+      ctx.drawImage(img, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function transform(l, t, phi, cache) {
+    const d = l.driver;
+    switch (d.type) {
+      case 'spin': return Rabout(d.centre[0], d.centre[1], d.omega * phi);
+      case 'orbit': {
+        const x0 = d.centre[0] + d.r * Math.cos(d.a0), y0 = d.centre[1] + d.r * Math.sin(d.a0);
+        const a = d.a0 + d.omega * phi;
+        return T(d.centre[0] + d.r * Math.cos(a) - x0, d.centre[1] + d.r * Math.sin(a) - y0);
+      }
+      case 'slider': return T(sliderX(d, phi) - d.x0, 0);
+      case 'conrod': {
+        const xc = sliderX(d, phi); const [px, py] = crankPin(d, phi);
+        const ang = Math.atan2(py - d.axis_y, px - xc);
+        return mul(T(xc - d.x0, 0), Rabout(d.from[0], d.from[1], ang - d.ang0));
+      }
+      case 'rod_heart': {
+        const [x, y] = fwPin(d, phi);
+        return Rabout(d.pivot[0], d.pivot[1], Math.atan2(y - d.pivot[1], x - d.pivot[0]) - d.a0);
+      }
+      case 'rod_pin': {
+        const [x, y] = fwPin(d, phi);
+        const L = Math.hypot(x - d.pivot[0], y - d.pivot[1]);
+        const a0 = Math.atan2(-d.axis[1], -d.axis[0]);
+        const ang = Math.atan2(y - d.pivot[1], x - d.pivot[0]);
+        const dL = L - d.L0;
+        return mul(Rabout(d.pivot[0], d.pivot[1], ang - a0), T(-dL * d.axis[0], -dL * d.axis[1]));
+      }
+      case 'pulse': {
+        const p = wave(d, t, phi);
+        return Sabout(d.centre[0], d.centre[1], 1 + d.amp * (d.ax ?? 1) * p, 1 + d.amp * p);
+      }
+      case 'needle': return Rabout(d.pivot[0], d.pivot[1], needleDeg(d, t, phi) * Math.PI / 180);
+      case 'strand':
+      case 'glow': return (d.follow && cache[d.follow]) ? cache[d.follow] : Id();
+    }
+    return Id();
+  }
+
+  // rightward distance the wind carries a puff born at b by time t: the integral of the wind speed,
+  // scaled by age / (age + catch) so a puff leaves the vent upright and bends over as the wind takes it
+  function windDrift(b, t) {
+    const w = rig.wind; let d = t - b;
+    for (const [amp, per, ph] of w.var)
+      d += amp * per / (2 * Math.PI) * (Math.cos(2 * Math.PI * b / per + ph) - Math.cos(2 * Math.PI * t / per + ph));
+    const age = t - b;
+    return w.speed * d * age / (age + w.catch);
+  }
+
+  function particles(e, t, phi, hz) {
+    const out = [];
+    const n = Math.hypot(e.dir[0], e.dir[1]); const dx = e.dir[0] / n, dy = e.dir[1] / n;
+    let idx = [], births = [];
+    if (e.sync === 'stroke') {
+      const per = 1 / hz, tex = 0.35 * per;
+      for (let i = Math.floor((t - e.life - tex) / per); i <= Math.floor((t - tex) / per); i++) { idx.push(i); births.push(tex + i * per); }
+    } else {
+      for (let i = Math.floor((t - e.life) * e.rate); i <= Math.floor(t * e.rate); i++) { idx.push(i); births.push(i / e.rate); }
+    }
+    for (let k = 0; k < idx.length; k++) {
+      const i = idx[k], age = t - births[k];
+      if (age < 0 || age > e.life) continue;
+      const u = age / e.life, seed = (i * 0.618) % 1;
+      const sway = e.sway * Math.sin(2 * Math.PI * age / 1.7 + seed * 6.283);
+      const x = e.origin[0] + dx * e.speed * age + (-dy) * sway + windDrift(births[k], t);
+      const y = e.origin[1] + dy * e.speed * age + dx * sway;
+      let sc = e.grow[0] + (e.grow[1] - e.grow[0]) * Math.pow(u, 0.8);
+      let a = e.alpha * Math.min(1, age / e.fade_in) * Math.pow(1 - u, 1.3);
+      if (e.thicken === 'pressure') {
+        const p = pressure(2 * Math.PI * hz * births[k]);   // the pressure the puff left the boiler at
+        a *= 0.2 + 0.8 * p; sc *= 0.65 + 0.6 * p;
+      }
+      out.push([e.sprites[((i % e.sprites.length) + e.sprites.length) % e.sprites.length], x, y, sc, a]);
+    }
+    return out;
+  }
+
+  const dbg = document.getElementById('dbg');
+  const plateBox = document.getElementById('plate'), reBox = document.getElementById('reonly');
+  plateBox.onchange = () => { if (plateBox.checked) reBox.checked = false; };
+  reBox.onchange = () => { if (reBox.checked) plateBox.checked = false; };
+  const isRe = l => l.view === 'rerendered' || l.rerendered === true;
+  function frame(t) {
+    const hz = rig.crank_hz, phi = 2 * Math.PI * hz * t;
+    const mode = reBox.checked ? 're' : plateBox.checked ? 'plate' : 'full';
+    setT(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    if (mode === 're') { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); }
+    else ctx.drawImage(bg, 0, 0);
+    if (mode === 'plate') return;
+    const cache = {};
+    for (const l of rig.layers) {
+      if (l.name === 'bg') continue;
+      if (mode === 're' ? !isRe(l) : l.view === 'rerendered') { cache[l.name] = transform(l, t, phi, cache); continue; }
+      const M = transform(l, t, phi, cache);
+      cache[l.name] = M;
+      const d = l.driver;
+      if (d.type === 'blink' && blinkFrame(d, t) !== d.show) continue;
+      if (d.type === 'strand') {
+        const g = d.strand, parent = d.parent_strand ? strandPose(d.parent_strand, d, t) : null;
+        const Q = strandPose(g, d, t, parent).map(([x, y]) => [M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]]);
+        const sc = Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2]));
+        const src = strandTris(g.path, g.hw).map(tr => tr.map(([x, y]) => [x - l.x, y - l.y]));
+        ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+        drawMesh(imgs[l.name], src, strandTris(Q, g.hw.map(h => h * sc)));
+        continue;
+      }
+      setT(M[0], M[1], M[2], M[3], M[4], M[5]);
+      if (d.type === 'glow') { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = d.alpha * (0.5 + 0.5 * wave(d, t, phi)); }
+      else { ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; }
+      ctx.drawImage(imgs[l.name], l.x, l.y);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    for (const e of (mode === 're' ? [] : rig.emitters)) {
+      for (const [name, x, y, sc, a] of particles(e, t, phi, hz)) {
+        const sp = rig.sprites[name];
+        setT(sc, 0, 0, sc, x - sc * sp.cx, y - sc * sp.cy);
+        ctx.globalAlpha = a;
+        ctx.drawImage(imgs[name], 0, 0);
+      }
+    }
+    ctx.globalAlpha = 1;
+    setT(1, 0, 0, 1, 0, 0);
+    if (dbg.checked) {
+      ctx.strokeStyle = '#ff3fd0'; ctx.lineWidth = 1;
+      for (const l of rig.layers) {
+        const d = l.driver, c = d.centre || d.pivot || d.gear;
+        if (!c) continue;
+        ctx.beginPath(); ctx.arc(c[0], c[1], 3, 0, 7); ctx.stroke();
+      }
+    }
+  }
+
+  let playing = true, speed = 1, tAnim = 0, last = performance.now();
+  const btn = document.getElementById('play');
+  btn.onclick = () => { playing = !playing; btn.textContent = playing ? 'Pause' : 'Play'; };
+  const sp = document.getElementById('speed'), spv = document.getElementById('speedv');
+  sp.oninput = () => { speed = parseFloat(sp.value); spv.textContent = speed.toFixed(2).replace(/0$/, '') + '×'; };
+  function loop(now) {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (playing) tAnim += dt * speed;
+    frame(tAnim);
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>

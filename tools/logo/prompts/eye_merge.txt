@@ -1,0 +1,5 @@
+Keep everything outside the marked region exactly as it is, pixel for pixel, including the eye's iris, pupil and lids in the middle.
+
+Inside the marked region, merge the fleshy eye into the dark gunmetal plate so they read as one thing: the eye has grown out of the plate from behind. The metal is torn open around the eye in a ragged hole; its edges are bent and peeled back outward, cracked and corroded, with a thin bright chrome bevel along the torn metal lips and dark grime in the creases. The glistening pink and purple flesh around the eye bulges out through the hole and spreads a little under the torn edges, wet and shiny. A few thin glowing purple-blue veins creep out from the flesh across the metal of the plate, branching and fading. The plate stays the same dark gunmetal with its panel lines; the bright bevel along the plate's top and bottom edges stays intact.
+
+Same lighting, colours and painting style as the rest of the image. No text, no extra eyes, no teeth, no new objects.

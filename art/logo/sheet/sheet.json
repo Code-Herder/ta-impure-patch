@@ -1,0 +1,464 @@
+{
+ "size": 2048,
+ "scale": 4.0156862744993305,
+ "sprites": {
+  "letter_I": {
+   "cell": [
+    0,
+    0,
+    116,
+    434
+   ],
+   "origin": [
+    -4.0,
+    -4.0
+   ],
+   "members": [
+    "letter_I"
+   ]
+  },
+  "letter_M": {
+   "cell": [
+    141,
+    0,
+    506,
+    434
+   ],
+   "origin": [
+    26.0,
+    -4.0
+   ],
+   "members": [
+    "letter_M"
+   ]
+  },
+  "letter_P": {
+   "cell": [
+    671,
+    0,
+    345,
+    434
+   ],
+   "origin": [
+    153.0,
+    -4.0
+   ],
+   "members": [
+    "letter_P"
+   ]
+  },
+  "letter_U": {
+   "cell": [
+    1040,
+    0,
+    361,
+    434
+   ],
+   "origin": [
+    240.0,
+    -4.0
+   ],
+   "members": [
+    "letter_U"
+   ]
+  },
+  "letter_R": {
+   "cell": [
+    1426,
+    0,
+    368,
+    434
+   ],
+   "origin": [
+    331.0,
+    -4.0
+   ],
+   "members": [
+    "letter_R"
+   ]
+  },
+  "letter_E": {
+   "cell": [
+    0,
+    458,
+    329,
+    434
+   ],
+   "origin": [
+    424.0,
+    -4.0
+   ],
+   "members": [
+    "letter_E"
+   ]
+  },
+  "plate": {
+   "cell": [
+    0,
+    916,
+    2048,
+    209
+   ],
+   "origin": [
+    -4.0,
+    114.0
+   ],
+   "members": [
+    "plate"
+   ]
+  },
+  "boiler_top": {
+   "cell": [
+    724,
+    1374,
+    129,
+    129
+   ],
+   "origin": [
+    -5.5,
+    -28.0
+   ],
+   "members": [
+    "boiler_dome",
+    "boiler_vent"
+   ]
+  },
+  "gauge": {
+   "cell": [
+    1403,
+    458,
+    195,
+    243
+   ],
+   "origin": [
+    2.0,
+    95.5
+   ],
+   "members": [
+    "gauge_flange",
+    "gauge_pipe",
+    "gauge_union",
+    "gauge"
+   ]
+  },
+  "steam_hose": {
+   "cell": [
+    0,
+    1374,
+    199,
+    153
+   ],
+   "origin": [
+    16.0,
+    33.49279679011306
+   ],
+   "members": [
+    "boiler_outlet",
+    "steam_hose",
+    "steam_hose_ferrule_0",
+    "steam_hose_ferrule_1"
+   ]
+  },
+  "cylinder": {
+   "cell": [
+    877,
+    1374,
+    153,
+    129
+   ],
+   "origin": [
+    45.0,
+    63.0
+   ],
+   "members": [
+    "cylinder",
+    "gland"
+   ]
+  },
+  "piston_rod": {
+   "cell": [
+    1360,
+    1374,
+    62,
+    43
+   ],
+   "origin": [
+    72.0,
+    76.7
+   ],
+   "members": [
+    "piston_rod"
+   ]
+  },
+  "crosshead": {
+   "cell": [
+    1211,
+    1374,
+    56,
+    60
+   ],
+   "origin": [
+    76.54233530478615,
+    74.5
+   ],
+   "members": [
+    "crosshead"
+   ]
+  },
+  "conrod": {
+   "cell": [
+    1053,
+    1374,
+    134,
+    69
+   ],
+   "origin": [
+    77.54432519296854,
+    76.0019898881824
+   ],
+   "members": [
+    "conrod"
+   ]
+  },
+  "crank_pin": {
+   "cell": [
+    1292,
+    1374,
+    44,
+    44
+   ],
+   "origin": [
+    99.4067332602634,
+    81.75
+   ],
+   "members": [
+    "crank_pin"
+   ]
+  },
+  "crank_rod": {
+   "cell": [
+    0,
+    1148,
+    457,
+    202
+   ],
+   "origin": [
+    259.98052966754335,
+    32.00047598299468
+   ],
+   "members": [
+    "crank_rod",
+    "rod_knuckle"
+   ]
+  },
+  "flywheel": {
+   "cell": [
+    1107,
+    458,
+    272,
+    272
+   ],
+   "origin": [
+    214.17605325384758,
+    13.100179003083422
+   ],
+   "members": [
+    "flywheel"
+   ]
+  },
+  "gear_crank": {
+   "cell": [
+    1118,
+    1148,
+    166,
+    167
+   ],
+   "origin": [
+    93.53919860367456,
+    61.161993748420514
+   ],
+   "members": [
+    "gear_crank"
+   ]
+  },
+  "gear_m_stroke": {
+   "cell": [
+    1510,
+    1148,
+    155,
+    157
+   ],
+   "origin": [
+    120.44969175434596,
+    53.4704669258718
+   ],
+   "members": [
+    "gear_m_stroke"
+   ]
+  },
+  "gear_p_stem": {
+   "cell": [
+    1689,
+    1148,
+    156,
+    157
+   ],
+   "origin": [
+    145.6555853672535,
+    47.32118335605445
+   ],
+   "members": [
+    "gear_p_stem"
+   ]
+  },
+  "gear_p_void": {
+   "cell": [
+    481,
+    1148,
+    187,
+    188
+   ],
+   "origin": [
+    170.70355033826402,
+    50.22152720636477
+   ],
+   "members": [
+    "gear_p_void"
+   ]
+  },
+  "gear_p_bowl": {
+   "cell": [
+    393,
+    1374,
+    146,
+    145
+   ],
+   "origin": [
+    169.56728476944704,
+    27.979145557501802
+   ],
+   "members": [
+    "gear_p_bowl"
+   ]
+  },
+  "gear_p_stroke": {
+   "cell": [
+    223,
+    1374,
+    146,
+    145
+   ],
+   "origin": [
+    187.1388356520086,
+    12.113493227572366
+   ],
+   "members": [
+    "gear_p_stroke"
+   ]
+  },
+  "gear_pinion": {
+   "cell": [
+    564,
+    1374,
+    136,
+    136
+   ],
+   "origin": [
+    206.79889862673562,
+    1.1521160063326938
+   ],
+   "members": [
+    "gear_pinion"
+   ]
+  },
+  "heart": {
+   "cell": [
+    1308,
+    1148,
+    177,
+    160
+   ],
+   "origin": [
+    352.4777127426687,
+    56.27264294527187
+   ],
+   "members": [
+    "heart"
+   ]
+  },
+  "sac": {
+   "cell": [
+    590,
+    458,
+    493,
+    276
+   ],
+   "origin": [
+    334.4817729105411,
+    140.1982788404153
+   ],
+   "members": [
+    "sac",
+    "sac_peak",
+    "sac_arm",
+    "sac_root",
+    "drip_0",
+    "drip_1",
+    "drip_2",
+    "drip_root",
+    "droplet",
+    "sac_arm_knob"
+   ]
+  },
+  "knot": {
+   "cell": [
+    1622,
+    458,
+    186,
+    224
+   ],
+   "origin": [
+    445.85869984410834,
+    117.60004947729965
+   ],
+   "members": [
+    "knot",
+    "knot_root_0",
+    "knot_root_1",
+    "knot_root_1b",
+    "knot_root_2",
+    "knot_pustules"
+   ]
+  },
+  "tendril_to_flywheel": {
+   "cell": [
+    693,
+    1148,
+    402,
+    187
+   ],
+   "origin": [
+    267.57463441336233,
+    44.066073385393175
+   ],
+   "members": [
+    "tendril_to_flywheel"
+   ]
+  },
+  "tendril_over_e": {
+   "cell": [
+    353,
+    458,
+    213,
+    330
+   ],
+   "origin": [
+    378.8039974693562,
+    2.2242664587929077
+   ],
+   "members": [
+    "tendril_over_e"
+   ]
+  }
+ }
+}
