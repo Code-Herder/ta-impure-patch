@@ -198,31 +198,34 @@ pin0, to = m["pin"], m["to"]
 dx, dy = to[0] - pin0[0], to[1] - pin0[1]
 L0 = math.hypot(dx, dy)
 ux, uy = dx / L0, dy / L0
-kc = shp("rod_knuckle").centroid
+knuckle = shp("rod_knuckle")
+kc = knuckle.centroid
 kd = (kc.x - pin0[0]) * ux + (kc.y - pin0[1]) * uy
+k0 = min((x - pin0[0]) * ux + (y - pin0[1]) * uy for x, y in knuckle.exterior.coords)
 far = 1000
-half_pin = Polygon([(pin0[0] - far * uy, pin0[1] + far * ux), (pin0[0] + far * uy, pin0[1] - far * ux),
-                    (pin0[0] + far * uy + kd * ux, pin0[1] - far * ux + kd * uy),
-                    (pin0[0] - far * uy + kd * ux, pin0[1] + far * ux + kd * uy)])
+# everything on the pin's side of the knuckle, the rounded end behind the pin included: this half
+# follows the pin, and what it leaves out swings with the heart half at the rest length
+behind = 10.0
+half_pin = Polygon([(pin0[0] - behind * ux - far * uy, pin0[1] - behind * uy + far * ux),
+                    (pin0[0] - behind * ux + far * uy, pin0[1] - behind * uy - far * ux),
+                    (pin0[0] + far * uy + k0 * ux, pin0[1] - far * ux + k0 * uy),
+                    (pin0[0] - far * uy + k0 * ux, pin0[1] + far * ux + k0 * uy)])
 rod = shp("crank_rod")
 fw_c = parts["flywheel"]["meta"]["centre"]
 rod_rgb = placed("crank_rod")
-# extension of the pin half past the knuckle, tiled from a stretch of the rod along its axis
+# the pin half carries on past the knuckle, so the rod never leaves it when the wheel pulls it out:
+# one clean cross-section of the shaft, 2 units short of the knuckle's paint, extruded along the axis
 rmax = math.hypot(to[0] - fw_c[0], to[1] - fw_c[1]) + m["pin_radius"]
 ext = rmax - L0 + 4.0
-period = 12.0
-samp0 = kd - 2 - period
 cx_, cy_ = (xx - BX) / A, (yy - BY) / A
-s_ = (cx_ - pin0[0]) * ux + (cy_ - pin0[1]) * uy
 t_ = -(cx_ - pin0[0]) * uy + (cy_ - pin0[1]) * ux
-s_src = samp0 + np.mod(s_ - samp0, period)
+s_src = k0 - 2.0
 sxm = ((pin0[0] + s_src * ux - t_ * uy) * A + BX).astype(np.float32)
 sym = ((pin0[1] + s_src * uy + t_ * ux) * A + BY).astype(np.float32)
 tiled = cv2.remap(rod_rgb, sxm, sym, cv2.INTER_LINEAR)
-w_rod = rod.bounds  # noqa: the rod's half width comes from its meta
-hw = m["w"] / 2
-ext_g = Polygon([(pin0[0] + (kd - 1) * ux - hw * uy, pin0[1] + (kd - 1) * uy + hw * ux),
-                 (pin0[0] + (kd - 1) * ux + hw * uy, pin0[1] + (kd - 1) * uy - hw * ux),
+hw = m["w"]                # the construction's pipe() takes a half width
+ext_g = Polygon([(pin0[0] + (k0 - 1) * ux - hw * uy, pin0[1] + (k0 - 1) * uy + hw * ux),
+                 (pin0[0] + (k0 - 1) * ux + hw * uy, pin0[1] + (k0 - 1) * uy - hw * ux),
                  (pin0[0] + (kd + ext) * ux + hw * uy, pin0[1] + (kd + ext) * uy - hw * ux),
                  (pin0[0] + (kd + ext) * ux - hw * uy, pin0[1] + (kd + ext) * uy + hw * ux)])
 ext_a = raster(ext_g)
@@ -233,7 +236,7 @@ P = px(*to)
 fw_drv = {"wheel": list(px(*fw_c)), "pin_r": m["pin_radius"] * A, "pin_a0": m["pin_angle"],
           "omega": parts["flywheel"]["meta"]["omega"]}
 add("crank_rod_pin", pin_rgb, pin_a, {"type": "rod_pin", "pivot": list(P), "axis": [ux, uy], "L0": L0 * A, **fw_drv}, rerendered=True)
-heart_half = rod.buffer(0.15, 8).difference(half_pin).union(shp("rod_knuckle").buffer(0.15, 8))
+heart_half = rod.buffer(0.15, 8).difference(half_pin).union(knuckle.buffer(0.15, 8))
 rgb, a = with_rim(rod_rgb, raster(heart_half), 0.7)
 rod_heart = {"type": "rod_heart", "pivot": list(P), "a0": math.atan2(pin0[1] - to[1], pin0[0] - to[0]), **fw_drv}
 add("crank_rod_heart", rgb, a, rod_heart, rerendered=True)

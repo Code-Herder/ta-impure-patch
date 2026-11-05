@@ -540,10 +540,10 @@
   {
    "name": "crank_rod_pin",
    "file": "layers/crank_rod_pin.png",
-   "x": 1427,
+   "x": 1417,
    "y": 644,
-   "w": 385,
-   "h": 162,
+   "w": 396,
+   "h": 166,
    "driver": {
     "type": "rod_pin",
     "pivot": [
@@ -568,10 +568,10 @@
   {
    "name": "crank_rod_heart",
    "file": "layers/crank_rod_heart.png",
-   "x": 1417,
-   "y": 643,
-   "w": 394,
-   "h": 166,
+   "x": 1638,
+   "y": 720,
+   "w": 173,
+   "h": 89,
    "driver": {
     "type": "rod_heart",
     "pivot": [
