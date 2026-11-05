@@ -109,7 +109,7 @@ python tools/logo/sheet_rig.py art/logo/sheet/sprite_sheet_2k_v2.png art/logo/sh
 Builds the rig at twice the logo frame, 2752 × 1536. Each sheet sprite is warped from the sheet to
 its place and cut by its own vector silhouette, with a thin dark rim baked around it (the outline the
 construction draws between parts). The static sprites (letters, plate, boiler, gauge, hose, cylinder)
-are composited into `bg.png` on a flat backdrop; the moving ones become `layers/*.png`, each with the
+are composited into `bg.png`, transparent wherever no sprite covers; the moving ones become `layers/*.png`, each with the
 driver that moves it, in `rig.json`:
 
 - **Gears and flywheel** turn at their tooth ratios from the crank gear.
@@ -153,11 +153,14 @@ frames to the opening, so the blink happens inside the torn rim.
 ## 6. The page and the video
 
 `art/logo/page/anim.html` runs the same drivers on a canvas: play and pause, speed, plate only,
-re-rendered parts only, pivots, and real size or fit to the page width. It fetches `rig.json`, so
+re-rendered parts only, pivots, real size or fit to the page width, and the backdrop. The canvas stays
+transparent and the backdrop is the CSS background of the element behind it: `rig.json`'s `backdrop` colour (the logo's own
+black), any other colour, a chosen image, or the images an optional `backdrops.json` beside the page
+lists (`[{"name", "file"}]`). It fetches `rig.json`, so
 serve the folder (`python3 -m http.server` in `art/logo/page/`) rather than opening the file.
 
-`animate.py <rigdir> <out.mp4 | frames dir> [seconds] [fps] [--frames t,...]` is the page's twin in
-Python, for video and checks. `LOOP_TURNS=2` renders one seamless 8 s loop: two crank turns put every
+`animate.py <rigdir> <out.mp4 | frames dir> [seconds] [fps] [--frames t,...] [--backdrop #rrggbb]` is
+the page's twin in Python, for video and checks; a render is flattened on one colour. `LOOP_TURNS=2` renders one seamless 8 s loop: two crank turns put every
 gear tooth back in place, the flywheel turns once, every other period divides the loop, and the last
 0.6 s crossfade into the first. Encode a GIF from the frames with ffmpeg's palette filters.
 

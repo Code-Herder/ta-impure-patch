@@ -22,6 +22,7 @@
   "catch": 0.7
  },
  "bg": "bg.png",
+ "backdrop": "#050507",
  "scale": 3.568815760625901,
  "source": "sprite sheet only",
  "layers": [

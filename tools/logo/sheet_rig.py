@@ -4,8 +4,8 @@ python sheet_rig.py <sheet.png> <sheet.json> <parts.json> <xform.json> <outdir> 
 
 Every sprite is warped from the sheet straight to its place in the logo at K times the 1376 x 768
 frame (sheet px -> construction units -> rig px) and cut by its own vector silhouette rasterised at
-rig scale, with a dark rim baked around it. Nothing comes from the original render: the backdrop is
-flat, the static sprites are composited into bg.png, the moving ones become layers with the same
+rig scale, with a dark rim baked around it. Nothing comes from the original render: the static sprites
+are composited into bg.png, transparent wherever no sprite covers, the moving ones become layers with the same
 drivers as before (rig.json, read by anim.html and animate.py), and the steam puffs are drawn
 procedurally since the sheet has none.
 """
@@ -112,12 +112,21 @@ def sprite(name, geom=None, rim=1.0, shift=(0.0, 0.0)):
 # --- the plate: flat backdrop + every static sprite, in drawing order ----------------------------
 
 bg = np.broadcast_to(BACKDROP, (H, W, 3)).copy()
+bg_cover = np.zeros((H, W), np.float32)                     # how much of each plate pixel the sprites cover
+
+
+def on_plate(rgb, a):
+    global bg, bg_cover
+    bg = bg * (1 - a[..., None]) + rgb * a[..., None]
+    bg_cover = bg_cover * (1 - a) + a
+
+
 STATIC = ["letter_I", "letter_M", "letter_P", "letter_U", "letter_R", "letter_E", "plate",
           "boiler_top", "gauge", "steam_hose", "cylinder"]
 static_layers = []
 for n in STATIC:
     rgb, a = sprite(n)
-    bg = bg * (1 - a[..., None]) + rgb * a[..., None]
+    on_plate(rgb, a)
     rec = crop_rgba(rgb, a, f"re_{n}")
     rec.update(driver={"type": "static"}, view="rerendered")
     static_layers.append(rec)
@@ -141,7 +150,7 @@ fitted = {n for n, s in smeta["sprites"].items() if "fit" in s}
 if "gauge_face" in fitted:
     # the dial without its painted needle covers the old dial; the needle becomes a layer
     rgb, a = placed_fit("gauge_face")
-    bg = bg * (1 - a[..., None]) + rgb * a[..., None]
+    on_plate(rgb, a)
     rec = crop_rgba(rgb, a, "re_gauge_face")
     rec.update(driver={"type": "static"}, view="rerendered")
     static_layers.append(rec)
@@ -157,11 +166,16 @@ if os.path.exists(f"{CUTS}/eye_patch.json"):
     M = np.float32([[sx, 0, bx0 * A + BX], [0, sy, by0 * A + BY]])
     rgb = cv2.warpAffine(patch, M, (W, H), flags=cv2.INTER_AREA)
     a = cv2.warpAffine(pm, M, (W, H), flags=cv2.INTER_AREA)
-    bg = bg * (1 - a[..., None]) + rgb * a[..., None]
+    on_plate(rgb, a)
     rec = crop_rgba(rgb, a, "re_eye_patch")
     rec.update(driver={"type": "static"}, view="rerendered")
     static_layers.append(rec)
-Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8)).save(f"{OUT}/bg.png")
+# the plate is saved without its backdrop: the colour each pixel has before the backdrop shows through,
+# and how much of it there is, so the logo can sit on any colour or image. `bg` stays composited on the
+# backdrop only for what is measured from it below (the veins' chroma)
+shown = bg_cover[..., None]
+plate_rgb = (bg - BACKDROP * (1 - shown)) / np.maximum(shown, 1e-4) * (bg_cover > 0)[..., None]
+Image.fromarray(np.dstack([np.clip(plate_rgb, 0, 255), bg_cover * 255]).round().astype(np.uint8), "RGBA").save(f"{OUT}/bg.png")
 extra_layers = []
 if "gauge_needle" in fitted:
     rgb, a = placed_fit("gauge_needle")
@@ -440,7 +454,7 @@ PRESSURE = {"phase0": 0.0, "rise": 0.75}
 # phase]; the periods divide 8 s, so a looping GIF of two crank turns repeats exactly, and the
 # amplitudes sum below 1, so the wind never turns round
 WIND = {"speed": 20 * A, "var": [[0.55, 8.0, 0.0], [0.25, 8.0 / 3, 1.7]], "catch": 0.7}
-rig = {"w": W, "h": H, "pressure": PRESSURE, "wind": WIND, "bg": "bg.png", "scale": A, "source": "sprite sheet only",
+rig = {"w": W, "h": H, "pressure": PRESSURE, "wind": WIND, "bg": "bg.png", "backdrop": "#%02x%02x%02x" % tuple(int(c) for c in BACKDROP), "scale": A, "source": "sprite sheet only",
        "layers": order, "sprites": sprites, "emitters": emitters, "crank_hz": 0.25}
 json.dump(rig, open(f"{OUT}/rig.json", "w"), indent=1)
 print(len(order), "layers,", len(sprites), "steam sprites,", f"{W}x{H}")

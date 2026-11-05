@@ -37,7 +37,11 @@ if LOOP_TURNS:
         else:
             e["cycle"] = LOOP_TURNS
 W, H = rig["w"], rig["h"]
-bg = cv2.cvtColor(cv2.imread(f"{RIG}/{rig['bg']}"), cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+# the plate is transparent: a render flattens it on one colour, the logo's own unless --backdrop names one
+plate = cv2.cvtColor(cv2.imread(f"{RIG}/{rig['bg']}", cv2.IMREAD_UNCHANGED), cv2.COLOR_BGRA2RGBA).astype(np.float32) / 255
+backdrop = sys.argv[sys.argv.index("--backdrop") + 1] if "--backdrop" in sys.argv else rig["backdrop"]
+backdrop = np.array([int(backdrop[i:i + 2], 16) for i in (1, 3, 5)], np.float32) / 255
+bg = plate[..., :3] * plate[..., 3:] + backdrop * (1 - plate[..., 3:])
 imgs = {}
 for l in rig["layers"] + list(rig["sprites"].values()):
     if l["name"] not in imgs:

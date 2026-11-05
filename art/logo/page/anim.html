@@ -1,25 +1,36 @@
 <title>Impure Logo Animation</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
-  /* one dark look by design: the logo lives on the render's black backdrop */
-  :root { --bg: #0b0c10; --fg: #d9dbe3; --muted: #8a8ea0; --line: #23252e; --accent: #c84bd8; --stage: #050507; color-scheme: dark; }
+  /* the page is one dark look; the logo's own backdrop is the CSS background behind its canvas, chosen below */
+  :root { --bg: #0b0c10; --fg: #d9dbe3; --muted: #8a8ea0; --line: #23252e; --accent: #c84bd8; color-scheme: dark; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
          padding-block: 16px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
   main { margin: 0 auto; min-width: 0; }
-  .stage { position: relative; max-width: 100%; background: var(--stage); border-radius: 6px; overflow: auto; }
+  .stage { position: relative; max-width: 100%; border-radius: 6px; overflow: auto; }
+  .backing { width: fit-content; }
   canvas { display: block; }
   .bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 12px 0 0; color: var(--muted); font-size: 14px; }
   .bar label { display: inline-flex; align-items: center; gap: 6px; }
   .bar input[type=range] { width: 140px; accent-color: var(--accent); }
   .bar button { background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; cursor: pointer; }
   .bar button:hover, .bar button:focus-visible { border-color: var(--accent); outline: none; }
+  .backdrops { margin: 0 0 12px; }
+  .swatch { width: 36px; height: 36px; padding: 0 !important; border-radius: 4px; background-size: cover !important; background-position: center !important; }
+  .swatch[aria-pressed=true] { border-color: var(--fg) !important; box-shadow: 0 0 0 2px var(--accent); }
+  .backdrops input[type=color] { width: 36px; height: 36px; padding: 2px; background: transparent; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  .backdrops input[type=file] { max-width: 220px; color: var(--muted); font: inherit; }
   h1 { font-size: 18px; margin: 18px 0 4px; font-weight: 600; }
   p { margin: 4px 0; color: var(--muted); max-width: 70ch; }
   .legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; margin-top: 10px; font-size: 13px; color: var(--muted); }
   .legend b { color: var(--fg); font-weight: 600; }
 </style>
 <main>
-  <div class="stage"><canvas id="c" width="2752" height="1536" aria-label="Animated Impure patch logo"></canvas></div>
+  <div class="bar backdrops" id="backdrops" role="group" aria-label="Backdrop">
+    <span>Backdrop</span>
+    <label>Colour <input id="bgcolor" type="color" value="#050507"></label>
+    <label>Your image <input id="bgfile" type="file" accept="image/*"></label>
+  </div>
+  <div class="stage"><div class="backing" id="backing"><canvas id="c" width="2752" height="1536" aria-label="Animated Impure patch logo"></canvas></div></div>
   <div class="bar">
     <button id="play">Pause</button>
     <label>Speed <input id="speed" type="range" min="0.2" max="3" step="0.05" value="1"><span id="speedv">1.0×</span></label>
@@ -40,7 +51,8 @@
     <div><b>Gauge</b> — boiler pressure builds over each crank turn and the needle climbs into the red, with a slight tremble.</div>
     <div><b>Eye</b> — the evil eye on the badge blinks: open, half, closed, half, open; once a double blink.</div>
     <div><b>Steam</b> — the chimney smokes constantly, thicker as the pressure rises; the cylinder exhales once per stroke; a wind of slowly varying strength carries all of it to the right.</div>
-    <div><b>Plate only</b> — the static sprites from the sheet on a flat backdrop: letters, plate, boiler, gauge, hose and cylinder.</div>
+    <div><b>Backdrop</b> — the logo is transparent: everything is drawn on a clear canvas, and whatever is behind the canvas shows through the gaps between the teeth, the letters' counters and the steam.</div>
+    <div><b>Plate only</b> — the static sprites from the sheet: letters, plate, boiler, gauge, hose and cylinder.</div>
     <div><b>Re-rendered parts only</b> — every sheet sprite, animated, without the steam and glow passes.</div>
   </div>
 </main>
@@ -55,7 +67,7 @@
   // never rescales it (a stretched canvas is resampled crudely). "Fit to page width" instead sizes
   // the backing store to the stage's width in device pixels and draws every layer into it at that
   // scale with high-quality smoothing, so the shrink happens once, from the sharp assets.
-  const stage = cv.parentElement, fitBox = document.getElementById('fit');
+  const stage = cv.parentElement.parentElement, fitBox = document.getElementById('fit');
   const FULL = W >= 2000 ? 1 : 2;
   let S = FULL;
   function sizeCanvas() {
@@ -77,6 +89,46 @@
   window.addEventListener('resize', () => { if (fitBox.checked) sizeCanvas(); });
   const setT = (a, b, c, d, e, f) => ctx.setTransform(S * a, S * b, S * c, S * d, S * e, S * f);
   const status = document.getElementById('status');
+
+  // The canvas stays transparent and the backdrop is the CSS background of the element behind it, so
+  // the logo sits on a page the same way: put the canvas on anything. A background image on the canvas
+  // element itself did not paint in headless Chromium (colours did), hence the wrapper.
+  // backdrops.json is optional: [{"name", "file"}, ...]
+  const CHECKER = 'repeating-conic-gradient(#3a3d46 0 25%, #24262d 0 50%) 0 0 / 48px 48px';
+  const backdropRow = document.getElementById('backdrops'), bgColor = document.getElementById('bgcolor');
+  const imageBackdrop = url => `center / cover no-repeat url("${url}")`;
+  let pressed = null;
+  function setBackdrop(css, swatch) {
+    document.getElementById('backing').style.background = css;
+    if (pressed) pressed.setAttribute('aria-pressed', 'false');
+    pressed = swatch || null;
+    if (pressed) pressed.setAttribute('aria-pressed', 'true');
+  }
+  function addSwatch(name, css) {
+    const b = document.createElement('button');
+    b.className = 'swatch'; b.title = name; b.setAttribute('aria-label', name); b.setAttribute('aria-pressed', 'false');
+    b.style.background = css;
+    b.onclick = () => setBackdrop(css, b);
+    backdropRow.insertBefore(b, bgColor.parentElement);
+    return b;
+  }
+  const logoBlack = addSwatch('Logo black', rig.backdrop);
+  addSwatch('Transparent', CHECKER);
+  [['Gunmetal', '#2c2e33'], ['Deep violet', '#2a1038'], ['Vein magenta', '#b13cc8'], ['Cyan', '#7fe9f2'], ['Mid grey', '#808080'], ['Paper', '#e6e8e3'], ['White', '#ffffff']]
+    .forEach(([name, c]) => addSwatch(name, c));
+  try {
+    for (const { name, file } of await (await fetch('backdrops.json')).json()) addSwatch(name, imageBackdrop(file));
+  } catch (e) { /* no image presets beside this copy of the page */ }
+  setBackdrop(rig.backdrop, logoBlack);
+  bgColor.value = rig.backdrop;
+  bgColor.oninput = () => setBackdrop(bgColor.value);
+  document.getElementById('bgfile').onchange = ev => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => setBackdrop(imageBackdrop(r.result));
+    r.readAsDataURL(f);
+  };
 
   const load = (src) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
   const imgs = {};
@@ -273,8 +325,8 @@
     const mode = reBox.checked ? 're' : plateBox.checked ? 'plate' : 'full';
     setT(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-    if (mode === 're') { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); }
-    else ctx.drawImage(bg, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (mode !== 're') ctx.drawImage(bg, 0, 0);
     if (mode === 'plate') return;
     const cache = {};
     for (const l of rig.layers) {
