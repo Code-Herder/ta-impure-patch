@@ -9,8 +9,8 @@ const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 /* tagpu_modslay.h's enums */
 const BADGE = { NONE: 0, ACTIVE: 1, UPDATE: 2, GREY: 3, CONFLICT: 4 };
-/* LIGHT: the running mod's green light, where a mod row's control would be; it takes no click */
-const ACT = { NONE: 0, RADIO: 1, RADIO_ON: 2, INSTALL: 3, UPDATE: 4, BUSY: 5, CHECK: 6, CHECK_ON: 7, LIGHT: 8 };
+/* LIGHT: a green light, which takes no click; ACTIVATE: a mod's button that starts the game on it */
+const ACT = { NONE: 0, RADIO: 1, RADIO_ON: 2, INSTALL: 3, UPDATE: 4, BUSY: 5, CHECK: 6, CHECK_ON: 7, LIGHT: 8, ACTIVATE: 9 };
 const BADGE_PART = ['', 'badge_active', 'badge_update', 'badge_grey', 'badge_conflict'];
 const TAB = ['Manage', 'Explore', 'Updates'];
 
@@ -21,7 +21,7 @@ const opt = (label, value, more = {}) => ({ label, value, reason: '', locked: 0,
 /* The list is two sections, its mods and then its mutators, each under its header: rows [0, nmods) are mods, the rest mutators
    (nmods defaults to every row). A section with no row says so: `empty` for the mods, `mutempty` for the mutators, by tab
    (tagpu_modsui.c build_rows). */
-const MUT_EMPTY = ['No mutator is installed for the mod chosen.', 'No mutator is offered for the mod chosen.', 'Every installed mutator is up to date.'];
+const MUT_EMPTY = ['No mutator is installed for the selected mod.', 'No mutator is offered for the selected mod.', 'Every installed mutator is up to date.'];
 const page = more => ({ tab: 0, updates: 0, selected: -1, row: [], nmods: (more.row || []).length, empty: '', mutempty: MUT_EMPTY[more.tab || 0],
   title: '', meta: '', summary: '', note: '', opt: [], held: '', confirm: '', update_all: 0, ...more });
 
@@ -31,21 +31,20 @@ const LONG = SHORT + ' Economies run larger and battles run longer than the orig
 
 const MANAGE = {
   tab: 0, updates: 2, selected: 1,
-  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.LIGHT),
-        row('Total Mayhem', 'Version 8.1', BADGE.UPDATE, 'Update Available', ACT.NONE),
-        row('ProTA', 'Version 4.6', BADGE.NONE, '', ACT.NONE),
+  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.NONE),
+        row('Total Mayhem', 'Version 8.1', BADGE.UPDATE, 'Update Available', ACT.ACTIVATE),
+        row('ProTA', 'Version 4.6', BADGE.NONE, '', ACT.ACTIVATE),
         row('TA Twilight', 'Needs the managed patch', BADGE.CONFLICT, 'Conflict', ACT.NONE),
         row('Escalation', 'Not installed', BADGE.GREY, 'Absent', ACT.NONE)],
   title: 'Total Mayhem', meta: 'By its authors, version 8.1', summary: SHORT,
   note: 'Confirm restarts the game with this mod.',
   opt: [opt('Resource snapping radius', '3'), opt('Quick Build', 'On')],
-  confirm: 'Apply Mod',
 };
 const MUTATORS = {
   tab: 0, updates: 1, selected: 3,
   nmods: 2,
-  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.NONE),
-        row('Total Mayhem', 'Version 8.1', BADGE.NONE, '', ACT.LIGHT),
+  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.ACTIVATE),
+        row('Total Mayhem', 'Version 8.1', BADGE.NONE, '', ACT.NONE),
         row('Commander skins', 'Mutator, version 1.2', BADGE.NONE, '', ACT.CHECK_ON),
         row('Old commander', 'Mutator, version 0.9', BADGE.GREY, 'Stale', ACT.NONE),
         row('Other skins', 'Mutator, version 2.0', BADGE.CONFLICT, 'Conflict', ACT.NONE),
@@ -74,10 +73,10 @@ const UPDATES = {
 const EMPTY = { tab: 1, updates: 0, selected: -1, row: [], empty: 'No mods to show. The catalog could not be read; check your connection and open this screen again.' };
 const SCROLLS = {
   tab: 0, updates: 0, selected: 0,
-  row: [row('Total Mayhem', 'Version 8.1', BADGE.NONE, '', ACT.LIGHT)],
+  row: [row('Total Mayhem', 'Version 8.1', BADGE.NONE, '', ACT.NONE)],
   title: 'Total Mayhem', meta: 'By its authors', summary: LONG, note: 'Confirm restarts the game with this mod.',
   opt: [opt('Resource snapping radius', '3'), opt('Quick Build', 'Off', { locked: 1, reason: 'This mod does not allow it.' })],
-  confirm: 'Apply Mod',
+  confirm: 'Apply Changes',
 };
 /* ---- the showcase look: a mod's own pictures, its authors, its website and its text, for the mods that have one ----
    The text is the catalog's (mods/<id>.json `show`, carried into mods/catalog.json by tools/modpack/modpack.py), as the game
@@ -90,8 +89,8 @@ const SHOW = { mayhem: showOf('mayhem'), prota: showOf('prota') };
 const PLAY = [opt('Resource snapping radius', '3'), opt('Quick Build', 'On')];
 const SHOWCASE_MANAGE = {
   tab: 0, updates: 0, selected: 1, show: SHOW.mayhem, note: 'Total Mayhem runs now.',
-  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.NONE),
-        row('Total Mayhem', 'Version 11.3.0', BADGE.NONE, '', ACT.LIGHT)],
+  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.ACTIVATE),
+        row('Total Mayhem', 'Version 11.3.0', BADGE.NONE, '', ACT.NONE)],
   opt: PLAY,
 };
 const SHOWCASE_EXPLORE = {
@@ -176,6 +175,9 @@ function progress(r, e) {
   else if (D.queue.includes(e.id)) { r.act = ACT.BUSY; r.progress = -1; r.detail = 'Waiting'; }
   return r;
 }
+/* a mod row's control on Manage: Activate on every mod but the one that runs, and none while an install runs, since
+   activating restarts the game */
+const activate = m => m === D.running || busy() ? ACT.NONE : ACT.ACTIVATE;
 function demoRows() {
   const rows = [], mods = [];
   const add = (m, r) => { rows.push(r); mods.push(m); return r; };
@@ -187,12 +189,12 @@ function demoRows() {
     add(e.id, progress(r, e));
   } };
   if (D.tab === 0) {
-    add(FOLDER, row(D.folder.name + BASE, D.folder.detail, BADGE.NONE, '', D.running === FOLDER ? ACT.LIGHT : ACT.NONE));
+    add(FOLDER, row(D.folder.name + BASE, D.folder.detail, BADGE.NONE, '', activate(FOLDER)));
   }
   for (const e of D.mods) {
     if (e.mutator) continue;
     if (D.tab === 0 && have(e)) {
-      const r = row(e.name, `Version ${e.ready ? e.version : e.installed}`, BADGE.NONE, '', D.running === e.id ? ACT.LIGHT : ACT.NONE);
+      const r = row(e.name, `Version ${e.ready ? e.version : e.installed}`, BADGE.NONE, '', activate(e.id));
       if (hasUpdate(e)) Object.assign(r, { badge: BADGE.UPDATE, badge_text: 'Update Available' });
       add(e.id, progress(r, e));
     } else if (D.tab === 1 && !have(e) && e.offered) add(e.id, progress(row(e.name, `Version ${e.version}`, BADGE.NONE, '', ACT.INSTALL), e));
@@ -235,7 +237,8 @@ function demoPage() {
   if (p.selected >= 0) { if (D.note) p.note = D.note; p.opt = demoOpts(m); }
   if (D.tab === 2 && !busy() && D.mods.some(hasUpdate)) p.update_all = 1;
   if (!busy()) {
-    if (D.chosen !== D.running || D.mutChanged || (D.running !== FOLDER && dm(D.running).ready)) p.confirm = 'Apply Mod';
+    /* switching mods is a row's Activate; the footer applies what changed for the mod that runs */
+    if (D.mutChanged || (D.running !== FOLDER && dm(D.running).ready)) p.confirm = 'Apply Changes';
   }
   return p;
 }
@@ -267,26 +270,29 @@ function demoAct(key) {
   if (k === 'tab') { D.tab = i; D.note = ''; for (const s of ['#list', '#detail']) $(s).scrollTop = 0; }
   else if (k === 'row') {
     const m = DEMO_ROWS[i]; D.sel[D.tab] = m; D.note = '';
-    /* on Manage a mod selected is the mod Apply Mod starts; a mutator selected leaves it */
+    /* on Manage a mod selected shows its mutators; a mutator selected leaves it */
     if (D.tab === 0 && (m === FOLDER || !dm(m).mutator)) D.chosen = m;
   }
   else if (k === 'act') {
     const m = DEMO_ROWS[i]; D.sel[D.tab] = m; D.note = '';
     if (D.tab !== 0) queueInstall(m);
+    else if (m === FOLDER || !dm(m).mutator) { D.chosen = m; restart(m); return; }
     else if (m !== FOLDER && dm(m).mutator) { const e = dm(m); e.on = !e.on; if (e.base === D.running) D.mutChanged = true; }
   }
   else if (k === 'updateall') D.mods.filter(hasUpdate).forEach(e => queueInstall(e.id));
-  else if (k === 'confirm') { const c = demoPage().confirm; if (c) restart(c); }
+  else if (k === 'confirm') { if (demoPage().confirm) { restart(D.running); return; } }
   else if (k === 'back' || k === 'close') D.screen = 'menu';
   /* the screen opens on the mod that runs: a mod selected and not applied is forgotten when it closes */
   else if (k === 'open') { D.screen = 'open'; D.tab = 0; D.chosen = D.running; D.mutChanged = false; D.sel = [D.running, null, null]; }
   render();
 }
-/* Confirm: the game saves the choice, starts itself again on it and comes back to its main menu */
-function restart(label) {
-  D.screen = 'restarting'; $('#menu .mm').textContent = `Restarting with ${dname(D.chosen)}...`; render();
+/* Activate, or Apply Changes for the mod that runs: the game saves the choice, starts itself again on mod `m` and comes back
+   to its main menu */
+function restart(m) {
+  D.chosen = m;
+  D.screen = 'restarting'; $('#menu .mm').textContent = `Restarting with ${dname(m)}...`; render();
   setTimeout(() => {
-    D.running = D.chosen; D.mutChanged = false; D.note = '';
+    D.running = m; D.mutChanged = false; D.note = '';
     for (const e of D.mods) if (e.ready) { e.installed = e.version; e.ready = false; }
     D.screen = 'menu'; render();
   }, 1800);
@@ -340,6 +346,7 @@ function action(r, i, p) {
       return `<i class="radio" data-key="${key}" data-part="${r.act === ACT.CHECK_ON || key === p.held ? 'check_on' : 'check_off'}"></i>`;
     case ACT.INSTALL: return button('ab', key, 'Install', p);
     case ACT.UPDATE: return button('ab', key, 'Update', p);
+    case ACT.ACTIVATE: return button('ab', key, 'Activate', p);
     case ACT.BUSY:
       return r.progress >= 0 ? `<i class="track" data-part="progress_track"><i class="fill" data-part="progress_fill" style="width:calc((100% - 2 * var(--w-progress-inset) * var(--u)) * ${r.progress / 1000})"></i></i>` : '';
     default: return '';
@@ -407,7 +414,7 @@ function foot(p) {
   const key = p.confirm ? 'confirm' : '';
   return button('fb', 'back', 'Back', p)
     + (p.update_all ? button('fb right', 'updateall', 'Update all', p) : '')
-    + `<button class="fb${p.update_all ? '' : ' right'}${key ? on(key, p) : ''}" ${key ? `data-key="${key}"` : 'disabled'} data-part="button">${esc(p.confirm || 'Apply Mod')}</button>`;
+    + `<button class="fb${p.update_all ? '' : ' right'}${key ? on(key, p) : ''}" ${key ? `data-key="${key}"` : 'disabled'} data-part="button">${esc(p.confirm || 'Apply Changes')}</button>`;
 }
 
 /* each part's markup replaced only when it changes, so a held control and a scroll survive a demo's progress ticks */
