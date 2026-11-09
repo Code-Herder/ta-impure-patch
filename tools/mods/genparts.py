@@ -3,7 +3,7 @@
 
     python3 tools/mods/genparts.py
 
-Writes art/wiki/kit/parts/<name>.png and each part's entry in art/wiki/kit/kit.json: the checkbox, the radio, the
+Writes art/wiki/kit/parts/<name>.png and each part's entry in art/wiki/kit/kit.json: the checkbox, the radio, the running mod's light, the
 progress bar's track and fill, the three tabs and the four badges of tagpu_modslay.c, and each mod's showcase pictures.
 
 THE SHOWCASE PICTURES are a mod's own art, filed under art/mods/ by the mod's id: logos/<id>.png, banners/<id>.png and
@@ -32,6 +32,7 @@ BACKDROP_INK = (3, 9, 13)
 SS = 4              # a drawn shape is drawn this many times over and reduced, for its edge
 BOX = 40            # a checkbox's and a radio's side, in texels: 12 units at the kit's 3.333 texels a unit
 SCALE = 3.333
+LAMP_EDGE, LAMP_MID = (34, 120, 40), (178, 255, 150)   # the light's green at its rim and at its middle
 BADGE_TINT = {"badge_active": (70, 176, 74), "badge_update": (226, 160, 44), "badge_grey": (128, 128, 122),
               "badge_conflict": (232, 40, 28)}
 FILL_TINT = (118, 214, 96)
@@ -119,6 +120,22 @@ def radio(well, top, bottom):
     return big.resize((BOX, BOX), Image.LANCZOS)
 
 
+def lamp(disc):
+    """A lit green lamp in the disc's well: bright at its middle, its own green at its edge, a glint above the middle."""
+    big = Image.new("RGBA", (BOX * SS, BOX * SS), (0, 0, 0, 0))
+    g = ImageDraw.Draw(big)
+    edge, mid, n = LAMP_EDGE, LAMP_MID, 24
+    for i in range(n):
+        f = i / (n - 1)
+        r = (BOX / 2 - 8) * SS * (1 - f * 0.85)
+        c = tuple(int(edge[k] * (1 - f) + mid[k] * f) for k in range(3)) + (255,)
+        o = BOX * SS / 2
+        g.ellipse((o - r, o - r, o + r, o + r), fill=c)
+    o, gr = BOX * SS / 2, 3 * SS
+    g.ellipse((o - 4 * SS - gr, o - 5 * SS - gr, o - 4 * SS + gr, o - 5 * SS + gr), fill=(240, 255, 230, 200))
+    return over(disc, big.resize((BOX, BOX), Image.LANCZOS))
+
+
 def shaded(im):
     """A backdrop with BACKDROP_SHADE over it, column by column, kept in 256 colours as filed."""
     im = im.convert("RGB")
@@ -153,7 +170,7 @@ def build():
     tab = {"kind": "nine", "scale": SCALE, "slice": list(TAB)}
     out = {
         "check_off": (box, whole), "check_on": (over(box, tick), whole),
-        "radio_off": (disc, whole), "radio_on": (over(disc, pip), whole),
+        "radio_off": (disc, whole), "radio_on": (over(disc, pip), whole), "light_on": (lamp(disc), whole),
         "progress_track": (nine(down, (4, 8, 3, 8), 120, 27), {"kind": "nine", "scale": SCALE, "slice": [4, 8, 3, 8]}),
         "progress_fill": (tinted(nine(button, BAR, 120, 17), FILL_TINT), {"kind": "nine", "scale": SCALE, "slice": list(BAR)}),
         "tab": (nine(row, TAB, 200, 60), tab),

@@ -296,6 +296,10 @@
   "backdrop_prota": {
    "kind": "whole",
    "scale": 1.0
+  },
+  "light_on": {
+   "kind": "whole",
+   "scale": 3.333
   }
  }
 }
