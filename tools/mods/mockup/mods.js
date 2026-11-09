@@ -17,7 +17,12 @@ const TAB = ['Manage', 'Explore', 'Updates'];
 const row = (name, detail, badge, badge_text, act, progress = -1) => ({ name, detail, badge, badge_text, act, progress });
 /* a play option: the mod's value in force, shown and never set here */
 const opt = (label, value, more = {}) => ({ label, value, reason: '', locked: 0, ...more });
-const page = more => ({ tab: 0, updates: 0, selected: -1, row: [], empty: '', title: '', meta: '', summary: '', note: '', opt: [], held: '', confirm: '', update_all: 0, ...more });
+/* The list is two sections, its mods and then its mutators, each under its header: rows [0, nmods) are mods, the rest mutators
+   (nmods defaults to every row). A section with no row says so: `empty` for the mods, `mutempty` for the mutators, by tab
+   (tagpu_modsui.c build_rows). */
+const MUT_EMPTY = ['No mutator is installed for the mod chosen.', 'No mutator is offered for the mod chosen.', 'Every installed mutator is up to date.'];
+const page = more => ({ tab: 0, updates: 0, selected: -1, row: [], nmods: (more.row || []).length, empty: '', mutempty: MUT_EMPTY[more.tab || 0],
+  title: '', meta: '', summary: '', note: '', opt: [], held: '', confirm: '', update_all: 0, ...more });
 
 const SHORT = 'Total Mayhem rebalances every unit of both sides and adds several hundred of its own, from cheap scouts to walking fortresses.';
 const LONG = SHORT + ' Economies run larger and battles run longer than the original game allows, so a skirmish that took half an hour can '
@@ -37,6 +42,7 @@ const MANAGE = {
 };
 const MUTATORS = {
   tab: 0, updates: 1, selected: 3,
+  nmods: 2,
   row: [row('This folder', 'As it is on disk', BADGE.NONE, '', ACT.RADIO),
         row('Total Mayhem', 'Version 8.1', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
         row('Commander skins', 'Mutator, version 1.2', BADGE.NONE, '', ACT.CHECK_ON),
@@ -97,6 +103,8 @@ const W = (n, broken) => Array.from({ length: n }, (_, i) => broken && i % 2 && 
 const fullest = (broken, locked) => ({
   tab: 2, updates: 999, selected: 0, update_all: 1,
   row: Array.from({ length: 16 }, (_, i) => row(W(47, broken), W(47, broken), 1 + i % 4, W(15, broken), 1 + i % 5, 500)),
+  /* every row a mutator with the mods' line at its longest, or all locked every row a mod with the mutators' */
+  nmods: locked ? 16 : 0, empty: W(119, broken), mutempty: W(119, broken),
   title: W(47, broken), meta: W(119, broken), summary: W(399, broken), note: W(199, broken), confirm: W(47, broken),
   opt: Array.from({ length: 8 }, () => opt(W(47, broken), W(15, broken), { reason: W(119, broken), locked: +locked })),
 });
@@ -168,7 +176,6 @@ function demoRows() {
   if (D.tab === 0) {
     add(FOLDER, row('This folder', FOLDER_PATH, D.running === FOLDER ? BADGE.ACTIVE : BADGE.NONE, D.running === FOLDER ? 'Active' : '',
       D.chosen === FOLDER ? ACT.RADIO_ON : ACT.RADIO));
-    if (D.chosen === FOLDER) mutatorsOf(FOLDER);
   }
   for (const e of D.mods) {
     if (e.mutator) continue;
@@ -177,17 +184,17 @@ function demoRows() {
       if (D.running === e.id) Object.assign(r, { badge: BADGE.ACTIVE, badge_text: 'Active' });
       else if (hasUpdate(e)) Object.assign(r, { badge: BADGE.UPDATE, badge_text: 'Update' });
       add(e.id, progress(r, e));
-      if (D.chosen === e.id) mutatorsOf(e.id);
     } else if (D.tab === 1 && !have(e) && e.offered) add(e.id, progress(row(e.name, `Version ${e.version}`, BADGE.NONE, '', ACT.INSTALL), e));
     else if (D.tab === 2 && hasUpdate(e)) add(e.id, progress(row(e.name, `${e.installed}, now ${e.version}`, BADGE.UPDATE, 'Update', ACT.UPDATE), e));
   }
+  if (D.tab === 0) mutatorsOf(D.chosen);
   for (const e of D.mods) {
     if (!e.mutator) continue;
     if (D.tab === 1 && !have(e) && e.offered && e.base === D.chosen) add(e.id, progress(row(e.name, `For ${dname(e.base)}`, BADGE.NONE, '', ACT.INSTALL), e));
     else if (D.tab === 2 && hasUpdate(e)) add(e.id, progress(row(e.name, `${e.installed}, now ${e.version}`, BADGE.UPDATE, 'Update', ACT.UPDATE), e));
     else if (D.tab === 2 && have(e) && e.stale) add(e.id, progress(row(e.name, `Needs an update for ${dname(e.base)}`, BADGE.GREY, 'Stale', ACT.NONE), e));
   }
-  return { rows, mods };
+  return { rows, mods, nmods: mods.filter(m => m === FOLDER || !dm(m).mutator).length };
 }
 /* a mod's play options, as its catalog entry decides them; this folder's only while it runs */
 function demoOpts(m) {
@@ -199,11 +206,11 @@ function demoOpts(m) {
 }
 let DEMO_ROWS = [];
 function demoPage() {
-  const { rows, mods } = demoRows(), m = D.sel[D.tab];
+  const { rows, mods, nmods } = demoRows(), m = D.sel[D.tab];
   DEMO_ROWS = mods;
-  const p = { tab: D.tab, row: rows, selected: mods.indexOf(m), opt: [], note: '',
+  const p = { tab: D.tab, row: rows, nmods, selected: mods.indexOf(m), opt: [], note: '',
     updates: D.mods.filter(e => hasUpdate(e) || (e.mutator && have(e) && e.stale)).length,
-    empty: rows.length ? '' : D.tab === 1 ? 'Every mod Impure offers is installed.' : D.tab === 2 ? 'Every installed mod is up to date.' : '' };
+    empty: ['', 'Every mod Impure offers is installed.', 'Every installed mod is up to date.'][D.tab], mutempty: MUT_EMPTY[D.tab] };
   if (p.selected < 0) p.note = D.note;
   else if (m === FOLDER) Object.assign(p, { title: 'This folder', meta: FOLDER_PATH, summary: 'The game as this folder holds it, with whatever you have installed in it.' });
   else {
@@ -400,9 +407,10 @@ function render() {
   $('#wx').classList.toggle('on', p.held === 'close');
   $('#menu .mb').classList.toggle('on', p.held === 'open');
   put($('#tabs'), tabs(p));
-  const list = $('#list');
-  list.classList.toggle('none', !p.row.length);
-  put(list, p.row.length ? p.row.map((r, i) => listRow(r, i, p)).join('') : (p.empty ? `<div class="empty">${esc(p.empty)}</div>` : ''));
+  /* the list's two sections (tagpu_modslay.c list_rows): a header, then the rows, or the line saying there are none */
+  const section = (title, i0, i1, none) => `<div class="hdr">${title}</div>`
+    + (i1 > i0 ? p.row.slice(i0, i1).map((r, j) => listRow(r, i0 + j, p)).join('') : none ? `<div class="empty">${esc(none)}</div>` : '');
+  put($('#list'), section('Mods', 0, p.nmods, p.empty) + section('Mutators', p.nmods, p.row.length, p.mutempty));
   put($('#detail'), detail(p));
   fitBackdrops();
   put($('#foot'), foot(p));

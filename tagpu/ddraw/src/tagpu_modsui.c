@@ -382,7 +382,6 @@ static void build_rows(void)
         if (r) {
             r->act = s_chosen == FOLDER ? MODS_ACT_RADIO_ON : MODS_ACT_RADIO;
             if (s_running == FOLDER) row_badge(r, MODS_BADGE_ACTIVE, "Active");
-            if (s_chosen == FOLDER) mutator_rows_of(FOLDER);
         }
     }
     for (m = 0; m < s_nmod; m++) {
@@ -398,7 +397,6 @@ static void build_rows(void)
                 else if (has_update(e)) row_badge(r, MODS_BADGE_UPDATE, "Update");
             }
             row_progress(r, m);
-            if (r && s_chosen == m) mutator_rows_of(m);
             continue;
         } else if (s_tab == MODS_TAB_EXPLORE && !have && offered(e)) {
             text(detail, sizeof detail, "Version %s", e->about.version, "");
@@ -412,7 +410,10 @@ static void build_rows(void)
         }
         row_progress(r, m);
     }
-    /* A mutator lists only under its base: on Explore, for the base chosen; on Updates, whichever base it has. */
+    /* The mods' section ends here; the mutators' follows. A mutator lists only for its base: on Manage and Explore, for the
+       base chosen; on Updates, whichever base it has. */
+    s_page.nmods = s_page.nrow;
+    if (s_tab == MODS_TAB_MANAGE) mutator_rows_of(s_chosen);
     for (m = 0; m < s_nmod; m++) {
         const ENTRY* e = &s_mod[m];
         const int have = e->installed[0] || e->ready;
@@ -433,9 +434,13 @@ static void build_rows(void)
         }
         row_progress(r, m);
     }
-    if (!s_page.nrow) {
-        if (s_tab == MODS_TAB_EXPLORE) lstrcpynA(s_page.empty, "Every mod Impure offers is installed.", sizeof s_page.empty);
-        if (s_tab == MODS_TAB_UPDATES) lstrcpynA(s_page.empty, "Every installed mod is up to date.", sizeof s_page.empty);
+    {
+        static const char* const NO_ROW[MODS_NTAB][2] = {
+            { "", "No mutator is installed for the mod chosen." },
+            { "Every mod Impure offers is installed.", "No mutator is offered for the mod chosen." },
+            { "Every installed mod is up to date.", "Every installed mutator is up to date." } };
+        lstrcpynA(s_page.empty, NO_ROW[s_tab][0], sizeof s_page.empty);
+        lstrcpynA(s_page.mutempty, NO_ROW[s_tab][1], sizeof s_page.mutempty);
     }
 }
 

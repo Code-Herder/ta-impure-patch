@@ -88,9 +88,11 @@ typedef struct {
     int        tab;
     int        updates;         /* the count on the Updates tab; 0 shows none */
     int        nrow;
+    int        nmods;           /* the list's two sections, each under its header: rows [0, nmods) are mods, the rest mutators */
     int        selected;        /* the row the pane shows; -1 none */
     MODSROW    row[MODS_MAXROW];
-    char       empty[120];      /* the list's text when nrow is 0 */
+    char       empty[120];      /* the mods' section's line when it has no row */
+    char       mutempty[120];   /* the mutators' section's, when it has none */
     char       title[48];       /* the pane */
     char       meta[120];       /* author and version */
     char       summary[400];

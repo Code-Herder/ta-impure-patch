@@ -69,8 +69,8 @@ header output { color: var(--fg); }
 .track { flex: none; display: block; width: calc(var(--w-progress-w) * var(--u)); height: calc(var(--w-progress-h) * var(--u)); }
 .track .fill { position: absolute; display: block; left: calc(var(--w-progress-inset) * var(--u)); top: calc(var(--w-progress-inset) * var(--u));
   bottom: calc(var(--w-progress-inset) * var(--u)); }
-#list.none { display: flex; align-items: center; justify-content: center; }
-#list.none .empty { text-align: center; }
+/* a section with no row: its line where the rows would be */
+#list .empty { padding: calc(var(--w-row-pad-0) * var(--u)) calc(var(--w-row-pad-1) * var(--u)); margin-bottom: calc(var(--w-row-after) * var(--u)); }
 
 /* the pane */
 .pt { margin: 0 0 calc(var(--w-pane-para) * var(--u)); line-height: var(--w-pane-title_line); }

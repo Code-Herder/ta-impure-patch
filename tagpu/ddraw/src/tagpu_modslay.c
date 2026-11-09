@@ -94,6 +94,8 @@ static void page_bound(MODSPAGE* s)
     int i;
     s->tab = s->tab >= 0 && s->tab < MODS_NTAB ? s->tab : MODS_TAB_MANAGE;
     s->nrow = clampi(s->nrow, 0, MODS_MAXROW);
+    s->nmods = clampi(s->nmods, 0, s->nrow);
+    TERM(s->mutempty);
     s->nopt = clampi(s->nopt, 0, MODS_MAXOPT);
     if (s->selected < 0 || s->selected >= s->nrow) s->selected = -1;
     for (i = 0; i < s->nrow; i++) {
@@ -265,35 +267,37 @@ static double list_row(C* c, const UIPANEL* p, int i, double y0, double w, int e
     return h + U(c, g->row_after);
 }
 
-/* `empty` centred in the scroller's content box: each line in the box's width, the lines in its height */
-static double list_empty(C* c, const UIPANEL* p, double w, int emit)
+static double header(C* c, const UIPANEL* p, const char* s, double y, double w, int emit);
+
+/* #list .empty: a section with no row says so where its rows would be, padded as a row */
+static double list_none(C* c, const UIPANEL* p, const char* s, double y, double w, int emit)
 {
-    UITS t = ts(c, R_EMPTY);
-    const char* s = c->st.empty;
-    const int n = ui_pens(&c->u, &t, s, strlen(s)), ink = light(c, P_PANEL);
-    int nl, i;
-    double th, top;
-    if (!n) return 0;
-    nl = ui_wrap(&c->u, n, w);
-    th = nl * t.L;
-    if (!emit) return th;
-    top = p->cy + ui_half(p->scr.h - 2 * U(c, c->l->g.pnl.pad[0]) - th);
-    for (i = 0; i < nl; i++) {
-        const double lw = ui_ceil64(c->u.pen[c->u.le[i]] - c->u.pen[c->u.ls[i]]);
-        ui_line(&c->u, &t, s, c->u.ls[i], c->u.le[i], p->cx + ui_half(w - lw), top + i * t.L, ink, &p->view);
-    }
-    return th;
+    const MG* g = &c->l->g;
+    const double py = U(c, g->row_py), px = U(c, g->row_px);
+    if (!s[0]) return 0;
+    return 2 * py + block(c, R_EMPTY, g->line, s, p->cx + px, p->cy + y + py, fmax(0, w - 2 * px), light(c, P_PANEL), &p->view, emit)
+         + U(c, g->row_after);
 }
 
+/* one section: its header, then its rows [i0, i1) or its line when it has none */
+static double list_section(C* c, const UIPANEL* p, const char* title, int i0, int i1, const char* none, double y, double w, int emit)
+{
+    const double y0 = y;
+    int i;
+    y += header(c, p, title, y, w, emit);
+    if (i1 <= i0) y += list_none(c, p, none, y, w, emit);
+    for (i = i0; i < i1; i++) y += list_row(c, p, i, y, w, emit);
+    return y - y0;
+}
+
+/* the list: its mods, then its mutators, each section always shown */
 static double list_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
 {
     C* c = (C*)user;
-    double y = 0;
-    int i;
+    double y;
     (void)u;
-    if (!c->st.nrow) return list_empty(c, p, w, emit);
-    for (i = 0; i < c->st.nrow; i++) y += list_row(c, p, i, y, w, emit);
-    return y;
+    y = list_section(c, p, "Mods", 0, c->st.nmods, c->st.empty, 0, w, emit);
+    return y + list_section(c, p, "Mutators", c->st.nmods, c->st.nrow, c->st.mutempty, y, w, emit);
 }
 
 /* ---- the pane's rows (.opt): the text and the value ------------------------------------------- */
@@ -716,6 +720,9 @@ static void fullest(MODSPAGE* s, float W, float H, int broken, int locked)
     s->tab = MODS_TAB_UPDATES;
     s->updates = 999;
     s->nrow = MODS_MAXROW;
+    /* every row a mutator with the mods' line at its longest, or all locked every row a mod with the mutators' */
+    s->nmods = locked ? MODS_MAXROW : 0;
+    WORST(s->empty, broken); WORST(s->mutempty, broken);
     s->selected = 0;
     s->nopt = MODS_MAXOPT;
     s->update_all = 1;
