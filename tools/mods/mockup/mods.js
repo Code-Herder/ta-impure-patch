@@ -30,7 +30,7 @@ const LONG = SHORT + ' Economies run larger and battles run longer than the orig
 
 const MANAGE = {
   tab: 0, updates: 2, selected: 1,
-  row: [row('This folder', 'As it is on disk', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
+  row: [row('Total Annihilation', 'Version 3.1c', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
         row('Total Mayhem', 'Version 8.1', BADGE.UPDATE, 'Update', ACT.RADIO),
         row('ProTA', 'Version 4.6', BADGE.NONE, '', ACT.RADIO),
         row('TA Twilight', 'Needs the managed patch', BADGE.CONFLICT, 'Conflict', ACT.RADIO),
@@ -43,7 +43,7 @@ const MANAGE = {
 const MUTATORS = {
   tab: 0, updates: 1, selected: 3,
   nmods: 2,
-  row: [row('This folder', 'As it is on disk', BADGE.NONE, '', ACT.RADIO),
+  row: [row('Total Annihilation', 'Version 3.1c', BADGE.NONE, '', ACT.RADIO),
         row('Total Mayhem', 'Version 8.1', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
         row('Commander skins', 'Mutator, version 1.2', BADGE.NONE, '', ACT.CHECK_ON),
         row('Old commander', 'Mutator, version 0.9', BADGE.GREY, 'Stale', ACT.NONE),
@@ -89,7 +89,7 @@ const SHOW = { mayhem: showOf('mayhem'), prota: showOf('prota') };
 const PLAY = [opt('Resource snapping radius', '3'), opt('Quick Build', 'On')];
 const SHOWCASE_MANAGE = {
   tab: 0, updates: 0, selected: 1, show: SHOW.mayhem, note: 'Total Mayhem runs now.',
-  row: [row('This folder', 'As it is on disk', BADGE.NONE, '', ACT.RADIO),
+  row: [row('Total Annihilation', 'Version 3.1c', BADGE.NONE, '', ACT.RADIO),
         row('Total Mayhem', 'Version 11.3.0', BADGE.ACTIVE, 'Active', ACT.RADIO_ON)],
   opt: PLAY,
 };
@@ -126,19 +126,30 @@ const STATES = {
 /* ---- THE LIVE DEMO: tagpu_modsui.c's model played in the page, every control acting on its release as the game's do ----
    The rows, the pane and the footer are built by the game's rules (build_rows, build_pane, build_footer); the catalog's two
    hosted mods are real entries, the mutators are made up to show their rows. An install only pretends: it downloads nothing. */
-const FOLDER = 'folder', FOLDER_PATH = 'C:\\Games\\Total Annihilation';
+/* The game folder is listed as what it holds, never as a folder: the original game as "Total Annihilation", a mod the
+   catalog knows as that mod (its showcase and its options), anything else as "Unknown mod". The header's switch picks which. */
+const FOLDER = 'folder';
+function folderAs(kind) {
+  if (kind === 'mayhem') { const e = CATALOG.mods.find(m => m.id === 'mayhem'), v = '11.2.0';
+    return { name: e.name, detail: `Version ${v}`, meta: `${e.author}, version ${v}`, summary: e.summary, show: { ...showOf('mayhem'), version: `Version ${v}` }, opts: e.options }; }
+  if (kind === 'unknown') return { name: 'Unknown mod', detail: 'Not in the catalog', meta: '',
+    summary: 'The game folder holds a mod Impure does not know. It runs as the folder has it.' };
+  return { name: 'Total Annihilation', detail: 'Version 3.1c', meta: 'Cavedog Entertainment, version 3.1c', summary: 'The original game, as the game folder holds it.' };
+}
 const NOT_INSTALLED_NOTE = 'The download stopped: the file did not match its hash. Nothing was changed; press Install to try again.';
 const D = {};
-function demoReset() {
+function demoReset(kind = D.folderKind || 'retail') {
   const mod = id => { const e = CATALOG.mods.find(m => m.id === id);
     return { id, name: e.name, author: e.author, version: e.version, summary: e.summary, opts: e.options, show: e.show ? showOf(id) : null,
       offered: !!e.base_url, installed: '', ready: false, failed: '' }; };
-  const mut = (id, name, version, summary, more) => ({ id, name, author: 'Its author', version, summary, mutator: true, base: 'mayhem',
+  /* a folder that is Total Mayhem takes Mayhem's mutators, and no managed copy of it is installed beside it */
+  const mbase = kind === 'mayhem' ? FOLDER : 'mayhem';
+  const mut = (id, name, version, summary, more) => ({ id, name, author: 'Its author', version, summary, mutator: true, base: mbase,
     offered: true, installed: '', ready: false, failed: '', on: false, files: [], ...more });
   Object.assign(D, {
-    running: FOLDER, chosen: FOLDER, tab: 0, sel: [FOLDER, null, null], note: '', mutChanged: false,
+    folderKind: kind, folder: folderAs(kind), running: FOLDER, chosen: FOLDER, tab: 0, sel: [FOLDER, null, null], note: '', mutChanged: false,
     queue: [], active: null, phase: '', done: 0, total: 0, failNext: false, screen: 'open',
-    mods: [{ ...mod('mayhem'), installed: '11.2.0' }, mod('prota'),
+    mods: [{ ...mod('mayhem'), installed: kind === 'mayhem' ? '' : '11.2.0' }, mod('prota'),
       mut('skins', 'Commander skins', '1.2', 'New paint for both commanders.', { installed: '1.2', on: true, files: ['objects3d\\armcom.3do'] }),
       mut('oldcom', 'Old commander', '0.9', 'A plainer commander for both sides.', { installed: '0.9', stale: 'objects3d\\armcom.3do' }),
       mut('otherskins', 'Other skins', '2.0', 'Another paint for the commanders.', { installed: '2.0', files: ['objects3d\\armcom.3do'] }),
@@ -146,7 +157,7 @@ function demoReset() {
   });
 }
 const dm = id => D.mods.find(e => e.id === id);
-const dname = m => m === FOLDER ? 'This folder' : dm(m).name;
+const dname = m => m === FOLDER ? D.folder.name : dm(m).name;
 const have = e => !!(e.installed || e.ready);
 const hasUpdate = e => !!e.installed && e.installed !== e.version && !e.ready && e.offered;
 const busy = () => !!D.active || D.queue.length > 0;
@@ -174,7 +185,7 @@ function demoRows() {
     add(e.id, progress(r, e));
   } };
   if (D.tab === 0) {
-    add(FOLDER, row('This folder', FOLDER_PATH, D.running === FOLDER ? BADGE.ACTIVE : BADGE.NONE, D.running === FOLDER ? 'Active' : '',
+    add(FOLDER, row(D.folder.name, D.folder.detail, D.running === FOLDER ? BADGE.ACTIVE : BADGE.NONE, D.running === FOLDER ? 'Active' : '',
       D.chosen === FOLDER ? ACT.RADIO_ON : ACT.RADIO));
   }
   for (const e of D.mods) {
@@ -196,10 +207,11 @@ function demoRows() {
   }
   return { rows, mods, nmods: mods.filter(m => m === FOLDER || !dm(m).mutator).length };
 }
-/* a mod's play options, as its catalog entry decides them; this folder's only while it runs */
+/* a mod's play options, as its catalog entry decides them; the game folder's as the mod it holds does, the defaults else */
 function demoOpts(m) {
-  if (m === FOLDER) return D.running === FOLDER ? PLAY : [];
-  const e = dm(m); if (e.mutator) return [];
+  const e = m === FOLDER ? D.folder : dm(m);
+  if (e.mutator) return [];
+  if (!e.opts) return PLAY;
   const r = e.opts.resource_snapping, q = e.opts.quick_build;
   return [opt('Resource snapping radius', String(r.allowed ? r.default : 0), r.allowed ? {} : { locked: 1, reason: r.reason }),
           opt('Quick Build', q.allowed && q.default ? 'On' : 'Off', q.allowed ? {} : { locked: 1, reason: q.reason })];
@@ -212,7 +224,7 @@ function demoPage() {
     updates: D.mods.filter(e => hasUpdate(e) || (e.mutator && have(e) && e.stale)).length,
     empty: ['', 'Every mod Impure offers is installed.', 'Every installed mod is up to date.'][D.tab], mutempty: MUT_EMPTY[D.tab] };
   if (p.selected < 0) p.note = D.note;
-  else if (m === FOLDER) Object.assign(p, { title: 'This folder', meta: FOLDER_PATH, summary: 'The game as this folder holds it, with whatever you have installed in it.' });
+  else if (m === FOLDER) Object.assign(p, { title: D.folder.name, meta: D.folder.meta, summary: D.folder.summary }, D.folder.show ? { show: D.folder.show } : {});
   else {
     const e = dm(m);
     Object.assign(p, { title: e.name, meta: `${e.author}, version ${e.version}`, summary: e.summary });
@@ -446,6 +458,7 @@ window.addEventListener('pointerup', e => {
 });
 $('#fail').onchange = e => { D.failNext = e.target.checked; };
 $('#reset').onclick = () => { clearInterval(PUMP); PUMP = 0; demoReset(); $('#fail').checked = false; render(); };
+$('#folder').onchange = e => { clearInterval(PUMP); PUMP = 0; demoReset(e.target.value); $('#fail').checked = false; render(); };
 window.addEventListener('resize', layout);
 
 layout();
