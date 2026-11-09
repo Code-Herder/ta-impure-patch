@@ -752,24 +752,42 @@ const char* tagpu_modload_essential_archive(void)
     return ESSENTIAL_ARCHIVE;
 }
 
-int tagpu_modload_exe_known(void)
+int tagpu_modload_folder_holds(char* id, size_t nid)
 {
     static int s_tried;
     wchar_t path[MAX_PATH];
     uint8_t* exe;
     uint8_t key[32];
     size_t n = 0;
-    int known = 0;
+    int holds = MODLOAD_FOLDER_UNKNOWN;
+    if (nid) id[0] = 0;
     if (!s_id[0] && !s_tried) {
         s_tried = 1;
         if (!load_pack()) tagpu_log("modload: this build has no usable mod pack");
     }
-    if (!s_blob) return 0;
-    if (!GetModuleFileNameW(NULL, path, MAX_PATH) || !(exe = read_file_w(path, &n))) return 0;
-    if (tagpu_modpak_file_key(exe, n, 1, key))
-        known = !memcmp(key, s_pak.stock_key, 32) || tagpu_modpak_known(&s_pak, 0, key);
+    if (!s_blob) return holds;
+    if (!GetModuleFileNameW(NULL, path, MAX_PATH) || !(exe = read_file_w(path, &n))) return holds;
+    if (tagpu_modpak_file_key(exe, n, 1, key)) {
+        const MODKNOWN* k;
+        uint32_t i;
+        if (!memcmp(key, s_pak.stock_key, 32)) holds = MODLOAD_FOLDER_GAME;
+        else if ((k = tagpu_modpak_known(&s_pak, 0, key)) != NULL) {
+            holds = MODLOAD_FOLDER_KNOWN;
+            /* a known modded exe's XOR to stock is its mod's table, one XOR serving both (modpack.py pack_patches) */
+            for (i = 0; i < s_pak.nmods; i++)
+                if (k->xor_ >= 0 && s_pak.mods[i].xor_ == (uint32_t)k->xor_ && !s_pak.mods[i].loader) {
+                    if (nid) lstrcpynA(id, s_pak.mods[i].id, (int)nid);
+                    break;
+                }
+        }
+    }
     free(exe);
-    return known;
+    return holds;
+}
+
+int tagpu_modload_exe_known(void)
+{
+    return tagpu_modload_folder_holds(NULL, 0) != MODLOAD_FOLDER_UNKNOWN;
 }
 
 /* The bytes beside an exe that a Patch Loader's table is written from, and its key. 1 with one. */

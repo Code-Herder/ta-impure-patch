@@ -13,8 +13,8 @@
    THE CONTROLS' KEYS, what the game thread reads a click by (tagpu_modsui.c):
      tab:0 tab:1 tab:2     Manage, Explore, Updates
      row:<i>               row i of the list: selects it
-     act:<i>               row i's action button (Install, Update, or its radio on Manage)
-     close back confirm updateall
+     act:<i>               row i's action button (Install, Update, a mutator's check, or a mod's Activate on Manage)
+     close back updateall
      link:<n>              a showcase's link: 0 its website, n its n-th link block (MODSSHOW), which opens the player's browser
      scroll:list scroll:detail   a scrollbar's track, as the wiki's */
 #include <stddef.h>
@@ -40,14 +40,15 @@ enum { MODS_SCROLL_LIST, MODS_SCROLL_DETAIL, MODS_NSCROLL };
 /* A row's badge. */
 enum { MODS_BADGE_NONE, MODS_BADGE_ACTIVE, MODS_BADGE_UPDATE, MODS_BADGE_GREY, MODS_BADGE_CONFLICT };
 /* A row's control at its right. */
-enum { MODS_ACT_NONE, MODS_ACT_RADIO, MODS_ACT_RADIO_ON, MODS_ACT_INSTALL, MODS_ACT_UPDATE, MODS_ACT_BUSY, MODS_ACT_CHECK, MODS_ACT_CHECK_ON };
+enum { MODS_ACT_NONE, MODS_ACT_RADIO, MODS_ACT_RADIO_ON, MODS_ACT_INSTALL, MODS_ACT_UPDATE, MODS_ACT_BUSY, MODS_ACT_CHECK, MODS_ACT_CHECK_ON,
+       MODS_ACT_ACTIVATE };
 typedef struct {
     char    name[48];           /* UTF-8, as every text here; a NUL inside its array bounds it */
     char    detail[48];         /* under the name: a version, a state */
     uint8_t badge;              /* MODS_BADGE_* */
     uint8_t act;                /* MODS_ACT_* */
     int16_t progress;           /* MODS_ACT_BUSY's bar, 0..1000; -1 no bar */
-    char    badge_text[16];
+    char    badge_text[24];
 } MODSROW;
 
 typedef struct {
@@ -103,7 +104,6 @@ typedef struct {
     float      scroll[MODS_NSCROLL];
     unsigned   gen;             /* the page's shape generation, handed back with the frame's hit map */
     char       held[MODS_KEY];  /* the key of the control held down; "" none */
-    char       confirm[48];     /* Confirm's label; "" shows it greyed with the word Confirm */
     int        update_all;      /* the Updates tab's button shows */
 } MODSPAGE;
 

@@ -154,7 +154,7 @@ static void page_json(const TJV* S, MODSPAGE* p)
     v = tj_get(S, "show");
     if (v && !tj_is(v, TJ_NULL) && !tagpu_modslay_show(v, tj_str(tj_get(v, "id"), ""), tj_str(tj_get(v, "name"), ""), tj_str(tj_get(v, "version"), ""), &p->show))
         fprintf(stderr, "modslaycheck: the state's showcase does not fit MODSSHOW\n");
-    STR(p->note, S, "note"); STR(p->held, S, "held"); STR(p->confirm, S, "confirm");
+    STR(p->note, S, "note"); STR(p->held, S, "held");
     v = tj_get(S, "scroll");
     for (i = 0; i < MODS_NSCROLL; i++) p->scroll[i] = (float)tj_num(tj_at(v, i), 0);
     v = tj_get(S, "row");

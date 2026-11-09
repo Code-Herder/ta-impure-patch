@@ -70,11 +70,14 @@ static const char* s_catalog;
 static size_t   s_ncatalog;
 static char     s_folder[64];
 static int      s_tab, s_sel[MODS_NTAB];        /* the mod selected on each tab: FOLDER, an index, or NONE */
-static int      s_chosen;                       /* Manage's radio */
+static int      s_chosen;                       /* the mod selected last on Manage: its mutators list, and Activate starts it */
+static int      s_folderHolds;                  /* MODLOAD_FOLDER_*: what the game folder's exe is, read at each open */
+static int      s_folderMod;                    /* the catalog mod the folder holds, NONE for the game or one Impure does not know */
+static char     s_folderName[48];               /* the entry's name: the game's, its mod's, or "Unknown mod" */
+static char     s_folderVersion[32];            /* "" not read: its version is known only while it runs */
 static int      s_exeStale;                     /* the running mod's `memory` and the exe on disk disagree, as after a file check puts the old one back */
 static int      s_running;                      /* the mod this process runs */
 static int      s_rowMod[MODS_MAXROW];
-static int      s_mutatorsChanged;              /* the running mod's mutators differ from what it mounted */
 static char     s_held[MODS_KEY];
 static unsigned s_heldGen;                      /* the page's generation at the press of s_held */
 static unsigned s_shapeHash, s_shapeGen = 1;
@@ -221,6 +224,7 @@ static const char* stale_path(int m)
 enum { FIT_UNKNOWN, FIT_OK, FIT_STALE, FIT_CLASH };
 
 static const char* mod_name(int m);
+static int index_of(const char* id);
 
 /* Those mount_mutators will take: it walks each base's mutators that are on in the catalog's order, and takes each that fits and clashes with nothing
    taken. A clash costs the square of the files, so this runs once a publish. */
@@ -371,6 +375,50 @@ static void mutator_rows_of(int base)
     for (m = 0; m < s_nmod; m++) if (s_mod[m].has_mut && s_mod[m].base == base) mutator_row(m);
 }
 
+/* Whether the mutator is one this start mounted (tagpu_modload_mutators: "name version, name version"). */
+static int mounted_now(int m)
+{
+    const char* list = tagpu_modload_mutators();
+    const char* name = s_mod[m].about.name;
+    const size_t n = strlen(name);
+    const char* p = list;
+    if (!list || !n) return 0;
+    while ((p = strstr(p, name)) != NULL) {
+        if ((p == list || (p - list >= 2 && p[-2] == ',' && p[-1] == ' ')) && p[n] == ' ') return 1;
+        p += n;
+    }
+    return 0;
+}
+
+/* What the game folder is, for its entry: while it runs, what its menu identified (tagpu_profiles), with its version; while
+   a managed mod runs, what the pack knows its exe for (tagpu_modload_folder_holds). */
+static void folder_identity(void)
+{
+    char id[33] = "";
+    s_folderVersion[0] = 0;
+    if (s_running == FOLDER) {
+        const char* n = tagpu_profiles_name();
+        s_folderHolds = !strcmp(n, "retail") ? MODLOAD_FOLDER_GAME : !strcmp(n, "unknown") ? MODLOAD_FOLDER_UNKNOWN : MODLOAD_FOLDER_KNOWN;
+        lstrcpynA(id, n, sizeof id);
+        lstrcpynA(s_folderVersion, tagpu_profiles_version(), sizeof s_folderVersion);
+    } else s_folderHolds = tagpu_modload_folder_holds(id, sizeof id);
+    s_folderMod = s_folderHolds == MODLOAD_FOLDER_KNOWN && id[0] ? index_of(id) : NONE;
+    if (s_folderMod >= 0) lstrcpynA(s_folderName, s_mod[s_folderMod].about.name, sizeof s_folderName);
+    else lstrcpynA(s_folderName, s_folderHolds == MODLOAD_FOLDER_GAME ? "Total Annihilation" : "Unknown mod", sizeof s_folderName);
+    tagpu_logf("modsui: the game folder holds %s%s%s", s_folderName, s_folderVersion[0] ? " " : "", s_folderVersion);
+}
+
+#define BASE_MARK   " (Base Game Folder)"        /* the game folder's entry, beside what it holds */
+#define UPDATE_WORD "Update Available"
+
+/* A mod's control on Manage: Activate on each but the one this process runs, which needs none unless its exe and its `memory`
+   disagree (Activate settles that, as starting it does); none at all while an install runs, since Activate restarts the game. */
+static int activate_act(int m)
+{
+    if (busy() || (m == s_running && !s_exeStale)) return MODS_ACT_NONE;
+    return MODS_ACT_ACTIVATE;
+}
+
 static void build_rows(void)
 {
     int m;
@@ -378,11 +426,12 @@ static void build_rows(void)
     s_page.nrow = 0;
     s_page.empty[0] = 0;
     if (s_tab == MODS_TAB_MANAGE) {
-        MODSROW* r = add_row(FOLDER, "This folder", s_folder);
-        if (r) {
-            r->act = s_chosen == FOLDER ? MODS_ACT_RADIO_ON : MODS_ACT_RADIO;
-            if (s_running == FOLDER) row_badge(r, MODS_BADGE_ACTIVE, "Active");
-        }
+        char name[sizeof s_page.row[0].name];
+        MODSROW* r;
+        snprintf(name, sizeof name, "%.27s" BASE_MARK, s_folderName);
+        if (s_folderVersion[0]) text(detail, sizeof detail, "Version %s", s_folderVersion, "");
+        else lstrcpynA(detail, s_folderHolds == MODLOAD_FOLDER_UNKNOWN ? "Not in the catalog" : "In the game folder", sizeof detail);
+        if ((r = add_row(FOLDER, name, detail)) != NULL) r->act = (uint8_t)activate_act(FOLDER);
     }
     for (m = 0; m < s_nmod; m++) {
         const ENTRY* e = &s_mod[m];
@@ -392,9 +441,8 @@ static void build_rows(void)
         if (s_tab == MODS_TAB_MANAGE && have) {
             text(detail, sizeof detail, "Version %s", e->ready ? e->about.version : e->installed, "");
             if ((r = add_row(m, e->about.name, detail)) != NULL) {
-                r->act = s_chosen == m ? MODS_ACT_RADIO_ON : MODS_ACT_RADIO;
-                if (s_running == m) row_badge(r, MODS_BADGE_ACTIVE, "Active");
-                else if (has_update(e)) row_badge(r, MODS_BADGE_UPDATE, "Update");
+                r->act = (uint8_t)activate_act(m);
+                if (has_update(e)) row_badge(r, MODS_BADGE_UPDATE, UPDATE_WORD);
             }
             row_progress(r, m);
             continue;
@@ -405,7 +453,7 @@ static void build_rows(void)
             text(detail, sizeof detail, "%s, now %s", e->installed, e->about.version);
             if ((r = add_row(m, e->about.name, detail)) != NULL) {
                 r->act = MODS_ACT_UPDATE;
-                row_badge(r, MODS_BADGE_UPDATE, "Update");
+                row_badge(r, MODS_BADGE_UPDATE, UPDATE_WORD);
             }
         }
         row_progress(r, m);
@@ -426,7 +474,7 @@ static void build_rows(void)
             text(detail, sizeof detail, "%s, now %s", e->installed, e->about.version);
             if ((r = add_row(m, e->about.name, detail)) != NULL) {
                 r->act = MODS_ACT_UPDATE;
-                row_badge(r, MODS_BADGE_UPDATE, "Update");
+                row_badge(r, MODS_BADGE_UPDATE, UPDATE_WORD);
             }
         } else if (s_tab == MODS_TAB_UPDATES && have && stale_path(m)) {
             text(detail, sizeof detail, "Needs an update for %s", mod_name(e->base), "");
@@ -540,14 +588,29 @@ static void build_pane(void)
     s_page.show.id[0] = 0;
     s_page.nopt = 0;
     if (s_page.selected < 0) {
-        /* Confirm stands on every tab, so its refusal can have no row to stand under */
+        /* an Activate refused stays said on the tab the player moves to, which may hold no row to stand under */
         lstrcpynA(s_page.note, s_note, sizeof s_page.note);
         return;
     }
     if (m == FOLDER) {
-        lstrcpynA(s_page.title, "This folder", sizeof s_page.title);
-        lstrcpynA(s_page.meta, s_folder, sizeof s_page.meta);
-        lstrcpynA(s_page.summary, "The game as this folder holds it, with whatever you have installed in it.", sizeof s_page.summary);
+        snprintf(s_page.title, sizeof s_page.title, "%.27s" BASE_MARK, s_folderName);
+        if (s_folderMod >= 0) {
+            const ENTRY* e = &s_mod[s_folderMod];
+            text(s_page.meta, sizeof s_page.meta, "%s", e->about.author, "");
+            lstrcpynA(s_page.summary, e->about.summary, sizeof s_page.summary);
+            build_show(s_folderMod);
+            /* the showcase's version is the catalog's; the folder's own, when its menu has shown it */
+            if (s_page.show.id[0]) {
+                if (s_folderVersion[0]) snprintf(s_page.show.version, sizeof s_page.show.version, "Version %.20s", s_folderVersion);
+                else s_page.show.version[0] = 0;
+            }
+        } else if (s_folderHolds == MODLOAD_FOLDER_GAME) {
+            lstrcpynA(s_page.meta, "Cavedog Entertainment", sizeof s_page.meta);
+            lstrcpynA(s_page.summary, "The original game, as the game folder holds it.", sizeof s_page.summary);
+        } else
+            lstrcpynA(s_page.summary, "The game folder holds a mod Impure does not know. It runs as the folder has it.", sizeof s_page.summary);
+        if (s_folderVersion[0] && s_folderMod < 0 && s_folderHolds == MODLOAD_FOLDER_GAME)
+            text(s_page.meta, sizeof s_page.meta, "Cavedog Entertainment, version %s", s_folderVersion, "");
     } else if (m >= 0 && m < s_nmod) {
         const ENTRY* e = &s_mod[m];
         lstrcpynA(s_page.title, e->about.name, sizeof s_page.title);
@@ -561,6 +624,9 @@ static void build_pane(void)
         char why[200];
         /* why it cannot go on matters more than that its install is waiting */
         if (verdict(m, why, sizeof why) >= FIT_STALE) lstrcpynA(s_page.note, why, sizeof s_page.note);
+        /* switched for the mod that runs, it waits for the game's next start, as an installed update does */
+        else if (s_mod[m].base == s_running && s_mod[m].on != mounted_now(m))
+            lstrcpynA(s_page.note, "It takes effect when the game next starts.", sizeof s_page.note);
     }
     if (s_note[0]) lstrcpynA(s_page.note, s_note, sizeof s_page.note);
     build_options(m);
@@ -568,18 +634,12 @@ static void build_pane(void)
 
 static void build_footer(void)
 {
-    s_page.confirm[0] = 0;
     s_page.update_all = 0;
     /* a row needing an update from its author gives the button nothing to do */
     if (s_tab == MODS_TAB_UPDATES && !busy()) {
         int m;
         for (m = 0; m < s_nmod; m++) if (has_update(&s_mod[m])) s_page.update_all = 1;
     }
-    if (busy()) return;
-    if (s_chosen != s_running)
-        snprintf(s_page.confirm, sizeof s_page.confirm, "Restart with %.32s", mod_name(s_chosen));
-    else if (s_mutatorsChanged || s_exeStale || (s_running >= 0 && s_mod[s_running].ready))
-        lstrcpynA(s_page.confirm, "Restart to apply", sizeof s_page.confirm);
 }
 
 /* THE PAGE'S SHAPE: what an index in a hit key means. A key names a row by its place on the page, so it means
@@ -731,8 +791,6 @@ static void dump(void)
     jstr(f, mod_name(s_chosen));
     fputs(",\"running\":", f);
     jstr(f, mod_name(s_running));
-    fputs(",\"confirm\":", f);
-    jstr(f, s_page.confirm);
     fputs(",\"show\":", f);
     jstr(f, s_page.show.id);
     fprintf(f, ",\"show_blocks\":%d", s_page.show.nblock);
@@ -855,7 +913,6 @@ static int exe_stale(void)
 
 void tagpu_modsui_open(const char* folder)
 {
-    char mod[64] = "";
     if (tagpu_modsui_is_open()) return;
     load_mods();
     load_mutators();
@@ -863,8 +920,8 @@ void tagpu_modsui_open(const char* folder)
     lstrcpynA(s_folder, folder, sizeof s_folder);
     s_running = index_of(tagpu_modload_id());
     if (s_running == NONE) s_running = FOLDER;
-    if (!tagpu_settings_mod(mod, sizeof mod) || !mod[0]) s_chosen = FOLDER;
-    else { s_chosen = index_of(mod); if (s_chosen == NONE) s_chosen = FOLDER; }
+    s_chosen = s_running;
+    folder_identity();
     s_tab = MODS_TAB_MANAGE;
     s_sel[MODS_TAB_MANAGE] = s_chosen;
     s_sel[MODS_TAB_EXPLORE] = s_sel[MODS_TAB_UPDATES] = NONE;
@@ -1048,7 +1105,11 @@ static void act(const char* key)
         if (i >= 0 && i < MODS_NTAB) { s_tab = i; s_note[0] = 0; s_page.scroll[MODS_SCROLL_LIST] = 0; s_page.scroll[MODS_SCROLL_DETAIL] = 0; }
     } else if (!strncmp(key, "row:", 4)) {
         i = atoi(key + 4);
-        if (i >= 0 && i < s_page.nrow) select_mod(s_rowMod[i]);
+        if (i >= 0 && i < s_page.nrow) {
+            select_mod(s_rowMod[i]);
+            /* a mod selected on Manage lists its mutators; a mutator selected leaves the mod */
+            if (s_tab == MODS_TAB_MANAGE && !is_mutator(s_rowMod[i])) s_chosen = s_rowMod[i];
+        }
     } else if (!strncmp(key, "act:", 4)) {
         i = atoi(key + 4);
         if (i >= 0 && i < s_page.nrow) {
@@ -1060,10 +1121,13 @@ static void act(const char* key)
                 /* off is no key, like every mutator a player never touched */
                 if (e->has_mut) {
                     if (!tagpu_profiles_set_mutator_of(base_id_of(e), e->id, e->on ? -1 : 1)) lstrcpynA(s_note, NOT_SAVED, sizeof s_note);
-                    else if (e->base == s_running) s_mutatorsChanged = 1;
                 }
                 load_mutators();
-            } else s_chosen = m;
+            } else {
+                /* Activate: the game starts again on this mod, or says here why it cannot */
+                s_chosen = m;
+                confirm();
+            }
         }
     } else if (!strncmp(key, "link:", 5)) {
         open_link(atoi(key + 5));
@@ -1071,8 +1135,6 @@ static void act(const char* key)
     } else if (!strcmp(key, "updateall")) {
         int m;
         for (m = 0; m < s_nmod; m++) if (has_update(&s_mod[m])) queue_install(m);
-    } else if (!strcmp(key, "confirm")) {
-        if (s_page.confirm[0]) confirm();
     } else if (!strcmp(key, "back") || !strcmp(key, "close")) {
         close_screen(key);
         return;

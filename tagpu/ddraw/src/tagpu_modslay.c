@@ -31,10 +31,10 @@ static const char* const ROLE[R_N] = { "window_title", "tab", "name", "detail", 
    compares every text, dot and solid, so one that drifts from the mockup's is named there. */
 #define S_TITLE     "Mods"
 #define S_BACK      "Back"
-#define S_CONFIRM   "Confirm"
 #define S_UPDATEALL "Update all"
 #define S_INSTALL   "Install"
 #define S_UPDATE    "Update"
+#define S_ACTIVATE  "Activate"
 #define S_OPTIONS   "Play options"
 static const char* const TAB_LABEL[MODS_NTAB] = { "Manage", "Explore", "Updates" };
 #define BACK_RGB    0x0B0C0Au       /* the backdrop: opaque, the engine's menu is under it */
@@ -102,14 +102,14 @@ static void page_bound(MODSPAGE* s)
         MODSROW* r = &s->row[i];
         TERM(r->name); TERM(r->detail); TERM(r->badge_text);
         if (r->badge > MODS_BADGE_CONFLICT) r->badge = MODS_BADGE_NONE;
-        if (r->act > MODS_ACT_CHECK_ON) r->act = MODS_ACT_NONE;
+        if (r->act > MODS_ACT_ACTIVATE) r->act = MODS_ACT_NONE;
         r->progress = (int16_t)clampi(r->progress, -1, 1000);
     }
     for (i = 0; i < s->nopt; i++) {
         MODSOPT* o = &s->opt[i];
         TERM(o->label); TERM(o->value); TERM(o->reason);
     }
-    TERM(s->empty); TERM(s->title); TERM(s->meta); TERM(s->summary); TERM(s->note); TERM(s->held); TERM(s->confirm);
+    TERM(s->empty); TERM(s->title); TERM(s->meta); TERM(s->summary); TERM(s->note); TERM(s->held);
     /* a block's offsets each name a NUL-terminated string inside the text, the text's last byte being a NUL */
     TERM(s->show.id); TERM(s->show.name); TERM(s->show.version); TERM(s->show.by); TERM(s->show.site); TERM(s->show.text);
     s->show.nblock = clampi(s->show.nblock, 0, MODS_MAXBLOCK);
@@ -188,7 +188,7 @@ static double act_h(const C* c, const MODSROW* r)
     const MG* g = &c->l->g;
     switch (r->act) {
     case MODS_ACT_RADIO: case MODS_ACT_RADIO_ON: case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: return U(c, g->radio);
-    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: return U(c, g->act.h);
+    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: case MODS_ACT_ACTIVATE: return U(c, g->act.h);
     case MODS_ACT_BUSY: return r->progress >= 0 ? U(c, g->prog_h) : 0;
     default: return 0;
     }
@@ -218,8 +218,8 @@ static void action(C* c, const MODSROW* r, int i, double x1, double top, double 
         ui_hot(&c->u, b, clip, key);
         break;
     }
-    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: {
-        const char* s = r->act == MODS_ACT_INSTALL ? S_INSTALL : S_UPDATE;
+    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: case MODS_ACT_ACTIVATE: {
+        const char* s = r->act == MODS_ACT_INSTALL ? S_INSTALL : r->act == MODS_ACT_UPDATE ? S_UPDATE : S_ACTIVATE;
         button(c, &g->act, x1 - ui_button_w(&c->u, &g->act, s), y, key, s, clip);
         break;
     }
@@ -588,18 +588,14 @@ static void tabs(C* c, double x, double y)
     }
 }
 
-/* Back at the left; at the right Confirm, greyed and no control with no label given, Update all before it */
+/* Back at the left; Update all at the right when it has something to do. A mod starts from its row's Activate. */
 static void footer(C* c, UIR body, double y)
 {
     const MG* g = &c->l->g;
-    const int off = !c->st.confirm[0];
-    const char* cs = off ? S_CONFIRM : c->st.confirm;
-    const double cw = ui_button_w(&c->u, &g->foot, cs), cx = body.x + body.w - cw;
     ui_button(&c->u, &g->foot, body.x, y, "back", S_BACK, -1, part(c, held(c, "back") ? P_BUTTON_DOWN : P_BUTTON), 0);
     if (c->st.update_all)
-        ui_button(&c->u, &g->foot, cx - U(c, g->foot_gap) - ui_button_w(&c->u, &g->foot, S_UPDATEALL), y, "updateall", S_UPDATEALL, -1,
+        ui_button(&c->u, &g->foot, body.x + body.w - ui_button_w(&c->u, &g->foot, S_UPDATEALL), y, "updateall", S_UPDATEALL, -1,
                   part(c, held(c, "updateall") ? P_BUTTON_DOWN : P_BUTTON), 0);
-    ui_button(&c->u, &g->foot, cx, y, "confirm", cs, -1, part(c, !off && held(c, "confirm") ? P_BUTTON_DOWN : P_BUTTON), off);
 }
 
 static void window_(C* c)
@@ -635,7 +631,7 @@ static void window_(C* c)
 /* MODS_MAXHOT, the bound: an option of the pane has no hit, so every hit is the list's, a showcase
    link's or the window's. The list holds MODS_MAXROW rows of 2 hits, a row and its action, 32; a
    showcase its website and at most one link a block, 1 + MODS_MAXBLOCK, 65; the tabs, the close
-   button, the footer's three buttons and the two scrollers are 9. 106, under MODS_MAXHOT, so no
+   button, the footer's two buttons and the two scrollers are 8. 105, under MODS_MAXHOT, so no
    control on screen goes without its hit; tagpu_modslay_check builds that page at every scroll. */
 static int build(const MODSLAY* l, const UIFACES* f, const MODSPAGE* st, HUDOPS* out, MODSFRAME* fr, int* cut, char* err, size_t errn)
 {
@@ -726,12 +722,12 @@ static void fullest(MODSPAGE* s, float W, float H, int broken, int locked)
     s->selected = 0;
     s->nopt = MODS_MAXOPT;
     s->update_all = 1;
-    WORST(s->title, broken); WORST(s->meta, broken); WORST(s->summary, broken); WORST(s->note, broken); WORST(s->confirm, broken);
+    WORST(s->title, broken); WORST(s->meta, broken); WORST(s->summary, broken); WORST(s->note, broken);
     for (i = 0; i < MODS_MAXROW; i++) {
         MODSROW* r = &s->row[i];
         WORST(r->name, broken); WORST(r->detail, broken); WORST(r->badge_text, broken);
         r->badge = (uint8_t)(1 + i % MODS_BADGE_CONFLICT);
-        r->act = (uint8_t)(1 + i % MODS_ACT_CHECK_ON);
+        r->act = (uint8_t)(1 + i % MODS_ACT_ACTIVATE);
         r->progress = 500;
     }
     for (i = 0; i < MODS_MAXOPT; i++) {

@@ -9,8 +9,8 @@ const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 /* tagpu_modslay.h's enums */
 const BADGE = { NONE: 0, ACTIVE: 1, UPDATE: 2, GREY: 3, CONFLICT: 4 };
-/* LIGHT: a green light, which takes no click; ACTIVATE: a mod's button that starts the game on it */
-const ACT = { NONE: 0, RADIO: 1, RADIO_ON: 2, INSTALL: 3, UPDATE: 4, BUSY: 5, CHECK: 6, CHECK_ON: 7, LIGHT: 8, ACTIVATE: 9 };
+/* ACTIVATE: a mod's button on Manage that starts the game on it */
+const ACT = { NONE: 0, RADIO: 1, RADIO_ON: 2, INSTALL: 3, UPDATE: 4, BUSY: 5, CHECK: 6, CHECK_ON: 7, ACTIVATE: 8 };
 const BADGE_PART = ['', 'badge_active', 'badge_update', 'badge_grey', 'badge_conflict'];
 const TAB = ['Manage', 'Explore', 'Updates'];
 
@@ -101,7 +101,7 @@ const W = (n, broken) => Array.from({ length: n }, (_, i) => broken && i % 2 && 
 /* tagpu_modslay.c `fullest`: every array full, every text as long as its array holds, a word that cannot break or the most lines */
 const fullest = (broken, locked) => ({
   tab: 2, updates: 999, selected: 0, update_all: 1,
-  row: Array.from({ length: 16 }, (_, i) => row(W(47, broken), W(47, broken), 1 + i % 4, W(15, broken), 1 + i % 5, 500)),
+  row: Array.from({ length: 16 }, (_, i) => row(W(47, broken), W(47, broken), 1 + i % 4, W(23, broken), 1 + i % 5, 500)),
   /* every row a mutator with the mods' line at its longest, or all locked every row a mod with the mutators' */
   nmods: locked ? 16 : 0, empty: W(119, broken), mutempty: W(119, broken),
   title: W(47, broken), meta: W(119, broken), summary: W(399, broken), note: W(199, broken),
@@ -337,7 +337,6 @@ function action(r, i, p) {
   switch (r.act) {
     case ACT.RADIO: case ACT.RADIO_ON:
       return `<i class="radio" data-key="${key}" data-part="${r.act === ACT.RADIO_ON || key === p.held ? 'radio_on' : 'radio_off'}"></i>`;
-    case ACT.LIGHT: return `<i class="radio" data-part="light_on"></i>`;
     case ACT.CHECK: case ACT.CHECK_ON:
       return `<i class="radio" data-key="${key}" data-part="${r.act === ACT.CHECK_ON || key === p.held ? 'check_on' : 'check_off'}"></i>`;
     case ACT.INSTALL: return button('ab', key, 'Install', p);

@@ -58,7 +58,7 @@ CASES = (
        ("fullest", (1280, 720), {"scroll": {"detail": 333}}),
        ("fullest_broken", (1024, 768), {}), ("fullest_broken", (1920, 1080), {"scroll": {"list": "max", "detail": "half"}}),
        ("fullest_locked", (1280, 720), {}), ("fullest_locked", (3440, 1440), {"scroll": {"detail": "max"}})]
-    + [("manage", (1920, 1080), {"held": "confirm"}), ("manage", (1920, 1080), {"held": "tab:0"}), ("manage", (1024, 768), {"held": "tab:1"}),
+    + [("manage", (1920, 1080), {"held": "act:1"}), ("manage", (1920, 1080), {"held": "tab:0"}), ("manage", (1024, 768), {"held": "tab:1"}),
        ("manage", (1920, 1080), {"held": "act:2"}), ("manage", (1920, 1080), {"held": "row:3"}), ("manage", (3840, 2160), {"held": "back"}),
        ("explore", (1920, 1080), {"held": "act:0"}), ("updates", (1920, 1080), {"held": "updateall"}),
        ("mutators", (1920, 1080), {}), ("mutators", (1920, 1080), {"held": "act:5"})]

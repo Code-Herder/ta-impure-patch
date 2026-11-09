@@ -51,6 +51,10 @@ void tagpu_modload_each_gone(void (*fn)(void* ctx, const char* archive, const ch
    run on it. The first call is the game thread's and loads the pack when no mod did. */
 const char* tagpu_modload_essential_archive(void);
 int tagpu_modload_exe_known(void);
+/* What the game folder's exe is, which the Mods screen names its entry by: the original game's, a modded exe the pack knows
+   (its mod's catalog id in `id`, "" when no mod's table is its), or neither. Same thread rule as tagpu_modload_exe_known. */
+enum { MODLOAD_FOLDER_UNKNOWN, MODLOAD_FOLDER_GAME, MODLOAD_FOLDER_KNOWN };
+int tagpu_modload_folder_holds(char* id, size_t nid);
 /* Whether the file is an original archive of the game, by its hash: 1, 0, -1 unreadable. Off the game thread, and only after
    tagpu_modload_exe_known has returned, which orders the pack before it. */
 int tagpu_modload_archive_is_original(const char* path);
