@@ -30,7 +30,7 @@ const LONG = SHORT + ' Economies run larger and battles run longer than the orig
 
 const MANAGE = {
   tab: 0, updates: 2, selected: 1,
-  row: [row('Total Annihilation', 'Version 3.1c', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
+  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
         row('Total Mayhem', 'Version 8.1', BADGE.UPDATE, 'Update', ACT.RADIO),
         row('ProTA', 'Version 4.6', BADGE.NONE, '', ACT.RADIO),
         row('TA Twilight', 'Needs the managed patch', BADGE.CONFLICT, 'Conflict', ACT.RADIO),
@@ -43,7 +43,7 @@ const MANAGE = {
 const MUTATORS = {
   tab: 0, updates: 1, selected: 3,
   nmods: 2,
-  row: [row('Total Annihilation', 'Version 3.1c', BADGE.NONE, '', ACT.RADIO),
+  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.RADIO),
         row('Total Mayhem', 'Version 8.1', BADGE.ACTIVE, 'Active', ACT.RADIO_ON),
         row('Commander skins', 'Mutator, version 1.2', BADGE.NONE, '', ACT.CHECK_ON),
         row('Old commander', 'Mutator, version 0.9', BADGE.GREY, 'Stale', ACT.NONE),
@@ -89,7 +89,7 @@ const SHOW = { mayhem: showOf('mayhem'), prota: showOf('prota') };
 const PLAY = [opt('Resource snapping radius', '3'), opt('Quick Build', 'On')];
 const SHOWCASE_MANAGE = {
   tab: 0, updates: 0, selected: 1, show: SHOW.mayhem, note: 'Total Mayhem runs now.',
-  row: [row('Total Annihilation', 'Version 3.1c', BADGE.NONE, '', ACT.RADIO),
+  row: [row('Total Annihilation (Base Game Folder)', 'Version 3.1c', BADGE.NONE, '', ACT.RADIO),
         row('Total Mayhem', 'Version 11.3.0', BADGE.ACTIVE, 'Active', ACT.RADIO_ON)],
   opt: PLAY,
 };
@@ -127,8 +127,9 @@ const STATES = {
    The rows, the pane and the footer are built by the game's rules (build_rows, build_pane, build_footer); the catalog's two
    hosted mods are real entries, the mutators are made up to show their rows. An install only pretends: it downloads nothing. */
 /* The game folder is listed as what it holds, never as a folder: the original game as "Total Annihilation", a mod the
-   catalog knows as that mod (its showcase and its options), anything else as "Unknown mod". The header's switch picks which. */
-const FOLDER = 'folder';
+   catalog knows as that mod (its showcase and its options), anything else as "Unknown mod", its row and its pane's title marked
+   BASE so the player sees which entry is the game folder. The header's switch picks which. */
+const FOLDER = 'folder', BASE = ' (Base Game Folder)';
 function folderAs(kind) {
   if (kind === 'mayhem') { const e = CATALOG.mods.find(m => m.id === 'mayhem'), v = '11.2.0';
     return { name: e.name, detail: `Version ${v}`, meta: `${e.author}, version ${v}`, summary: e.summary, show: { ...showOf('mayhem'), version: `Version ${v}` }, opts: e.options }; }
@@ -185,7 +186,7 @@ function demoRows() {
     add(e.id, progress(r, e));
   } };
   if (D.tab === 0) {
-    add(FOLDER, row(D.folder.name, D.folder.detail, D.running === FOLDER ? BADGE.ACTIVE : BADGE.NONE, D.running === FOLDER ? 'Active' : '',
+    add(FOLDER, row(D.folder.name + BASE, D.folder.detail, D.running === FOLDER ? BADGE.ACTIVE : BADGE.NONE, D.running === FOLDER ? 'Active' : '',
       D.chosen === FOLDER ? ACT.RADIO_ON : ACT.RADIO));
   }
   for (const e of D.mods) {
@@ -224,7 +225,7 @@ function demoPage() {
     updates: D.mods.filter(e => hasUpdate(e) || (e.mutator && have(e) && e.stale)).length,
     empty: ['', 'Every mod Impure offers is installed.', 'Every installed mod is up to date.'][D.tab], mutempty: MUT_EMPTY[D.tab] };
   if (p.selected < 0) p.note = D.note;
-  else if (m === FOLDER) Object.assign(p, { title: D.folder.name, meta: D.folder.meta, summary: D.folder.summary }, D.folder.show ? { show: D.folder.show } : {});
+  else if (m === FOLDER) Object.assign(p, { title: D.folder.name + BASE, meta: D.folder.meta, summary: D.folder.summary }, D.folder.show ? { show: D.folder.show } : {});
   else {
     const e = dm(m);
     Object.assign(p, { title: e.name, meta: `${e.author}, version ${e.version}`, summary: e.summary });
