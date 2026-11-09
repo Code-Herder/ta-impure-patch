@@ -112,16 +112,173 @@ const STATES = {
   fullest: ['The fullest page, words that cannot break', fullest(false, false)],
   fullest_broken: ['The fullest page, the most lines', fullest(true, false)],
   fullest_locked: ['The fullest page, all locked', fullest(false, true)],
+  demo: ['Live demo: every control works', null],
 };
+
+/* ---- THE LIVE DEMO: tagpu_modsui.c's model played in the page, every control acting on its release as the game's do ----
+   The rows, the pane and the footer are built by the game's rules (build_rows, build_pane, build_footer); the catalog's two
+   hosted mods are real entries, the mutators are made up to show their rows. An install only pretends: it downloads nothing. */
+const FOLDER = 'folder', FOLDER_PATH = 'C:\\Games\\Total Annihilation';
+const NOT_INSTALLED_NOTE = 'The download stopped: the file did not match its hash. Nothing was changed; press Install to try again.';
+const D = {};
+function demoReset() {
+  const mod = id => { const e = CATALOG.mods.find(m => m.id === id);
+    return { id, name: e.name, author: e.author, version: e.version, summary: e.summary, opts: e.options, show: e.show ? showOf(id) : null,
+      offered: !!e.base_url, installed: '', ready: false, failed: '' }; };
+  const mut = (id, name, version, summary, more) => ({ id, name, author: 'Its author', version, summary, mutator: true, base: 'mayhem',
+    offered: true, installed: '', ready: false, failed: '', on: false, files: [], ...more });
+  Object.assign(D, {
+    running: FOLDER, chosen: FOLDER, tab: 0, sel: [FOLDER, null, null], note: '', mutChanged: false,
+    queue: [], active: null, phase: '', done: 0, total: 0, failNext: false, screen: 'open',
+    mods: [{ ...mod('mayhem'), installed: '11.2.0' }, mod('prota'),
+      mut('skins', 'Commander skins', '1.2', 'New paint for both commanders.', { installed: '1.2', on: true, files: ['objects3d\\armcom.3do'] }),
+      mut('oldcom', 'Old commander', '0.9', 'A plainer commander for both sides.', { installed: '0.9', stale: 'objects3d\\armcom.3do' }),
+      mut('otherskins', 'Other skins', '2.0', 'Another paint for the commanders.', { installed: '2.0', files: ['objects3d\\armcom.3do'] }),
+      mut('quiet', 'Quieter guns', '1.0', 'Softer weapon sounds for every unit.')],
+  });
+}
+const dm = id => D.mods.find(e => e.id === id);
+const dname = m => m === FOLDER ? 'This folder' : dm(m).name;
+const have = e => !!(e.installed || e.ready);
+const hasUpdate = e => !!e.installed && e.installed !== e.version && !e.ready && e.offered;
+const busy = () => !!D.active || D.queue.length > 0;
+/* a mutator's verdict (tagpu_modsui.c verdict): stale, a file another one that is on also carries, or fit */
+function verdict(e) {
+  if (e.stale) return ['stale', `Needs an update for ${dname(e.base)}: ${e.stale} differs from the file it was built on.`];
+  for (const o of D.mods) if (o !== e && o.mutator && o.on && o.base === e.base)
+    for (const f of e.files) if (o.files.includes(f)) return ['clash', `${f} is also ${o.name}'s. Only one of them can be on.`];
+  return ['ok', ''];
+}
+const PHASE = { download: 'Downloading', check: 'Checking the download', unpack: 'Unpacking' };
+function progress(r, e) {
+  if (D.active === e.id) { r.act = ACT.BUSY; r.progress = D.total ? Math.min(1000, Math.round(D.done / D.total * 1000)) : -1; r.detail = PHASE[D.phase]; }
+  else if (D.queue.includes(e.id)) { r.act = ACT.BUSY; r.progress = -1; r.detail = 'Waiting'; }
+  return r;
+}
+function demoRows() {
+  const rows = [], mods = [];
+  const add = (m, r) => { rows.push(r); mods.push(m); return r; };
+  const mutatorsOf = base => { for (const e of D.mods) if (e.mutator && e.base === base && have(e)) {
+    const [v] = verdict(e), r = row(e.name, `Mutator, version ${e.ready ? e.version : e.installed}`, BADGE.NONE, '',
+      e.on ? ACT.CHECK_ON : v === 'ok' ? ACT.CHECK : ACT.NONE);
+    if (v === 'stale') Object.assign(r, { badge: BADGE.GREY, badge_text: 'Stale' });
+    if (v === 'clash') Object.assign(r, { badge: BADGE.CONFLICT, badge_text: 'Conflict' });
+    add(e.id, progress(r, e));
+  } };
+  if (D.tab === 0) {
+    add(FOLDER, row('This folder', FOLDER_PATH, D.running === FOLDER ? BADGE.ACTIVE : BADGE.NONE, D.running === FOLDER ? 'Active' : '',
+      D.chosen === FOLDER ? ACT.RADIO_ON : ACT.RADIO));
+    if (D.chosen === FOLDER) mutatorsOf(FOLDER);
+  }
+  for (const e of D.mods) {
+    if (e.mutator) continue;
+    if (D.tab === 0 && have(e)) {
+      const r = row(e.name, `Version ${e.ready ? e.version : e.installed}`, BADGE.NONE, '', D.chosen === e.id ? ACT.RADIO_ON : ACT.RADIO);
+      if (D.running === e.id) Object.assign(r, { badge: BADGE.ACTIVE, badge_text: 'Active' });
+      else if (hasUpdate(e)) Object.assign(r, { badge: BADGE.UPDATE, badge_text: 'Update' });
+      add(e.id, progress(r, e));
+      if (D.chosen === e.id) mutatorsOf(e.id);
+    } else if (D.tab === 1 && !have(e) && e.offered) add(e.id, progress(row(e.name, `Version ${e.version}`, BADGE.NONE, '', ACT.INSTALL), e));
+    else if (D.tab === 2 && hasUpdate(e)) add(e.id, progress(row(e.name, `${e.installed}, now ${e.version}`, BADGE.UPDATE, 'Update', ACT.UPDATE), e));
+  }
+  for (const e of D.mods) {
+    if (!e.mutator) continue;
+    if (D.tab === 1 && !have(e) && e.offered && e.base === D.chosen) add(e.id, progress(row(e.name, `For ${dname(e.base)}`, BADGE.NONE, '', ACT.INSTALL), e));
+    else if (D.tab === 2 && hasUpdate(e)) add(e.id, progress(row(e.name, `${e.installed}, now ${e.version}`, BADGE.UPDATE, 'Update', ACT.UPDATE), e));
+    else if (D.tab === 2 && have(e) && e.stale) add(e.id, progress(row(e.name, `Needs an update for ${dname(e.base)}`, BADGE.GREY, 'Stale', ACT.NONE), e));
+  }
+  return { rows, mods };
+}
+/* a mod's play options, as its catalog entry decides them; this folder's only while it runs */
+function demoOpts(m) {
+  if (m === FOLDER) return D.running === FOLDER ? PLAY : [];
+  const e = dm(m); if (e.mutator) return [];
+  const r = e.opts.resource_snapping, q = e.opts.quick_build;
+  return [opt('Resource snapping radius', String(r.allowed ? r.default : 0), r.allowed ? {} : { locked: 1, reason: r.reason }),
+          opt('Quick Build', q.allowed && q.default ? 'On' : 'Off', q.allowed ? {} : { locked: 1, reason: q.reason })];
+}
+let DEMO_ROWS = [];
+function demoPage() {
+  const { rows, mods } = demoRows(), m = D.sel[D.tab];
+  DEMO_ROWS = mods;
+  const p = { tab: D.tab, row: rows, selected: mods.indexOf(m), opt: [], note: '',
+    updates: D.mods.filter(e => hasUpdate(e) || (e.mutator && have(e) && e.stale)).length,
+    empty: rows.length ? '' : D.tab === 1 ? 'Every mod Impure offers is installed.' : D.tab === 2 ? 'Every installed mod is up to date.' : '' };
+  if (p.selected < 0) p.note = D.note;
+  else if (m === FOLDER) Object.assign(p, { title: 'This folder', meta: FOLDER_PATH, summary: 'The game as this folder holds it, with whatever you have installed in it.' });
+  else {
+    const e = dm(m);
+    Object.assign(p, { title: e.name, meta: `${e.author}, version ${e.version}`, summary: e.summary });
+    if (e.show) p.show = e.show;
+    if (e.failed) p.note = e.failed; else if (e.ready) p.note = 'Installed. It takes effect when the game next starts.';
+    if (e.mutator && !e.failed) { const [v, why] = verdict(e); if (v !== 'ok') p.note = why; }
+  }
+  if (p.selected >= 0) { if (D.note) p.note = D.note; p.opt = demoOpts(m); }
+  if (D.tab === 2 && !busy() && D.mods.some(hasUpdate)) p.update_all = 1;
+  if (!busy()) {
+    if (D.chosen !== D.running) p.confirm = `Restart with ${dname(D.chosen)}`;
+    else if (D.mutChanged || (D.running !== FOLDER && dm(D.running).ready)) p.confirm = 'Restart to apply';
+  }
+  return p;
+}
+/* an install pretends to download, check and unpack, a tick a tenth of a second; the queue runs one at a time */
+let PUMP = 0;
+function queueInstall(id) {
+  const e = dm(id);
+  if (D.active === id || D.queue.includes(id)) return;
+  e.failed = '';
+  D.queue.push(id);
+  if (!PUMP) PUMP = setInterval(tick, 100);
+}
+function tick() {
+  if (!D.active) {
+    if (!D.queue.length) { clearInterval(PUMP); PUMP = 0; return render(); }
+    D.active = D.queue.shift(); D.phase = 'download'; D.done = 0; D.total = 40;
+  }
+  const e = dm(D.active);
+  D.done++;
+  if (D.phase === 'download' && D.done >= D.total) {
+    if (D.failNext) { D.failNext = false; $('#fail').checked = false; e.failed = NOT_INSTALLED_NOTE; D.active = null; }
+    else { D.phase = 'check'; D.done = 0; D.total = 0; }
+  } else if (D.phase === 'check' && D.done > 8) { D.phase = 'unpack'; D.done = 0; }
+  else if (D.phase === 'unpack' && D.done > 12) { e.ready = true; D.active = null; }
+  render();
+}
+function demoAct(key) {
+  const [k, n] = key.split(':'), i = +n;
+  if (k === 'tab') { D.tab = i; D.note = ''; for (const s of ['#list', '#detail']) $(s).scrollTop = 0; }
+  else if (k === 'row') { D.sel[D.tab] = DEMO_ROWS[i]; D.note = ''; }
+  else if (k === 'act') {
+    const m = DEMO_ROWS[i]; D.sel[D.tab] = m; D.note = '';
+    if (D.tab !== 0) queueInstall(m);
+    else if (m !== FOLDER && dm(m).mutator) { const e = dm(m); e.on = !e.on; if (e.base === D.running) D.mutChanged = true; }
+    else D.chosen = m;
+  }
+  else if (k === 'updateall') D.mods.filter(hasUpdate).forEach(e => queueInstall(e.id));
+  else if (k === 'confirm') { const c = demoPage().confirm; if (c) restart(c); }
+  else if (k === 'back' || k === 'close') D.screen = 'menu';
+  else if (k === 'open') { D.screen = 'open'; D.tab = 0; D.sel = [D.chosen, null, null]; }
+  render();
+}
+/* Confirm: the game saves the choice, starts itself again on it and comes back to its main menu */
+function restart(label) {
+  D.screen = 'restarting'; $('#menu .mm').textContent = `${label.replace(/^Restart/, 'Restarting')}...`; render();
+  setTimeout(() => {
+    D.running = D.chosen; D.mutChanged = false; D.note = '';
+    for (const e of D.mods) if (e.ready) { e.installed = e.version; e.ready = false; }
+    D.screen = 'menu'; render();
+  }, 1800);
+}
+demoReset();
 
 /* ---- the state, from the URL ---- */
 const RES = [...$('#res').options].map(o => o.value);
-const S = { res: '1920x1080', state: 'manage', held: '' };
+const S = { res: '1920x1080', state: 'demo', held: '' };
 { const q = new URLSearchParams(location.search);
   if (RES.includes(q.get('res'))) S.res = q.get('res');
   if (q.get('state') in STATES) S.state = q.get('state');
   if (q.get('held')) S.held = q.get('held'); }
-const P = () => page(STATES[S.state][1]);
+const P = () => page(S.state === 'demo' ? demoPage() : STATES[S.state][1]);
 function syncURL() {
   const q = new URLSearchParams({ res: S.res, state: S.state });
   if (S.held) q.set('held', S.held);
@@ -230,17 +387,25 @@ function foot(p) {
     + `<button class="fb${p.update_all ? '' : ' right'}${key ? on(key, p) : ''}" ${key ? `data-key="${key}"` : 'disabled'} data-part="button">${esc(p.confirm || 'Confirm')}</button>`;
 }
 
+/* each part's markup replaced only when it changes, so a held control and a scroll survive a demo's progress ticks */
+const put = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
 function render() {
   const p = P();
   p.held = S.held;
+  const demo = S.state === 'demo';
+  document.body.classList.toggle('demo', demo);
+  $('#win').hidden = demo && D.screen !== 'open';
+  $('#menu').hidden = !demo || D.screen === 'open';
+  if (demo) { $('#menu .run').textContent = `Running: ${dname(D.running)}`; $('#menu').classList.toggle('restarting', D.screen === 'restarting'); }
   $('#wx').classList.toggle('on', p.held === 'close');
-  $('#tabs').innerHTML = tabs(p);
+  $('#menu .mb').classList.toggle('on', p.held === 'open');
+  put($('#tabs'), tabs(p));
   const list = $('#list');
   list.classList.toggle('none', !p.row.length);
-  list.innerHTML = p.row.length ? p.row.map((r, i) => listRow(r, i, p)).join('') : (p.empty ? `<div class="empty">${esc(p.empty)}</div>` : '');
-  $('#detail').innerHTML = detail(p);
+  put(list, p.row.length ? p.row.map((r, i) => listRow(r, i, p)).join('') : (p.empty ? `<div class="empty">${esc(p.empty)}</div>` : ''));
+  put($('#detail'), detail(p));
   fitBackdrops();
-  $('#foot').innerHTML = foot(p);
+  put($('#foot'), foot(p));
 }
 
 /* ---- text: the elements of each text role (uikit.js roleStyles) ---- */
@@ -259,6 +424,20 @@ $('#state').value = S.state; $('#state').onchange = e => { S.state = e.target.va
 $('#res').value = S.res; $('#res').onchange = e => { S.res = e.target.value; layout(); syncURL(); };
 $('#held').value = S.held; $('#held').onchange = e => { S.held = e.target.value.trim(); render(); syncURL(); };
 frame.addEventListener('click', e => { const k = e.target.closest('[data-key]'); $('#last').textContent = k ? `clicked ${k.dataset.key}` : ''; });
+/* the demo: a press holds its control down, and the release on the same control acts, as the game's input does (press, act) */
+const keyAt = e => document.elementFromPoint(e.clientX, e.clientY)?.closest('#frame [data-key]')?.dataset.key || '';
+frame.addEventListener('pointerdown', e => {
+  if (S.state !== 'demo' || e.button !== 0) return;
+  const k = keyAt(e); if (!k || k.startsWith('link:')) return;
+  S.held = k; render();
+});
+window.addEventListener('pointerup', e => {
+  if (S.state !== 'demo' || !S.held) return;
+  const k = S.held; S.held = '';
+  if (keyAt(e) === k) demoAct(k); else render();
+});
+$('#fail').onchange = e => { D.failNext = e.target.checked; };
+$('#reset').onclick = () => { clearInterval(PUMP); PUMP = 0; demoReset(); $('#fail').checked = false; render(); };
 window.addEventListener('resize', layout);
 
 layout();

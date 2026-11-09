@@ -258,6 +258,12 @@ after a crash, so it may still make one.
 runs it after fitting. A painted part of the same name replaces one with no code change. It also makes the showcase's pictures parts, from a mod's own art filed under `art/mods/` by its id (`logos/`, `banners/`, `backdrops/`): a logo and a banner as filed, a backdrop darkened from its left, where the head's logo and text lie over it.
 
 
+**The mockup** (`tools/mods/mockup/`, served by `tools/hudart/serve.py`) opens on a live demo: the game's model of the screen (`build_rows`,
+`build_pane`, `build_footer` and `act` of `tagpu_modsui.c`) played in the page, with the catalog's two hosted mods and four made-up
+mutators. Every control holds down while pressed and acts on its release; an install pretends to download, check and unpack, a
+header switch makes the next download fail, Confirm restarts into a main menu whose Mods button opens the screen again, and nothing
+is downloaded. Its other states are the fixed pages the check below reads. A change to the screen's behaviour is made in both.
+
 `tools/mods/modslaycheck.py` pairs the layout with `tools/mods/mockup/`, every part, control, text line and baseline at five screens and 63 cases, both showcases among them (`--only <word>` runs the cases whose state holds it); `--check-only` is the check the DLL runs at the load: the fullest page, each array at its
 longest, builds whole. `tools/mods/modsscreen.py` plays the screen in the game on a private display, and `tools/mods/modmp.py` plays the fingerprint's two-player cases. With no GPU to use, `--software` runs it on llvmpipe with the restorer off and only that driver loaded, since the screen's pass takes about 70 MB there and the loader's other drivers about 240 MB. `flow` clicks the tabs, sees the pane take no click but a showcase's link, finds ProTA's showcase whole from the catalog and its website's click logged by the test launch, scrolls it with the wheel, Install against a catalog that names no place and then a local server, Update and Confirm, and sees the game
 restart on the chosen mod with the update swapped in and an archive an older build's `hide.` key names still mounted, and back. `real` does part of it by hardware events in a window larger than the shell, which is the only way the drawn cursor and the messages are run. `boxes` is both refusals,
