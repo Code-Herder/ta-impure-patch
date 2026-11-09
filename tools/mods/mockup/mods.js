@@ -23,7 +23,7 @@ const opt = (label, value, more = {}) => ({ label, value, reason: '', locked: 0,
    (tagpu_modsui.c build_rows). */
 const MUT_EMPTY = ['No mutator is installed for the selected mod.', 'No mutator is offered for the selected mod.', 'Every installed mutator is up to date.'];
 const page = more => ({ tab: 0, updates: 0, selected: -1, row: [], nmods: (more.row || []).length, empty: '', mutempty: MUT_EMPTY[more.tab || 0],
-  title: '', meta: '', summary: '', note: '', opt: [], held: '', confirm: '', update_all: 0, ...more });
+  title: '', meta: '', summary: '', note: '', opt: [], held: '', update_all: 0, ...more });
 
 const SHORT = 'Total Mayhem rebalances every unit of both sides and adds several hundred of its own, from cheap scouts to walking fortresses.';
 const LONG = SHORT + ' Economies run larger and battles run longer than the original game allows, so a skirmish that took half an hour can '
@@ -76,7 +76,6 @@ const SCROLLS = {
   row: [row('Total Mayhem', 'Version 8.1', BADGE.NONE, '', ACT.NONE)],
   title: 'Total Mayhem', meta: 'By its authors', summary: LONG, note: 'Confirm restarts the game with this mod.',
   opt: [opt('Resource snapping radius', '3'), opt('Quick Build', 'Off', { locked: 1, reason: 'This mod does not allow it.' })],
-  confirm: 'Apply Changes',
 };
 /* ---- the showcase look: a mod's own pictures, its authors, its website and its text, for the mods that have one ----
    The text is the catalog's (mods/<id>.json `show`, carried into mods/catalog.json by tools/modpack/modpack.py), as the game
@@ -105,7 +104,7 @@ const fullest = (broken, locked) => ({
   row: Array.from({ length: 16 }, (_, i) => row(W(47, broken), W(47, broken), 1 + i % 4, W(15, broken), 1 + i % 5, 500)),
   /* every row a mutator with the mods' line at its longest, or all locked every row a mod with the mutators' */
   nmods: locked ? 16 : 0, empty: W(119, broken), mutempty: W(119, broken),
-  title: W(47, broken), meta: W(119, broken), summary: W(399, broken), note: W(199, broken), confirm: W(47, broken),
+  title: W(47, broken), meta: W(119, broken), summary: W(399, broken), note: W(199, broken),
   opt: Array.from({ length: 8 }, () => opt(W(47, broken), W(15, broken), { reason: W(119, broken), locked: +locked })),
 });
 const STATES = {
@@ -146,9 +145,9 @@ function demoReset(kind = D.folderKind || 'retail') {
   /* a folder that is Total Mayhem takes Mayhem's mutators, and no managed copy of it is installed beside it */
   const mbase = kind === 'mayhem' ? FOLDER : 'mayhem';
   const mut = (id, name, version, summary, more) => ({ id, name, author: 'Its author', version, summary, mutator: true, base: mbase,
-    offered: true, installed: '', ready: false, failed: '', on: false, files: [], ...more });
+    offered: true, installed: '', ready: false, failed: '', on: false, files: [], ...more, started: !!more?.on });
   Object.assign(D, {
-    folderKind: kind, folder: folderAs(kind), running: FOLDER, chosen: FOLDER, tab: 0, sel: [FOLDER, null, null], note: '', mutChanged: false,
+    folderKind: kind, folder: folderAs(kind), running: FOLDER, chosen: FOLDER, tab: 0, sel: [FOLDER, null, null], note: '',
     queue: [], active: null, phase: '', done: 0, total: 0, failNext: false, screen: 'open',
     mods: [{ ...mod('mayhem'), installed: kind === 'mayhem' ? '' : '11.2.0' }, mod('prota'),
       mut('skins', 'Commander skins', '1.2', 'New paint for both commanders.', { installed: '1.2', on: true, files: ['objects3d\\armcom.3do'] }),
@@ -232,14 +231,12 @@ function demoPage() {
     Object.assign(p, { title: e.name, meta: `${e.author}, version ${e.version}`, summary: e.summary });
     if (e.show) p.show = e.show;
     if (e.failed) p.note = e.failed; else if (e.ready) p.note = 'Installed. It takes effect when the game next starts.';
-    if (e.mutator && !e.failed) { const [v, why] = verdict(e); if (v !== 'ok') p.note = why; }
+    /* a mutator switched for the mod that runs waits for the game's next start, as an installed update does */
+    if (e.mutator && !e.failed) { const [v, why] = verdict(e); p.note = v !== 'ok' ? why
+      : e.base === D.running && e.on !== e.started ? 'It takes effect when the game next starts.' : p.note; }
   }
   if (p.selected >= 0) { if (D.note) p.note = D.note; p.opt = demoOpts(m); }
   if (D.tab === 2 && !busy() && D.mods.some(hasUpdate)) p.update_all = 1;
-  if (!busy()) {
-    /* switching mods is a row's Activate; the footer applies what changed for the mod that runs */
-    if (D.mutChanged || (D.running !== FOLDER && dm(D.running).ready)) p.confirm = 'Apply Changes';
-  }
   return p;
 }
 /* an install pretends to download, check and unpack, a tick a tenth of a second; the queue runs one at a time */
@@ -277,22 +274,21 @@ function demoAct(key) {
     const m = DEMO_ROWS[i]; D.sel[D.tab] = m; D.note = '';
     if (D.tab !== 0) queueInstall(m);
     else if (m === FOLDER || !dm(m).mutator) { D.chosen = m; restart(m); return; }
-    else if (m !== FOLDER && dm(m).mutator) { const e = dm(m); e.on = !e.on; if (e.base === D.running) D.mutChanged = true; }
+    else if (m !== FOLDER && dm(m).mutator) { const e = dm(m); e.on = !e.on; }
   }
   else if (k === 'updateall') D.mods.filter(hasUpdate).forEach(e => queueInstall(e.id));
-  else if (k === 'confirm') { if (demoPage().confirm) { restart(D.running); return; } }
   else if (k === 'back' || k === 'close') D.screen = 'menu';
   /* the screen opens on the mod that runs: a mod selected and not applied is forgotten when it closes */
-  else if (k === 'open') { D.screen = 'open'; D.tab = 0; D.chosen = D.running; D.mutChanged = false; D.sel = [D.running, null, null]; }
+  else if (k === 'open') { D.screen = 'open'; D.tab = 0; D.chosen = D.running; D.sel = [D.running, null, null]; }
   render();
 }
-/* Activate, or Apply Changes for the mod that runs: the game saves the choice, starts itself again on mod `m` and comes back
-   to its main menu */
+/* Activate: the game saves the choice, starts itself again on mod `m` and comes back to its main menu */
 function restart(m) {
   D.chosen = m;
   D.screen = 'restarting'; $('#menu .mm').textContent = `Restarting with ${dname(m)}...`; render();
   setTimeout(() => {
-    D.running = m; D.mutChanged = false; D.note = '';
+    D.running = m; D.note = '';
+    for (const e of D.mods) e.started = e.on;
     for (const e of D.mods) if (e.ready) { e.installed = e.version; e.ready = false; }
     D.screen = 'menu'; render();
   }, 1800);
@@ -410,12 +406,8 @@ function detail(p) {
   if (p.opt.length) h += `<div class="hdr">Play options</div>` + p.opt.map(optRow).join('');
   return h;
 }
-function foot(p) {
-  const key = p.confirm ? 'confirm' : '';
-  return button('fb', 'back', 'Back', p)
-    + (p.update_all ? button('fb right', 'updateall', 'Update all', p) : '')
-    + `<button class="fb${p.update_all ? '' : ' right'}${key ? on(key, p) : ''}" ${key ? `data-key="${key}"` : 'disabled'} data-part="button">${esc(p.confirm || 'Apply Changes')}</button>`;
-}
+/* the footer: Back, and on Updates its Update all; a mod starts from its row's Activate */
+const foot = p => button('fb', 'back', 'Back', p) + (p.update_all ? button('fb right', 'updateall', 'Update all', p) : '');
 
 /* each part's markup replaced only when it changes, so a held control and a scroll survive a demo's progress ticks */
 const put = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
