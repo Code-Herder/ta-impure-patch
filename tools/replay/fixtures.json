@@ -181,6 +181,11 @@
    "content": {"run": ["tools/datakeys_fixture.py", "{gamedir}/zzkeys.ufo"], "files": ["zzkeys.ufo"]},
    "end": 1800
   },
+  "rules-share": {
+   "load": "rules-repair.json",
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "share_guard=1"], "files": ["tagpu_rules.on"]},
+   "end": 900
+  },
   "rules-repair": {
    "load": "rules-repair.json",
    "sources": ["tagpu/ddraw/src/tagpu_profiles.c", "tagpu/ddraw/src/tagpu_profiles.h", "tagpu/ddraw/src/tagpu_modcat.c",

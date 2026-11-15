@@ -4517,6 +4517,8 @@ static void __cdecl air_note(const unsigned char* unit)
     LeaveCriticalSection(&s_airLock);
 }
 
+static void __cdecl share_tick(void);   /* the mod's rules: the share guard's held blocks, given in the step */
+
 /* the step's unit tick is about to run (0x4954ED): the pool is every airborne unit now */
 static void __cdecl air_rebuild(void)
 {
@@ -4609,7 +4611,7 @@ static int fix_stacked_air(void)
     *p++ = 0xE9; tagpu_detour_rel(p, 0x0047CFA1); p += 4;
 
     /* the unit tick's call: pushfd; pushad; call tagpu_replay_capture; call tagpu_rec_capture;
-       call air_rebuild; popad; popfd; call 0x48AD30; pushfd; pushad; call tagpu_replay_step;
+       call air_rebuild; call share_tick; popad; popfd; call 0x48AD30; pushfd; pushad; call tagpu_replay_step;
        popad; popfd; ret -- the unit tick takes no argument and returns with a plain `ret`
        (0x48B080), and the site pushes nothing before its call, so calling it from here is the
        site's own call; every register the step after it uses (ebx, the loop's count) is kept.
@@ -4625,13 +4627,15 @@ static int fix_stacked_air(void)
        recording the capture records nothing, and the replay's step runs after the unit tick: it
        writes the world the recording machine's unit tick left, so the rest of the iteration --
        the players phase's sight stamps above all -- reads what it read there (tagpu_replay.c),
-       and air_rebuild derives the next pool from the units it wrote. */
+       and air_rebuild derives the next pool from the units it wrote. share_tick (the mod's rules, the share
+       guard) then gives the held structures that are due, at the start of the unit tick's phase. */
     p = k;
     *p++ = 0x9C;
     *p++ = 0x60;
     *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)tagpu_replay_capture); p += 4;
     *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)tagpu_rec_capture); p += 4;
     *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)air_rebuild); p += 4;
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)share_tick); p += 4;
     *p++ = 0x61;
     *p++ = 0x9D;
     *p++ = 0xE8; tagpu_detour_rel(p, 0x0048AD30); p += 4;
@@ -9538,6 +9542,7 @@ SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair");
 
 static MODGAME s_rules;
 SIM_VAR(s_rules, SIM_STATE);
+static void share_level(unsigned int n);
 
 /* PROPORTIONAL REPAIR (rule proportional_repair). 0x41BD10, `int __stdcall heal(Unit* repairer, Unit* target, float t)`,
    is every repair: its five callers are the order handlers SelfRepair 0x402518, RepairUnit 0x40561A, RepairUnitNoMove
@@ -9588,12 +9593,15 @@ SIM_VAR(s_healImage, SIM_INSTALL);
 
 static struct { unsigned int heals, carried, uncarried; } s_rulesDiag;
 SIM_VAR(s_rulesDiag, SIM_PRIVATE);
+static struct { unsigned int now, held, late; } s_shareDiag;   /* structures given at once, held, given late */
+SIM_VAR(s_shareDiag, SIM_PRIVATE);
 
 static void rules_level(unsigned int n)
 {
     tagpu_profiles_game_any(&s_rules);
     if (s_heal) memset(s_heal, 0, HEAL_ROWS * sizeof *s_heal);
     s_healRows = n < HEAL_ROWS ? n : HEAL_ROWS;
+    share_level(n);
     tagpu_logf("rules: this level plays by proportional_repair=%d share_guard=%d air_wrecks_fall=%d offmap_air_margin=%d",
                s_rules.proportional_repair, s_rules.share_guard, s_rules.air_wrecks_fall, s_rules.offmap_air_margin);
 }
@@ -9679,6 +9687,208 @@ static int fix_mod_repair(void)
     return FIX_TABLE;
 }
 
+/* THE SHARE GUARD (rule share_guard). The SHARE dialog's give is metered: at most SHARE_ALLOW structures in any
+   SHARE_WINDOW ticks; a block that would pass it is held whole and given SHARE_WINDOW ticks later. TADR v2026.8.6's
+   ShareGuard rule 1, as TAESC.dll runs it (its rule 2, refusing Escalation's `.take` chat command, has nothing to guard:
+   `.take` is eplayx.dll's, which never runs under Impure).
+
+   THE SITES. GiveSelectUnits 0x4933E0, the SHARE dialog's give (its one caller 0x493673, in the dialog's handler 0x4934B0;
+   SHARE.GUI is opened from the TAB menu of a network game only, 0x4964C8), calls GiveUnit 0x488570(unit, player, NULL)
+   once a selected unit at 0x493486, and frees the selection's list with 0x4B4F20 at 0x49349C, on every path, just before
+   it returns (DISASSEMBLED). share_give takes the first call: a structure (def +0x22F bmcode 0) is held, anything else is
+   given as stock gives it. share_finish takes the second: it frees the list and decides the block. GiveUnit's other
+   callers -- the capture order 0x4046C5 and the network 0x14's receiver 0x45577B -- are not metered.
+
+   THE HELD ROWS. One row a unit slot: the GameTime the unit is due at (0 none, SHARE_PENDING while its block is being
+   built), the type +0xA6, the giver's record index (its +0x96, found among the ten) and the target's, each checked again at the give, so a
+   unit that died, was given or whose slot was reused meanwhile is dropped. A unit held twice keeps the later block.
+   THE WINDOW. SHARE_WIN entries {GameTime, count} of what was given; full, the two oldest merge into one, kept at the
+   newer time, which can only hold a later block longer, never let one through early.
+
+   THE STEP. share_tick runs in the step, before the unit tick (the stub at 0x4954ED, after the recorder's capture), so a
+   held block is given at a GameTime, in slot order, through GiveUnit as the capture order gives in the unit tick: a local
+   target's unit is made by the engine's create 0x485F50 at 0x488700, a remote one's goes as the engine's 0x14.
+   On a level that plays a recording (tagpu_puppet_on) it writes nothing: the recording carries these rows and the gives'
+   creates. A giver whose record is not of type 1 or 2 gives nothing (GiveUnit's own sends assume a local giver).
+   BOUNDS: a slot is checked against SHARE_ROWS, the allocation, and s_shareRows, the level's count; a player record is
+   found from its pointer only when it is one of the ten (base main+0x1B63, stride 0x14B), and a held target index below 10. */
+SIM_FEATURE(mod_rule_share, SIM_PUPPET_OWNER, "rules-share");
+
+#define SHARE_ROWS HEAL_ROWS
+#define SHARE_WINDOW 900u          /* 30 s at 30 ticks a second */
+#define SHARE_ALLOW 10u
+#define SHARE_WIN 64u
+#define SHARE_PENDING 0xFFFFFFFFu
+#define GIVE_UNIT ((void (__stdcall*)(char* unit, char* player, void* msg))0x00488570)
+#define LIST_FREE ((void (__cdecl*)(void* list))0x004B4F20)
+#define CHAT_LINE ((void (__stdcall*)(const char* text, int flags, int unit, int row))0x00463CA0)
+#define PLAYER_BASE 0x1B63u
+#define PLAYER_STRIDE 0x14Bu
+
+typedef struct SHAREROW {
+    unsigned int   due;
+    unsigned short type;
+    unsigned char  owner, target;
+} SHAREROW;
+/* LIFETIME: allocated once at install for the build's most slots, never freed */
+static SHAREROW* s_share;
+static unsigned s_shareRows, s_shareHeld, s_sharePending;
+SIM_HEAP(s_share, SIM_STATE, SIM_ID_UNIT_SLOT, sizeof(SHAREROW), s_shareRows, NULL);
+SIM_VAR(s_shareRows, SIM_STATE);
+SIM_VAR(s_shareHeld, SIM_STATE);
+SIM_VAR(s_sharePending, SIM_STATE);
+static struct { unsigned int tick, count; } s_shareWin[SHARE_WIN];
+static unsigned s_shareWinN;
+SIM_VAR(s_shareWin, SIM_STATE);
+SIM_VAR(s_shareWinN, SIM_STATE);
+
+static void share_level(unsigned int n)
+{
+    if (s_share) memset(s_share, 0, SHARE_ROWS * sizeof *s_share);
+    s_shareRows = n < SHARE_ROWS ? n : SHARE_ROWS;
+    s_shareHeld = s_sharePending = s_shareWinN = 0;
+}
+
+static char* share_main(void) { return *(char* const*)0x00511DE8; }
+static unsigned int share_now(void) { return *(const unsigned int*)(share_main() + 0x38A47); }
+
+/* the record index of a player pointer, or -1 when it is not one of the ten */
+static int share_player(const char* player)
+{
+    size_t off;
+    if (!player || player < share_main() + PLAYER_BASE) return -1;
+    off = (size_t)(player - (share_main() + PLAYER_BASE));
+    if (off % PLAYER_STRIDE || off / PLAYER_STRIDE >= 10) return -1;
+    return (int)(off / PLAYER_STRIDE);
+}
+
+static char* share_record(unsigned k) { return share_main() + PLAYER_BASE + k * PLAYER_STRIDE; }
+
+static unsigned share_slot(const char* unit)
+{
+    const char* begin = *(char* const*)(share_main() + 0x14357);
+    size_t off;
+    if (!begin || unit < begin) return 0;
+    off = (size_t)(unit - begin);
+    if (off % DMG_UNIT_STRIDE) return 0;
+    off /= DMG_UNIT_STRIDE;
+    return off < s_shareRows && off < SHARE_ROWS ? (unsigned)off : 0;
+}
+
+static void share_window_prune(unsigned int now)
+{
+    unsigned i, k = 0;
+    for (i = 0; i < s_shareWinN; i++)
+        if (now - s_shareWin[i].tick < SHARE_WINDOW && s_shareWin[i].tick <= now) s_shareWin[k++] = s_shareWin[i];
+    s_shareWinN = k;
+}
+
+static void share_window_add(unsigned int now, unsigned int count)
+{
+    if (!count) return;
+    if (s_shareWinN == SHARE_WIN) {
+        s_shareWin[1].count += s_shareWin[0].count;
+        memmove(&s_shareWin[0], &s_shareWin[1], (SHARE_WIN - 1) * sizeof s_shareWin[0]);
+        s_shareWinN--;
+    }
+    s_shareWin[s_shareWinN].tick = now;
+    s_shareWin[s_shareWinN].count = count;
+    s_shareWinN++;
+}
+
+/* give one held row's unit now, when it is still the unit that was held: 1 if given */
+static int share_release(unsigned slot)
+{
+    SHAREROW* row = &s_share[slot];
+    char* unit = *(char* const*)(share_main() + 0x14357) + (size_t)slot * DMG_UNIT_STRIDE;
+    unsigned int st = *(const unsigned int*)(unit + 0x110);
+    char* giver;
+    int given = 0;
+    if (row->target < 10 && row->owner < 10 &&
+        *(const unsigned short*)(unit + 0xA6) == row->type && share_player(*(char* const*)(unit + 0x96)) == row->owner &&
+        (st & 0x10000000u) && !(st & 0x4000u) && *(const int*)share_record(row->target)) {
+        giver = share_record(row->owner);
+        if (giver[0x73] == 1 || giver[0x73] == 2) {
+            GIVE_UNIT(unit, share_record(row->target), NULL);
+            given = 1;
+        }
+    }
+    row->due = 0;
+    s_shareHeld--;
+    return given;
+}
+
+static void __stdcall share_give(char* unit, char* player, void* msg)
+{
+    const char* def;
+    unsigned slot;
+    int k, g;
+    if (!s_rules.share_guard || !s_share || tagpu_puppet_on()) { GIVE_UNIT(unit, player, msg); return; }
+    def = *(const char* const*)(unit + 0x92);
+    slot = share_slot(unit);
+    k = share_player(player);
+    g = share_player(*(char* const*)(unit + 0x96));
+    if (!def || def[0x22F] != 0 || !slot || k < 0 || g < 0) { GIVE_UNIT(unit, player, msg); return; }
+    if (s_share[slot].due == SHARE_PENDING) return;
+    if (!s_share[slot].due) s_shareHeld++;
+    s_share[slot].due = SHARE_PENDING;
+    s_share[slot].type = *(const unsigned short*)(unit + 0xA6);
+    s_share[slot].owner = (unsigned char)g;
+    s_share[slot].target = (unsigned char)k;
+    s_sharePending++;
+}
+
+static void __cdecl share_finish(void* list)
+{
+    unsigned int now, sum = 0, given = 0, n = s_sharePending, i;
+    LIST_FREE(list);
+    if (!n || !s_share) return;
+    s_sharePending = 0;
+    now = share_now();
+    share_window_prune(now);
+    for (i = 0; i < s_shareWinN; i++) sum += s_shareWin[i].count;
+    if (sum + n <= SHARE_ALLOW) {
+        for (i = 1; i < s_shareRows && i < SHARE_ROWS; i++)
+            if (s_share[i].due == SHARE_PENDING) given += (unsigned)share_release(i);
+        share_window_add(now, given);
+        s_shareDiag.now += given;
+    } else {
+        char line[96];
+        for (i = 1; i < s_shareRows && i < SHARE_ROWS; i++)
+            if (s_share[i].due == SHARE_PENDING) s_share[i].due = now + SHARE_WINDOW;
+        _snprintf(line, sizeof line, "Sharing %u structures - transfer will complete in %u seconds.", n, SHARE_WINDOW / 30u);
+        line[sizeof line - 1] = 0;
+        CHAT_LINE(line, 1, 0, 10);
+        s_shareDiag.held += n;
+    }
+}
+
+static void __cdecl share_tick(void)
+{
+    unsigned int now, given = 0, i;
+    if (!s_shareHeld || !s_share || tagpu_puppet_on()) return;
+    now = share_now();
+    share_window_prune(now);
+    for (i = 1; i < s_shareRows && i < SHARE_ROWS && s_shareHeld; i++)
+        if (s_share[i].due && s_share[i].due != SHARE_PENDING && s_share[i].due <= now)
+            given += (unsigned)share_release(i);
+    share_window_add(now, given);
+    s_shareDiag.late += given;
+}
+
+static int fix_mod_share(void)
+{
+    static const unsigned char give[5] = { 0xE8, 0xE5, 0x50, 0xFF, 0xFF };   /* call 0x488570 */
+    static const unsigned char done[5] = { 0xE8, 0x7F, 0x1A, 0x02, 0x00 };   /* call 0x4B4F20 */
+    if (!s_share) s_share = (SHAREROW*)SIM_ALLOC(s_share, SHARE_ROWS * sizeof *s_share);
+    if (!s_share) { lim_no_stub(); return FIX_TABLE; }
+    lim_branch(0x00493486, sizeof give, give, 0xE8, (unsigned int)(size_t)share_give,
+               "rules: the share guard takes the SHARE dialog's give (0x493486)");
+    lim_branch(0x0049349C, sizeof done, done, 0xE8, (unsigned int)(size_t)share_finish,
+               "rules: the share guard decides the block where the dialog's give frees its list (0x49349C)");
+    return FIX_TABLE;
+}
+
 SIM_FEATURE(engine_defects, SIM_PUPPET_RUNS, "battle");
 
 static void patch_engine_defects(void)
@@ -9724,6 +9934,7 @@ static void patch_engine_defects(void)
     int mmpic = fix_map_picture();
     int unp  = fix_load_unpaused();
     int heal = fix_mod_repair();
+    int share = fix_mod_share();
     char b[2048], fn[LOS_NFN * 9 + 1];
     int k;
 
@@ -9848,9 +10059,11 @@ static void patch_engine_defects(void)
     plog(b);
 
     _snprintf(b, sizeof b,
-              "enginefix: the mod's rules, each by the level's latch: proportional repair (0x41BD10) %s. "
-              "Heals counted at 0x%08X (carried, uncarried after it)",
-              fix_state(heal), (unsigned int)(size_t)&s_rulesDiag.heals);
+              "enginefix: the mod's rules, each by the level's latch: proportional repair (0x41BD10) %s; "
+              "the share guard (0x493486 0x49349C; given in the step at 0x4954ED) %s. "
+              "Heals counted at 0x%08X (carried, uncarried after it); structures shared at 0x%08X (held, given late after it)",
+              fix_state(heal), fix_state(share), (unsigned int)(size_t)&s_rulesDiag.heals,
+              (unsigned int)(size_t)&s_shareDiag.now);
     b[sizeof b - 1] = 0;
     plog(b);
 
