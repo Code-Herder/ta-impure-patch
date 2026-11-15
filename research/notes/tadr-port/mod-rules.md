@@ -36,8 +36,8 @@ exe, never TADR's. The module as it stands: [the mod's rules](../modules/mod-rul
 
 | # | what | state |
 |---|---|---|
-| 1 | the plumbing: catalog key, `MODGAME`, profile layer and lever, the level's latch, the exe hash | built |
-| 2 | `proportional_repair`: `0x41BD10` replaced, carries per repairer and target; test group `rules-repair` | built, measured |
+| 1 | the plumbing: catalog key, `MODGAME`, profile layer and lever, the level's latch, the exe hash | landed on the branch (5ccfcc8b, reviewed) |
+| 2 | `proportional_repair`: `0x41BD10` replaced, carries per repairer and target; test group `rules-repair` | landed on the branch (5ccfcc8b, reviewed), measured |
 | 3 | `share_guard`: TADR's structure rate limit (the `.take` half has nothing to guard under Impure, whose console has no `.take`) | |
 | 4 | `air_wrecks_fall`: an aircraft's wreck falls to the ground (`0x486439`) | |
 | 5 | `offmap_air_margin`: anti-air reaches aircraft that far past the map's edge (`0x465AFD`, `0x49BD88`, `0x49A12C`, beside B1/B2's edge fixes) | |
