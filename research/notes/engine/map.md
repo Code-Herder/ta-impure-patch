@@ -189,8 +189,9 @@ destructor calls it only when the death record's corpse level, `+0xA`'s low nibb
 (`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`), and spawns through `0x423C50`
 (`0x4863F9`, `0x486434`). **Its two spawns**: over water (the ground `0x485070` of `+0x6A` at or
 below the sea byte `main+0x1427F`, `0x4863E9`) the call at `0x4863F9`, after which a returned
-record gets the sinking velocity `+0x18 = -0x2CCC`, `+0x1C = 0` unless the def's `+0x241` has
-`0x1000000` (`0x486404..0x48641D`); over land the call at `0x486434`, after which nothing is
+record gets the sinking velocity `+0x18 = -0x2CCC`, `+0x1C = 0` unless the unit type's `+0x241`
+has `0x1000000` (`0x486404..0x48641D`), and its third argument is zeroed (`0x486420`), so a sinking
+wreck never smokes; over land the call at `0x486434`, after which nothing is
 written. Both reach `0x486439` (from `0x486402`, `0x486424` and the fall-through), which runs the
 smoke `0x472630` when the third argument is set. The spawn never writes a record's velocity
 `+0x14..+0x1C`, so a land wreck's is whatever the record's last tenant left, zero for a fresh one;
@@ -198,8 +199,12 @@ the feature tick moves a 3DO record (def `+0xFE` bit 0 clear) by its velocity an
 velocity is all zero (`0x424214..0x42422A`, `0x4242B8`), so a wreck made in the air over land stays
 there. MEASURED 2026-11-14: stock content makes none — a crashing aircraft dies on the ground, and a
 transport's cargo, a scout given a corpse and self-destructed at height 247, and a flying unit with
-ARMPW's death script made no land-path spawn at all (Impure's counter on `0x486434`); eight ARMPW
-killed on flat ground made land spawns at or below the ground. Impure's rule `air_wrecks_fall` takes
+ARMPW's death script made no land-path spawn at all (Impure's counter on `0x486434`); a fight of
+eight ARMPW and a CORLLT on flat ground made two land spawns (an ARMPW's, the tower's), both at or
+below the ground. A ground unit's altitude is the mean of its footprint's corner heights
+(`0x48A763..0x48A797`), a hovercraft's with a wave on it, so on uneven ground a ground wreck can
+stand above `0x485070`'s height, which interpolates corner bytes `+4`, while the tick lands a wreck
+on `0x485140`, the midpoint of the cell's bytes `+5`/`+6` (`0x4851A0..0x4851A8`). Impure's rule `air_wrecks_fall` takes
 `0x486434` ([mod rules](../modules/mod-rules.html)). A multiplayer demo recording carries that call as the root `FR_CORPSE`
 with exactly those fields (`tagpu_recorder.c`, `root_args`), and a playing makes it through
 `0x486360` on a stack record holding them, while the host's own destructor runs with the nibble

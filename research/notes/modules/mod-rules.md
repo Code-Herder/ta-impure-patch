@@ -122,24 +122,31 @@ peers showed the same owner for every slot.
 
 The corpse helper `0x486360` spawns a land wreck through `0x486434` and gives it no velocity, and
 the feature tick settles a wreck with none where it is ([map](../engine/map.html), the corpse
-helper). With the rule on, `wreck_land` takes that call: after the spawn, a 3DO wreck (def `+0xFE`
-bit 0 clear, the def index bounded by NumFeatureDefs `main+0x14253`) whose velocity is all zero and
-whose `+0x0C` is above the ground under it (`0x485070` of its own position, as TADR tests, that
-ground above the sea byte) gets `+0x18 = -1`, so the tick keeps it and its gravity brings it down
-to its own ground test `0x485140`. TADR's AirCorpseFall (its dev branch, in no Escalation release),
+helper). With the rule on, `wreck_land` takes that call: after the spawn, the wreck of a unit
+that can fly (its type's `+0x241` bit `0x800`), a 3DO wreck (def `+0xFE` bit 0 clear, the def index
+bounded by NumFeatureDefs `main+0x14253`) whose velocity is all zero and whose `+0x0C` is above the
+ground under it by both of the engine's measures — `0x485070` of its own position, as TADR tests
+(that ground above the sea byte), and `0x485140`, the tick's own — gets `+0x18 = -1`, so the tick
+keeps it and its gravity brings it down to `0x485140`'s ground. A ground unit's wreck is never
+given a fall: its altitude is the mean of its footprint's corners, a hovercraft's with a wave on it,
+so it can stand above one measure and below the other, and a fall there would be the tick snapping
+it up. TADR tests the height alone. TADR's AirCorpseFall (its dev branch, in no Escalation release),
 taken on the land path's call alone rather than at the join of all three paths. The replay makes a
 recording's corpses by calling `0x486360`, so it runs on a puppet too, by the recorded rules:
 `SIM_FEATURE(mod_rule_wreck, SIM_PUPPET_RUNS, "rules-wreck")`.
 
 MEASURED on `scenarios/rules-wreck.json` with the rule on, 2026-11-14: the site is in the table,
-it takes the land spawns (two seen), and it gives the ground wrecks no fall (`kicked` 0).
+it takes the land spawns (two, an ARMPW's and the CORLLT's), and it gives them no fall (`kicked`
+0).
 
 ## Gaps
 
 - **The fall itself is not measured.** Stock content makes no wreck in the air: a crashing
   aircraft dies on the ground, and a transport's cargo and two synthetic flyers (one
   self-destructed at height 247) made no land-path spawn. The case is a mod's own aircraft whose
-  death leaves a corpse in the air; the rule is off for every mod until one ships it.
+  death leaves a corpse in the air; the rule is off for every mod until one ships it. So no replay
+  test group runs the line that writes the fall either: `rules-wreck` reaches `wreck_land` and its
+  refusals only.
 - The off-map margin is not built: its key is read and latched, and nothing reads it.
 - The share guard's give is reached only in a network game, and no replay test group plays one
   through the SHARE dialog: `rules-share` (a skirmish) reaches its per-level reset and its step

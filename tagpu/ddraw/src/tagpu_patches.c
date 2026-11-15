@@ -9911,10 +9911,14 @@ static int fix_mod_share(void)
    a flying unit with ARMPW's death script made no land-path wreck at all; ground wrecks sit at or below the ground. The
    case is a mod's own aircraft that leaves a corpse in the air, which TADR's rule was written for.
 
-   The rule takes the land path's call (wreck_land, at 0x486434): after the spawn, a 3DO wreck whose velocity is all zero
-   and whose position +0x0C is above the ground under it (0x485070 of its own +0x08, as TADR tests, and that ground above
-   the sea byte) gets a velocity of -1 in y, so the tick keeps it and its gravity brings it down; the tick's own ground
-   test 0x485140 then lands it. TADR's AirCorpseFall (its dev branch, in no Escalation release), as a call-site redirect
+   The rule takes the land path's call (wreck_land, at 0x486434): after the spawn, the wreck of a unit that can fly (its
+   type's +0x241 bit 0x800, canfly), a 3DO wreck whose velocity is all zero and whose position +0x0C is above the ground
+   under it by both of the engine's measures -- 0x485070 of its own +0x08, as TADR tests (above the sea byte too), and
+   0x485140, the tick's own ground test -- gets a velocity of -1 in y, so the tick keeps it and its gravity brings it down
+   to 0x485140's ground. Not a ground unit's: its altitude is the mean of its footprint's corners (0x48A763..0x48A797), a
+   hovercraft's with a wave on it, so it can stand above 0x485070's height and below 0x485140's, and a fall there would be
+   the tick snapping it up (0x424262). TADR tests the height alone. The pos argument is the dying unit's +0x6A (0x486431:
+   ebp = unit+0x6A), on a stack record in a playing that carries the unit's type +0x92 as the helper reads it (0x486368). TADR's AirCorpseFall (its dev branch, in no Escalation release), as a call-site redirect
    on the land path alone where TADR detours 0x486439, the join of all three paths.
    BOUNDS: the record is the spawn's, NULL tested; its def index +0x2C is checked against NumFeatureDefs main+0x14253,
    which the engine writes only after the def exists (engine/map.md), before def +0xFE is read.
@@ -9924,6 +9928,7 @@ SIM_FEATURE(mod_rule_wreck, SIM_PUPPET_RUNS, "rules-wreck");
 
 #define WRECK_SPAWN ((char* (__stdcall*)(void* cell, int def, void* pos, void* turn, int owner))0x00423C50)
 #define GROUND_AT ((int (__stdcall*)(const void* pos))0x00485070)
+#define GROUND_CELL ((int (__stdcall*)(const void* pos))0x00485140)   /* the feature tick's ground, ret 4 */
 
 static struct { unsigned int kicked, landed; } s_wreckDiag;   /* wrecks given a fall; land-path spawns seen */
 SIM_VAR(s_wreckDiag, SIM_PRIVATE);
@@ -9931,11 +9936,13 @@ SIM_VAR(s_wreckDiag, SIM_PRIVATE);
 static char* __stdcall wreck_land(void* cell, int def, void* pos, void* turn, int owner)
 {
     char* w = WRECK_SPAWN(cell, def, pos, turn, owner);
-    const char* ta;
+    const char *ta, *udef;
     unsigned int k;
     int h, sea;
     s_wreckDiag.landed++;
     if (!s_rules.air_wrecks_fall || !w) return w;
+    udef = *(const char* const*)((const char*)pos - 0x6A + 0x92);
+    if (!udef || !(*(const unsigned int*)(udef + 0x241) & 0x800u)) return w;
     if (*(const int*)(w + 0x14) || *(const int*)(w + 0x18) || *(const int*)(w + 0x1C)) return w;
     ta = *(const char* const*)0x00511DE8;
     k = *(const unsigned short*)(w + 0x2C);
@@ -9944,6 +9951,8 @@ static char* __stdcall wreck_land(void* cell, int def, void* pos, void* turn, in
     h = GROUND_AT(w + 0x08);
     sea = *(const unsigned char*)(ta + 0x1427F);
     if (h < 0 || h <= sea || *(const int*)(w + 0x0C) <= h * 65536) return w;
+    h = GROUND_CELL(w + 0x08);
+    if (*(const int*)(w + 0x0C) <= h * 65536) return w;
     *(int*)(w + 0x18) = -1;
     s_wreckDiag.kicked++;
     return w;
