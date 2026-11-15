@@ -5,7 +5,7 @@
 
 The schema check refuses what the catalog must not ship (a missing sha256, base or permission, an unsafe path, a
 mutator with an exe), the committed catalog passes it, a Patch Loader's list is read as patches.c reads it, the pack holds
-one entry per XOR and is read to its exact end, tagpu_modcat.c reads each mod's options as the schema does, and the package's tar holds its files with fixed headers.
+one entry per XOR and is read to its exact end, tagpu_modcat.c reads each mod's options and rules as the schema does, and the package's tar holds its files with fixed headers.
 """
 import copy
 import json
@@ -24,7 +24,8 @@ GOOD = {"version": 1, "mods": [
      "packages": [{"url": "amod/a.tar.zst", "sha256": "a" * 64, "size": 5, "files": [{"path": "amod.hpi", "sha256": "b" * 64, "size": 4}]}],
      "exe": "amod", "hide": [],
      "options": {"resource_snapping": {"allowed": True, "default": 3, "max": 3}, "quick_build": {"allowed": True, "default": True},
-                 "mega_map_wheel": {"allowed": True, "default": "ctrl+wheel"}}},
+                 "mega_map_wheel": {"allowed": True, "default": "ctrl+wheel"}},
+     "rules": {"proportional_repair": False, "share_guard": False, "air_wrecks_fall": False, "offmap_air_margin": 0}},
     {"id": "amut", "kind": "mutator", "name": "A", "author": "B", "version": "1", "summary": "S", "homepage": "https://example.invalid/", "permission": "P",
      "packages": [{"url": "amut/a.tar.zst", "sha256": "c" * 64, "size": 5, "files": [{"path": "amut.hpi", "sha256": "d" * 64, "size": 4}]}],
      "base": "amod", "base_hashes": {}, "files": []}]}
@@ -76,6 +77,11 @@ class Schema(unittest.TestCase):
             "not an https address": lambda j: j["mods"][0].update(base_url="http://example.invalid/x"),
             "not an https address ": lambda j: j["mods"][0].update(base_url="https://example.invalid/x?y"),
             "an entry's, not the catalog's": lambda j: j.update(base_url="https://example.invalid/x"),
+            "has no rules": lambda j: j["mods"][0].pop("rules"),
+            "rule share_guard is not true or false": lambda j: j["mods"][0]["rules"].pop("share_guard"),
+            "rule offmap_air_margin is not a whole number": lambda j: j["mods"][0]["rules"].update(offmap_air_margin=33),
+            "rule wreck_fall is not one this build knows": lambda j: j["mods"][0]["rules"].update(wreck_fall=True),
+            "a mutator carries no rules": lambda j: j["mods"][1].update(rules={}),
         }
         for want, edit in cases.items():
             errs = self.broken(edit)
@@ -161,12 +167,13 @@ class Cased(unittest.TestCase):
 
 
 class Rules(unittest.TestCase):
-    """tagpu_modcat.c, compiled natively, reads each mod's options as the schema does."""
+    """tagpu_modcat.c, compiled natively, reads each mod's options and rules as the schema does."""
     MAIN = (b'#include <stdio.h>\n#include <stdlib.h>\n#include "tagpu_modcat.h"\n'
             b'int main(int c, char** v) { static char b[1 << 22], e[200]; FILE* f = fopen(v[1], "rb");\n'
             b'  size_t n = fread(b, 1, sizeof b, f); MODRULES r; int got = tagpu_modcat_rules(b, n, v[2], &r, e, sizeof e);\n'
-            b'  if (got == 1) printf("%d %d %d %d %d %d %d %s|%s|%s\\n", r.manual, r.radius, r.maximum, r.quick, r.quick_default, r.wheel, r.wheel_default,\n'
-            b'                       r.manual_reason, r.quick_reason, r.wheel_reason);\n'
+            b'  if (got == 1) printf("%d %d %d %d %d %d %d %s|%s|%s %d %d %d %d\\n", r.manual, r.radius, r.maximum, r.quick, r.quick_default, r.wheel, r.wheel_default,\n'
+            b'                       r.manual_reason, r.quick_reason, r.wheel_reason,\n'
+            b'                       r.game.proportional_repair, r.game.share_guard, r.game.air_wrecks_fall, r.game.offmap_air_margin);\n'
             b'  else printf("%d %s\\n", got, e); return 0; }\n')
 
     @classmethod
@@ -190,11 +197,12 @@ class Rules(unittest.TestCase):
     def test_committed(self):
         j = json.loads((m.MODS / "catalog.json").read_text())
         for e in (x for x in j["mods"] if x["kind"] == "mod"):
-            o = e["options"]
+            o, r = e["options"], e["rules"]
             snap, quick, wheel = o["resource_snapping"], o["quick_build"], o["mega_map_wheel"]
             want = (f'{int(snap["allowed"])} {snap["default"]} {snap["max"]} {int(quick["allowed"])} {int(quick["default"])} '
                     f'{int(wheel["allowed"])} {int(wheel["default"] == "wheel")} '
-                    f'{snap.get("reason", "")}|{quick.get("reason", "")}|{wheel.get("reason", "")}')
+                    f'{snap.get("reason", "")}|{quick.get("reason", "")}|{wheel.get("reason", "")} '
+                    f'{int(r["proportional_repair"])} {int(r["share_guard"])} {int(r["air_wrecks_fall"])} {r["offmap_air_margin"]}')
             self.assertEqual(self.run_on(j, e["id"]), want)
 
     def test_refusals(self):
@@ -211,6 +219,21 @@ class Rules(unittest.TestCase):
             j = copy.deepcopy(GOOD)
             edit(j["mods"][0]["options"])
             self.assertTrue(self.run_on(j, "amod").startswith("-1 catalog: amod:"), self.run_on(j, "amod"))
+
+    def test_rule_refusals(self):
+        """Each rule the DLL reads must be named and of its kind, as check_rules has it."""
+        self.assertTrue(self.run_on(GOOD, "amod").endswith(" 0 0 0 0"), self.run_on(GOOD, "amod"))
+        for edit in (lambda r: r.pop("share_guard"),
+                     lambda r: r.update(proportional_repair=1),
+                     lambda r: r.update(air_wrecks_fall="yes"),
+                     lambda r: r.update(offmap_air_margin=33),
+                     lambda r: r.update(offmap_air_margin=-1),
+                     lambda r: r.update(offmap_air_margin=1.5),
+                     lambda r: r.update(offmap_air_margin=True)):
+            j = copy.deepcopy(GOOD)
+            edit(j["mods"][0]["rules"])
+            self.assertEqual(self.run_on(j, "amod"), "-1 catalog: amod: a rule is missing or out of range")
+            self.assertTrue(any("rule" in x for x in m.check_catalog(j)), m.check_catalog(j))
 
 
 class Mutators(unittest.TestCase):

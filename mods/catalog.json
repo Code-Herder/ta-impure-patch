@@ -55,6 +55,12 @@
           "allowed": true,
           "default": "ctrl+wheel"
         }
+      },
+      "rules": {
+        "proportional_repair": true,
+        "share_guard": true,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
       }
     },
     {
@@ -178,6 +184,12 @@
           "allowed": true,
           "default": "wheel"
         }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
       },
       "base_url": "https://github.com/Code-Herder/ta-impure-mods/releases/download",
       "show": {
@@ -439,6 +451,12 @@
           "default": "wheel"
         }
       },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
+      },
       "base_url": "https://github.com/Code-Herder/ta-impure-mods/releases/download",
       "show": {
         "by": "By TAG_Venom and the ProTA team",
@@ -639,6 +657,12 @@
           "allowed": true,
           "default": "ctrl+wheel"
         }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
       }
     },
     {
@@ -831,6 +855,12 @@
           "allowed": true,
           "default": "ctrl+wheel"
         }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
       }
     }
   ]

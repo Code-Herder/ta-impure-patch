@@ -72,6 +72,7 @@ int tagpu_modprint_tail_read(const unsigned char* in, size_t n, MODPRINT* out)
 #include "tagpu_modinst.h"
 #include "tagpu_modload.h"
 #include "tagpu_modpak.h"
+#include "tagpu_profiles.h"
 #include "tagpu_replays.h"
 #include "tagpu_vfs.h"
 
@@ -329,6 +330,25 @@ static void make_label(const char* id)
         if ((unsigned char)l[i] < 0x20 || (unsigned char)l[i] > 0x7E) l[i] = '?';
 }
 
+/* The exe's half also names the mod's game rules (tagpu_profiles_game): they change what the simulation does as an exe patch
+   does, so two players who play one mod by different rules differ. A mod with every rule off keeps the exe's hash as it is, so
+   its print is the one a build without rules sends. Each value goes in as four little-endian bytes. */
+static void fold_rules(uint8_t exe[32])
+{
+    const MODGAME* g = tagpu_profiles_game();
+    const int v[4] = { g->proportional_repair, g->share_guard, g->air_wrecks_fall, g->offmap_air_margin };
+    unsigned char b[sizeof v];
+    MODSHA sha;
+    int i;
+    if (!(v[0] | v[1] | v[2] | v[3])) return;
+    for (i = 0; i < (int)sizeof b; i++) b[i] = (unsigned char)((unsigned)v[i / 4] >> (8 * (i % 4)));
+    modsha_init(&sha);
+    modsha_add(&sha, exe, 32);
+    modsha_add(&sha, "rules", 5);
+    modsha_add(&sha, b, sizeof b);
+    modsha_end(&sha, exe);
+}
+
 void tagpu_modprint_start(void)
 {
     uint8_t exe[32];
@@ -337,6 +357,7 @@ void tagpu_modprint_start(void)
     s_started = 1;
     tagpu_replays_mount_all();
     tagpu_modload_exe_identity(exe, id, sizeof id);
+    fold_rules(exe);
     memcpy(s_print.exe, exe, MODPRINT_HASH);
     make_label(id);
     s_ntotal = tagpu_replays_archive_count();

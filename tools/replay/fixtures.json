@@ -181,6 +181,13 @@
    "content": {"run": ["tools/datakeys_fixture.py", "{gamedir}/zzkeys.ufo"], "files": ["zzkeys.ufo"]},
    "end": 1800
   },
+  "rules-repair": {
+   "load": "rules-repair.json",
+   "sources": ["tagpu/ddraw/src/tagpu_profiles.c", "tagpu/ddraw/src/tagpu_profiles.h", "tagpu/ddraw/src/tagpu_modcat.c",
+               "tagpu/ddraw/src/tagpu_modcat.h", "tools/rules_fixture.py"],
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "proportional_repair=1"], "files": ["tagpu_rules.on"]},
+   "end": 1800
+  },
   "c3-veterancy": {
    "load": "c3-veterancy.json",
    "content": {"run": ["tools/datakeys_fixture.py", "{gamedir}/zzkeys.ufo"], "files": ["zzkeys.ufo"]},

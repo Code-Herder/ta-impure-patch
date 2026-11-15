@@ -18,6 +18,7 @@
 #include "tagpu_regstore.h"
 #include "tagpu_weapons.h"
 #include "tagpu_datakeys.h"
+#include "tagpu_profiles.h"   /* the mod's rules in force, latched each level */
 #include "tagpu_cob_safe.h"
 #include "tagpu_cobtrace.h"
 #include "tagpu_simreg.h"
@@ -6835,6 +6836,7 @@ static struct hit_tab* hit_tab_new(unsigned int n)
 }
 
 static void tx_reset(void);
+static void rules_level(unsigned int n);
 
 /* In place of 0x4854A0's first two instructions, before the unit array is allocated: every
    stamp starts unknown with the array it describes, never keyed to GameTime; C4's passenger
@@ -6858,6 +6860,7 @@ static void __cdecl hit_reset(unsigned int* regs)
     s_hitRows = n;
     s_hitDelayHead = s_hitDelayCount = 0;
     tx_reset();
+    rules_level(n);
 }
 
 /* At 0x486036, the first free slot of the player's block that first-free meets (esi; the stub
@@ -9518,6 +9521,161 @@ static int fix_load_unpaused(void)
     return fix_write(site, 1);
 }
 
+/* =====================================================================================
+   THE MOD'S RULES (research/notes/tadr-port/mod-rules.md): simulation rules a mod's catalog entry turns on, each off for
+   the stock game, an unidentified mod and every mod whose entry says so. TADR's Escalation build is the prior art: v2026.8.6,
+   which Escalation GOLD 10.2.0 ships as TAESC.dll, compiles in two of them (config_escalation.h REPAIR_RATE_FIX_ENABLE,
+   SHARE_ABUSE_GUARD), its later builds two more. Each is re-derived here against the exe.
+
+   ONE SET A LEVEL. rules_level latches the rules in force (tagpu_profiles_game_any) into s_rules at every level's unit-array
+   allocation, from hit_reset on the loader thread, before the level's first tick; every rule reads s_rules and nothing else.
+   s_rules is recorded, so a replay and a seek play by the rules the game was played by, whatever this machine's catalog
+   says now. The sites are always installed and fail closed with the table, so a rule that is off runs the image's own code:
+   the stock exe's, or a mod's exe where Impure runs one (Escalation's patches 0x41BD10's clamp and the regen call site). */
+SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair");
+
+static MODGAME s_rules;
+SIM_VAR(s_rules, SIM_STATE);
+
+/* PROPORTIONAL REPAIR (rule proportional_repair). 0x41BD10, `int __stdcall heal(Unit* repairer, Unit* target, float t)`,
+   is every repair: its five callers are the order handlers SelfRepair 0x402518, RepairUnit 0x40561A, RepairUnitNoMove
+   0x40583F and VTOL_RepairUnit 0x41513D, each with t = floor(WorkerTime/30), and the unit tick's HealTime regen 0x48AF92
+   with the unit as both (DISASSEMBLED). Stock asks for ceil(maxHP*t/BuildTime) HP and ceil(EnergyCost*t/BuildTime) energy
+   and then holds each to AT MOST 1 (0x41BD87..0x41BDA3: `jl` over `mov 1`), so every repairer heals 1 HP a call whatever its
+   WorkerTime (MEASURED 2026-09-25, research/notes/tadr-port/sim-fixes.md). Escalation's exe turns both `jl` into `jge`: at
+   least 1, the ceiling.
+
+   The rule is TADR v2026.8.6's RepairRateFix, as TAESC.dll runs it: the energy stays the engine's ceiling, at least 1, drawn
+   through the ledger 0x401180 as the engine draws it; the HP is the exact maxHP*t/BuildTime, its remainder carried per
+   repairer and target so that over many calls the heal is the true proportion. Two carries a repairer, since regen and a
+   repair can both be live in one tick; a third target takes carry 0. Unlike TADR the carries are emptied every level and
+   cover every slot of the array: TADR keeps them across levels and sizes its table one short, from the INCLUSIVE last slot
+   main+0x1435B (0x4855D6), so the last slot heals at the ceiling.
+
+   BOUNDS: a row is a unit slot, checked against s_healRows, the level's count (hit_reset's, the engine's own 10 x
+   main+0x37EE6 + 1, which tagpu_patches holds to TAGPU_LIM_UNITS: never above HEAL_ROWS); a slot outside it heals at the
+   ceiling, uncarried. A carry stays below the BuildTime it was added under, summed in 64 bits. A BuildTime or maxHP not
+   above 0 heals nothing, where TADR divides. t comes from a u16 (WorkerTime, HealTime) and is held to [0, 1e6).
+   THREADS: rules_level writes the rows on the loader thread during the level load, when no tick runs (hit_reset's
+   argument); the heal runs in the unit tick on the game thread. A puppet never calls it: all five callers sit inside the
+   unit tick's owner-type 1/2 block (0x48AEC3..0x48AECD), and every seat of a puppet host is type 3. */
+#define HEAL_ROWS ((unsigned int)TAGPU_LIM_UNITS * 10u + 1u)
+#define HEAL_SITE 0x0041BD10u
+#define LEDGER_DRAW ((int (__stdcall*)(char* ledger, float energy))0x00401180)
+#define UNIT_HIT ((void (__stdcall*)(char* by, char* unit, int amount, int kind, int zero))0x00489BB0)
+#define HIT_HEAL 0x0A
+
+typedef struct HEALROW {
+    unsigned short target[2];       /* the slot each carry is for; 0 none, since slot 0 is in no player's block */
+    int            acc[2];          /* the remainder carried, below the target's BuildTime                    */
+} HEALROW;
+static const SimField heal_layout[] = {
+    SIM_FIELD_ARRAY(HEALROW, target, SIMF_ID, SIM_ID_UNIT_SLOT),
+    SIM_FIELD_END
+};
+/* LIFETIME: allocated once at install for the build's most slots, never freed */
+static HEALROW* s_heal;
+static unsigned s_healRows;
+SIM_HEAP(s_heal, SIM_STATE, SIM_ID_UNIT_SLOT, sizeof(HEALROW), s_healRows, heal_layout);
+SIM_VAR(s_healRows, SIM_STATE);
+
+typedef int (__stdcall *HEAL_FN)(char* repairer, char* target, float t);
+static HEAL_FN s_healImage;         /* the image's own 0x41BD10, through its trampoline */
+SIM_VAR(s_healImage, SIM_INSTALL);
+
+static struct { unsigned int heals, carried, uncarried; } s_rulesDiag;
+SIM_VAR(s_rulesDiag, SIM_PRIVATE);
+
+static void rules_level(unsigned int n)
+{
+    tagpu_profiles_game_any(&s_rules);
+    if (s_heal) memset(s_heal, 0, HEAL_ROWS * sizeof *s_heal);
+    s_healRows = n < HEAL_ROWS ? n : HEAL_ROWS;
+    tagpu_logf("rules: this level plays by proportional_repair=%d share_guard=%d air_wrecks_fall=%d offmap_air_margin=%d",
+               s_rules.proportional_repair, s_rules.share_guard, s_rules.air_wrecks_fall, s_rules.offmap_air_margin);
+}
+
+/* The engine's own energy ceiling, instruction for instruction as 0x41BD48..0x41BD8E computes it, on the x87 under the
+   game's control word: ftol((EnergyCost*t - 1)/BuildTime - (-1)) through the engine's ftol 0x4E43A0, which pops. */
+static int heal_energy(float energy, float t, int bt)
+{
+    static const float one = 1.0f, minus_one = -1.0f;
+    int r;
+    __asm__ volatile(
+        "fildl %[bt]\n\t"
+        "flds %[e]\n\t"
+        "fmuls %[t]\n\t"
+        "fsubs %[one]\n\t"
+        ".byte 0xD8, 0xF1\n\t"          /* fdiv st, st(1): st0 / BuildTime, as at 0x41BD7A */
+        "fsubs %[mone]\n\t"
+        "call *%[ftol]\n\t"
+        "fstp %%st(0)\n\t"
+        : "=a"(r)
+        : [bt] "m"(bt), [e] "m"(energy), [t] "m"(t), [one] "m"(one), [mone] "m"(minus_one), [ftol] "r"(0x004E43A0u)
+        : "edx", "memory", "cc");
+    return r;
+}
+
+static int __stdcall rule_heal(char* repairer, char* target, float t)
+{
+    const char* def;
+    int maxHp, bt, ti, energy;
+    long long whole, rem;
+    unsigned int r, g;
+    if (!s_rules.proportional_repair) return s_healImage(repairer, target, t);
+    def = *(const char* const*)(target + 0x92);
+    maxHp = *(const int*)(def + 0x1FA);
+    bt = *(const int*)(def + 0x1EA);
+    if (*(const short*)(target + 0x108) >= maxHp) return 0;
+    if (bt <= 0 || maxHp <= 0) return 0;
+    energy = heal_energy(*(const float*)(def + 0x186), t, bt);
+    if (energy < 1) energy = 1;
+    if (!LEDGER_DRAW(repairer + 0xBC, (float)energy)) return 0;
+    ti = t >= 0.0f && t < 1e6f ? (int)t : 0;
+    if (ti <= 0) return 1;
+    whole = (long long)maxHp * ti / bt;
+    rem = (long long)maxHp * ti % bt;
+    r = *(const unsigned short*)(repairer + 0xA8);
+    g = *(const unsigned short*)(target + 0xA8);
+    s_rulesDiag.heals++;
+    if (s_heal && r && r < s_healRows && g && g < s_healRows) {
+        HEALROW* row = &s_heal[r];
+        int k = row->target[0] == g ? 0 : row->target[1] == g ? 1 : !row->target[0] ? 0 : !row->target[1] ? 1 : 0;
+        long long sum;
+        if (row->target[k] != g) { row->target[k] = (unsigned short)g; row->acc[k] = 0; }
+        sum = (long long)row->acc[k] + rem;
+        if (sum >= bt) { sum -= bt; whole++; }
+        row->acc[k] = sum < bt ? (int)sum : 0;
+        s_rulesDiag.carried++;
+    } else {
+        if (rem > 0) whole++;
+        if (whole < 1) whole = 1;
+        s_rulesDiag.uncarried++;
+    }
+    if (whole <= 0) return 1;
+    UNIT_HIT(repairer, target, whole > 65535 ? 65535 : (int)whole, HIT_HEAL, 0);
+    return 1;
+}
+
+static int fix_mod_repair(void)
+{
+    static const unsigned char was[8] = { 0x51, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18 };   /* push ecx..edi; mov edi,[esp+0x18] */
+    unsigned char* tramp = fix_code(16);
+    unsigned char now[8];
+    unsigned int rel;
+    if (!s_heal) s_heal = (HEALROW*)SIM_ALLOC(s_heal, HEAL_ROWS * sizeof *s_heal);
+    if (!tramp || !s_heal) { lim_no_stub(); return FIX_TABLE; }
+    memcpy(tramp, was, sizeof was);
+    wk_jmp(tramp + sizeof was, 0xE9, HEAL_SITE + sizeof was);
+    s_healImage = (HEAL_FN)(void*)tramp;
+    rel = (unsigned int)(size_t)rule_heal - (HEAL_SITE + 5u);
+    memset(now, 0x90, sizeof now);
+    now[0] = 0xE9;
+    memcpy(now + 1, &rel, 4);
+    lim_add(HEAL_SITE, (int)sizeof was, was, now, "rules: proportional repair (0x41BD10)");
+    return FIX_TABLE;
+}
+
 SIM_FEATURE(engine_defects, SIM_PUPPET_RUNS, "battle");
 
 static void patch_engine_defects(void)
@@ -9562,6 +9720,7 @@ static void patch_engine_defects(void)
     int maps = fix_map_terrain();
     int mmpic = fix_map_picture();
     int unp  = fix_load_unpaused();
+    int heal = fix_mod_repair();
     char b[2048], fn[LOS_NFN * 9 + 1];
     int k;
 
@@ -9682,6 +9841,13 @@ static void patch_engine_defects(void)
               "enginefix: a level starts unpaused outside a network game, the pause bit "
               "main+0x38A51 cleared before its first tick (0x49842A) %s",
               fix_state(unp));
+    b[sizeof b - 1] = 0;
+    plog(b);
+
+    _snprintf(b, sizeof b,
+              "enginefix: the mod's rules, each by the level's latch: proportional repair (0x41BD10) %s. "
+              "Heals counted at 0x%08X (carried, uncarried after it)",
+              fix_state(heal), (unsigned int)(size_t)&s_rulesDiag.heals);
     b[sizeof b - 1] = 0;
     plog(b);
 

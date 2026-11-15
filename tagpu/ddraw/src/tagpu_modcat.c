@@ -47,6 +47,15 @@ static int whole(const TJV* v, int lo, int hi, int* out)
     return 1;
 }
 
+/* the entry's `rules`: each named, each of its kind; 0 when one is not */
+static int game_rules(const TJV* r, MODGAME* g)
+{
+    return flag(tj_get(r, "proportional_repair"), &g->proportional_repair) &&
+           flag(tj_get(r, "share_guard"), &g->share_guard) &&
+           flag(tj_get(r, "air_wrecks_fall"), &g->air_wrecks_fall) &&
+           whole(tj_get(r, "offmap_air_margin"), 0, MODRULES_MARGIN_MAX, &g->offmap_air_margin);
+}
+
 int tagpu_modcat_rules(const char* catalog, size_t n, const char* id, MODRULES* out, char* err, size_t errn)
 {
     char e[160];
@@ -77,6 +86,8 @@ int tagpu_modcat_rules(const char* catalog, size_t n, const char* id, MODRULES* 
             ret = bad(err, errn, id, "a resource option is off with a default that is not off");
         else if (!option(wheel, &out->wheel, out->wheel_reason) || !binding(tj_get(wheel, "default"), &out->wheel_default))
             ret = bad(err, errn, id, "mega_map_wheel is missing or out of range");
+        else if (!game_rules(tj_get(m, "rules"), &out->game))
+            ret = bad(err, errn, id, "a rule is missing or out of range");
         else
             ret = 1;
         break;

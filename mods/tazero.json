@@ -25,5 +25,11 @@
       "allowed": true,
       "default": "ctrl+wheel"
     }
+  },
+  "rules": {
+    "proportional_repair": false,
+    "share_guard": false,
+    "air_wrecks_fall": false,
+    "offmap_air_margin": 0
   }
 }

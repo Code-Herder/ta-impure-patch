@@ -25,6 +25,12 @@
       "default": "wheel"
     }
   },
+  "rules": {
+    "proportional_repair": false,
+    "share_guard": false,
+    "air_wrecks_fall": false,
+    "offmap_air_margin": 0
+  },
   "show": {
     "by": "By gamma",
     "site": "https://mayhem.tauniverse.com/",

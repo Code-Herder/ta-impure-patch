@@ -25,6 +25,12 @@
       "default": "wheel"
     }
   },
+  "rules": {
+    "proportional_repair": false,
+    "share_guard": false,
+    "air_wrecks_fall": false,
+    "offmap_air_margin": 0
+  },
   "show": {
     "by": "By TAG_Venom and the ProTA team",
     "site": "https://prota.tauniverse.com/",

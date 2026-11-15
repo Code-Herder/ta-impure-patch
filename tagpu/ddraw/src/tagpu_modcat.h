@@ -9,6 +9,17 @@
 
 #define MODCAT_REASON 120
 
+/* A mod's game rules: what the simulation does under it, the same for every player, whom nothing here lets choose. Every
+   mod's entry names each one, so a mod that does not play by a rule says so (research/notes/tadr-port/mod-rules.md). */
+typedef struct {
+    int proportional_repair;    /* repair and HealTime regen in proportion to the builder's WorkerTime, as Escalation's TADR */
+    int share_guard;            /* structure shares rate-limited, `.take` refused for a player whose commander is dead     */
+    int air_wrecks_fall;        /* a wreck made in the air over land falls to the ground                                    */
+    int offmap_air_margin;      /* tiles past the map's edge in which aircraft can still be seen, aimed at and hit; 0 none */
+} MODGAME;
+
+#define MODRULES_MARGIN_MAX 32
+
 /* A mod's play options: whether it allows each and what its default is. A reason says why one is
    off, for the player. An option a mod does not allow is held at its default: off for the two
    resource options, whose default must then be off, and the mod's own binding for mega_map_wheel,
@@ -20,15 +31,16 @@ typedef struct {
     char manual_reason[MODCAT_REASON];
     char quick_reason[MODCAT_REASON];
     char wheel_reason[MODCAT_REASON];
+    MODGAME game;
 } MODRULES;
 
 #define MODRULES_RADIUS_MAX 8
 
-/* Mod `id`'s options from the catalog text. 1 with `out` filled, 0 when no entry names it, -1 with
-   the reason in `err` when its options are missing or out of range: a radius beyond
+/* Mod `id`'s options and rules from the catalog text. 1 with `out` filled, 0 when no entry names it,
+   -1 with the reason in `err` when its options are missing or out of range: a radius beyond
    MODRULES_RADIUS_MAX, a default above its maximum, a wheel default that is neither "wheel" nor
    "ctrl+wheel", a resource option off with a default that is not, or an option off with no reason
-   given. */
+   given; or when a rule is missing, not true or false, or a margin outside 0..MODRULES_MARGIN_MAX. */
 int tagpu_modcat_rules(const char* catalog, size_t n, const char* id, MODRULES* out, char* err, size_t errn);
 
 /* 1 when mod `id`'s `hide` list names the archive `name`, without case. */
