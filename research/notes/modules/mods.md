@@ -16,7 +16,7 @@ main menu's MODS button: *The screen*, below.
 - `tagpu_modpak.c/.h`: pure C, the pack `mods/patches.bin`, `file_key`, the image in memory and its
   hash. `tools/modpack/modpakcheck.c` runs it on the host, and `modpack.py verify` compares it with the
   Python that wrote the pack, on every known exe.
-- `tagpu_modcat.c`: the catalog's `hide` list, a mod's play options and its game rules (`MODGAME`: [the mod's rules](../tadr-port/mod-rules.html)), and a mutator's entry and its verdicts: stale by the file, clash by the path. Pure C.
+- `tagpu_modcat.c`: the catalog's `hide` list, a mod's play options and its game rules (`MODGAME`: [the mod's rules](mod-rules.html)), and a mutator's entry and its verdicts: stale by the file, clash by the path. Pure C.
 - `tagpu_modfit.c/.h`: what a base holds at a path, by reading its archives: files only, on any one thread.
 - `tagpu_modprint.c/.h`: the fingerprint: the walk on its own thread, what counts, the data a peer reads. Names no engine memory.
 - `tagpu_modgate.c/.h`: the battle room's Start against the fingerprints, and the line that says why.

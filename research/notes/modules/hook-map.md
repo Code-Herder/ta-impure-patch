@@ -256,6 +256,14 @@ Written while a catalog mod runs ([mods](mods.html)). With no `mod=`, the mounte
 | a mounted archive's directory, in the block at handle `+0x08` | a mutator's hides leave the directories of the base's two archives, on the game thread between the mount's return and the next engine call; each pointer held inside the block first | a mutator on | memmove and the directory's `count`, no detour |
 | every raw section byte, the pack's mask aside | at attach, the mod's image or stock; last in attach, a loader mod's runs by value; at the entry point, whatever differs from the snapshot, import slots included | `mod=` | byte writes, `mods/patches.bin`'s XORs |
 
+### Mods: the game rules (`tagpu_patches.c`, THE MOD'S RULES)
+
+Written on every launch, in the fail-closed table, whatever the mod: a rule that is off calls the image's own code through a trampoline, so the site costs a stock game one jump ([mod rules](mod-rules.html)).
+
+| VA | What it is | Module (arm file) | Mechanism |
+|---|---|---|---|
+| `0x41BD10` | the repair step, `stdcall(repairer, target, t)`, `ret 0xC`: every repair, the four repair orders' and the unit tick's HealTime regeneration | the rule `proportional_repair` (`tagpu_rules.on` in a test; the catalog otherwise) | `jmp` over the 8-byte prologue (`51 55 56 57 8B 7C 24 18`) to `rule_heal`; the trampoline runs the 8 bytes and goes on at `0x41BD18`. Writes the target's HP only through the engine's `0x489BB0` (kind `0x0A`) and the repairer's ledger only through `0x401180`, as stock does |
+
 ### Mods: the battle room (`tagpu_modgate.c`, `tagpu_recorder.c`)
 
 Armed with the recorder's network sites, on every launch, each byte-matched before any is written. With no remote seat the wrappers pass stock's answer through.

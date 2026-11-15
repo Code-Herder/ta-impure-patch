@@ -9558,7 +9558,7 @@ SIM_VAR(s_rules, SIM_STATE);
    above 0 heals nothing, where TADR divides. t comes from a u16 (WorkerTime, HealTime) and is held to [0, 1e6).
    THREADS: rules_level writes the rows on the loader thread during the level load, when no tick runs (hit_reset's
    argument); the heal runs in the unit tick on the game thread. A puppet never calls it: all five callers sit inside the
-   unit tick's owner-type 1/2 block (0x48AEC3..0x48AECD), and every seat of a puppet host is type 3. */
+   unit tick's owner-type 1/2 block (0x48AEB5..0x48AECD), and every seat of a puppet host is type 3. */
 #define HEAL_ROWS ((unsigned int)TAGPU_LIM_UNITS * 10u + 1u)
 #define HEAL_SITE 0x0041BD10u
 #define LEDGER_DRAW ((int (__stdcall*)(char* ledger, float energy))0x00401180)
