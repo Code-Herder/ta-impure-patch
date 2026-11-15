@@ -1293,9 +1293,12 @@ the map's edge an aircraft can fly was not derived [not established].
   It frees the list with `0x4B4F20` (cdecl, `ret`) at `0x49349C` on every path, the empty list's
   included (`0x49343C` jumps to `0x49349B`), just before its epilogue.
 - **GiveUnit** (stdcall, `ret 0xC`, returns nothing the callers read) does nothing when the target is
-  the owner (`0x48857F`), the unit is not alive (`0x488591`) or is pending death (`0x48859C`). To a
-  remote target it sends `0x14` (`0x488693`) and kills the unit (`0x4886A4`); to a local one it
-  creates a new unit at `0x488700`. Its other callers: the capture order (`0x4046C5`, the unit tick)
+  the owner (`0x48857F`), the unit is not alive (`0x488591`) or is pending death (`0x48859C`). When
+  the giver's record is active with `+0x73` 1 or 2 and the target's `+0x73` is 3
+  (`0x4885BE..0x4885E3`) it sends `0x14` (`0x488693`) and kills the unit (`0x4886A4`); otherwise,
+  for a target whose `+0x73` is 1 or 2 (`0x4886B3..0x4886C5`), it creates a new unit at `0x488700`
+  and then kills the old one (`0x4887D0`); a create that returns NULL (the cap, `0x488709`) leaves
+  the unit with its owner. Its other callers: the capture order (`0x4046C5`, the unit tick)
   and the network `0x14`'s receiver (`0x45577B`). No dword holds its address.
 - MEASURED in a two-peer network game, 2026-11-14: twelve structures given by the host to its
   ally showed the same owner for every slot on both peers. Impure's share guard takes `0x493486`

@@ -94,10 +94,13 @@ once, as stock. TADR v2026.8.6's ShareGuard rule 1, as Escalation 10.2.0 ships i
 refusing the `.take` chat command, has nothing to guard, since `.take` is Escalation's
 `eplayx.dll`, which never runs under Impure.
 
-- **Held rows**: one per unit slot (`s_share`), the GameTime due, the type `+0xA6`, the giver's and
-  the target's record index. At the give each is checked again — the same type, the same giver
+- **Held rows**: one per unit slot (`s_share`), the GameTime due, the slot's birth stamp (the
+  stale-hit fix's `s_hitStamp`, raised by every create of the slot), the type `+0xA6`, the giver's
+  and the target's record index. At the give each is checked again — the same birth, type and giver
   (its `+0x96` among the ten records), alive and not pending death, the target active — so a unit
-  that died, was given or whose slot was reused is dropped. A unit held twice keeps the later block.
+  that died or was given meanwhile, or whose slot another unit took, is dropped. A unit held twice
+  keeps the later block. A give to the giver's own record is given as stock, and only a give that
+  took the unit from its giver counts against the window.
 - **The window**: 64 entries of {GameTime, count}; when full the two oldest merge at the newer
   time, which can only hold a later block longer.
 - **Given in the step**: `share_tick` runs in the stub at `0x4954ED`, after the recorder's capture
@@ -105,8 +108,8 @@ refusing the `.take` chat command, has nothing to guard, since `.take` is Escala
   order gives in the unit tick. A local target's unit is made by the engine's create, a remote one's
   goes as the engine's `0x14`. On a level that plays a recording it writes nothing (the recording
   carries the rows and the gives' creates); a giver whose record is not of type 1 or 2 gives nothing.
-- **All of it is `SIM_STATE`** — the rows, their count, the window — so a seek or a takeover holds
-  and gives what the game held. `SIM_FEATURE(mod_rule_share, SIM_PUPPET_OWNER, "rules-share")`.
+- **All of it is `SIM_STATE`** — the rows, their count, the window — so a seek or a takeover of the
+  giver's own recording holds and gives what the game held. `SIM_FEATURE(mod_rule_share, SIM_PUPPET_OWNER, "rules-share")`.
 
 MEASURED in a two-peer network game (Two Continents, allied, the rule on both through the lever,
 gamespeed 10), 2026-11-14: twelve structures shared at GameTime 2547 were held, the line was in the
@@ -122,6 +125,11 @@ peers showed the same owner for every slot.
 - The share guard's give is reached only in a network game, and no replay test group plays one
   through the SHARE dialog: `rules-share` (a skirmish) reaches its per-level reset and its step
   hook, not `share_give`, `share_finish` or `share_release`. Its live measurement is the evidence.
+- The guard runs on the giver's machine only: a network recording made by another peer carries
+  no held rows, so a takeover of it inside a hold leaves the held structures with the giver's seat.
+- No replay test group plays a held block's gives, which the step makes after the recorder's
+  capture (creates and deaths in the unit phase, before the tick's first turn): the gate names
+  them UNCOVERED, and landing past that is the owner's decision.
 - A held block's chat line is shown at the share, on the game thread, and is not recorded: a replay
   does not show it.
 - The rules are not shown to the player anywhere (the Mods screen does not list them).

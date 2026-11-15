@@ -9700,8 +9700,11 @@ static int fix_mod_repair(void)
    callers -- the capture order 0x4046C5 and the network 0x14's receiver 0x45577B -- are not metered.
 
    THE HELD ROWS. One row a unit slot: the GameTime the unit is due at (0 none, SHARE_PENDING while its block is being
-   built), the type +0xA6, the giver's record index (its +0x96, found among the ten) and the target's, each checked again at the give, so a
-   unit that died, was given or whose slot was reused meanwhile is dropped. A unit held twice keeps the later block.
+   built), the slot's birth stamp (s_hitStamp, which every create of the slot raises: the stale-hit fix's), the type
+   +0xA6, the giver's record index (its +0x96, found among the ten) and the target's, each checked again at the give, so a
+   unit that died or was given meanwhile, or whose slot another unit took, is dropped. A unit with no stamp (its slot
+   past s_hitRows) and a give to the giver's own record are given as stock, never held. Only a give that took the unit
+   from the giver -- it is no longer alive, or pending death, after GiveUnit -- counts against the window. A unit held twice keeps the later block.
    THE WINDOW. SHARE_WIN entries {GameTime, count} of what was given; full, the two oldest merge into one, kept at the
    newer time, which can only hold a later block longer, never let one through early.
 
@@ -9727,6 +9730,7 @@ SIM_FEATURE(mod_rule_share, SIM_PUPPET_OWNER, "rules-share");
 
 typedef struct SHAREROW {
     unsigned int   due;
+    unsigned int   birth;          /* s_hitStamp[slot] when held */
     unsigned short type;
     unsigned char  owner, target;
 } SHAREROW;
@@ -9806,11 +9810,13 @@ static int share_release(unsigned slot)
     int given = 0;
     if (row->target < 10 && row->owner < 10 &&
         *(const unsigned short*)(unit + 0xA6) == row->type && share_player(*(char* const*)(unit + 0x96)) == row->owner &&
+        s_hitStamp && slot < s_hitRows && s_hitStamp[slot] == row->birth &&
         (st & 0x10000000u) && !(st & 0x4000u) && *(const int*)share_record(row->target)) {
         giver = share_record(row->owner);
         if (giver[0x73] == 1 || giver[0x73] == 2) {
             GIVE_UNIT(unit, share_record(row->target), NULL);
-            given = 1;
+            st = *(const unsigned int*)(unit + 0x110);
+            given = !(st & 0x10000000u) || (st & 0x4000u);
         }
     }
     row->due = 0;
@@ -9828,10 +9834,14 @@ static void __stdcall share_give(char* unit, char* player, void* msg)
     slot = share_slot(unit);
     k = share_player(player);
     g = share_player(*(char* const*)(unit + 0x96));
-    if (!def || def[0x22F] != 0 || !slot || k < 0 || g < 0) { GIVE_UNIT(unit, player, msg); return; }
+    if (!def || def[0x22F] != 0 || !slot || k < 0 || g < 0 || k == g || !s_hitStamp || slot >= s_hitRows) {
+        GIVE_UNIT(unit, player, msg);
+        return;
+    }
     if (s_share[slot].due == SHARE_PENDING) return;
     if (!s_share[slot].due) s_shareHeld++;
     s_share[slot].due = SHARE_PENDING;
+    s_share[slot].birth = s_hitStamp[slot];
     s_share[slot].type = *(const unsigned short*)(unit + 0xA6);
     s_share[slot].owner = (unsigned char)g;
     s_share[slot].target = (unsigned char)k;
