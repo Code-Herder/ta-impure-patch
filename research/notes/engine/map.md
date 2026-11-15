@@ -187,7 +187,20 @@ destructor calls it only when the death record's corpse level, `+0xA`'s low nibb
 (`0x486D55..0x486D6F`). It reads the unit's type `+0x92` (`0x486368`, `0x486404`), the cell
 `+0x76`/`+0x78` (`0x4863BB`, `0x4863B7`), the position `+0x6A` (`0x4863D0`), the turn `+0x64`
 (`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`), and spawns through `0x423C50`
-(`0x4863F9`, `0x486434`). A multiplayer demo recording carries that call as the root `FR_CORPSE`
+(`0x4863F9`, `0x486434`). **Its two spawns**: over water (the ground `0x485070` of `+0x6A` at or
+below the sea byte `main+0x1427F`, `0x4863E9`) the call at `0x4863F9`, after which a returned
+record gets the sinking velocity `+0x18 = -0x2CCC`, `+0x1C = 0` unless the def's `+0x241` has
+`0x1000000` (`0x486404..0x48641D`); over land the call at `0x486434`, after which nothing is
+written. Both reach `0x486439` (from `0x486402`, `0x486424` and the fall-through), which runs the
+smoke `0x472630` when the third argument is set. The spawn never writes a record's velocity
+`+0x14..+0x1C`, so a land wreck's is whatever the record's last tenant left, zero for a fresh one;
+the feature tick moves a 3DO record (def `+0xFE` bit 0 clear) by its velocity and settles one whose
+velocity is all zero (`0x424214..0x42422A`, `0x4242B8`), so a wreck made in the air over land stays
+there. MEASURED 2026-11-14: stock content makes none — a crashing aircraft dies on the ground, and a
+transport's cargo, a scout given a corpse and self-destructed at height 247, and a flying unit with
+ARMPW's death script made no land-path spawn at all (Impure's counter on `0x486434`); eight ARMPW
+killed on flat ground made land spawns at or below the ground. Impure's rule `air_wrecks_fall` takes
+`0x486434` ([mod rules](../modules/mod-rules.html)). A multiplayer demo recording carries that call as the root `FR_CORPSE`
 with exactly those fields (`tagpu_recorder.c`, `root_args`), and a playing makes it through
 `0x486360` on a stack record holding them, while the host's own destructor runs with the nibble
 cleared (`tagpu_replay.c`, THE DEATHS ON A MULTIPLAYER LEVEL). DISASSEMBLED. Deaths do not nest: the cargo loop's hit

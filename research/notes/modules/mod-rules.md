@@ -9,7 +9,7 @@ its decisions and its landings: [the plan note](../tadr-port/mod-rules.html).
 |---|---|---|
 | `proportional_repair` | a repair heals maxHP·t/BuildTime a call, the remainder carried | Escalation |
 | `share_guard` | the SHARE dialog gives at most 10 structures in 30 s; a larger block is held whole for 30 s | Escalation |
-| `air_wrecks_fall` | not built yet | none |
+| `air_wrecks_fall` | a wreck made in the air over land falls to the ground | none |
 | `offmap_air_margin` | not built yet | none |
 
 ## Where a rule comes from
@@ -118,10 +118,29 @@ Later, 8 shared went at once, and 4 shared straight after them (12 in the window
 given at GameTime 16914, 900 ticks after their share (between 15929 and 16040 by the reads). Both
 peers showed the same owner for every slot.
 
+## Air wrecks fall
+
+The corpse helper `0x486360` spawns a land wreck through `0x486434` and gives it no velocity, and
+the feature tick settles a wreck with none where it is ([map](../engine/map.html), the corpse
+helper). With the rule on, `wreck_land` takes that call: after the spawn, a 3DO wreck (def `+0xFE`
+bit 0 clear, the def index bounded by NumFeatureDefs `main+0x14253`) whose velocity is all zero and
+whose `+0x0C` is above the ground under it (`0x485070` of its own position, as TADR tests, that
+ground above the sea byte) gets `+0x18 = -1`, so the tick keeps it and its gravity brings it down
+to its own ground test `0x485140`. TADR's AirCorpseFall (its dev branch, in no Escalation release),
+taken on the land path's call alone rather than at the join of all three paths. The replay makes a
+recording's corpses by calling `0x486360`, so it runs on a puppet too, by the recorded rules:
+`SIM_FEATURE(mod_rule_wreck, SIM_PUPPET_RUNS, "rules-wreck")`.
+
+MEASURED on `scenarios/rules-wreck.json` with the rule on, 2026-11-14: the site is in the table,
+it takes the land spawns (two seen), and it gives the ground wrecks no fall (`kicked` 0).
+
 ## Gaps
 
-- Air wrecks falling and the off-map margin are not built: their keys are read and latched, and
-  nothing reads them.
+- **The fall itself is not measured.** Stock content makes no wreck in the air: a crashing
+  aircraft dies on the ground, and a transport's cargo and two synthetic flyers (one
+  self-destructed at height 247) made no land-path spawn. The case is a mod's own aircraft whose
+  death leaves a corpse in the air; the rule is off for every mod until one ships it.
+- The off-map margin is not built: its key is read and latched, and nothing reads it.
 - The share guard's give is reached only in a network game, and no replay test group plays one
   through the SHARE dialog: `rules-share` (a skirmish) reaches its per-level reset and its step
   hook, not `share_give`, `share_finish` or `share_release`. Its live measurement is the evidence.
