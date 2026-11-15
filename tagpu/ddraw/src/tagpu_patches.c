@@ -9527,8 +9527,10 @@ static int fix_load_unpaused(void)
    which Escalation GOLD 10.2.0 ships as TAESC.dll, compiles in two of them (config_escalation.h REPAIR_RATE_FIX_ENABLE,
    SHARE_ABUSE_GUARD), its later builds two more. Each is re-derived here against the exe.
 
-   ONE SET A LEVEL. rules_level latches the rules in force (tagpu_profiles_game_any) into s_rules at every level's unit-array
-   allocation, from hit_reset on the loader thread, before the level's first tick; every rule reads s_rules and nothing else.
+   ONE SET A LEVEL. rules_level latches the rules in force (tagpu_profiles_game_any: the main-menu selection's, or the test
+   lever's as last polled) into s_rules at every level's unit-array allocation, from hit_reset on the loader thread, before
+   the level's first tick. The latch, not the profile's freeze at the first game frame, is what fixes a level's rules: every
+   rule reads s_rules and nothing else.
    s_rules is recorded, so a replay and a seek play by the rules the game was played by, whatever this machine's catalog
    says now. The sites are always installed and fail closed with the table, so a rule that is off runs the image's own code:
    the stock exe's, or a mod's exe where Impure runs one (Escalation's patches 0x41BD10's clamp and the regen call site). */
@@ -9552,9 +9554,10 @@ SIM_VAR(s_rules, SIM_STATE);
    cover every slot of the array: TADR keeps them across levels and sizes its table one short, from the INCLUSIVE last slot
    main+0x1435B (0x4855D6), so the last slot heals at the ceiling.
 
-   BOUNDS: a row is a unit slot, checked against s_healRows, the level's count (hit_reset's, the engine's own 10 x
+   BOUNDS: a row is a unit slot, checked against HEAL_ROWS, the allocation, and against s_healRows, the level's count (hit_reset's, the engine's own 10 x
    main+0x37EE6 + 1, which tagpu_patches holds to TAGPU_LIM_UNITS: never above HEAL_ROWS); a slot outside it heals at the
-   ceiling, uncarried. A carry stays below the BuildTime it was added under, summed in 64 bits. A BuildTime or maxHP not
+   ceiling, uncarried. s_healRows is SIM_STATE, so a playing restores it from the recording: the HEAL_ROWS test is what
+   bounds the table whatever the recording says. A carry stays below the BuildTime it was added under, summed in 64 bits. A BuildTime or maxHP not
    above 0 heals nothing, where TADR divides. t comes from a u16 (WorkerTime, HealTime) and is held to [0, 1e6).
    THREADS: rules_level writes the rows on the loader thread during the level load, when no tick runs (hit_reset's
    argument); the heal runs in the unit tick on the game thread. A puppet never calls it: all five callers sit inside the
@@ -9632,13 +9635,13 @@ static int __stdcall rule_heal(char* repairer, char* target, float t)
     if (energy < 1) energy = 1;
     if (!LEDGER_DRAW(repairer + 0xBC, (float)energy)) return 0;
     ti = t >= 0.0f && t < 1e6f ? (int)t : 0;
-    if (ti <= 0) return 1;
+    if (ti <= 0) return 1;   /* the energy drawn and no HP, as TAESC v2026.8.6 does (RepairRateFix); stock draws nothing */
     whole = (long long)maxHp * ti / bt;
     rem = (long long)maxHp * ti % bt;
     r = *(const unsigned short*)(repairer + 0xA8);
     g = *(const unsigned short*)(target + 0xA8);
     s_rulesDiag.heals++;
-    if (s_heal && r && r < s_healRows && g && g < s_healRows) {
+    if (s_heal && r && r < s_healRows && r < HEAL_ROWS && g && g < s_healRows && g < HEAL_ROWS) {
         HEALROW* row = &s_heal[r];
         int k = row->target[0] == g ? 0 : row->target[1] == g ? 1 : !row->target[0] ? 0 : !row->target[1] ? 1 : 0;
         long long sum;

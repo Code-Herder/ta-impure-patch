@@ -24,13 +24,15 @@ its decisions and its landings: [the plan note](../tadr-port/mod-rules.html).
   `proportional_repair`, `share_guard`, `air_wrecks_fall`, `offmap_air_margin`, one `key=value` a
   line) replaces the catalog's rules for a test; `tools/rules_fixture.py` writes it for a replay
   test group. The player's profile has no rules: they are not a play option.
-- **Frozen at the match's start** with the rest of the policy, on the game thread
-  (`tagpu_profiles_game`), and **published as one word** (`s_gameWord`, `InterlockedExchange`) for
-  the loader thread (`tagpu_profiles_game_any`).
+- **Set at the main-menu selection** with the rest of the policy, on the game thread
+  (`tagpu_profiles_game`; the test lever is re-read until the first game frame freezes the policy),
+  and **published as one word** (`s_gameWord`, `InterlockedExchange`) for the loader thread
+  (`tagpu_profiles_game_any`).
 - **Latched once a level.** `rules_level` (`tagpu_patches.c`, THE MOD'S RULES) copies them into
   `s_rules` at every level's unit-array allocation, from `hit_reset` on the loader thread, before
   the level's first tick, and logs `rules: this level plays by …`. Every rule reads `s_rules` and
-  nothing else. `s_rules` is `SIM_STATE`, so a recording, a replay and a seek play by the rules the
+  nothing else: the latch, which comes before the policy's freeze at the first game frame, is what
+  fixes a level's rules. `s_rules` is `SIM_STATE`, so a recording, a replay and a seek play by the rules the
   game was played by, whatever the catalog says on the machine that plays it back.
 - **In a network game** the rules fold into the exe hash the peers compare (`fold_rules`,
   `tagpu_modprint.c`; [mods](mods.html)), so two peers with different rules for the same mod
@@ -55,9 +57,12 @@ reverses the cap (at least 1, the ceiling). The rule, `rule_heal`:
   and `_ftol` (`heal_energy`) and drawn through the ledger `0x401180`, as stock draws it. A
   refused draw heals nothing and returns 0, as stock.
 - **The HP** is maxHP·t/BuildTime exactly, taken in 64 bits; the remainder is carried per
-  repairer and target, so over many calls the heal is the true proportion. Two carries a
+  repairer and target, so over many calls the heal is the true proportion. With t = 0 (a repairer
+  with WorkerTime under 30) it draws the energy and heals nothing, as TAESC v2026.8.6 does; stock
+  draws nothing, Escalation's exe alone heals 1. Two carries a
   repairer (a regeneration and a repair can both run in one tick); a third target takes the
-  first carry, emptied. A unit slot outside the level's count heals the ceiling, uncarried. The
+  first carry, emptied. A unit slot outside the level's count, or outside the allocation (a
+  recording restores the count), heals the ceiling, uncarried. The
   heal goes through `0x489BB0` with kind `0x0A`, so the cap at max HP and the network message are
   the engine's.
 - **The table** `s_heal` is one row per unit slot, sized once for the build's most slots
@@ -82,3 +87,8 @@ a strong one faster.
 - The share guard, air wrecks falling and the off-map margin are not built: their keys are read
   and latched, and nothing reads them.
 - The rules are not shown to the player anywhere (the Mods screen does not list them).
+- A network game launched by a lobby without a visit to the main menu is not checked: if the
+  exe hash is taken before any selection, it folds the attach-time rules (all off) while a later
+  selection could latch the mod's.
+- The exe hash folds which rules are on, not the version of each rule's code: two Impure builds
+  whose code for one rule differs are not told apart by it.

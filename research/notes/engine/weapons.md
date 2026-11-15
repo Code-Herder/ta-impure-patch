@@ -159,8 +159,12 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
   and the unit tick's HealTime regeneration `0x48AF92` with the unit as both and
   t = floor(8·HealTime/30), every 8th tick. All five run inside the unit tick's owner-type-1/2
   block (`0x48AEB5..0x48AECD`), so a puppet seat never repairs. Escalation's exe turns both caps'
-  `jl` into `jge` (at least 1, the ceiling) and rewrites the regeneration site to return at
-  `0x48AF9B`; its first 8 bytes at `0x41BD10` are stock's. Impure replaces the entry when a mod's
+  `jl` into `jge` (at least 1, the ceiling) and rewrites the regeneration site 4 bytes longer: no
+  regeneration while the unit's `+0x104` is not 0 (`0x48AF57..0x48AF5F`), a tick when
+  `GameTime & (HealTime & 0xFF)` is 0 (`0x48AF67`) in place of every 8th, and t =
+  floor(16·HealTime/15) (`sar edx,2` at `0x48AF7F` where stock has `sar 4`); it still calls
+  `0x41BD10`, at `0x48AF96`, inside the owner-type block (whose `jne` at `0x48AECD` is
+  re-targeted). Its first 8 bytes at `0x41BD10` are stock's. Impure replaces the entry when a mod's
   rules turn proportional repair on ([mod rules](../modules/mod-rules.html)). [DISASSEMBLED 2026-11-14] `0x489960`
   (thiscall, `ret 4`, writes nothing) is an eligibility test, not a step: the reclaimer's def
   `+0x245` bit `0x400`, the target's `+0x110 & 3` ≠ 2 and its def's `+0x245` bit `0x1000` clear

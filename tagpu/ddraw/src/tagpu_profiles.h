@@ -23,7 +23,8 @@ void tagpu_profiles_menu_tick(void);
 void tagpu_profiles_begin_match(void);
 const TagpuResourcePolicy* tagpu_profiles_policy(void);
 /* The running mod's game rules (tagpu_modcat.h MODGAME): the catalog's, or all off for the stock game and an unidentified
-   mod. GAME THREAD. Fixed from the match's start to the next main-menu selection, so a level plays by one set. */
+   mod. GAME THREAD. Set by the main-menu selection (the test lever re-read until the first game frame); a level plays by the
+   copy tagpu_patches.c latches at its load (tagpu_profiles_game_any). */
 const MODGAME* tagpu_profiles_game(void);
 /* The same rules from any thread: published whole, as one word, wherever the game thread changes them. The level load reads
    them on the loader thread (tagpu_patches.c, the mod's rules). */
