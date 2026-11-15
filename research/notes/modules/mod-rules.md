@@ -8,7 +8,7 @@ its decisions and its landings: [the plan note](../tadr-port/mod-rules.html).
 | rule | what it does | on in |
 |---|---|---|
 | `proportional_repair` | a repair heals maxHP·t/BuildTime a call, the remainder carried | Escalation |
-| `share_guard` | not built yet | Escalation (the entry; no code reads it yet) |
+| `share_guard` | the SHARE dialog gives at most 10 structures in 30 s; a larger block is held whole for 30 s | Escalation |
 | `air_wrecks_fall` | not built yet | none |
 | `offmap_air_margin` | not built yet | none |
 
@@ -82,10 +82,48 @@ construction kbot's 0.35, where 750·10/4662 = 1.61 and 750·2/4662 = 0.32 a cal
 few ticks either side of the window). Under the rule a weak repairer heals slower than stock and
 a strong one faster.
 
+## The share guard
+
+The SHARE dialog (network games only) gives units through GiveSelectUnits `0x4933E0`
+([units](../engine/units.html), *Giving units away*). With the rule on, a structure (def
+`+0x22F` 0) it gives is held instead (`share_give`, at `0x493486`); when the dialog's give ends
+(`share_finish`, at its list's free `0x49349C`) the block is given at once if the structures given
+in the last 900 ticks plus the block are at most 10, else held whole for 900 ticks with the local
+chat line *Sharing N structures - transfer will complete in 30 seconds.* Mobile units are given at
+once, as stock. TADR v2026.8.6's ShareGuard rule 1, as Escalation 10.2.0 ships it; its rule 2,
+refusing the `.take` chat command, has nothing to guard, since `.take` is Escalation's
+`eplayx.dll`, which never runs under Impure.
+
+- **Held rows**: one per unit slot (`s_share`), the GameTime due, the type `+0xA6`, the giver's and
+  the target's record index. At the give each is checked again — the same type, the same giver
+  (its `+0x96` among the ten records), alive and not pending death, the target active — so a unit
+  that died, was given or whose slot was reused is dropped. A unit held twice keeps the later block.
+- **The window**: 64 entries of {GameTime, count}; when full the two oldest merge at the newer
+  time, which can only hold a later block longer.
+- **Given in the step**: `share_tick` runs in the stub at `0x4954ED`, after the recorder's capture
+  and before the unit tick, and gives the due rows in slot order through GiveUnit, as the capture
+  order gives in the unit tick. A local target's unit is made by the engine's create, a remote one's
+  goes as the engine's `0x14`. On a level that plays a recording it writes nothing (the recording
+  carries the rows and the gives' creates); a giver whose record is not of type 1 or 2 gives nothing.
+- **All of it is `SIM_STATE`** — the rows, their count, the window — so a seek or a takeover holds
+  and gives what the game held. `SIM_FEATURE(mod_rule_share, SIM_PUPPET_OWNER, "rules-share")`.
+
+MEASURED in a two-peer network game (Two Continents, allied, the rule on both through the lever,
+gamespeed 10), 2026-11-14: twelve structures shared at GameTime 2547 were held, the line was in the
+host's chat ring, and all twelve were given by the step (the counters: 0 at once, 12 held, 12 late).
+Later, 8 shared went at once, and 4 shared straight after them (12 in the window) were held and
+given at GameTime 16914, 900 ticks after their share (between 15929 and 16040 by the reads). Both
+peers showed the same owner for every slot.
+
 ## Gaps
 
-- The share guard, air wrecks falling and the off-map margin are not built: their keys are read
-  and latched, and nothing reads them.
+- Air wrecks falling and the off-map margin are not built: their keys are read and latched, and
+  nothing reads them.
+- The share guard's give is reached only in a network game, and no replay test group plays one
+  through the SHARE dialog: `rules-share` (a skirmish) reaches its per-level reset and its step
+  hook, not `share_give`, `share_finish` or `share_release`. Its live measurement is the evidence.
+- A held block's chat line is shown at the share, on the game thread, and is not recorded: a replay
+  does not show it.
 - The rules are not shown to the player anywhere (the Mods screen does not list them).
 - A network game launched by a lobby without a visit to the main menu is not checked: if the
   exe hash is taken before any selection, it folds the attach-time rules (all off) while a later

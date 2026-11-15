@@ -262,6 +262,9 @@ Written on every launch, in the fail-closed table, whatever the mod: a rule that
 
 | VA | What it is | Module (arm file) | Mechanism |
 |---|---|---|---|
+| `0x493486` | `call 0x488570`, GiveSelectUnits' give of each selected unit (the SHARE dialog, network games only) | the rule `share_guard` | rel32 redirect to `share_give` (same arguments, `ret 0xC`): rule off, or not a structure, or on a puppet, it calls GiveUnit as stock; otherwise it holds the unit's row |
+| `0x49349C` | `call 0x4B4F20`, GiveSelectUnits' free of its list, the last thing before its epilogue | the rule `share_guard` | rel32 redirect to `share_finish` (cdecl): it frees the list, then gives the held block at once or holds it 900 ticks with the chat line `0x463CA0(text, 1, 0, 10)` |
+| `0x4954ED` (shared) | the step's call of the unit tick, whose stub the stacked-aircraft fix owns | the rule `share_guard` | one more call in that stub, `share_tick`, after `air_rebuild`: the held structures that are due, given through GiveUnit; nothing on a level that plays a recording |
 | `0x41BD10` | the repair step, `stdcall(repairer, target, t)`, `ret 0xC`: every repair, the four repair orders' and the unit tick's HealTime regeneration | the rule `proportional_repair` (`tagpu_rules.on` in a test; the catalog otherwise) | `jmp` over the 8-byte prologue (`51 55 56 57 8B 7C 24 18`) to `rule_heal`; the trampoline runs the 8 bytes and goes on at `0x41BD18`. Writes the target's HP only through the engine's `0x489BB0` (kind `0x0A`) and the repairer's ledger only through `0x401180`, as stock does |
 
 ### Mods: the battle room (`tagpu_modgate.c`, `tagpu_recorder.c`)
