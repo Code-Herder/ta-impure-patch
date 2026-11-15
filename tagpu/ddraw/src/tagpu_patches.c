@@ -9899,6 +9899,64 @@ static int fix_mod_share(void)
     return FIX_TABLE;
 }
 
+/* AIR WRECKS FALL (rule air_wrecks_fall). The corpse helper 0x486360(unit, level, smoke), stdcall `ret 0xC`, the unit
+   destructor's one call (0x486D6F), spawns a wreck on one of two paths (DISASSEMBLED): over water (the ground under the
+   unit, 0x485070 of its +0x6A, at or below the sea byte main+0x1427F) through the call at 0x4863F9, which then gives the
+   record a sinking velocity (0x486416); over land through the call at 0x486434, which gives it none. The spawn 0x423C50
+   (stdcall, five arguments, `ret 0x14`, the record in eax) puts the record on the active list but never writes its
+   velocity +0x14/+0x18/+0x1C; the feature tick 0x424050 moves a 3DO record (def +0xFE bit 0 clear) by that velocity under
+   gravity and moves a record whose velocity is all zero to the settled list, never ticked again (0x424214..0x42422A,
+   0x4242B8). So a wreck made in the air over land hangs where it was made. Stock content makes none (MEASURED 2026-11-14):
+   a crashing aircraft dies on the ground, and a transport's cargo, a scout with a corpse self-destructed at height 247 and
+   a flying unit with ARMPW's death script made no land-path wreck at all; ground wrecks sit at or below the ground. The
+   case is a mod's own aircraft that leaves a corpse in the air, which TADR's rule was written for.
+
+   The rule takes the land path's call (wreck_land, at 0x486434): after the spawn, a 3DO wreck whose velocity is all zero
+   and whose position +0x0C is above the ground under it (0x485070 of its own +0x08, as TADR tests, and that ground above
+   the sea byte) gets a velocity of -1 in y, so the tick keeps it and its gravity brings it down; the tick's own ground
+   test 0x485140 then lands it. TADR's AirCorpseFall (its dev branch, in no Escalation release), as a call-site redirect
+   on the land path alone where TADR detours 0x486439, the join of all three paths.
+   BOUNDS: the record is the spawn's, NULL tested; its def index +0x2C is checked against NumFeatureDefs main+0x14253,
+   which the engine writes only after the def exists (engine/map.md), before def +0xFE is read.
+   PUPPETS: the replay makes a recording's corpses by calling 0x486360, so this runs there too, by the recorded rules,
+   and gives the record the velocity the recording machine gave it. */
+SIM_FEATURE(mod_rule_wreck, SIM_PUPPET_RUNS, "rules-wreck");
+
+#define WRECK_SPAWN ((char* (__stdcall*)(void* cell, int def, void* pos, void* turn, int owner))0x00423C50)
+#define GROUND_AT ((int (__stdcall*)(const void* pos))0x00485070)
+
+static struct { unsigned int kicked, landed; } s_wreckDiag;   /* wrecks given a fall; land-path spawns seen */
+SIM_VAR(s_wreckDiag, SIM_PRIVATE);
+
+static char* __stdcall wreck_land(void* cell, int def, void* pos, void* turn, int owner)
+{
+    char* w = WRECK_SPAWN(cell, def, pos, turn, owner);
+    const char* ta;
+    unsigned int k;
+    int h, sea;
+    s_wreckDiag.landed++;
+    if (!s_rules.air_wrecks_fall || !w) return w;
+    if (*(const int*)(w + 0x14) || *(const int*)(w + 0x18) || *(const int*)(w + 0x1C)) return w;
+    ta = *(const char* const*)0x00511DE8;
+    k = *(const unsigned short*)(w + 0x2C);
+    if (!*(char* const*)(ta + 0x1426F) || (int)k >= *(const int*)(ta + 0x14253)) return w;
+    if (*(*(const unsigned char* const*)(ta + 0x1426F) + (size_t)k * 0x100u + 0xFE) & 1) return w;
+    h = GROUND_AT(w + 0x08);
+    sea = *(const unsigned char*)(ta + 0x1427F);
+    if (h < 0 || h <= sea || *(const int*)(w + 0x0C) <= h * 65536) return w;
+    *(int*)(w + 0x18) = -1;
+    s_wreckDiag.kicked++;
+    return w;
+}
+
+static int fix_mod_wreck(void)
+{
+    static const unsigned char spawn[5] = { 0xE8, 0x17, 0xD8, 0xF9, 0xFF };   /* call 0x423C50 */
+    lim_branch(0x00486434, sizeof spawn, spawn, 0xE8, (unsigned int)(size_t)wreck_land,
+               "rules: air wrecks fall, the corpse helper's land spawn (0x486434)");
+    return FIX_TABLE;
+}
+
 SIM_FEATURE(engine_defects, SIM_PUPPET_RUNS, "battle");
 
 static void patch_engine_defects(void)
@@ -9945,6 +10003,7 @@ static void patch_engine_defects(void)
     int unp  = fix_load_unpaused();
     int heal = fix_mod_repair();
     int share = fix_mod_share();
+    int wreck = fix_mod_wreck();
     char b[2048], fn[LOS_NFN * 9 + 1];
     int k;
 
@@ -10070,10 +10129,11 @@ static void patch_engine_defects(void)
 
     _snprintf(b, sizeof b,
               "enginefix: the mod's rules, each by the level's latch: proportional repair (0x41BD10) %s; "
-              "the share guard (0x493486 0x49349C; given in the step at 0x4954ED) %s. "
-              "Heals counted at 0x%08X (carried, uncarried after it); structures shared at 0x%08X (held, given late after it)",
-              fix_state(heal), fix_state(share), (unsigned int)(size_t)&s_rulesDiag.heals,
-              (unsigned int)(size_t)&s_shareDiag.now);
+              "the share guard (0x493486 0x49349C; given in the step at 0x4954ED) %s; air wrecks fall (0x486434) %s. "
+              "Heals counted at 0x%08X (carried, uncarried after it); structures shared at 0x%08X (held, given late after it); "
+              "wrecks given a fall at 0x%08X (land spawns after it)",
+              fix_state(heal), fix_state(share), fix_state(wreck), (unsigned int)(size_t)&s_rulesDiag.heals,
+              (unsigned int)(size_t)&s_shareDiag.now, (unsigned int)(size_t)&s_wreckDiag.kicked);
     b[sizeof b - 1] = 0;
     plog(b);
 

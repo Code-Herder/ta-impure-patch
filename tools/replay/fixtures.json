@@ -181,6 +181,11 @@
    "content": {"run": ["tools/datakeys_fixture.py", "{gamedir}/zzkeys.ufo"], "files": ["zzkeys.ufo"]},
    "end": 1800
   },
+  "rules-wreck": {
+   "load": "rules-wreck.json",
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "air_wrecks_fall=1"], "files": ["tagpu_rules.on"]},
+   "end": 1500
+  },
   "rules-share": {
    "load": "rules-repair.json",
    "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "share_guard=1"], "files": ["tagpu_rules.on"]},
