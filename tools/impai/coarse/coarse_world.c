@@ -231,6 +231,7 @@ static void finish(CWORLD* w, int s)
     CUNIT* u = &w->u[s];
     const TASIM_UNITDEF* d = def_of(w, u->type);
     u->built = 1;
+    u->ready = w->gametime + CW_FACTORY_OPEN;
     u->active = d && (d->flags241 & F241_ACTIVATE) != 0;    /* 0x41B9A6: ActivateWhenBuilt at a completion */
     if (d && d->extractsmetal > 0) u->ext_speed = extractor_speed(w, u, d);
     w->seat[u->owner].built++;
@@ -422,7 +423,9 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     (void)d;
     if (!bd || o->count <= 0) { pop(u); return; }
     if (!u->making || !live(w, u->making)) {
-        const int f = make_unit(w, u->owner, o->type, u->pos[0], u->pos[2]);
+        int f;
+        if (w->gametime < u->ready) return;
+        f = make_unit(w, u->owner, o->type, u->pos[0], u->pos[2]);
         if (!f) return;
         u->making = (uint16_t)f;
         o->started = 1;
@@ -441,6 +444,7 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         memcpy(n->ord[0].pos, n->pos, sizeof n->pos);
         n->ord[0].serial = ++w->serial;
         u->making = 0;
+        u->ready = w->gametime + CW_FACTORY_NEXT;
         o->frame = 0;
         o->started = 0;
         if (--o->count <= 0) pop(u);

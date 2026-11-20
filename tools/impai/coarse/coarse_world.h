@@ -27,6 +27,13 @@
 #define CW_SLOTS  (CW_SEATS * CW_EACH + 1)
 #define CW_ORDERS 32            /* a unit's order list: past it, an append is refused                        */
 #define CW_STARTS 16
+/* A FACTORY'S WAITS, measured constants in place of its script (MEASURED 2026-11-19 on the champion's recordings
+   of Core Prime cc-1, Red Triangle ac-1 and Plains & Passes ac-1, the frame's +0x104 build fraction left and the
+   product's create): its completion to its first product's create 93, 88 and 86 ticks for the vehicle plants, 113
+   for Core Prime's kbot lab; a product's completion to the next product's create at least 28, 34, 37 and 37 ticks
+   (the longer gaps wait on the brain's orders). [INFERRED] the yard's opening and the product leaving the pad. */
+#define CW_FACTORY_OPEN 88
+#define CW_FACTORY_NEXT 28
 
 /* the world's action bytes: 0 is no action, as in the engine's table */
 enum { CA_NONE, CA_MOVE, CA_ATTACK, CA_MOBILEBUILD, CA_VTOL_MOBILEBUILD, CA_BUILDINGBUILD, CA_RECLAIM,
@@ -50,6 +57,7 @@ typedef struct CUNIT {
     uint16_t heading;           /* the engine's angle, 65536 a turn, 0 facing +z                             */
     double   speed;             /* px a tick                                                                 */
     uint32_t built_end;         /* the GameTime its last build step ended, 0 none                            */
+    uint32_t ready;             /* a factory: the GameTime before which it begins no product (CW_FACTORY_*)  */
     uint32_t birth;
     int32_t  pos[3];            /* 16.16 world px                                                            */
     int32_t  ox, oz;            /* a structure's first cell                                                  */
