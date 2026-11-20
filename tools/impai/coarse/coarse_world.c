@@ -70,8 +70,9 @@ int cw_init(CWORLD* w, const TASIM_INSTALL* L, const TS_MAP* m, const TS_CLASSMA
     w->yard = (uint8_t*)calloc((size_t)(L->nu + 1), CW_FOOT2);
     w->yard_n = (uint8_t*)calloc((size_t)(L->nu + 1), 1);
     w->lit = (uint8_t*)calloc((size_t)(w->w / 2 + 1) * (size_t)(w->h / 2 + 1), 1);
+    w->occ = (uint16_t*)calloc((size_t)w->w * (size_t)w->h, sizeof *w->occ);
     w->lit_seat = -1;
-    if (!w->u || !w->yard || !w->yard_n || !w->lit) return -1;
+    if (!w->u || !w->yard || !w->yard_n || !w->lit || !w->occ) return -1;
     for (t = 1; t <= L->nu; t++)
         w->yard_n[t] = (uint8_t)(tasim_yard_cells(&L->u[t - 1], w->yard + (size_t)t * CW_FOOT2, CW_FOOT2) > 0);
     return 0;
@@ -83,21 +84,29 @@ void cw_free(CWORLD* w)
     free(w->yard);
     free(w->yard_n);
     free(w->lit);
+    free(w->occ);
     memset(w, 0, sizeof *w);
 }
 
-/* the structure (built or a frame) covering cell (cx, cz), other than `ignore`; 0 none. A linear walk of the live
-   structures: the openings this world plays hold a few dozen. */
+/* the structure (built or a frame) covering cell (cx, cz), other than `ignore`; 0 none: the occupancy grid's cell */
 static int structure_at(const CWORLD* w, int cx, int cz, int ignore)
 {
     int s;
-    for (s = 1; s < CW_SLOTS; s++) {
-        const CUNIT* u = &w->u[s];
-        const TASIM_UNITDEF* d;
-        if (!u->live || s == ignore || !(d = def_of(w, u->type)) || mover(d)) continue;
-        if (cx >= u->ox && cx < u->ox + foot(d->footx) && cz >= u->oz && cz < u->oz + foot(d->footz)) return s;
-    }
-    return 0;
+    if (cx < 0 || cz < 0 || cx >= w->w || cz >= w->h) return 0;
+    s = w->occ[cz * w->w + cx];
+    return s && s != ignore && w->u[s].live ? s : 0;
+}
+
+/* a new structure's footprint into the occupancy grid, clipped to the map */
+static void occupy(CWORLD* w, int s)
+{
+    const CUNIT* u = &w->u[s];
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    int x, z;
+    if (!d || mover(d)) return;
+    for (z = u->oz; z < u->oz + foot(d->footz); z++)
+        for (x = u->ox; x < u->ox + foot(d->footx); x++)
+            if (x >= 0 && z >= 0 && x < w->w && z < w->h) w->occ[z * w->w + x] = (uint16_t)s;
 }
 
 /* THE SITE TEST, the engine's 0x47D2E0 as engine/orders.md disassembles it, over this world: the bounds; every
@@ -213,6 +222,7 @@ static int make_unit(CWORLD* w, int seat, int type, int32_t x, int32_t z)
     u->pos[2] = z;
     u->ox = origin(x, foot(d->footx));
     u->oz = origin(z, foot(d->footz));
+    occupy(w, s);
     return s;
 }
 
@@ -374,7 +384,9 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     if (!o->frame) {
         int at;
         if (!arrived(w, u, ox, oz, fx, fz)) {
-            steer(w, u, c);
+            const int fb = foot(d->footx > d->footz ? d->footx : d->footz);
+            const int32_t aim[3] = { (int32_t)((unsigned)(2 * ox + fb) << 19), 0, (int32_t)((unsigned)(2 * oz + fb) << 19) };
+            steer(w, u, aim);
             return;
         }
         u->speed = 0;

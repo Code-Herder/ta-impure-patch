@@ -9,8 +9,8 @@ scenario on it.
 game): its map, the ImpAI seat's commander and start, the other seats' commanders, the storage. The map's values
 are read from the install at run time with tools/tasim/classcheck.py's readers (the TNT, the OTA's schema 0, the
 feature definitions, moveinfo) and handed to coarse_run in classmap.c's format; the start positions are the OTA's
-StartPos specials. Nothing read from the install is written into the repository: the map's values go to a
-temporary file, the run's JSON and log to --out.
+StartPos specials. Nothing read from the install is written into the repository: the map's values are kept in the
+main checkout's .data/impai/coarse-sim/cache (cached_map), the run's JSON and log go to --out.
 
 The build is native gcc, the brain's sources with the Makefile's rounding rule (no contraction), ours with
 -Wall -Wextra -Werror, the file modules as tools/tasim/native.py builds them. The executable ends in `.exe` so the
@@ -18,7 +18,9 @@ tree's ignore rule covers it.
 """
 
 import argparse
+import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -125,6 +127,38 @@ def map_values(vfs, name):
     return text, [starts[i] for i in sorted(starts)], wind, tide
 
 
+def cache_dir():
+    """MAIN/.data/impai/coarse-sim/cache: the main checkout's data folder, from any worktree"""
+    common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=TREE, capture_output=True, text=True)
+    main = (TREE / common.stdout.strip()).resolve().parent if common.returncode == 0 else TREE
+    return main / ".data" / "impai" / "coarse-sim" / "cache"
+
+
+def cached_map(root, prof, name, open_vfs):
+    """(the map's values file, its starts, wind and tide) for map `name` of the install at `root`, read once and kept
+    under cache_dir() by the SHA-256 of the install's profile and the map's name: reading a map through tavfs costs
+    seconds a game, the coarse world's run a fraction of one. What is kept is read from the install at run time and
+    stays outside the repository."""
+    key = hashlib.sha256(Path(prof).read_bytes() + b"\0" + str(root).encode() + b"\0" + name.encode()).hexdigest()[:24]
+    d = cache_dir()
+    mapfile, meta = d / f"map-{key}.txt", d / f"map-{key}.json"
+    try:
+        m = json.loads(meta.read_text())
+        if mapfile.exists():
+            return mapfile, [tuple(x) for x in m["starts"]], m["wind"], m["tide"]
+    except (OSError, ValueError, KeyError):
+        pass
+    text, starts, wind, tide = map_values(open_vfs(), name)
+    d.mkdir(parents=True, exist_ok=True)
+    part = mapfile.with_name(f"{mapfile.name}.{os.getpid()}.part")
+    part.write_text(text)
+    os.replace(part, mapfile)
+    part = meta.with_name(f"{meta.name}.{os.getpid()}.part")
+    part.write_text(json.dumps({"map": name, "starts": starts, "wind": wind, "tide": tide}))
+    os.replace(part, meta)
+    return mapfile, starts, wind, tide
+
+
 def play(a):
     sys.path.insert(0, str(TASIM))
     sys.path.insert(0, str(TREE / "tools" / "wiki"))
@@ -141,13 +175,10 @@ def play(a):
     store = next((p.get("storage") for p in setup["players"] if p["slot"] == seat), None) or {}
     root, prof = native.profile_file(a.gamedir)
     try:
-        vfs = tavfs.Vfs(root) if hasattr(tavfs, "Vfs") else tavfs.open_vfs(root)
-        text, starts, wind, tide = map_values(vfs, setup["map"])
+        mapfile, starts, wind, tide = cached_map(root, prof, setup["map"],
+                                                 lambda: tavfs.Vfs(root) if hasattr(tavfs, "Vfs") else tavfs.open_vfs(root))
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", suffix=".map", delete=False) as f:
-            f.write(text)
-            mapfile = Path(f.name)
         args = [str(exe), "--profile", str(prof), "--map", str(mapfile), "--seat", str(seat),
                 "--unit", me["type"], str(me["pos"][0]), str(me["pos"][1]), "--until", str(a.until),
                 "--wind", f"{wind:.6f}", "--tide", f"{tide:.6f}",
@@ -164,7 +195,6 @@ def play(a):
             seated = (idx + 1 if idx in slots else -1) if fixed else 0
             args += ["--start", str(x), str(z), str(seated)]
         r = subprocess.run(args, capture_output=True, text=True)
-        mapfile.unlink()
     finally:
         prof.unlink()
     sys.stderr.write(r.stderr)

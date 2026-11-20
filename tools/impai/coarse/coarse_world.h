@@ -80,6 +80,9 @@ typedef struct CWORLD {
     float                wind_mean, tide;
     uint8_t*             yard;          /* every type's yard cells, CW_FOOT2 bytes a type                     */
     uint8_t*             yard_n;        /* 1 when the type has a yard                                         */
+    uint16_t*            occ;           /* THE OCCUPANCY GRID: the slot of the structure or frame on each cell,
+                                           0 none, w * h; written where a structure is made and nowhere else, as
+                                           this world destroys none                                           */
     uint32_t             gametime, next_pass, serial, births;
     CUNIT*               u;             /* CW_SLOTS                                                           */
     CSEAT                seat[CW_SEATS];
