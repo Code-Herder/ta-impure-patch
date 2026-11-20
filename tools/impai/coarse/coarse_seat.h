@@ -29,6 +29,7 @@ typedef struct CS_HOST {
 
 typedef struct CS_STATS {
     int    decisions, mil_decisions, refused, mil_refused;
+    int    attacks, raids, scouts, retreats, dguns;  /* the military's tasks begun (IMPAI_MIL_OUT)            */
     double brain_s, know_s;
 } CS_STATS;
 

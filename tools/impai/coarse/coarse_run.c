@@ -188,7 +188,7 @@ static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int ty
     tl->ev[tl->n].kind = kind;
     tl->ev[tl->n].slot = slot;
     tl->ev[tl->n].type = type;
-    tl->ev[tl->n].by_type = by > 0 && by < CW_SLOTS ? tl->w->u[by].type : 0;
+    tl->ev[tl->n].by_type = by < 0 ? by : by > 0 && by < CW_SLOTS ? tl->w->u[by].type : 0;
     tl->n++;
 }
 
@@ -258,6 +258,47 @@ static int usage(void)
 
 typedef struct { int owner, type, target; int32_t x, z; int slot; } FUNIT;
 
+/* COARSE_ARMY=N: every N ticks, a line a seat to stderr -- its mobile armed units, how far they stand from their
+   own start and the enemy's (px, median), their head orders by action, and the structures it holds -- the
+   evidence for a game that does not end */
+static void army_trace(const CWORLD* w, const PLAYER* pl, int np)
+{
+    int i, j;
+    for (i = 0; i < np; i++) {
+        const int seat = pl[i].seat;
+        int s, n = 0, nb = 0, act[CA_COUNT] = { 0 };
+        static double dn[CW_EACH], de[CW_EACH];
+        const PLAYER* en = NULL;
+        for (j = 0; j < np; j++)
+            if (pl[j].seat != seat) en = &pl[j];
+        for (s = 1 + seat * CW_EACH; s <= w->top[seat]; s++) {
+            const CUNIT* u = &w->u[s];
+            const TASIM_UNITDEF* d;
+            double x, z;
+            if (!u->live || u->built < 1 || !(d = &w->L->u[u->type - 1])) continue;
+            if (d->bmcode != 1) { nb++; continue; }
+            if (d->weaponid[0] == TS_NONE || (d->flags241 & (1u << 6))) continue;
+            x = (u->pos[0] >> 16);
+            z = (u->pos[2] >> 16);
+            dn[n] = hypot(x - pl[i].x, z - pl[i].z);
+            de[n] = en ? hypot(x - en->x, z - en->z) : 0;
+            act[u->nord ? u->ord[0].action : 0]++;
+            n++;
+        }
+        {
+            int a2, b2;
+            for (a2 = 1; a2 < n; a2++)
+                for (b2 = a2; b2 > 0 && dn[b2 - 1] > dn[b2]; b2--) { double t = dn[b2]; dn[b2] = dn[b2 - 1]; dn[b2 - 1] = t; }
+            for (a2 = 1; a2 < n; a2++)
+                for (b2 = a2; b2 > 0 && de[b2 - 1] > de[b2]; b2--) { double t = de[b2]; de[b2] = de[b2 - 1]; de[b2 - 1] = t; }
+        }
+        fprintf(stderr, "army t=%u seat=%d armed=%d home=%.0f enemy=%.0f nearest_enemy=%.0f orders: none=%d move=%d "
+                "attack=%d guard=%d patrol=%d park=%d stop=%d dgun=%d buildings=%d m=%.0f e=%.0f\n", w->gametime, seat, n,
+                n ? dn[n / 2] : 0, n ? de[n / 2] : 0, n ? de[0] : 0, act[0], act[CA_MOVE], act[CA_ATTACK], act[CA_GUARD],
+                act[CA_PATROL], act[CA_PARK], act[CA_STOP], act[CA_ATTACKSPECIAL], nb, w->seat[seat].m, w->seat[seat].e);
+    }
+}
+
 int main(int argc, char** argv)
 {
     static TASIM_INSTALL L;
@@ -267,6 +308,7 @@ int main(int argc, char** argv)
     static PLAYER pl[PLAYERS];
     static BUILD bl[BUILDS];
     static FUNIT fu[4096];
+    static CS_STATS mil[PLAYERS];
     TASIM_PROFILE prof;
     TASIM_LOAD_IN lin;
     const char *profile = NULL, *mapfile = NULL, *fightfile = NULL;
@@ -280,6 +322,7 @@ int main(int argc, char** argv)
     struct { unsigned t; int ext, units, built; double mi, ei, mo, eo, m, e, mmax, emax, mtot, etot, mw, ew; }* samp;
     int nsamp = 0;
     const char* reason = "cap";
+    const unsigned army_every = getenv("COARSE_ARMY") ? (unsigned)atoi(getenv("COARSE_ARMY")) : 0;
     CS_HOST host;
 
     for (i = 1; i < argc; i++) {
@@ -431,6 +474,7 @@ int main(int argc, char** argv)
             samp[nsamp].ew = w.seat[seat].ewaste;
             nsamp++;
         }
+        if (army_every && now % army_every == 0) army_trace(&w, pl, np);
         /* THE END: of the seats that started, one left with units wins; none left is a draw */
         for (k = 0; k < CW_SEATS; k++)
             if (w.seat[k].alive) { left++; last = k; }
@@ -465,13 +509,21 @@ int main(int argc, char** argv)
             printf(", \"seat%d\": {\"brain_s\": %.3f, \"know_s\": %.3f, \"decisions\": %d, \"mil_decisions\": %d, "
                    "\"refused\": %d, \"mil_refused\": %d}", pl[i].seat, st.brain_s, st.know_s, st.decisions,
                    st.mil_decisions, st.refused, st.mil_refused);
+            mil[i] = st;
         }
+    printf("},\n \"military\": {");
+    for (i = 0, k = 0; i < np; i++)
+        if (pl[i].build >= 0)
+            printf("%s\"%d\": {\"attacks\": %d, \"raids\": %d, \"scouts\": %d, \"retreats\": %d, \"dguns\": %d}",
+                   k++ ? ", " : "", pl[i].seat, mil[i].attacks, mil[i].raids, mil[i].scouts, mil[i].retreats,
+                   mil[i].dguns);
     printf("},\n \"site_refused\": %u, \"order_refused\": %u, \"types\": %d,\n \"events\": [", w.refused_site,
            w.refused_order, L.nu + 1);
     for (i = 0; i < tl.n; i++)
         printf("%s\n  {\"t\": %u, \"ev\": \"%s\", \"slot\": %d, \"type\": \"%s\", \"by\": \"%s\"}", i ? "," : "",
-               tl.ev[i].t, tl.ev[i].kind == CW_EV_START ? "start" : "done", tl.ev[i].slot, tname(&w, tl.ev[i].type),
-               tname(&w, tl.ev[i].by_type));
+               tl.ev[i].t, tl.ev[i].kind == CW_EV_START ? "start" : tl.ev[i].kind == CW_EV_DONE ? "done" : "dead",
+               tl.ev[i].slot, tname(&w, tl.ev[i].type),
+               tl.ev[i].by_type < 0 ? (-tl.ev[i].by_type - 1 < CW_SEATS ? "seat" : "-") : tname(&w, tl.ev[i].by_type));
     printf("],\n \"site_why\": [");
     for (i = 0; i < CW_SITE_WHYS; i++) printf("%s%u", i ? ", " : "", cw_site_why[i]);
     printf("],\n \"defs\": {");
@@ -487,7 +539,8 @@ int main(int argc, char** argv)
             if (pl[i].seat == tl.seat) seen[cw_type_of(&w, pl[i].unit)] = 1;
         for (i = 0; i < tl.n; i++) {
             if (tl.ev[i].type > 0 && tl.ev[i].type <= L.nu) seen[tl.ev[i].type] = 1;
-            if (tl.ev[i].by_type > 0 && tl.ev[i].by_type <= L.nu) seen[tl.ev[i].by_type] = 1;
+            if (tl.ev[i].kind != CW_EV_DEAD && tl.ev[i].by_type > 0 && tl.ev[i].by_type <= L.nu)
+                seen[tl.ev[i].by_type] = 1;
         }
         for (i = 1; seen && i <= L.nu; i++) {
             const TASIM_UNITDEF* d = &L.u[i - 1];

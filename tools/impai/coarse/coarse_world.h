@@ -101,7 +101,7 @@ typedef struct CSEAT {
 /* what the world records of its own construction, for the driver's timeline: `slot` the unit begun or
    finished, `by` the slot of the builder or factory that began it (0 for a completion) */
 typedef void (*CW_EVENT)(void* ctx, int kind, uint32_t t, int seat, int slot, int type, int by);
-enum { CW_EV_START, CW_EV_DONE };
+enum { CW_EV_START, CW_EV_DONE, CW_EV_DEAD };      /* a death's `by` is the killing seat + 1, 0 none */
 
 typedef struct CWORLD {
     const TASIM_INSTALL* L;

@@ -1135,6 +1135,7 @@ static void kill_unit(CWORLD* w, int s, int by)
             for (x = u->ox; x < u->ox + foot(d->footx); x++)
                 if (x >= 0 && z >= 0 && x < w->w && z < w->h && w->occ[z * w->w + x] == s) w->occ[z * w->w + x] = 0;
     sight_update(w, s);
+    if (w->ev) w->ev(w->ev_ctx, CW_EV_DEAD, w->gametime, seat, s, u->type, -(by + 1));
     if (d && (d->flags245 & F245_COMMANDER) && u->built >= 1) {
         const TASIM_WEAPONDEF* ex = weapon_named(w, d->explodeas);
         int k;
@@ -1160,6 +1161,14 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
     if (wd->energypershot > 0) {
         if (w->seat[seat].e < wd->energypershot) return 0;
         w->seat[seat].e -= wd->energypershot;
+    }
+    /* A MOVING TARGET'S LAG: a round with a flight (no beam) is aimed where the target stands, which it has left by
+       the time the round lands, by its speed times the flight, d / weaponvelocity ticks [INFERRED: no lead]; COARSE,
+       a straight flight at the weapon's velocity */
+    if (ts && w->u[ts].live && !(wd->flags & TASIM_WF_BEAM) && wd->weaponvelocity > 0 && w->u[ts].speed > 0) {
+        const double flight = d / ((double)wd->weaponvelocity / 65536.0), a = (double)w->u[ts].heading * M_PI / 32768.0;
+        ax -= (int32_t)(w->u[ts].speed * flight * sin(a) * 65536.0);
+        az -= (int32_t)(w->u[ts].speed * flight * cos(a) * 65536.0);
     }
     for (r = 0; r < n; r++) {
         const double across = spread * (2 * rnd(w) - 1), along = 0.5 * spread * (2 * rnd(w) - 1);

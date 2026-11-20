@@ -735,7 +735,10 @@ def versus(a):
     try:
         for g in games:
             cached_map(root, prof, json.loads(found[g].read_text())["setup"]["map"], _vfs_opener(root), full=True)
-        jobs = [(g, seed, swap) for g in games for seed in range(a.seed0, a.seed0 + a.seeds) for swap in (0, 1)]
+        # one build on both sides plays the same game swapped: the swap is left out, and a and b are seats
+        same = so_a == so_b
+        jobs = [(g, seed, swap) for g in games for seed in range(a.seed0, a.seed0 + a.seeds)
+                for swap in ((0,) if same else (0, 1))]
 
         def one(job):
             g, seed, swap = job

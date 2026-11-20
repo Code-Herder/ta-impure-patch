@@ -461,6 +461,19 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
             if (impai_mil_decide(&in, &out) >= 0) {
                 S->st.mil_decisions++;
                 impai_exec_spend(&S->mil.exec, IMPAI_SRC_MIL, persona, out.acts);
+                S->st.attacks += out.attacks;
+                S->st.raids += out.raids;
+                S->st.scouts += out.scouts;
+                S->st.retreats += out.retreats;
+                S->st.dguns += out.dgun;
+                /* the engine's lines (tagpu_impai.c, the military's play figures), in its format */
+                if (S->log && (out.attacks || out.raids || out.scouts || out.retreats || out.safe || out.dgun || out.leash))
+                    fprintf(S->log, "impai: mil seat=%d t=%u attack=%u raid=%u scout=%u retreat=%u safe=%u dgun=%u "
+                            "leash=%u army=%u\n", seat, now, out.attacks, out.raids, out.scouts, out.retreats, out.safe,
+                            out.dgun, out.leash, out.army);
+                if (S->log && out.lead != out.lead_was)
+                    fprintf(S->log, "impai: lead seat=%d t=%u lead=%u own=%.0f enemy=%.0f\n", seat, now, out.lead,
+                            (double)out.own_v, (double)out.enemy_v);
             } else
                 S->st.mil_refused++;
         }
