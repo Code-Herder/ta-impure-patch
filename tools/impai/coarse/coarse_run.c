@@ -555,6 +555,8 @@ int main(int argc, char** argv)
                tl.ev[i].by_type < 0 ? (-tl.ev[i].by_type - 1 < CW_SEATS ? "seat" : "-") : tname(&w, tl.ev[i].by_type));
     printf("],\n \"site_why\": [");
     for (i = 0; i < CW_SITE_WHYS; i++) printf("%s%u", i ? ", " : "", cw_site_why[i]);
+    printf("],\n \"names\": [\"None\"");
+    for (i = 1; i <= L.nu; i++) printf(", \"%s\"", tname(&w, i));
     printf("],\n \"defs\": {");
     {
         /* the types the timeline names: cost, the brain's category, mobile, armed and the energy it makes a pass at
