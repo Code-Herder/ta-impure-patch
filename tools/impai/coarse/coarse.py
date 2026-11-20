@@ -271,7 +271,9 @@ def worldq_refusal(label, files):
     theirs = files.get("worldq.h")
     if theirs is None:
         return f"{label} has no worldq.h"
-    if theirs != mine:
+    # a brain whose header lacks or adds a define and nothing else (worldq_added) is served: the define names a value
+    # the world serves the same whether the brain names it or not
+    if theirs != mine and worldq_added(theirs, mine) is None:
         d = header_diffs({"worldq.h": theirs, "impai.h": (DDRAW / "src" / "impai.h").read_bytes()})
         return f"{label}'s worldq.h differs from the driver's (the tree's): " + "; ".join(d)
     return None
@@ -792,6 +794,35 @@ def versus_all(found):
     return games
 
 
+def _interface_lines(text):
+    """a header's lines with its comments and blank space removed"""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    text = re.sub(r"/\*.*?\*/", " ", text or "", flags=re.S)
+    text = re.sub(r"//[^\n]*", " ", text)
+    return [" ".join(x.split()) for x in text.splitlines() if x.strip()]
+
+
+def worldq_added(a, b):
+    """whether one world serves two brains' worldq.h: [] when they are the same but for comments, the names of the
+    defines that one of them adds when that is all that differs -- a name for a value the world already serves the
+    same to both -- and None otherwise (a type, an op or a shared define's value differs)"""
+    la, lb = _interface_lines(a), _interface_lines(b)
+    if la == lb:
+        return []
+    names = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=la, b=lb, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag not in ("insert", "delete"):
+            return None
+        for x in la[i1:i2] + lb[j1:j2]:
+            if not x.startswith("#define "):
+                return None
+            names.append(x.split()[1])
+    return names
+
+
 def versus(a):
     """each game played with brain a at the scenario's ImpAI seat and brain b at the other, then the sides swapped,
     for each of --seeds seeds: the wins of each, the games with no end by --until, the mean end GameTime"""
@@ -800,8 +831,12 @@ def versus(a):
     try:
         _la, fa = brain_files(a.a, a.a_patch)
         _lb, fb = brain_files(a.b, a.b_patch)
-        if fa.get("worldq.h") != fb.get("worldq.h"):
+        added = worldq_added(fa.get("worldq.h"), fb.get("worldq.h"))
+        if added is None:
             raise Refused(f"the two brains' worldq.h differ ({_la}, {_lb}): one world cannot serve both")
+        if added:
+            print(f"coarse: the brains' worldq.h differ only by comments and by defines one alone names "
+                  f"({', '.join(added)}): one world serves both", file=sys.stderr)
         (driver, so_a), (_d, so_b) = build(a.a, a.a_patch), build(a.b, a.b_patch)
     except Refused as e:
         print(f"coarse: refused: {e}", file=sys.stderr)
