@@ -155,11 +155,13 @@ def play(a):
                 "--log", str(out / f"{a.name}.log")]
         for u in them[:1]:
             args += ["--enemy", str(u["owner"]), u["type"], str(u["pos"][0]), str(u["pos"][1])]
-        for x, z in starts:
-            seated = 0
-            for u in scen["units"]:
-                if abs(u["pos"][0] - x) <= 64 and abs(u["pos"][1] - z) <= 64:
-                    seated = u["owner"] + 1
+        # WHO STANDS AT EACH START, tagpu_worldq.c's start_seated: a new skirmish with fixed starts seats record r at
+        # start r for every player record, whether or not its commander was kept, and leaves the rest empty (-1);
+        # random starts let any record stand anywhere (0)
+        fixed = str(setup.get("starts", "fixed")).lower() == "fixed"
+        slots = {p["slot"] for p in setup["players"]}
+        for idx, (x, z) in enumerate(starts):
+            seated = (idx + 1 if idx in slots else -1) if fixed else 0
             args += ["--start", str(x), str(z), str(seated)]
         r = subprocess.run(args, capture_output=True, text=True)
         mapfile.unlink()
