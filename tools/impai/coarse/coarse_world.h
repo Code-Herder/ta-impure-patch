@@ -2,8 +2,8 @@
 #define COARSE_WORLD_H
 /* coarse_world -- a lean game world for ImpAI outside the engine: worldq.h implemented directly over the install
    loader's definitions (tools/tasim/tasim_load.h) and a real map loaded by the shared core's LoadMap
-   (tasim_map.c) and class fill (tasim_class.c). research/notes/impai/coarse-sim.md says what is exact, what is
-   coarse and what is off.
+   (tasim_map.c) and class fill (tasim_class.c). What is exact, what is
+   coarse and what is off:
 
    EXACT where the brain is sensitive and the arithmetic is cheap: the economy pass's ledgers and settle (the
    engine's 0x401360 as tasim_econ.c models it), build progress from build power, the build menus (the loader's),
