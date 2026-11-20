@@ -30,7 +30,9 @@
 #include "tasim_snap.h"
 
 #define LINE_CAP (64 * 1024 * 1024)
-#define EV_MAX   4096
+#define EV_MAX   16384
+#define SAMPLE_EVERY 1000u
+#define SAMPLES_MAX  1024
 
 /* ---- the map's values (classmap.c's stdin format) ------------------------------------------------------------ */
 
@@ -371,10 +373,10 @@ static int reach_build(const MAPDATA* md, const CONTENT* c, IMPAI_REACH* r)
 
 /* ---- the timeline ------------------------------------------------------------------------------------------- */
 
-typedef struct { uint32_t t; int kind, slot, type; } EVENT;
-typedef struct { EVENT ev[EV_MAX]; int n; int seat; } TIMELINE;
+typedef struct { uint32_t t; int kind, slot, type, by_type; } EVENT;
+typedef struct { EVENT ev[EV_MAX]; int n; int seat; const CWORLD* w; } TIMELINE;
 
-static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int type)
+static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int type, int by)
 {
     TIMELINE* tl = (TIMELINE*)ctx;
     if (seat != tl->seat || tl->n >= EV_MAX) return;
@@ -382,12 +384,41 @@ static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int ty
     tl->ev[tl->n].kind = kind;
     tl->ev[tl->n].slot = slot;
     tl->ev[tl->n].type = type;
+    tl->ev[tl->n].by_type = by > 0 && by < CW_SLOTS ? tl->w->u[by].type : 0;
     tl->n++;
 }
 
 static const char* tname(const CWORLD* w, int type)
 {
     return type >= 1 && type <= w->L->nu ? w->L->u[type - 1].unitname : "-";
+}
+
+/* THE TYPES THE TIMELINE NAMES, for the driver's figures: cost, the brain's category (IMPAI_C_*), mobile, and
+   armed -- a mobile type that is no builder and no commander and carries a weapon the fight content keeps (a
+   regular slot, not stockpile or interceptor) -- and the energy it makes a pass at the world's wind and tide */
+static void defs_print(const CWORLD* w, const CONTENT* c, const TIMELINE* tl, int commander)
+{
+    uint8_t* seen = (uint8_t*)calloc((size_t)c->n, 1);
+    int i, first = 1;
+    if (!seen) return;
+    if (commander > 0 && commander < c->n) seen[commander] = 1;
+    for (i = 0; i < tl->n; i++) {
+        if (tl->ev[i].type > 0 && tl->ev[i].type < c->n) seen[tl->ev[i].type] = 1;
+        if (tl->ev[i].by_type > 0 && tl->ev[i].by_type < c->n) seen[tl->ev[i].by_type] = 1;
+    }
+    for (i = 1; i < c->n; i++) {
+        const TASIM_UNITDEF* d = &w->L->u[i - 1];
+        const int mobile = d->bmcode == 1, cat = c->ti[i].cat;
+        int k, weapon = 0;
+        if (!seen[i]) continue;
+        for (k = 0; k < IMPAI_FW_SLOTS; k++) weapon |= c->ft[i].w[k] != 0;
+        printf("%s\n  \"%s\": {\"m\": %.1f, \"e\": %.1f, \"cat\": %d, \"mobile\": %d, \"armed\": %d, "
+               "\"egain\": %.2f}", first ? "" : ",", tname(w, i), d->buildcostmetal, d->buildcostenergy, cat, mobile,
+               mobile && weapon && cat != IMPAI_C_CONS && cat != IMPAI_C_COMMANDER,
+               d->energymake + d->windgenerator * w->wind_mean + d->tidalgenerator * w->tide - (d->energyuse > 0 ? 0 : d->energyuse));
+        first = 0;
+    }
+    free(seen);
 }
 
 static double now_s(void)
@@ -439,7 +470,8 @@ int main(int argc, char** argv)
     FILE* log = NULL;
     static IMPAI_WHY_SEEN why_seen;
     static IMPAI_PLANTWALK_SEEN walk_seen;
-    struct { unsigned t; int ext, units, built; double mi, ei, m, e, mtot, etot; } samp[64];
+    /* a sample every SAMPLE_EVERY ticks, and every 300 before 3000 for the opening's comparison (compare.py) */
+    struct { unsigned t; int ext, units, built; double mi, ei, mo, eo, m, e, mmax, emax, mtot, etot, mw, ew; }* samp;
     int nsamp = 0;
 
     for (i = 1; i < argc; i++) {
@@ -480,6 +512,7 @@ int main(int argc, char** argv)
     memcpy(w.start, starts, sizeof starts);
     w.nstart = nstart;
     tl.seat = seat;
+    tl.w = &w;
     w.ev = on_event;
     w.ev_ctx = &tl;
     if (content_build(&w, &c) < 0 || reach_build(&md, &c, &reach) < 0) {
@@ -554,9 +587,10 @@ int main(int argc, char** argv)
     w.seat[seat].be = w.seat[seat].emax = w.seat[seat].e = se;
     w.seat[eseat].bm = w.seat[eseat].be = 1000;
     pref = (IMPAI_PLANTREF*)calloc((size_t)c.n, sizeof *pref);
+    samp = calloc(SAMPLES_MAX, sizeof *samp);
     bscr = malloc(bbytes);
     mscr = malloc(mbytes);
-    if (!pref || !bscr || !mscr) return 2;
+    if (!pref || !bscr || !mscr || !samp) return 2;
     impai_brain_reset(&brain, job, CW_SLOTS);
     memset(&mil, 0, sizeof mil);
     impai_mil_reset(&mil, IMPAI_LV_HARD, persona, &IMPAI_TABLE_DEFAULT, 0);
@@ -734,7 +768,7 @@ int main(int argc, char** argv)
                 fprintf(cw_site_trace, "\n");
             }
         }
-        if ((now % 3000u == 0 || (now < 3000u && now % 300u == 0)) && nsamp < 64) {
+        if ((now % SAMPLE_EVERY == 0 || (now < 3000u && now % 300u == 0)) && nsamp < SAMPLES_MAX) {
             int s, ext = 0, units = 0;
             for (s = 1 + seat * CW_EACH; s <= (seat + 1) * CW_EACH; s++)
                 if (w.u[s].live) {
@@ -747,10 +781,16 @@ int main(int argc, char** argv)
             samp[nsamp].built = (int)w.seat[seat].built;
             samp[nsamp].mi = w.seat[seat].mi;
             samp[nsamp].ei = w.seat[seat].ei;
+            samp[nsamp].mo = w.seat[seat].mo;
+            samp[nsamp].eo = w.seat[seat].eo;
             samp[nsamp].m = w.seat[seat].m;
             samp[nsamp].e = w.seat[seat].e;
+            samp[nsamp].mmax = w.seat[seat].mmax;
+            samp[nsamp].emax = w.seat[seat].emax;
             samp[nsamp].mtot = w.seat[seat].mtotal;
             samp[nsamp].etot = w.seat[seat].etotal;
+            samp[nsamp].mw = w.seat[seat].mwaste;
+            samp[nsamp].ew = w.seat[seat].ewaste;
             nsamp++;
         }
     }
@@ -763,18 +803,24 @@ int main(int argc, char** argv)
                (double)until / wall, t_brain, t_know, t_world, decisions, mil_decisions, refused, mrefused, c.fight_ok,
                c.tv_ok, w.refused_site, w.refused_order, c.n);
         for (i = 0; i < tl.n; i++)
-            printf("%s\n  {\"t\": %u, \"ev\": \"%s\", \"slot\": %d, \"type\": \"%s\"}", i ? "," : "", tl.ev[i].t,
-                   tl.ev[i].kind == CW_EV_START ? "start" : "done", tl.ev[i].slot, tname(&w, tl.ev[i].type));
+            printf("%s\n  {\"t\": %u, \"ev\": \"%s\", \"slot\": %d, \"type\": \"%s\", \"by\": \"%s\"}", i ? "," : "",
+                   tl.ev[i].t, tl.ev[i].kind == CW_EV_START ? "start" : "done", tl.ev[i].slot, tname(&w, tl.ev[i].type),
+                   tname(&w, tl.ev[i].by_type));
         printf("],\n \"site_why\": [");
         for (i = 0; i < CW_SITE_WHYS; i++) printf("%s%u", i ? ", " : "", cw_site_why[i]);
         printf("],\n \"names\": [\"None\"");
         for (i = 1; i < c.n; i++) printf(", \"%s\"", tname(&w, i));
-        printf("],\n \"samples\": [");
+        printf("],\n \"defs\": {");
+        defs_print(&w, &c, &tl, cw_type_of(&w, unit));
+        printf("},\n \"samples\": [");
         for (i = 0; i < nsamp; i++)
             printf("%s\n  {\"t\": %u, \"extractors\": %d, \"units\": %d, \"built\": %d, \"metal_in\": %.3f, "
-                   "\"energy_in\": %.3f, \"metal\": %.1f, \"energy\": %.1f, \"metal_total\": %.1f, \"energy_total\": %.1f}",
+                   "\"energy_in\": %.3f, \"metal_out\": %.3f, \"energy_out\": %.3f, \"metal\": %.1f, \"energy\": %.1f, "
+                   "\"metal_max\": %.0f, \"energy_max\": %.0f, \"metal_total\": %.1f, \"energy_total\": %.1f, "
+                   "\"metal_wasted\": %.1f, \"energy_wasted\": %.1f}",
                    i ? "," : "", samp[i].t, samp[i].ext, samp[i].units, samp[i].built, samp[i].mi, samp[i].ei,
-                   samp[i].m, samp[i].e, samp[i].mtot, samp[i].etot);
+                   samp[i].mo, samp[i].eo, samp[i].m, samp[i].e, samp[i].mmax, samp[i].emax, samp[i].mtot, samp[i].etot,
+                   samp[i].mw, samp[i].ew);
         printf("]}\n");
     }
     if (log) fclose(log);

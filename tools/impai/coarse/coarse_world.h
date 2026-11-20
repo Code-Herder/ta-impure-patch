@@ -66,11 +66,13 @@ typedef struct CSEAT {
     double   m, e, mmax, emax, bm, be;           /* stored, storage, the base storage                       */
     double   mi, ei, mo, eo;                     /* the last pass's produced and requested                  */
     double   mtotal, etotal;                     /* produced since the start: TotalMetalProduced's figure   */
+    double   mwaste, ewaste;                     /* produced since the start past the storage: the waste    */
     uint32_t built;                              /* units completed                                         */
 } CSEAT;
 
-/* what the world records of its own construction, for the driver's timeline */
-typedef void (*CW_EVENT)(void* ctx, int kind, uint32_t t, int seat, int slot, int type);
+/* what the world records of its own construction, for the driver's timeline: `slot` the unit begun or
+   finished, `by` the slot of the builder or factory that began it (0 for a completion) */
+typedef void (*CW_EVENT)(void* ctx, int kind, uint32_t t, int seat, int slot, int type, int by);
 enum { CW_EV_START, CW_EV_DONE };
 
 typedef struct CWORLD {

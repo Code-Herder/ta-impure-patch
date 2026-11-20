@@ -234,7 +234,7 @@ static void finish(CWORLD* w, int s)
     u->active = d && (d->flags241 & F241_ACTIVATE) != 0;    /* 0x41B9A6: ActivateWhenBuilt at a completion */
     if (d && d->extractsmetal > 0) u->ext_speed = extractor_speed(w, u, d);
     w->seat[u->owner].built++;
-    if (w->ev) w->ev(w->ev_ctx, CW_EV_DONE, w->gametime, u->owner, s, u->type);
+    if (w->ev) w->ev(w->ev_ctx, CW_EV_DONE, w->gametime, u->owner, s, u->type, 0);
 }
 
 int cw_spawn(CWORLD* w, int seat, int type, int32_t x, int32_t z, int finished)
@@ -398,7 +398,7 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
             const int f = make_unit(w, u->owner, o->type, c[0], c[2]);
             if (!f) { pop(u); return; }
             o->frame = (uint16_t)f;
-            if (w->ev) w->ev(w->ev_ctx, CW_EV_START, w->gametime, u->owner, f, o->type);
+            if (w->ev) w->ev(w->ev_ctx, CW_EV_START, w->gametime, u->owner, f, o->type, s);
         } else {
             w->refused_site++;
             pop(u);
@@ -407,7 +407,6 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         o->started = 1;
         o->wait = stance(w, u);
     }
-    (void)s;
     if (o->wait > 0) {
         o->wait--;
         return;
@@ -428,7 +427,7 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         u->making = (uint16_t)f;
         o->started = 1;
         o->frame = (uint16_t)f;
-        if (w->ev) w->ev(w->ev_ctx, CW_EV_START, w->gametime, u->owner, f, o->type);
+        if (w->ev) w->ev(w->ev_ctx, CW_EV_START, w->gametime, u->owner, f, o->type, s);
     }
     if (credit(w, u, u->making)) {
         CUNIT* n = &w->u[u->making];
@@ -446,7 +445,6 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         o->started = 0;
         if (--o->count <= 0) pop(u);
     }
-    (void)s;
 }
 
 /* the walk's arrival at another unit: a structure by its footprint, a mobile unit by a 2 x 2 box about it */
@@ -567,7 +565,8 @@ int cw_pass_due(const CWORLD* w) { return w->next_pass <= w->gametime; }
    three terms tasim_econ.c leaves out, each COARSE: a maker's makesmetal paid while it is active and its energy
    granted, a wind generator's windgenerator x the map's mean wind ratio, a tidal generator's tidalgenerator x tide.
    A mobile unit's EnergyUse is charged while it is active or moved this tick, as tasim_econ.c charges it. */
-static void settle(double* cur, double P, double D, double G, double max, double* fD, double* fG)
+/* `over` gains what the store cannot hold: the pass's production past the storage, the seat's WASTE */
+static void settle(double* cur, double P, double D, double G, double max, double* fD, double* fG, double* over)
 {
     const double A = *cur + P;
     const double rest = A - (D <= A ? D : A);
@@ -575,6 +574,7 @@ static void settle(double* cur, double P, double D, double G, double max, double
     *fD = D <= A ? 1 : A / D;
     *fG = G <= rest ? 1 : rest / G;
     c = rest - (G <= rest ? G : rest);
+    if (c > max) *over += c - max;
     *cur = c > max ? max : c;
 }
 
@@ -628,8 +628,8 @@ void cw_pass(CWORLD* w)
         z->ei = EP; z->eo = ER; z->mi = MP; z->mo = MR;
         z->etotal += EP;
         z->mtotal += MP;
-        settle(&z->e, EP, ED, EG, z->emax, &fDe, &fGe);
-        settle(&z->m, MP, MD, MG, z->mmax, &fDm, &fGm);
+        settle(&z->e, EP, ED, EG, z->emax, &fDe, &fGe, &z->ewaste);
+        settle(&z->m, MP, MD, MG, z->mmax, &fDm, &fGm, &z->mwaste);
         for (s = 1 + k * CW_EACH; s <= (k + 1) * CW_EACH; s++) {
             CUNIT* u = &w->u[s];
             if (!u->live) continue;
