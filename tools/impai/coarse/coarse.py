@@ -43,7 +43,10 @@ scenario whose seats each start with one unit, once a map and placement. Only th
 seated (`--starts played`, the default; `--starts scenario` seats every player record's, as the engine does, the
 cleared human record's start among them). `--a-income X` / `--b-income X` multiply that brain's production in every
 economy pass (coarse_world.h, CSEAT.income): a handicap that needs no brain change, the judge's measure of what
-`versus` can detect. Two brains whose worldq.h differ are refused by name: one world serves both. `fights` plays the calibration references' fights (tools/impai/predfit.py's reference set) with no
+`versus` can detect. Most pairs split, the position deciding, so `versus` also prints THE PAIRED SCORE (versus_pairs): a pair's
+two games compared from the same seat -- a's result there against b's, a win against a loss outright, two wins or
+two losses by how much sooner or later they came, and the seat's share of both seats' live value at fixed
+GameTimes -- with the sign test over the pairs and the mean's bootstrap interval. Two brains whose worldq.h differ are refused by name: one world serves both. `fights` plays the calibration references' fights (tools/impai/predfit.py's reference set) with no
 brain and prints the agreement with the engine's winners and margins.
 
 THE BUILDS. The driver (coarse_run.c and the lean world, this folder's coarse_run-native.exe) is built from the tree
@@ -59,7 +62,9 @@ import concurrent.futures
 import difflib
 import hashlib
 import json
+import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -767,6 +772,87 @@ def versus_table(rows):
             "at_other": sum(1 for r in rows if r["winner"] and not r["winner_at_imp"])}
 
 
+SCORE_TIMES = (15000, 30000, 45000)     # the GameTimes the value shares are compared at
+SCORE_BOOT = 2000                       # the bootstrap's resamples, drawn from a fixed seed
+
+
+def _result(won, lost, end, cap):
+    """one side's result in one game: a win at GameTime T is 1 - T / 2cap, a loss minus that, no end 0 -- a sooner
+    win and a later loss score higher"""
+    if won:
+        return 1 - end / (2 * cap)
+    if lost:
+        return -(1 - end / (2 * cap))
+    return 0.0
+
+
+def _value_share(r, seat, other, t):
+    """seat's share of the two seats' live value at GameTime t (the run's value series); from the game's end on, 1
+    for the winner and 0 for the loser; None where the series does not reach t"""
+    if r["end"] and t >= r["end"]:
+        w = r["winner_seat"]
+        return 1.0 if w == seat else 0.0 if w == other else 0.5
+    v = r.get("value") or {}
+    k = t // v.get("every", 1) - 1
+    a, b = v.get(str(seat), []), v.get(str(other), [])
+    if k < 0 or k >= len(a) or k >= len(b) or a[k] + b[k] <= 0:
+        return None
+    return a[k] / (a[k] + b[k])
+
+
+def versus_pairs(rows, cap):
+    """THE PAIRED SCORE: for each pair -- a seed's game with a at the scenario's ImpAI seat and its swap with b there
+    -- brain a's result against brain b's FROM THE SAME POSITION: `end`, the difference of _result (a win against a
+    loss counts outright, about 1.4; two wins or two losses at that seat by how much sooner or later the game ended,
+    the difference of the end GameTimes over 2cap), and at each SCORE_TIMES the difference of the seat's value
+    share. The other position gives the same differences: each game is zero-sum, so a's result there is minus b's at
+    the ImpAI seat in the same game. A pair is therefore one sample; {(game, seed): {"end": d, t: d or None}}"""
+    by = {}
+    for r in rows:
+        by.setdefault((r["game"], r["seed"]), {})[r["swap"]] = r
+    out = {}
+    for key, two in by.items():
+        if 0 not in two or 1 not in two:
+            continue
+        ab, ba = two[0], two[1]
+        imp, oth = ab["seat_a"], ab["seat_b"]
+        s = {"end": _result(ab["winner"] == "a", ab["winner"] == "b", ab["end"] or cap, cap) -
+                    _result(ba["winner"] == "b", ba["winner"] == "a", ba["end"] or cap, cap)}
+        for t in SCORE_TIMES:
+            x, y = _value_share(ab, imp, oth, t), _value_share(ba, imp, oth, t)
+            s[t] = None if x is None or y is None else x - y
+        out[key] = s
+    return out
+
+
+def sign_p(pos, neg):
+    """the exact two-sided sign test's p of pos against neg (ties left out)"""
+    n = pos + neg
+    if not n:
+        return 1.0
+    return min(1.0, 2 * sum(math.comb(n, i) for i in range(min(pos, neg) + 1)) / 2 ** n)
+
+
+def paired_summary(xs):
+    """n, the signs, the sign test's p, the mean and its 95 % percentile bootstrap interval over the pairs"""
+    xs = [x for x in xs if x is not None]
+    if not xs:
+        return None
+    n = len(xs)
+    pos, neg = sum(1 for x in xs if x > 1e-12), sum(1 for x in xs if x < -1e-12)
+    rnd = random.Random(1)
+    ms = sorted(sum(rnd.choice(xs) for _ in range(n)) / n for _ in range(SCORE_BOOT))
+    return {"n": n, "pos": pos, "neg": neg, "p": sign_p(pos, neg), "mean": sum(xs) / n,
+            "ci": (ms[int(0.025 * SCORE_BOOT)], ms[int(0.975 * SCORE_BOOT) - 1])}
+
+
+def score_line(label, s):
+    if not s:
+        return f"{label}: -"
+    return (f"{label}: pairs {s['n']}, a better {s['pos']} / b better {s['neg']} (sign test p {s['p']:.3f}); mean "
+            f"{s['mean']:+.3f} [{s['ci'][0]:+.3f}, {s['ci'][1]:+.3f}]")
+
+
 def versus_line(label, f):
     share = "-" if f["share_a"] is None else f"{100 * f['share_a']:.0f} % [{100 * f['ci'][0]:.0f}, {100 * f['ci'][1]:.0f}]"
     end = "-" if f["end"] is None else f"{f['end']:.0f}"
@@ -889,7 +975,8 @@ def versus(a):
             side = {sa: "a", sb: "b"}
             return job, {"game": g, "seed": seed, "swap": swap, "seat_a": sa, "seat_b": sb,
                          "winner": side.get(gm["winner"]), "winner_at_imp": gm["winner"] == imp,
-                         "end": gm["end"], "reason": gm["reason"],
+                         "end": gm["end"], "reason": gm["reason"], "winner_seat": gm["winner"],
+                         "value": run.get("value"),
                          "first_contact": gm["first_contact"] or None, "seats": gm["seats"],
                          "wall_s": run["timing"]["wall_s"], "ticks_per_s": run["timing"]["ticks_per_s"]}, None
 
@@ -920,10 +1007,18 @@ def versus(a):
     total = versus_table(rows)
     print(versus_line(f"versus: a {a.a}{tag(a.a, a.a_patch)}{inc(a.a_income)} | b {a.b}{tag(a.b, a.b_patch)}"
                       f"{inc(a.b_income)}", total))
+    pairs = versus_pairs(rows, a.until)
+    score = {"end": paired_summary([x["end"] for x in pairs.values()])}
+    score.update({t: paired_summary([x[t] for x in pairs.values()]) for t in SCORE_TIMES})
+    if pairs:
+        print(score_line("  score, the end", score["end"]))
+        for t in SCORE_TIMES:
+            print(score_line(f"  score, value share at {t}", score[t]))
     print(f"  {len(jobs)} games on {n} processes, {wall:.1f} s; runs in {out}")
     (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "a_income": a.a_income, "b": a.b,
                                                  "b_patch": a.b_patch, "b_income": a.b_income, "starts": a.starts,
-                                                 "until": a.until, "wall_s": wall, "table": total, "games": rows},
+                                                 "until": a.until, "wall_s": wall, "table": total,
+                                                 "score": {str(k): v for k, v in score.items()}, "games": rows},
                                                 indent=1))
     return 0
 
