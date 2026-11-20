@@ -10,7 +10,8 @@
    the map's metal, heights, water and features, the site test's bounds, occupancy and height tail.
    COARSE: movement (a turn-and-accelerate walk with no path), the build stance (measured waits, no script), sight
    (a radius).
-   OFF: combat, the opponent's actions, flight, transports, wrecks, reclaim, scripts, radar.
+   COARSE: a feature's reclaim (the countdown, the payout into the pass, the feature destroyed; no successor).
+   OFF: combat, the opponent's actions, flight, transports, wrecks, a unit's reclaim, scripts, radar.
 
    Slots follow the engine's design point: seat k's units take slots 1 + k CW_EACH .. (k + 1) CW_EACH, so a
    slot here names the same seat block as in an engine recording. */
@@ -74,8 +75,8 @@ enum { CW_EV_START, CW_EV_DONE };
 
 typedef struct CWORLD {
     const TASIM_INSTALL* L;
-    const TS_MAP*        map;
-    const TS_CLASSMAPS*  cm;
+    TS_MAP*              map;           /* a reclaim destroys its feature (ts_map_destroy)                   */
+    TS_CLASSMAPS*        cm;
     int                  w, h, threshold;
     float                wind_mean, tide;
     uint8_t*             yard;          /* every type's yard cells, CW_FOOT2 bytes a type                     */
@@ -105,7 +106,7 @@ extern unsigned cw_site_why[CW_SITE_WHYS];
 /* when set, every site_ok call is written to it, a line a call */
 extern FILE* cw_site_trace;
 
-int  cw_init(CWORLD* w, const TASIM_INSTALL* L, const TS_MAP* m, const TS_CLASSMAPS* cm, int threshold,
+int  cw_init(CWORLD* w, const TASIM_INSTALL* L, TS_MAP* m, TS_CLASSMAPS* cm, int threshold,
              float wind_mean, float tide);
 void cw_free(CWORLD* w);
 /* a finished unit of `type` for `seat` at world px (x, z); its slot, 0 when the seat's block is full */

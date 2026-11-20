@@ -53,7 +53,7 @@ static CUNIT* live(const CWORLD* w, int slot)
 
 /* ---- the world's memory -------------------------------------------------------------------------------------- */
 
-int cw_init(CWORLD* w, const TASIM_INSTALL* L, const TS_MAP* m, const TS_CLASSMAPS* cm, int threshold,
+int cw_init(CWORLD* w, const TASIM_INSTALL* L, TS_MAP* m, TS_CLASSMAPS* cm, int threshold,
             float wind_mean, float tide)
 {
     int t;
@@ -474,6 +474,51 @@ static void work_guard(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
     }
 }
 
+/* the anchor cell of the feature on the cell at 16.16 point p, -1 none or a marker word */
+static int feature_anchor(const CWORLD* w, const int32_t p[3])
+{
+    const TS_MAP* m = w->map;
+    const int cx = p[0] >> 20, cz = p[2] >> 20;
+    int idx;
+    if (cx < 0 || cz < 0 || cx >= w->w || cz >= w->h) return -1;
+    idx = cz * w->w + cx;
+    if (m->fdef[idx] == TS_F_FOOT) idx -= (m->back[idx] & 0xFF) * w->w + (m->back[idx] >> 8);
+    return idx >= 0 && m->fdef[idx] < (unsigned)m->nfd ? idx : -1;
+}
+
+/* COARSE RECLAIM of a feature (engine/orders.md, the reclaim sweep's engine side): the builder walks to the
+   feature's footprint by the build's arrival, waits the stance, then counts down 15 + (energy + metal) / 2 by 2
+   every two ticks (node +0x36), and the feature's metal and energy are paid into the reclaimer's ledger of the pass
+   in progress -- the pass where the champion's recording shows the seat's metal income rise by the feature's metal
+   (Red Triangle, GameTime 2 340, 4.123 to 54.123) -- and the feature destroyed by the shared FEATURES_Destroy
+   (ts_map_destroy), with no successor spawned. A feature gone before the payout ends the order. */
+static void work_reclaim(CWORLD* w, CUNIT* u)
+{
+    CORDER* o = &u->ord[0];
+    const int a = feature_anchor(w, o->pos);
+    const TASIM_FEATUREDEF* f;
+    if (a < 0 || !((f = &w->map->fd[w->map->fdef[a]])->flags & 0x80u)) { pop(u); return; }
+    if (!o->started) {
+        const int fx = f->footx < 1 ? 1 : f->footx > 16 ? 16 : f->footx, fz = f->footz < 1 ? 1 : f->footz > 16 ? 16 : f->footz;
+        if (!arrived(w, u, a % w->w, a / w->w, fx, fz)) {
+            steer(w, u, o->pos);
+            return;
+        }
+        u->speed = 0;
+        o->started = 1;
+        o->wait = stance(w, u);
+        o->count = 15 + (int)ceil(((double)f->energy + (double)f->metal) / 2.0);
+        o->count += o->count & 1;
+    }
+    if (o->wait > 0) { o->wait--; return; }
+    u->built_end = w->gametime;
+    if (--o->count > 0) return;
+    u->mP += f->metal;
+    u->eP += f->energy;
+    ts_map_destroy(w->map, w->cm, a, 0);
+    pop(u);
+}
+
 static void work(CWORLD* w, int s)
 {
     CUNIT* u = &w->u[s];
@@ -502,6 +547,7 @@ static void work(CWORLD* w, int s)
         } else
             steer(w, u, u->ord[0].pos);
         break;
+    case CA_RECLAIM: case CA_VTOL_RECLAIM: work_reclaim(w, u); break;
     case CA_PARK: break;
     default: pop(u); break;
     }
@@ -896,7 +942,12 @@ static int q_can(const WORLDQ* q, int slot, int mode, int target_slot, const int
     case 14:                /* build at a site: MOBILEBUILD, or VTOL_MOBILEBUILD for a builder that flies */
         if (!mover(d) || !(d->flags241 & F241_BUILDER)) return -1;
         return d->flags241 & F241_CANFLY ? CA_VTOL_MOBILEBUILD : CA_MOBILEBUILD;
-    default: return -1;     /* OFF: the D-gun and reclaim */
+    case WQ_CAN_RECLAIM: {  /* a reclaimable feature at the point; a unit's reclaim is OFF */
+        const int a = target_slot == (int)WQ_NONE && pos ? feature_anchor(W_(q), pos) : -1;
+        return (d->flags245 & F245_RECLAIM) && a >= 0 && (W_(q)->map->fd[W_(q)->map->fdef[a]].flags & 0x80u)
+                   ? (d->flags241 & F241_CANFLY ? CA_VTOL_RECLAIM : CA_RECLAIM) : -1;
+    }
+    default: return -1;     /* OFF: the D-gun */
     }
 }
 
@@ -944,7 +995,11 @@ static int check(const WORLDQ* q, const WQ_CMD* c)
             (!c->type || !mover(d) || !in_menu(q, u->type, c->type)))
             return 0;
         if ((c->action == CA_GUARD || c->action == CA_REPAIR) && c->target == WQ_NONE) return 0;
-        if (c->action == CA_RECLAIM || c->action == CA_VTOL_RECLAIM || c->action == CA_RESURRECT) return 0;
+        if (c->action == CA_RECLAIM || c->action == CA_VTOL_RECLAIM) {
+            const int a = c->target == WQ_NONE ? feature_anchor(w, c->pos) : -1;
+            return (d->flags245 & F245_RECLAIM) && a >= 0 && (w->map->fd[w->map->fdef[a]].flags & 0x80u);
+        }
+        if (c->action == CA_RESURRECT) return 0;
         return 1;
     case WQ_CMD_REMOVE:
         for (k = 0; k < u->nord; k++)
