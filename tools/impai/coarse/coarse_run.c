@@ -323,6 +323,7 @@ int main(int argc, char** argv)
     int nsamp = 0;
     const char* reason = "cap";
     const unsigned army_every = getenv("COARSE_ARMY") ? (unsigned)atoi(getenv("COARSE_ARMY")) : 0;
+    const unsigned fight_every = getenv("COARSE_FIGHT") ? (unsigned)atoi(getenv("COARSE_FIGHT")) : 0;
     CS_HOST host;
 
     for (i = 1; i < argc; i++) {
@@ -424,7 +425,28 @@ int main(int argc, char** argv)
         fclose(f);
         for (i = 0; i < nfu; i++)
             if (fu[i].target >= 0 && fu[i].target < nfu) cw_order_attack(&w, fu[i].slot, fu[i].slot ? fu[fu[i].target].slot : 0);
-        for (i = 0; i < CW_SEATS; i++) w.seat[i].bm = w.seat[i].be = w.seat[i].m = w.seat[i].e = 1000;
+        /* the fight's seats have no commander, so no base storage: their shots are not charged */
+        w.free_shots = 1;
+    }
+    if (getenv("COARSE_WEAPONS")) {
+        /* COARSE_WEAPONS=NAME,...: each type's weapons as the fight reads them, to stderr */
+        char names[1024], *tok;
+        snprintf(names, sizeof names, "%s", getenv("COARSE_WEAPONS"));
+        for (tok = strtok(names, ","); tok; tok = strtok(NULL, ",")) {
+            const int t = cw_type_of(&w, tok);
+            const TASIM_UNITDEF* d = t ? &L.u[t - 1] : NULL;
+            if (!d) continue;
+            fprintf(stderr, "%s: cat=[%s] waterline=%u class=%s maxdamage=%u speed=%.2f foot=%dx%d sight=%u flags245=%x\n", tok, d->category, d->waterline, d->movementclass, d->maxdamage,
+                    d->maxvelocity / 65536.0, d->footx, d->footz, d->sightdistance, d->flags245);
+            for (k = 0; k < TS_UNIT_WEAPONS; k++) {
+                const TASIM_WEAPONDEF* wd = d->weaponid[k] > 0 && d->weaponid[k] < TS_WEAPON_IDS ? L.ids[d->weaponid[k]] : NULL;
+                if (!wd) continue;
+                fprintf(stderr, "  w%d %s range=%d reload=%u srl=%u dmg=%u burst=%u acc=%u spray=%u aoe=%u edge=%.2f vel=%.1f "
+                        "flags=%x eps=%.0f\n", k, wd->section, wd->range, wd->reloadtime,
+                        k < 3 ? L.srl[(size_t)(t - 1) * 3 + k] : 0, wd->damage, wd->burst, wd->accuracy, wd->sprayangle,
+                        wd->areaofeffect, wd->edgeeffectiveness, wd->weaponvelocity / 65536.0, wd->flags, wd->energypershot);
+            }
+        }
     }
     samp = calloc(SAMPLES_MAX, sizeof *samp);
     if (!samp) return 2;
@@ -475,6 +497,13 @@ int main(int argc, char** argv)
             nsamp++;
         }
         if (army_every && now % army_every == 0) army_trace(&w, pl, np);
+        if (fight_every && now % fight_every == 0)       /* COARSE_FIGHT=N: each fight unit every N ticks */
+            for (i = 0; i < nfu; i++)
+                fprintf(stderr, "fight t=%u u%d owner=%d %s live=%d pos=%d,%d hp=%.0f head=%d heading=%u speed=%.2f\n",
+                        now, i, fu[i].owner, tname(&w, fu[i].type), w.u[fu[i].slot].live, w.u[fu[i].slot].pos[0] >> 16,
+                        w.u[fu[i].slot].pos[2] >> 16, w.u[fu[i].slot].hp,
+                        w.u[fu[i].slot].nord ? w.u[fu[i].slot].ord[0].action : 0, w.u[fu[i].slot].heading,
+                        w.u[fu[i].slot].speed);
         /* THE END: of the seats that started, one left with units wins; none left is a draw */
         for (k = 0; k < CW_SEATS; k++)
             if (w.seat[k].alive) { left++; last = k; }

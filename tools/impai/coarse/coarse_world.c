@@ -902,6 +902,20 @@ static int32_t octile(int ax, int az, int bx, int bz)
     return 10 * (dx > dz ? dx : dz) + 4 * (dx < dz ? dx : dz);
 }
 
+/* 1 when every block the straight line from (ax, az) to (bx, bz), px, crosses is open to the class: the walk then
+   needs no plan */
+static int line_clear(const CWORLD* w, const uint8_t* ok, int32_t ax, int32_t az, int32_t bx, int32_t bz)
+{
+    const double dx = bx - ax, dz = bz - az, len = sqrt(dx * dx + dz * dz);
+    const int n = (int)(len / 16.0) + 1;
+    int k;
+    for (k = 0; k <= n; k++) {
+        const int x = (int)(ax + dx * k / n) / 32, z = (int)(az + dz * k / n) / 32;
+        if (x < 0 || z < 0 || x >= w->bw || z >= w->bh || !ok[z * w->bw + x]) return 0;
+    }
+    return 1;
+}
+
 /* A path for unit u of class `cls` to px (gx, gz): A* over the blocks, a good block costing 10 a step and a bad one
    20 (diagonals 14 and 28), no corner cut past a blocked block; the goal's block when it is reached, else the
    reached block nearest it. The waypoints are the blocks where the path turns, the first CW_WP of them. */
@@ -917,6 +931,11 @@ static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
     int32_t besth = octile(sx, sz, tx, tz);
     static int32_t* rev;
     static int rev_cap;
+    u->plan_goal[0] = gx;
+    u->plan_goal[1] = gz;
+    u->plan_t = w->gametime;
+    u->nwp = u->iwp = u->wp_more = 0;
+    if (line_clear(w, ok, u->pos[0] >> 16, u->pos[2] >> 16, gx, gz)) return;
     if (++w->pf_stamp == 0) {
         memset(w->pf_seen, 0, (size_t)bw * bh * sizeof *w->pf_seen);
         w->pf_stamp = 1;
@@ -1027,12 +1046,23 @@ static int wet(const CWORLD* w, const CUNIT* u)
     return cx >= 0 && cz >= 0 && cx < w->w && cz < w->h && w->map->height[cz * w->w + cx] < w->map->sea;
 }
 
+/* COARSE, UNDER THE SEA: a mobile unit in water whose waterline is SUB_WATERLINE px or more [INFERRED: the retail
+   submarines' 20 and 25, every ship's 0] -- the engine's own test is the unit's altitude plus its def's +0x16E
+   against the sea (worldq.h, WQ_AIM_UNDER) */
+#define SUB_WATERLINE 15
+static int under(const CWORLD* w, const CUNIT* t)
+{
+    const TASIM_UNITDEF* d = def_of(w, t->type);
+    return d && mover(d) && d->waterline >= SUB_WATERLINE && wet(w, t);
+}
+
 /* the layers a weapon reaches: a toairweapon only what flies, any other only what does not; a waterweapon only
-   what stands in water */
+   what stands in water, and only a waterweapon what is under it */
 static int reaches(const CWORLD* w, const TASIM_WEAPONDEF* wd, const CUNIT* t)
 {
     if (flies(w, t)) return (wd->flags & TASIM_WF_TOAIR) != 0;
     if (wd->flags & TASIM_WF_TOAIR) return 0;
+    if (under(w, t)) return (wd->flags & TASIM_WF_WATER) != 0;
     return !(wd->flags & TASIM_WF_WATER) || wet(w, t);
 }
 
@@ -1061,7 +1091,8 @@ static double damage_to(const CWORLD* w, const TASIM_WEAPONDEF* wd, int type)
 static void kill_unit(CWORLD* w, int s, int by);
 
 /* a hit on unit s of `amount` by seat `by` (CW_SEATS for no seat): a paralyser's adds to its paralysis, any other
-   takes its health, and at none left the unit leaves the world */
+   takes its health; a unit with none left still shoots this tick and leaves the world at the tick's end (fight_tick,
+   THE DEAD), so two units that kill each other in one tick both die, whichever seat's turn came first */
 static void hurt(CWORLD* w, int s, double amount, int para, int by)
 {
     CUNIT* t = &w->u[s];
@@ -1072,7 +1103,7 @@ static void hurt(CWORLD* w, int s, double amount, int para, int by)
         return;
     }
     t->hp -= amount;
-    if (t->hp <= 0) kill_unit(w, s, by);
+    if (t->hp <= 0 && !t->killer) t->killer = (uint16_t)(by + 1);
 }
 
 /* the area of a hit: every unit (of another seat than `by`, or every unit when `all`) whose centre is within
@@ -1122,7 +1153,7 @@ static void kill_unit(CWORLD* w, int s, int by)
     int x, z;
     if (!u->live) return;
     u->live = 0;
-    u->killer = (uint16_t)(by + 1);
+    if (!u->killer) u->killer = (uint16_t)(by + 1);
     w->seat[seat].alive--;
     w->seat[seat].lost++;
     w->seat[seat].lost_m += d ? d->buildcostmetal : 0;
@@ -1158,7 +1189,7 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
     const double d = sqrt(dx * dx + dz * dz), ux = d > 0 ? dx / d : 0, uz = d > 0 ? dz / d : 1;
     const double spread = d * tan(((double)wd->accuracy + wd->sprayangle) * M_PI / 65536.0);
     int r, n = wd->burst > 1 ? wd->burst : 1;
-    if (wd->energypershot > 0) {
+    if (wd->energypershot > 0 && !w->free_shots) {
         if (w->seat[seat].e < wd->energypershot) return 0;
         w->seat[seat].e -= wd->energypershot;
     }
@@ -1204,7 +1235,7 @@ static int nearest(const CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd)
             for (; s; s = w->sect_next[s]) {
                 const CUNIT* t = &w->u[s];
                 double dx, dz, dd;
-                if (!t->live || t->owner == u->owner || !reaches(w, wd, t)) continue;
+                if (!t->live || t->hp <= 0 || t->owner == u->owner || !reaches(w, wd, t)) continue;
                 dx = (double)(t->pos[0] - u->pos[0]) / 65536.0;
                 dz = (double)(t->pos[2] - u->pos[2]) / 65536.0;
                 dd = dx * dx + dz * dz;
@@ -1274,7 +1305,7 @@ static void fight_tick(CWORLD* w)
         for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
             CUNIT* u = &w->u[s];
             const TASIM_UNITDEF* d;
-            if (!u->live || u->built < 1 || u->para > u->hp || !(d = def_of(w, u->type))) continue;
+            if (!u->live || u->built < 1 || (u->para > 0 && u->para > u->hp) || !(d = def_of(w, u->type))) continue;
             for (i = 0; i < 3 && i < TS_UNIT_WEAPONS; i++) {
                 const TASIM_WEAPONDEF* wd = weapon_of(w, d, i);
                 const CORDER* o = u->nord ? &u->ord[0] : NULL;
@@ -1292,7 +1323,7 @@ static void fight_tick(CWORLD* w)
                 if (!fires_at_will(wd)) continue;
                 if (o && o->action == CA_ATTACK) {
                     const CUNIT* t = o->target != WQ_NONE ? live(w, o->target) : NULL;
-                    if (t && t->owner != u->owner && reaches(w, wd, t) && dist_px(u->pos, t->pos) <= wd->range)
+                    if (t && t->hp > 0 && t->owner != u->owner && reaches(w, wd, t) && dist_px(u->pos, t->pos) <= wd->range)
                         ts = o->target;
                     else if (o->target == WQ_NONE && dist_px(u->pos, o->pos) <= wd->range && !(wd->flags & TASIM_WF_TOAIR)) {
                         if (shoot(w, u, wd, 0, o->pos[0], o->pos[2])) u->reload[i] = w->gametime + reload_of(w, u, i, wd);
@@ -1310,6 +1341,16 @@ static void fight_tick(CWORLD* w)
                 else u->reload[i] = w->gametime + 4;
             }
         }
+    /* THE DEAD leave the world, a commander's explosion's dead with them */
+    for (i = 1; i;) {
+        i = 0;
+        for (k = 0; k < CW_SEATS; k++)
+            for (s = 1 + k * CW_EACH; s <= w->top[k]; s++)
+                if (w->u[s].live && w->u[s].hp <= 0) {
+                    kill_unit(w, s, w->u[s].killer ? w->u[s].killer - 1 : CW_SEATS);
+                    i = 1;
+                }
+    }
 }
 
 int cw_order_attack(CWORLD* w, int slot, int target)
