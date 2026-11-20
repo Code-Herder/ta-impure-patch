@@ -323,6 +323,9 @@ static void sens_add(IMPAI_DEC* d, unsigned type, const IMPAI_RECT* r)
     s->sonar = t->sonar;
 }
 
+static int  record_live(const IMPAI_DEC* d, uint32_t until);
+static void far_note(IMPAI_DEC* d, const IMPAI_UNITREF* b);
+
 static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -434,6 +437,7 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
             IMPAI_UNITREF r;
             const int idle = idle_head(d, u->slot, h, &o) || handed_back(d, u->slot, job, h, &o);
             unit_ref(&r, u);
+            if (record_live(d, job->far_until)) far_note(d, &r);
             if (!d->ffirst.slot) d->ffirst = r;
             if (!d->fobs.slot && (in->st->fscan == WQ_NONE || u->slot > in->st->fscan)) d->fobs = r;
             if (idle && d->nidle < in->plan->idle_max && d->nidle < IMPAI_IDLE_CAP) d->idle[d->nidle++] = r;
@@ -648,25 +652,49 @@ static int site_out_of_reach(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int typ
     return out_of_reach(d, b, type, (2 * cx + sfx) * 8, (2 * cz + sfz) * 8);
 }
 
-/* THE FAR RECORD. A builder that ended its build beyond its reach, or a reclaim short of its feature, is the one
-   held back, for fail_t: no other builder and no site is, since the cause may be where the builder stands (a
-   constructor walled in by its own plant's neighbours, MEASURED 2026-11-13 on Pincushion and Trout Farm, every
-   patch of the map failed in turn). While the record is live the builder avoids the spot it recorded
-   (IMPAI_JOB.far_cx, far_cz), and is given no site and no feature beyond its reach from where it stands -- the
-   same compare as the abandon's -- so it cannot be sent from one unreachable site to the next, each failing in
-   turn, nor back to the spot it was refused at while standing by it; and it
-   takes no factory, sea-plant or tech-up order (impai_econ.c, assign), which a builder that can walk is given, so
-   it cannot hold the seat's one plant want either. TERMINATION: the record ends at far_until, and the builder
-   then takes any site again; a builder still walled in then ends one more build beyond reach and is held back
-   one more fail_t, so its sites cost one job each fail_t, not one each decision. A water factory's still counts a
-   refusal of the sea plant, its search's termination (impai_build.c, THE SEA PLANT). BOUND, on recorded data: the
-   record is read live only while far_until is at most fail_t after now (record_live). */
-static void build_unreached(IMPAI_DEC* d, IMPAI_JOB* j)
+/* THE FAR RECORD. A builder that ended its build beyond its reach, or a reclaim short of its feature, is held back
+   for fail_t; no site enters the seat's fail ring, since the cause may be where the builder stands (a constructor
+   walled in by its own plant's neighbours, MEASURED 2026-11-13 on Pincushion and Trout Farm, every patch of the
+   map failed in turn when each abandon failed its site for the seat). While the record is live the builder avoids
+   the spot it recorded (IMPAI_JOB.far_cx, far_cz), and is given no site and no feature beyond its reach from where
+   it stands -- the same compare as the abandon's -- so it cannot be sent from one unreachable site to the next,
+   each failing in turn, nor back to the spot it was refused at while standing by it; and it takes no factory,
+   sea-plant or tech-up order (impai_econ.c, assign), which a builder that can walk is given, so it cannot hold the
+   seat's one plant want either. TERMINATION: the record ends at far_until, and the builder then takes any site
+   again; a builder still walled in then ends one more build beyond reach and is held back one more fail_t, so its
+   sites cost one job each fail_t, not one each decision. A water factory's still counts a refusal of the sea
+   plant, its search's termination (impai_build.c, THE SEA PLANT). BOUND, on recorded data: the record is read live
+   only while far_until is at most fail_t after now (record_live).
+   THE FAR RECORD SHARED. The recorded spot is held back as well from every other builder that the abandon speaks
+   for: one of the recorder's movement class, standing on the recorder's reach label of that class (a component
+   of the ground it can walk, so whatever ground the recorder could walk to the site the other can too) and of a
+   reach limit no longer than the recorder's for the site's footprint (impai_reach_limit, the abandon's own
+   terms). Such a builder walks to the same last reachable ground and stops as short: without the share each fresh
+   constructor is sent to the site and abandons it in turn (MEASURED, Core Prime cc-1, one plant site on a raised
+   band taken eight times by six constructors over 15 000 ticks, each stopping about 185 px short). A builder of a
+   longer reach, another class or another label is not held, nor is a VTOL builder or one on a level with no
+   labels for its class: the abandon says nothing of them. A reclaim's record holds a site over the feature's
+   anchor cell, which cannot be built while the feature stands. TERMINATION: the share is the recorder's record
+   read live -- it ends at far_until, or sooner when the recorder's next abandon moves its record or its unit is
+   gone --, after which the site is offered again and the first builder sent that fails renews it; so a site that
+   became reachable is lost for fail_t at most, and one that stays out of reach costs one job each fail_t for its
+   class and region, not one each builder. RESIDUAL: a walled-in recorder shares its spot with its label's other
+   builders for that fail_t, one site each fail_t. BOUND: the census lists IMPAI_IDLE_CAP recorders
+   (IMPAI_DEC.far), each test walks them once. */
+static void far_note(IMPAI_DEC* d, const IMPAI_UNITREF* b)
+{
+    int i;
+    for (i = 0; i < d->nfar; i++) if (d->far[i].slot == b->slot) return;
+    if (d->nfar < IMPAI_IDLE_CAP) d->far[d->nfar++] = *b;
+}
+
+static void build_unreached(IMPAI_DEC* d, const IMPAI_UNITREF* b, IMPAI_JOB* j)
 {
     j->far_cx = j->cx;
     j->far_cz = j->cz;
     j->far_type = j->type;
     j->far_until = d->now + d->in->plan->fail_t;
+    far_note(d, b);
     if (impai_water_plant(d->in, j->build)) impai_sea_refusal(d);
 }
 
@@ -692,10 +720,44 @@ int impai_far_px(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int pcx, 
     return impai_far(d, b) && out_of_reach(d, b, type, pcx, pcz);
 }
 
+/* the unit's reach label of its class where it stands; 0 for none to compare: a VTOL, a class with no labels, off
+   the grid (impai_reach_unit) */
+static int far_label(const IMPAI_DEC* d, const IMPAI_UNITREF* u)
+{
+    const IMPAI_TINFO* t = &d->in->ti[u->type];
+    int l;
+    if (!d->in->reach || (t->flags & IMPAI_TF_VTOL)) return 0;
+    l = impai_reach_unit(d->in->reach, t->mclass, u->pos[0], u->pos[2], t->fx, t->fz);
+    return l > 0 ? l : 0;
+}
+
+int impai_far_shared(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const IMPAI_RECT* r)
+{
+    const IMPAI_TINFO* st = type >= 0 && type < (int)d->in->nti ? &d->in->ti[type] : NULL;
+    const int sfx = st && st->fx > 0 ? st->fx : 1, sfz = st && st->fz > 0 ? st->fz : 1;
+    int i, label = -1;
+    int64_t lim = -2;
+    for (i = 0; i < d->nfar; i++) {
+        const IMPAI_UNITREF* e = &d->far[i];
+        const IMPAI_JOB* j = &d->in->job[e->slot];
+        int64_t elim;
+        if (e->slot == b->slot || !record_live(d, j->far_until) || !inside(r, j->far_cx, j->far_cz) ||
+            d->in->ti[e->type].mclass != d->in->ti[b->type].mclass)
+            continue;
+        if (label < 0) label = far_label(d, b);
+        if (!label || far_label(d, e) != label) continue;
+        if (lim == -2) lim = impai_reach_limit(d, b->type, sfx, sfz);
+        elim = impai_reach_limit(d, e->type, sfx, sfz);
+        if (lim >= 0 && elim >= 0 && lim <= elim) return 1;
+    }
+    return 0;
+}
+
 int impai_far_at(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int cx, int cz)
 {
     const IMPAI_RECT r = impai_rect_at(d, type, cx, cz);
-    return impai_far_in(d, b, &r) || (impai_far(d, b) && site_out_of_reach(d, b, type, cx, cz));
+    return impai_far_in(d, b, &r) || (impai_far(d, b) && site_out_of_reach(d, b, type, cx, cz)) ||
+           impai_far_shared(d, b, type, &r);
 }
 
 int impai_far_feat(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_RECT* r, int pcx, int pcz)
@@ -706,13 +768,15 @@ int impai_far_feat(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_RECT*
 
 /* A reclaim's feature this builder did not get to -- its order ended or its lifetime ran out with the feature
    still there or unknown -- records the builder's far record at the feature (THE FAR RECORD), as a site
-   it could not reach does: the cause may be where it stands, so no other builder is held back. */
-static void reclaim_unreached(IMPAI_DEC* d, IMPAI_JOB* j)
+   it could not reach does: the cause may be where it stands, so no other builder is held back from the feature,
+   only from a build site over its anchor cell (THE FAR RECORD SHARED). */
+static void reclaim_unreached(IMPAI_DEC* d, const IMPAI_UNITREF* b, IMPAI_JOB* j)
 {
     j->far_cx = j->cx;
     j->far_cz = j->cz;
     j->far_type = j->type;
     j->far_until = d->now + d->in->plan->fail_t;
+    far_note(d, b);
 }
 
 /* THE COMMANDER'S MARKERS. The commander is the one unit both managers order, and with a reaction an order of
@@ -808,7 +872,7 @@ static void reclaim_check(IMPAI_DEC* d, const IMPAI_UNITREF* b, int idle, IMPAI_
             if (!idle && d->nidle < d->in->plan->idle_max && d->nidle < IMPAI_IDLE_CAP) d->idle[d->nidle++] = *b;
             return;
         }
-        reclaim_unreached(d, j);
+        reclaim_unreached(d, b, j);
         impai_job_end(j);
         return;
     }
@@ -819,7 +883,7 @@ static void reclaim_check(IMPAI_DEC* d, const IMPAI_UNITREF* b, int idle, IMPAI_
     }
     if (idle || (age > d->in->plan->job_timeout && job_stop(d, b))) {
         if (ordered) d->out->rc_given_up++;
-        reclaim_unreached(d, j);
+        reclaim_unreached(d, b, j);
         impai_job_end(j);
     }
 }
@@ -904,7 +968,7 @@ static void job_checks(IMPAI_DEC* d)
             if (d->jobbed_idle[i]) {
                 checks++;
                 if (!built_at(d, j->build, j->cx, j->cz, 0)) {
-                    if (site_out_of_reach(d, b, j->build, j->cx, j->cz)) build_unreached(d, j);
+                    if (site_out_of_reach(d, b, j->build, j->cx, j->cz)) build_unreached(d, b, j);
                     else build_failed(d, j);
                 }
                 impai_job_end(j);

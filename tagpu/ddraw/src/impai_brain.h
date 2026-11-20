@@ -162,6 +162,11 @@ typedef struct IMPAI_DEC {
     IMPAI_UNITREF frames[IMPAI_NANO_MAX];       /* the seat's unfinished mobile units: a factory's products on
                                                    its yard (impai_build.c, THE COMMANDER HELPS AT HOME)   */
     int           nframes;
+    /* THE FAR RECORD SHARED (impai_brain.c): the builders whose far record is live, as the census found them and
+       as this decision's checks recorded them, the first IMPAI_IDLE_CAP; a record past them holds its own
+       builder only */
+    IMPAI_UNITREF far[IMPAI_IDLE_CAP];
+    int           nfar;
     /* THE GOVERNOR'S COUNTS (impai_econ.c, THE GOVERNOR). The seat's constructors and army units are each its
        finished units plus its factories' count nodes. A count node holds the unit in progress (worldq.h
        WQ_ORDER.count, +0x3A), so a frame is counted there and never again by the census. A frame whose factory is
@@ -552,8 +557,11 @@ int  impai_far(const IMPAI_DEC* d, const IMPAI_UNITREF* b);
 int  impai_far_px(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int pcx, int pcz);
 /* 1 while the builder's far record is live and its recorded spot (IMPAI_JOB.far_cx, far_cz) lies in r */
 int  impai_far_in(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_RECT* r);
+/* 1 when another builder's live far record, of builder b's class, region and no shorter reach, names a spot in r,
+   the footprint of a site of `type` (-1: a cell) (impai_brain.c, THE FAR RECORD SHARED) */
+int  impai_far_shared(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const IMPAI_RECT* r);
 /* for the site of `type` at first cell (cx, cz): 1 while the record is live and the site holds the recorded spot
-   or lies beyond the builder's reach */
+   or lies beyond the builder's reach, or another builder's record holds the site for b (impai_far_shared) */
 int  impai_far_at(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int cx, int cz);
 /* the same for a feature of footprint r centred at px (pcx, pcz) */
 int  impai_far_feat(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_RECT* r, int pcx, int pcz);

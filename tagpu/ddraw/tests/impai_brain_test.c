@@ -3532,8 +3532,8 @@ static void check_plateau(void)
 
 /* A SITE THE BUILDER COULD NOT REACH: a constructor far from patch A ends its BUILD job there with no extractor
    built, past its build distance (THE REACH ABANDON). No failure is recorded: the site is held back for this
-   builder alone, its next order goes elsewhere, and the commander, within reach, takes patch A in the same
-   decision. A unit of another type in the slot has no record. */
+   builder, its next order goes elsewhere, and for the commander, of the constructor's class, label and reach
+   (THE FAR RECORD SHARED): no order goes to patch A. A unit of another type in the slot has no record. */
 /* 1 when a build order since `from` sends slot `slot` beyond its reach: the abandon's compare (impai_brain.c,
    THE REACH ABANDON) on the fake's builddistance, 120 px, and footprints */
 static int far_builds(int from, int slot)
@@ -3586,7 +3586,8 @@ static void check_far(void)
               "the constructor is sent back to patch A");
         if (w->unit != 2 && w->type == T_MEX && cmd_x0(w) >= 39 && cmd_x0(w) <= 42 && cmd_z0(w) <= 22) others++;
     }
-    CHECK(others == 1, "a builder within reach takes patch A: %d orders there", others);
+    CHECK(others == 0, "a builder of the recorder's class, label and reach is held back from patch A too: %d orders "
+          "there", others);
     CHECK(!far_builds(0, 2), "nor anywhere else beyond its reach: patch C is as far");
     /* no cycling: the record holds the constructor back from every site beyond its reach, decision after decision,
        and none of them fails */
@@ -3600,6 +3601,41 @@ static void check_far(void)
     s_w.gametime = 430;
     CHECK(decide(&out) == 0, "decide");
     CHECK(s_job[2].far_until == 0, "a unit of another type in the slot has no record");
+}
+
+/* THE FAR RECORD SHARED: the constructor in slot 2 holds a live far record at patch A, the commander in slot 1
+   idle with A the nearest free patch. Of the constructor's class, label and reach, the commander is held back from
+   A; of a longer reach it takes A, as it does when the record has ended (far_until reached) and when the recorder
+   stands on another label, beyond the wall the labels draw: the abandon says nothing of either. */
+static void check_far_shared(void)
+{
+    static const char* const CASE[] = { "same reach", "longer reach", "the record ended", "the recorder across the wall" };
+    IMPAI_BRAIN_OUT out;
+    int k;
+    for (k = 0; k < 4; k++) {
+        int from, i, at_a = 0;
+        brain_world();
+        if (k == 1) s_w.defs[T_COM].d.reach = 200;
+        unit_add(&s_w, 1, T_COM, 20, 20, 1);
+        unit_add(&s_w, 2, T_CONS, k == 3 ? 56 : 30, k == 3 ? 20 : 40, 1);
+        s_job[2].far_type = T_CONS;
+        s_job[2].far_cx = 40;
+        s_job[2].far_cz = 20;
+        s_job[2].far_until = 400u + (k == 2 ? 0u : s_plan->fail_t);
+        s_st.ax = 20;
+        s_st.az = 20;
+        s_w.gametime = 400;
+        s_w.econ[0].energy = 900;
+        from = s_w.nlog;
+        CHECK(decide(&out) == 0, "decide: far shared, %s", CASE[k]);
+        for (i = from; i < s_w.nlog; i++) {
+            const WQ_CMD* w = &s_w.log[i].c;
+            at_a += w->verb == WQ_CMD_NEW && w->unit == 1 && w->type == T_MEX && cmd_x0(w) >= 39 && cmd_x0(w) <= 42 &&
+                    cmd_z0(w) <= 22;
+        }
+        printf("far shared, %s: the commander's orders at patch A %d\n", CASE[k], at_a);
+        CHECK(at_a == (k ? 1 : 0), "far shared, %s: the commander's orders at patch A %d", CASE[k], at_a);
+    }
 }
 
 /* THE FAR RECORD AND THE PLANT: a constructor in slot 1 whose record is live and the commander in slot 2, both
@@ -17594,6 +17630,7 @@ int main(void)
     check_way_work();
     check_plateau();
     check_far();
+    check_far_shared();
     check_far_plant();
     check_claims_bound();
     check_fail();

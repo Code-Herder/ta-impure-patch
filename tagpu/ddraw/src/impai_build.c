@@ -1630,7 +1630,7 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
         if (!(t = mex ? impai_mex_at(d, mex, px, pz) : -1)) continue;
         {
             const IMPAI_RECT box = patch_box(p);
-            if (impai_far_in(d, b, &box) || impai_far_px(d, b, t, px, pz)) continue;
+            if (impai_far_in(d, b, &box) || impai_far_px(d, b, t, px, pz) || impai_far_shared(d, b, t, &box)) continue;
         }
         if (!reachable(d, b, p) || threatened(d, px, pz)) continue;
         dist = impai_dist_px(b->pos, px, pz);
