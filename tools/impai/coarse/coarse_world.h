@@ -1,0 +1,110 @@
+#ifndef COARSE_WORLD_H
+#define COARSE_WORLD_H
+/* coarse_world -- a lean game world for ImpAI outside the engine: worldq.h implemented directly over the install
+   loader's definitions (tools/tasim/tasim_load.h) and a real map loaded by the shared core's LoadMap
+   (tasim_map.c) and class fill (tasim_class.c). research/notes/impai/coarse-sim.md says what is exact, what is
+   coarse and what is off.
+
+   EXACT where the brain is sensitive and the arithmetic is cheap: the economy pass's ledgers and settle (the
+   engine's 0x401360 as tasim_econ.c models it), build progress from build power, the build menus (the loader's),
+   the map's metal, heights, water and features, the site test's bounds, occupancy and height tail.
+   COARSE: movement (a straight line at maxvelocity), sight (a radius), activation (on at completion).
+   OFF: combat, the opponent's actions, flight, transports, wrecks, reclaim, scripts, radar.
+
+   Slots follow the engine's design point: seat k's units take slots 1 + k CW_EACH .. (k + 1) CW_EACH, so a
+   slot here names the same seat block as in an engine recording. */
+#include <stdint.h>
+#include "tasim_class.h"
+#include "tasim_load.h"
+#include "tasim_map.h"
+#include "worldq.h"
+
+#define CW_SEATS  10
+#define CW_EACH   1500
+#define CW_SLOTS  (CW_SEATS * CW_EACH + 1)
+#define CW_ORDERS 32            /* a unit's order list: past it, an append is refused                        */
+#define CW_STARTS 16
+
+/* the world's action bytes: 0 is no action, as in the engine's table */
+enum { CA_NONE, CA_MOVE, CA_ATTACK, CA_MOBILEBUILD, CA_VTOL_MOBILEBUILD, CA_BUILDINGBUILD, CA_RECLAIM,
+       CA_VTOL_RECLAIM, CA_RESURRECT, CA_GUARD, CA_PATROL, CA_STOP, CA_PARK, CA_ACTIVATE, CA_DEACTIVATE,
+       CA_REPAIR, CA_COUNT };
+
+typedef struct CORDER {
+    uint8_t  action, started;
+    uint16_t type;              /* worldq type, 0 none                                                       */
+    uint16_t target;            /* slot, WQ_NONE none                                                        */
+    uint16_t frame;             /* the frame this build order made or helps, 0 none                         */
+    int32_t  pos[3];            /* 16.16                                                                     */
+    int32_t  count;             /* a factory's count node                                                    */
+    uint32_t serial;
+} CORDER;
+
+typedef struct CUNIT {
+    uint8_t  live, owner, active, moved;
+    uint16_t type;
+    uint32_t birth;
+    int32_t  pos[3];            /* 16.16 world px                                                            */
+    int32_t  ox, oz;            /* a structure's first cell                                                  */
+    double   built;             /* 1 finished                                                                */
+    double   eP, eR, eG, eD, mP, mR, mG, mD;     /* the ledger of the pass in progress                       */
+    float    made_m, req_m, req_e;               /* the last pass's                                          */
+    int32_t  ext_speed;         /* an extractor's SetSpeed                                                   */
+    uint16_t making;            /* a factory's frame in progress, 0 none                                     */
+    uint16_t nord;
+    CORDER   ord[CW_ORDERS];
+} CUNIT;
+
+typedef struct CSEAT {
+    double   m, e, mmax, emax, bm, be;           /* stored, storage, the base storage                       */
+    double   mi, ei, mo, eo;                     /* the last pass's produced and requested                  */
+    double   mtotal, etotal;                     /* produced since the start: TotalMetalProduced's figure   */
+    uint32_t built;                              /* units completed                                         */
+} CSEAT;
+
+/* what the world records of its own construction, for the driver's timeline */
+typedef void (*CW_EVENT)(void* ctx, int kind, uint32_t t, int seat, int slot, int type);
+enum { CW_EV_START, CW_EV_DONE };
+
+typedef struct CWORLD {
+    const TASIM_INSTALL* L;
+    const TS_MAP*        map;
+    const TS_CLASSMAPS*  cm;
+    int                  w, h, threshold;
+    float                wind_mean, tide;
+    uint8_t*             yard;          /* every type's yard cells, CW_FOOT2 bytes a type                     */
+    uint8_t*             yard_n;        /* 1 when the type has a yard                                         */
+    uint32_t             gametime, next_pass, serial, births;
+    CUNIT*               u;             /* CW_SLOTS                                                           */
+    CSEAT                seat[CW_SEATS];
+    WQ_START             start[CW_STARTS];
+    int                  nstart;
+    uint8_t*             lit;           /* the seat's sight by 32-px block, recomputed once a tick            */
+    int                  lit_seat;
+    uint32_t             lit_t;
+    CW_EVENT             ev;
+    void*                ev_ctx;
+    uint32_t             refused_site, refused_order, unbuildable;
+} CWORLD;
+
+#define CW_FOOT2 (WQ_FOOT_MAX * WQ_FOOT_MAX)
+
+/* the site test's answers by the test that decided them: no yard, the bounds, a structure, a feature, a G cell
+   with no vent, the slope, the water maximum, maxwaterdepth, minwaterdepth, accepted */
+#define CW_SITE_WHYS 10
+extern unsigned cw_site_why[CW_SITE_WHYS];
+
+int  cw_init(CWORLD* w, const TASIM_INSTALL* L, const TS_MAP* m, const TS_CLASSMAPS* cm, int threshold,
+             float wind_mean, float tide);
+void cw_free(CWORLD* w);
+/* a finished unit of `type` for `seat` at world px (x, z); its slot, 0 when the seat's block is full */
+int  cw_spawn(CWORLD* w, int seat, int type, int32_t x, int32_t z, int finished);
+/* one tick: GameTime + 1, every unit's work and movement; the economy pass is cw_pass, run by the caller after
+   the players' turns when cw_pass_due says so (the engine's players phase order) */
+void cw_tick(CWORLD* w);
+int  cw_pass_due(const CWORLD* w);
+void cw_pass(CWORLD* w);
+void cw_open(CWORLD* w, WORLDQ* q, int seat);
+int  cw_type_of(const CWORLD* w, const char* unitname);
+
+#endif
