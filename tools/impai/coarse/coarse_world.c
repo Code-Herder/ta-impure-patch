@@ -1190,7 +1190,14 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
     const int seat = u->owner;
     const double dx = (double)(ax - u->pos[0]) / 65536.0, dz = (double)(az - u->pos[2]) / 65536.0;
     const double d = sqrt(dx * dx + dz * dz), ux = d > 0 ? dx / d : 0, uz = d > 0 ? dz / d : 1;
-    const double spread = d * tan(((double)wd->accuracy + wd->sprayangle) * M_PI / 65536.0);
+    /* THE SHOOTER'S WEAR: the turret fire handler 0x49D580, the only reader of accuracy (0x49D6D7; engine/weapons.md),
+       aims with a spread of accuracy - h + 0x800, h = (health << 11) / maxdamage, so a shooter at full health fires
+       with its accuracy alone -- none for the many weapons without the key -- and one at half health with 0x400 more.
+       COARSE: the veterancy divisor is left out (no veterancy here). */
+    const TASIM_UNITDEF* sd = def_of(w, u->type);
+    const double h = sd && sd->maxdamage > 0 ? floor(u->hp * 2048.0 / sd->maxdamage) : 2048.0;
+    const double acc = (double)wd->accuracy + (h < 2048.0 ? 2048.0 - (h > 0 ? h : 0) : 0);
+    const double spread = d * tan((acc + wd->sprayangle) * M_PI / 65536.0);
     int r, n = wd->burst > 1 ? wd->burst : 1;
     if (wd->energypershot > 0 && !w->free_shots) {
         if (w->seat[seat].e < wd->energypershot) return 0;
