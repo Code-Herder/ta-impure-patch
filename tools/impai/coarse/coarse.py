@@ -31,7 +31,8 @@ main checkout's .data/impai/coarse-sim/cache (cached_map), the run's JSON and lo
 `duo` plays each game with each brain (--from: the folders whose `*.scenario.json` are the games, by default the
 champion's session games; --games picks among them by ID) and prints a line a game: the figures of DUO_FIGURES for
 both brains and their difference. The games run on --jobs processes at once, held to places of the run lock
-(tools/runlock.py, THE SIM POOL) when they are more than HANDFUL. --out keeps each run's JSON and log and
+(tools/runlock.py, THE SIM POOL) when they are more than HANDFUL; while an engine run that arrived after the batch
+holds its slots, the batch starts no game past the pool's size (THE YIELD). --out keeps each run's JSON and log and
 duo.json, every figure of every game.
 
 `versus` plays whole games between two brains: each game with brain a at the scenario's ImpAI seat and b at the
@@ -63,6 +64,7 @@ file modules as tools/tasim/native.py builds them; the executable ends in `.exe`
 
 import argparse
 import concurrent.futures
+import contextlib
 import difflib
 import fcntl
 import hashlib
@@ -693,8 +695,9 @@ def duo(a):
         def one(job):
             g, side = job
             log = out / f"{g}.{side}.log"
-            r = subprocess.run(game_argv(game_args(exes[side], root, prof, found[g], a.until, log)),
-                               capture_output=True, text=True)
+            with game() as argv:
+                r = subprocess.run(argv(game_args(exes[side], root, prof, found[g], a.until, log)),
+                                   capture_output=True, text=True)
             if r.returncode != 0:
                 return job, None, r.stderr.strip().splitlines()[-1:] or [f"exit {r.returncode}"]
             (out / f"{g}.{side}.json").write_text(r.stdout)
@@ -751,46 +754,55 @@ def min_jobs(asked, most, njobs):
     return max(1, min(least, most))
 
 
-# A game's command as the batch it plays in starts it: under the sim pool's memory bound while a batch holds places
-# (runlock.Workers.argv), as it is otherwise. One batch plays at a time, so one holder serves every job's thread.
-_argv = [lambda cmd: [str(c) for c in cmd]]
+@contextlib.contextmanager
+def _plain_turn():
+    yield lambda cmd: [str(c) for c in cmd]
 
 
-def game_argv(cmd):
-    return _argv[0](cmd)
+# The batch this process plays its games in: each game's turn on it, and the seconds its games have played. One batch
+# plays at a time, so one holder serves every job's thread.
+_batch = {"turn": _plain_turn, "busy": 0.0, "lock": threading.Lock()}
+
+
+@contextlib.contextmanager
+def game():
+    """one game's turn in the batch: waits while an engine run that arrived after the batch leaves it no place to start
+    the game on (runlock.Workers.game, THE YIELD), then yields argv(cmd), the game's one process as the batch starts
+    it -- under the sim pool's memory bound and counted as playing for its life. Outside a pooled batch it waits for
+    nothing and yields the command as it is. The seconds inside the `with` are the game's own (pool_says)."""
+    with _batch["turn"]() as argv:
+        t = time.monotonic()
+        try:
+            yield argv
+        finally:
+            with _batch["lock"]:
+                _batch["busy"] += time.monotonic() - t
 
 
 def _pool(n, what, fn, jobs, least=None, admitted=None):
     """fn over jobs on threads, held to places of the run lock's sim pool (runlock.sim_pool, THE SIM POOL: outside
-    the 28 slots, idle priority, each game bound in memory through game_argv) past HANDFUL, asking for at most n and
-    at least min_jobs(least, ...): (the results in the jobs' order, the places granted, the sum of the jobs' own
-    wall seconds) -- that sum over the batch's wall is its effective cores, which shows a starved grant. `admitted`, a
-    list, gets the monotonic time the places were granted, so the batch's wall can leave out its wait in the queue."""
+    the 28 slots, idle priority, each game started inside game()) past HANDFUL, asking for at most n and at least
+    min_jobs(least, ...): (the results in the jobs' order, the places granted, the sum of the games' own wall seconds)
+    -- that sum over the batch's wall is its effective cores, which shows a starved grant or a batch yielding to an
+    engine run. `admitted`, a list, gets the monotonic time the places were granted, so the batch's wall can leave out
+    its wait in the queue."""
     n = max(1, min(n, len(jobs)))
-    busy = [0.0]
     admitted = admitted if admitted is not None else []
-
-    def timed(job):
-        t = time.monotonic()
-        try:
-            return fn(job)
-        finally:
-            busy[0] += time.monotonic() - t     # one float add under the GIL a job
-
+    _batch["busy"] = 0.0
     if n > HANDFUL:
         sys.path.insert(0, str(TREE / "tools"))
         import runlock
         with runlock.sim_pool(TREE, what, n, min_jobs(least, n, len(jobs))) as phase:
             admitted.append(time.monotonic())
-            plain, _argv[0] = _argv[0], phase.argv
+            plain, _batch["turn"] = _batch["turn"], phase.game
             try:
                 with concurrent.futures.ThreadPoolExecutor(phase.n) as pool:
-                    return list(pool.map(timed, jobs)), phase.n, busy[0]
+                    return list(pool.map(fn, jobs)), phase.n, _batch["busy"]
             finally:
-                _argv[0] = plain
+                _batch["turn"] = plain
     admitted.append(time.monotonic())
     with concurrent.futures.ThreadPoolExecutor(n) as pool:
-        return list(pool.map(timed, jobs)), n, busy[0]
+        return list(pool.map(fn, jobs)), n, _batch["busy"]
 
 
 def pool_says(n, busy, wall):
@@ -1082,11 +1094,13 @@ def versus(a):
                 if x != 1.0:
                     args += ["--income", str(s), repr(x)]
             args += decide_args(a)
-            t = time.monotonic()
-            r = subprocess.run(game_argv(args), capture_output=True, text=True)
+            with game() as argv:
+                t = time.monotonic()
+                r = subprocess.run(argv(args), capture_output=True, text=True)
+                took = time.monotonic() - t
             if r.returncode != 0:
                 return job, None, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
-            record_wall(g, a.decide, time.monotonic() - t)
+            record_wall(g, a.decide, took)
             run = json.loads(r.stdout)
             run.pop("events", None)
             run.pop("samples", None)
@@ -1208,9 +1222,10 @@ def fights(a):
                              f"{ids.index(tgt) if tgt in ids else -1}")
             spec.write_text("\n".join(lines) + "\n")
             limit = int(doc.get("calib", {}).get("limit") or ref["scenario"]["calib"].get("limit") or 5400)
-            r = subprocess.run(game_argv([str(driver), "--profile", str(prof), "--map", str(maps[ref["setup"]["map"]]),
-                                          "--fight", str(spec), "--until", str(limit), "--seed", str(seed)]),
-                               capture_output=True, text=True)
+            with game() as argv:
+                r = subprocess.run(argv([str(driver), "--profile", str(prof), "--map", str(maps[ref["setup"]["map"]]),
+                                         "--fight", str(spec), "--until", str(limit), "--seed", str(seed)]),
+                                   capture_output=True, text=True)
             if r.returncode != 0:
                 return job, None, (r.stderr.strip().splitlines() or ["?"])[-1]
             return job, json.loads(r.stdout), None
