@@ -917,7 +917,8 @@ static int line_clear(const CWORLD* w, const uint8_t* ok, int32_t ax, int32_t az
 }
 
 /* A path for unit u of class `cls` to px (gx, gz): A* over the blocks, a good block costing 10 a step and a bad one
-   20 (diagonals 14 and 28), no corner cut past a blocked block; the goal's block when it is reached, else the
+   20 (diagonals 14 and 28), no corner cut past a blocked block, the distance left weighted twice (a path at most
+   twice the shortest, for a search a fraction of the plain one's); the goal's block when it is reached, else the
    reached block nearest it. The waypoints are the blocks where the path turns, the first CW_WP of them. */
 static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
 {
@@ -963,7 +964,7 @@ static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
             w->pf_seen[c] = w->pf_stamp;
             w->pf_g[c] = ng;
             w->pf_from[c] = b;
-            if (n < cap) hpush(w->pf_heap, &n, ng + octile(x, z, tx, tz), c);
+            if (n < cap) hpush(w->pf_heap, &n, ng + 2 * octile(x, z, tx, tz), c);
         }
     }
     if (rev_cap < bw * bh) {

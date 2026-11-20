@@ -7,6 +7,9 @@ game's scenario on it, or play two brains on the same games and print their econ
                                  [--gamedir DIR]
     tools/impai/coarse/coarse.py duo --base BRAIN [--base-patch FILE] --test BRAIN [--test-patch FILE]
                                  [--games ID,ID,...] [--from DIR]... [--until T] [--jobs N] [--out DIR] [--json]
+    tools/impai/coarse/coarse.py versus --a BRAIN [--a-patch F] --b BRAIN [--b-patch F] [--games IDs] [--seeds K]
+                                 [--seed0 N] [--until T] [--jobs N] [--out DIR]
+    tools/impai/coarse/coarse.py fights [--refs DIR] [--kinds K,...] [--seeds K] [--jobs N] [--out DIR]
 
 BRAIN is `tree` (the working tree's, the default), a git ref, or a directory holding the brain's sources (a tree's
 root, or a folder of impai_*.c, impai*.h and worldq.h); --patch applies a patch's hunks on the brain's files to it
@@ -29,9 +32,19 @@ both brains and their difference. The games run on --jobs processes at once, hel
 (tools/runlock.py, OFFLINE WORK) when they are more than HANDFUL. --out keeps each run's JSON and log and
 duo.json, every figure of every game.
 
-The build is native gcc, the brain's sources with the Makefile's rounding rule (no contraction), ours with
--Wall -Wextra -Werror, the file modules as tools/tasim/native.py builds them. The executable ends in `.exe` so the
-tree's ignore rule covers it.
+`versus` plays whole games between two brains: each game with brain a at the scenario's ImpAI seat and b at the
+other, then swapped (one build on both sides plays each seed once), for K seeds -- the world's every random draw
+from the seed, the setup's commander death its rule, the end one seat left with units or --until -- and prints
+wins a / wins b / no end and the mean end GameTime. Two brains whose worldq.h differ are refused by name: one world
+serves both. `fights` plays the calibration references' fights (tools/impai/predfit.py's reference set) with no
+brain and prints the agreement with the engine's winners and margins.
+
+THE BUILDS. The driver (coarse_run.c and the lean world, this folder's coarse_run-native.exe) is built from the tree
+alone; each brain is a shared object, its sources and the seat runner (coarse_seat.c) compiled against its own
+headers with every symbol hidden but coarse_seat_api, under .data/impai/coarse-sim/brains/<digest>/seat.so. The
+driver loads each apart (coarse_seat.h), so two brains in one game share no symbol and no state. The build is native
+gcc, the brain's sources with the Makefile's rounding rule (no contraction), ours with -Wall -Wextra -Werror, the
+file modules as tools/tasim/native.py builds them; the executable ends in `.exe` so the tree's ignore rule covers it.
 """
 
 import argparse
