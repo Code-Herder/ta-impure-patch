@@ -77,6 +77,7 @@ typedef struct CUNIT {
     double   hp;                /* health; a frame's grows with its build fraction                           */
     double   para;              /* paralysis taken, decaying; stunned while above hp                         */
     uint32_t reload[3];         /* a weapon slot's GameTime of its next shot (or next look for a target)     */
+    uint16_t aimed[3];          /* the unit a weapon slot last shot at, 0 none                               */
     uint16_t killer;            /* the seat that dealt the killing hit, + 1; 0 none                          */
     int16_t  wp[CW_WP][2];      /* the path's waypoints, 32-px blocks                                        */
     uint8_t  nwp, iwp, wp_more;  /* wp_more: the plan was cut at CW_WP, so its end is planned again    */

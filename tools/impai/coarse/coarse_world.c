@@ -1335,6 +1335,17 @@ static void fight_tick(CWORLD* w)
                     u->reload[i] = w->gametime + 4;
                     continue;
                 }
+                /* THE AIM: a weapon that turns to a new target first waits a draw of up to its reload, at most a
+                   second -- COARSE, the aim script's turn, whose length the engine's turret and heading decide */
+                if (u->aimed[i] != ts) {
+                    const int32_t r = reload_of(w, u, i, wd);
+                    const uint32_t wait = (uint32_t)(rnd(w) * (r < 30 ? r : 30));
+                    u->aimed[i] = (uint16_t)ts;
+                    if (wait) {
+                        u->reload[i] = w->gametime + wait;
+                        continue;
+                    }
+                }
                 ax = w->u[ts].pos[0];
                 az = w->u[ts].pos[2];
                 if (shoot(w, u, wd, ts, ax, az)) u->reload[i] = w->gametime + reload_of(w, u, i, wd);
