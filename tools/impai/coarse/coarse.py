@@ -9,7 +9,8 @@ game's scenario on it, or play two brains on the same games and print their econ
                                  [--games ID,ID,...] [--from DIR]... [--until T] [--jobs N] [--out DIR] [--json]
     tools/impai/coarse/coarse.py versus --a BRAIN [--a-patch F] --b BRAIN [--b-patch F] [--games IDs|all] [--seeds K]
                                  [--seed0 N] [--until T] [--jobs N] [--out DIR] [--a-income X] [--b-income X]
-                                 [--starts played|scenario] [--logs] [--quiet]
+                                 [--starts played|scenario] [--logs] [--quiet] [--decide S,H|off] [--decide-observe]
+                                 [--in-order]
     tools/impai/coarse/coarse.py fights [--refs DIR] [--kinds K,...] [--seeds K] [--jobs N] [--out DIR]
 
 BRAIN is `tree` (the working tree's, the default), a git ref, or a directory holding the brain's sources (a tree's
@@ -41,7 +42,10 @@ games that ended with its 95 % Wilson interval, the mean end GameTime, the PAIRS
 twice by a, twice by b or split, and how many winners stood at the ImpAI seat. `--games all` plays every loadable
 scenario whose seats each start with one unit, once a map and placement. Only the played records' starts are served
 seated (`--starts played`, the default; `--starts scenario` seats every player record's, as the engine does, the
-cleared human record's start among them). `--a-income X` / `--b-income X` multiply that brain's production in every
+cleared human record's start among them). A game ends early when it is DECIDED (`--decide S,H`, by default DECIDE_DEFAULT; `off` plays to the true end):
+one seat has held S of both seats' live value for H ticks, and wins at that GameTime; `--decide-observe` instead plays
+to the true end and records when each rule of coarse_run's grid would have decided. The games are submitted longest
+first by their walls in earlier runs (walls.json; `--in-order` keeps the listed order). `--a-income X` / `--b-income X` multiply that brain's production in every
 economy pass (coarse_world.h, CSEAT.income): a handicap that needs no brain change, the judge's measure of what
 `versus` can detect. Most pairs split, the position deciding, so `versus` also prints THE PAIRED SCORE (versus_pairs): a pair's
 two games compared from the same seat -- a's result there against b's, a win against a loss outright, two wins or
@@ -465,9 +469,19 @@ def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed
     return args
 
 
+# THE DECISION's rule for versus by default. VALIDATED on 360 games played to their true end (the mirror set, b's
+# income 0.9 and b9ee439d against 39562add, 8 seeds; MAIN/.data/impai/coarse-sim/s7/grid.txt): it decides 57 % of
+# them, its winner is the true winner in all 202 that ended, and it calls 3 of the 38 that reach the cap, each on a lead
+# of 0.66-0.76 of the value at the cap. A lower S calls stalemates: two of the seven maps start a seat at 0.56 of the
+# value, their commanders' costs differing, so 0.60 is barely a lead there.
+DECIDE_DEFAULT = "0.65,900"
+
+
 def decide_args(a):
-    """coarse_run's decision options from --decide S,H and --decide-observe (coarse_run.c, THE DECISION)"""
-    out = ["--decide", a.decide] if getattr(a, "decide", None) else []
+    """coarse_run's decision options from --decide S,H and --decide-observe (coarse_run.c, THE DECISION); --decide
+    off or none plays to the true end"""
+    d = getattr(a, "decide", None)
+    out = ["--decide", d] if d and d != "off" else []
     return out + (["--decide-observe"] if getattr(a, "decide_observe", False) else [])
 
 
@@ -737,12 +751,14 @@ def min_jobs(asked, most, njobs):
     return max(1, min(least, most))
 
 
-def _pool(n, what, fn, jobs, least=None):
+def _pool(n, what, fn, jobs, least=None, admitted=None):
     """fn over jobs on threads, held to slots of the run lock (runlock.offline) past HANDFUL, asking for at most n
     and at least min_jobs(least, ...): (the results in the jobs' order, the slots granted, the sum of the jobs' own
-    wall seconds) -- that sum over the batch's wall is its effective cores, which shows a starved grant"""
+    wall seconds) -- that sum over the batch's wall is its effective cores, which shows a starved grant. `admitted`, a
+    list, gets the monotonic time the slots were granted, so the batch's wall can leave out its wait in the queue."""
     n = max(1, min(n, len(jobs)))
     busy = [0.0]
+    admitted = admitted if admitted is not None else []
 
     def timed(job):
         t = time.monotonic()
@@ -755,8 +771,10 @@ def _pool(n, what, fn, jobs, least=None):
         sys.path.insert(0, str(TREE / "tools"))
         import runlock
         with runlock.offline(TREE, what, n, min_jobs(least, n, len(jobs))) as phase:
+            admitted.append(time.monotonic())
             with concurrent.futures.ThreadPoolExecutor(phase.n) as pool:
                 return list(pool.map(timed, jobs)), phase.n, busy[0]
+    admitted.append(time.monotonic())
     with concurrent.futures.ThreadPoolExecutor(n) as pool:
         return list(pool.map(timed, jobs)), n, busy[0]
 
@@ -819,7 +837,7 @@ def _walls_read():
 
 
 def wall_key(game, decide):
-    return f"{game}|{decide or 'full'}"
+    return f"{game}|{decide if decide and decide != 'off' else 'full'}"
 
 
 def record_wall(game, decide, wall):
@@ -854,7 +872,8 @@ def expected_walls(games, decide, cells):
 
 def _result(won, lost, end, cap):
     """one side's result in one game: a win at GameTime T is 1 - T / 2cap, a loss minus that, no end 0 -- a sooner
-    win and a later loss score higher"""
+    win and a later loss score higher. A DECIDED game's T is the GameTime its lead had been held long enough, sooner
+    than the kill would have come, so two decided wins at one seat compare how soon each lead was clear."""
     if won:
         return 1 - end / (2 * cap)
     if lost:
@@ -990,6 +1009,8 @@ def versus(a):
     for each of --seeds seeds: the wins of each, the games with no end by --until, the mean end GameTime"""
     sys.path.insert(0, str(TASIM))
     import native
+    if a.decide_observe:
+        a.decide = "off"            # the observed rules are read off games played to their true end
     try:
         _la, fa = brain_files(a.a, a.a_patch)
         _lb, fb = brain_files(a.b, a.b_patch)
@@ -1066,11 +1087,13 @@ def versus(a):
                          "first_contact": gm["first_contact"] or None, "seats": gm["seats"],
                          "wall_s": run["timing"]["wall_s"], "ticks_per_s": run["timing"]["ticks_per_s"]}, None
 
-        results, n, busy = _pool(a.jobs, f"coarse versus, {len(jobs)} games", one, jobs, a.min_jobs)
+        admitted = []
+        results, n, busy = _pool(a.jobs, f"coarse versus, {len(jobs)} games", one, jobs, a.min_jobs, admitted)
         results.sort(key=lambda x: order[x[0]])
     finally:
         prof.unlink()
-    wall = time.monotonic() - t0
+    done = time.monotonic()
+    wall, queued = done - admitted[0], admitted[0] - t0
     rows = []
     for job, res, err in results:
         g, seed, swap = job
@@ -1101,10 +1124,11 @@ def versus(a):
         print(score_line("  score, the end", score["end"]))
         for t in SCORE_TIMES:
             print(score_line(f"  score, value share at {t}", score[t]))
-    print(f"  {len(jobs)} games, {pool_says(n, busy, wall)}, {wall:.1f} s; runs in {out}")
+    print(f"  {len(jobs)} games, {pool_says(n, busy, wall)}, {wall:.1f} s from admission ({queued:.1f} s before it: "
+          f"the build, the maps and the run lock's queue); runs in {out}")
     (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "a_income": a.a_income, "b": a.b,
                                                  "b_patch": a.b_patch, "b_income": a.b_income, "starts": a.starts,
-                                                 "until": a.until, "decide": a.decide, "wall_s": wall,
+                                                 "until": a.until, "decide": a.decide, "wall_s": wall, "queued_s": queued,
                                                  "slots": n, "busy_s": busy, "table": total,
                                                  "score": {str(k): v for k, v in score.items()}, "games": rows},
                                                 indent=1))
@@ -1309,7 +1333,9 @@ def main(argv):
     v.add_argument("--starts", choices=("played", "scenario"), default="played")
     v.add_argument("--logs", action="store_true")
     v.add_argument("--quiet", action="store_true")
-    v.add_argument("--decide", help="S,H: end a game once one seat has held S of both seats' live value H ticks")
+    v.add_argument("--decide", default=DECIDE_DEFAULT,
+                   help=f"S,H: end a game once one seat has held S of both seats' live value H ticks (default "
+                        f"{DECIDE_DEFAULT}; `off` plays every game to its true end)")
     v.add_argument("--in-order", action="store_true", help="submit the games in their listed order, not longest first")
     v.add_argument("--decide-observe", action="store_true",
                    help="play to the true end, recording when each rule of coarse_run's grid would have decided")
