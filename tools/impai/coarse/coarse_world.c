@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "coarse_world.h"
+#include "tasim_cobfire.h"
+#include "tasim_dmg.h"
+#include "tasim_roles.h"
 
 #define F241_BUILDER  (1u << 6)
 #define F241_CANFLY   (1u << 11)
@@ -51,6 +54,9 @@ static CUNIT* live(const CWORLD* w, int slot)
     return slot >= 1 && slot < CW_SLOTS && w->u[slot].live ? &w->u[slot] : NULL;
 }
 
+static int  war_init(CWORLD* w);
+static void war_free(CWORLD* w);
+
 /* ---- the world's memory -------------------------------------------------------------------------------------- */
 
 int cw_init(CWORLD* w, const TASIM_INSTALL* L, TS_MAP* m, TS_CLASSMAPS* cm, int threshold,
@@ -69,13 +75,11 @@ int cw_init(CWORLD* w, const TASIM_INSTALL* L, TS_MAP* m, TS_CLASSMAPS* cm, int 
     w->u = (CUNIT*)calloc(CW_SLOTS, sizeof *w->u);
     w->yard = (uint8_t*)calloc((size_t)(L->nu + 1), CW_FOOT2);
     w->yard_n = (uint8_t*)calloc((size_t)(L->nu + 1), 1);
-    w->lit = (uint8_t*)calloc((size_t)(w->w / 2 + 1) * (size_t)(w->h / 2 + 1), 1);
     w->occ = (uint16_t*)calloc((size_t)w->w * (size_t)w->h, sizeof *w->occ);
-    w->lit_seat = -1;
-    if (!w->u || !w->yard || !w->yard_n || !w->lit || !w->occ) return -1;
+    if (!w->u || !w->yard || !w->yard_n || !w->occ) return -1;
     for (t = 1; t <= L->nu; t++)
         w->yard_n[t] = (uint8_t)(tasim_yard_cells(&L->u[t - 1], w->yard + (size_t)t * CW_FOOT2, CW_FOOT2) > 0);
-    return 0;
+    return war_init(w);
 }
 
 void cw_free(CWORLD* w)
@@ -83,8 +87,8 @@ void cw_free(CWORLD* w)
     free(w->u);
     free(w->yard);
     free(w->yard_n);
-    free(w->lit);
     free(w->occ);
+    war_free(w);
     memset(w, 0, sizeof *w);
 }
 
@@ -222,6 +226,9 @@ static int make_unit(CWORLD* w, int seat, int type, int32_t x, int32_t z)
     u->pos[2] = z;
     u->ox = origin(x, foot(d->footx));
     u->oz = origin(z, foot(d->footz));
+    u->hp = 1;
+    if (s > w->top[seat]) w->top[seat] = s;
+    w->seat[seat].alive++;
     occupy(w, s);
     return s;
 }
@@ -244,6 +251,7 @@ int cw_spawn(CWORLD* w, int seat, int type, int32_t x, int32_t z, int finished)
     if (s && finished) {
         const TASIM_UNITDEF* d = def_of(w, type);
         w->u[s].built = 1;
+        w->u[s].hp = d ? d->maxdamage : 1;
         w->u[s].active = d && (d->flags241 & F241_ACTIVATE) != 0;  /* 0x48612F: the same at a finished create */
     }
     return s;
@@ -349,6 +357,7 @@ static int credit(CWORLD* w, CUNIT* b, int frame)
     b->eG += dd * fd->buildcostenergy;
     b->mG += dd * fd->buildcostmetal;
     f->built += dd;
+    f->hp += dd * fd->maxdamage;
     if (f->built >= 1 - 1e-12) finish(w, frame);
     return f->built >= 1;
 }
@@ -362,6 +371,9 @@ static int working_frame(const CWORLD* w, const CUNIT* u)
         return u->ord[0].frame;
     return 0;
 }
+
+static void walk_to(CWORLD* w, CUNIT* u, const int32_t to[3], uint32_t serial);
+static void work_attack(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d);
 
 static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
 {
@@ -387,7 +399,7 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         if (!arrived(w, u, ox, oz, fx, fz)) {
             const int fb = foot(d->footx > d->footz ? d->footx : d->footz);
             const int32_t aim[3] = { (int32_t)((unsigned)(2 * ox + fb) << 19), 0, (int32_t)((unsigned)(2 * oz + fb) << 19) };
-            steer(w, u, aim);
+            walk_to(w, u, aim, o->serial);
             return;
         }
         u->speed = 0;
@@ -466,7 +478,7 @@ static void work_guard(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
     int f;
     if (!t || t->owner != u->owner) { pop(u); return; }
     if (!near_unit(w, u, t)) {
-        steer(w, u, t->pos);
+        walk_to(w, u, t->pos, o->serial);
         return;
     }
     u->speed = 0;
@@ -503,7 +515,7 @@ static void work_reclaim(CWORLD* w, CUNIT* u)
     if (!o->started) {
         const int fx = f->footx < 1 ? 1 : f->footx > 16 ? 16 : f->footx, fz = f->footz < 1 ? 1 : f->footz > 16 ? 16 : f->footz;
         if (!arrived(w, u, a % w->w, a / w->w, fx, fz)) {
-            steer(w, u, o->pos);
+            walk_to(w, u, o->pos, o->serial);
             return;
         }
         u->speed = 0;
@@ -526,6 +538,10 @@ static void work(CWORLD* w, int s)
     CUNIT* u = &w->u[s];
     const TASIM_UNITDEF* d = def_of(w, u->type);
     u->moved = 0;
+    if (u->para > 0) {
+        u->para -= d ? d->maxdamage / 150.0 : u->para;
+        if (u->para > u->hp) return;        /* stunned */
+    }
     if (!d || u->built < 1 || !u->nord) return;
     switch (u->ord[0].action) {
     case CA_MOBILEBUILD: case CA_VTOL_MOBILEBUILD: work_build(w, s, u, d); break;
@@ -534,7 +550,7 @@ static void work(CWORLD* w, int s)
     case CA_REPAIR: {
         CUNIT* t = live(w, u->ord[0].target);
         if (!t || t->built >= 1) { pop(u); break; }
-        if (!near_unit(w, u, t)) steer(w, u, t->pos);
+        if (!near_unit(w, u, t)) walk_to(w, u, t->pos, u->ord[0].serial);
         else {
             u->speed = 0;
             u->built_end = w->gametime;
@@ -542,25 +558,34 @@ static void work(CWORLD* w, int s)
         }
         break;
     }
-    case CA_MOVE: case CA_PATROL: case CA_ATTACK:
+    case CA_MOVE: case CA_PATROL:
         if (dist_px(u->pos, u->ord[0].pos) <= 16.0) {
             u->speed = 0;
             pop(u);
         } else
-            steer(w, u, u->ord[0].pos);
+            walk_to(w, u, u->ord[0].pos, u->ord[0].serial);
         break;
+    case CA_ATTACK: case CA_ATTACKSPECIAL: work_attack(w, u, d); break;
     case CA_RECLAIM: case CA_VTOL_RECLAIM: work_reclaim(w, u); break;
     case CA_PARK: break;
     default: pop(u); break;
     }
 }
 
+static void sight_update(CWORLD* w, int s);
+static void fight_tick(CWORLD* w);
+
 void cw_tick(CWORLD* w)
 {
-    int s;
+    int s, k;
     w->gametime++;
-    for (s = 1; s < CW_SLOTS; s++)
-        if (w->u[s].live) work(w, s);
+    for (k = 0; k < CW_SEATS; k++)
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++)
+            if (w->u[s].live) work(w, s);
+    fight_tick(w);
+    for (k = 0; k < CW_SEATS; k++)
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++)
+            if (w->u[s].live || w->u[s].lit_r || w->u[s].rad_r) sight_update(w, s);
 }
 
 int cw_pass_due(const CWORLD* w) { return w->next_pass <= w->gametime; }
@@ -582,15 +607,26 @@ static void settle(double* cur, double P, double D, double G, double max, double
     *cur = c > max ? max : c;
 }
 
+static double rnd(CWORLD* w);
+
+/* THE WIND OF A PASS: with the map's range, each pass draws a speed uniform on [lo, hi - 1] (lo alone when the range
+   is under 2) and pays a windgenerator min(speed, 5000) / 5000 of its key (the divisor main+0x37EC8, coarse.py
+   WIND_DIVISOR); without it, the mean (cw_init). COARSE: the engine changes the wind on its own clock. */
 void cw_pass(CWORLD* w)
 {
     int k, s;
     w->next_pass += 30;
+    if (w->wind_hi) {
+        const int span = w->wind_hi - w->wind_lo >= 2 ? w->wind_hi - w->wind_lo : 1;
+        const int speed = w->wind_lo + (int)(rnd(w) * span);
+        w->wind_now = (float)((speed < 5000 ? (speed < 0 ? 0 : speed) : 5000) / 5000.0);
+    } else
+        w->wind_now = w->wind_mean;
     for (k = 0; k < CW_SEATS; k++) {
         CSEAT* z = &w->seat[k];
         double sm = 0, se = 0, EP = 0, ER = 0, EG = 0, ED = 0, MP = 0, MR = 0, MG = 0, MD = 0, fDe, fGe, fDm, fGm;
         int any = 0, cmd = 0;
-        for (s = 1 + k * CW_EACH; s <= (k + 1) * CW_EACH; s++) {
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
             CUNIT* u = &w->u[s];
             const TASIM_UNITDEF* d;
             if (!u->live || !(d = def_of(w, u->type))) continue;
@@ -614,14 +650,14 @@ void cw_pass(CWORLD* w)
                     } else
                         u->eP += -d->energyuse;
                 }
-                u->eP += d->energymake + d->windgenerator * w->wind_mean + d->tidalgenerator * w->tide;
+                u->eP += d->energymake + d->windgenerator * w->wind_now + d->tidalgenerator * w->tide;
                 u->mP += d->metalmake;
                 se += d->energystorage;
                 sm += d->metalstorage;
             }
         }
         if (!any) continue;
-        for (s = 1 + k * CW_EACH; s <= (k + 1) * CW_EACH; s++) {
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
             const CUNIT* u = &w->u[s];
             if (!u->live) continue;
             EP += u->eP; ER += u->eR; EG += u->eG; ED += u->eD;
@@ -634,7 +670,7 @@ void cw_pass(CWORLD* w)
         z->mtotal += MP;
         settle(&z->e, EP, ED, EG, z->emax, &fDe, &fGe, &z->ewaste);
         settle(&z->m, MP, MD, MG, z->mmax, &fDm, &fGm, &z->mwaste);
-        for (s = 1 + k * CW_EACH; s <= (k + 1) * CW_EACH; s++) {
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
             CUNIT* u = &w->u[s];
             if (!u->live) continue;
             u->made_m = (float)u->mP;
@@ -648,30 +684,636 @@ void cw_pass(CWORLD* w)
     }
 }
 
-/* ---- sight: COARSE, a radius ------------------------------------------------------------------------------- */
+/* ---- the seed ------------------------------------------------------------------------------------------------ */
 
-static void lit_build(CWORLD* w, int seat)
+/* splitmix64: one state word, so the seed alone makes the sequence */
+static double rnd(CWORLD* w)
 {
-    const int bw = w->w / 2, bh = w->h / 2;
-    int s;
-    if (w->lit_seat == seat && w->lit_t == w->gametime) return;
-    memset(w->lit, 0, (size_t)(bw + 1) * (size_t)(bh + 1));
-    for (s = 1 + seat * CW_EACH; s <= (seat + 1) * CW_EACH; s++) {
-        const CUNIT* u = &w->u[s];
-        const TASIM_UNITDEF* d;
-        int r, bx, bz, x0, z0;
-        if (!u->live || u->built < 1 || !(d = def_of(w, u->type))) continue;
-        r = d->sightdistance / 32 + 1;
-        x0 = (u->pos[0] >> 16) / 32;
-        z0 = (u->pos[2] >> 16) / 32;
-        for (bz = z0 - r; bz <= z0 + r; bz++)
-            for (bx = x0 - r; bx <= x0 + r; bx++)
-                if (bx >= 0 && bz >= 0 && bx < bw && bz < bh &&
-                    (bx - x0) * (bx - x0) + (bz - z0) * (bz - z0) <= r * r)
-                    w->lit[bz * bw + bx] = 1;
+    uint64_t z = (w->rng += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    return (double)(z >> 11) / 9007199254740992.0;
+}
+
+void cw_seed(CWORLD* w, uint64_t seed, int wind_lo, int wind_hi)
+{
+    w->rng = seed;
+    w->wind_lo = wind_lo;
+    w->wind_hi = wind_hi > wind_lo ? wind_hi : 0;
+}
+
+int cw_alive(const CWORLD* w, int seat) { return seat >= 0 && seat < CW_SEATS ? (int)w->seat[seat].alive : 0; }
+
+double cw_unit_frac(const CWORLD* w, int slot)
+{
+    const CUNIT* u = live(w, slot);
+    const TASIM_UNITDEF* d = u ? def_of(w, u->type) : NULL;
+    if (!d || !d->maxdamage) return 0;
+    return (u->hp > 0 ? u->hp : 0) / d->maxdamage * (u->built < 1 ? u->built : 1);
+}
+
+/* ---- the world's war memory ---------------------------------------------------------------------------------- */
+
+static int war_init(CWORLD* w)
+{
+    const TASIM_INSTALL* L = w->L;
+    int k, i, n = 0;
+    w->wind_now = w->wind_mean;
+    w->bw = w->w / 2;
+    w->bh = w->h / 2;
+    w->sw = (w->w * 16 + CW_SECT - 1) / CW_SECT;
+    w->sh = (w->h * 16 + CW_SECT - 1) / CW_SECT;
+    for (k = 0; k < CW_SEATS; k++) {
+        w->sight[k] = (uint16_t*)calloc((size_t)w->bw * w->bh, sizeof(uint16_t));
+        w->radar[k] = (uint16_t*)calloc((size_t)w->bw * w->bh, sizeof(uint16_t));
+        if (!w->sight[k] || !w->radar[k]) return -1;
     }
-    w->lit_seat = seat;
-    w->lit_t = w->gametime;
+    w->sect_head = (uint16_t*)calloc((size_t)w->sw * w->sh, sizeof(uint16_t));
+    w->sect_next = (uint16_t*)calloc(CW_SLOTS, sizeof(uint16_t));
+    w->pf_g = (int32_t*)calloc((size_t)w->bw * w->bh, sizeof(int32_t));
+    w->pf_from = (int32_t*)calloc((size_t)w->bw * w->bh, sizeof(int32_t));
+    w->pf_seen = (uint32_t*)calloc((size_t)w->bw * w->bh, sizeof(uint32_t));
+    w->pf_heap = (int32_t*)calloc((size_t)w->bw * w->bh * 16 + 16, sizeof(int32_t));
+    if (!w->sect_head || !w->sect_next || !w->pf_g || !w->pf_from || !w->pf_seen || !w->pf_heap) return -1;
+    /* a class's blocks: the best code among the block's four first cells, so a pass one cell wide stays open */
+    for (k = 0; k < TS_CLASSES; k++) {
+        int bx, bz;
+        if (!w->cm->c[k].present) continue;
+        if (!(w->blk_ok[k] = (uint8_t*)calloc((size_t)w->bw * w->bh, 1))) return -1;
+        for (bz = 0; bz < w->bh; bz++)
+            for (bx = 0; bx < w->bw; bx++) {
+                int best = 0, dx, dz;
+                for (dz = 0; dz < 2; dz++)
+                    for (dx = 0; dx < 2; dx++) {
+                        const int c = ts_class_code(w->cm, k, 2 * bx + dx, 2 * bz + dz);
+                        const int v = c >= 3 ? 2 : c > 0 ? 1 : 0;
+                        if (v > best) best = v;
+                    }
+                w->blk_ok[k][bz * w->bw + bx] = (uint8_t)best;
+            }
+    }
+    /* each weapon's [DAMAGE] rows as types, the first row a type's name matches without case (ts_stricmp) */
+    w->wdmg_first = (int32_t*)calloc((size_t)L->nw + 1, sizeof(int32_t));
+    w->wdmg_n = (int32_t*)calloc((size_t)L->nw + 1, sizeof(int32_t));
+    w->wdmg_type = (uint16_t*)calloc((size_t)L->ndmg + 1, sizeof(uint16_t));
+    w->wdmg_val = (int32_t*)calloc((size_t)L->ndmg + 1, sizeof(int32_t));
+    if (!w->wdmg_first || !w->wdmg_n || !w->wdmg_type || !w->wdmg_val) return -1;
+    for (i = 0; i < L->nw; i++) {
+        int r;
+        w->wdmg_first[i] = n;
+        for (r = 0; r < L->dmg_count[i]; r++) {
+            const TASIM_LOAD_DMG* row = &L->dmg[L->dmg_first[i] + r];
+            const int t = cw_type_of(w, row->name);
+            int j;
+            if (!t) continue;
+            for (j = w->wdmg_first[i]; j < n && w->wdmg_type[j] != t; j++) {}
+            if (j < n) continue;
+            w->wdmg_type[n] = (uint16_t)t;
+            w->wdmg_val[n] = row->damage;
+            n++;
+        }
+        w->wdmg_n[i] = n - w->wdmg_first[i];
+    }
+    return 0;
+}
+
+static void war_free(CWORLD* w)
+{
+    int k;
+    for (k = 0; k < CW_SEATS; k++) {
+        free(w->sight[k]);
+        free(w->radar[k]);
+    }
+    for (k = 0; k < TS_CLASSES; k++) free(w->blk_ok[k]);
+    free(w->sect_head);
+    free(w->sect_next);
+    free(w->pf_g);
+    free(w->pf_from);
+    free(w->pf_seen);
+    free(w->pf_heap);
+    free(w->wdmg_first);
+    free(w->wdmg_n);
+    free(w->wdmg_type);
+    free(w->wdmg_val);
+}
+
+/* ---- sight and radar: COARSE, a disk of 32-px blocks a unit, counted ----------------------------------------- */
+
+static int blk_x(const CWORLD* w, int32_t x16)
+{
+    const int b = (x16 >> 16) / 32;
+    return b < 0 ? 0 : b >= w->bw ? w->bw - 1 : b;
+}
+static int blk_z(const CWORLD* w, int32_t z16)
+{
+    const int b = (z16 >> 16) / 32;
+    return b < 0 ? 0 : b >= w->bh ? w->bh - 1 : b;
+}
+
+static void disk(CWORLD* w, uint16_t* grid, int bx, int bz, int r, int add)
+{
+    int dz, dx;
+    for (dz = -r; dz <= r; dz++) {
+        const int z = bz + dz;
+        int e;
+        if (z < 0 || z >= w->bh) continue;
+        e = (int)sqrt((double)(r * r - dz * dz));
+        for (dx = -e; dx <= e; dx++) {
+            const int x = bx + dx;
+            if (x < 0 || x >= w->bw) continue;
+            grid[z * w->bw + x] = (uint16_t)(grid[z * w->bw + x] + (add ? 1 : -1));
+        }
+    }
+}
+
+/* A unit's share of its seat's sight and radar: a finished live unit adds a disk of its sightdistance (and its
+   radardistance) about its block, re-added when it changes block, taken away at its death. The radius is
+   distance / 32 + 1 blocks, so a block whose any part is in range counts as seen. */
+static void sight_update(CWORLD* w, int s)
+{
+    CUNIT* u = &w->u[s];
+    const TASIM_UNITDEF* d = u->live && u->built >= 1 ? def_of(w, u->type) : NULL;
+    const int bx = blk_x(w, u->pos[0]), bz = blk_z(w, u->pos[2]);
+    const int lr = d ? d->sightdistance / 32 + 1 : 0, rr = d && d->radardistance ? d->radardistance / 32 + 1 : 0;
+    if (u->lit_r && (u->lit_r != lr || u->lit_b[0] != bx || u->lit_b[1] != bz)) {
+        disk(w, w->sight[u->owner], u->lit_b[0], u->lit_b[1], u->lit_r, 0);
+        u->lit_r = 0;
+    }
+    if (u->rad_r && (u->rad_r != rr || u->rad_b[0] != bx || u->rad_b[1] != bz)) {
+        disk(w, w->radar[u->owner], u->rad_b[0], u->rad_b[1], u->rad_r, 0);
+        u->rad_r = 0;
+    }
+    if (lr && !u->lit_r) {
+        disk(w, w->sight[u->owner], bx, bz, lr, 1);
+        u->lit_r = (uint8_t)(lr > 255 ? 255 : lr);
+        u->lit_b[0] = (int16_t)bx;
+        u->lit_b[1] = (int16_t)bz;
+    }
+    if (rr && !u->rad_r) {
+        disk(w, w->radar[u->owner], bx, bz, rr, 1);
+        u->rad_r = (uint8_t)(rr > 255 ? 255 : rr);
+        u->rad_b[0] = (int16_t)bx;
+        u->rad_b[1] = (int16_t)bz;
+    }
+}
+
+/* ---- the planner: COARSE, A* over the class's 32-px blocks ---------------------------------------------------- */
+
+/* the heap holds (f << 20 | block) keys as two words, smallest first */
+static void hpush(int32_t* h, int* n, int32_t f, int32_t b)
+{
+    int i = (*n)++;
+    while (i > 0) {
+        const int p = (i - 1) / 2;
+        if (h[2 * p] < f || (h[2 * p] == f && h[2 * p + 1] <= b)) break;
+        h[2 * i] = h[2 * p];
+        h[2 * i + 1] = h[2 * p + 1];
+        i = p;
+    }
+    h[2 * i] = f;
+    h[2 * i + 1] = b;
+}
+
+static int32_t hpop(int32_t* h, int* n)
+{
+    const int32_t top = h[1];
+    const int32_t f = h[2 * (*n - 1)], b = h[2 * (*n - 1) + 1];
+    int i = 0;
+    (*n)--;
+    for (;;) {
+        int c = 2 * i + 1;
+        if (c >= *n) break;
+        if (c + 1 < *n && (h[2 * (c + 1)] < h[2 * c] || (h[2 * (c + 1)] == h[2 * c] && h[2 * (c + 1) + 1] < h[2 * c + 1])))
+            c++;
+        if (f < h[2 * c] || (f == h[2 * c] && b <= h[2 * c + 1])) break;
+        h[2 * i] = h[2 * c];
+        h[2 * i + 1] = h[2 * c + 1];
+        i = c;
+    }
+    h[2 * i] = f;
+    h[2 * i + 1] = b;
+    return top;
+}
+
+static int32_t octile(int ax, int az, int bx, int bz)
+{
+    const int dx = abs(ax - bx), dz = abs(az - bz);
+    return 10 * (dx > dz ? dx : dz) + 4 * (dx < dz ? dx : dz);
+}
+
+/* A path for unit u of class `cls` to px (gx, gz): A* over the blocks, a good block costing 10 a step and a bad one
+   20 (diagonals 14 and 28), no corner cut past a blocked block; the goal's block when it is reached, else the
+   reached block nearest it. The waypoints are the blocks where the path turns, the first CW_WP of them. */
+static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
+{
+    static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, DZ[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+    const uint8_t* ok = w->blk_ok[cls];
+    const int bw = w->bw, bh = w->bh, cap = bw * bh * 8;
+    const int sx = blk_x(w, u->pos[0]), sz = blk_z(w, u->pos[2]);
+    const int tx = gx / 32 < 0 ? 0 : gx / 32 >= bw ? bw - 1 : gx / 32, tz = gz / 32 < 0 ? 0 : gz / 32 >= bh ? bh - 1 : gz / 32;
+    const int sb = sz * bw + sx, tb = tz * bw + tx;
+    int n = 0, best = sb, k, len;
+    int32_t besth = octile(sx, sz, tx, tz);
+    static int32_t* rev;
+    static int rev_cap;
+    if (++w->pf_stamp == 0) {
+        memset(w->pf_seen, 0, (size_t)bw * bh * sizeof *w->pf_seen);
+        w->pf_stamp = 1;
+    }
+    w->plans++;
+    w->pf_seen[sb] = w->pf_stamp;
+    w->pf_g[sb] = 0;
+    w->pf_from[sb] = -1;
+    hpush(w->pf_heap, &n, besth, sb);
+    while (n > 0) {
+        const int b = hpop(w->pf_heap, &n), bx = b % bw, bz = b / bw;
+        const int32_t g = w->pf_g[b];
+        int32_t hb;
+        w->plan_nodes++;
+        if (b == tb) { best = tb; break; }
+        hb = octile(bx, bz, tx, tz);
+        if (hb < besth) { besth = hb; best = b; }
+        for (k = 0; k < 8; k++) {
+            const int x = bx + DX[k], z = bz + DZ[k], c = z * bw + x;
+            int32_t ng;
+            if (x < 0 || z < 0 || x >= bw || z >= bh || !ok[c]) continue;
+            if (k >= 4 && (!ok[bz * bw + x] || !ok[z * bw + bx])) continue;
+            ng = g + (k >= 4 ? 14 : 10) * (ok[c] == 2 ? 1 : 2);
+            if (w->pf_seen[c] == w->pf_stamp && w->pf_g[c] <= ng) continue;
+            w->pf_seen[c] = w->pf_stamp;
+            w->pf_g[c] = ng;
+            w->pf_from[c] = b;
+            if (n < cap) hpush(w->pf_heap, &n, ng + octile(x, z, tx, tz), c);
+        }
+    }
+    if (rev_cap < bw * bh) {
+        free(rev);
+        rev_cap = bw * bh;
+        rev = (int32_t*)malloc((size_t)rev_cap * sizeof *rev);
+    }
+    for (len = 0, k = best; k >= 0 && len < rev_cap; k = w->pf_from[k]) rev[len++] = k;
+    /* rev[len - 1] is the start; keep each block where the step's direction changes, and the end */
+    u->nwp = 0;
+    u->iwp = 0;
+    u->wp_more = 0;
+    for (k = len - 2; k >= 0; k--) {
+        const int b = rev[k], a = rev[k + 1];
+        const int turn = k == 0 || (b - a) != (rev[k - 1] - b);
+        if (!turn) continue;
+        if (u->nwp >= CW_WP) { u->wp_more = 1; break; }
+        u->wp[u->nwp][0] = (int16_t)(b % bw);
+        u->wp[u->nwp][1] = (int16_t)(b / bw);
+        u->nwp++;
+    }
+    u->plan_goal[0] = gx;
+    u->plan_goal[1] = gz;
+    u->plan_t = w->gametime;
+}
+
+/* THE WALK: an aircraft, or a unit with no class map, steers straight; any other follows its plan's waypoints, a
+   block's centre at a time, then steers straight to the point. The plan is made again for a new order, for the
+   point moved more than 48 px from where it was planned to (a moving target, at most every 30 ticks), and at the
+   end of a cut plan. */
+static void walk_to(CWORLD* w, CUNIT* u, const int32_t to[3], uint32_t serial)
+{
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    const int cls = d ? d->classidx : -1;
+    if (d && !(d->flags241 & F241_CANFLY) && cls >= 0 && cls < TS_CLASSES && w->blk_ok[cls]) {
+        const int32_t gx = to[0] >> 16, gz = to[2] >> 16;
+        const int moved = abs(gx - u->plan_goal[0]) > 48 || abs(gz - u->plan_goal[1]) > 48;
+        if (u->plan_serial != serial || (moved && w->gametime - u->plan_t >= 30) || (u->iwp >= u->nwp && u->wp_more)) {
+            u->plan_serial = serial;
+            plan(w, u, cls, gx, gz);
+        }
+        while (u->iwp < u->nwp) {
+            const int32_t c[3] = { (u->wp[u->iwp][0] * 32 + 16) << 16, 0, (u->wp[u->iwp][1] * 32 + 16) << 16 };
+            if (dist_px(u->pos, c) > 24.0 && dist_px(u->pos, to) > 32.0) {
+                steer(w, u, c);
+                return;
+            }
+            u->iwp++;
+        }
+    }
+    steer(w, u, to);
+}
+
+/* ---- the fight: COARSE --------------------------------------------------------------------------------------- */
+
+static const TASIM_WEAPONDEF* weapon_of(const CWORLD* w, const TASIM_UNITDEF* d, int k)
+{
+    const int32_t id = d->weaponid[k];
+    return id == TS_NONE || id <= 0 || id >= TS_WEAPON_IDS ? NULL : w->L->ids[id];
+}
+
+static int armed(const CWORLD* w, const TASIM_UNITDEF* d)
+{
+    int k;
+    for (k = 0; k < 3 && k < TS_UNIT_WEAPONS; k++)
+        if (weapon_of(w, d, k)) return 1;
+    return 0;
+}
+
+/* a mobile aircraft once finished is in the air: COARSE, it never lands */
+static int flies(const CWORLD* w, const CUNIT* u)
+{
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    return d && mover(d) && (d->flags241 & F241_CANFLY) && u->built >= 1;
+}
+
+static int wet(const CWORLD* w, const CUNIT* u)
+{
+    const int cx = u->pos[0] >> 20, cz = u->pos[2] >> 20;
+    return cx >= 0 && cz >= 0 && cx < w->w && cz < w->h && w->map->height[cz * w->w + cx] < w->map->sea;
+}
+
+/* the layers a weapon reaches: a toairweapon only what flies, any other only what does not; a waterweapon only
+   what stands in water */
+static int reaches(const CWORLD* w, const TASIM_WEAPONDEF* wd, const CUNIT* t)
+{
+    if (flies(w, t)) return (wd->flags & TASIM_WF_TOAIR) != 0;
+    if (wd->flags & TASIM_WF_TOAIR) return 0;
+    return !(wd->flags & TASIM_WF_WATER) || wet(w, t);
+}
+
+static int fires_at_will(const TASIM_WEAPONDEF* wd)
+{
+    return !(wd->flags & (TASIM_WF_COMMANDFIRE | TASIM_WF_STOCKPILE | TASIM_WF_INTERCEPTOR));
+}
+
+static int32_t reload_of(const CWORLD* w, const CUNIT* u, int k, const TASIM_WEAPONDEF* wd)
+{
+    const uint32_t srl = k < (int)TASIM_FIRE_SLOTS ? w->L->srl[(size_t)(u->type - 1) * TASIM_FIRE_SLOTS + k] : 0;
+    const int32_t r = srl ? (int32_t)srl : wd->reloadtime;
+    return r > 0 ? r : 1;
+}
+
+static double damage_to(const CWORLD* w, const TASIM_WEAPONDEF* wd, int type)
+{
+    const int wi = (int)(wd - w->L->w);
+    int j;
+    if (wi >= 0 && wi < w->L->nw)
+        for (j = w->wdmg_first[wi]; j < w->wdmg_first[wi] + w->wdmg_n[wi]; j++)
+            if (w->wdmg_type[j] == type) return w->wdmg_val[j];
+    return wd->damage;
+}
+
+static void kill_unit(CWORLD* w, int s, int by);
+
+/* a hit on unit s of `amount` by seat `by` (CW_SEATS for no seat): a paralyser's adds to its paralysis, any other
+   takes its health, and at none left the unit leaves the world */
+static void hurt(CWORLD* w, int s, double amount, int para, int by)
+{
+    CUNIT* t = &w->u[s];
+    if (!t->live || amount <= 0) return;
+    if (by < CW_SEATS && by != t->owner && !w->first_contact) w->first_contact = w->gametime;
+    if (para) {
+        t->para += amount;
+        return;
+    }
+    t->hp -= amount;
+    if (t->hp <= 0) kill_unit(w, s, by);
+}
+
+/* the area of a hit: every unit (of another seat than `by`, or every unit when `all`) whose centre is within
+   aoe / 2 of the point, by the shared falloff (tasim_dmg.c, ts_area_falloff) over the centre's distance, the unit
+   `skip` left out */
+static void area(CWORLD* w, const TASIM_WEAPONDEF* wd, int32_t x, int32_t z, int by, int all, int skip)
+{
+    const int R = wd->areaofeffect >> 1;
+    int sx, sz, x0, x1, z0, z1;
+    if (R <= 0) return;
+    x0 = ((x >> 16) - R) / CW_SECT; x1 = ((x >> 16) + R) / CW_SECT;
+    z0 = ((z >> 16) - R) / CW_SECT; z1 = ((z >> 16) + R) / CW_SECT;
+    for (sz = z0 < 0 ? 0 : z0; sz <= z1 && sz < w->sh; sz++)
+        for (sx = x0 < 0 ? 0 : x0; sx <= x1 && sx < w->sw; sx++) {
+            int s = w->sect_head[sz * w->sw + sx];
+            while (s) {
+                const int next = w->sect_next[s];
+                CUNIT* t = &w->u[s];
+                if (t->live && s != skip && (all || t->owner != by)) {
+                    const double dx = (double)(t->pos[0] - x) / 65536.0, dz = (double)(t->pos[2] - z) / 65536.0;
+                    const int dpx = (int)sqrt(dx * dx + dz * dz);
+                    if (dpx < R)
+                        hurt(w, s, damage_to(w, wd, t->type) * ts_area_falloff(dpx, R, wd->edgeeffectiveness),
+                             (wd->flags & TASIM_WF_PARALYZER) != 0, by);
+                }
+                s = next;
+            }
+        }
+}
+
+static const TASIM_WEAPONDEF* weapon_named(const CWORLD* w, const char* section)
+{
+    int i;
+    if (!section || !*section) return NULL;
+    for (i = 0; i < w->L->nw; i++)
+        if (!strcasecmp(w->L->w[i].section, section)) return &w->L->w[i];
+    return NULL;
+}
+
+/* A UNIT LEAVES THE WORLD: its cells, its sight and radar, its seat's count. A commander's death applies its
+   explodeas weapon around it, to every unit; under the setup's commander death its seat loses every unit. */
+static void kill_unit(CWORLD* w, int s, int by)
+{
+    CUNIT* u = &w->u[s];
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    const int seat = u->owner;
+    int x, z;
+    if (!u->live) return;
+    u->live = 0;
+    u->killer = (uint16_t)(by + 1);
+    w->seat[seat].alive--;
+    w->seat[seat].lost++;
+    w->seat[seat].lost_m += d ? d->buildcostmetal : 0;
+    if (by >= 0 && by < CW_SEATS && by != seat) {
+        w->seat[by].killed++;
+        w->seat[by].killed_m += d ? d->buildcostmetal : 0;
+    }
+    if (d && !mover(d))
+        for (z = u->oz; z < u->oz + foot(d->footz); z++)
+            for (x = u->ox; x < u->ox + foot(d->footx); x++)
+                if (x >= 0 && z >= 0 && x < w->w && z < w->h && w->occ[z * w->w + x] == s) w->occ[z * w->w + x] = 0;
+    sight_update(w, s);
+    if (d && (d->flags245 & F245_COMMANDER) && u->built >= 1) {
+        const TASIM_WEAPONDEF* ex = weapon_named(w, d->explodeas);
+        int k;
+        if (ex) area(w, ex, u->pos[0], u->pos[2], seat, 1, s);
+        if (w->commander_death)
+            for (k = 1 + seat * CW_EACH; k <= w->top[seat]; k++)
+                if (w->u[k].live) kill_unit(w, k, by);
+    }
+}
+
+/* A SHOT: `burst` rounds at once, each landing at the aim point scattered by the weapon's accuracy and sprayangle
+   (engine angle units, 65536 a turn) across the line of fire and half of it along, drawn from the seed: the target
+   takes the weapon's damage for its type when the round lands within its half footprint, and the area of every
+   round hurts the units about it. The energy a shot costs is taken from the seat's store; a store short of it
+   holds the weapon. */
+static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t ax, int32_t az)
+{
+    const int seat = u->owner;
+    const double dx = (double)(ax - u->pos[0]) / 65536.0, dz = (double)(az - u->pos[2]) / 65536.0;
+    const double d = sqrt(dx * dx + dz * dz), ux = d > 0 ? dx / d : 0, uz = d > 0 ? dz / d : 1;
+    const double spread = d * tan(((double)wd->accuracy + wd->sprayangle) * M_PI / 65536.0);
+    int r, n = wd->burst > 1 ? wd->burst : 1;
+    if (wd->energypershot > 0) {
+        if (w->seat[seat].e < wd->energypershot) return 0;
+        w->seat[seat].e -= wd->energypershot;
+    }
+    for (r = 0; r < n; r++) {
+        const double across = spread * (2 * rnd(w) - 1), along = 0.5 * spread * (2 * rnd(w) - 1);
+        const int32_t hx = ax + (int32_t)((across * -uz + along * ux) * 65536.0);
+        const int32_t hz = az + (int32_t)((across * ux + along * uz) * 65536.0);
+        int direct = 0;
+        w->seat[seat].shots++;
+        if (ts && w->u[ts].live) {
+            const TASIM_UNITDEF* td = def_of(w, w->u[ts].type);
+            const double rad = td ? 8.0 * foot(td->footx > td->footz ? td->footx : td->footz) : 8.0;
+            const double ex = (double)(hx - w->u[ts].pos[0]) / 65536.0, ez = (double)(hz - w->u[ts].pos[2]) / 65536.0;
+            if (ex * ex + ez * ez <= rad * rad) {
+                direct = 1;
+                w->seat[seat].hits++;
+                hurt(w, ts, damage_to(w, wd, w->u[ts].type), (wd->flags & TASIM_WF_PARALYZER) != 0, seat);
+            }
+        }
+        area(w, wd, hx, hz, seat, 0, direct ? ts : 0);
+    }
+    return 1;
+}
+
+/* the nearest enemy unit weapon wd reaches within its range, the lowest slot on a tie; 0 none */
+static int nearest(const CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd)
+{
+    const int range = wd->range < 1500 ? wd->range : 1500;
+    const int ux = u->pos[0] >> 16, uz = u->pos[2] >> 16;
+    int sx, sz, best = 0;
+    double bd = (double)range * range + 1;
+    for (sz = (uz - range) / CW_SECT < 0 ? 0 : (uz - range) / CW_SECT; sz <= (uz + range) / CW_SECT && sz < w->sh; sz++)
+        for (sx = (ux - range) / CW_SECT < 0 ? 0 : (ux - range) / CW_SECT; sx <= (ux + range) / CW_SECT && sx < w->sw; sx++) {
+            int s = w->sect_head[sz * w->sw + sx];
+            for (; s; s = w->sect_next[s]) {
+                const CUNIT* t = &w->u[s];
+                double dx, dz, dd;
+                if (!t->live || t->owner == u->owner || !reaches(w, wd, t)) continue;
+                dx = (double)(t->pos[0] - u->pos[0]) / 65536.0;
+                dz = (double)(t->pos[2] - u->pos[2]) / 65536.0;
+                dd = dx * dx + dz * dz;
+                if (dd < bd || (dd == bd && s < best)) {
+                    bd = dd;
+                    best = s;
+                }
+            }
+        }
+    return best;
+}
+
+/* the longest range among the unit's weapons that reach t (the D-gun's alone for ATTACKSPECIAL); 0 none */
+static int reach_of(const CWORLD* w, const CUNIT* u, const CUNIT* t, int special)
+{
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    int k, r = 0;
+    for (k = 0; d && k < 3 && k < TS_UNIT_WEAPONS; k++) {
+        const TASIM_WEAPONDEF* wd = weapon_of(w, d, k);
+        if (!wd || (special ? !(wd->flags & TASIM_WF_COMMANDFIRE) : !fires_at_will(wd))) continue;
+        if (t && !reaches(w, wd, t)) continue;
+        if (wd->range > r) r = wd->range;
+    }
+    return r;
+}
+
+/* AN ATTACK ORDER: on a unit, walk until it is within nine tenths of the longest range that reaches it, then stand
+   (the fight tick shoots); on the ground, the same about the point. It ends when the target is gone, or when no
+   weapon of the unit reaches it. */
+static void work_attack(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
+{
+    CORDER* o = &u->ord[0];
+    const int special = o->action == CA_ATTACKSPECIAL;
+    const CUNIT* t = o->target != WQ_NONE ? live(w, o->target) : NULL;
+    const int32_t* at = t ? t->pos : o->pos;
+    int r;
+    (void)d;
+    if (o->target != WQ_NONE && !t) { pop(u); u->speed = 0; return; }
+    if (!(r = reach_of(w, u, t, special))) { pop(u); u->speed = 0; return; }
+    o->started = 1;
+    if (dist_px(u->pos, at) > 0.9 * r) walk_to(w, u, at, o->serial);
+    else u->speed = 0;
+}
+
+/* THE FIGHT TICK: the sectors' buckets, then every finished armed unit's weapons in slot order: a weapon whose
+   reload has run shoots the head order's target when it reaches it (a unit, or the ground's point), else the
+   nearest enemy it reaches -- a unit fires at will whatever its order -- and waits its reload, or 4 ticks before it
+   looks again when it found nothing. The D-gun fires only on its order. */
+static void fight_tick(CWORLD* w)
+{
+    int k, s, i;
+    memset(w->sect_head, 0, (size_t)w->sw * w->sh * sizeof *w->sect_head);
+    for (k = CW_SEATS - 1; k >= 0; k--)
+        for (s = w->top[k]; s >= 1 + k * CW_EACH; s--) {
+            const CUNIT* u = &w->u[s];
+            int sx, sz, c;
+            if (!u->live) continue;
+            sx = (u->pos[0] >> 16) / CW_SECT;
+            sz = (u->pos[2] >> 16) / CW_SECT;
+            sx = sx < 0 ? 0 : sx >= w->sw ? w->sw - 1 : sx;
+            sz = sz < 0 ? 0 : sz >= w->sh ? w->sh - 1 : sz;
+            c = sz * w->sw + sx;
+            w->sect_next[s] = w->sect_head[c];
+            w->sect_head[c] = (uint16_t)s;
+        }
+    for (k = 0; k < CW_SEATS; k++)
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
+            CUNIT* u = &w->u[s];
+            const TASIM_UNITDEF* d;
+            if (!u->live || u->built < 1 || u->para > u->hp || !(d = def_of(w, u->type))) continue;
+            for (i = 0; i < 3 && i < TS_UNIT_WEAPONS; i++) {
+                const TASIM_WEAPONDEF* wd = weapon_of(w, d, i);
+                const CORDER* o = u->nord ? &u->ord[0] : NULL;
+                int ts = 0;
+                int32_t ax, az;
+                if (!wd || u->reload[i] > w->gametime || !u->live) continue;
+                if (wd->flags & TASIM_WF_COMMANDFIRE) {
+                    const CUNIT* t;
+                    if (!o || o->action != CA_ATTACKSPECIAL || !(t = live(w, o->target)) ||
+                        dist_px(u->pos, t->pos) > wd->range)
+                        continue;
+                    if (shoot(w, u, wd, o->target, t->pos[0], t->pos[2])) u->reload[i] = w->gametime + reload_of(w, u, i, wd);
+                    continue;
+                }
+                if (!fires_at_will(wd)) continue;
+                if (o && o->action == CA_ATTACK) {
+                    const CUNIT* t = o->target != WQ_NONE ? live(w, o->target) : NULL;
+                    if (t && t->owner != u->owner && reaches(w, wd, t) && dist_px(u->pos, t->pos) <= wd->range)
+                        ts = o->target;
+                    else if (o->target == WQ_NONE && dist_px(u->pos, o->pos) <= wd->range && !(wd->flags & TASIM_WF_TOAIR)) {
+                        if (shoot(w, u, wd, 0, o->pos[0], o->pos[2])) u->reload[i] = w->gametime + reload_of(w, u, i, wd);
+                        continue;
+                    }
+                }
+                if (!ts) ts = nearest(w, u, wd);
+                if (!ts) {
+                    u->reload[i] = w->gametime + 4;
+                    continue;
+                }
+                ax = w->u[ts].pos[0];
+                az = w->u[ts].pos[2];
+                if (shoot(w, u, wd, ts, ax, az)) u->reload[i] = w->gametime + reload_of(w, u, i, wd);
+                else u->reload[i] = w->gametime + 4;
+            }
+        }
+}
+
+int cw_order_attack(CWORLD* w, int slot, int target)
+{
+    CUNIT* u = live(w, slot);
+    if (!u || !live(w, target)) return 0;
+    u->nord = 1;
+    memset(&u->ord[0], 0, sizeof u->ord[0]);
+    u->ord[0].action = CA_ATTACK;
+    u->ord[0].target = (uint16_t)target;
+    memcpy(u->ord[0].pos, w->u[target].pos, sizeof u->ord[0].pos);
+    u->ord[0].serial = ++w->serial;
+    return 1;
 }
 
 /* ---- the ops ------------------------------------------------------------------------------------------------- */
@@ -880,9 +1522,10 @@ static int q_unit(const WORLDQ* q, int slot, WQ_UNIT* out)
     out->owner = u->owner;
     out->finished = u->built >= 1;
     memcpy(out->pos, u->pos, sizeof out->pos);
-    out->state = mover(d) ? 0 : STATE_BUILDING;
+    /* +0x110: bit 29 a building, bit 31 a weapon (the resolver's "has a weapon"), bits 0-1 2 in the air */
+    out->state = (mover(d) ? 0 : STATE_BUILDING) | (armed(W_(q), d) ? 0x80000000u : 0) | (flies(W_(q), u) ? 2u : 0);
     out->hp_max = d->maxdamage;
-    out->hp = (int32_t)(u->built >= 1 ? d->maxdamage : (double)d->maxdamage * u->built);
+    out->hp = (int32_t)(u->hp > 0 ? ceil(u->hp) : 0);
     out->made_m = u->made_m;
     out->req_m = u->req_m;
     out->req_e = u->req_e;
@@ -932,9 +1575,18 @@ static int q_can(const WORLDQ* q, int slot, int mode, int target_slot, const int
     const TASIM_UNITDEF* d;
     (void)pos;
     if (!u || !(d = def_of(W_(q), u->type))) return -1;
+    if (target_slot != (int)WQ_NONE && !live(W_(q), target_slot)) return -1;
     switch (mode) {
     case WQ_CAN_MOVE: return mover(d) ? CA_MOVE : -1;
-    case WQ_CAN_ATTACK: return mover(d) && d->weaponid[0] != TS_NONE ? CA_ATTACK : -1;
+    case WQ_CAN_ATTACK: {   /* the resolver's mode 3 as worldq.h's WQ_AIM_* comment orders its tests, coarsely */
+        const TASIM_WEAPONDEF* w1 = weapon_of(W_(q), d, 0);
+        if (!mover(d) || !(d->flags245 & TASIM_F245_CANATTACK) || !armed(W_(q), d)) return -1;
+        if (target_slot != (int)WQ_NONE && w1 && (w1->flags & TASIM_WF_TOAIR) && !flies(W_(q), &W_(q)->u[target_slot]))
+            return -1;
+        return CA_ATTACK;
+    }
+    case WQ_CAN_DGUN:
+        return (d->flags245 & TASIM_F245_CANDGUN) && target_slot != (int)WQ_NONE ? CA_ATTACKSPECIAL : -1;
     case WQ_CAN_GUARD:
         if (!mover(d) || target_slot == (int)WQ_NONE) return -1;
         return live(W_(q), target_slot) && W_(q)->u[target_slot].owner == u->owner ? CA_GUARD : -1;
@@ -951,7 +1603,7 @@ static int q_can(const WORLDQ* q, int slot, int mode, int target_slot, const int
         return (d->flags245 & F245_RECLAIM) && a >= 0 && (W_(q)->map->fd[W_(q)->map->fdef[a]].flags & 0x80u)
                    ? (d->flags241 & F241_CANFLY ? CA_VTOL_RECLAIM : CA_RECLAIM) : -1;
     }
-    default: return -1;     /* OFF: the D-gun */
+    default: return -1;     /* OFF: a unit's reclaim and capture */
     }
 }
 
@@ -998,7 +1650,8 @@ static int check(const WORLDQ* q, const WQ_CMD* c)
         if ((c->action == CA_MOBILEBUILD || c->action == CA_VTOL_MOBILEBUILD) &&
             (!c->type || !mover(d) || !in_menu(q, u->type, c->type)))
             return 0;
-        if ((c->action == CA_GUARD || c->action == CA_REPAIR) && c->target == WQ_NONE) return 0;
+        if ((c->action == CA_GUARD || c->action == CA_REPAIR || c->action == CA_ATTACKSPECIAL) && c->target == WQ_NONE)
+            return 0;
         if (c->action == CA_RECLAIM || c->action == CA_VTOL_RECLAIM) {
             const int a = c->target == WQ_NONE ? feature_anchor(w, c->pos) : -1;
             return (d->flags245 & F245_RECLAIM) && a >= 0 && (w->map->fd[w->map->fdef[a]].flags & 0x80u);
@@ -1110,52 +1763,76 @@ static int q_gametime(const WORLDQ* q) { return (int)W_(q)->gametime; }
 
 static int q_block_lit(const WORLDQ* q, int bx, int bz)
 {
-    CWORLD* w = W_(q);
-    if (bx < 0 || bz < 0 || bx >= w->w / 2 || bz >= w->h / 2) return 0;
-    lit_build(w, q->seat);
-    return w->lit[bz * (w->w / 2) + bx];
+    const CWORLD* w = W_(q);
+    if (bx < 0 || bz < 0 || bx >= w->bw || bz >= w->bh || q->seat < 0 || q->seat >= CW_SEATS) return 0;
+    return w->sight[q->seat][bz * w->bw + bx] != 0;
 }
 
+/* own, else in the seat's sight (a block its units' sight disks hold), else a radar contact when `contact` */
 static int q_observe(const WORLDQ* q, int slot, int contact, WQ_OBS* out)
 {
     CWORLD* w = W_(q);
     const CUNIT* u = live(w, slot);
+    const TASIM_UNITDEF* d;
     int bx, bz;
-    (void)contact;
     memset(out, 0, sizeof *out);
-    if (!u) return 0;
-    bx = (u->pos[0] >> 16) / 32;
-    bz = (u->pos[2] >> 16) / 32;
-    bx = bx < 0 ? 0 : bx >= w->w / 2 ? w->w / 2 - 1 : bx;
-    bz = bz < 0 ? 0 : bz >= w->h / 2 ? w->h / 2 - 1 : bz;
+    if (!u || !(d = def_of(w, u->type))) return 0;
+    bx = blk_x(w, u->pos[0]);
+    bz = blk_z(w, u->pos[2]);
     if (u->owner == q->seat) out->seen = WQ_SEEN_OWN;
     else if (q_block_lit(q, bx, bz)) out->seen = WQ_SEEN_LOS;
+    else if (contact) out->seen = WQ_SEEN_CONTACT;
     else return 0;
-    out->owner = u->owner;
-    out->type = u->type;
+    if (out->seen <= WQ_SEEN_LOS) {
+        out->owner = u->owner;
+        out->type = u->type;
+        out->aim = (uint8_t)((flies(w, u) ? WQ_AIM_AIRBORNE : 0u) | ((d->flags241 & F241_CANFLY) ? WQ_AIM_FLIES : 0u));
+    } else {
+        out->owner = 0xFF;
+        out->type = (uint16_t)WQ_NONE;
+    }
     out->bx = (uint16_t)bx;
     out->bz = (uint16_t)bz;
-    out->layer = WQ_LAYER_SURFACE;
+    out->layer = flies(w, u) ? WQ_LAYER_AIR : WQ_LAYER_SURFACE;
     out->birth_known = 1;
     out->birth = u->birth;
-    return 1;
+    return out->seen;
 }
 
-/* OFF: radar. A pass completes at once with no contact; the seat's own units get their incarnation, as the
-   publish writes them (worldq.h, WQ_RADAR_HIT). */
+/* THE RADAR PASS, COARSE and whole in one call: every other seat's live unit on a block the seat's radar disks hold
+   is a radar contact, its record its incarnation and block; the seat's own units get their incarnation. No sonar,
+   no jamming, no allies. */
 static int q_radar_step(const WORLDQ* q, WQ_RADAR* st, uint8_t* bits, int nbytes, const WQ_HITS* hits,
                         int32_t* budget)
 {
     const CWORLD* w = W_(q);
-    int s;
+    int s, k;
     if (nbytes < (int)WQ_RADAR_BYTES(CW_SLOTS) || !hits || hits->n < CW_SLOTS) return 0;
     memset(bits, 0, (size_t)nbytes);
-    for (s = 1 + q->seat * CW_EACH; s <= (q->seat + 1) * CW_EACH; s++)
-        if (w->u[s].live) {
-            WQ_RADAR_HIT* h = wq_hit(hits, (unsigned)s);
-            if (h->birth != w->u[s].birth || !h->known) {
-                h->birth = w->u[s].birth;
-                h->known = 1;
+    for (k = 0; k < CW_SEATS; k++)
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
+            const CUNIT* u = &w->u[s];
+            WQ_RADAR_HIT* h;
+            if (!u->live) continue;
+            h = wq_hit(hits, (unsigned)s);
+            if (k == q->seat) {
+                if (h->birth != u->birth || !h->known) {
+                    h->birth = u->birth;
+                    h->known = 1;
+                    if (hits->stamp) h->at = w->gametime;
+                }
+                continue;
+            }
+            {
+                const int bx = blk_x(w, u->pos[0]), bz = blk_z(w, u->pos[2]);
+                if (!w->radar[q->seat][bz * w->bw + bx]) continue;
+                wq_radar_set(bits, (unsigned)s, WQ_RB_RADAR);
+                if (h->birth != u->birth || !h->known || h->bx != bx || h->bz != bz) {
+                    h->birth = u->birth;
+                    h->known = 1;
+                    h->bx = (uint16_t)bx;
+                    h->bz = (uint16_t)bz;
+                }
                 if (hits->stamp) h->at = w->gametime;
             }
         }

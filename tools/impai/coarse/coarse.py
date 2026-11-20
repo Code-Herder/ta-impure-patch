@@ -60,7 +60,6 @@ BRAIN = ["impai_know", "impai_tinfo", "impai_brain", "impai_econ", "impai_build"
 CORE = ["impai_table", "tasim_snap", "tagpu_placegeo", "tasim_roles", "tasim_sweep", "tagpu_sweepgeo", "tasim_class",
         "tasim_map", "tasim_keys", "tasim_fixed", "tasim_cobfire", "tagpu_cobvm", "tagpu_cob_safe"]
 FILES = ["tagpu_vfs", "tagpu_hpi", "tagpu_tdf", "tagpu_buildmenu", "tagpu_guifile"]
-OURS = [HERE / "coarse_run.c", HERE / "coarse_world.c"]
 
 
 def is_brain(name):
@@ -178,37 +177,59 @@ def header_diffs(files):
     return out
 
 
-def _compile(root, exe):
-    """coarse_run built from the sources under `root` (a folder laid out as tagpu/ddraw: src/, inc/) into `exe`"""
+HOST = [HERE / "coarse_run.c", HERE / "coarse_world.c"]
+SEAT = HERE / "coarse_seat.c"
+HANDFUL = 4                 # more processes at once than this take slots of the run lock
+
+
+def _cc_all(root, jobs, tmp):
+    """the objects of `jobs` [(flags, source)], compiled in `root` into `tmp`, HANDFUL at a time"""
+    def cc(job):
+        flags, src = job
+        o = Path(tmp) / (Path(src).stem + ".o")
+        r = subprocess.run(["gcc", *flags, "-c", "-o", str(o), str(src)], cwd=root, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise subprocess.CalledProcessError(r.returncode, f"gcc {src}", r.stdout, r.stderr)
+        return str(o)
+    with concurrent.futures.ThreadPoolExecutor(HANDFUL) as pool:
+        return list(pool.map(cc, jobs))
+
+
+def _compile_host(exe):
+    """the driver -- the lean world, the shared core it calls and the install's loader, no brain -- from the tree"""
     inc = ["-Iinc", "-Isrc", f"-I{TASIM}", f"-I{HERE}"]
     strict = ["-std=c99", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-O2", *inc]
     with tempfile.TemporaryDirectory() as tmp:
-        objs = []
+        jobs = [(["-std=c99", "-O2", "-Iinc", "-Isrc"], "src/lodepng.c")]
+        jobs += [(FILE_FLAGS, f"src/{s}.c") for s in FILES]
+        jobs += [(strict, f"src/{s}.c") for s in CORE + ["tasim_dmg"] if not is_brain(s)]
+        jobs += [(strict, TASIM / "tasim_load.c")] + [(strict, s) for s in HOST]
+        objs = _cc_all(DDRAW, jobs, tmp)
+        subprocess.run(["gcc", "-o", str(exe), *objs, "-ldl", "-lm"], cwd=DDRAW, check=True)
 
-        def cc(flags, src):
-            o = Path(tmp) / (Path(src).stem + ".o")
-            r = subprocess.run(["gcc", *flags, "-c", "-o", str(o), str(src)], cwd=root, capture_output=True, text=True)
-            if r.returncode != 0:
-                raise subprocess.CalledProcessError(r.returncode, f"gcc {src}", r.stdout, r.stderr)
-            objs.append(str(o))
 
-        cc(["-std=c99", "-O2", "-Iinc", "-Isrc"], "src/lodepng.c")
-        for s in FILES:
-            cc(FILE_FLAGS, f"src/{s}.c")
-        for s in BRAIN:
-            cc([*strict, "-ffp-contract=off"], f"src/{s}.c")
-        for s in CORE:
-            cc(strict, f"src/{s}.c")
-        cc(strict, TASIM / "tasim_load.c")
-        for s in OURS:
-            cc(strict, s)
-        subprocess.run(["gcc", "-o", str(exe), *objs, "-lm"], cwd=root, check=True)
+def _compile_seat(root, so):
+    """a brain build's shared object from the sources under `root` (tagpu/ddraw's layout): the brain, the seat runner
+    and the shared core it calls, position-independent, every symbol hidden but coarse_seat_api, bound to itself"""
+    inc = ["-Iinc", "-Isrc", f"-I{TASIM}", f"-I{HERE}"]
+    pic = ["-fPIC", "-fvisibility=hidden"]
+    strict = ["-std=c99", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-O2", *pic, *inc]
+    with tempfile.TemporaryDirectory() as tmp:
+        jobs = [(["-std=c99", "-O2", *pic, "-Iinc", "-Isrc"], "src/lodepng.c")]
+        jobs += [([*FILE_FLAGS, *pic], f"src/{s}.c") for s in FILES]
+        jobs += [([*strict, "-ffp-contract=off"], f"src/{s}.c") for s in BRAIN]
+        jobs += [(strict, f"src/{s}.c") for s in CORE]
+        jobs += [(strict, TASIM / "tasim_load.c"), (strict, SEAT)]
+        objs = _cc_all(root, jobs, tmp)
+        part = so.with_name(so.name + f".{os.getpid()}.part")
+        subprocess.run(["gcc", "-shared", "-Wl,-Bsymbolic", "-o", str(part), *objs, "-lm"], cwd=root, check=True)
+        os.replace(part, so)
 
 
 def _world_sources():
     """the sources every build takes from the working tree, whatever the brain"""
-    srcs = [DDRAW / "src" / f"{s}.c" for s in CORE + FILES if not is_brain(s)] + OURS + [
-        HERE / "coarse_world.h", TASIM / "tasim_run.c", TASIM / "tasim_load.c"]
+    srcs = [DDRAW / "src" / f"{s}.c" for s in CORE + FILES + ["tasim_dmg"] if not is_brain(s)] + HOST + [
+        SEAT, HERE / "coarse_world.h", HERE / "coarse_seat.h", TASIM / "tasim_run.c", TASIM / "tasim_load.c"]
     return srcs + [f for f in (DDRAW / "src").glob("*.h") if not is_brain(f.name)]
 
 
@@ -216,25 +237,43 @@ def _fresh(exe, srcs):
     return exe.exists() and all(exe.stat().st_mtime >= s.stat().st_mtime for s in srcs)
 
 
+def host():
+    """the driver executable, built from the tree when a source is newer"""
+    if not _fresh(EXE, _world_sources() + [DDRAW / "src" / "worldq.h"]):
+        print(f"coarse: building {EXE.name}", file=sys.stderr, flush=True)
+        _compile_host(EXE)
+    return EXE
+
+
+def worldq_refusal(label, files):
+    """None, or why the driver cannot serve a brain whose worldq.h is not the tree's"""
+    mine = (DDRAW / "src" / "worldq.h").read_bytes()
+    theirs = files.get("worldq.h")
+    if theirs is None:
+        return f"{label} has no worldq.h"
+    if theirs != mine:
+        d = header_diffs({"worldq.h": theirs, "impai.h": (DDRAW / "src" / "impai.h").read_bytes()})
+        return f"{label}'s worldq.h differs from the driver's (the tree's): " + "; ".join(d)
+    return None
+
+
 def build(brain=None, patch=None):
-    """the coarse_run executable for a brain (brain_files' `spec`, `patch`): the tree's own in this folder, any other
-    in its folder under data_dir()/brains. Refused when the brain's files cannot be had or the lean world does not
-    compile against them."""
-    if brain in (None, "tree") and not patch:
-        srcs = _world_sources() + [f for f in (DDRAW / "src").iterdir() if is_brain(f.name)]
-        if not _fresh(EXE, srcs):
-            print(f"coarse: building {EXE.name}", file=sys.stderr, flush=True)
-            _compile(DDRAW, EXE)
-        return EXE
+    """(the driver, the brain build's shared object) for a brain (brain_files' `spec`, `patch`), the build in its
+    folder under data_dir()/brains keyed by the brain files' digest. Refused when the brain's files cannot be had,
+    its worldq.h is not the driver's, or the seat runner does not compile against its headers."""
     label, files = brain_files(brain, patch)
     missing = [f"{s}.c" for s in BRAIN + CORE if is_brain(s) and f"{s}.c" not in files]
     if missing:
         raise Refused(f"{label}: no {', '.join(missing)}")
+    why = worldq_refusal(label, files)
+    if why:
+        raise Refused(why)
+    exe = host()
     key = hashlib.sha256(b"".join(n.encode() + b"\0" + files[n] + b"\0" for n in sorted(files))).hexdigest()[:16]
     root = data_dir() / "brains" / key
-    exe = root / "coarse_run.exe"
-    if _fresh(exe, _world_sources()):
-        return exe
+    so = root / "seat.so"
+    if _fresh(so, _world_sources()):
+        return exe, so
     # the folder is tagpu/ddraw's layout: the tree's src/ by link, the brain's files in place of its own, so a quoted
     # include of a brain header from any source finds the brain's
     src = root / "src"
@@ -253,13 +292,13 @@ def build(brain=None, patch=None):
     diffs = header_diffs(files)
     print(f"coarse: building {label} in {root}" + "".join(f"\n  {d}" for d in diffs), file=sys.stderr, flush=True)
     try:
-        _compile(root, exe)
+        _compile_seat(root, so)
     except subprocess.CalledProcessError as e:
         errs = [x for x in (e.stderr or "").splitlines() if "error" in x][:6]
-        raise Refused(f"the lean world cannot serve {label}: "
+        raise Refused(f"the seat runner cannot serve {label}: "
                       + ("; ".join(diffs) if diffs else "its headers equal the tree's")
                       + f"; {e.cmd} says: " + " / ".join(errs)) from None
-    return exe
+    return exe, so
 
 
 def _first(sections, name):
@@ -311,9 +350,9 @@ def map_values(vfs, name):
             except ValueError:
                 pass
     g = gh["keys"]
-    wind = wind_mean(classcheck.atol(g.get("minwindspeed", "0")), classcheck.atol(g.get("maxwindspeed", "0")))
+    lo, hi = classcheck.atol(g.get("minwindspeed", "0")), classcheck.atol(g.get("maxwindspeed", "0"))
     tide = float(classcheck.atol(g.get("tidalstrength", "0")))
-    return text, [starts[i] for i in sorted(starts)], wind, tide
+    return text, [starts[i] for i in sorted(starts)], wind_mean(lo, hi), tide, (lo, hi)
 
 
 def cache_dir():
@@ -321,8 +360,9 @@ def cache_dir():
     return data_dir() / "cache"
 
 
-def cached_map(root, prof, name, open_vfs):
-    """(the map's values file, its starts, wind and tide) for map `name` of the install at `root`, read once and kept
+def cached_map(root, prof, name, open_vfs, full=False):
+    """(the map's values file, its starts, wind and tide; with `full` its wind range too) for map `name` of the
+    install at `root`, read once and kept
     under cache_dir() by the SHA-256 of the install's profile and the map's name: reading a map through tavfs costs
     seconds a game, the coarse world's run a fraction of one. What is kept is read from the install at run time and
     stays outside the repository."""
@@ -331,19 +371,20 @@ def cached_map(root, prof, name, open_vfs):
     mapfile, meta = d / f"map-{key}.txt", d / f"map-{key}.json"
     try:
         m = json.loads(meta.read_text())
-        if mapfile.exists():
-            return mapfile, [tuple(x) for x in m["starts"]], m["wind"], m["tide"]
+        if mapfile.exists() and "wind_range" in m:
+            got = mapfile, [tuple(x) for x in m["starts"]], m["wind"], m["tide"]
+            return got + (tuple(m["wind_range"]),) if full else got
     except (OSError, ValueError, KeyError):
         pass
-    text, starts, wind, tide = map_values(open_vfs(), name)
+    text, starts, wind, tide, wr = map_values(open_vfs(), name)
     d.mkdir(parents=True, exist_ok=True)
     part = mapfile.with_name(f"{mapfile.name}.{os.getpid()}.part")
     part.write_text(text)
     os.replace(part, mapfile)
     part = meta.with_name(f"{meta.name}.{os.getpid()}.part")
-    part.write_text(json.dumps({"map": name, "starts": starts, "wind": wind, "tide": tide}))
+    part.write_text(json.dumps({"map": name, "starts": starts, "wind": wind, "tide": tide, "wind_range": wr}))
     os.replace(part, meta)
-    return mapfile, starts, wind, tide
+    return (mapfile, starts, wind, tide, wr) if full else (mapfile, starts, wind, tide)
 
 
 def _vfs_opener(root):
@@ -352,22 +393,34 @@ def _vfs_opener(root):
     return lambda: tavfs.Vfs(root) if hasattr(tavfs, "Vfs") else tavfs.open_vfs(root)
 
 
-def game_args(exe, root, prof, scenario, until, log, seat=None):
-    """coarse_run's command line for one seat of a scenario (play's reading of it, above)"""
+def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed=None):
+    """coarse_run's command line for a scenario: `seats` {seat: (shared object, log)} names the seats a brain plays
+    (every other seat with a unit stands with no brain), else `seat` (the scenario's ImpAI seat by default) alone
+    is played, by `exe`'s pair's shared object and `log`. With `seed` the world draws the wind each pass and every
+    shot from it, and the setup's commander death is the game's rule."""
     scen = json.loads(Path(scenario).read_text())
     setup = scen["setup"]
     if seat is None:
         seat = next(p["slot"] for p in setup["players"] if p.get("controller") == "impai")
-    me = next(u for u in scen["units"] if u["owner"] == seat)
-    them = [u for u in scen["units"] if u["owner"] != seat]
+    driver, so = exe
+    if seats is None:
+        seats = {seat: (so, log)}
     store = next((p.get("storage") for p in setup["players"] if p["slot"] == seat), None) or {}
-    mapfile, starts, wind, tide = cached_map(root, prof, setup["map"], _vfs_opener(root))
-    args = [str(exe), "--profile", str(prof), "--map", str(mapfile), "--seat", str(seat),
-            "--unit", me["type"], str(me["pos"][0]), str(me["pos"][1]), "--until", str(until),
+    mapfile, starts, wind, tide, wr = cached_map(root, prof, setup["map"], _vfs_opener(root), full=True)
+    args = [str(driver), "--profile", str(prof), "--map", str(mapfile), "--until", str(until),
             "--wind", f"{wind:.6f}", "--tide", f"{tide:.6f}",
-            "--storage", str(store.get("metal", 1000)), str(store.get("energy", 1000)), "--log", str(log)]
-    for u in them[:1]:
-        args += ["--enemy", str(u["owner"]), u["type"], str(u["pos"][0]), str(u["pos"][1])]
+            "--storage", str(store.get("metal", 1000)), str(store.get("energy", 1000)), "--timeline", str(seat)]
+    played = set()
+    for u in scen["units"]:
+        if u["owner"] in played:
+            continue
+        played.add(u["owner"])
+        so_, lg = seats.get(u["owner"], ("-", "-"))
+        args += ["--player", str(u["owner"]), str(so_), u["type"], str(u["pos"][0]), str(u["pos"][1]), str(lg)]
+    if seed is not None:
+        args += ["--seed", str(seed), "--wind-range", str(wr[0]), str(wr[1])]
+        if setup.get("commander_death"):
+            args.append("--commander-death")
     # WHO STANDS AT EACH START, tagpu_worldq.c's start_seated: a new skirmish with fixed starts seats record r at
     # start r for every player record, whether or not its commander was kept, and leaves the rest empty (-1);
     # random starts let any record stand anywhere (0)
@@ -407,7 +460,6 @@ def play(a):
 
 MARKS = (10000, 20000, 30000, 40000)
 WINDOWS = ((18000, 24000), (24000, 36000), (36000, 42000))
-HANDFUL = 4                 # more processes at once than this take slots of the run lock
 DEFAULT_FROM = Path("runs") / "session" / "base-b2626062817f" / "base"     # under MAIN/.data/impai
 # the IMPAI_C_* categories figures() reads (impai.h)
 C_ENERGY, C_FACTORY = 3, 5
@@ -641,6 +693,247 @@ def duo(a):
     return 0
 
 
+# ---- versus: two brains in whole games -----------------------------------------------------------------------------
+
+VERSUS_GAMES = "bar-hota-coreprime-cc-1,bar-hota-redtriangle-ac-1,bar-hota-plainspasses-ac-1"
+
+
+def _pool(n, what, fn, jobs):
+    """fn over jobs on n threads, held to slots of the run lock (runlock.offline) past HANDFUL"""
+    n = max(1, min(n, len(jobs)))
+    if n > HANDFUL:
+        sys.path.insert(0, str(TREE / "tools"))
+        import runlock
+        with runlock.offline(TREE, what, n) as phase:
+            with concurrent.futures.ThreadPoolExecutor(phase.n) as pool:
+                return list(pool.map(fn, jobs)), phase.n
+    with concurrent.futures.ThreadPoolExecutor(n) as pool:
+        return list(pool.map(fn, jobs)), n
+
+
+def versus(a):
+    """each game played with brain a at the scenario's ImpAI seat and brain b at the other, then the sides swapped,
+    for each of --seeds seeds: the wins of each, the games with no end by --until, the mean end GameTime"""
+    sys.path.insert(0, str(TASIM))
+    import native
+    try:
+        _la, fa = brain_files(a.a, a.a_patch)
+        _lb, fb = brain_files(a.b, a.b_patch)
+        if fa.get("worldq.h") != fb.get("worldq.h"):
+            raise Refused(f"the two brains' worldq.h differ ({_la}, {_lb}): one world cannot serve both")
+        (driver, so_a), (_d, so_b) = build(a.a, a.a_patch), build(a.b, a.b_patch)
+    except Refused as e:
+        print(f"coarse: refused: {e}", file=sys.stderr)
+        return 2
+    dirs = a.from_ or [main_dir() / ".data" / "impai" / DEFAULT_FROM]
+    found = scenarios(dirs)
+    games = [g for g in (a.games or VERSUS_GAMES).split(",") if g in found]
+    out = Path(a.out) if a.out else data_dir() / "runs" / f"versus-{os.getpid()}"
+    out.mkdir(parents=True, exist_ok=True)
+    root, prof = native.profile_file(a.gamedir)
+    t0 = time.monotonic()
+    try:
+        for g in games:
+            cached_map(root, prof, json.loads(found[g].read_text())["setup"]["map"], _vfs_opener(root), full=True)
+        jobs = [(g, seed, swap) for g in games for seed in range(a.seed0, a.seed0 + a.seeds) for swap in (0, 1)]
+
+        def one(job):
+            g, seed, swap = job
+            scen = json.loads(found[g].read_text())
+            owners = []
+            for u in scen["units"]:
+                if u["owner"] not in owners:
+                    owners.append(u["owner"])
+            imp = next(p["slot"] for p in scen["setup"]["players"] if p.get("controller") == "impai")
+            other = next(o for o in owners if o != imp)
+            sa, sb = (imp, other) if not swap else (other, imp)
+            name = f"{g}.s{seed}.{'ab' if not swap else 'ba'}"
+            seats = {sa: (so_a, out / f"{name}.a.log"), sb: (so_b, out / f"{name}.b.log")}
+            r = subprocess.run(game_args((driver, so_a), root, prof, found[g], a.until, None, seat=sa, seats=seats,
+                                         seed=seed), capture_output=True, text=True)
+            if r.returncode != 0:
+                return job, None, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+            (out / f"{name}.json").write_text(r.stdout)
+            run = json.loads(r.stdout)
+            gm = run["game"]
+            side = {sa: "a", sb: "b"}
+            return job, {"game": g, "seed": seed, "swap": swap, "seat_a": sa, "seat_b": sb,
+                         "winner": side.get(gm["winner"]), "end": gm["end"], "reason": gm["reason"],
+                         "first_contact": gm["first_contact"] or None, "seats": gm["seats"],
+                         "wall_s": run["timing"]["wall_s"], "ticks_per_s": run["timing"]["ticks_per_s"]}, None
+
+        results, n = _pool(a.jobs, f"coarse versus, {len(jobs)} games", one, jobs)
+    finally:
+        prof.unlink()
+    wall = time.monotonic() - t0
+    rows = []
+    for job, res, err in results:
+        g, seed, swap = job
+        if res is None:
+            print(f"{g} seed {seed} {'ba' if swap else 'ab'}: failed: {err}")
+            continue
+        rows.append(res)
+        sa, sb = str(res["seat_a"]), str(res["seat_b"])
+        za, zb = res["seats"].get(sa, {}), res["seats"].get(sb, {})
+        print(f"{g:30s} seed {seed} a@{sa} b@{sb}: winner {res['winner'] or '-'} end {res['end']} ({res['reason']}) "
+              f"contact {res['first_contact']}  lost a {za.get('lost')} b {zb.get('lost')}  built a {za.get('built')} "
+              f"b {zb.get('built')}  {res['wall_s']:.1f} s {res['ticks_per_s']:.0f} t/s", flush=True)
+    wa = sum(1 for r in rows if r["winner"] == "a")
+    wb = sum(1 for r in rows if r["winner"] == "b")
+    ends = [r["end"] for r in rows if r["end"]]
+    print(f"versus: a {a.a}{' + ' + a.a_patch if a.a_patch else ''} | b {a.b}{' + ' + a.b_patch if a.b_patch else ''}: "
+          f"wins a {wa} / wins b {wb} / no end {len(rows) - wa - wb} of {len(rows)}; mean end "
+          f"{(sum(ends) / len(ends)) if ends else float('nan'):.0f}; {len(jobs)} games on {n} processes, {wall:.1f} s; "
+          f"runs in {out}")
+    (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "b": a.b, "b_patch": a.b_patch,
+                                                 "until": a.until, "wall_s": wall, "games": rows}, indent=1))
+    return 0
+
+
+# ---- fights: the engine's recorded fights played in the coarse world ---------------------------------------------
+
+def fights(a):
+    """every winner-graded calibration reference whose scenario file is there, its two groups placed as the scenario
+    places them, each unit ordered to attack its scenario target, no brain; --seeds games each. Against the engine's
+    runs: the winner (A's share of wins) and the margin, metrics.py's HV(t_e)/HV(0) of A less B's, with value =
+    metal + energy / R from the reference's own values."""
+    sys.path.insert(0, str(TASIM))
+    import calibref
+    import native
+    refs = Path(a.refs) if a.refs else calibref.refs_dir()
+    driver = host()
+    out = Path(a.out) if a.out else data_dir() / "runs" / f"fights-{os.getpid()}"
+    out.mkdir(parents=True, exist_ok=True)
+    todo, skipped = [], []
+    for d in sorted(p for p in refs.iterdir() if p.is_dir()):
+        files = sorted(d.glob("*.json"), key=lambda f: f.stat().st_mtime)
+        if not files:
+            continue
+        ref = json.loads(files[-1].read_text())
+        scn = ref.get("scenario") or {}
+        if "winner" not in (scn.get("calib") or {}).get("metrics", []):
+            continue
+        if a.kinds and not any(d.name.startswith(k) for k in a.kinds.split(",")):
+            continue
+        f = Path(scn.get("file", ""))
+        runs = [r for r in ref.get("runs", []) if r.get("start_check") == "ok" and isinstance(r.get("metrics"), dict)
+                and "winner" in r["metrics"]]
+        if not f.exists() or not runs:
+            skipped.append((d.name, "no scenario file or no usable run"))
+            continue
+        todo.append((d.name, f, ref, runs))
+    root, prof = native.profile_file(a.gamedir)
+    try:
+        maps = {}
+        for name, f, ref, runs in list(todo):
+            m = (ref.get("setup") or {}).get("map")
+            if m not in maps:
+                try:
+                    maps[m] = cached_map(root, prof, m, _vfs_opener(root))[0]
+                except Exception as e:
+                    maps[m] = None
+                    print(f"coarse: map {m} does not load: {e}", file=sys.stderr)
+            if not maps[m]:
+                todo.remove((name, f, ref, runs))
+                skipped.append((name, f"map {m} does not load"))
+
+        def one(job):
+            name, f, ref, runs, seed = job
+            doc = json.loads(f.read_text())
+            ids = [u["id"] for u in doc["units"]]
+            spec = out / f"{name}.fight"
+            lines = []
+            for u in doc["units"]:
+                tgt = next((o.get("target") for o in u.get("orders", []) if o.get("cmd") == "attack"), None)
+                lines.append(f"unit {u['owner']} {u['type']} {u['pos'][0]} {u['pos'][1]} "
+                             f"{ids.index(tgt) if tgt in ids else -1}")
+            spec.write_text("\n".join(lines) + "\n")
+            limit = int(doc.get("calib", {}).get("limit") or ref["scenario"]["calib"].get("limit") or 5400)
+            r = subprocess.run([str(driver), "--profile", str(prof), "--map", str(maps[ref["setup"]["map"]]),
+                                "--fight", str(spec), "--until", str(limit), "--seed", str(seed)],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                return job, None, (r.stderr.strip().splitlines() or ["?"])[-1]
+            return job, json.loads(r.stdout), None
+
+        jobs = [(n_, f, ref, runs, seed) for n_, f, ref, runs in todo for seed in range(a.seeds)]
+        results, n = _pool(a.jobs, f"coarse fights, {len(jobs)} games", one, jobs)
+    finally:
+        prof.unlink()
+    by = {}
+    for (name, f, ref, runs, seed), run, err in results:
+        if run is None:
+            skipped.append((name, err))
+            continue
+        vals = ref.get("values") or {}
+        R = vals.get("R") or 60.0
+        types = vals.get("types") or {}
+
+        def value(t):
+            row = types.get(t.upper())
+            return row["metal"] + row["energy"] / R if row else 1.0
+        doc = json.loads(f.read_text())
+        hv0 = {0: 0.0, 1: 0.0}
+        for u in doc["units"]:
+            hv0[u["owner"]] = hv0.get(u["owner"], 0.0) + value(u["type"])
+        hv = {0: 0.0, 1: 0.0}
+        for u in run["fight"]:
+            hv[u["owner"]] = hv.get(u["owner"], 0.0) + value(u["type"]) * u["frac"]
+        ra, rb = hv[0] / hv0[0], hv[1] / hv0[1]
+        win = "A" if ra > rb else "B" if rb > ra else "draw"
+        by.setdefault(name, {"ref": ref, "runs": runs, "sim": []})["sim"].append(
+            {"seed": run["game"]["seed"], "winner": win, "margin": ra - rb, "survivors": ra if win == "A" else rb,
+             "end": run["game"]["end"], "shots": sum(z["shots"] for z in run["game"]["seats"].values()),
+             "hits": sum(z["hits"] for z in run["game"]["seats"].values())})
+    table, agree, n_judged, merr, serr, nserr = [], 0, 0, [], [], 0
+    for name, x in sorted(by.items()):
+        runs = x["runs"]
+        W = sum(1.0 if r["metrics"]["winner"] == "A" else 0.5 if r["metrics"]["winner"] == "draw" else 0.0
+                for r in runs) / len(runs)
+        ms = [r["metrics"]["margin"] for r in runs if isinstance(r["metrics"].get("margin"), (int, float))]
+        M = sum(ms) / len(ms) if ms else None
+        sv = [r["metrics"]["survivors"] for r in runs if isinstance(r["metrics"].get("survivors"), (int, float))]
+        Sv = sum(sv) / len(sv) if sv else None
+        sim = x["sim"]
+        Ws = sum(1.0 if s_["winner"] == "A" else 0.5 if s_["winner"] == "draw" else 0.0 for s_ in sim) / len(sim)
+        Ms = sum(s_["margin"] for s_ in sim) / len(sim)
+        Ss = sum(s_["survivors"] for s_ in sim) / len(sim)
+        ok = None
+        if W != 0.5 and Ws != 0.5:
+            ok = (W > 0.5) == (Ws > 0.5)
+            n_judged += 1
+            agree += ok
+        if M is not None:
+            merr.append(abs(Ms - M))
+        if ok and Sv is not None:
+            serr.append(abs(Ss - Sv))
+        table.append({"id": name, "W": W, "W_sim": Ws, "M": M, "M_sim": Ms, "S": Sv, "S_sim": Ss, "agree": ok,
+                      "sim": sim})
+        print(f"{name:52s} W {W:.2f}/{Ws:.2f}  M {M if M is None else round(M, 2)}/{Ms:.2f}  "
+              f"S {Sv if Sv is None else round(Sv, 2)}/{Ss:.2f}  {'' if ok is None else 'agree' if ok else 'DISAGREE'}")
+    kinds = {}
+    for t in table:
+        k = t["id"].split("-", 1)[0]
+        kk = kinds.setdefault(k, [0, 0, []])
+        if t["agree"] is not None:
+            kk[0] += t["agree"]
+            kk[1] += 1
+        if t["M"] is not None:
+            kk[2].append(abs(t["M_sim"] - t["M"]))
+    for k, (ag, nj, me) in sorted(kinds.items()):
+        print(f"  {k:10s} winner agrees {ag}/{nj}  margin |error| mean {sum(me) / len(me) if me else float('nan'):.3f}")
+    print(f"fights: {len(table)} played x {a.seeds} seeds, winner agrees {agree}/{n_judged} "
+          f"({100.0 * agree / max(1, n_judged):.0f} %), margin |error| mean {sum(merr) / max(1, len(merr)):.3f} "
+          f"median {sorted(merr)[len(merr) // 2] if merr else float('nan'):.3f}, survivors |error| where the winner "
+          f"agrees mean {sum(serr) / max(1, len(serr)):.3f} ({len(serr)}); {len(skipped)} not played; runs in {out}")
+    for nm, why in skipped[:20]:
+        print(f"  not played: {nm}: {why}")
+    (out / "fights.json").write_text(json.dumps({"seeds": a.seeds, "fights": [{k: v for k, v in t.items()}
+                                                                               for t in table], "skipped": skipped},
+                                                indent=1))
+    return 0
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="coarse.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -668,7 +961,31 @@ def main(argv):
     d.add_argument("--out")
     d.add_argument("--json", action="store_true")
     d.add_argument("--gamedir")
+    v = sub.add_parser("versus")
+    v.add_argument("--a", required=True)
+    v.add_argument("--a-patch")
+    v.add_argument("--b", required=True)
+    v.add_argument("--b-patch")
+    v.add_argument("--games")
+    v.add_argument("--from", dest="from_", action="append", type=Path)
+    v.add_argument("--seeds", type=int, default=1)
+    v.add_argument("--seed0", type=int, default=1)
+    v.add_argument("--until", type=int, default=90000)
+    v.add_argument("--jobs", type=int, default=4)
+    v.add_argument("--out")
+    v.add_argument("--gamedir")
+    f = sub.add_parser("fights")
+    f.add_argument("--refs")
+    f.add_argument("--kinds")
+    f.add_argument("--seeds", type=int, default=5)
+    f.add_argument("--jobs", type=int, default=4)
+    f.add_argument("--out")
+    f.add_argument("--gamedir")
     a = p.parse_args(argv)
+    if a.cmd == "versus":
+        return versus(a)
+    if a.cmd == "fights":
+        return fights(a)
     if a.cmd == "build":
         try:
             print(build(a.brain, a.patch))
