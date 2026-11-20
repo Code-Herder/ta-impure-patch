@@ -75,6 +75,28 @@ def _first(sections, name):
     return next((s for s in sections if s["_name"].lower() == name.lower()), None)
 
 
+WIND_DIVISOR = 5000     # main+0x37EC8, written only by the level load 0x4918ED (engine/map.md, The wind)
+
+
+def wind_mean(lo, hi):
+    """tagpu_worldq.c's wind_mean on the map's keys: each draw's speed is uniform on [lo, hi - 1] (lo alone when the
+    range is under 2), the ratio a pass pays a windgenerator by min(speed, 5000) / 5000; the mean of that ratio,
+    held to 0..1"""
+    lim = 1 << 20
+    lo, hi = max(-lim, min(lim, lo)), max(-lim, min(lim, hi))
+    d = WIND_DIVISOR
+    a, b = lo, (hi - 1 if hi - lo >= 2 else lo)
+    n = b - a + 1
+    if b <= d:
+        total = (a + b) * n // 2
+    elif a >= d:
+        total = d * n
+    else:
+        total = (a + d) * (d - a + 1) // 2 + d * (b - d)
+    m = total / (n * d)
+    return 0.0 if m <= 0 else 1.0 if m >= 1 else m
+
+
 def map_values(vfs, name):
     """(classmap.c's input text for map `name`, its StartPos specials as [(x, z)] by index, its wind and tide)"""
     sys.path.insert(0, str(TASIM))
@@ -98,10 +120,7 @@ def map_values(vfs, name):
             except ValueError:
                 pass
     g = gh["keys"]
-    lo, hi = classcheck.atol(g.get("minwindspeed", "0")), classcheck.atol(g.get("maxwindspeed", "0"))
-    # COARSE: the engine's wind ratio divides by main+0x37EC8, which no file gives; the mean of the map's range
-    # over 3000 stands for it
-    wind = max(0.0, min(1.0, (lo + hi) / 2.0 / 3000.0))
+    wind = wind_mean(classcheck.atol(g.get("minwindspeed", "0")), classcheck.atol(g.get("maxwindspeed", "0")))
     tide = float(classcheck.atol(g.get("tidalstrength", "0")))
     return text, [starts[i] for i in sorted(starts)], wind, tide
 

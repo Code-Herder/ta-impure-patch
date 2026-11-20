@@ -502,6 +502,26 @@ int main(int argc, char** argv)
         for (j = 0; j < (unsigned)nm && j < 40; j++) fprintf(stderr, " %s/%u/s%u/%dx%d", tname(&w, mo[j]), (unsigned)c.ti[mo[j]].cat, (unsigned)L.u[mo[j] - 1].maxslope, L.u[mo[j] - 1].footx, L.u[mo[j] - 1].footz);
         fprintf(stderr, "\n");
         if (getenv("COARSE_DEFS")) {
+            int cl;
+            fprintf(stderr, "classes present:");
+            for (cl = 0; cl < TS_CLASSES; cl++)
+                if (md.cm.c[cl].present) fprintf(stderr, " %d(%s %dx%d)", cl, md.cls[cl].name, md.cm.c[cl].fx, md.cm.c[cl].fz);
+            fprintf(stderr, "\n");
+            if (getenv("COARSE_PASS")) {
+                int x0, z0, mc, bw = 60, bh = 60, i2, j2, hist[4] = { 0, 0, 0, 0 };
+                static uint8_t pb[(60 + WQ_FOOT_MAX + 2) * (60 + WQ_FOOT_MAX + 2)];
+                sscanf(getenv("COARSE_PASS"), "%d,%d,%d", &mc, &x0, &z0);
+                if (q0.ops->passable(&q0, mc, x0, z0, bw, bh, pb, sizeof pb)) {
+                    for (j2 = 0; j2 < bh; j2++) {
+                        for (i2 = 0; i2 < bw; i2++) {
+                            hist[pb[j2 * bw + i2] & 3]++;
+                            fputc(".x-#"[pb[j2 * bw + i2] & 3], stderr);
+                        }
+                        fputc('\n', stderr);
+                    }
+                    fprintf(stderr, "pass hist %d %d %d %d\n", hist[0], hist[1], hist[2], hist[3]);
+                }
+            }
             char names[1024], *tok;
             snprintf(names, sizeof names, "%s", getenv("COARSE_DEFS"));
             for (tok = strtok(names, ","); tok; tok = strtok(NULL, ",")) {
@@ -514,6 +534,14 @@ int main(int argc, char** argv)
                         d->brakerate / 65536.0, d->turnrate, d->workertime, (int)d->buildtime, d->buildcostmetal,
                         d->buildcostenergy, d->energymake, d->energyuse, d->windgenerator, d->maxslope, d->classidx,
                         d->bmcode);
+                {
+                    uint16_t po[512];
+                    int np = q0.ops->build_options(&q0, t, po, 512), k2;
+                    for (k2 = 0; k2 < np; k2++)
+                        if (L.u[po[k2] - 1].bmcode == 1)
+                            fprintf(stderr, "   makes %s class %d foot %dx%d\n", L.u[po[k2] - 1].unitname,
+                                    L.u[po[k2] - 1].classidx, L.u[po[k2] - 1].footx, L.u[po[k2] - 1].footz);
+                }
             }
         }
     }
@@ -679,7 +707,14 @@ int main(int argc, char** argv)
         if (now % 1800u == (7u * (unsigned)seat) % 15u && log)
             fprintf(log, "impai: pulse seat=%d t=%u built=%u metal=%.0f energy=%.0f\n", seat, now, w.seat[seat].built,
                     w.seat[seat].mtotal, w.seat[seat].etotal);
-        if (cw_pass_due(&w)) cw_pass(&w);
+        if (cw_pass_due(&w)) {
+            cw_pass(&w);
+            if (cw_site_trace)
+                fprintf(cw_site_trace, "econ t=%u metal=%.3f energy=%.3f metal_max=%.0f energy_max=%.0f metal_in=%.3f "
+                        "energy_in=%.3f metal_out=%.3f energy_out=%.3f\n", now, w.seat[seat].m, w.seat[seat].e,
+                        w.seat[seat].mmax, w.seat[seat].emax, w.seat[seat].mi, w.seat[seat].ei, w.seat[seat].mo,
+                        w.seat[seat].eo);
+        }
         if (cw_site_trace) {
             int s2;
             for (s2 = 1 + seat * CW_EACH; s2 <= (seat + 1) * CW_EACH; s2++) {

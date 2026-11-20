@@ -101,11 +101,39 @@ static int structure_at(const CWORLD* w, int cx, int cz, int ignore)
 }
 
 /* THE SITE TEST, the engine's 0x47D2E0 as engine/orders.md disassembles it, over this world: the bounds; every
-   footprint cell clear of a structure but `ignore` and of a feature that is not a geothermal vent (COARSE: the
-   engine refuses on a yard occupant; mobile units refuse nothing here); the height tail exactly -- the land
+   footprint cell clear of a structure but `ignore` (COARSE: the engine refuses on a yard occupant; mobile units
+   refuse nothing here) and not a blocked cell (cell_blocked); the height tail exactly -- the land
    extremes over the yard's 0x08 cells, the water maximum over its 0x10 cells, maxslope, the waterline altitude
    of a footprint with no land cell, maxwaterdepth and minwaterdepth; and a G cell's vent. */
 unsigned cw_site_why[CW_SITE_WHYS];
+
+/* the feature definition standing on cell `idx`: its own word, or a footprint cell's anchor's through the back
+   reference (+0x0A dz rows, +0x0B dx columns, the engine's 0x47D6C7..0x47D6E4); TS_F_NONE for none, and any marker
+   word (TS_F_MARK up) as it is */
+static unsigned feature_word(const TS_MAP* m, int idx)
+{
+    unsigned word = m->fdef[idx];
+    if (word == TS_F_FOOT) {
+        const int dz = m->back[idx] & 0xFF, dx = m->back[idx] >> 8, a = idx - dz * m->w - dx;
+        if (a < 0 || dx > idx % m->w) return TS_F_NONE;
+        word = m->fdef[a];
+        if (word == TS_F_FOOT) return TS_F_NONE;
+    }
+    return word;
+}
+
+/* THE BLOCKED CELL, the rule the yardmap placement test shares with the pathing (engine/map.md, *What 0xFFFD means
+   to the engine*, the `blocked` row, DISASSEMBLED): TS_F_NONE is free; a definition is blocked when its FeatureDef
+   +0xFE has bit 6 (`blocking`) or it is past the count; TS_F_MARK and up are blocked, but a footprint cell whose
+   anchor holds such a word is free. */
+static int cell_blocked(const TS_MAP* m, int idx)
+{
+    const unsigned own = m->fdef[idx], word = feature_word(m, idx);
+    if (own == TS_F_NONE) return 0;
+    if (own == TS_F_FOOT) return word < TS_F_MARK && (word >= (unsigned)m->nfd || (m->fd[word].flags & 0x40u));
+    if (own >= TS_F_MARK) return 1;
+    return own >= (unsigned)m->nfd || (m->fd[own].flags & 0x40u);
+}
 
 static int site_free(const CWORLD* w, int type, int cx, int cz, int ignore, int* alt)
 {
@@ -122,11 +150,10 @@ static int site_free(const CWORLD* w, int type, int cx, int cz, int ignore, int*
         for (dx = 0; dx < fx; dx++) {
             const int idx = (cz + dz) * w->w + cx + dx;
             const unsigned b = y[dz * fx + dx];
-            const unsigned word = m->fdef[idx];
-            int geo = 0;
-            if (word < (unsigned)m->nfd) geo = (m->fd[word].flags & FD_GEO) != 0;
+            const unsigned word = feature_word(m, idx);
+            const int geo = word < (unsigned)m->nfd && (m->fd[word].flags & FD_GEO) != 0;
             if (structure_at(w, cx + dx, cz + dz, ignore)) return cw_site_why[2]++, 0;
-            if (word != TS_F_NONE && word != TS_F_VOID && !geo) return cw_site_why[3]++, 0;
+            if (cell_blocked(m, idx)) return cw_site_why[3]++, 0;
             if (b & YARD_LAND) {
                 if (m->hmin[idx] < lmin) lmin = m->hmin[idx];
                 if (m->hmax[idx] > lmax) lmax = m->hmax[idx];
@@ -690,15 +717,19 @@ static int q_def_econ(const WORLDQ* q, int type, WQ_DEF_ECON* out)
     return 1;
 }
 
+/* the yard's bytes and their count, fx * fz, as the engine's wq_yard answers it: the way out reads a yard whose
+   count is not the footprint's as no yard (impai_build.c, exits_make) */
 static int q_yard(const WORLDQ* q, int type, uint8_t* out, int cap)
 {
     const TASIM_UNITDEF* d = def_of(W_(q), type);
     int n;
-    if (!d || !W_(q)->yard_n[type]) return 0;
-    n = foot(d->footx) * foot(d->footz);
+    if (!d || !W_(q)->yard_n[type] || d->footx < 1 || d->footz < 1 || d->footx > WQ_FOOT_MAX ||
+        d->footz > WQ_FOOT_MAX)
+        return 0;
+    n = d->footx * d->footz;
     if (n > cap) return 0;
     memcpy(out, W_(q)->yard + (size_t)type * CW_FOOT2, (size_t)n);
-    return 1;
+    return n;
 }
 
 /* the loader's build options: every side's menu merged, as ImpAI merges them (tasim_load.h) */
