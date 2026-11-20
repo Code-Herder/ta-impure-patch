@@ -678,20 +678,8 @@ def duo(a):
             (out / f"{g}.{side}.json").write_text(r.stdout)
             return job, json.loads(r.stdout), None
 
-        n = max(1, min(a.jobs, len(jobs)))
-        results = {}
-        if n > HANDFUL:
-            sys.path.insert(0, str(TREE / "tools"))
-            import runlock
-            with runlock.offline(TREE, f"coarse duo, {len(jobs)} runs", n) as phase:
-                n = phase.n
-                with concurrent.futures.ThreadPoolExecutor(n) as pool:
-                    for job, run, err in pool.map(one, jobs):
-                        results[job] = (run, err)
-        else:
-            with concurrent.futures.ThreadPoolExecutor(n) as pool:
-                for job, run, err in pool.map(one, jobs):
-                    results[job] = (run, err)
+        got, n, busy = _pool(a.jobs, f"coarse duo, {len(jobs)} runs", one, jobs, a.min_jobs)
+        results = {job: (run, err) for job, run, err in got}
     finally:
         prof.unlink()
     wall = time.monotonic() - t0
@@ -713,7 +701,7 @@ def duo(a):
         print(f"{g:34s} " + "  ".join(cells), flush=True)
     for g, why in skipped:
         print(f"{g:34s} not played: {why}")
-    print(f"duo: {len(table)} games, {len(jobs)} runs on {n} processes, {wall:.1f} s; base {a.base}"
+    print(f"duo: {len(table)} games, {len(jobs)} runs, {pool_says(n, busy, wall)}, {wall:.1f} s; base {a.base}"
           + (f" + {a.base_patch}" if a.base_patch else "") + f", test {a.test}"
           + (f" + {a.test_patch}" if a.test_patch else "") + f"; until {a.until}; runs in {out}")
     (out / "duo.json").write_text(json.dumps({"base": a.base, "base_patch": a.base_patch, "test": a.test,
@@ -729,17 +717,45 @@ def duo(a):
 VERSUS_GAMES = "bar-hota-coreprime-cc-1,bar-hota-redtriangle-ac-1,bar-hota-plainspasses-ac-1"
 
 
-def _pool(n, what, fn, jobs):
-    """fn over jobs on n threads, held to slots of the run lock (runlock.offline) past HANDFUL"""
+BATCH = 30          # a batch of more jobs than this asks the run lock for at least MIN_BATCH_SLOTS slots
+MIN_BATCH_SLOTS = 8
+
+
+def min_jobs(asked, most, njobs):
+    """the fewest slots a pool accepts from the run lock: `asked` (--min-jobs) when given, else half of `most`, and at
+    least MIN_BATCH_SLOTS for a batch over BATCH jobs -- a grant is fixed at admission and never grows, so a batch that
+    took one free slot would run serially to its end; it waits in the lock's queue for a useful grant instead"""
+    least = asked if asked is not None else max(most // 2, MIN_BATCH_SLOTS if njobs > BATCH else 1)
+    return max(1, min(least, most))
+
+
+def _pool(n, what, fn, jobs, least=None):
+    """fn over jobs on threads, held to slots of the run lock (runlock.offline) past HANDFUL, asking for at most n
+    and at least min_jobs(least, ...): (the results in the jobs' order, the slots granted, the sum of the jobs' own
+    wall seconds) -- that sum over the batch's wall is its effective cores, which shows a starved grant"""
     n = max(1, min(n, len(jobs)))
+    busy = [0.0]
+
+    def timed(job):
+        t = time.monotonic()
+        try:
+            return fn(job)
+        finally:
+            busy[0] += time.monotonic() - t     # one float add under the GIL a job
+
     if n > HANDFUL:
         sys.path.insert(0, str(TREE / "tools"))
         import runlock
-        with runlock.offline(TREE, what, n) as phase:
+        with runlock.offline(TREE, what, n, min_jobs(least, n, len(jobs))) as phase:
             with concurrent.futures.ThreadPoolExecutor(phase.n) as pool:
-                return list(pool.map(fn, jobs)), phase.n
+                return list(pool.map(timed, jobs)), phase.n, busy[0]
     with concurrent.futures.ThreadPoolExecutor(n) as pool:
-        return list(pool.map(fn, jobs)), n
+        return list(pool.map(timed, jobs)), n, busy[0]
+
+
+def pool_says(n, busy, wall):
+    """the summary line's account of the pool: the slots granted and the effective cores"""
+    return f"{n} slots granted, {busy / wall if wall > 0 else 0:.1f} effective cores"
 
 
 def wilson(k, n, z=1.96):
@@ -980,7 +996,7 @@ def versus(a):
                          "first_contact": gm["first_contact"] or None, "seats": gm["seats"],
                          "wall_s": run["timing"]["wall_s"], "ticks_per_s": run["timing"]["ticks_per_s"]}, None
 
-        results, n = _pool(a.jobs, f"coarse versus, {len(jobs)} games", one, jobs)
+        results, n, busy = _pool(a.jobs, f"coarse versus, {len(jobs)} games", one, jobs, a.min_jobs)
     finally:
         prof.unlink()
     wall = time.monotonic() - t0
@@ -1014,7 +1030,7 @@ def versus(a):
         print(score_line("  score, the end", score["end"]))
         for t in SCORE_TIMES:
             print(score_line(f"  score, value share at {t}", score[t]))
-    print(f"  {len(jobs)} games on {n} processes, {wall:.1f} s; runs in {out}")
+    print(f"  {len(jobs)} games, {pool_says(n, busy, wall)}, {wall:.1f} s; runs in {out}")
     (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "a_income": a.a_income, "b": a.b,
                                                  "b_patch": a.b_patch, "b_income": a.b_income, "starts": a.starts,
                                                  "until": a.until, "wall_s": wall, "table": total,
@@ -1090,7 +1106,9 @@ def fights(a):
             return job, json.loads(r.stdout), None
 
         jobs = [(n_, f, ref, runs, seed) for n_, f, ref, runs in todo for seed in range(a.seeds)]
-        results, n = _pool(a.jobs, f"coarse fights, {len(jobs)} games", one, jobs)
+        t0 = time.monotonic()
+        results, n, busy = _pool(a.jobs, f"coarse fights, {len(jobs)} games", one, jobs, a.min_jobs)
+        wall = time.monotonic() - t0
     finally:
         prof.unlink()
     by = {}
@@ -1158,7 +1176,8 @@ def fights(a):
     print(f"fights: {len(table)} played x {a.seeds} seeds, winner agrees {agree}/{n_judged} "
           f"({100.0 * agree / max(1, n_judged):.0f} %), margin |error| mean {sum(merr) / max(1, len(merr)):.3f} "
           f"median {sorted(merr)[len(merr) // 2] if merr else float('nan'):.3f}, survivors |error| where the winner "
-          f"agrees mean {sum(serr) / max(1, len(serr)):.3f} ({len(serr)}); {len(skipped)} not played; runs in {out}")
+          f"agrees mean {sum(serr) / max(1, len(serr)):.3f} ({len(serr)}); {len(skipped)} not played; "
+          f"{pool_says(n, busy, wall)}, {wall:.1f} s; runs in {out}")
     for nm, why in skipped[:20]:
         print(f"  not played: {nm}: {why}")
     (out / "fights.json").write_text(json.dumps({"seeds": a.seeds, "fights": [{k: v for k, v in t.items()}
@@ -1191,6 +1210,8 @@ def main(argv):
     d.add_argument("--from", dest="from_", action="append", type=Path)
     d.add_argument("--until", type=int, default=40000)
     d.add_argument("--jobs", type=int, default=4)
+    d.add_argument("--min-jobs", type=int, default=None,
+                   help="the fewest run-lock slots to start on (default half of --jobs, at least 8 past 30 jobs)")
     d.add_argument("--out")
     d.add_argument("--json", action="store_true")
     d.add_argument("--gamedir")
@@ -1205,6 +1226,8 @@ def main(argv):
     v.add_argument("--seed0", type=int, default=1)
     v.add_argument("--until", type=int, default=90000)
     v.add_argument("--jobs", type=int, default=4)
+    v.add_argument("--min-jobs", type=int, default=None,
+                   help="the fewest run-lock slots to start on (default half of --jobs, at least 8 past 30 jobs)")
     v.add_argument("--out")
     v.add_argument("--gamedir")
     v.add_argument("--a-income", type=float, default=1.0)
@@ -1217,6 +1240,8 @@ def main(argv):
     f.add_argument("--kinds")
     f.add_argument("--seeds", type=int, default=5)
     f.add_argument("--jobs", type=int, default=4)
+    f.add_argument("--min-jobs", type=int, default=None,
+                   help="the fewest run-lock slots to start on (default half of --jobs, at least 8 past 30 jobs)")
     f.add_argument("--out")
     f.add_argument("--gamedir")
     a = p.parse_args(argv)
