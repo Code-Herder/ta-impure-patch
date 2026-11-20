@@ -81,6 +81,7 @@ typedef struct CUNIT {
     uint16_t killer;            /* the seat that dealt the killing hit, + 1; 0 none                          */
     int16_t  wp[CW_WP][2];      /* the path's waypoints, 32-px blocks                                        */
     uint8_t  nwp, iwp, wp_more;  /* wp_more: the plan was cut at CW_WP, so its end is planned again    */
+    uint8_t  plan_short;        /* the plan ends at the reached block nearest its goal: the goal's is not reached */
     uint32_t plan_serial;       /* the order the path was planned for (CORDER.serial)                        */
     int32_t  plan_goal[2];      /* the point the path was planned to, px                                     */
     uint32_t plan_t;
@@ -125,7 +126,8 @@ typedef struct CWORLD {
     int                  nstart;
     CW_EVENT             ev;
     void*                ev_ctx;
-    uint32_t             refused_site, refused_order, unbuildable;
+    uint32_t             refused_site, refused_order, unbuildable, reach_abandon;
+    FILE*                trace;         /* a line a reach abandon, NULL none                              */
     int                  top[CW_SEATS];  /* the highest slot the seat's block has used: every walk stops there  */
     /* THE SEED: every random draw the world makes (a shot's scatter, the wind of each pass) is from this one
        generator, so a seed is a game and the same seed the same game */

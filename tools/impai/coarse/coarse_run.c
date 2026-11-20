@@ -300,6 +300,50 @@ static void army_trace(const CWORLD* w, const PLAYER* pl, int np)
     }
 }
 
+/* THE VALUE SERIES: every VALUE_EVERY ticks, each played seat's live value -- every unit's buildcostmetal +
+   buildcostenergy / VALUE_R, times its hp share and build fraction (cw_unit_frac) --, the army and the economy
+   together: versus reads the seats' shares of it from the same position in the two games of a pair */
+#define VALUE_EVERY 3000
+#define VALUE_MAX   64
+#define VALUE_R     60.0
+static double seat_value(const CWORLD* w, int seat)
+{
+    double v = 0;
+    int s;
+    for (s = 1 + seat * CW_EACH; s <= w->top[seat]; s++) {
+        const TASIM_UNITDEF* d;
+        if (!w->u[s].live || !(d = &w->L->u[w->u[s].type - 1])) continue;
+        v += (d->buildcostmetal + d->buildcostenergy / VALUE_R) * cw_unit_frac(w, s);
+    }
+    return v;
+}
+
+/* COARSE_BUILDERS=N: each mobile builder of every played seat every N ticks, its head order, the order's type and
+   target, and the target's build fraction and health share -- the table the engine's recordings give by their order
+   lists, for comparing what the two worlds' constructors do */
+static void builders_trace(const CWORLD* w, const PLAYER* pl, int np)
+{
+    static const char* const ACT[CA_COUNT] = { "idle", "move", "attack", "build", "vbuild", "factory", "reclaim",
+                                               "vreclaim", "resurrect", "guard", "patrol", "stop", "park", "on",
+                                               "off", "repair", "dgun" };
+    int i, s;
+    for (i = 0; i < np; i++)
+        for (s = 1 + pl[i].seat * CW_EACH; s <= w->top[pl[i].seat]; s++) {
+            const CUNIT* u = &w->u[s];
+            const CORDER* o = u->nord ? &u->ord[0] : NULL;
+            const CUNIT* t = o && o->target != WQ_NONE && o->target < CW_SLOTS ? &w->u[o->target] : NULL;
+            const TASIM_UNITDEF* d;
+            if (!u->live || u->built < 1 || !(d = &w->L->u[u->type - 1]) || d->bmcode != 1 || !(d->flags241 & (1u << 6)))
+                continue;
+            fprintf(stderr, "builder t=%u seat=%d slot=%d %s pos=%d,%d hp=%.0f act=%s type=%s target=%d %s built=%.2f "
+                    "health=%.2f n=%d at=%d,%d\n", w->gametime, pl[i].seat, s, tname(w, u->type), u->pos[0] >> 16, u->pos[2] >> 16,
+                    u->hp, ACT[o ? o->action : 0], o && o->type ? tname(w, o->type) : "-", t ? (int)o->target : -1,
+                    t && t->live ? tname(w, t->type) : "-", t && t->live ? t->built : 0,
+                    t && t->live && w->L->u[t->type - 1].maxdamage ? t->hp / w->L->u[t->type - 1].maxdamage : 0, u->nord,
+                    o ? o->pos[0] >> 16 : 0, o ? o->pos[2] >> 16 : 0);
+        }
+}
+
 int main(int argc, char** argv)
 {
     static TASIM_INSTALL L;
@@ -324,9 +368,12 @@ int main(int argc, char** argv)
     double t0, t1, t_world = 0, wall;
     struct { unsigned t; int ext, units, built; double mi, ei, mo, eo, m, e, mmax, emax, mtot, etot, mw, ew; }* samp;
     int nsamp = 0;
+    static double val[VALUE_MAX][PLAYERS];
+    int nval = 0;
     const char* reason = "cap";
     const unsigned army_every = getenv("COARSE_ARMY") ? (unsigned)atoi(getenv("COARSE_ARMY")) : 0;
     const unsigned fight_every = getenv("COARSE_FIGHT") ? (unsigned)atoi(getenv("COARSE_FIGHT")) : 0;
+    const unsigned builders_every = getenv("COARSE_BUILDERS") ? (unsigned)atoi(getenv("COARSE_BUILDERS")) : 0;
     CS_HOST host;
 
     for (i = 1; i < argc; i++) {
@@ -377,6 +424,7 @@ int main(int argc, char** argv)
         return 2;
     }
     if (cw_init(&w, &L, &md.m, &md.cm, md.threshold, wind, tide) < 0) return 2;
+    if (builders_every) w.trace = stderr;
     cw_seed(&w, seed, wlo, whi);
     w.commander_death = cdeath;
     for (i = 0; i < ninc; i++) w.seat[inc_seat[i]].income = inc_x[i];
@@ -467,6 +515,10 @@ int main(int argc, char** argv)
         cw_tick(&w);
         t_world += now_s() - a;
         now = w.gametime;
+        if (now % VALUE_EVERY == 0 && nval < VALUE_MAX) {
+            for (i = 0; i < np; i++) val[nval][i] = seat_value(&w, pl[i].seat);
+            nval++;
+        }
         /* the seats' turns in the --player order: MEASURED 2026-11-20, reversing it on every other tick plays 96 mirror
            games byte for byte the same, so which seat goes first does not reach the game */
         for (i = 0; i < np; i++)
@@ -507,6 +559,7 @@ int main(int argc, char** argv)
             nsamp++;
         }
         if (army_every && now % army_every == 0) army_trace(&w, pl, np);
+        if (builders_every && now % builders_every == 0) builders_trace(&w, pl, np);
         if (fight_every && now % fight_every == 0)       /* COARSE_FIGHT=N: each fight unit every N ticks */
             for (i = 0; i < nfu; i++)
                 fprintf(stderr, "fight t=%u u%d owner=%d %s live=%d pos=%d,%d hp=%.0f head=%d heading=%u speed=%.2f\n",
@@ -556,8 +609,8 @@ int main(int argc, char** argv)
             printf("%s\"%d\": {\"attacks\": %d, \"raids\": %d, \"scouts\": %d, \"retreats\": %d, \"dguns\": %d}",
                    k++ ? ", " : "", pl[i].seat, mil[i].attacks, mil[i].raids, mil[i].scouts, mil[i].retreats,
                    mil[i].dguns);
-    printf("},\n \"site_refused\": %u, \"order_refused\": %u, \"types\": %d,\n \"events\": [", w.refused_site,
-           w.refused_order, L.nu + 1);
+    printf("},\n \"site_refused\": %u, \"order_refused\": %u, \"reach_abandon\": %u, \"types\": %d,\n \"events\": [",
+           w.refused_site, w.refused_order, w.reach_abandon, L.nu + 1);
     for (i = 0; i < tl.n; i++)
         printf("%s\n  {\"t\": %u, \"ev\": \"%s\", \"slot\": %d, \"type\": \"%s\", \"by\": \"%s\"}", i ? "," : "",
                tl.ev[i].t, tl.ev[i].kind == CW_EV_START ? "start" : tl.ev[i].kind == CW_EV_DONE ? "done" : "dead",
@@ -605,7 +658,13 @@ int main(int argc, char** argv)
                i ? "," : "", samp[i].t, samp[i].ext, samp[i].units, samp[i].built, samp[i].mi, samp[i].ei,
                samp[i].mo, samp[i].eo, samp[i].m, samp[i].e, samp[i].mmax, samp[i].emax, samp[i].mtot, samp[i].etot,
                samp[i].mw, samp[i].ew);
-    printf("],\n \"fight\": [");
+    printf("],\n \"value\": {\"every\": %d", VALUE_EVERY);
+    for (i = 0; i < np; i++) {
+        printf(", \"%d\": [", pl[i].seat);
+        for (k = 0; k < nval; k++) printf("%s%.0f", k ? ", " : "", val[k][i]);
+        printf("]");
+    }
+    printf("},\n \"fight\": [");
     for (i = 0; i < nfu; i++)
         printf("%s{\"owner\": %d, \"type\": \"%s\", \"frac\": %.6f}", i ? ", " : "", fu[i].owner, tname(&w, fu[i].type),
                cw_unit_frac(&w, fu[i].slot) * (w.u[fu[i].slot].live && w.u[fu[i].slot].owner == fu[i].owner &&

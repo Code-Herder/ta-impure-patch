@@ -376,6 +376,29 @@ static int working_frame(const CWORLD* w, const CUNIT* u)
 static void walk_to(CWORLD* w, CUNIT* u, const int32_t to[3], uint32_t serial);
 static void work_attack(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d);
 
+/* THE MOVE'S END SHORT OF THE SITE: the walk's plan for this point found no way to the point's block and its
+   waypoints are spent, so the builder stands at the reached block nearest the site -- where the engine's mover posts
+   the move's end, event 0x40, to MobileBuild. [INFERRED] that the engine's mover gives up where the class map's
+   blocks give out: MEASURED on Core Prime cc-1's engine recording (ImpAI seat 1), eight CORCKs sent between GameTime
+   13 440 and 28 500 to one CORALAB site on the top of the map's raised band (height 255, its sides some 23 a cell)
+   each stopped at the band's foot, 180-190 px from the site, and lost the order there with no frame made. */
+static int walk_ended_short(const CUNIT* u, const int32_t to[3])
+{
+    return u->plan_short && u->iwp >= u->nwp && !u->wp_more && u->plan_goal[0] == to[0] >> 16 &&
+           u->plan_goal[1] == to[2] >> 16;
+}
+
+/* MOBILEBUILD'S REACH ABANDON (engine/orders.md): at the move's end, the integer distance from the builder to the
+   site's centre, less (int)(8 hypot) of the builder's footprint and of the site type's, past the builder's
+   builddistance ends the order ("I can't reach the construction site", 0x403B45..0x403C56). The controller's
+   Standby that follows is the world's no order. */
+static int beyond_reach(const CUNIT* u, const TASIM_UNITDEF* d, const TASIM_UNITDEF* bd, const int32_t c[3])
+{
+    const int dist = (int)dist_px(u->pos, c);
+    const int bf = (int)(8.0 * hypot(d->footx, d->footz)), sf = (int)(8.0 * hypot(bd->footx, bd->footz));
+    return dist - bf - sf > (int)d->builddistance;
+}
+
 static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
 {
     CORDER* o = &u->ord[0];
@@ -400,6 +423,15 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         if (!arrived(w, u, ox, oz, fx, fz)) {
             const int fb = foot(d->footx > d->footz ? d->footx : d->footz);
             const int32_t aim[3] = { (int32_t)((unsigned)(2 * ox + fb) << 19), 0, (int32_t)((unsigned)(2 * oz + fb) << 19) };
+            if (walk_ended_short(u, aim) && beyond_reach(u, d, bd, c)) {
+                u->speed = 0;
+                w->reach_abandon++;
+                if (w->trace)
+                    fprintf(w->trace, "abandon t=%u seat=%d slot=%d type=%d site=%d,%d at=%d,%d\n", w->gametime, u->owner,
+                            s, o->type, c[0] >> 16, c[2] >> 16, u->pos[0] >> 16, u->pos[2] >> 16);
+                pop(u);
+                return;
+            }
             walk_to(w, u, aim, o->serial);
             return;
         }
@@ -937,7 +969,7 @@ static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
     u->plan_goal[0] = gx;
     u->plan_goal[1] = gz;
     u->plan_t = w->gametime;
-    u->nwp = u->iwp = u->wp_more = 0;
+    u->nwp = u->iwp = u->wp_more = u->plan_short = 0;
     if (line_clear(w, ok, u->pos[0] >> 16, u->pos[2] >> 16, gx, gz)) return;
     if (++w->pf_stamp == 0) {
         memset(w->pf_seen, 0, (size_t)bw * bh * sizeof *w->pf_seen);
@@ -974,6 +1006,7 @@ static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
         rev_cap = bw * bh;
         rev = (int32_t*)malloc((size_t)rev_cap * sizeof *rev);
     }
+    u->plan_short = best != tb;
     for (len = 0, k = best; k >= 0 && len < rev_cap; k = w->pf_from[k]) rev[len++] = k;
     /* rev[len - 1] is the start; keep each block where the step's direction changes, and the end */
     u->nwp = 0;
