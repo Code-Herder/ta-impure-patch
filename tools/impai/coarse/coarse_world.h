@@ -97,6 +97,9 @@ typedef struct CSEAT {
     uint32_t alive, lost, killed;                /* live units; units it lost; enemy units it killed        */
     double   lost_m, killed_m;                   /* their metal costs                                       */
     uint32_t shots, hits;
+    /* A HANDICAP, the judge's and not the engine's: every unit's metal and energy production in the pass is
+       multiplied by it (cw_pass), so the seat's income, stores and the figures the brain reads all follow; 1 none */
+    double   income;
 } CSEAT;
 
 /* what the world records of its own construction, for the driver's timeline: `slot` the unit begun or

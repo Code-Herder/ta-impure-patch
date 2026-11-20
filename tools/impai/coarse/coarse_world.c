@@ -72,6 +72,7 @@ int cw_init(CWORLD* w, const TASIM_INSTALL* L, TS_MAP* m, TS_CLASSMAPS* cm, int 
     w->threshold = threshold;
     w->wind_mean = wind_mean;
     w->tide = tide;
+    for (t = 0; t < CW_SEATS; t++) w->seat[t].income = 1;
     w->u = (CUNIT*)calloc(CW_SLOTS, sizeof *w->u);
     w->yard = (uint8_t*)calloc((size_t)(L->nu + 1), CW_FOOT2);
     w->yard_n = (uint8_t*)calloc((size_t)(L->nu + 1), 1);
@@ -658,8 +659,9 @@ void cw_pass(CWORLD* w)
         }
         if (!any) continue;
         for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
-            const CUNIT* u = &w->u[s];
+            CUNIT* u = &w->u[s];
             if (!u->live) continue;
+            if (z->income != 1) { u->eP *= z->income; u->mP *= z->income; }
             EP += u->eP; ER += u->eR; EG += u->eG; ED += u->eD;
             MP += u->mP; MR += u->mR; MG += u->mG; MD += u->mD;
         }

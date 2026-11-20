@@ -7,8 +7,9 @@ game's scenario on it, or play two brains on the same games and print their econ
                                  [--gamedir DIR]
     tools/impai/coarse/coarse.py duo --base BRAIN [--base-patch FILE] --test BRAIN [--test-patch FILE]
                                  [--games ID,ID,...] [--from DIR]... [--until T] [--jobs N] [--out DIR] [--json]
-    tools/impai/coarse/coarse.py versus --a BRAIN [--a-patch F] --b BRAIN [--b-patch F] [--games IDs] [--seeds K]
-                                 [--seed0 N] [--until T] [--jobs N] [--out DIR]
+    tools/impai/coarse/coarse.py versus --a BRAIN [--a-patch F] --b BRAIN [--b-patch F] [--games IDs|all] [--seeds K]
+                                 [--seed0 N] [--until T] [--jobs N] [--out DIR] [--a-income X] [--b-income X]
+                                 [--starts played|scenario] [--logs] [--quiet]
     tools/impai/coarse/coarse.py fights [--refs DIR] [--kinds K,...] [--seeds K] [--jobs N] [--out DIR]
 
 BRAIN is `tree` (the working tree's, the default), a git ref, or a directory holding the brain's sources (a tree's
@@ -33,10 +34,16 @@ both brains and their difference. The games run on --jobs processes at once, hel
 duo.json, every figure of every game.
 
 `versus` plays whole games between two brains: each game with brain a at the scenario's ImpAI seat and b at the
-other, then swapped (one build on both sides plays each seed once), for K seeds -- the world's every random draw
-from the seed, the setup's commander death its rule, the end one seat left with units or --until -- and prints
-wins a / wins b / no end and the mean end GameTime. Two brains whose worldq.h differ are refused by name: one world
-serves both. `fights` plays the calibration references' fights (tools/impai/predfit.py's reference set) with no
+other, then swapped, so each brain plays each start and side (one build with one income on both sides plays each
+seed once), for K seeds -- the world's every random draw from the seed, the setup's commander death its rule, the
+end one seat left with units or --until -- and prints, a game and in all: wins a / wins b / no end, a's share of the
+games that ended with its 95 % Wilson interval, the mean end GameTime, the PAIRS (a seed's game and its swap) won
+twice by a, twice by b or split, and how many winners stood at the ImpAI seat. `--games all` plays every loadable
+scenario whose seats each start with one unit, once a map and placement. Only the played records' starts are served
+seated (`--starts played`, the default; `--starts scenario` seats every player record's, as the engine does, the
+cleared human record's start among them). `--a-income X` / `--b-income X` multiply that brain's production in every
+economy pass (coarse_world.h, CSEAT.income): a handicap that needs no brain change, the judge's measure of what
+`versus` can detect. Two brains whose worldq.h differ are refused by name: one world serves both. `fights` plays the calibration references' fights (tools/impai/predfit.py's reference set) with no
 brain and prints the agreement with the engine's winners and margins.
 
 THE BUILDS. The driver (coarse_run.c and the lean world, this folder's coarse_run-native.exe) is built from the tree
@@ -406,11 +413,13 @@ def _vfs_opener(root):
     return lambda: tavfs.Vfs(root) if hasattr(tavfs, "Vfs") else tavfs.open_vfs(root)
 
 
-def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed=None):
+def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed=None, played_starts=False):
     """coarse_run's command line for a scenario: `seats` {seat: (shared object, log)} names the seats a brain plays
     (every other seat with a unit stands with no brain), else `seat` (the scenario's ImpAI seat by default) alone
     is played, by `exe`'s pair's shared object and `log`. With `seed` the world draws the wind each pass and every
-    shot from it, and the setup's commander death is the game's rule."""
+    shot from it, and the setup's commander death is the game's rule. With `played_starts` only the records that
+    have a unit stand at their starts: the start of a record whose commander the scenario cleared is served empty,
+    where the engine (and so `play` and `duo`) serves it seated."""
     scen = json.loads(Path(scenario).read_text())
     setup = scen["setup"]
     if seat is None:
@@ -439,6 +448,8 @@ def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed
     # random starts let any record stand anywhere (0)
     fixed = str(setup.get("starts", "fixed")).lower() == "fixed"
     slots = {p["slot"] for p in setup["players"]}
+    if played_starts:
+        slots &= {u["owner"] for u in scen["units"]}
     for idx, (x, z) in enumerate(starts):
         seated = (idx + 1 if idx in slots else -1) if fixed else 0
         args += ["--start", str(x), str(z), str(seated)]
@@ -724,6 +735,63 @@ def _pool(n, what, fn, jobs):
         return list(pool.map(fn, jobs)), n
 
 
+def wilson(k, n, z=1.96):
+    """the 95 % Wilson interval of k successes in n trials, (lo, hi); (0, 1) for none"""
+    if n <= 0:
+        return 0.0, 1.0
+    p = k / n
+    c = (p + z * z / (2 * n)) / (1 + z * z / n)
+    h = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / (1 + z * z / n)
+    return max(0.0, c - h), min(1.0, c + h)
+
+
+def versus_table(rows):
+    """the figures of a set of versus games: wins of a and b, no end, a's share of the games that ended and its
+    interval, the mean end, and the PAIRS -- a seed's game and its swap -- won by a twice, by b twice, or split"""
+    wa = sum(1 for r in rows if r["winner"] == "a")
+    wb = sum(1 for r in rows if r["winner"] == "b")
+    ends = [r["end"] for r in rows if r["end"]]
+    lo, hi = wilson(wa, wa + wb)
+    pairs = {}
+    for r in rows:
+        pairs.setdefault((r["game"], r["seed"]), []).append(r["winner"])
+    both = [v for v in pairs.values() if len(v) == 2]
+    return {"a": wa, "b": wb, "none": len(rows) - wa - wb, "n": len(rows),
+            "share_a": wa / (wa + wb) if wa + wb else None, "ci": (lo, hi),
+            "end": sum(ends) / len(ends) if ends else None,
+            "pairs_a": sum(1 for v in both if v == ["a", "a"]), "pairs_b": sum(1 for v in both if v == ["b", "b"]),
+            "pairs_split": sum(1 for v in both if sorted(v, key=str) != ["a", "a"] and sorted(v, key=str) != ["b", "b"]),
+            "at_imp": sum(1 for r in rows if r["winner"] and r["winner_at_imp"]),
+            "at_other": sum(1 for r in rows if r["winner"] and not r["winner_at_imp"])}
+
+
+def versus_line(label, f):
+    share = "-" if f["share_a"] is None else f"{100 * f['share_a']:.0f} % [{100 * f['ci'][0]:.0f}, {100 * f['ci'][1]:.0f}]"
+    end = "-" if f["end"] is None else f"{f['end']:.0f}"
+    return (f"{label}: wins a {f['a']} / b {f['b']} / no end {f['none']} of {f['n']}; a's share {share}; mean end "
+            f"{end}; pairs a-a {f['pairs_a']} b-b {f['pairs_b']} split {f['pairs_split']}; winner at the ImpAI seat "
+            f"{f['at_imp']}, at the other {f['at_other']}")
+
+
+def versus_all(found):
+    """the games `--games all` plays: every scenario that loads whose seats each start with one unit (an exploit
+    scenario's several units would be played as its first alone), one of each that places the same units on the same
+    map (a mapped and an unmapped twin are one game here: the world serves every block explored)"""
+    games, seen = [], set()
+    for g in sorted(found):
+        if loadable(found[g]) is not None:
+            continue
+        scen = json.loads(found[g].read_text())
+        owners = [u["owner"] for u in scen["units"]]
+        if len(owners) != len(set(owners)) or len(owners) < 2:
+            continue
+        key = (scen["setup"]["map"], tuple(sorted((u["owner"], u["type"], *u["pos"]) for u in scen["units"])))
+        if key not in seen:
+            seen.add(key)
+            games.append(g)
+    return games
+
+
 def versus(a):
     """each game played with brain a at the scenario's ImpAI seat and brain b at the other, then the sides swapped,
     for each of --seeds seeds: the wins of each, the games with no end by --until, the mean end GameTime"""
@@ -740,7 +808,10 @@ def versus(a):
         return 2
     dirs = a.from_ or [main_dir() / ".data" / "impai" / DEFAULT_FROM]
     found = scenarios(dirs)
-    games = [g for g in (a.games or VERSUS_GAMES).split(",") if g in found]
+    if a.games == "all":
+        games = versus_all(found)
+    else:
+        games = [g for g in (a.games or VERSUS_GAMES).split(",") if g in found]
     out = Path(a.out) if a.out else data_dir() / "runs" / f"versus-{os.getpid()}"
     out.mkdir(parents=True, exist_ok=True)
     root, prof = native.profile_file(a.gamedir)
@@ -748,8 +819,9 @@ def versus(a):
     try:
         for g in games:
             cached_map(root, prof, json.loads(found[g].read_text())["setup"]["map"], _vfs_opener(root), full=True)
-        # one build on both sides plays the same game swapped: the swap is left out, and a and b are seats
-        same = so_a == so_b
+        # THE SWAP: a game and the same game with a and b trading seats, so each brain plays each start and side.
+        # One build on both sides with one income plays the same game swapped, so the swap is left out.
+        same = so_a == so_b and a.a_income == a.b_income
         jobs = [(g, seed, swap) for g in games for seed in range(a.seed0, a.seed0 + a.seeds)
                 for swap in ((0,) if same else (0, 1))]
 
@@ -764,17 +836,25 @@ def versus(a):
             other = next(o for o in owners if o != imp)
             sa, sb = (imp, other) if not swap else (other, imp)
             name = f"{g}.s{seed}.{'ab' if not swap else 'ba'}"
-            seats = {sa: (so_a, out / f"{name}.a.log"), sb: (so_b, out / f"{name}.b.log")}
-            r = subprocess.run(game_args((driver, so_a), root, prof, found[g], a.until, None, seat=sa, seats=seats,
-                                         seed=seed), capture_output=True, text=True)
+            logs = a.logs
+            seats = {sa: (so_a, out / f"{name}.a.log" if logs else "-"), sb: (so_b, out / f"{name}.b.log" if logs else "-")}
+            args = game_args((driver, so_a), root, prof, found[g], a.until, None, seat=sa, seats=seats, seed=seed,
+                             played_starts=a.starts == "played")
+            for s, x in ((sa, a.a_income), (sb, a.b_income)):
+                if x != 1.0:
+                    args += ["--income", str(s), repr(x)]
+            r = subprocess.run(args, capture_output=True, text=True)
             if r.returncode != 0:
                 return job, None, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
-            (out / f"{name}.json").write_text(r.stdout)
             run = json.loads(r.stdout)
+            run.pop("events", None)
+            run.pop("samples", None)
+            (out / f"{name}.json").write_text(json.dumps(run))
             gm = run["game"]
             side = {sa: "a", sb: "b"}
             return job, {"game": g, "seed": seed, "swap": swap, "seat_a": sa, "seat_b": sb,
-                         "winner": side.get(gm["winner"]), "end": gm["end"], "reason": gm["reason"],
+                         "winner": side.get(gm["winner"]), "winner_at_imp": gm["winner"] == imp,
+                         "end": gm["end"], "reason": gm["reason"],
                          "first_contact": gm["first_contact"] or None, "seats": gm["seats"],
                          "wall_s": run["timing"]["wall_s"], "ticks_per_s": run["timing"]["ticks_per_s"]}, None
 
@@ -789,20 +869,27 @@ def versus(a):
             print(f"{g} seed {seed} {'ba' if swap else 'ab'}: failed: {err}")
             continue
         rows.append(res)
+        if a.quiet:
+            continue
         sa, sb = str(res["seat_a"]), str(res["seat_b"])
         za, zb = res["seats"].get(sa, {}), res["seats"].get(sb, {})
         print(f"{g:30s} seed {seed} a@{sa} b@{sb}: winner {res['winner'] or '-'} end {res['end']} ({res['reason']}) "
               f"contact {res['first_contact']}  lost a {za.get('lost')} b {zb.get('lost')}  built a {za.get('built')} "
               f"b {zb.get('built')}  {res['wall_s']:.1f} s {res['ticks_per_s']:.0f} t/s", flush=True)
-    wa = sum(1 for r in rows if r["winner"] == "a")
-    wb = sum(1 for r in rows if r["winner"] == "b")
-    ends = [r["end"] for r in rows if r["end"]]
-    print(f"versus: a {a.a}{' + ' + a.a_patch if a.a_patch else ''} | b {a.b}{' + ' + a.b_patch if a.b_patch else ''}: "
-          f"wins a {wa} / wins b {wb} / no end {len(rows) - wa - wb} of {len(rows)}; mean end "
-          f"{(sum(ends) / len(ends)) if ends else float('nan'):.0f}; {len(jobs)} games on {n} processes, {wall:.1f} s; "
-          f"runs in {out}")
-    (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "b": a.b, "b_patch": a.b_patch,
-                                                 "until": a.until, "wall_s": wall, "games": rows}, indent=1))
+    tag = lambda x, p: f" + {p}" if p else ""
+    inc = lambda x: f" x{x:g} income" if x != 1.0 else ""
+    for g in games:
+        sub = [r for r in rows if r["game"] == g]
+        if len(games) > 1 and sub:
+            print(versus_line(f"  {g}", versus_table(sub)))
+    total = versus_table(rows)
+    print(versus_line(f"versus: a {a.a}{tag(a.a, a.a_patch)}{inc(a.a_income)} | b {a.b}{tag(a.b, a.b_patch)}"
+                      f"{inc(a.b_income)}", total))
+    print(f"  {len(jobs)} games on {n} processes, {wall:.1f} s; runs in {out}")
+    (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "a_income": a.a_income, "b": a.b,
+                                                 "b_patch": a.b_patch, "b_income": a.b_income, "starts": a.starts,
+                                                 "until": a.until, "wall_s": wall, "table": total, "games": rows},
+                                                indent=1))
     return 0
 
 
@@ -990,6 +1077,11 @@ def main(argv):
     v.add_argument("--jobs", type=int, default=4)
     v.add_argument("--out")
     v.add_argument("--gamedir")
+    v.add_argument("--a-income", type=float, default=1.0)
+    v.add_argument("--b-income", type=float, default=1.0)
+    v.add_argument("--starts", choices=("played", "scenario"), default="played")
+    v.add_argument("--logs", action="store_true")
+    v.add_argument("--quiet", action="store_true")
     f = sub.add_parser("fights")
     f.add_argument("--refs")
     f.add_argument("--kinds")

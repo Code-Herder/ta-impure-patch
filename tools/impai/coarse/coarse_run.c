@@ -4,13 +4,14 @@
 
      coarse_run --profile FILE --map FILE --player SEAT SO|- NAME X Z LOG|- [--player ...] [--start X Z SEATED]...
                 [--until T] [--seed N] [--wind W] [--wind-range LO HI] [--tide T] [--storage M E]
-                [--commander-death] [--timeline SEAT]
+                [--commander-death] [--timeline SEAT] [--income SEAT X]...
      coarse_run --profile FILE --map FILE --fight FILE [--until T] [--seed N]
 
    --map is the map's values in classmap.c's stdin format (coarse.py writes it from the install with classcheck.py's
    readers). A --player's SO is its brain build's shared object, `-` for a seat no brain plays; its LOG takes the
    seam's `impai:` lines in the engine's format. A --fight FILE holds a line a unit, `unit OWNER TYPE X Z TARGET`
    (TARGET the 0-based line of the unit it is ordered to attack, -1 none); the units start finished.
+   --income SEAT X multiplies the seat's production in every economy pass by X (CSEAT.income): a handicap for the judge.
 
    Prints one JSON object: the game (seed, end, reason, winner, first contact, each seat's figures), the timeline
    seat's construction timeline and economy samples, the fight's units at the end, and, under "timing", the clocks
@@ -252,7 +253,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: coarse_run --profile FILE --map FILE (--player SEAT SO|- NAME X Z LOG|-)... | --fight FILE "
                     "[--start X Z SEATED]... [--until T] [--seed N] [--wind W] [--wind-range LO HI] [--tide T] "
-                    "[--storage M E] [--commander-death] [--timeline SEAT]\n");
+                    "[--storage M E] [--commander-death] [--timeline SEAT] [--income SEAT X]...\n");
     return 2;
 }
 
@@ -312,7 +313,9 @@ int main(int argc, char** argv)
     TASIM_PROFILE prof;
     TASIM_LOAD_IN lin;
     const char *profile = NULL, *mapfile = NULL, *fightfile = NULL;
-    int np = 0, nb = 0, nfu = 0, i, k, nstart = 0, cdeath = 0, tseat = -1, wlo = 0, whi = 0, winner = -1;
+    int np = 0, nb = 0, nfu = 0, i, k, nstart = 0, cdeath = 0, tseat = -1, wlo = 0, whi = 0, winner = -1, ninc = 0;
+    int inc_seat[CW_SEATS];
+    double inc_x[CW_SEATS];
     unsigned until = 12000, end = 0;
     unsigned long long seed = 0;
     float wind = 0, tide = 0, sm = 1000, se = 1000;
@@ -354,7 +357,11 @@ int main(int argc, char** argv)
         else if (!strcmp(argv[i], "--storage") && i + 2 < argc) { sm = (float)atof(argv[++i]); se = (float)atof(argv[++i]); }
         else if (!strcmp(argv[i], "--commander-death")) cdeath = 1;
         else if (!strcmp(argv[i], "--timeline") && i + 1 < argc) tseat = atoi(argv[++i]);
-        else return usage();
+        else if (!strcmp(argv[i], "--income") && i + 2 < argc && ninc < CW_SEATS) {
+            inc_seat[ninc] = atoi(argv[++i]);
+            inc_x[ninc++] = atof(argv[++i]);
+            if (inc_seat[ninc - 1] < 0 || inc_seat[ninc - 1] >= CW_SEATS || !(inc_x[ninc - 1] >= 0)) return usage();
+        } else return usage();
     }
     if (!profile || !mapfile || (!np && !fightfile)) return usage();
     t0 = now_s();
@@ -372,6 +379,7 @@ int main(int argc, char** argv)
     if (cw_init(&w, &L, &md.m, &md.cm, md.threshold, wind, tide) < 0) return 2;
     cw_seed(&w, seed, wlo, whi);
     w.commander_death = cdeath;
+    for (i = 0; i < ninc; i++) w.seat[inc_seat[i]].income = inc_x[i];
     memcpy(w.start, starts, sizeof starts);
     w.nstart = nstart;
     tl.seat = tseat >= 0 ? tseat : np ? pl[0].seat : 0;
@@ -459,6 +467,8 @@ int main(int argc, char** argv)
         cw_tick(&w);
         t_world += now_s() - a;
         now = w.gametime;
+        /* the seats' turns in the --player order: MEASURED 2026-11-20, reversing it on every other tick plays 96 mirror
+           games byte for byte the same, so which seat goes first does not reach the game */
         for (i = 0; i < np; i++)
             if (pl[i].build >= 0 && w.seat[pl[i].seat].alive) {
                 WORLDQ q;
