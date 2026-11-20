@@ -1207,9 +1207,11 @@ static void kill_unit(CWORLD* w, int s, int by)
         const TASIM_WEAPONDEF* ex = weapon_named(w, d->explodeas);
         int k;
         if (ex) area(w, ex, u->pos[0], u->pos[2], seat, 1, s);
-        if (w->commander_death)
+        if (w->commander_death) {
+            w->seat[seat].commander_fell = w->gametime;
             for (k = 1 + seat * CW_EACH; k <= w->top[seat]; k++)
                 if (w->u[k].live) kill_unit(w, k, by);
+        }
     }
 }
 

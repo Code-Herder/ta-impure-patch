@@ -60,6 +60,7 @@ file modules as tools/tasim/native.py builds them; the executable ends in `.exe`
 import argparse
 import concurrent.futures
 import difflib
+import fcntl
 import hashlib
 import json
 import math
@@ -69,6 +70,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -463,6 +465,12 @@ def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed
     return args
 
 
+def decide_args(a):
+    """coarse_run's decision options from --decide S,H and --decide-observe (coarse_run.c, THE DECISION)"""
+    out = ["--decide", a.decide] if getattr(a, "decide", None) else []
+    return out + (["--decide-observe"] if getattr(a, "decide_observe", False) else [])
+
+
 def play(a):
     sys.path.insert(0, str(TASIM))
     import native
@@ -475,8 +483,8 @@ def play(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        r = subprocess.run(game_args(exe, root, prof, a.scenario, a.until, out / f"{a.name}.log", a.seat),
-                           capture_output=True, text=True)
+        r = subprocess.run(game_args(exe, root, prof, a.scenario, a.until, out / f"{a.name}.log", a.seat)
+                           + decide_args(a), capture_output=True, text=True)
     finally:
         prof.unlink()
     sys.stderr.write(r.stderr)
@@ -791,6 +799,58 @@ def versus_table(rows):
 SCORE_TIMES = (15000, 30000, 45000)     # the GameTimes the value shares are compared at
 SCORE_BOOT = 2000                       # the bootstrap's resamples, drawn from a fixed seed
 
+# LONGEST GAMES FIRST: a batch's wall is its longest game's when that game starts last, so versus submits its games by
+# their expected wall, longest first. The expectation is the median of each game's last WALLS_KEEP walls under the same
+# decision rule (walls.json in data_dir(), written by versus as each game finishes), else the game's map area at the
+# median seconds a cell of the games that have walls.
+WALLS_KEEP = 24
+_walls_lock = threading.Lock()
+
+
+def walls_file():
+    return data_dir() / "walls.json"
+
+
+def _walls_read():
+    try:
+        return json.loads(walls_file().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def wall_key(game, decide):
+    return f"{game}|{decide or 'full'}"
+
+
+def record_wall(game, decide, wall):
+    """adds one game's wall seconds to walls.json, under a file lock so that two batches at once both keep theirs"""
+    f = walls_file()
+    with _walls_lock, open(f.with_name(f.name + ".lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        t = _walls_read()
+        k = wall_key(game, decide)
+        t[k] = (t.get(k, []) + [round(wall, 2)])[-WALLS_KEEP:]
+        part = f.with_name(f"{f.name}.{os.getpid()}.part")
+        part.write_text(json.dumps(t, indent=0, sort_keys=True))
+        os.replace(part, f)
+
+
+def map_cells(mapfile):
+    """the map's area in the values file's cells (its first line, `map W H ...`)"""
+    with open(mapfile) as f:
+        head = f.readline().split()
+    return int(head[1]) * int(head[2]) if len(head) > 2 and head[0] == "map" else 0
+
+
+def expected_walls(games, decide, cells):
+    """{game: expected wall seconds} (LONGEST GAMES FIRST); `cells` {game: map area}"""
+    t = _walls_read()
+    med = lambda xs: sorted(xs)[len(xs) // 2]
+    known = {g: med(t[wall_key(g, decide)]) for g in games if t.get(wall_key(g, decide))}
+    rates = [known[g] / cells[g] for g in known if cells.get(g)]
+    rate = med(rates) if rates else 1.0
+    return {g: known.get(g, cells.get(g, 0) * rate) for g in games}
+
 
 def _result(won, lost, end, cap):
     """one side's result in one game: a win at GameTime T is 1 - T / 2cap, a loss minus that, no end 0 -- a sooner
@@ -954,13 +1014,19 @@ def versus(a):
     root, prof = native.profile_file(a.gamedir)
     t0 = time.monotonic()
     try:
+        cells = {}
         for g in games:
-            cached_map(root, prof, json.loads(found[g].read_text())["setup"]["map"], _vfs_opener(root), full=True)
+            mf = cached_map(root, prof, json.loads(found[g].read_text())["setup"]["map"], _vfs_opener(root), full=True)[0]
+            cells[g] = map_cells(mf)
         # THE SWAP: a game and the same game with a and b trading seats, so each brain plays each start and side.
         # One build on both sides with one income plays the same game swapped, so the swap is left out.
         same = so_a == so_b and a.a_income == a.b_income
         jobs = [(g, seed, swap) for g in games for seed in range(a.seed0, a.seed0 + a.seeds)
                 for swap in ((0,) if same else (0, 1))]
+        order = {j: i for i, j in enumerate(jobs)}
+        if not a.in_order:
+            exp = expected_walls(games, a.decide, cells)
+            jobs.sort(key=lambda j: -exp[j[0]])
 
         def one(job):
             g, seed, swap = job
@@ -980,9 +1046,12 @@ def versus(a):
             for s, x in ((sa, a.a_income), (sb, a.b_income)):
                 if x != 1.0:
                     args += ["--income", str(s), repr(x)]
+            args += decide_args(a)
+            t = time.monotonic()
             r = subprocess.run(args, capture_output=True, text=True)
             if r.returncode != 0:
                 return job, None, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+            record_wall(g, a.decide, time.monotonic() - t)
             run = json.loads(r.stdout)
             run.pop("events", None)
             run.pop("samples", None)
@@ -992,11 +1061,13 @@ def versus(a):
             return job, {"game": g, "seed": seed, "swap": swap, "seat_a": sa, "seat_b": sb,
                          "winner": side.get(gm["winner"]), "winner_at_imp": gm["winner"] == imp,
                          "end": gm["end"], "reason": gm["reason"], "winner_seat": gm["winner"],
-                         "value": run.get("value"),
+                         "decided": gm.get("decided") or None, "observed": gm.get("decide_observed"),
+                         "ticks": gm["ticks"], "value": run.get("value"),
                          "first_contact": gm["first_contact"] or None, "seats": gm["seats"],
                          "wall_s": run["timing"]["wall_s"], "ticks_per_s": run["timing"]["ticks_per_s"]}, None
 
         results, n, busy = _pool(a.jobs, f"coarse versus, {len(jobs)} games", one, jobs, a.min_jobs)
+        results.sort(key=lambda x: order[x[0]])
     finally:
         prof.unlink()
     wall = time.monotonic() - t0
@@ -1033,7 +1104,8 @@ def versus(a):
     print(f"  {len(jobs)} games, {pool_says(n, busy, wall)}, {wall:.1f} s; runs in {out}")
     (out / "versus.json").write_text(json.dumps({"a": a.a, "a_patch": a.a_patch, "a_income": a.a_income, "b": a.b,
                                                  "b_patch": a.b_patch, "b_income": a.b_income, "starts": a.starts,
-                                                 "until": a.until, "wall_s": wall, "table": total,
+                                                 "until": a.until, "decide": a.decide, "wall_s": wall,
+                                                 "slots": n, "busy_s": busy, "table": total,
                                                  "score": {str(k): v for k, v in score.items()}, "games": rows},
                                                 indent=1))
     return 0
@@ -1201,6 +1273,8 @@ def main(argv):
     pl.add_argument("--out", required=True)
     pl.add_argument("--name", default="game")
     pl.add_argument("--gamedir")
+    pl.add_argument("--decide", help="S,H: end the game once one of its two seats has held S of their live value H ticks")
+    pl.add_argument("--decide-observe", action="store_true")
     d = sub.add_parser("duo")
     d.add_argument("--base", required=True)
     d.add_argument("--base-patch")
@@ -1235,6 +1309,10 @@ def main(argv):
     v.add_argument("--starts", choices=("played", "scenario"), default="played")
     v.add_argument("--logs", action="store_true")
     v.add_argument("--quiet", action="store_true")
+    v.add_argument("--decide", help="S,H: end a game once one seat has held S of both seats' live value H ticks")
+    v.add_argument("--in-order", action="store_true", help="submit the games in their listed order, not longest first")
+    v.add_argument("--decide-observe", action="store_true",
+                   help="play to the true end, recording when each rule of coarse_run's grid would have decided")
     f = sub.add_parser("fights")
     f.add_argument("--refs")
     f.add_argument("--kinds")

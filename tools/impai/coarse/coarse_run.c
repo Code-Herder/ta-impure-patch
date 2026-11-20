@@ -4,7 +4,7 @@
 
      coarse_run --profile FILE --map FILE --player SEAT SO|- NAME X Z LOG|- [--player ...] [--start X Z SEATED]...
                 [--until T] [--seed N] [--wind W] [--wind-range LO HI] [--tide T] [--storage M E]
-                [--commander-death] [--timeline SEAT] [--income SEAT X]...
+                [--commander-death] [--timeline SEAT] [--income SEAT X]... [--decide S,H] [--decide-observe]
      coarse_run --profile FILE --map FILE --fight FILE [--until T] [--seed N]
 
    --map is the map's values in classmap.c's stdin format (coarse.py writes it from the install with classcheck.py's
@@ -12,6 +12,9 @@
    seam's `impai:` lines in the engine's format. A --fight FILE holds a line a unit, `unit OWNER TYPE X Z TARGET`
    (TARGET the 0-based line of the unit it is ordered to attack, -1 none); the units start finished.
    --income SEAT X multiplies the seat's production in every economy pass by X (CSEAT.income): a handicap for the judge.
+   --decide S,H ends a two-seat game once one seat's share of both seats' live value (seat_value) has stood at or above S
+   for H ticks, that seat the winner (THE DECISION); --decide-observe plays to the true end and records when each rule
+   of the validation grid (DECIDE_GRID) would have fired, for whom and at what wall time.
 
    Prints one JSON object: the game (seed, end, reason, winner, first contact, each seat's figures), the timeline
    seat's construction timeline and economy samples, the fight's units at the end, and, under "timing", the clocks
@@ -253,7 +256,8 @@ static int usage(void)
 {
     fprintf(stderr, "usage: coarse_run --profile FILE --map FILE (--player SEAT SO|- NAME X Z LOG|-)... | --fight FILE "
                     "[--start X Z SEATED]... [--until T] [--seed N] [--wind W] [--wind-range LO HI] [--tide T] "
-                    "[--storage M E] [--commander-death] [--timeline SEAT] [--income SEAT X]...\n");
+                    "[--storage M E] [--commander-death] [--timeline SEAT] [--income SEAT X]... [--decide S,H] "
+                    "[--decide-observe]\n");
     return 2;
 }
 
@@ -318,6 +322,39 @@ static double seat_value(const CWORLD* w, int seat)
     return v;
 }
 
+/* THE DECISION: a game whose outcome the value already shows is ended where it shows it, so a batch does not spend
+   its wall on armies that grind to the cap. The rule's two seats are the played ones (or the two that stand, when no
+   two are played); the share is read every DECIDE_EVERY ticks, so a lead "held H ticks" is one seen at every reading
+   from the first at or above S to one H ticks later. One seat at most leads, since every S is above one half. */
+#define DECIDE_EVERY 30
+typedef struct {
+    double   s;
+    unsigned h;
+    int      lead;              /* the seat at or above s since `since`, -1 none */
+    unsigned since;
+    unsigned fired;             /* the GameTime the rule held, 0 not yet */
+    int      seat;
+    double   wall;              /* the game's wall seconds at that time */
+} DECIDE;
+static const double   DECIDE_S[] = { 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90 };
+static const unsigned DECIDE_H[] = { 900, 1800, 3600, 6000, 9000, 15000 };
+#define DECIDE_GRID ((int)(sizeof DECIDE_S / sizeof *DECIDE_S * (sizeof DECIDE_H / sizeof *DECIDE_H)))
+
+static void decide_step(DECIDE* r, double share_a, int seat_a, int seat_b, unsigned now, double wall)
+{
+    const int lead = share_a >= r->s ? seat_a : 1 - share_a >= r->s ? seat_b : -1;
+    if (r->fired) return;
+    if (lead != r->lead) {
+        r->lead = lead;
+        r->since = now;
+    }
+    if (lead >= 0 && now - r->since >= r->h) {
+        r->fired = now;
+        r->seat = lead;
+        r->wall = wall;
+    }
+}
+
 /* COARSE_BUILDERS=N: each mobile builder of every played seat every N ticks, its head order, the order's type and
    target, and the target's build fraction and health share -- the table the engine's recordings give by their order
    lists, for comparing what the two worlds' constructors do */
@@ -371,6 +408,8 @@ int main(int argc, char** argv)
     static double val[VALUE_MAX][PLAYERS];
     int nval = 0;
     const char* reason = "cap";
+    DECIDE rule = { 0, 0, -1, 0, 0, -1, 0 }, grid[DECIDE_GRID];
+    int deciding = 0, observing = 0, dseat[2] = { -1, -1 };
     const unsigned army_every = getenv("COARSE_ARMY") ? (unsigned)atoi(getenv("COARSE_ARMY")) : 0;
     const unsigned fight_every = getenv("COARSE_FIGHT") ? (unsigned)atoi(getenv("COARSE_FIGHT")) : 0;
     const unsigned builders_every = getenv("COARSE_BUILDERS") ? (unsigned)atoi(getenv("COARSE_BUILDERS")) : 0;
@@ -408,7 +447,11 @@ int main(int argc, char** argv)
             inc_seat[ninc] = atoi(argv[++i]);
             inc_x[ninc++] = atof(argv[++i]);
             if (inc_seat[ninc - 1] < 0 || inc_seat[ninc - 1] >= CW_SEATS || !(inc_x[ninc - 1] >= 0)) return usage();
-        } else return usage();
+        } else if (!strcmp(argv[i], "--decide") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%lf,%u", &rule.s, &rule.h) != 2 || !(rule.s > 0.5 && rule.s <= 1)) return usage();
+            deciding = 1;
+        } else if (!strcmp(argv[i], "--decide-observe")) observing = 1;
+        else return usage();
     }
     if (!profile || !mapfile || (!np && !fightfile)) return usage();
     t0 = now_s();
@@ -506,6 +549,18 @@ int main(int argc, char** argv)
     }
     samp = calloc(SAMPLES_MAX, sizeof *samp);
     if (!samp) return 2;
+    {
+        int played = 0, nd = 0, a, b;
+        for (i = 0; i < np; i++) played += pl[i].build >= 0;
+        for (i = 0; i < np && nd < 2; i++)
+            if (played == 2 ? pl[i].build >= 0 : np == 2) dseat[nd++] = pl[i].seat;
+        if (nd < 2) deciding = observing = 0;
+        for (a = 0, k = 0; a < (int)(sizeof DECIDE_S / sizeof *DECIDE_S); a++)
+            for (b = 0; b < (int)(sizeof DECIDE_H / sizeof *DECIDE_H); b++, k++) {
+                DECIDE g = { DECIDE_S[a], DECIDE_H[b], -1, 0, 0, -1, 0 };
+                grid[k] = g;
+            }
+    }
 
     t1 = now_s();
     while (w.gametime < until) {
@@ -567,23 +622,50 @@ int main(int argc, char** argv)
                         w.u[fu[i].slot].pos[2] >> 16, w.u[fu[i].slot].hp,
                         w.u[fu[i].slot].nord ? w.u[fu[i].slot].ord[0].action : 0, w.u[fu[i].slot].heading,
                         w.u[fu[i].slot].speed);
-        /* THE END: of the seats that started, one left with units wins; none left is a draw */
+        /* THE END: of the seats that started, one left with units wins (its last enemy's commander death named when
+           that took the units); none left is a draw */
         for (k = 0; k < CW_SEATS; k++)
             if (w.seat[k].alive) { left++; last = k; }
         if (left <= 1 && (np >= 2 || fightfile)) {
+            int fell = 0;
+            for (k = 0; k < CW_SEATS; k++)
+                if (k != last && w.seat[k].commander_fell == now) fell = 1;
             end = now;
             winner = left ? last : -1;
-            reason = left ? "no units" : "none left";
+            reason = !left ? "none left" : fell ? "commander death" : "no units";
             break;
+        }
+        if ((deciding || observing) && now % DECIDE_EVERY == 0) {
+            const double va = seat_value(&w, dseat[0]), vb = seat_value(&w, dseat[1]);
+            const double share = va + vb > 0 ? va / (va + vb) : 0.5, el = now_s() - t1;
+            for (i = 0; observing && i < DECIDE_GRID; i++) decide_step(&grid[i], share, dseat[0], dseat[1], now, el);
+            if (deciding) {
+                decide_step(&rule, share, dseat[0], dseat[1], now, el);
+                if (rule.fired) {
+                    end = now;
+                    winner = rule.seat;
+                    reason = "decided";
+                    break;
+                }
+            }
         }
     }
     wall = now_s() - t1;
     if (end) snprintf(why, sizeof why, "%u", end);
     else snprintf(why, sizeof why, "null");
     printf("{\"game\": {\"seed\": %llu, \"until\": %u, \"ticks\": %u, \"end\": %s, \"reason\": \"%s\", \"winner\": %d, "
-           "\"first_contact\": %u, \"commander_death\": %d, \"plans\": %u, \"plan_nodes\": %u, \"seats\": {",
+           "\"first_contact\": %u, \"commander_death\": %d, \"plans\": %u, \"plan_nodes\": %u, ",
            seed, until, w.gametime, why, reason, winner, w.first_contact, cdeath, w.plans,
            w.plan_nodes);
+    if (deciding) printf("\"decide\": [%.4f, %u], \"decided\": %u, ", rule.s, rule.h, rule.fired);
+    if (observing) {
+        printf("\"decide_observed\": [");
+        for (i = 0; i < DECIDE_GRID; i++)
+            printf("%s[%.2f, %u, %u, %d, %.3f]", i ? ", " : "", grid[i].s, grid[i].h, grid[i].fired, grid[i].seat,
+                   grid[i].wall);
+        printf("], ");
+    }
+    printf("\"seats\": {");
     for (k = 0, i = 0; k < CW_SEATS; k++) {
         const CSEAT* z = &w.seat[k];
         if (!z->built && !z->alive && !z->lost) continue;
