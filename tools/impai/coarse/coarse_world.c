@@ -10,6 +10,8 @@
 #define F245_ONOFF    (1u << 2)
 #define F245_ASSIST   (1u << 9)
 #define F245_RECLAIM  (1u << 10)
+#define F245_COMMANDER (1u << 18)
+#define F241_ACTIVATE (1u << 18)
 #define YARD_LAND     0x08u
 #define YARD_WATER    0x10u
 #define YARD_G        0x80u
@@ -192,7 +194,7 @@ static void finish(CWORLD* w, int s)
     CUNIT* u = &w->u[s];
     const TASIM_UNITDEF* d = def_of(w, u->type);
     u->built = 1;
-    u->active = 1;      /* COARSE: activation at completion, whatever ActivateWhenBuilt says */
+    u->active = d && (d->flags241 & F241_ACTIVATE) != 0;    /* 0x41B9A6: ActivateWhenBuilt at a completion */
     if (d && d->extractsmetal > 0) u->ext_speed = extractor_speed(w, u, d);
     w->seat[u->owner].built++;
     if (w->ev) w->ev(w->ev_ctx, CW_EV_DONE, w->gametime, u->owner, s, u->type);
@@ -202,8 +204,9 @@ int cw_spawn(CWORLD* w, int seat, int type, int32_t x, int32_t z, int finished)
 {
     const int s = make_unit(w, seat, type, x << 16, z << 16);
     if (s && finished) {
+        const TASIM_UNITDEF* d = def_of(w, type);
         w->u[s].built = 1;
-        w->u[s].active = 1;
+        w->u[s].active = d && (d->flags241 & F241_ACTIVATE) != 0;  /* 0x48612F: the same at a finished create */
     }
     return s;
 }
@@ -216,17 +219,72 @@ static double dist_px(const int32_t a[3], const int32_t b[3])
     return sqrt(dx * dx + dz * dz);
 }
 
-/* COARSE MOVEMENT: a straight line toward `to` at maxvelocity a tick, stopping `stop` px short */
-static void step_toward(CWORLD* w, CUNIT* u, const int32_t to[3], double stop)
+/* COARSE MOVEMENT, a kinematic walk with no path and no collision: each tick the unit turns toward `to` by at most
+   its turnrate (engine angle units, 65536 a turn, 0 facing +z) and moves along its heading, its speed rising by its
+   acceleration a tick to its maxvelocity and falling by its brakerate while the target lies more than a quarter turn
+   off its heading. MEASURED on the champion's recordings (Core Prime, CORCOM from its start): the commander starts
+   at rest facing +z and turns about the heading as it accelerates, 6 degrees a tick (turnrate 1030), to its 1.07
+   px a tick. */
+static void steer(CWORLD* w, CUNIT* u, const int32_t to[3])
 {
     const TASIM_UNITDEF* d = def_of(w, u->type);
-    const double v = d ? (double)d->maxvelocity / 65536.0 : 0, r = dist_px(u->pos, to);
-    double k;
-    if (v <= 0 || r <= stop) return;
-    k = (r - stop) < v ? (r - stop) / r : v / r;
-    u->pos[0] += (int32_t)((double)(to[0] - u->pos[0]) * k);
-    u->pos[2] += (int32_t)((double)(to[2] - u->pos[2]) * k);
+    const double dx = (double)(to[0] - u->pos[0]) / 65536.0, dz = (double)(to[2] - u->pos[2]) / 65536.0;
+    const double r = sqrt(dx * dx + dz * dz), vmax = d ? (double)d->maxvelocity / 65536.0 : 0;
+    double step, a;
+    int diff, turn;
+    if (!d || vmax <= 0 || r <= 0) return;
+    diff = (int16_t)(uint16_t)((int)lround(atan2(dx, dz) * 32768.0 / M_PI) - u->heading);
+    turn = d->turnrate;
+    u->heading = (uint16_t)(u->heading + (diff > turn ? turn : diff < -turn ? -turn : diff));
+    if (diff > 16384 || diff < -16384) {
+        u->speed -= (double)d->brakerate / 65536.0;
+        if (u->speed < 0) u->speed = 0;
+    } else {
+        u->speed += (double)d->acceleration / 65536.0;
+        if (u->speed > vmax) u->speed = vmax;
+    }
+    step = u->speed < r ? u->speed : r;
+    a = (double)u->heading * M_PI / 32768.0;
+    u->pos[0] += (int32_t)lround(step * sin(a) * 65536.0);
+    u->pos[2] += (int32_t)lround(step * cos(a) * 65536.0);
     u->moved = 1;
+}
+
+/* the gap between the unit's centre and a footprint's rectangle, the larger of the two axes', px */
+static double gap_to(const int32_t p[3], int ox, int oz, int fx, int fz)
+{
+    const double x = (double)p[0] / 65536.0, z = (double)p[2] / 65536.0;
+    const double gx = x < ox * 16.0 ? ox * 16.0 - x : x > (ox + fx) * 16.0 ? x - (ox + fx) * 16.0 : 0;
+    const double gz = z < oz * 16.0 ? oz * 16.0 - z : z > (oz + fz) * 16.0 ? z - (oz + fz) * 16.0 : 0;
+    return gx > gz ? gx : gz;
+}
+
+/* THE WALK'S ARRIVAL at a footprint: the gap above within the builder's half footprint and 7 px. MEASURED on the
+   champion's recordings of Core Prime, Red Triangle and Plains & Passes: at each frame's creation its builder stood
+   21.4 to 23.1 px from the site's rectangle for a 2 x 2 commander (34 builds) and 29.0 to 30.2 px for a 3 x 3
+   constructor (11 builds), on the larger axis, whatever the site's footprint (3 x 3 to 8 x 6) and however far the
+   walk; builddistance (60 and 40) does not enter it. */
+static int arrived(const CWORLD* w, const CUNIT* u, int ox, int oz, int fx, int fz)
+{
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    const int fb = d ? foot(d->footx > d->footz ? d->footx : d->footz) : 1;
+    return gap_to(u->pos, ox, oz, fx, fz) <= 8.0 * fb + 7.0;
+}
+
+/* THE STANCE, the StartBuilding script's wait before a build's first step (engine/cob.md, MobileBuild's states:
+   state 2 waits for the script to set INBUILDSTANCE). COARSE: the scripts are not run; the wait is what the
+   champion's recordings measure between a frame's creation and its first progress -- a commander 34 (ARMCOM) and
+   44 (CORCOM) ticks, a constructor vehicle 50 to 62, and 6 to 22 when the builder's last build ended at most 40
+   ticks before, its arm not yet folded. */
+#define STANCE_COMMANDER 39
+#define STANCE_BUILDER   55
+#define STANCE_CARRIED   12
+#define STANCE_KEPT      40
+static int stance(const CWORLD* w, const CUNIT* u)
+{
+    const TASIM_UNITDEF* d = def_of(w, u->type);
+    if (u->built_end && w->gametime - u->built_end <= STANCE_KEPT) return STANCE_CARRIED;
+    return d && (d->flags245 & F245_COMMANDER) ? STANCE_COMMANDER : STANCE_BUILDER;
 }
 
 static void pop(CUNIT* u)
@@ -273,6 +331,7 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     const TASIM_UNITDEF* bd = def_of(w, o->type);
     int fx, fz, ox, oz;
     int32_t c[3];
+    (void)d;
     if (!bd) { pop(u); return; }
     fx = foot(bd->footx);
     fz = foot(bd->footz);
@@ -285,12 +344,14 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
         pop(u);
         return;
     }
-    if (dist_px(u->pos, c) > (double)d->builddistance + 8.0 * (fx > fz ? fx : fz)) {
-        step_toward(w, u, c, (double)d->builddistance + 8.0 * (fx > fz ? fx : fz));
-        return;
-    }
     if (!o->frame) {
-        const int at = structure_at(w, ox, oz, 0);
+        int at;
+        if (!arrived(w, u, ox, oz, fx, fz)) {
+            steer(w, u, c);
+            return;
+        }
+        u->speed = 0;
+        at = structure_at(w, ox, oz, 0);
         if (at && w->u[at].owner == u->owner && w->u[at].type == o->type && w->u[at].ox == ox && w->u[at].oz == oz &&
             w->u[at].built < 1)
             o->frame = (uint16_t)at;
@@ -305,8 +366,14 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
             return;
         }
         o->started = 1;
+        o->wait = stance(w, u);
     }
     (void)s;
+    if (o->wait > 0) {
+        o->wait--;
+        return;
+    }
+    u->built_end = w->gametime;
     if (credit(w, u, o->frame)) pop(u);
 }
 
@@ -343,17 +410,29 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     (void)s;
 }
 
+/* the walk's arrival at another unit: a structure by its footprint, a mobile unit by a 2 x 2 box about it */
+static int near_unit(const CWORLD* w, const CUNIT* u, const CUNIT* t)
+{
+    const TASIM_UNITDEF* td = def_of(w, t->type);
+    if (td && !mover(td)) return arrived(w, u, t->ox, t->oz, foot(td->footx), foot(td->footz));
+    return arrived(w, u, (t->pos[0] >> 20) - 1, (t->pos[2] >> 20) - 1, 2, 2);
+}
+
 static void work_guard(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
 {
     const CORDER* o = &u->ord[0];
     CUNIT* t = live(w, o->target);
     int f;
     if (!t || t->owner != u->owner) { pop(u); return; }
-    if (dist_px(u->pos, t->pos) > (double)d->builddistance + 48.0) {
-        step_toward(w, u, t->pos, (double)d->builddistance + 32.0);
+    if (!near_unit(w, u, t)) {
+        steer(w, u, t->pos);
         return;
     }
-    if ((f = working_frame(w, t)) && d->workertime) credit(w, u, f);
+    u->speed = 0;
+    if ((f = working_frame(w, t)) && d->workertime) {
+        u->built_end = w->gametime;
+        credit(w, u, f);
+    }
 }
 
 static void work(CWORLD* w, int s)
@@ -369,13 +448,20 @@ static void work(CWORLD* w, int s)
     case CA_REPAIR: {
         CUNIT* t = live(w, u->ord[0].target);
         if (!t || t->built >= 1) { pop(u); break; }
-        if (dist_px(u->pos, t->pos) > (double)d->builddistance + 48.0) step_toward(w, u, t->pos, (double)d->builddistance + 32.0);
-        else if (credit(w, u, u->ord[0].target)) pop(u);
+        if (!near_unit(w, u, t)) steer(w, u, t->pos);
+        else {
+            u->speed = 0;
+            u->built_end = w->gametime;
+            if (credit(w, u, u->ord[0].target)) pop(u);
+        }
         break;
     }
     case CA_MOVE: case CA_PATROL: case CA_ATTACK:
-        if (dist_px(u->pos, u->ord[0].pos) <= 16.0) pop(u);
-        else step_toward(w, u, u->ord[0].pos, 0);
+        if (dist_px(u->pos, u->ord[0].pos) <= 16.0) {
+            u->speed = 0;
+            pop(u);
+        } else
+            steer(w, u, u->ord[0].pos);
         break;
     case CA_PARK: break;
     default: pop(u); break;
@@ -395,7 +481,7 @@ int cw_pass_due(const CWORLD* w) { return w->next_pass <= w->gametime; }
 /* THE PASS, 0x401360 as tasim_econ.c's tasim_econ_pass models it, per seat over its units in slot order; with the
    three terms tasim_econ.c leaves out, each COARSE: a maker's makesmetal paid while it is active and its energy
    granted, a wind generator's windgenerator x the map's mean wind ratio, a tidal generator's tidalgenerator x tide.
-   Mobile units' energyuse is not charged. */
+   A mobile unit's EnergyUse is charged while it is active or moved this tick, as tasim_econ.c charges it. */
 static void settle(double* cur, double P, double D, double G, double max, double* fD, double* fG)
 {
     const double A = *cur + P;
@@ -431,6 +517,13 @@ void cw_pass(CWORLD* w)
                         u->eP += -d->energyuse;
                     if (d->extractsmetal > 0 && granted) u->mP += d->extractsmetal * u->ext_speed;
                     if (d->makesmetal && granted) u->mP += d->makesmetal;
+                } else if (mover(d) && (u->active || u->moved)) {
+                    /* 0x401617..0x401668: a mobile unit active or moving requests or produces its EnergyUse */
+                    if (d->energyuse >= 0) {
+                        u->eR += d->energyuse;
+                        if (!(u->eD > 0)) u->eG += d->energyuse;
+                    } else
+                        u->eP += -d->energyuse;
                 }
                 u->eP += d->energymake + d->windgenerator * w->wind_mean + d->tidalgenerator * w->tide;
                 u->mP += d->metalmake;
@@ -626,9 +719,19 @@ static int q_build_options(const WORLDQ* q, int builder_type, uint16_t* out, int
     return n;
 }
 
+FILE* cw_site_trace;
+
 static int q_site_ok(const WORLDQ* q, int type, int cx, int cz, int ignore_slot, int* alt)
 {
-    return site_free(W_(q), type, cx, cz, ignore_slot, alt);
+    unsigned before[CW_SITE_WHYS];
+    int ok, k;
+    if (!cw_site_trace) return site_free(W_(q), type, cx, cz, ignore_slot, alt);
+    memcpy(before, cw_site_why, sizeof before);
+    ok = site_free(W_(q), type, cx, cz, ignore_slot, alt);
+    for (k = 0; k < CW_SITE_WHYS && before[k] == cw_site_why[k]; k++) {}
+    fprintf(cw_site_trace, "site t=%u type=%s cell=%d,%d ignore=%d ok=%d why=%d\n", W_(q)->gametime,
+            def_of(W_(q), type) ? def_of(W_(q), type)->unitname : "-", cx, cz, ignore_slot, ok, k);
+    return ok;
 }
 
 static int q_blocked_alt(const WORLDQ* q, int type, int cx, int cz)

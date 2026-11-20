@@ -501,6 +501,21 @@ int main(int argc, char** argv)
         fprintf(stderr, " menu(%s)=%d:", unit, nm);
         for (j = 0; j < (unsigned)nm && j < 40; j++) fprintf(stderr, " %s/%u/s%u/%dx%d", tname(&w, mo[j]), (unsigned)c.ti[mo[j]].cat, (unsigned)L.u[mo[j] - 1].maxslope, L.u[mo[j] - 1].footx, L.u[mo[j] - 1].footz);
         fprintf(stderr, "\n");
+        if (getenv("COARSE_DEFS")) {
+            char names[1024], *tok;
+            snprintf(names, sizeof names, "%s", getenv("COARSE_DEFS"));
+            for (tok = strtok(names, ","); tok; tok = strtok(NULL, ",")) {
+                const int t = cw_type_of(&w, tok);
+                const TASIM_UNITDEF* d = t ? &L.u[t - 1] : NULL;
+                if (!d) continue;
+                fprintf(stderr, "def %s: foot=%dx%d reach=%u speed=%.4f accel=%.4f brake=%.4f turn=%u worker=%u "
+                        "buildtime=%d cost=%.1f/%.1f emake=%.2f euse=%.2f wind=%.2f maxslope=%d mclass=%d bmcode=%d\n",
+                        tok, d->footx, d->footz, d->builddistance, d->maxvelocity / 65536.0, d->acceleration / 65536.0,
+                        d->brakerate / 65536.0, d->turnrate, d->workertime, (int)d->buildtime, d->buildcostmetal,
+                        d->buildcostenergy, d->energymake, d->energyuse, d->windgenerator, d->maxslope, d->classidx,
+                        d->bmcode);
+            }
+        }
     }
     if (!cw_type_of(&w, unit) || !cw_spawn(&w, seat, cw_type_of(&w, unit), ux, uz, 1)) {
         fprintf(stderr, "coarse_run: no unit %s\n", unit);
@@ -520,6 +535,7 @@ int main(int argc, char** argv)
     memset(&sst, 0, sizeof sst);
     memset(&rc_n, 0, sizeof rc_n);
     if (logpath) log = fopen(logpath, "w");
+    if (getenv("COARSE_SITE_TRACE")) cw_site_trace = fopen(getenv("COARSE_SITE_TRACE"), "w");
 
     t1 = now_s();
     while (w.gametime < until) {
@@ -664,6 +680,25 @@ int main(int argc, char** argv)
             fprintf(log, "impai: pulse seat=%d t=%u built=%u metal=%.0f energy=%.0f\n", seat, now, w.seat[seat].built,
                     w.seat[seat].mtotal, w.seat[seat].etotal);
         if (cw_pass_due(&w)) cw_pass(&w);
+        if (cw_site_trace) {
+            int s2;
+            for (s2 = 1 + seat * CW_EACH; s2 <= (seat + 1) * CW_EACH; s2++) {
+                static uint32_t sig[CW_SLOTS];
+                const CUNIT* u = &w.u[s2];
+                uint32_t g;
+                if (!u->live) continue;
+                g = (uint32_t)u->nord * 2654435761u ^ (u->nord ? (uint32_t)u->ord[0].action * 40503u ^
+                    (uint32_t)u->ord[0].type * 977u ^ (uint32_t)u->ord[0].frame * 7u : 0u) ^ (uint32_t)(u->built >= 1);
+                if (g == sig[s2]) continue;
+                sig[s2] = g;
+                fprintf(cw_site_trace, "unit t=%u slot=%d type=%s built=%.3f pos=%d,%d nord=%d", now, s2, tname(&w, u->type),
+                        u->built, u->pos[0] >> 16, u->pos[2] >> 16, u->nord);
+                for (i = 0; i < u->nord && i < 4; i++)
+                    fprintf(cw_site_trace, " [a=%d %s %d,%d f=%d]", u->ord[i].action, tname(&w, u->ord[i].type),
+                            u->ord[i].pos[0] >> 16, u->ord[i].pos[2] >> 16, u->ord[i].frame);
+                fprintf(cw_site_trace, "\n");
+            }
+        }
         if ((now % 3000u == 0 || (now < 3000u && now % 300u == 0)) && nsamp < 64) {
             int s, ext = 0, units = 0;
             for (s = 1 + seat * CW_EACH; s <= (seat + 1) * CW_EACH; s++)

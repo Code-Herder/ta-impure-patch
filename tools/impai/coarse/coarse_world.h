@@ -8,12 +8,14 @@
    EXACT where the brain is sensitive and the arithmetic is cheap: the economy pass's ledgers and settle (the
    engine's 0x401360 as tasim_econ.c models it), build progress from build power, the build menus (the loader's),
    the map's metal, heights, water and features, the site test's bounds, occupancy and height tail.
-   COARSE: movement (a straight line at maxvelocity), sight (a radius), activation (on at completion).
+   COARSE: movement (a turn-and-accelerate walk with no path), the build stance (measured waits, no script), sight
+   (a radius).
    OFF: combat, the opponent's actions, flight, transports, wrecks, reclaim, scripts, radar.
 
    Slots follow the engine's design point: seat k's units take slots 1 + k CW_EACH .. (k + 1) CW_EACH, so a
    slot here names the same seat block as in an engine recording. */
 #include <stdint.h>
+#include <stdio.h>
 #include "tasim_class.h"
 #include "tasim_load.h"
 #include "tasim_map.h"
@@ -38,11 +40,15 @@ typedef struct CORDER {
     int32_t  pos[3];            /* 16.16                                                                     */
     int32_t  count;             /* a factory's count node                                                    */
     uint32_t serial;
+    int32_t  wait;              /* a build's stance: ticks before its first step, -1 not yet placed         */
 } CORDER;
 
 typedef struct CUNIT {
     uint8_t  live, owner, active, moved;
     uint16_t type;
+    uint16_t heading;           /* the engine's angle, 65536 a turn, 0 facing +z                             */
+    double   speed;             /* px a tick                                                                 */
+    uint32_t built_end;         /* the GameTime its last build step ended, 0 none                            */
     uint32_t birth;
     int32_t  pos[3];            /* 16.16 world px                                                            */
     int32_t  ox, oz;            /* a structure's first cell                                                  */
@@ -93,6 +99,8 @@ typedef struct CWORLD {
    with no vent, the slope, the water maximum, maxwaterdepth, minwaterdepth, accepted */
 #define CW_SITE_WHYS 10
 extern unsigned cw_site_why[CW_SITE_WHYS];
+/* when set, every site_ok call is written to it, a line a call */
+extern FILE* cw_site_trace;
 
 int  cw_init(CWORLD* w, const TASIM_INSTALL* L, const TS_MAP* m, const TS_CLASSMAPS* cm, int threshold,
              float wind_mean, float tide);
