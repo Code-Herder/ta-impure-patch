@@ -55,6 +55,8 @@ typedef struct CORDER {
     int32_t  count;             /* a factory's count node                                                    */
     uint32_t serial;
     int32_t  wait;              /* a build's stance: ticks before its first step, -1 not yet placed         */
+    int32_t  goal[3];           /* a help's walk: the target's position when the help began, 16.16           */
+    uint8_t  walking;           /* a help: its walk to `goal` is under way                                   */
 } CORDER;
 
 typedef struct CUNIT {

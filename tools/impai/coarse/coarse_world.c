@@ -521,6 +521,41 @@ static void work_guard(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
     }
 }
 
+/* HELPBUILD 0x403F70 (engine/orders.md, *HelpBuild's walk and its abandon*): state 0 starts a walk to the target's
+   position as it stands then and sets the node's wait mask 0xE8, so the handler runs again only on the walk's events;
+   state 1, at the walk's end, returns 5 for a target already finished. A frame finished while its helper walks
+   therefore leaves the helper walking on to where the frame stood -- a factory's product to the plant's yard, after
+   the product has left it -- and the help ends there. MEASURED on Core Prime cc-1's two engine recordings (ImpAI seat
+   1, GameTime 11 000-34 000, the order lists every 60 ticks): 26 of the 68 helps of one game's CORCKs and 18 of
+   the 41 of the other's outlived their frame, 47 % of the helps' held ticks in both, the point kept in the node
+   (+0x22, +0x2A).
+   COARSE: the walk's end is the arrival test the build uses (the target's footprint for a structure, a 2 x 2 at the
+   kept point for a mobile frame), and a help whose target dies ends at once [INFERRED: the death's wake of the node
+   is not traced]. */
+static void work_help(CWORLD* w, CUNIT* u)
+{
+    CORDER* o = &u->ord[0];
+    CUNIT* t = live(w, o->target);
+    const TASIM_UNITDEF* td;
+    int there;
+    if (!t) { pop(u); return; }
+    if (!o->walking) {
+        memcpy(o->goal, t->pos, sizeof o->goal);
+        o->walking = 1;
+    }
+    td = def_of(w, t->type);
+    there = td && !mover(td) ? near_unit(w, u, t)
+                             : arrived(w, u, (o->goal[0] >> 20) - 1, (o->goal[2] >> 20) - 1, 2, 2);
+    if (!there) {
+        walk_to(w, u, o->goal, o->serial);
+        return;
+    }
+    if (t->built >= 1) { pop(u); return; }
+    u->speed = 0;
+    u->built_end = w->gametime;
+    if (credit(w, u, o->target)) pop(u);
+}
+
 /* the anchor cell of the feature on the cell at 16.16 point p, -1 none or a marker word */
 static int feature_anchor(const CWORLD* w, const int32_t p[3])
 {
@@ -580,17 +615,7 @@ static void work(CWORLD* w, int s)
     case CA_MOBILEBUILD: case CA_VTOL_MOBILEBUILD: work_build(w, s, u, d); break;
     case CA_BUILDINGBUILD: work_factory(w, s, u, d); break;
     case CA_GUARD: work_guard(w, u, d); break;
-    case CA_REPAIR: {
-        CUNIT* t = live(w, u->ord[0].target);
-        if (!t || t->built >= 1) { pop(u); break; }
-        if (!near_unit(w, u, t)) walk_to(w, u, t->pos, u->ord[0].serial);
-        else {
-            u->speed = 0;
-            u->built_end = w->gametime;
-            if (credit(w, u, u->ord[0].target)) pop(u);
-        }
-        break;
-    }
+    case CA_REPAIR: work_help(w, u); break;
     case CA_MOVE: case CA_PATROL:
         if (dist_px(u->pos, u->ord[0].pos) <= 16.0) {
             u->speed = 0;
