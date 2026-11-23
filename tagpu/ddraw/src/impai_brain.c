@@ -21,26 +21,44 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
    - army_per_cons 2: BARb's openers carry one builder in every two to three units;
    - stall_pm 200, hold_fac 1 (THE HOLD, economy): one threshold for the stalls and the hold, so the hold starts
      where a metal stall does; 200 leaves a buffer of 230-340 metal at the measured storages (1 150-1 700, p10-p90
-     of the bar's seats); one factory keeps the army coming in a long hold. */
-const IMPAI_PLAN IMPAI_PLAN_ROW = {
-    .open_mex = 2, .open_energy = 2, .open_t = 1800,
-    .factory_max = 2, .factory_per_m = 8.0f,
-    .e_per_m = 8.0f,
-    .cons_open = 1, .cons_max = 12, .army_per_cons = 2, .press_k = 1.5f, .press_hold = 900,
-    .stall_pm = 200, .hold_fac = 1,
-    .comm_r = 1024, .base_r = 1536,
-    .gap = 2,
-    .job_timeout = 2700, .fail_t = 5400,
-    .idle_max = 32, .assign_max = 4, .site_tests = 32, .snaps = 4, .queue_max = 4, .roots = 8, .job_checks = 8,
-    /* the military [hand-written: the bar's to move] */
-    .mil_roots = 40, .react_confirm = 1, .predict_max = 12, .aa_struct_max = 6,
-    .rally_px = 384,
-    .attack_margin = 0.10f, .retreat_margin = -0.05f, .wave_value = 8.0f,
-    .scout_period = 1800, .task_timeout = 2700,
-    .aa_struct_v = 1000.0f, .dgun_reserve = 0.25f,
-    .def_max = 4, .def_v = 600.0f,
-    .sensor_max = 4,
+     of the bar's seats); one factory keeps the army coming in a long hold.
+   THE STYLES' ROWS share every field but the opening's, the plants' and constructors' pacing and the style's own
+   (PLAN_SHARED); each row names those once. RUSH and ECO are starting points the coarse simulator's early judge
+   moves (tools/impai/coarse/early.py), BASE the row as the bar measured it. */
+#define PLAN_SHARED                                                                                                  \
+    .open_t = 1800, .e_per_m = 8.0f,                                                                                 \
+    .cons_max = 12, .press_k = 1.5f, .press_hold = 900,                                                              \
+    .stall_pm = 200, .hold_fac = 1,                                                                                  \
+    .comm_r = 1024, .base_r = 1536,                                                                                  \
+    .gap = 2,                                                                                                        \
+    .job_timeout = 2700, .fail_t = 5400,                                                                             \
+    .idle_max = 32, .assign_max = 4, .site_tests = 32, .snaps = 4, .queue_max = 4, .roots = 8, .job_checks = 8,      \
+    /* the military [hand-written: the bar's to move] */                                                             \
+    .mil_roots = 40, .react_confirm = 1, .predict_max = 12, .aa_struct_max = 6,                                      \
+    .rally_px = 384,                                                                                                 \
+    .attack_margin = 0.10f, .retreat_margin = -0.05f, .wave_value = 8.0f,                                            \
+    .scout_period = 1800, .task_timeout = 2700,                                                                      \
+    .aa_struct_v = 1000.0f, .dgun_reserve = 0.25f,                                                                   \
+    .def_max = 4, .def_v = 600.0f,                                                                                   \
+    .sensor_max = 4
+const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
+    [IMPAI_STYLE_BASE] = {
+        PLAN_SHARED, .style = IMPAI_STYLE_BASE,
+        .open_mex = 2, .open_energy = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
+        .raid_min = 3,
+    },
+    [IMPAI_STYLE_RUSH] = {
+        PLAN_SHARED, .style = IMPAI_STYLE_RUSH,
+        .open_mex = 2, .open_energy = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 3,
+        .raid_min = 3, .rush_first = 6, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
+    },
+    [IMPAI_STYLE_ECO] = {
+        PLAN_SHARED, .style = IMPAI_STYLE_ECO,
+        .open_mex = 2, .open_energy = 3, .factory_max = 3, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
+        .raid_min = 3,
+    },
 };
+#undef PLAN_SHARED
 
 int impai_brain_due(unsigned gametime, unsigned seat, unsigned look)
 {
@@ -57,6 +75,7 @@ void impai_mil_reset(IMPAI_MIL* m, unsigned level, const IMPAI_PERSONA* persona,
     m->ebx = m->ebz = IMPAI_NO_ANCHOR;
     m->radar_as = (uint16_t)WQ_NONE;
     m->naval = -1;
+    m->style = IMPAI_STYLE_DEFAULT;
     if (table) m->table = *table;
     if (persona) m->persona = *persona;
     impai_exec_reset(&m->exec, &m->persona);

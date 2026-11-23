@@ -2370,6 +2370,62 @@ static int scout_due(const IMPAI_DEC* d, const float* share, const int32_t* type
     return -1;
 }
 
+/* THE RUSH (the RUSH style, impai.h THE PLAN): until the plan's rush_t an idle factory makes the RUSH'S TYPE ahead of
+   the table's buy, in the classes it may take -- so the first plant's products are the raids' (impai_mil.c, THE
+   RUSH'S RAIDS) --, and the governor queues its first constructor only after rush_first army units (gov_cons).
+   THE RUSH'S TYPE: the raider class (IMPAI_K_LRAIDER: a Flash, an Instigator), whose health outlasts the first
+   towers; on a large map -- the nearest foe start past rush_scout_px of the anchor -- the seat's first rush_scouts
+   army units are the armed scout class (IMPAI_K_LSCOUT: a Jeffy, a Weasel), which crosses it first and finds the
+   extractors before the raiders arrive. Of the class, the fastest armed type on the factory's menu, ties to the
+   lower value, then the lower type; with no type of the scout class the raider's. With no start known the map
+   counts as small. 0 for none, and 0 for every style but RUSH or past rush_t, so the buy is the table's as before.
+   WHY THE RAIDER FIRST: MEASURED 2026-11-23 in the coarse simulator's early judge (Comet Catcher, Painted Desert,
+   Wretched Ridges, Full Moon; 8 seeds, both orders), the Flash rush beat base ImpAI by +0.172 of value share at
+   15 000 and the rush of two or three Jeffies first by +0.137 and +0.139, Comet Catcher included; so RUSH's row
+   holds rush_scouts 0, and the Jeffies-first opening stays a row's choice.
+   BOUND: one menu walk, one start list of PLANT_STARTS */
+static int64_t foe_start_d2(IMPAI_DEC* d)
+{
+    WQ_START st[PLANT_STARTS];
+    const int64_t ax = (int64_t)d->in->st->ax * 16 + 8, az = (int64_t)d->in->st->az * 16 + 8;
+    int64_t best = -1;
+    int ns, own, k;
+    if ((ns = d->q->ops->starts(d->q, st, PLANT_STARTS)) < 2) return -1;
+    own = own_start(d, st, ns);
+    for (k = 0; k < ns; k++) {
+        int64_t d2;
+        if (k == own || !impai_start_foe(d->in->view, st[k].seated)) continue;
+        d2 = (st[k].x - ax) * (st[k].x - ax) + (st[k].z - az) * (st[k].z - az);
+        if (best < 0 || d2 < best) best = d2;
+    }
+    return best;
+}
+
+static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
+{
+    const IMPAI_PLAN* plan = d->in->plan;
+    const int64_t d2 = plan->rush_t && d->now < plan->rush_t && d->gov_a < plan->rush_scouts ? foe_start_d2(d) : -1;
+    const int scout = d2 > (int64_t)plan->rush_scout_px * plan->rush_scout_px;
+    int pass, t = -1;
+    uint32_t i;
+    if (!plan->rush_t || d->now >= plan->rush_t) return 0;
+    for (pass = scout ? 0 : 1; pass < 2 && t < 0; pass++) {
+        const unsigned k = pass ? IMPAI_K_LRAIDER : IMPAI_K_LSCOUT;
+        if (!(eligible >> k & 1u)) continue;
+        for (i = 0; i < m->n; i++) {
+            const unsigned u = m->t[i].type;
+            WQ_DEF a, b;
+            if (m->t[i].klass != k || u >= d->in->nti || !impai_type_hits(&d->in->ti[u]) || !d->q->ops->def(d->q, (int)u, &a))
+                continue;
+            if (t < 0 || !d->q->ops->def(d->q, t, &b) || a.speed > b.speed ||
+                (a.speed == b.speed && (m->t[i].value < d->in->ti[t].value ||
+                                        (m->t[i].value == d->in->ti[t].value && (int)u < t))))
+                t = (int)u;
+        }
+    }
+    return t > 0 ? t : 0;
+}
+
 static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, uint32_t eligible, int cheapest)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -2392,6 +2448,8 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
                 (t < 0 || mt[i].value < in->ti[t].value || (mt[i].value == in->ti[t].value && mt[i].type < t)))
                 t = mt[i].type;
         if (t < 0) return 0;
+        k = in->ti[t].klass;
+    } else if ((t = rush_type(d, &m, eligible)) > 0) {
         k = in->ti[t].klass;
     } else {
         for (k = 0; k < IMPAI_KS; k++) {
@@ -2429,14 +2487,16 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
     return 1;
 }
 
-/* THE GOVERNOR: 1 when an idle factory may queue a constructor now */
+/* THE GOVERNOR: 1 when an idle factory may queue a constructor now. THE RUSH's rush_first army units come before
+   every constructor, so the opening's and the share's counts both start past them */
 static int gov_cons(const IMPAI_DEC* d)
 {
     const IMPAI_PLAN* plan = d->in->plan;
-    const int64_t c = d->gov_c;
+    const int64_t c = d->gov_c, a = (int64_t)d->gov_a - plan->rush_first;
     if (!cons_room(d) || d->pos.pressed) return 0;                           /* the caps; THE PRESSURE      */
+    if (a < 0) return 0;                                                      /* THE RUSH                    */
     if (c < plan->cons_open) return 1;                                        /* THE OPENING                 */
-    return (int64_t)d->gov_a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1);   /* THE ARMY'S SHARE */
+    return a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1);    /* THE ARMY'S SHARE            */
 }
 
 /* THE GOVERNOR. Each idle factory, in THE ARMY ORDERS' walk (the plants offering a gated class in ascending A, then

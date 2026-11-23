@@ -20,9 +20,10 @@ What a player sees of ImpAI: the AI button, the levels, and how ImpAI behaves in
   - gives fewer orders a minute;
   - keeps fewer builders busy and fewer operations -- defences, raids, attacks -- going at once.
 - **One brain:** a level is a persona, a row of these limits, held as data. There is no separate easy code. The
-  rows and what each holds: [the brain](brain.html), *The plan and the personas*. Three test levers, never player
-  settings, set a seat's level (`tagpu_impai_level.on`), persona (`tagpu_impai_persona.on`) and response table
-  (`tagpu_impai_table.on`) for the bar's, the calibration's and the tuning's games; the recording keeps all three,
+  rows and what each holds: [the brain](brain.html), *The plan and the personas*. Four test levers, never player
+  settings, set a seat's level (`tagpu_impai_level.on`), style (`tagpu_impai_style.on`), persona
+  (`tagpu_impai_persona.on`) and response table (`tagpu_impai_table.on`) for the bar's, the styles', the
+  calibration's and the tuning's games; the recording keeps all four,
   so a replay plays what the game played.
 
 ## No cheating, in either direction

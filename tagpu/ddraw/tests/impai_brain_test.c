@@ -6076,6 +6076,17 @@ static void check_plan(void)
     EGAME_END ref, e;
     int t;
     s_quiet = 1;
+    /* THE STYLES: each row plays its own style; BASE's style rules are off; the seat's style is read bounded */
+    for (t = 0; t < IMPAI_STYLES; t++) {
+        const IMPAI_PLAN* r = &IMPAI_PLANS[t];
+        CHECK(r->style == t && r->raid_min >= 1 && r->cons_open <= r->cons_max && r->army_per_cons >= 1,
+              "style row %d: its own style, raid_min >= 1, the governor's bounds", t);
+    }
+    CHECK(!p->rush_t && !p->rush_first && !p->rush_scouts && p->raid_min == 3, "BASE plays no rush, raids of 3");
+    mil.style = 0xFF;
+    CHECK(impai_plan_of(&mil) == p && impai_plan_of(NULL) == p, "a style past IMPAI_STYLES plays BASE's row");
+    mil.style = IMPAI_STYLE_RUSH;
+    CHECK(impai_plan_of(&mil) == &IMPAI_PLANS[IMPAI_STYLE_RUSH], "the seat's style picks its row");
     ref = economy_game("Comet Catcher, no military", 0, 324 - EGAME_DX, 35);
     impai_mil_reset(&mil, IMPAI_LV_HARD, &IMPAI_PERSONAS[IMPAI_LV_HARD], &IMPAI_TABLE_DEFAULT, 0);
     mil.naval = 0;              /* the economy game runs no military; its dry world's judgement is 0 */

@@ -115,7 +115,9 @@ economy's anchor and the job table, whose `IMPAI_JOB_SQUAD` jobs name each army 
   (`<seat>=easy|normal|hard`); the persona the level's row of `IMPAI_PERSONAS` or the test lever
   `tagpu_impai_persona.on`'s (*The persona*); the table `IMPAI_TABLE_DEFAULT` or the file the test lever
   `tagpu_impai_table.on` names (`<seat>=<file>` in the game folder, read at attach, checked by
-  `impai_table_load`). It logs `impai: level seat=<i> level=<name> from=lever|difficulty`, `impai: persona
+  `impai_table_load`); the style `IMPAI_STYLE_DEFAULT` or the test lever `tagpu_impai_style.on`'s
+(`<seat>=base|rush|eco`; [the brain](../impai/brain.html), *The styles*). It logs `impai: level seat=<i> level=<name> from=lever|difficulty`, `impai: style seat=<i>
+style=<name> from=default|lever`, `impai: persona
   seat=<i> level=<name> look=<eco>,<mil> react=<r> apm=<eco>/<burst>,<mil>/<burst> att=<eco>,<mil>
   from=level|lever` and `impai: table seat=<i> hash=<16 hex> from=lever|default`, and `impai: starts n=<n> <index>:<x>,<z>@<seated>...`, the level's start
   positions and the record seated at each (`WQ_START.seated`: 1 + the record, -1 empty, 0 any) as the `starts` op answers them (*The start positions*, [sim](../engine/sim.html)). Cleared at every

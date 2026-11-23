@@ -1518,11 +1518,13 @@ SIM_ROWS(s_mil, SIM_STATE, SIM_ID_PLAYER, s_mil_layout);
    `<seat>=<look_eco>,<look_mil>,<react>,<apm_eco>,<burst_eco>,<apm_mil>,<burst_mil>,<att_eco>,<att_mil>`, gives
    a seat that persona in place of its level's row, for the levels' calibration; tagpu_impai_table.on,
    `<seat>=<file>` comma-separated, the file a table with its FNV-1a 64 trailer (impai_table.h, THE FILE) in the
-   game's folder, for the tuning's tournaments. Never player settings. Each file's bytes are read here, at attach,
-   so a level reads no file. */
+   game's folder, for the tuning's tournaments; tagpu_impai_style.on, `<seat>=base|rush|eco` comma-separated, gives
+   a seat that style's plan row (impai.h, THE PLAN) in place of IMPAI_STYLE_DEFAULT, for the styles' games. Never
+   player settings. Each file's bytes are read here, at attach, so a level reads no file. */
 #define TABLE_PATH 128
 static struct {
     uint8_t  level[PLAYER_COUNT];             /* IMPAI_LV_* + 1, 0 when the lever names none for the seat     */
+    uint8_t  style[PLAYER_COUNT];             /* IMPAI_STYLE_* + 1, 0 when the style lever names none         */
     uint8_t  persona_set[PLAYER_COUNT];       /* 1 when the persona lever gives the seat persona[seat]        */
     IMPAI_PERSONA persona[PLAYER_COUNT];      /* each one impai_persona_ok accepted                           */
     uint16_t table_n[PLAYER_COUNT];           /* the file's bytes read, 0 when none                           */
@@ -1832,7 +1834,7 @@ static void impai_decide(int seat)
         in.reach = reach_view(&r) ? &r : NULL;
         impai_view_of(c.ta, (unsigned)seat, &v);
         in.view = &v;
-        in.plan = &IMPAI_PLAN_ROW;
+        in.plan = impai_plan_of(&s_mil[seat]);
         in.persona = seat_persona(seat);
         in.q = impai_exec_view(&xv, &q, &s_mil[seat].exec, in.persona, (uint32_t)q.ops->gametime(&q),
                                IMPAI_SRC_ECO, &s_react.n[seat]);
@@ -2182,7 +2184,7 @@ static void impai_play_end(const char* ta, unsigned now)
     for (i = 0; i < PLAYER_COUNT; i++) {
         const char* rec = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
         const uint16_t* k = s_play.count[i];
-        const IMPAI_PLAN* plan = &IMPAI_PLAN_ROW;
+        const IMPAI_PLAN* plan = impai_plan_of(&s_mil[i]);
         /* LIST_ITEM a pair: the longest, `,lartillery:` and ten digits, is 22 bytes, so every pair fits */
         char classes[IMPAI_KS * LIST_ITEM + 1], ftech[VALUE_TECHS * LIST_ITEM + 1];
         if (!s_play.decisions[i] && !s_play.refused[i]) continue;
@@ -2453,7 +2455,7 @@ static void impai_mil_turn(int seat)
         in.fc = &fc;
         in.fit = &impai_fitparams;
         in.brain = &s_brain[seat];
-        in.plan = &IMPAI_PLAN_ROW;
+        in.plan = impai_plan_of(&s_mil[seat]);
         in.persona = seat_persona(seat);
         in.q = impai_exec_view(&xv, &q, &s_mil[seat].exec, in.persona, (uint32_t)q.ops->gametime(&q),
                                IMPAI_SRC_MIL, &s_react.n[seat]);
@@ -2527,6 +2529,7 @@ static void impai_mil_turn(int seat)
 }
 
 static const char* const LEVEL_NAME[IMPAI_LVS] = { "easy", "normal", "hard" };
+static const char* const STYLE_NAME[IMPAI_STYLES] = { "base", "rush", "eco" };
 
 /* One persona lever line, `<seat>=` and nine unsigned integers comma-separated, into *out: 0, or -1 when the line
    is not of that form or a value passes 65535; a byte field past 255 is held at 255, which impai_persona_ok
@@ -2558,7 +2561,7 @@ static int persona_line(const char* p, IMPAI_PERSONA* out)
     return 0;
 }
 
-/* The three military levers' texts (s_milvr): each `<seat>=<value>` item, the seat one digit; an item not
+/* The four military levers' texts (s_milvr): each `<seat>=<value>` item, the seat one digit; an item not
    understood is logged and skipped, and so is a persona impai_persona_ok refuses. A table file is read whole
    here, up to one byte past its size so that a longer file is refused by size at the level init. */
 static void impai_mil_levers(void)
@@ -2576,6 +2579,17 @@ static void impai_mil_levers(void)
             }
             s_milvr.level[p[0] - '0'] = (uint8_t)(k + 1);
             tagpu_logf("impai: level lever: seat %c plays %s", p[0], LEVEL_NAME[k]);
+        }
+    if ((n = tagpu_sim_lever_read("tagpu_impai_style.on", t, (int)sizeof t)) > 0)
+        for (p = strtok(t, ", \r\n\t"); p; p = strtok(NULL, ", \r\n\t")) {
+            unsigned k;
+            for (k = 0; k < IMPAI_STYLES && !(p[0] >= '0' && p[0] <= '9' && p[1] == '=' && !lstrcmpiA(p + 2, STYLE_NAME[k])); k++) {}
+            if (k == IMPAI_STYLES) {
+                tagpu_logf("impai: tagpu_impai_style.on: `%s` not understood (<seat>=base|rush|eco)", p);
+                continue;
+            }
+            s_milvr.style[p[0] - '0'] = (uint8_t)(k + 1);
+            tagpu_logf("impai: style lever: seat %c plays %s", p[0], STYLE_NAME[k]);
         }
     if ((n = tagpu_sim_lever_read("tagpu_impai_persona.on", t, (int)sizeof t)) > 0)
         for (p = strtok(t, "\r\n"); p; p = strtok(NULL, "\r\n")) {
@@ -2612,7 +2626,8 @@ static void impai_mil_levers(void)
 
 /* A live seat's military at the level init (tagpu_impai_level_init) or a takeover's fresh seat
    (tagpu_impai_takeover): its level from the level lever, else impai_seats_level -- Hard in a network game,
-   else Difficulty main+0x37EEE (any other value plays Normal, and says so); its persona from the persona lever,
+   else Difficulty main+0x37EEE (any other value plays Normal, and says so); its style from the style lever, else
+   IMPAI_STYLE_DEFAULT; its persona from the persona lever,
    else its level's row of IMPAI_PERSONAS; its table from the table lever's file when it loads (impai_table_load
    bounds it, and refuses it whole), else IMPAI_TABLE_DEFAULT. Each says what it chose in one line, the persona's
    as `impai: persona seat= level= look= react= apm= att= from=` and the table's as `impai: table seat= hash=
@@ -2648,8 +2663,11 @@ static void impai_mil_init(const char* ta, unsigned seat)
         }
     }
     impai_mil_reset(&s_mil[seat], (unsigned)level, persona, &table, lever);
+    if (s_milvr.style[seat]) s_mil[seat].style = (uint8_t)(s_milvr.style[seat] - 1);
     tagpu_logf("impai: level seat=%u level=%s from=%s", seat, LEVEL_NAME[s_mil[seat].level],
                s_milvr.level[seat] ? "lever" : "difficulty");
+    tagpu_logf("impai: style seat=%u style=%s from=%s", seat, STYLE_NAME[impai_plan_of(&s_mil[seat])->style],
+               s_milvr.style[seat] ? "lever" : "default");
     p = seat_persona((int)seat);
     tagpu_logf("impai: persona seat=%u level=%s look=%u,%u react=%u apm=%u/%u,%u/%u att=%u,%u from=%s", seat,
                LEVEL_NAME[s_mil[seat].level], p->look_eco, p->look_mil, p->react, p->apm_eco, p->burst_eco,

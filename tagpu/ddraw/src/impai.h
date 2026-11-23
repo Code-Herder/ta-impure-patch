@@ -527,10 +527,20 @@ _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_t
                offsetof(IMPAI_BRAIN, open_stall_over) + 2 == offsetof(IMPAI_BRAIN, wfail),
                "root_turn follows opened, and the opening's two bytes lie in the padding before wfail");
 
-/* THE PLAN: every constant a decision decides by, what it limits beside it. One row, IMPAI_PLAN_ROW
-   (impai_brain.c), which every level plays: a level changes how the decisions are carried out, its persona
-   (IMPAI_PERSONA below), never what they decide. */
+/* THE PLAN: every constant a decision decides by, what it limits beside it. One row a STYLE, IMPAI_PLANS
+   (impai_brain.c), the seat's style choosing it (IMPAI_MIL.style, impai_plan_of); every level plays its style's
+   row: a level changes how the decisions are carried out, its persona (IMPAI_PERSONA below), never what they
+   decide. A style is the game a seat sets out to play (research/notes/impai/brain.md, The styles):
+   - BASE, the plan every other rule was tuned on;
+   - RUSH, the raider: its first plant makes fast raiders before any constructor, and they raid the enemy's
+     extractors from the first minutes (impai_econ.c, THE RUSH; impai_mil.c, THE RUSH'S RAIDS);
+   - ECO, the builder: more energy before its first plant and a third plant, so its economy outgrows the others'. */
 enum { IMPAI_LV_EASY, IMPAI_LV_NORMAL, IMPAI_LV_HARD, IMPAI_LVS };
+enum { IMPAI_STYLE_BASE, IMPAI_STYLE_RUSH, IMPAI_STYLE_ECO, IMPAI_STYLES };
+/* the style a seat takes at its reset (impai_mil_reset) */
+#ifndef IMPAI_STYLE_DEFAULT
+#define IMPAI_STYLE_DEFAULT IMPAI_STYLE_BASE
+#endif
 typedef struct IMPAI_PLAN {
     uint8_t  open_mex, open_energy;  /* the first factory once this many extractors and energy buildings..  */
     uint16_t open_t;            /* ...or from this GameTime                                               */
@@ -584,9 +594,20 @@ typedef struct IMPAI_PLAN {
     float    def_v;             /* the pressing value for each ground defence past the first              */
     uint8_t  sensor_max;        /* sensor structures the seat stands at most, built, framed or ordered
                                    (impai_econ.c, THE SENSORS)                                             */
+    /* the style's (THE PLAN); BASE's row holds each at the value that leaves its rule as it was */
+    uint8_t  style;             /* the IMPAI_STYLE_* this row plays                                        */
+    uint8_t  raid_min;          /* a raid's least members (impai_mil.c, raid)                              */
+    uint8_t  rush_first;        /* army units the factories make before their first constructor (impai_econ.c,
+                                   THE RUSH)                                                               */
+    uint16_t rush_t;            /* GameTime until which the factories make the rush type first and the raids
+                                   chain (THE RUSH, THE RUSH'S RAIDS); 0 none                               */
+    uint16_t rush_scout_px;     /* THE RUSH'S TYPE: past this from the anchor to the nearest foe start, the
+                                   first rush_scouts army units are the armed scout; the raider otherwise    */
+    uint8_t  rush_scouts;
 } IMPAI_PLAN;
 #define IMPAI_SENSORS 16        /* the buildings with a sensor a decision places for its coverage test     */
-extern const IMPAI_PLAN IMPAI_PLAN_ROW;
+extern const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES];
+#define IMPAI_PLAN_ROW (IMPAI_PLANS[IMPAI_STYLE_BASE])
 #define IMPAI_MIL_ROOTS_MAX 48          /* the plan's mil_roots at most: impai_mil_decide refuses a plan past it */
 
 /* THE PERSONA: how a level carries out the plan's decisions (impai_react.c), one row a level in IMPAI_PERSONAS,
@@ -902,13 +923,21 @@ typedef struct IMPAI_MIL {
        stamp counts only while the estimate stays in sweep cell eyed_cell --, 0 never. Recorded data: a stamp past
        now reads as never */
     uint16_t      eyed[IMPAI_AREAS];
-    uint8_t       eyed_cell, eyed_pad;
+    uint8_t       eyed_cell;
+    /* THE STYLE (THE PLAN): the seat's IMPAI_STYLE_*, set at its reset and kept for its life, so a replay or a
+       takeover plays the row the game played. Recorded data: read only through impai_plan_of, which bounds it */
+    uint8_t       style;
     /* THE WATER HELD (impai_mil.c, sea_held): the most enemy sea army value seen at once, sea_held, held for
        IMPAI_SEA_HOLD ticks after the seat last saw that much or more, at sea_held_t; recorded data, a value not
        finite or below 0 or a tick past now let go where it is read (impai_econ.c, THE AIR PLANT FOR THE BLIND) */
     float         sea_held;
     uint32_t      sea_held_t;
 } IMPAI_MIL;
+/* the plan row the seat plays (THE STYLE): its style's, BASE's for a style past IMPAI_STYLES or no record */
+static inline const IMPAI_PLAN* impai_plan_of(const IMPAI_MIL* m)
+{
+    return &IMPAI_PLANS[m && m->style < IMPAI_STYLES ? m->style : IMPAI_STYLE_BASE];
+}
 /* THE ISLAND's byte is the one unreached[] was aligned past, so the record's size and every later field's offset
    are the ones recordings made before it hold */
 _Static_assert(offsetof(IMPAI_MIL, island) + 1 == offsetof(IMPAI_MIL, unreached),

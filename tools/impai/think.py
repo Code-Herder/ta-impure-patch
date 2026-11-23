@@ -707,7 +707,7 @@ def packed(prefix: str, items: list) -> list:
 
 
 def is_pad(name: str) -> bool:
-    """A member the header names as padding: `pad`, `pad2`, `eyed_pad`."""
+    """A member the header names as padding: `pad`, `pad2`."""
     last = name.rsplit(".", 1)[-1]
     return last.startswith("pad") or last.endswith("_pad")
 

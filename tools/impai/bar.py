@@ -405,7 +405,7 @@ SECOND = re.compile(r"impai: second seat=(\d+) gametime=(\d+) naval=(-?\d+) chos
 PASS_TICKS = 30                         # an economy pass: the income a pass is what is produced in 30 ticks
 FIRST_BONUS = 31                        # the first economy pass an income-lever bonus reaches (tagpu_income.c)
 STALL_WINDOW, STALL_FROM = 3600, 1800
-LEVER_LEVEL, LEVER_TABLE = "tagpu_impai_level.on", "tagpu_impai_table.on"
+LEVER_LEVEL, LEVER_TABLE, LEVER_STYLE = "tagpu_impai_level.on", "tagpu_impai_table.on", "tagpu_impai_style.on"
 # the pause a hold waits for: at its T, or earlier by a seat's units clause; or its T not taken
 PAUSED = r"pause: (?:paused at GameTime (\d+)(?: \(units of seat \d+ <= \d+\))?\s*$|at {T} not taken.*)"
 VULKAN = "vulkan"                       # the default renderer's name in a result
@@ -454,7 +454,7 @@ def game_kept(out: Path, game: dict, gpu: bool, draw: bool = False):
     SETUP; none for the base game) to the same cap, on the same renderer at the same pacing (a result that names
     none was drawn), from the same seed (THE SEED; none for a game that names none), each seat with the table it is
     to play (a seat's table_hash, where the spec names one), on the persona row and the tune lever's constants it
-    is to play (none for none)."""
+    is to play, in the style it is to play (none for none)."""
     p = Path(out) / f"{game['id']}.json"
     try:
         r = json.loads(p.read_text())
@@ -474,7 +474,7 @@ def game_kept(out: Path, game: dict, gpu: bool, draw: bool = False):
         want = game["seats"][s].get("table_hash")
         if want and (r.get("tables") or {}).get(s) != want:
             return None
-        for key in ("persona", "income", "tune"):
+        for key in ("persona", "income", "tune", "style"):
             if game["seats"][s].get(key) != ((r.get("seats") or {}).get(s) or {}).get(key):
                 return None
     return r
@@ -1274,6 +1274,9 @@ class Lane:
         self.lever(LEVER_LEVEL, levels)
         self.lever(LEVER_TABLE, tables)
         self.lever(level_lever.PERSONA_LEVER, persona)
+        # a seat's style (impai.h, THE PLAN), for the styles' games: the style lever, `<seat>=base|rush|eco`
+        self.lever(LEVER_STYLE, [f"{seat[s]}={game['seats'][s]['style']}" for s in ("A", "B")
+                                 if game["seats"][s]["ai"] == "impai" and game["seats"][s].get("style")])
         income = {s: game["seats"][s]["income"] for s in ("A", "B") if game["seats"][s].get("income")}
         self.lever(level_lever.INCOME_LEVER, [f"{seat[s]}={m:.3f}" for s, m in income.items()])
         tune = {s: game["seats"][s]["tune"] for s in ("A", "B")

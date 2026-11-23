@@ -1482,12 +1482,13 @@ up to 16 x `fail_t`.
 
 ## The plan and the personas
 
-Every level plays one plan, `IMPAI_PLAN_ROW` (`impai_brain.c`), which decides the same way at Easy as at Hard; a
-level changes only how its decisions are carried out, its **persona** (`IMPAI_PERSONAS`, `impai_react.c`) -- the
+Every level plays its seat's **style**'s plan row (`IMPAI_PLANS`, `impai_brain.c`; *The styles* below), which
+decides the same way at Easy as at Hard; a level changes only how its decisions are carried out, its **persona** (`IMPAI_PERSONAS`, `impai_react.c`) -- the
 owner's decision of 2026-11-14, after Nanolathe's Modern AI, MIT-licensed, whose persona, host and executor the
-model follows (`internal/aikit/persona.go`, `host.go`, `cmd.go`; no code taken). The plan is A1b's economy with
-the governor's fields, and the military's Hard row; nothing in it is noised, and the predictor's margins and the
-economy's ratios are the plan's own numbers.
+model follows (`internal/aikit/persona.go`, `host.go`, `cmd.go`; no code taken). BASE's row, `IMPAI_PLAN_ROW`, is A1b's economy
+with the governor's fields, and the military's Hard row; nothing in it is noised, and the predictor's margins and
+the economy's ratios are the plan's own numbers. The table below is BASE's; the other styles differ only in the
+fields *The styles* names.
 
 | plan field | value | plan field | value |
 |---|---|---|---|
@@ -1502,6 +1503,64 @@ economy's ratios are the plan's own numbers.
 
 Every member attacks the focus where it reaches it (*The military*, step 5), up to two raids go at once, and the
 tech-up's threshold is the table's `tech_m` (A3's, tuned with the rest of the table).
+
+### The styles
+
+A style is the game a seat sets out to play: one plan row each, `IMPAI_STYLE_BASE`, `_RUSH` and `_ECO`, the
+seat's in `IMPAI_MIL.style` (a byte of the record that was padding, so the record's size and every later offset
+are unchanged), set at its reset to `IMPAI_STYLE_DEFAULT` (BASE unless the build defines it) or by the test lever
+`tagpu_impai_style.on` (`<seat>=base|rush|eco`), and read only through `impai_plan_of`, which plays BASE for a
+byte past the styles. The rows share every field but these:
+
+| field | BASE | RUSH | ECO | what it moves |
+|---|---|---|---|---|
+| `open_mex`, `open_energy` | 2, 2 | 2, 2 | 2, 3 | the opening before the first plant |
+| `factory_max`, `factory_per_m` | 2, 8 | 2, 8 | 3, 8 | the plants |
+| `cons_open`, `army_per_cons` | 1, 2 | 1, 3 | 1, 2 | the governor's constructors |
+| `raid_min` | 3 | 3 | 3 | a raid's least members (`impai_mil.c`, raid) |
+| `rush_first` | 0 | 6 | 0 | army units before the first constructor (`gov_cons`) |
+| `rush_t` | 0 | 13 500 | 0 | GameTime THE RUSH and THE RUSH'S RAIDS hold to |
+| `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | 0, 0 | armed scouts first where the foe start lies past the distance |
+
+BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simulator's games of this tree against
+5240f78c, 24 of 24 comparable games byte-identical.
+
+- **RUSH, the raider** (`impai_econ.c`, THE RUSH; `impai_mil.c`, THE RUSH'S RAIDS). Until `rush_t` an idle factory
+  buys the fastest armed raider-class type on its menu (a Flash, an Instigator) ahead of the table's buy, and the
+  first constructor waits for six of them; with `rush_scouts` above 0 and the nearest foe start past
+  `rush_scout_px`, the first that many are the armed scout class (a Jeffy, a Weasel). The raids take every raider
+  and armed scout of the FORM squad as one pack at its slowest member's pace; a target is an extractor or energy
+  building at least 768 px from every enemy commander the seat has seen; the second raid's target lies at least
+  1 024 px from the first's while one does (two directions); with no target known a raid goes to the flank point,
+  the enemy base's estimate moved 768 px across the line from the anchor; and a raid chains -- its target gone,
+  its point reached or its prediction lost, it takes the next target from where it stands, falling back only with
+  none. Past `rush_t` the raid is BASE's.
+- **ECO, the builder.** Three energy buildings before the first plant and a third plant; its constructors follow
+  BASE's pacing.
+
+**How they were judged** (MEASURED 2026-11-23, the coarse simulator, `versus` with both seat orders, on Comet
+Catcher, Painted Desert, Wretched Ridges and Full Moon, ARM against CORE both ways, 8 seeds: 128 games a line; the
+early judge's figures at GameTime 9 000, five minutes):
+
+| a against b | wins a / b | value share at 15 000 (pairs a better / b better) | at 30 000 |
+|---|---|---|---|
+| RUSH against BASE | 50 / 0 | +0.172 (56 / 8) | -- |
+| RUSH with 2 Jeffies first against BASE | 36 / 0 | +0.137 (51 / 13) | -- |
+| RUSH with 3 Jeffies first against BASE | 37 / 0 | +0.139 (55 / 9) | -- |
+| ECO against BASE | 16 / 5 | 0.000 (29 / 35) | +0.032 (49 / 14) |
+| ECO against RUSH | 3 / 43 | −0.143 (15 / 49) | −0.294 (26 / 37) |
+
+At five minutes the rush has killed 3.3 of BASE's extractors on Full Moon and 1.1 on Comet Catcher for none of
+its own; ECO stands 5.3 extractors against BASE's 4.9 at five minutes, 14.0 against 12.5 at ten and 18.7 against
+16.9 at fifteen. The Jeffies-first rush is weaker than the Flash rush on every map, Comet Catcher's 7 800 px
+included, so RUSH's row holds `rush_scouts` 0. Rows tried and not kept: a raid of two, the first constructor after
+three units, a rush to 18 000, a commander keep of 1 100 px, four extractors before ECO's first plant (its
+commander walked to a far fourth patch and its plant came at 4 723), ECO's army held home to 9 000, and ECO's base
+threats widened to 3 072 and 4 096 px (no game changed).
+
+**What the styles do not yet do.** ECO loses to RUSH as BASE does: nothing in it answers a raid on an outlying
+extractor before the raiders reach the base box. The judge is the coarse simulator; the engine games of the styles
+are the check of it.
 
 **The persona** (`IMPAI_PERSONA`, 16 bytes) is the seat's, recorded in its `IMPAI_MIL` so a replay and a takeover
 carry the decisions out as the game did:
@@ -1566,7 +1625,8 @@ is the game the plan plays with every order given at once.
   the map (`wq_cmd_formed`), and every entry is bound to its actor's incarnation and, when it names one, its
   target's -- a radar-only target's included, whose birth the entry keeps and no decision reads.
 
-The persona lever `tagpu_impai_persona.on` gives a seat a persona in place of its level's row, for the
-calibration; `tools/impai/level_lever.py --persona` writes it. Each seat's init logs `impai: persona seat= level=
+The style lever `tagpu_impai_style.on` gives a seat a style (*The styles*), and its init logs `impai: style seat=
+style=base|rush|eco from=default|lever`. The persona lever `tagpu_impai_persona.on` gives a seat a persona in place
+of its level's row, for the calibration; `tools/impai/level_lever.py --persona` writes it. Each seat's init logs `impai: persona seat= level=
 look= react= apm= att= from=level|lever`, and a limited seat's pulse an `impai: react` line ([ImpAI in the
 engine](../modules/impai.html), *The persona*).

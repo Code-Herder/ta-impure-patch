@@ -28,7 +28,6 @@ SIM_FEATURE(impai_mil_decide, SIM_PUPPET_OWNER, "impai-fight stock-impai-fight i
 #define SPREAD_PX    64         /* members travel to a 5 x 5 grid of points this far apart                  */
 #define HEAD_NEAR_PX 128        /* a member already moving within this of its point gets no new order       */
 #define SAFE_TICKS   300        /* the commander is the military's this long after a move to safety         */
-#define RAID_MIN     3          /* a raid squad's least members [hand-written: the bar's to move]           */
 #define RAID_MAX     6
 #define SCOUT_LEGS   3
 #define TARGETS      32         /* the seen enemies of a contact a fighting squad chooses among             */
@@ -2888,16 +2887,156 @@ static int mil_maps(MDEC* d)
     return d->maps_built > 0;
 }
 
-/* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of the
-   fastest type of a land FORM squad but its scouts, at least RAID_MIN, go for the seen or remembered enemy
-   extractor or energy building of least threat on its cell of the ground threat map (ties to the nearer, then the
-   lower slot) that the first listed unit of the type reaches (unit_reaches) */
+/* THE RUSH'S RAIDS (the RUSH style, impai.h THE PLAN), while GameTime is below the plan's rush_t (rush_on):
+   - the raid takes every raider and armed scout of the land FORM squad, one pack of the types THE RUSH buys
+     (impai_econ.c), moving at its slowest member's pace;
+   - a target lies at least RUSH_COM_KEEP_PX from every enemy commander the seat's picture holds -- the raiders kill
+     what cannot fight back and leave the commander, whose gun and D-gun end a raid of light units;
+   - TWO DIRECTIONS: the second raid squad's target lies at least RUSH_SPLIT_PX from the first's while one such
+     target is known, so the defence answers two places at once;
+   - THE FLANK: with no target known, the raid goes to THE FLANK POINT, the enemy base's estimate moved RUSH_FLANK_PX
+     across the line from the anchor -- the side away from the other raid's point --, past the extractors round
+     the base, which it then sees;
+   - THE CHAIN: a raid whose target is gone or whose point is reached with none takes the next target from where
+     it stands (raid_next), and one that loses its prediction takes a target RUSH_COM_KEEP_PX away from the
+     contact it lost to, falling back only with none (tasks). Each target is one become, which starts the task's
+     lifetime again, so a chain ends at rush_t, at a retreat, or with nothing left to take.
+   Past rush_t and in every other style the raid is BASE's: no scouts, no keep, one target, home after it. */
+#define RUSH_COM_KEEP_PX 768        /* [hand-written: the early judge's to move] */
+#define RUSH_SPLIT_PX    1024
+#define RUSH_FLANK_PX    768
+
+static int rush_on(const MDEC* d) { return d->plan->rush_t && d->now < d->plan->rush_t; }
+
+/* 1 when (x, z) lies within `keep` px of an enemy commander the seat's picture holds */
+static int near_foe_commander(const MDEC* d, int32_t x, int32_t z, uint32_t keep)
+{
+    int k;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* e = &d->en[k];
+        if (e->mobile && e->type != WQ_NONE && e->type < d->in->nti &&
+            d->in->ti[e->type].cat == IMPAI_C_COMMANDER && dist(e->x, e->z, x, z) <= keep)
+            return 1;
+    }
+    return 0;
+}
+
+/* the point of a RAID squad other than s into (*ox, *oz): 1, or 0 with none */
+static int other_raid(const MDEC* d, int s, int32_t* ox, int32_t* oz)
+{
+    int k;
+    for (k = 0; k < IMPAI_SQUADS; k++)
+        if (k != s && d->st->sq[k].task == IMPAI_SQ_RAID) {
+            *ox = d->st->sq[k].tx * 32 + 16;
+            *oz = d->st->sq[k].tz * 32 + 16;
+            return 1;
+        }
+    return 0;
+}
+
+/* THE RAID'S TARGET for squad s (or the squad it is formed from) whose raiders are of `type`, the first standing
+   at (ux, uz), measured from (fx, fz): the seen or remembered enemy extractor or energy building of least threat
+   on its cell of the ground threat map (ties to the nearer to (fx, fz), then the lower index) that the unit
+   reaches (unit_reaches); under THE RUSH'S RAIDS none within RUSH_COM_KEEP_PX of an enemy commander or of
+   (avx, avz) when `avoid`, and the second raid's split while it leaves one. Its enemy index, -1 none */
+static int raid_pick(MDEC* d, int s, uint16_t type, int32_t ux, int32_t uz, int32_t fx, int32_t fz, int avoid,
+                     int32_t avx, int32_t avz)
+{
+    const int rush = rush_on(d);
+    int32_t ox = 0, oz = 0;
+    const int split = rush && other_raid(d, s, &ox, &oz);
+    int pass, k, best = -1;
+    uint32_t best_threat = 0;
+    for (pass = split ? 0 : 1; pass < 2 && best < 0; pass++)
+        for (k = 0; k < d->nen; k++) {
+            const MENEMY* e = &d->en[k];
+            int cx, cz;
+            uint32_t th;
+            if (e->mobile || e->type == WQ_NONE) continue;
+            if (d->in->ti[e->type].cat != IMPAI_C_MEX && d->in->ti[e->type].cat != IMPAI_C_ENERGY &&
+                d->in->ti[e->type].cat != IMPAI_C_GEO)
+                continue;
+            if (rush && (near_foe_commander(d, e->x, e->z, RUSH_COM_KEEP_PX) ||
+                         (avoid && dist(e->x, e->z, avx, avz) <= RUSH_COM_KEEP_PX) ||
+                         (!pass && dist(e->x, e->z, ox, oz) < RUSH_SPLIT_PX)))
+                continue;
+            if (!unit_reaches(d, type, ux, uz, e->x, e->z)) continue;
+            cx = e->x / IMPAI_CELL_PX;
+            cz = e->z / IMPAI_CELL_PX;
+            th = cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
+            if (best < 0 || th < best_threat ||
+                (th == best_threat && dist(e->x, e->z, fx, fz) < dist(d->en[best].x, d->en[best].z, fx, fz))) {
+                best = k;
+                best_threat = th;
+            }
+        }
+    return best;
+}
+
+/* THE FLANK POINT for squad s, raiders of `type` with the first at (ux, uz): the estimate moved RUSH_FLANK_PX
+   across the line from the anchor, on the side away from (avx, avz) -- the other raid's point, or the squad's own
+   when it re-flanks --, else the other side; the first the unit reaches, into (*x, *z): 1, or 0 for none */
+static int raid_flank(MDEC* d, uint16_t type, int32_t ux, int32_t uz, int avoid, int32_t avx, int32_t avz,
+                      int32_t* x, int32_t* z)
+{
+    const IMPAI_MIL* st = d->st;
+    int64_t ex, ez, dx, dz, len, cross;
+    int side, pass;
+    if (st->ebx == IMPAI_NO_ANCHOR) return 0;
+    ex = st->ebx * 32 + 16;
+    ez = st->ebz * 32 + 16;
+    dx = ex - d->ax;
+    dz = ez - d->az;
+    if (!(len = dist(d->ax, d->az, (int32_t)ex, (int32_t)ez))) return 0;
+    cross = avoid ? dx * (avz - d->az) - dz * (avx - d->ax) : 0;
+    side = cross > 0 ? -1 : 1;
+    for (pass = 0; pass < 2; pass++, side = -side) {
+        const int32_t px = (int32_t)(ex - side * dz * RUSH_FLANK_PX / len);
+        const int32_t pz = (int32_t)(ez + side * dx * RUSH_FLANK_PX / len);
+        if (px >= 0 && pz >= 0 && unit_reaches(d, type, ux, uz, px, pz)) {
+            *x = px;
+            *z = pz;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* THE CHAIN (THE RUSH'S RAIDS): RAID squad s takes its next target from where it stands -- a target by raid_pick,
+   avoiding (avx, avz) when `avoid`, else THE FLANK POINT away from its own point --, by become: 1, or 0 with none,
+   the squad unchanged */
+static int raid_next(MDEC* d, int s, int avoid, int32_t avx, int32_t avz)
+{
+    IMPAI_SQUAD* q = &d->st->sq[s];
+    int k, e;
+    int32_t x, z;
+    for (k = 0; k < d->narmy && d->army[k].sq != s; k++) {}
+    if (k == d->narmy || !mil_maps(d)) return 0;
+    e = raid_pick(d, s, d->army[k].type, d->army[k].x, d->army[k].z, d->sq[s].x, d->sq[s].z, avoid, avx, avz);
+    if (e >= 0) return become(d, s, IMPAI_SQ_RAID, d->en[e].x, d->en[e].z, d->en[e].slot) == s;
+    if (!raid_flank(d, d->army[k].type, d->army[k].x, d->army[k].z, 1, q->tx * 32 + 16, q->tz * 32 + 16, &x, &z))
+        return 0;
+    return become(d, s, IMPAI_SQ_RAID, x, z, (uint16_t)WQ_NONE) == s;
+}
+
+/* 1 when army unit k of FORM squad `form` raids: of the type `fast`, or under THE RUSH'S RAIDS (`rush`) of the
+   raider or the scout class */
+static int raider_of(const MDEC* d, int k, int form, uint16_t fast, int rush)
+{
+    const MUNIT* u = &d->army[k];
+    if (u->sq != form) return 0;
+    return rush ? u->klass == IMPAI_K_LRAIDER || u->klass == IMPAI_K_LSCOUT : u->type == fast;
+}
+
+/* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of the fastest type of a land FORM
+   squad but its scouts (THE RUSH'S RAIDS: with them), at least the plan's raid_min, go for THE RAID'S TARGET
+   (raid_pick) from the FORM squad's centroid, or under THE RUSH'S RAIDS with none known for THE FLANK POINT */
 static void raid(MDEC* d)
 {
     int k, raids = 0, form = -1, best = -1, s, n = 0, first = -1;
-    uint32_t best_threat = 0;
+    const int rush = rush_on(d);
     uint16_t fast = 0;
-    int32_t fast_speed = 0;
+    int32_t fast_speed = 0, x = 0, z = 0, ox = 0, oz = 0;
     for (k = 0; k < IMPAI_SQUADS; k++) {
         raids += d->st->sq[k].task == IMPAI_SQ_RAID;
         if (d->st->sq[k].task == IMPAI_SQ_FORM && d->st->sq[k].layer == TASIM_LAYER_LAND) form = k;
@@ -2910,39 +3049,28 @@ static void raid(MDEC* d)
             fast = d->army[k].type;
         }
     for (k = 0; k < d->narmy; k++)
-        if (d->army[k].sq == form && d->army[k].type == fast) {
-            if (first < 0) first = k;
+        if (raider_of(d, k, form, fast, rush)) {
+            if (first < 0 || d->army[k].speed < d->army[first].speed) first = k;
             n++;
         }
-    if (n < RAID_MIN || !mil_maps(d)) return;
-    for (k = 0; k < d->nen; k++) {
-        const MENEMY* e = &d->en[k];
-        int cx, cz;
-        uint32_t th;
-        if (e->mobile || e->type == WQ_NONE) continue;
-        if (d->in->ti[e->type].cat != IMPAI_C_MEX && d->in->ti[e->type].cat != IMPAI_C_ENERGY &&
-            d->in->ti[e->type].cat != IMPAI_C_GEO)
-            continue;
-        if (!unit_reaches(d, fast, d->army[first].x, d->army[first].z, e->x, e->z)) continue;
-        cx = e->x / IMPAI_CELL_PX;
-        cz = e->z / IMPAI_CELL_PX;
-        th = cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
-        if (best < 0 || th < best_threat ||
-            (th == best_threat && dist(e->x, e->z, d->sq[form].x, d->sq[form].z) <
-                                  dist(d->en[best].x, d->en[best].z, d->sq[form].x, d->sq[form].z))) {
-            best = k;
-            best_threat = th;
-        }
-    }
-    if (best < 0) return;
+    if (first >= 0) fast = d->army[first].type;
+    if (n < (int)d->plan->raid_min || !mil_maps(d)) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
+    best = raid_pick(d, s, fast, d->army[first].x, d->army[first].z, d->sq[form].x, d->sq[form].z, 0, 0, 0);
+    if (best >= 0) {
+        x = d->en[best].x;
+        z = d->en[best].z;
+    } else if (!rush || !raid_flank(d, fast, d->army[first].x, d->army[first].z, other_raid(d, s, &ox, &oz), ox, oz,
+                                    &x, &z)) {
+        return;
+    }
     d->st->sq[s].layer = TASIM_LAYER_LAND;
     /* never leaves members in a squad that holds no task: THE ATTENTION was tested above, and any refusal ends
        the raid before a member joins */
-    if (become(d, s, IMPAI_SQ_RAID, d->en[best].x, d->en[best].z, d->en[best].slot) != s) return;
+    if (become(d, s, IMPAI_SQ_RAID, x, z, best >= 0 ? d->en[best].slot : (uint16_t)WQ_NONE) != s) return;
     for (k = 0, n = 0; k < d->narmy && n < RAID_MAX; k++)
-        if (d->army[k].sq == form && d->army[k].type == fast) {
+        if (raider_of(d, k, form, fast, rush)) {
             d->sq[form].n--;
             d->sq[form].value -= d->army[k].value;
             d->sq[form].sx -= d->army[k].x;
@@ -2953,7 +3081,7 @@ static void raid(MDEC* d)
             d->sq[s].sx += d->army[k].x;
             d->sq[s].sz += d->army[k].z;
             if (d->army[k].range > d->sq[s].range) d->sq[s].range = d->army[k].range;
-            d->sq[s].speed = d->army[k].speed;
+            if (!n || d->army[k].speed < d->sq[s].speed) d->sq[s].speed = d->army[k].speed;
             n++;
         }
     d->sq[s].x = (int32_t)(d->sq[s].sx / d->sq[s].n);
@@ -3572,8 +3700,11 @@ static void tasks(MDEC* d)
         if (q->task == IMPAI_SQ_RAID &&
             (task_over(d, s) || (q->target != WQ_NONE && !target_known(d, q->target)) ||
              (q->target == WQ_NONE && dist(d->sq[s].x, d->sq[s].z, q->tx * 32 + 16, q->tz * 32 + 16) <= ARRIVE_PX))) {
-            back_to_form(d, s);
-            continue;
+            /* THE CHAIN (THE RUSH'S RAIDS): a target gone or a point reached is the next target's start */
+            if (task_over(d, s) || !rush_on(d) || !raid_next(d, s, 0, 0, 0)) {
+                back_to_form(d, s);
+                continue;
+            }
         }
         for (c = 0; c < d->nct; c++) {
             const uint32_t x = to_contact(d, s, c);
@@ -3609,6 +3740,10 @@ static void tasks(MDEC* d)
                             &m) == 0 &&
                     m < plan->retreat_margin) {
                     lost(d);
+                    /* THE CHAIN (THE RUSH'S RAIDS): a raid that would lose goes for a target away from what beat
+                       its prediction, and falls back only with none */
+                    if (q->task == IMPAI_SQ_RAID && rush_on(d) && raid_next(d, s, 1, d->en[e].x, d->en[e].z))
+                        continue;
                     if (!retreat_home(d, s)) {
                         become(d, s, IMPAI_SQ_RETREAT, d->sq[s].x, d->sq[s].z, (uint16_t)WQ_NONE);
                         d->out->retreats++;
