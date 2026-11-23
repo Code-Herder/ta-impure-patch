@@ -20,6 +20,14 @@
 #include "impai_table.h"
 #include "tasim_snap.h"
 
+/* the plan a seat plays: its style's row on a brain that has styles (impai.h, THE PLAN), the one row on a brain from
+   before them, so a versus can still name such a brain */
+#ifdef IMPAI_STYLE_DEFAULT
+#define SEAT_PLAN(S) impai_plan_of(&(S)->mil)
+#else
+#define SEAT_PLAN(S) (&IMPAI_PLAN_ROW)
+#endif
+
 static int type_named(const TASIM_INSTALL* L, const char* unitname)
 {
     int i;
@@ -258,6 +266,7 @@ typedef struct {
     IMPAI_WHY_SEEN          why_seen;
     IMPAI_PLANTWALK_SEEN    walk_seen;
     CS_STATS                st;
+    unsigned                squads_t;       /* COARSE_SQUADS: the GameTime of the next squad lines */
 } SEAT;
 
 static const char* tname(const TASIM_INSTALL* L, int type)
@@ -383,7 +392,7 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
             in.scanned = S->sst.scanned;
             in.reach = &B->reach;
             in.view = &v;
-            in.plan = &IMPAI_PLAN_ROW;
+            in.plan = SEAT_PLAN(S);
             in.persona = persona;
             in.q = impai_exec_view(&xv, &q, &S->mil.exec, persona, now, IMPAI_SRC_ECO, &S->rc_n);
             in.acts = impai_exec_acts(&S->mil.exec, IMPAI_SRC_ECO, persona, now);
@@ -452,7 +461,7 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
             in.fc = &fc;
             in.fit = &impai_fitparams;
             in.brain = &S->brain;
-            in.plan = &IMPAI_PLAN_ROW;
+            in.plan = SEAT_PLAN(S);
             in.persona = persona;
             in.q = impai_exec_view(&xv, &q, &S->mil.exec, persona, now, IMPAI_SRC_MIL, &S->rc_n);
             in.acts = impai_exec_acts(&S->mil.exec, IMPAI_SRC_MIL, persona, now);
@@ -474,6 +483,17 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
                 if (S->log && out.lead != out.lead_was)
                     fprintf(S->log, "impai: lead seat=%d t=%u lead=%u own=%.0f enemy=%.0f\n", seat, now, out.lead,
                             (double)out.own_v, (double)out.enemy_v);
+                /* COARSE_SQUADS=N: every N ticks or more, each squad with members after the decision -- its task,
+                   members, point (px) and target slot -- on the seat's log */
+                if (S->log && getenv("COARSE_SQUADS") && now >= S->squads_t) {
+                    int k;
+                    S->squads_t = now + (unsigned)atoi(getenv("COARSE_SQUADS"));
+                    for (k = 0; k < IMPAI_SQUADS; k++)
+                        if (S->mil.sq[k].task != IMPAI_SQ_FREE && S->mil.sq[k].n)
+                            fprintf(S->log, "squad seat=%d t=%u sq=%d task=%u layer=%u n=%u to=%d,%d target=%u\n", seat,
+                                    now, k, S->mil.sq[k].task, S->mil.sq[k].layer, S->mil.sq[k].n,
+                                    S->mil.sq[k].tx * 32 + 16, S->mil.sq[k].tz * 32 + 16, S->mil.sq[k].target);
+                }
             } else
                 S->st.mil_refused++;
         }

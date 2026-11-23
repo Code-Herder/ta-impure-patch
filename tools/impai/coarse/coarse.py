@@ -1101,6 +1101,8 @@ def versus(a):
             if r.returncode != 0:
                 return job, None, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
             record_wall(g, a.decide, took)
+            if logs and r.stderr:
+                (out / f"{name}.err").write_text(r.stderr)
             run = json.loads(r.stdout)
             run.pop("events", None)
             run.pop("samples", None)
