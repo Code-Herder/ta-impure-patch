@@ -9957,6 +9957,279 @@ static int fix_particle_walk(void)
     return r;
 }
 
+/* THE SPEED A/B (scratch): each lever alternates its feature by 64-tick blocks of GameTime. */
+static unsigned char s_abUnit, s_abRect, s_abAtan;
+SIM_VAR(s_abUnit, SIM_INSTALL);
+SIM_VAR(s_abRect, SIM_INSTALL);
+SIM_VAR(s_abAtan, SIM_INSTALL);
+static unsigned int ab_block(void)
+{
+    return *(const unsigned int*)(*(const char* const*)0x00511DE8u + 0x38A47) >> 6;
+}
+
+/* the plot cells [x0, x1] x [z0, z1] of the feature grid main+0x14287 (0x0D bytes a cell, W x H at
+   main+0x14233 / +0x14237), clamped to the grid and to 32 rows of 8 lines: a hint over the rows a reader
+   is about to scan. It reads only the grid's three header words; the cells are prefetched, never read.
+   noipa: a function of prefetches alone is otherwise judged pure and its calls dropped. */
+__attribute__((target("sse"), noipa))
+static void plot_prefetch(const char* ta, int x0, int z0, int x1, int z1)
+{
+    const int w = *(const int*)(ta + 0x14233), h = *(const int*)(ta + 0x14237);
+    const char* grid = *(const char* const*)(ta + 0x14287);
+    int z;
+    if (x0 < 0) x0 = 0;
+    if (z0 < 0) z0 = 0;
+    if (x1 > w - 1) x1 = w - 1;
+    if (z1 > h - 1) z1 = h - 1;
+    if (!grid || x0 > x1 || z0 > z1) return;
+    if (z1 - z0 > 31) z1 = z0 + 31;
+    if (x1 - x0 > 39) x1 = x0 + 39;
+    for (z = z0; z <= z1; z++) {
+        const char* a = grid + 13 * (z * w + x0);
+        const char* e = grid + 13 * (z * w + x1) + 12;
+        for (; a < e; a += 64) __builtin_prefetch(a);
+        __builtin_prefetch(e);
+    }
+}
+
+SIM_FEATURE(unit_prefetch, SIM_PUPPET_INDEPENDENT, "battle");
+
+/* THE UNIT TICK'S FIRST READS, PREFETCHED [DISASSEMBLED]. The unit tick 0x48AD30 walks a player's
+   records from its first unit to *(player+0x6B) (ebp, loaded at 0x48ADA2 and not written in the loop),
+   0x118 bytes each (0x48AFD6), and for a live one (+0xA6 nonzero, 0x48ADB0) calls upkeep 0x437910 first
+   (0x48ADC4), then aiming, scripts, repair, the order run 0x43B7C0 (which reads the order object
+   *(unit+0x5C)), the movement pass 0x43DD20 (this = the mover *(unit+0), its vtable and +0x04/+0x08/+0x5C)
+   and the follow-up 0x48A870, whose terrain fit 0x48A490 reads the plot cells around the unit's cell
+   (x = word +0x6C, z = word +0x74, >> 4). The sampler put the first read of each of those at most of
+   those functions' time (2026-11-23, the 13 500-unit battle zoomed out).
+   The call at 0x48ADC4 goes through a stub that, before upkeep, prefetches the record UPF_RECORD units
+   ahead and, for the unit UPF_OBJECT ahead (whose record was prefetched UPF_RECORD - UPF_OBJECT turns
+   earlier), its mover's and order object's first two lines and the plot rows two cells around it.
+   THE BOUND: the only memory read is the records of the units in [this unit, ebp], the range the loop
+   itself walks; every value read from them is used only as a prefetch address. A prefetch writes nothing
+   and does not fault on any address, so upkeep and everything after it run as stock whatever the values.
+   The stub keeps every register and the flags. `prefetcht0` is SSE: installed only where the processor
+   reported SSE.
+   CLASS: local. */
+#define UPF_STRIDE 0x118u
+#define UPF_RECORD 4u
+#define UPF_OBJECT 2u
+
+__attribute__((target("sse"), force_align_arg_pointer))
+static void __cdecl unit_prefetch(unsigned int unit, unsigned int last)
+{
+    const unsigned int r = unit + UPF_RECORD * UPF_STRIDE, u = unit + UPF_OBJECT * UPF_STRIDE;
+    unsigned int mode = 2;
+    if (s_abUnit) {
+        mode = ab_block() % 3u;
+        if (!mode) return;
+    }
+    if (r <= last) {
+        const char* p = (const char*)(size_t)r;
+        __builtin_prefetch(p);
+        __builtin_prefetch(p + 64);
+        __builtin_prefetch(p + 128);
+        __builtin_prefetch(p + 192);
+        __builtin_prefetch(p + 256);
+        __builtin_prefetch(p + UPF_STRIDE - 1);
+    }
+    if (u <= last) {
+        const char* p = (const char*)(size_t)u;
+        const char* mover = *(const char* const*)p;
+        const char* order = *(const char* const*)(p + 0x5C);
+        if (!*(const unsigned short*)(p + 0xA6)) return;
+        if (mover) {
+            __builtin_prefetch(mover);
+            __builtin_prefetch(mover + 64);
+        }
+        if (order) {
+            __builtin_prefetch(order);
+            __builtin_prefetch(order + 64);
+        }
+        if (mode == 2) {
+            const int x = *(const short*)(p + 0x6C) >> 4, z = *(const short*)(p + 0x74) >> 4;
+            plot_prefetch(*(const char* const*)0x00511DE8u, x - 2, z - 2, x + 2, z + 2);
+        }
+    }
+}
+
+static int fix_unit_prefetch(int sse)
+{
+    FIXSITE site[1] = {
+        { 0x0048ADC4u, 5, { 0xE8, 0x47, 0xCB, 0xFA, 0xFF }, { 0 } },    /* call 0x437910 */
+    };
+    unsigned char* p;
+    if (!sse) return FIX_LIMITS;
+    if (!fix_match(site, 1)) return FIX_BYTES;
+    if (!(p = fix_code(24))) return FIX_STUB;
+    s_abUnit = (unsigned char)(tagpu_sim_lever("tagpu_ab_unitpf.on") != 0);
+    fix_branch(&site[0], 0xE8, p);
+    *p++ = 0x9C;                                                /* pushfd              */
+    *p++ = 0x60;                                                /* pushad              */
+    *p++ = 0x55;                                                /* push ebp: the last  */
+    *p++ = 0x56;                                                /* push esi: this unit */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)unit_prefetch); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x08;                      /* add esp,8           */
+    *p++ = 0x61;                                                /* popad               */
+    *p++ = 0x9D;                                                /* popfd               */
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x00437910u);              /* jmp upkeep          */
+    return fix_write(site, 1);
+}
+
+SIM_FEATURE(rect_prefetch, SIM_PUPPET_INDEPENDENT, "battle");
+
+/* THE BLOCKED RECTANGLE'S ROWS, PREFETCHED [DISASSEMBLED]. 0x47DFC0(class, x, z, w, h), stdcall, scans
+   the plot cells of [x, x+w) x [z, z+h) row by row (0x47E081..0x47E1CF), each row 13 * W bytes after the
+   last, so no hardware stream follows it, and the first read of each cell's def word +0x08 (0x47E081)
+   was its hot spot (2026-11-23). Its prologue goes through a stub that prefetches every row of the
+   rectangle and then runs the two stolen instructions.
+   THE BOUND: the stub reads its five arguments and the grid's three header words, nothing else; the
+   cells are prefetched, never read, so the scan, its answer and every write are stock's. The stub keeps
+   every register and the flags.
+   CLASS: local. */
+__attribute__((target("sse"), force_align_arg_pointer))
+static void __cdecl rect_prefetch(const int* entry)
+{
+    const int x = entry[2], z = entry[3], w = entry[4], h = entry[5];
+    if (s_abRect && !(ab_block() & 1u)) return;
+    if (w <= 0 || h <= 0) return;
+    plot_prefetch(*(const char* const*)0x00511DE8u, x, z, x + w - 1, z + h - 1);
+}
+
+static int fix_rect_prefetch(int sse)
+{
+    FIXSITE site[1] = {
+        { 0x0047DFC0u, 7, { 0x8B, 0x54, 0x24, 0x08, 0x83, 0xEC, 0x08 }, { 0 } },
+    };
+    unsigned char* p;
+    if (!sse) return FIX_LIMITS;
+    if (!fix_match(site, 1)) return FIX_BYTES;
+    if (!(p = fix_code(40))) return FIX_STUB;
+    s_abRect = (unsigned char)(tagpu_sim_lever("tagpu_ab_rectpf.on") != 0);
+    fix_branch(&site[0], 0xE9, p);
+    *p++ = 0x9C;                                                /* pushfd              */
+    *p++ = 0x60;                                                /* pushad              */
+    *p++ = 0x8D; *p++ = 0x44; *p++ = 0x24; *p++ = 0x24;         /* lea eax,[esp+0x24]  */
+    *p++ = 0x50;                                                /* push eax: entry esp */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)rect_prefetch); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;                      /* add esp,4           */
+    *p++ = 0x61;                                                /* popad               */
+    *p++ = 0x9D;                                                /* popfd               */
+    memcpy(p, site[0].was, 7); p += 7;                          /* the stolen prologue */
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x0047DFC7u);
+    return fix_write(site, 1);
+}
+
+SIM_FEATURE(atan_memo, SIM_PUPPET_INDEPENDENT, "battle");
+
+/* THE HEADING'S ARCTANGENT, REMEMBERED [DISASSEMBLED]. 0x4B715A(a, b), cdecl, is
+   fild a; fild b; fpatan; fmul qword [0x509EF0]; fistp [ebp+8]; mov eax,[ebp+8]: atan2 in the engine's
+   65536 units, its result also left in the caller's slot of `a`. It keeps every integer register but eax
+   and the flags. Its callers ask the same few pairs again and again: a builder's heading to its target
+   0x48A980, the terrain fit's bank and pitch 0x48A7AE/0x48A7D3, COB's ATAN getter, the ground step.
+   The function jumps to a stub that answers a pair it has computed before from a table, and computes
+   any other pair with the engine's own five instructions on the engine's own operands.
+   THE INVARIANT: an entry holds (a, b, the x87 control word) and the integer those five instructions
+   produced from them under that control word; fpatan, the fmul and the fistp are deterministic functions
+   of their operands and the control word, so a hit is the integer the engine would compute. Only the
+   game thread reads or writes the table (its TEB, taken at install, compared on every call; any other
+   thread computes), so no entry is seen half-written. What a hit does not reproduce: the x87 status
+   word's sticky precision flag and C1, which the computation leaves set. Nothing reads them: the 236
+   status-word reads in game code (below 0x4E0000) each follow a compare and test only C0 and C3
+   (`test ah,0x01/0x40/0x41`), which the compare rewrites; the CRT's _statusfp 0x4EC490 and
+   _clearfp 0x4EC4A0 have one caller each, both in its exception raise 0x4EBA90, reached only from a
+   math function's error path (DISASSEMBLED 2026-11-23).
+   The oracle (tagpu_atancheck.on) computes every call and counts hits that differ.
+   CLASS: local. */
+#define ATAN_MEMO 4096
+typedef struct AtanMemo { int a, b; unsigned int cw; int r; } AtanMemo;
+static AtanMemo s_atanMemo[ATAN_MEMO];
+SIM_VAR(s_atanMemo, SIM_TRANSIENT);
+static unsigned int s_atanTeb;                  /* the game thread's TEB, at install */
+SIM_VAR(s_atanTeb, SIM_INSTALL);
+static unsigned char s_atanCheck;
+SIM_VAR(s_atanCheck, SIM_INSTALL);
+static struct { unsigned int calls, hits, checked, differ; } s_atanDiag;
+SIM_VAR(s_atanDiag, SIM_PRIVATE);
+
+static unsigned int teb_self(void)
+{
+    unsigned int t;
+    __asm__ volatile ("movl %%fs:0x18, %0" : "=r"(t));
+    return t;
+}
+
+__attribute__((noinline))
+static int atan_stock(int a, int b)
+{
+    int r;
+    __asm__ volatile ("fildl %1\n\tfildl %2\n\tfpatan\n\tfmull 0x509EF0\n\tfistpl %0"
+                      : "=m"(r) : "m"(a), "m"(b));
+    return r;
+}
+
+static int __cdecl atan_memo(int a, int b)
+{
+    unsigned short cw;
+    unsigned int key;
+    AtanMemo* m;
+    int r, hit, use = 1;
+    if (teb_self() != s_atanTeb) return atan_stock(a, b);
+    __asm__ volatile ("fnstcw %0" : "=m"(cw));
+    key = 0x10000u | cw;
+    m = &s_atanMemo[((unsigned int)a * 0x9E3779B1u ^ (unsigned int)b * 0x85EBCA77u ^ cw) >> 20];
+    hit = m->cw == key && m->a == a && m->b == b;
+    s_atanDiag.calls++;
+    if (s_abAtan && !(ab_block() & 1u)) use = 0;
+    if (hit && use && !s_atanCheck) {
+        s_atanDiag.hits++;
+        return m->r;
+    }
+    r = atan_stock(a, b);
+    if (hit) {
+        s_atanDiag.checked++;
+        if (m->r != r) s_atanDiag.differ++;
+    }
+    m->a = a;
+    m->b = b;
+    m->cw = key;
+    m->r = r;
+    if (!(s_atanDiag.calls & 0xFFFFFu))
+        tagpu_logf("enginefix: atan memo: %u calls, %u hits, %u checked, %u differ", s_atanDiag.calls,
+                   s_atanDiag.hits, s_atanDiag.checked, s_atanDiag.differ);
+    return r;
+}
+
+static int fix_atan_memo(void)
+{
+    static const unsigned char stock[25] = {
+        0x55, 0x8B, 0xEC, 0xDB, 0x45, 0x08, 0xDB, 0x45, 0x0C, 0xD9, 0xF3, 0xDC, 0x0D,
+        0xF0, 0x9E, 0x50, 0x00, 0xDB, 0x5D, 0x08, 0x8B, 0x45, 0x08, 0xC9, 0xC3 };
+    FIXSITE site[1] = {
+        { 0x004B715Au, 5, { 0x55, 0x8B, 0xEC, 0xDB, 0x45 }, { 0 } },
+    };
+    unsigned char* p;
+    if (memcmp((const void*)0x004B715Au, stock, sizeof stock) != 0) return FIX_BYTES;
+    if (!(p = fix_code(32))) return FIX_STUB;
+    s_atanTeb = teb_self();
+    s_atanCheck = (unsigned char)(tagpu_sim_lever("tagpu_atancheck.on") != 0);
+    s_abAtan = (unsigned char)(tagpu_sim_lever("tagpu_ab_atan.on") != 0);
+    fix_branch(&site[0], 0xE9, p);
+    *p++ = 0x9C;                                                /* pushfd              */
+    *p++ = 0x51;                                                /* push ecx            */
+    *p++ = 0x52;                                                /* push edx            */
+    *p++ = 0xFF; *p++ = 0x74; *p++ = 0x24; *p++ = 0x14;         /* push [esp+0x14]: b  */
+    *p++ = 0xFF; *p++ = 0x74; *p++ = 0x24; *p++ = 0x14;         /* push [esp+0x14]: a  */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)atan_memo); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x08;                      /* add esp,8           */
+    *p++ = 0x89; *p++ = 0x44; *p++ = 0x24; *p++ = 0x10;         /* mov [esp+0x10],eax: a's slot */
+    *p++ = 0x5A;                                                /* pop edx             */
+    *p++ = 0x59;                                                /* pop ecx             */
+    *p++ = 0x9D;                                                /* popfd               */
+    *p++ = 0xC3;                                                /* ret                 */
+    return fix_write(site, 1);
+}
+
 SIM_FEATURE(hover_clock, SIM_PUPPET_RUNS, "waterline transport-turn");
 
 /* THE HOVER WAVE ON THE WALL CLOCK [DISASSEMBLED]. 0x48A490(unit) fits a unit to the heights at
@@ -10739,8 +11012,18 @@ static void patch_engine_defects(void)
     int aishr  = fix_ai_autoshare();
     int ustream = fix_unit_stream();
     int rtrig = fix_repose_trig();
+    int sse = IsProcessorFeaturePresent(PF_XMMI_INSTRUCTIONS_AVAILABLE) != 0;
+    int upf = fix_unit_prefetch(sse);
+    int rpf = fix_rect_prefetch(sse);
+    int atan = fix_atan_memo();
     char b[2048], fn[LOS_NFN * 9 + 1];
     int k;
+
+    tagpu_logf("enginefix: the unit tick prefetches each unit's records and objects (0x48ADC4) %s%s; "
+               "the blocked rectangle prefetches its rows (0x47DFC0) %s%s; atan2 remembered "
+               "(0x4B715A) %s%s%s", fix_state(upf), s_abUnit ? " [A/B]" : "", fix_state(rpf),
+               s_abRect ? " [A/B]" : "", fix_state(atan), s_abAtan ? " [A/B]" : "",
+               s_atanCheck ? "; the oracle computes every call" : "");
 
     if (tagpu_sim_lever("tagpu_wirecheck.on"))
         wire_selfcheck();
