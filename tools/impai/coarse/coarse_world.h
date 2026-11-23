@@ -157,6 +157,7 @@ typedef struct CWORLD {
     int32_t*             wdmg_n;
     uint16_t*            wdmg_type;
     int32_t*             wdmg_val;
+    int      trace_kills;       /* COARSE_DEATHS: each direct hit that kills is printed, its shooter named   */
 } CWORLD;
 
 #define CW_FOOT2 (WQ_FOOT_MAX * WQ_FOOT_MAX)

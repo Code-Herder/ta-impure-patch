@@ -204,7 +204,9 @@ static int early_kind(const TASIM_UNITDEF* d)
     if (d->flags245 & EF_COMMANDER) return EK_COMMANDER;
     if (d->bmcode == 1) return def_armed(d) ? EK_ARMY : EK_BUILDER;
     if (d->extractsmetal > 0) return EK_MEX;
-    if (d->energymake > 0 || d->windgenerator > 0 || d->tidalgenerator > 0) return EK_ENERGY;
+    /* a solar collector makes its energy as a negative energyuse, and a metal maker is the economy's too */
+    if (d->energymake > 0 || d->energyuse < 0 || d->windgenerator > 0 || d->tidalgenerator > 0 || d->makesmetal)
+        return EK_ENERGY;
     return EK_OTHER;
 }
 
@@ -503,6 +505,7 @@ int main(int argc, char** argv)
     }
     if (cw_init(&w, &L, &md.m, &md.cm, md.threshold, wind, tide) < 0) return 2;
     if (builders_every) w.trace = stderr;
+    w.trace_kills = getenv("COARSE_DEATHS") != NULL;
     cw_seed(&w, seed, wlo, whi);
     w.commander_death = cdeath;
     for (i = 0; i < ninc; i++) w.seat[inc_seat[i]].income = inc_x[i];

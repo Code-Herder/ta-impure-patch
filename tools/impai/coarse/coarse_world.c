@@ -1293,7 +1293,12 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
             if (ex * ex + ez * ez <= rad * rad) {
                 direct = 1;
                 w->seat[seat].hits++;
+                const double was = w->u[ts].hp;
                 hurt(w, ts, damage_to(w, wd, w->u[ts].type), (wd->flags & TASIM_WF_PARALYZER) != 0, seat);
+                if (was > 0 && w->u[ts].hp <= 0 && w->trace_kills)
+                    fprintf(stderr, "kill t=%u by=%s at=%d,%d victim=%s built=%.2f\n", w->gametime,
+                            sd ? sd->unitname : "-", u->pos[0] >> 16, u->pos[2] >> 16,
+                            def_of(w, w->u[ts].type) ? def_of(w, w->u[ts].type)->unitname : "-", w->u[ts].built);
             }
         }
         area(w, wd, hx, hz, seat, 0, direct ? ts : 0);

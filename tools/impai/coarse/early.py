@@ -49,9 +49,13 @@ def share(doc, mine, theirs, t):
     return a[k] / (a[k] + b[k])
 
 
-def seats_of(doc):
-    seats = sorted(int(s) for s in doc["early"] if s != "every")
-    return seats[0], seats[1]
+def seats_of(doc, order):
+    """{"a": seat, "b": seat}: the seats the game's JSON names for each brain (`brains`, coarse.py versus). A record
+    without it is refused: which seat played which brain is not in the seats' numbers -- the scenario's ImpAI seat
+    may be either one's lower seat"""
+    if "brains" not in doc:
+        return None
+    return {k: int(v) for k, v in doc["brains"].items()}
 
 
 def main():
@@ -69,8 +73,11 @@ def main():
         doc = json.loads(f.read_text())
         if "early" not in doc:
             continue
-        s1, s2 = seats_of(doc)
-        seat = {"a": s1, "b": s2} if m["order"] == "ab" else {"a": s2, "b": s1}
+        seat = seats_of(doc, m["order"])
+        if seat is None:
+            print(f"early: {f.name} names no brains' seats (a run before coarse.py recorded them): left out",
+                  file=sys.stderr)
+            continue
         rec = {"game": m["game"], "win": {b: doc["game"]["winner"] == seat[b] for b in "ab"},
                "end": doc["game"].get("end")}
         for b in "ab":

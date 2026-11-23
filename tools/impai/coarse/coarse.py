@@ -1106,6 +1106,7 @@ def versus(a):
             run = json.loads(r.stdout)
             run.pop("events", None)
             run.pop("samples", None)
+            run["brains"] = {"a": sa, "b": sb}
             (out / f"{name}.json").write_text(json.dumps(run))
             gm = run["game"]
             side = {sa: "a", sb: "b"}
