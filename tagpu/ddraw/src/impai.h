@@ -533,7 +533,8 @@ _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_t
    decide. A style is the game a seat sets out to play (research/notes/impai/brain.md, The styles):
    - BASE, the plan every other rule was tuned on;
    - RUSH, the raider: its first plant makes fast raiders before any constructor, and they raid the enemy's
-     extractors from the first minutes (impai_econ.c, THE RUSH; impai_mil.c, THE RUSH'S RAIDS);
+     extractors from the first minutes, spending themselves on them (impai_econ.c, THE RUSH; impai_mil.c, THE
+     RUSH'S RAIDS, THE RAID'S TRADE);
    - ECO, the builder: more energy before its first plant and a third plant, so its economy outgrows the others'. */
 enum { IMPAI_LV_EASY, IMPAI_LV_NORMAL, IMPAI_LV_HARD, IMPAI_LVS };
 enum { IMPAI_STYLE_BASE, IMPAI_STYLE_RUSH, IMPAI_STYLE_ECO, IMPAI_STYLES };
@@ -604,6 +605,7 @@ typedef struct IMPAI_PLAN {
     uint16_t rush_scout_px;     /* THE RUSH'S TYPE: past this from the anchor to the nearest foe start, the
                                    first rush_scouts army units are the armed scout; the raider otherwise    */
     uint8_t  rush_scouts;
+    uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
 } IMPAI_PLAN;
 #define IMPAI_SENSORS 16        /* the buildings with a sensor a decision places for its coverage test     */
 extern const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES];

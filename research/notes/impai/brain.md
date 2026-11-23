@@ -1521,6 +1521,7 @@ byte past the styles. The rows share every field but these:
 | `rush_first` | 0 | 6 | 0 | army units before the first constructor (`gov_cons`) |
 | `rush_t` | 0 | 13 500 | 0 | GameTime THE RUSH and THE RUSH'S RAIDS hold to |
 | `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | 0, 0 | armed scouts first where the foe start lies past the distance |
+| `raid_trade` | 0 | 1 | 0 | a raid spends its units on the enemy's economy (*The raid's trade*) |
 
 BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simulator's games of this tree against
 5240f78c, 24 of 24 comparable games byte-identical.
@@ -1535,10 +1536,24 @@ BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simula
   the enemy base's estimate moved 768 px across the line from the anchor; and a raid chains -- its target gone,
   its point reached or its prediction lost, it takes the next target from where it stands, falling back only with
   none. Past `rush_t` the raid is BASE's.
+- **The raid's trade** (`raid_trade`, `impai_mil.c` THE RAID'S TRADE): a raid's units are spent on the enemy's
+  economy. Its fight's focus is the extractor, geothermal, energy building or maker it kills soonest -- never the
+  commander first, as every other squad's is -- and a raid that would lose its fight stays while it kills one of
+  the contact's such structures before the armed enemies within 512 px of it kill the squad; one that cannot
+  dodges to another target (the chain) or falls back, kept for the next. The test is in ticks from the fight
+  content's rates (`impai_fight_rate`, its hit chance included) and health: the structure's health over the
+  members' summed rates, plus the walk into range, against the members' summed health over the defenders' rates,
+  each defender's mean over the members' types. Every defender firing from the first tick and no member's death
+  lowering the squad's rate make the test err towards falling back. MEASURED 2026-11-23 in the engine (12 games,
+  the seatings below, cap 18 000): by ten minutes BASE lost 3.5 extractors and 4.0 energy buildings to the
+  rusher on Comet Catcher (2.5 and 1.5 without the trade) and 6.8 extractors on Full Moon (5.5), the rusher
+  losing more of its army (7.5 against 6.8, 9.2 against 5.2). BASE with the trade, in the coarse simulator: 4
+  wins to 3, +0.003 of value share at 15 000 -- no change, its raids start late; BASE's row holds 0.
 - **ECO, the builder.** Three energy buildings before the first plant and a third plant; its constructors follow
   BASE's pacing.
 
-**How they were judged** (MEASURED 2026-11-23, the coarse simulator, `versus` with both seat orders, on Comet
+**How they were judged** (MEASURED 2026-11-23, the coarse simulator at d5382c09 -- before its target scan and
+dead frames matched the engine's, `tools/impai/coarse/coarse_world.c`, so its army kills are high --, `versus` with both seat orders, on Comet
 Catcher, Painted Desert, Wretched Ridges and Full Moon, ARM against CORE both ways, 8 seeds: 128 games a line; the
 early judge's figures at GameTime 9 000, five minutes):
 
@@ -1558,9 +1573,25 @@ three units, a rush to 18 000, a commander keep of 1 100 px, four extractors bef
 commander walked to a far fourth patch and its plant came at 4 723), ECO's army held home to 9 000, and ECO's base
 threats widened to 3 072 and 4 096 px (no game changed).
 
+**In the engine** (MEASURED 2026-11-23, ImpAI against ImpAI in a skirmish, each seat on its style lever, 12 games a
+pairing: Comet Catcher slots 1 and 3, Full Moon 1 and 3, Painted Desert 1 and 4 -- the seatings where each AI's
+nearest seated start is the other's, since a scenario's skirmish seats every slot up to the highest it names, the
+human's empty start among them -- ARM against CORE both ways, both seatings, to GameTime 18 000; the figures read
+from the recordings' unit births and deaths):
+
+| | Comet Catcher | Full Moon | Painted Desert |
+|---|---|---|---|
+| BASE's extractors lost to RUSH by 5 min, by 10 min | 1.0, 3.5 | 3.8, 6.8 | 1.0, 2.2 |
+| RUSH's extractors lost by 10 min | 0.5 | 0.5 | 0.5 |
+| ECO's extractors at 10 min against BASE's | 13.5 against 11.6 (all three maps) | | |
+
+The value share at ten minutes is decided by the side (ARM about 0.55 whichever style plays it), and moves less
+than 0.01 for either style: an extractor's value is small beside a commander's.
+
 **What the styles do not yet do.** ECO loses to RUSH as BASE does: nothing in it answers a raid on an outlying
-extractor before the raiders reach the base box. The judge is the coarse simulator; the engine games of the styles
-are the check of it.
+extractor before the raiders reach the base box. A raid with no target known parks at its flank point while it
+fights there -- in the engine 3 200 ticks on Comet Catcher, killing what stands about it -- and moves on only once
+it arrives.
 
 **The persona** (`IMPAI_PERSONA`, 16 bytes) is the seat's, recorded in its `IMPAI_MIL` so a replay and a takeover
 carry the decisions out as the game did:

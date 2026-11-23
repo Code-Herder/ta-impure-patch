@@ -89,6 +89,7 @@ typedef struct MSQ {            /* a squad's figures in this decision           
     float    value;
     int      contact;           /* the contact it fights, -1 none                                           */
     uint8_t  held;              /* 1 for a DEFEND THE RETREAT HOME held this decision: it travels home       */
+    uint8_t  trade;             /* 1 for a RAID under THE RAID'S TRADE: its fight's focus is the economy's    */
 } MSQ;
 
 typedef struct ETYPE { uint16_t type, n; float value; } ETYPE;
@@ -753,6 +754,7 @@ static void squads(MDEC* d)
         MSQ* s = &d->sq[k];
         IMPAI_SQUAD* q = &d->st->sq[k];
         s->contact = -1;
+        s->trade = 0;
         if (q->task == IMPAI_SQ_FREE) continue;
         if (!s->n) {
             memset(q, 0, sizeof *q);
@@ -3019,6 +3021,79 @@ static int raid_next(MDEC* d, int s, int avoid, int32_t avx, int32_t avz)
     return become(d, s, IMPAI_SQ_RAID, x, z, (uint16_t)WQ_NONE) == s;
 }
 
+/* THE RAID'S TRADE (the plan's raid_trade; RUSH's row): a raid's units are spent on the enemy's economy. Its fight
+   takes as focus the enemy extractor, geothermal, energy building or maker it kills soonest, never the commander
+   first (fight), and a raid that would lose the fight against contact c stays while it kills one of the contact's
+   such structures before the armed enemies about it kill the squad (raid_trades); one that cannot dodges (THE
+   CHAIN) or falls back, kept alive for the next. THE TRADE'S TEST, in ticks, from the fight content
+   (impai_fight_rate: damage a tick, its hit chance included; IMPAI_FTYPE.hp):
+   - the kill: the structure's full health over the members' summed rates on its type, plus the walk of the
+     squad's centroid to within its range at its slowest member's speed; the soonest of the contact's structures
+     the members hurt;
+   - the death: the members' summed health over the summed rates of the armed enemies within RAID_TRADE_PX of
+     that structure -- each one's mean rate on the members' types --, the commander's and the towers' included;
+     no armed enemy there: the squad trades.
+   COARSE: every defender fires from the first tick and no member's death lowers the squad's rate, so the death
+   is early and the kill late by the same measure -- the test errs towards falling back.
+   BOUND: the contact's members and the seat's enemy rows once each, RAID_MAX members a rate each */
+#define RAID_TRADE_PX 512
+
+static int raid_trades(const MDEC* d, int s, int c)
+{
+    const IMPAI_FCONTENT* fc = d->in->fc;
+    float hp = 0.0f, kill = -1.0f, fire = 0.0f;
+    int32_t tx = 0, tz = 0;
+    int16_t e;
+    int k, members = 0;
+    if (!fc || c < 0 || c >= d->nct) return 0;
+    for (k = 0; k < d->narmy; k++)
+        if (d->army[k].sq == s && fc_type(d, d->army[k].type)) {
+            hp += (float)(d->army[k].hp > 0 ? d->army[k].hp : 0);
+            members++;
+        }
+    if (!members || d->sq[s].speed <= 0) return 0;
+    for (e = d->ct[c].first; e >= 0; e = d->en[e].next) {
+        const MENEMY* m = &d->en[e];
+        float sum = 0.0f, t;
+        uint32_t x;
+        if (m->mobile || m->type == WQ_NONE || m->type >= d->in->nti || !IMPAI_ECO_CAT(d->in->ti[m->type].cat) ||
+            !fc_type(d, m->type))
+            continue;
+        for (k = 0; k < d->narmy; k++) {
+            float r;
+            int32_t range;
+            if (d->army[k].sq == s && fc_type(d, d->army[k].type) &&
+                impai_fight_rate(fc, d->in->fit, d->army[k].type, m->type, &r, &range) == 0)
+                sum += r;
+        }
+        if (sum <= 0.0f) continue;
+        x = dist(d->sq[s].x, d->sq[s].z, m->x, m->z);
+        t = (float)fc->t[m->type].hp / sum +
+            (x > (uint32_t)d->sq[s].range ? (float)(x - (uint32_t)d->sq[s].range) * 65536.0f / (float)d->sq[s].speed : 0.0f);
+        if (kill < 0.0f || t < kill) {
+            kill = t;
+            tx = m->x;
+            tz = m->z;
+        }
+    }
+    if (kill < 0.0f) return 0;
+    for (e = 0; e < d->nen; e++) {
+        const MENEMY* m = &d->en[e];
+        const uint16_t t = member_type(d, m);
+        float sum = 0.0f;
+        if (!m->armed || t == WQ_NONE || !fc_type(d, t) || dist(m->x, m->z, tx, tz) > RAID_TRADE_PX) continue;
+        for (k = 0; k < d->narmy; k++) {
+            float r;
+            int32_t range;
+            if (d->army[k].sq == s && fc_type(d, d->army[k].type) &&
+                impai_fight_rate(fc, d->in->fit, t, d->army[k].type, &r, &range) == 0)
+                sum += r;
+        }
+        fire += sum / (float)members;
+    }
+    return fire <= 0.0f || kill < hp / fire;
+}
+
 /* 1 when army unit k of FORM squad `form` raids: of the type `fast`, or under THE RUSH'S RAIDS (`rush`) of the
    raider or the scout class */
 static int raider_of(const MDEC* d, int k, int form, uint16_t fast, int rush)
@@ -3738,10 +3813,11 @@ static void tasks(MDEC* d)
                 side_contact_counts(d, best, &w, &b);
                 if (predict(d, &a, &b, gap, squad_reaches(d, s, d->en[e].x, d->en[e].z), contact_closes(d, e, s),
                             &m) == 0 &&
-                    m < plan->retreat_margin) {
+                    m < plan->retreat_margin &&
+                    !(q->task == IMPAI_SQ_RAID && plan->raid_trade && raid_trades(d, s, best))) {
                     lost(d);
-                    /* THE CHAIN (THE RUSH'S RAIDS): a raid that would lose goes for a target away from what beat
-                       its prediction, and falls back only with none */
+                    /* THE CHAIN (THE RUSH'S RAIDS): a raid that would lose, and cannot trade (THE RAID'S TRADE),
+                       goes for a target away from what beat its prediction, and falls back only with none */
                     if (q->task == IMPAI_SQ_RAID && rush_on(d) && raid_next(d, s, 1, d->en[e].x, d->en[e].z))
                         continue;
                     if (!retreat_home(d, s)) {
@@ -3760,6 +3836,7 @@ static void tasks(MDEC* d)
         }
         if (best >= 0) {
             d->sq[s].contact = best;
+            d->sq[s].trade = q->task == IMPAI_SQ_RAID && plan->raid_trade;
             continue;
         }
         if (q->task == IMPAI_SQ_FORM) form_attack(d, s, &w);
@@ -4658,6 +4735,27 @@ static int fight(MDEC* d, int s)
         caim[i] = aim;
     }
     if (!nc) return 0;
+    if (d->sq[s].trade && d->in->fc) {
+        float best = 0.0f;
+        for (k = 0; k < nc; k++) {
+            const uint16_t t = d->en[cand[k]].type;
+            float sum = 0.0f;
+            int j;
+            if (t == WQ_NONE || t >= d->in->nti || !IMPAI_ECO_CAT(d->in->ti[t].cat) || !fc_type(d, t)) continue;
+            for (j = 0; j < d->narmy; j++) {
+                float r;
+                int32_t range;
+                if (d->army[j].sq == s && fc_type(d, d->army[j].type) &&
+                    impai_fight_rate(d->in->fc, d->in->fit, d->army[j].type, t, &r, &range) == 0)
+                    sum += r;
+            }
+            if (sum > 0.0f && (focus < 0 || (float)d->in->fc->t[t].hp / sum < best)) {
+                best = (float)d->in->fc->t[t].hp / sum;
+                focus = cand[k];
+                fi = k;
+            }
+        }
+    }
     for (k = 0; k < nc && focus < 0; k++) {
         const uint16_t t = d->en[cand[k]].type;
         if (t != WQ_NONE && t < d->in->nti && d->in->ti[t].cat == IMPAI_C_COMMANDER) {
