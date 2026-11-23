@@ -127,11 +127,60 @@ committed form against the build before, in two runs back to back: `particles` 1
 44 % of that and the engine's particle updates (`0x474580`, `0x4739B0`, `0x475340`, the height lookup
 `0x485070`) most of the rest.
 
+### 6. Movement and terrain: the unit tick's cache misses
+
+With items 1 to 5 in, the game holds 30 ticks a second zoomed out at every point but one spike
+(MEASURED 2026-11-23, 1080p, three sampled windows of one game: 27.8 to 28.2 ticks a second for about
+10 s near 8000 units); the game thread is busy only because it draws as many frames as the tick leaves
+room for. The simulation is about 22 ms a tick at the start (9800 units), 18 busy, 10 settled. Of the
+unit tick's 10 to 11 ms, about 2.5 is movement and terrain, and it is memory latency, not arithmetic:
+in each function most samples sit on the instruction after the first read of an object the unit's turn
+has not touched yet --
+
+| function | ms a tick (busy / late) | the read it waits on |
+|---|---|---|
+| the order run `0x43B7C0` | 0.47 / 0.59 | the order object `*(unit+0x5C)` (`0x43B7EB`, `0x43B808`) |
+| the movement pass `0x43DD20` and the mover tick `0x44F1A0` | 0.50 / 0.60 | the mover `*(unit+0)` and its vtable (`0x43DD26`), the mover's `+0x04` and `+0x5C` |
+| the terrain fit `0x48A490` | 0.53 / 0.42 | two plot-cell heights (`0x48A5B6`, `0x48A5C2`) |
+| the height `0x485070` | 0.29 / 0.37 | a plot-cell height; 40 to 63 % of its calls are the wake emitter `0x472430` |
+| the blocked rectangle `0x47DFC0`, in the unit tick / in `pathfind` | 0.69 / 0.32, 0.45 / 0.28 | each cell's def word `+0x08` (`0x47E081`) |
+| the site test `0x47DB70` | 0.15 / 0.11 | a cell's def word (`0x47DC7C`) |
+| atan2 `0x4B715A` | 0.31 / 0.21 | the `fpatan` itself (`0x4B7165`) |
+
+The plot grid on Zombie Kingdom is 1282 x 584 cells of 13 bytes, 9.7 MB.
+
+BUILT: the unit tick's call of upkeep `0x48ADC4` goes through `unit_prefetch` (`tagpu_patches.c`), which
+prefetches the record four units ahead and, for the unit two ahead, its mover, its order object and the
+plot rows two cells around it, reading nothing but the loop's own records. MEASURED 2026-11-23, the
+battle zoomed out, alternating by 64-tick blocks in one game (off, without the cells, with them): the unit
+tick 0.31 ± 0.07 ms a tick less with the cells (4.8 % of 6.1), 0.21 ± 0.07 without; 0.55 ± 0.19 less
+(6 % of 9.1) over the busy first 2560 ticks; `players` and `pathfind` unchanged.
+
+Measured the same way and not kept:
+
+- **The blocked rectangle's rows, prefetched at `0x47DFC0`'s entry**: the simulation 0.18 ± 0.05 ms a tick
+  *slower* (+2 %), faster than both neighbours in 6 blocks of 62. The out-of-order core already overlaps
+  the scan's rows; the stub and the extra lines cost more than they hide.
+- **atan2 `0x4B715A` answered from a table** keyed by its two operands and the control word: 57 % of
+  calls hit, and the oracle recomputed 2.56 million hits with 0 different, but the simulation moved
+  −0.02 ± 0.06 ms a tick: about a thousand calls a tick is too few for the saved `fpatan` to show. A hit
+  would leave the status word's precision flag and C1 unset; nothing outside the CRT's exception raise
+  `0x4EBA90` reads either (the 236 status-word reads in game code each test C0 and C3 after a compare).
+
+Not attacked: a packed copy of the grid's heights and def words would remove the misses at their root,
+but the def words change in play, so it is exact only with every writer hooked.
+
 ## After the list
 
-- **The simulation's own spans.** `units` (the engine's per-unit tick) is the largest span while the
-  battle is busy: 140 ms a frame at its start, 23 once it thins; `players` 6 to 25, `pathfind` 2 to 8.
-  Simulation work, so every change stays replayable; to be scouted before it is planned.
+- **The simulation's own spans** (MEASURED 2026-11-23, the sampler, busy / late): in `units`, COB
+  (Impure's VM) 3.2 / 3.3 ms a tick, the target search `cand_walk` 0.6 / 0.9, movement and terrain
+  (item 6); in `players`, `cand_walk` 2.0 / 1.8 ms, the minimap rebuild 1.2 / 0.2 (a third of it the UI
+  capture recording its blits), the radar pass 0.5. `pathfind` on the game thread 1.4 / 2.5 ms, 30 to
+  60 % of it inside system code (its waits and signals). Simulation work, so every change stays
+  replayable.
+- **Per-frame work on the game thread** (not the simulation, but on its thread): zoomed out, the repose
+  `repose_rotate` is 45 % of `sweep` and runs every frame, several times a tick; the hover pick is
+  about 0.9 ms a frame over every unit.
 - **GPU time** zoomed out: 11.6 ms a frame (p50) at 1080p, 18 at 4K live (3.8 near). The render thread
   still makes 46 frames a second, so not the bottleneck while the game thread is; item 2 takes some of
   its memory traffic.

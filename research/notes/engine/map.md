@@ -846,7 +846,11 @@ them over a rectangle, each entry through `0x47E1F0`, and it has two kinds of ca
 - **The rectangle `0x47DFC0(class, x, z, w, h)`** (`ret 0x14`, `0x47DFC0..0x47E1EC`): 0 when `x` or `z` is negative or
   `x + w ≥ W` or `z + h ≥ H` (signed) — **it refuses any rectangle that reaches the last column or
   row** — else the worst of the rule over its cells, a 0 answering at once; an empty rectangle
-  answers 3.
+  answers 3. The scan (`0x47E081..0x47E1CF`) reads the rectangle's cells only, row by row `13 · W`
+  bytes apart, and for a `0xFFFE` cell its anchor; the first read of a cell's def word `+0x08`
+  (`0x47E081`) is where its time goes (MEASURED 2026-11-23: 0.3 to 0.7 ms a tick in the unit tick of
+  the 13 500-unit battle, 0.3 to 0.45 in Impure's pathfinder). Prefetching every row at entry made the
+  simulation slower, not faster ([zoomed-out speed](../zoom-out-speed-plan.md), item 6).
 - **The refresh `0x47E1F0(class, x, z)`** (`ret 0xC`, `0x47E1F0..0x47E2CD`): five calls of `0x47DFC0`
   (`0x47E214..0x47E2B5`), the footprint `(x, z, fx, fz)` first, its 0 or 1 the answer; then the
   ring in pinwheel order, each corner once — the top row `x − 1..x + fx − 1`, the right column
@@ -1799,7 +1803,12 @@ the slice site `0x48ADDF..0x48ADF0` (every turn passes it: its only branches in 
 skips), two countdowns, then for an owner of type 1/2 (`0x48AEB5..0x48AECD`) `0x489BB0`
 (`0x48AF32`), `0x41BD10` (`0x48AF92`), **the order runs** `0x43B7C0` (`0x48AF98`) and `0x43BAD0`
 (`0x48AF9E`) and, with a mover, **the movement pass** `0x43DD20` (`0x48AFAA`) and `0x48A870`
-(`0x48AFB0`); and for any owner, bit 14 → **Send_UnitDeath** `0x4864B0` (`0x48AFD1`). The
+(`0x48AFB0`); and for any owner, bit 14 → **Send_UnitDeath** `0x4864B0` (`0x48AFD1`). The block's last
+record is loaded into `ebp` at `0x48ADA2` and nothing in the turn writes `ebp`. What a turn costs in a large
+battle is mostly the first read of each object it reaches, one after another (MEASURED 2026-11-23, the
+13 500-unit battle, the sampler): the order object `*(unit+0x5C)` in `0x43B7C0` (`0x43B7EB`), the mover
+`*(unit+0)` and its vtable in `0x43DD20` (`0x43DD26`), the plot cells in the terrain fit `0x48A490`
+(`0x48A5B6`); Impure prefetches them a few records ahead from `0x48ADC4` (hook map). The
 footprint and chain calls of a turn come from the slice (COB YARD_OPEN → `0x47DAC0` → the
 re-claim), the order runs (BuildingBuild `0x402640` creates at `0x4028EA` and attaches at
 `0x402948`, the transport handlers attach between `0x40F221` and `0x415843`, the build finish

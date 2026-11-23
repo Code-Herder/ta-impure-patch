@@ -1317,7 +1317,15 @@ engine does not make.
 Helpers the ids reach, all read this session:
 
 - **`0x4B715A`** `cdecl(a, b)` — `0x4B715D..0x4B716B`: `fild a; fild b; fpatan` (so `atan2(a, b)`, +x measured from
-  +z), `fmul qword ds:0x509EF0`, then a **bare `fistp`**, so this one rounds to nearest.
+  +z), `fmul qword ds:0x509EF0`, then a **bare `fistp`**, so this one rounds to nearest. The `fistp`
+  stores into the caller's slot of `a` (`[ebp+8]`), which then holds the answer too; no integer register
+  but `eax` and no flag is written (`0x4B715A..0x4B7172`, DISASSEMBLED 2026-11-23). In the 13 500-unit
+  battle it is called about a thousand times a tick, and 57 % of calls repeat an earlier `(a, b)` under
+  the same control word (MEASURED 2026-11-23); answering those from a table saved nothing measurable
+  ([zoomed-out speed](../zoom-out-speed-plan.md), item 6). The x87 status word it leaves (C1 and the
+  sticky precision flag) is read by no game code: the 236 status-word reads below `0x4E0000` each
+  follow a compare and test only C0 and C3; the CRT's `_statusfp` `0x4EC490` and `_clearfp` `0x4EC4A0`
+  are called only from its exception raise `0x4EBA90`.
   MEASURED 2026-11-12 (the bytes read from the file): `0x509EF0` is `0x40C45F306DC9C78A`, the
   decimal literal **10430.37835047**, 249 ulp below the double nearest 65536 / 2π; `0x509EF8`,
   the rotator's scale (`0x4B7173`), is `0x3F1921FB54442C5A`, the literal **9.587379924285e-05**,

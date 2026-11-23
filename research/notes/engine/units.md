@@ -1042,7 +1042,7 @@ to the row after the name sort, `0x42D634`) and indexes the def the unit holds a
   (`0x43D134..0x43D159`); `0x4B7173(heading, &A)` turns it by the heading [INFERRED from the size
   research's fit: x′ = x cos − z sin]; `q = (gravity << 16) / 0xCCD` (`0x43D186..0x43D1A4`); the bank
   `+0x64` = `0x4B715A((−x′ · bankscale) >> 16, q)` (`0x43D1A6..0x43D1CA`) and `+0x68` the same with
-  pitchscale (`0x43D1CF..0x43D1F6`) [INFERRED: `0x4B715A` is an atan2 to a heading; the size
+  pitchscale (`0x43D1CF..0x43D1F6`) [`0x4B715A` is atan2 in 65536ths of a turn, [COB](cob.md), *Helpers the ids reach*; the size
   research's integer bank matches the engine on 588,451 of 588,452 airborne iterations, MEASURED].
   On a landing (`0x43D210` with layer 1) Δv is zero [the size research's reading; no recording
   has met one].
