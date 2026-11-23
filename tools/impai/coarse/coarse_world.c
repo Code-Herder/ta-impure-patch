@@ -467,7 +467,16 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     const TASIM_UNITDEF* bd = def_of(w, o->type);
     (void)d;
     if (!bd || o->count <= 0) { pop(u); return; }
-    if (!u->making || !live(w, u->making)) {
+    /* A DEAD FRAME ENDS ITS PRODUCT: the frame's death event ends the build order's step and takes one from its
+       count as a finished unit does, with nothing paid back (BuildingBuild 0x402640, event 8 at 0x402726..0x402751,
+       the count node+0x3A at 0x402740; DISASSEMBLED 2026-11-23); the next frame begins at once */
+    if (u->making && (!live(w, u->making) || w->u[u->making].type != o->type || w->u[u->making].owner != u->owner)) {
+        u->making = 0;
+        o->frame = 0;
+        o->started = 0;
+        if (--o->count <= 0) { pop(u); return; }
+    }
+    if (!u->making) {
         int f;
         if (w->gametime < u->ready) return;
         f = make_unit(w, u->owner, o->type, u->pos[0], u->pos[2]);
@@ -1292,24 +1301,45 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
     return 1;
 }
 
-/* the nearest enemy unit weapon wd reaches within its range, the lowest slot on a tie; 0 none */
-static int nearest(const CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd)
+/* THE TARGET SCAN (the weapon scan 0x4089A0, the target finder 0x40B7B0; DISASSEMBLED 2026-11-23, scout-frames):
+   a weapon keeps a live target (0x408A9C..0x408B2F) and looks for another only on its unit's turn of the scan,
+   every CW_SCAN ticks, among the units of a sight list rebuilt every CW_SCAN ticks -- a unit born since the last
+   rebuild is no candidate yet --, each candidate drawn rand(dist^2) and the lowest taken. No candidate test reads
+   the build fraction: a frame is a target like any unit. COARSE: the turn is GameTime + slot, the list's rebuild
+   GameTime's multiple of CW_SCAN, every candidate drawn (the engine's at most 50) */
+#define CW_SCAN 30
+
+static int scan_turn(const CWORLD* w, int s) { return (w->gametime + (uint32_t)s) % CW_SCAN == 0; }
+
+/* a target weapon wd keeps: live, an enemy, reached and within its range */
+static int keeps(const CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd, int ts)
+{
+    const CUNIT* t = ts ? live(w, ts) : NULL;
+    return t && t->hp > 0 && t->owner != u->owner && reaches(w, wd, t) && dist_px(u->pos, t->pos) <= wd->range;
+}
+
+/* THE TARGET SCAN's pick of weapon wd: of the enemy units it reaches within its range on the scan's list, the lowest
+   draw of rnd x dist^2; 0 none */
+static int nearest(CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd)
 {
     const int range = wd->range < 1500 ? wd->range : 1500;
     const int ux = u->pos[0] >> 16, uz = u->pos[2] >> 16;
+    const uint32_t listed = w->gametime - w->gametime % CW_SCAN;
     int sx, sz, best = 0;
-    double bd = (double)range * range + 1;
+    double bd = -1.0, r2 = (double)range * range;
     for (sz = (uz - range) / CW_SECT < 0 ? 0 : (uz - range) / CW_SECT; sz <= (uz + range) / CW_SECT && sz < w->sh; sz++)
         for (sx = (ux - range) / CW_SECT < 0 ? 0 : (ux - range) / CW_SECT; sx <= (ux + range) / CW_SECT && sx < w->sw; sx++) {
             int s = w->sect_head[sz * w->sw + sx];
             for (; s; s = w->sect_next[s]) {
                 const CUNIT* t = &w->u[s];
                 double dx, dz, dd;
-                if (!t->live || t->hp <= 0 || t->owner == u->owner || !reaches(w, wd, t)) continue;
+                if (!t->live || t->hp <= 0 || t->owner == u->owner || t->birth > listed || !reaches(w, wd, t)) continue;
                 dx = (double)(t->pos[0] - u->pos[0]) / 65536.0;
                 dz = (double)(t->pos[2] - u->pos[2]) / 65536.0;
                 dd = dx * dx + dz * dz;
-                if (dd < bd || (dd == bd && s < best)) {
+                if (dd > r2) continue;
+                dd *= rnd(w);
+                if (bd < 0.0 || dd < bd || (dd == bd && s < best)) {
                     bd = dd;
                     best = s;
                 }
@@ -1351,9 +1381,9 @@ static void work_attack(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
 }
 
 /* THE FIGHT TICK: the sectors' buckets, then every finished armed unit's weapons in slot order: a weapon whose
-   reload has run shoots the head order's target when it reaches it (a unit, or the ground's point), else the
-   nearest enemy it reaches -- a unit fires at will whatever its order -- and waits its reload, or 4 ticks before it
-   looks again when it found nothing. The D-gun fires only on its order. */
+   reload has run shoots the head order's target when it reaches it (a unit, or the ground's point), else the target
+   it keeps, else on its unit's scan turn THE TARGET SCAN's pick -- a unit fires at will whatever its order -- and
+   waits its reload, or its next scan turn when it found nothing. The D-gun fires only on its order. */
 static void fight_tick(CWORLD* w)
 {
     int k, s, i;
@@ -1400,9 +1430,14 @@ static void fight_tick(CWORLD* w)
                         continue;
                     }
                 }
+                if (!ts && keeps(w, u, wd, u->aimed[i])) ts = u->aimed[i];
+                if (!ts && !scan_turn(w, s)) {
+                    u->reload[i] = w->gametime + (CW_SCAN - (w->gametime + (uint32_t)s) % CW_SCAN);
+                    continue;
+                }
                 if (!ts) ts = nearest(w, u, wd);
                 if (!ts) {
-                    u->reload[i] = w->gametime + 4;
+                    u->reload[i] = w->gametime + CW_SCAN;
                     continue;
                 }
                 /* THE AIM: a weapon that turns to a new target first waits a draw of up to its reload, at most a

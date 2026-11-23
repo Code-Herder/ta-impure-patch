@@ -214,6 +214,10 @@ typedef struct { EVENT ev[EV_MAX]; int n; int seat; const CWORLD* w; int kills[C
 static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int type, int by)
 {
     TIMELINE* tl = (TIMELINE*)ctx;
+    if (kind == CW_EV_DEAD && getenv("COARSE_DEATHS"))
+        fprintf(stderr, "death t=%u seat=%d slot=%d type=%s by=%d at=%d,%d built=%.2f\n", t, seat, slot,
+                type >= 1 && type <= tl->w->L->nu ? tl->w->L->u[type - 1].unitname : "-", by,
+                tl->w->u[slot].pos[0] >> 16, tl->w->u[slot].pos[2] >> 16, tl->w->u[slot].built);
     if (kind == CW_EV_DEAD && by < 0 && -by - 1 < CW_SEATS && -by - 1 != seat && type >= 1 && type <= tl->w->L->nu)
         tl->kills[-by - 1][early_kind(&tl->w->L->u[type - 1])]++;
     if (seat != tl->seat || tl->n >= EV_MAX) return;
