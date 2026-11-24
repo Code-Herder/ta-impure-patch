@@ -609,9 +609,10 @@ typedef struct IMPAI_PLAN {
                                    first rush_scouts army units are the armed scout; the raider otherwise    */
     uint8_t  rush_scouts;
     uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
-    uint8_t  prod_min, prod_max;/* THE PRODS (impai_mil.c): past the rush (rush_t; from the start in a style with none) a
-                                   raid takes prod_min..prod_max raiders under the rush's raid rules, all game;
-                                   prod_min 0: none, the raids are BASE's                                     */
+    uint8_t  prod_min, prod_max;/* THE PACK and THE PRODS (impai_mil.c, THE RUSH'S RAIDS): a raid under the raid rules
+                                   -- the rush's, and past the rush (rush_t; from the start in a style with none)
+                                   all game -- takes prod_min..prod_max raiders; prod_min 0: none past the rush,
+                                   the raids are BASE's                                                       */
     uint8_t  prod_stock;        /* THE PRODS' STOCK (impai_econ.c, THE RUSH): past the rush an idle factory makes
                                    the rush's raider while the seat's raider class is worth less than this many */
     uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
@@ -755,7 +756,8 @@ enum { IMPAI_SQ_FREE, IMPAI_SQ_FORM, IMPAI_SQ_DEFEND, IMPAI_SQ_RAID, IMPAI_SQ_AT
 
 typedef struct IMPAI_SQUAD {          /* 24 bytes                                                              */
     uint8_t  task, layer, n, flags;   /* IMPAI_SQ_*; TASIM_LAYER; members at the last decision; a scout's leg,
-                                         an ATTACK's 1 when its target is a structure (impai_mil.c, aim)      */
+                                         an ATTACK's 1 when its target is a structure (impai_mil.c, aim), a
+                                         RAID's RAID_DIVE (impai_mil.c, THE DIVE)                              */
     int16_t  tx, tz;                  /* the task's point, 32-px block                                         */
     uint16_t target;                  /* the unit slot it goes for, WQ_NONE                                    */
     uint16_t seen;                    /* decisions the task's contact has persisted (react_confirm)            */

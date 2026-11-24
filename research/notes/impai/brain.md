@@ -268,10 +268,11 @@ decision a seat every `look_mil` ticks of its persona, on a tick the economy nev
    ticks over the 37 rebuilt in the early judge's games of item 1 (`runs/engine-eco3`, 2 416 over the 34 a BASE
    seat rebuilt, quartiles 1 945 and 4 205), 3 087 over 82 in `runs/engine-rush-prod1` to 27 000; 55 of the 92
    killed before 18 000 in the first set were never rebuilt (MEASURED 2026-11-24, `.data/impai/early/rebuild.py`).
-   **How the raid reads it** (THE RAID'S TARGET, `raid_pick`): an assumed extractor is a candidate by the same
-   tests and order as a known target -- the commander's keep and the split under the rush's rules, the reach, the
-   least ground threat, ties to the nearer -- at its patch's centre, with no target slot, and only when no known
-   extractor or energy building passes them; so it takes the flank point's place while nothing is known. **The
+   **How the raid reads it** (THE RAID'S TARGET, `raid_pick`): under the rush's raid rules an assumed extractor is an
+   extractor like a known one, at its patch's centre with no target slot, ranked and estimated with them (*The
+   styles*, the raid rules); BASE's raid takes one by the same tests and order as a known target -- the reach, the
+   least ground threat, ties to the nearer -- only when no known extractor or energy building passes them, so it
+   takes the flank point's place while nothing is known. **The
    spot found**: a raid going for an assumed extractor whose patch the picture then holds an enemy extractor on
    takes that extractor as its target, so it stays for it (THE CHAIN takes the next once that row is gone)
    instead of reading the patch as a point reached; a patch found empty is stamped seen free as the raid arrives,
@@ -1569,8 +1570,8 @@ byte past the styles. The rows share every field but these:
 | `rush_t` | 0 | 13 500 | 0 | GameTime THE RUSH and THE RUSH'S RAIDS hold to |
 | `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | 0, 0 | armed scouts first where the foe start lies past the distance |
 | `raid_trade` | 0 | 1 | 0 | a raid spends its units on the enemy's economy (*The raid's trade*) |
-| `prod_min`, `prod_max` | 0, 0 | 2, 3 | 0, 0 | past the rush, raids all game in packs of this many raiders (*The prods*) |
-| `prod_stock` | 0 | 6 | 0 | past the rush, raiders made while the seat's are worth less than this many (*The prods*) |
+| `prod_min`, `prod_max` | 0, 0 | 1, 2 | 0, 0 | the rush's packs, and past the rush raids all game in packs of this many raiders (*The raid rules*) |
+| `prod_stock` | 0 | 6 | 0 | past the rush, raiders made while the seat's are worth less than this many (*The raid rules*) |
 | `back_px` | 512 | 512 | 512 | an energy building's or maker's ring origin moved this far from the enemy (*The back of the base*) |
 
 BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simulator's games of this tree against
@@ -1579,40 +1580,61 @@ BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simula
 - **RUSH, the raider** (`impai_econ.c`, THE RUSH; `impai_mil.c`, THE RUSH'S RAIDS). Until `rush_t` an idle factory
   buys the fastest armed raider-class type on its menu (a Flash, an Instigator) ahead of the table's buy, and the
   first constructor waits for six of them; with `rush_scouts` above 0 and the nearest foe start past
-  `rush_scout_px`, the first that many are the armed scout class (a Jeffy, a Weasel). The raids take every raider
-  and armed scout of the FORM squad as one pack at its slowest member's pace; a target is an extractor or energy
-  building at least 768 px from every enemy commander the seat has seen; the second raid's target lies at least
-  1 024 px from the first's while one does (two directions); with no target known a raid goes to an assumed
-  extractor (*The military*, step 2, the assumed extractors), and with none of those either to the flank point,
-  the enemy base's estimate moved 768 px across the line from the anchor; and a raid chains -- its target gone,
-  its point reached or its prediction lost, it takes the next target from where it stands, falling back only with
-  none. Past `rush_t` the raid is the prods' (below) in a row with `prod_min`, else BASE's.
-- **The prods** (`prod_min`, `prod_max`, `prod_stock`; `impai_mil.c` THE PRODS, `impai_econ.c` THE PRODS'
-  STOCK): past `rush_t` -- from the start in a row with no `rush_t` -- raids go all game in packs of `prod_min` to
-  `prod_max` raiders and armed scouts, under the rush's raid rules (two directions, the chain, the trade), so the
-  enemy's defences are tested again as they grow: each pack takes the target of least threat on the threat map,
-  which a tower seen raises. MOSTLY METAL: an energy building's or geothermal's threat counts double, plus one,
-  against an extractor's, so a prod takes energy only where it is clearly the less defended. An idle factory makes
-  the rush's raider while the seat's raider class -- finished, building and queued -- is worth less than
-  `prod_stock` of it, so the packs keep coming. MEASURED 2026-11-24, RUSH against BASE in the engine (12 games, the
-  seatings below, cap 27 000; `think.py squads` shows packs of 2 and 3 leaving after 13 500 on every map): by
-  fifteen minutes BASE lost 8.2 extractors and 6.0 energy buildings on Comet Catcher, 14.8 and 6.2 on Full Moon,
-  6.8 and 9.0 on Painted Desert, against 5.5 and 4.2, 10.2 and 4.0, 3.3 and 2.0 without the prods; the rusher
-  lost more of its army (17.5, 24.0, 26.8 against 14.8, 21.0, 21.3) and BASE's army losses moved by 3 at most. At
-  ten minutes the difference is small: the rush still holds most of that time.
+  `rush_scout_px`, the first that many are the armed scout class (a Jeffy, a Weasel). Its raids play the raid
+  rules (below), past `rush_t` too in a row with `prod_min`; else past it the raid is BASE's.
+- **The raid rules** (`impai_mil.c` THE RUSH'S RAIDS, THE RAID'S ESTIMATE, THE HELD TARGET and THE DIVE; the
+  owner's R1-R6 and P1-P3 of 2026-11-24): the rush's raids, and THE PRODS' past it.
+  - **The pack** (R1): a raid takes `prod_min` to `prod_max` of the FORM squad's raiders and armed scouts, one or
+    two, at its slowest member's pace.
+  - **The target** (`raid_pick`): an enemy extractor -- seen, remembered or assumed (*The military*, step 2) --
+    before an energy building or geothermal, before a maker (R4); among those the nearest the enemy base's
+    estimate first (P1, the core), ties to the nearer the raid; at least 768 px from every enemy commander the seat
+    has seen; the second raid's at least 1 024 px from the first's while one is (two directions); and only one the
+    estimate lets the pack take (R6). So a core beyond the estimate leaves the outlying extractors (P2), and a
+    patch whose rebuild is due is assumed again and raided again (P3). With nothing known at all a raid goes to
+    the flank point, the enemy base's estimate moved 768 px across the line from the anchor; with targets known and
+    every one refused no raid goes, and the pack waits.
+  - **The estimate** (THE RAID'S ESTIMATE, R6, with R3 and R5): from the fight content's rates
+    (`impai_fight_rate`, the hit chance included) and health, in ticks: the kill is the target type's health over
+    the members' summed rates (an assumed extractor is of an enemy extractor's type the picture holds, else the
+    seat's own); the defence is what covers the target only -- each armed enemy structure the picture holds,
+    seen or remembered, whose reach covers it, and each armed enemy mobile seen now within 640 px of it --, each
+    at its mean rate over the members' types; a mobile fires through the kill, a structure through the walk
+    inside its reach on the line to the pack's firing point (the target less its range) and through the kill when
+    that point is in reach. Go when that damage stays below the members' summed health: one extractor killed is
+    worth the pack. R5 needs no state of its own: a structure stays in the picture as a ghost row until the seat
+    sees it gone (`impai_know.c`, A UNIT SEEN GONE), and the estimate reads ghosts with their reach. COARSE: every
+    defender fires from the walk's first tick, no member's death lowers the pack's rate, the engine's path bends
+    where the line does not.
+  - **The held target** (R2, R3): a raid is never predicted against what it meets. It keeps its target while the
+    estimate holds it, made again each decision until the raid stands within its range plus 512 px of the target,
+    where it pushes through untested (R2); a target the estimate turns against is left for the next (the chain)
+    or, with none, for FORM. It fights a contact only where the contact holds the enemy's economy, its focus the
+    economy (*The raid's trade*); other enemies are passed, not fought (R3) -- the path to the target is the
+    engine's, not routed round them.
+  - **The dive** (R4): a raid short of its push whose contact holds an armed enemy mobile it is predicted to lose
+    to is caught, and takes the nearest enemy economy building it can kill by the estimate -- the nearest of all
+    with none -- and holds it to the end (flags `RAID_DIVE`): it never retreats piecemeal. A dive at every armed
+    mobile in reach, without the prediction, was 26 of the 35 goal stretches where raiders died and nothing of the
+    enemy's economy did (MEASURED 2026-11-24, `runs/engine-r1`).
+  - **The chain**: a raid whose target is gone or whose point is reached takes the next target from where it
+    stands; each target restarts the task's lifetime.
+  - **The prods' stock** (`prod_stock`, `impai_econ.c` THE PRODS' STOCK): past `rush_t` -- from the start in a row
+    with no `rush_t` -- an idle factory makes the rush's raider while the seat's raider class -- finished, building
+    and queued -- is worth less than `prod_stock` of it, so the packs keep coming all game.
+  MEASURED 2026-11-24, RUSH against BASE in the engine (the early judge's 12 games, cap 18 000, `runs/engine-r2`
+  against item 1b's `runs/engine-e4e`; `.data/impai/early/raidmeas.py`), Comet Catcher / Full Moon / Painted
+  Desert, means a game: BASE's extractors killed by five minutes 0.75 / 2.75 / 1.25 to 4.00 / 5.50 / 4.25, by ten
+  12.75 / 10.00 / 10.25 from 9.75 / 9.75 / 6.75; the rusher's army lost per BASE extractor killed 0.74 / 0.97 / 0.59 to
+  0.63 / 0.75 / 0.83 (the rusher's army lost 7.3 / 9.5 / 4.0 to 8.0 / 7.5 / 8.5, nearly all raiders); a raid's goal
+  changes a thousand ticks 1.87 / 1.67 / 1.46 to 0.97 / 1.05 / 0.90, and those within four decisions of the last
+  -- the flipping -- 8.0 / 9.5 / 3.2 a game to 1.2 / 2.8 / 2.5; goal stretches where raiders died and nothing of the
+  enemy's economy did 3.5 / 2.8 / 1.3 a game to 3.8 / 2.5 / 1.3; the rusher's own extractors at ten minutes 9.0 /
+  12.0 / 8.5 to 9.8 / 11.8 / 8.8, its extractors and energy buildings lost 1.0 / 0.5 / 2.8 to 1.3 / 1.0 / 1.0.
 - **The raid's trade** (`raid_trade`, `impai_mil.c` THE RAID'S TRADE): a raid's units are spent on the enemy's
-  economy. Its fight's focus is the extractor, geothermal, energy building or maker it kills soonest -- never the
-  commander first, as every other squad's is -- and a raid that would lose its fight stays while it kills one of
-  the contact's such structures before the armed enemies within 512 px of it kill the squad; one that cannot
-  dodges to another target (the chain) or falls back, kept for the next. The test is in ticks from the fight
-  content's rates (`impai_fight_rate`, its hit chance included) and health: the structure's health over the
-  members' summed rates, plus the walk into range, against the members' summed health over the defenders' rates,
-  each defender's mean over the members' types. Every defender firing from the first tick and no member's death
-  lowering the squad's rate make the test err towards falling back. MEASURED 2026-11-23 in the engine (12 games,
-  the seatings below, cap 18 000): by ten minutes BASE lost 3.5 extractors and 4.0 energy buildings to the
-  rusher on Comet Catcher (2.5 and 1.5 without the trade) and 6.8 extractors on Full Moon (5.5), the rusher
-  losing more of its army (7.5 against 6.8, 9.2 against 5.2). BASE with the trade, in the coarse simulator: 4
-  wins to 3, +0.003 of value share at 15 000 -- no change, its raids start late; BASE's row holds 0.
+  economy. Its fight's focus is an extractor before energy or a geothermal before a maker, the one it kills soonest
+  within the class -- never the commander first, as every other squad's is. Whether a raid goes at all is the
+  estimate's (*The raid rules*).
 - **The back of the base** (`back_px`, every style; `impai_build.c` THE BACK OF THE BASE): an energy building or a
   metal maker -- solar, wind, fusion, a maker: unarmed, fragile, the raiders' second target -- takes the ring's
   order from its origin (the anchor, or where the commander stands) moved 512 px away from the military's estimate
@@ -1677,7 +1699,9 @@ than 0.01 for either style: an extractor's value is small beside a commander's.
 **What the styles do not yet do.** ECO loses to RUSH as BASE does: nothing in it answers a raid on an outlying
 extractor before the raiders reach the base box. A raid with no target and no assumed extractor parks at its flank
 point while it fights there -- in the engine 3 200 ticks on Comet Catcher, killing what stands about it -- and moves
-on only once it arrives.
+on only once it arrives. A raid is not routed round the mobiles it passes (R3 holds by not fighting them), and its
+estimate counts only the mobiles seen now: a Flash blob out of sight is no defence until it is seen again. Painted
+Desert's raids cost more army an extractor than before the raid rules (0.83 against 0.59), unread.
 
 **The persona** (`IMPAI_PERSONA`, 16 bytes) is the seat's, recorded in its `IMPAI_MIL` so a replay and a takeover
 carry the decisions out as the game did:

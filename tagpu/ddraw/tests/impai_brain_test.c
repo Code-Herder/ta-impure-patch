@@ -7195,6 +7195,92 @@ static void check_mil_assumed_extractors(void)
     }
 }
 
+/* THE RUSH'S RAIDS under RUSH's row (impai_mil.c; the owner's R1-R6, P1-P2): four raiders at the seat's start, the
+   enemy's base round (1 900, 1 900) -- its factory and a core extractor A there, an outlying extractor B at
+   (1 296, 1 552). Extractors given 600 hp, so a kill takes the pack ~300 ticks.
+   - THE PACK (R1): the raid takes two of the four;
+   - P1: with nothing defending, the raid goes for A, the nearer the base's estimate;
+   - R5 + R6: a tower seat 0 saw once beside A -- a ghost row, not seen now -- that would kill the pack on its walk
+     in: A is refused, the raid goes for B (P2);
+   - with enemy tanks seen far from both (R3: not the targets' defence) the raid still goes for B;
+   - THE HELD TARGET: the tower seen gone, A ranks first again, and the raid keeps B;
+   - R6 on the way: the tanks come within RAID_NEAR_PX of B: the estimate turns, the raid takes A; the tower seen
+     again (R5), no target is left -- the raid goes back to FORM, no new one goes;
+   - R2: a raid that stands within its push of B keeps it with the tanks there;
+   - THE DIVE (R4): a raid caught short of its push -- tanks in its reach it is predicted to lose to -- takes the
+     nearest enemy economy building it can kill, a solar beside it, flagged diving. */
+static void check_mil_rush_raids(void)
+{
+    static const WQ_START STARTS[] = { { 328, 328, 0, 1 }, { 1900, 1900, 1, 2 } };
+    const IMPAI_PLAN* rush = &IMPAI_PLANS[IMPAI_STYLE_RUSH];
+    IMPAI_MIL_OUT o;
+    int k, s, n;
+    for (k = 0; k < 3; k++) {
+        mil_world();
+        memcpy(s_w.starts, STARTS, sizeof STARTS);
+        s_w.nstarts = 2;
+        mil_def(T_TURRET, "TURRET", 0, 2000, 0, 400, 900);
+        s_ft[T_TURRET].flags = 0;
+        s_ft[T_MEX].hp = 600;
+        for (n = 0; n < 4; n++) own(4 + n, M_RAIDER, 24 + 2 * n, 28);
+        enemy(1290, T_FACTORY, 1900 / 16, 1900 / 16, IMPAI_LOS, 1);
+        enemy(1300, T_MEX, 1840 / 16, 1840 / 16, IMPAI_GHOST, 1);          /* A */
+        enemy(1301, T_MEX, 1296 / 16, 1552 / 16, IMPAI_GHOST, 1);          /* B */
+        if (k >= 1) enemy(1310, T_TURRET, 1700 / 16, 1760 / 16, IMPAI_GHOST, 1);
+        if (k == 2) for (n = 0; n < 3; n++) enemy(1320 + n, M_TANK, 300 + 2 * n, 40, IMPAI_LOS, 1);
+        CHECK(mil_decide(rush, 1, &o) == 0, "the rush's raid decision runs");
+        s = raid_squad();
+        printf("rush raids, case %d: raid %d n %u point (%d, %d) target %u\n", k, s, s >= 0 ? s_mil.sq[s].n : 0,
+               s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1,
+               s >= 0 ? s_mil.sq[s].target : 0);
+        CHECK(s >= 0 && s_mil.sq[s].n == 2, "THE PACK: two raiders of four go");
+        CHECK(s >= 0 && s_mil.sq[s].target == (k ? 1301 : 1300),
+              k ? "R5 + R6: the remembered tower refuses A, the raid goes for B" : "P1: the core's extractor first");
+    }
+    /* THE HELD TARGET: the tower seen gone (its row emptied), A ranks first again, and the raid going for B keeps B */
+    memset(&s_rows[1310], 0, sizeof s_rows[1310]);
+    s_w.unit[1310].type = 0;
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(rush, 1, &o) == 0, "the held target's decision runs");
+    s = raid_squad();
+    CHECK(s >= 0 && s_mil.sq[s].target == 1301, "THE HELD TARGET: A open again, the raid keeps B");
+    /* R6 on the way: the tanks come to B -- on its far side from A, out of the raid's reach --: the estimate turns,
+       the raid takes A */
+    for (n = 0; n < 3; n++) enemy(1320 + n, M_TANK, 1296 / 16 + 2 * n, 1552 / 16 - 20, IMPAI_LOS, 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(rush, 1, &o) == 0, "the defended target's decision runs");
+    s = raid_squad();
+    CHECK(s >= 0 && s_mil.sq[s].target == 1300, "R6: B's defence turns the estimate, the raid takes A");
+    /* R5 + R6: a tower seen again beside A, B still defended: no target left, the raid waits in FORM */
+    enemy(1310, T_TURRET, 1700 / 16, 1760 / 16, IMPAI_GHOST, 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(rush, 1, &o) == 0, "the refused targets' decision runs");
+    printf("rush raids, A and B defended: raid %d\n", raid_squad());
+    CHECK(raid_squad() < 0, "R6: every target refused, the raid waits in FORM and no new one goes");
+    /* R2: the push. The tanks gone, the raiders formed again at B's edge go for B; the tanks back, B is kept */
+    raiders_to(1296 - 300, 1552);
+    for (n = 0; n < 3; n++) enemy(1320 + n, M_TANK, 300 + 2 * n, 40, IMPAI_LOS, 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(rush, 1, &o) == 0 && (s = raid_squad()) >= 0 && s_mil.sq[s].target == 1301,
+          "the raid formed again at B's edge goes for B");
+    for (n = 0; n < 3; n++) enemy(1320 + n, M_TANK, 1296 / 16 + 2 * n, 1552 / 16 - 20, IMPAI_LOS, 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(rush, 1, &o) == 0, "the push's decision runs");
+    s = raid_squad();
+    CHECK(s >= 0 && s_mil.sq[s].target == 1301 && !s_mil.sq[s].flags, "R2: within its push the raid keeps B");
+    /* THE DIVE: short of the push, three tanks in reach that beat the pack */
+    raiders_to(700, 900);
+    for (n = 0; n < 3; n++) enemy(1320 + n, M_TANK, 900 / 16 + 2 * n, 900 / 16, IMPAI_LOS, 1);
+    enemy(1330, T_SOLAR, 760 / 16, 1080 / 16, IMPAI_GHOST, 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(rush, 1, &o) == 0, "the dive's decision runs");
+    s = raid_squad();
+    printf("rush raids, caught: raid %d target %u flags %u\n", s, s >= 0 ? s_mil.sq[s].target : 0,
+           s >= 0 ? s_mil.sq[s].flags : 0);
+    CHECK(s >= 0 && s_mil.sq[s].target == 1330 && s_mil.sq[s].flags == 1,
+          "R4: caught short of its push, the raid dives for the nearest economy building and holds it");
+}
+
 /* RAIDS AND SCOUTING: a tank, three raiders and a scout, too few for a wave; the remembered extractor is raided by
    the three raiders (the fastest type), and scouting sends the scout over the start positions, three legs, then
    back to FORM. Every start seated, start 2 by an ally (THE FOE'S STARTS): the legs pass it -- start 3 first, then
@@ -17847,6 +17933,7 @@ static void check_military(void)
     check_mil_starts_looked();
     check_mil_raid_scout();
     check_mil_assumed_extractors();
+    check_mil_rush_raids();
     check_mil_commander();
     check_commander_handback();
     check_stand_dgun();
