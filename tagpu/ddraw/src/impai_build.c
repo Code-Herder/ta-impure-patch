@@ -1780,6 +1780,27 @@ static void ring_sift(PlaceCell* r, unsigned root, unsigned n, const RINGKEY* k)
     }
 }
 
+/* THE BACK OF THE BASE: an energy building or a metal maker -- a solar collector, a wind generator, a fusion
+   plant, a maker, IMPAI_C_ENERGY and IMPAI_C_MAKER: unarmed, fragile, and the raiders' targets with the extractors
+   (impai_mil.c, THE RAID'S TRADE) -- takes THE RING'S ORDER from its origin moved the plan's back_px away from the
+   military's estimate of the enemy base, along the line from the anchor to it, so its sites are taken on the
+   ring's far side first, the base standing between it and the enemy; with no estimate, or back_px 0, the origin
+   stays. A tower's and a sensor's origin is their caller's key, never moved. BOUND: one square root */
+static void ring_back(const IMPAI_DEC* d, const IMPAI_TINFO* t, int32_t* ox, int32_t* oz)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    int64_t dx, dz;
+    uint32_t len;
+    if (!in->plan->back_px || (t->cat != IMPAI_C_ENERGY && t->cat != IMPAI_C_MAKER) || !in->mil ||
+        in->mil->ebx == IMPAI_NO_ANCHOR)
+        return;
+    dx = (int64_t)in->mil->ebx * 32 + 16 - (in->st->ax * 16 + 8);
+    dz = (int64_t)in->mil->ebz * 32 + 16 - (in->st->az * 16 + 8);
+    if (!(len = impai_isqrt((uint64_t)(dx * dx + dz * dz)))) return;
+    *ox -= (int32_t)(dx * in->plan->back_px / len);
+    *oz -= (int32_t)(dz * in->plan->back_px / len);
+}
+
 /* the n ring sites r, of footprint fx x fz with their origins gap / 2 short, put in THE RING'S ORDER from the
    origin (ox, oz), px */
 static void ring_order(const IMPAI_DEC* d, PlaceCell* r, unsigned n, int fx, int fz, int gap, int32_t ox, int32_t oz)
@@ -2035,8 +2056,11 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
                    box.z1 - box.z0 + 1 + 2 * grow, d->ring, PLACE_MAX_SITES);
     w->sites = (uint16_t)n;
     if (key) ring_order(d, d->ring, n, fx, fz, gap, key[0], key[1]);
-    else if (commander) ring_order(d, d->ring, n, fx, fz, gap, b->pos[0] >> 16, b->pos[2] >> 16);
-    else ring_order(d, d->ring, n, fx, fz, gap, st->ax * 16 + 8, st->az * 16 + 8);
+    else {
+        int32_t ox = commander ? b->pos[0] >> 16 : st->ax * 16 + 8, oz = commander ? b->pos[2] >> 16 : st->az * 16 + 8;
+        ring_back(d, t, &ox, &oz);
+        ring_order(d, d->ring, n, fx, fz, gap, ox, oz);
+    }
     for (k = 0; k < n; k++) {
         const int cx = d->ring[k].cx + gap / 2, cz = d->ring[k].cz + gap / 2;
         IMPAI_RECT r = impai_rect_at(d, type, cx, cz), wide = r;

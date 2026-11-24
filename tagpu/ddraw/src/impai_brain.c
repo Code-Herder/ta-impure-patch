@@ -45,18 +45,18 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
     [IMPAI_STYLE_BASE] = {
         PLAN_SHARED, .style = IMPAI_STYLE_BASE,
         .open_mex = 2, .open_energy = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
-        .raid_min = 3,
+        .back_px = 512, .raid_min = 3,
     },
     [IMPAI_STYLE_RUSH] = {
         PLAN_SHARED, .style = IMPAI_STYLE_RUSH,
         .open_mex = 2, .open_energy = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 3,
-        .raid_min = 3, .rush_first = 6, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
+        .back_px = 512, .raid_min = 3, .rush_first = 6, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
         .raid_trade = 1,
     },
     [IMPAI_STYLE_ECO] = {
         PLAN_SHARED, .style = IMPAI_STYLE_ECO,
         .open_mex = 2, .open_energy = 3, .factory_max = 3, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
-        .raid_min = 3,
+        .back_px = 512, .raid_min = 3,
     },
 };
 #undef PLAN_SHARED

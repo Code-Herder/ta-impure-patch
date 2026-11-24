@@ -1522,6 +1522,7 @@ byte past the styles. The rows share every field but these:
 | `rush_t` | 0 | 13 500 | 0 | GameTime THE RUSH and THE RUSH'S RAIDS hold to |
 | `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | 0, 0 | armed scouts first where the foe start lies past the distance |
 | `raid_trade` | 0 | 1 | 0 | a raid spends its units on the enemy's economy (*The raid's trade*) |
+| `back_px` | 512 | 512 | 512 | an energy building's or maker's ring origin moved this far from the enemy (*The back of the base*) |
 
 BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simulator's games of this tree against
 5240f78c, 24 of 24 comparable games byte-identical.
@@ -1549,6 +1550,13 @@ BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simula
   rusher on Comet Catcher (2.5 and 1.5 without the trade) and 6.8 extractors on Full Moon (5.5), the rusher
   losing more of its army (7.5 against 6.8, 9.2 against 5.2). BASE with the trade, in the coarse simulator: 4
   wins to 3, +0.003 of value share at 15 000 -- no change, its raids start late; BASE's row holds 0.
+- **The back of the base** (`back_px`, every style; `impai_build.c` THE BACK OF THE BASE): an energy building or a
+  metal maker -- solar, wind, fusion, a maker: unarmed, fragile, the raiders' second target -- takes the ring's
+  order from its origin (the anchor, or where the commander stands) moved 512 px away from the military's estimate
+  of the enemy base, so it is built on the base's far side. MEASURED 2026-11-23, RUSH against BASE in the engine
+  (the 12 games below): BASE's energy buildings lost by ten minutes 3.5 on Comet Catcher, 1.8 on Full Moon and 2.5
+  on Painted Desert, against 4.0, 3.5 and 6.0 without it, its extractors' losses unchanged; BASE against itself
+  without it in the coarse simulator, no change of value share (37 pairs better, 27 worse).
 - **ECO, the builder.** Three energy buildings before the first plant and a third plant; its constructors follow
   BASE's pacing.
 

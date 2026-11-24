@@ -7289,7 +7289,9 @@ static int ring_order_case(const char* name, int type, int bx, int bz, int ebx, 
 
 /* A constructor takes the ring's site nearest the anchor, and of the four at that distance the one farthest from
    the estimate: west with the estimate east, east with it west. The commander's order starts where it stands: at
-   the anchor, its first site is the constructor's; standing 96 px east, the east side's nearest. */
+   the anchor, its first site is the constructor's; standing 96 px east with the estimate east, a wind generator
+   still goes west -- THE BACK OF THE BASE moves an energy building's origin back_px away from the estimate, more
+   than the 96 px it stands east. */
 static void check_ring_order(void)
 {
     const int32_t ax = 20 * 16 + 8, az = 20 * 16 + 8;
@@ -7312,8 +7314,12 @@ static void check_ring_order(void)
     CHECK(ring_order_case("the commander at the anchor, the estimate east", T_COM, 20, 20, 60, &x, &z) &&
               (int64_t)(x - ax) * (x - ax) + (int64_t)(z - az) * (z - az) == least && x < ax,
           "the commander at the anchor takes the constructor's site: (%d, %d)", x, z);
-    CHECK(ring_order_case("the commander 96 px east, the estimate east", T_COM, 26, 20, 60, &x, &z) && x > ax,
-          "the commander standing east takes the east side's nearest site: (%d, %d)", x, z);
+    CHECK(s_plan->back_px > 96 &&
+              ring_order_case("the commander 96 px east, the estimate east", T_COM, 26, 20, 60, &x, &z) && x < ax,
+          "the commander standing east puts the wind generator at the back, west of the anchor: (%d, %d)", x, z);
+    CHECK(ring_order_case("the commander 96 px east, the estimate west", T_COM, 26, 20, 0, &x, &z) && x > ax,
+          "the commander standing east, the estimate west: the back is east, the east side's nearest: (%d, %d)", x,
+          z);
 }
 
 /* the squad table holds become's bound (impai_mil.c): at most one FORM, DEFEND and RETREAT squad a layer, at most

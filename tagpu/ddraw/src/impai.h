@@ -606,6 +606,8 @@ typedef struct IMPAI_PLAN {
                                    first rush_scouts army units are the armed scout; the raider otherwise    */
     uint8_t  rush_scouts;
     uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
+    uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
+                                   takes its ring order from (impai_build.c, THE BACK OF THE BASE); 0 none     */
 } IMPAI_PLAN;
 #define IMPAI_SENSORS 16        /* the buildings with a sensor a decision places for its coverage test     */
 extern const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES];
