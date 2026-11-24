@@ -950,15 +950,22 @@ static void disk(CWORLD* w, uint16_t* grid, int bx, int bz, int r, int add)
     }
 }
 
-/* A unit's share of its seat's sight and radar: a finished live unit adds a disk of its sightdistance (and its
-   radardistance) about its block, re-added when it changes block, taken away at its death. The radius is
-   distance / 32 + 1 blocks, so a block whose any part is in range counts as seen. */
+/* A unit's share of its seat's sight and radar: a finished live unit adds a disk of its sight (and of its
+   radardistance) about its block, re-added when it changes block, taken away at its death. THE SIGHT'S RADIUS is
+   the True line of sight's, the one the bar games and the calibration fights play (scenario `los` true, calib los
+   1): SightDistance is an index into gamedata/los.tdf's ray tables, radius min(SightDistance / 32, numtables - 1)
+   cells of 32 px, and stock numtables is 9, so no unit sees past 8 cells, 256 px (research/notes/line-of-sight.md:
+   MEASURED as the LOS byte map's band, 128 / 256 / 288 px at numtables 5 / 9 / 10). An LLT (380) and a commander
+   (290) see 256 px, a Flash (225) 224. COARSE: a disk of blocks, the terrain's occlusion of the rays left out. The
+   radar's radius is radardistance / 32 + 1 blocks, a block whose any part is in range. */
+#define CW_LOS_CELLS 8
 static void sight_update(CWORLD* w, int s)
 {
     CUNIT* u = &w->u[s];
     const TASIM_UNITDEF* d = u->live && u->built >= 1 ? def_of(w, u->type) : NULL;
     const int bx = blk_x(w, u->pos[0]), bz = blk_z(w, u->pos[2]);
-    const int lr = d ? d->sightdistance / 32 + 1 : 0, rr = d && d->radardistance ? d->radardistance / 32 + 1 : 0;
+    const int lr = d ? (d->sightdistance / 32 < CW_LOS_CELLS ? d->sightdistance / 32 : CW_LOS_CELLS) : 0,
+              rr = d && d->radardistance ? d->radardistance / 32 + 1 : 0;
     if (u->lit_r && (u->lit_r != lr || u->lit_b[0] != bx || u->lit_b[1] != bz)) {
         disk(w, w->sight[u->owner], u->lit_b[0], u->lit_b[1], u->lit_r, 0);
         u->lit_r = 0;
@@ -1239,11 +1246,14 @@ static void kill_unit(CWORLD* w, int s, int by);
 /* a hit on unit s of `amount` by seat `by` (CW_SEATS for no seat): a paralyser's adds to its paralysis, any other
    takes its health; a unit with none left still shoots this tick and leaves the world at the tick's end (fight_tick,
    THE DEAD), so two units that kill each other in one tick both die, whichever seat's turn came first */
+static void retaliate(CWORLD* w, int s, int by_slot);
+
 static void hurt(CWORLD* w, int s, double amount, int para, int by)
 {
     CUNIT* t = &w->u[s];
     if (!t->live || amount <= 0) return;
     if (by < CW_SEATS && by != t->owner && !w->first_contact) w->first_contact = w->gametime;
+    if (w->hitter && by < CW_SEATS && by != t->owner) retaliate(w, s, w->hitter);
     if (para) {
         t->para += amount;
         return;
@@ -1393,7 +1403,17 @@ static int path_hit(const CWORLD* w, const CUNIT* u, int32_t hx, int32_t hz, int
     return 0;
 }
 
+static int shoot_rounds(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t ax, int32_t az);
+
+/* a weapon's shot: its rounds, each hit naming the shooter to its victim's RETALIATION */
 static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t ax, int32_t az)
+{
+    const int fired = shoot_rounds(w, u, wd, ts, ax, az);
+    w->hitter = 0;
+    return fired;
+}
+
+static int shoot_rounds(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t ax, int32_t az)
 {
     const int seat = u->owner;
     const double dx = (double)(ax - u->pos[0]) / 65536.0, dz = (double)(az - u->pos[2]) / 65536.0;
@@ -1411,6 +1431,7 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
         if (w->seat[seat].e < wd->energypershot) return 0;
         w->seat[seat].e -= wd->energypershot;
     }
+    w->hitter = (int)(u - w->u);
     /* A MOVING TARGET'S LAG: a round with a flight (no beam) is aimed where the target stands, which it has left by
        the time the round lands, by its speed times the flight, d / weaponvelocity ticks [INFERRED: no lead]; COARSE,
        a straight flight at the weapon's velocity */
@@ -1463,13 +1484,52 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
 
 /* THE TARGET SCAN (the weapon scan 0x4089A0, the target finder 0x40B7B0; DISASSEMBLED 2026-11-23, scout-frames):
    a weapon keeps a live target (0x408A9C..0x408B2F) and looks for another only on its unit's turn of the scan,
-   every CW_SCAN ticks, among the units of a sight list rebuilt every CW_SCAN ticks -- a unit born since the last
+   every CW_SCAN ticks, among the units of THE SIGHT LIST rebuilt every CW_SCAN ticks -- a unit born since the last
    rebuild is no candidate yet --, each candidate drawn rand(dist^2) and the lowest taken. No candidate test reads
    the build fraction: a frame is a target like any unit. COARSE: the turn is GameTime + slot, the list's rebuild
    GameTime's multiple of CW_SCAN, every candidate drawn (the engine's at most 50) */
 #define CW_SCAN 30
 
 static int scan_turn(const CWORLD* w, int s) { return (w->gametime + (uint32_t)s) % CW_SCAN == 0; }
+
+/* THE SIGHT LIST: the candidates of a seat's scan are the enemy units it sees -- periodic acquisition scans the
+   player's list of the enemies in its line of sight, rebuilt every 30 ticks, with no range test of its own
+   (0x40AA40 builds it, 0x40AD80 scans it; research/notes/line-of-sight.md, *Periodic target acquisition IS
+   LOS-gated*: MEASURED, four Skeeters parked at 420 and 700 px in a ship's 810 range and outside its 256-px sight
+   drew no target). So a tower out-ranging its eyes -- an LLT's 300 against its 256 px of sight -- reaches past them
+   only on what another unit of its seat lights. Rebuilt with the scan's list, at GameTime's multiples of CW_SCAN:
+   bit k of a live unit's `seen` when its block is lit for seat k. COARSE: the radar fallback (a player with an
+   active unit of def flag 0x400) is left out */
+static void sight_list(CWORLD* w)
+{
+    int k, s, j;
+    for (k = 0; k < CW_SEATS; k++)
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
+            CUNIT* u = &w->u[s];
+            const int b = blk_z(w, u->pos[2]) * w->bw + blk_x(w, u->pos[0]);
+            u->seen = 0;
+            if (!u->live) continue;
+            for (j = 0; j < CW_SEATS; j++)
+                if (w->sight[j][b]) u->seen |= (uint16_t)(1u << j);
+        }
+}
+
+/* RETALIATION (0x406F80, research/notes/line-of-sight.md, *Retaliation -- no gate at all*): a unit hurt points every
+   weapon slot that can engage the attacker at it, seen or not, with no visibility test; the weapon then keeps it
+   while it stays a valid target in range (THE TARGET SCAN). COARSE: the stance and category filters are the
+   weapon's `reaches` alone, and the target is taken on the weapon's next look */
+static void retaliate(CWORLD* w, int s, int by_slot)
+{
+    CUNIT* t = &w->u[s];
+    const TASIM_UNITDEF* d = def_of(w, t->type);
+    const CUNIT* a = live(w, by_slot);
+    int i;
+    if (!d || !a || t->built < 1) return;
+    for (i = 0; i < 3 && i < TS_UNIT_WEAPONS; i++) {
+        const TASIM_WEAPONDEF* wd = weapon_of(w, d, i);
+        if (wd && reaches(w, wd, a)) t->retal[i] = (uint16_t)by_slot;
+    }
+}
 
 /* a target weapon wd keeps: live, an enemy, reached and within its range */
 static int keeps(const CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd, int ts)
@@ -1493,7 +1553,9 @@ static int nearest(CWORLD* w, const CUNIT* u, const TASIM_WEAPONDEF* wd)
             for (; s; s = w->sect_next[s]) {
                 const CUNIT* t = &w->u[s];
                 double dx, dz, dd;
-                if (!t->live || t->hp <= 0 || t->owner == u->owner || t->birth > listed || !reaches(w, wd, t)) continue;
+                if (!t->live || t->hp <= 0 || t->owner == u->owner || t->birth > listed || !(t->seen >> u->owner & 1) ||
+                    !reaches(w, wd, t))
+                    continue;
                 dx = (double)(t->pos[0] - u->pos[0]) / 65536.0;
                 dz = (double)(t->pos[2] - u->pos[2]) / 65536.0;
                 dd = dx * dx + dz * dz;
@@ -1547,6 +1609,7 @@ static void work_attack(CWORLD* w, CUNIT* u, const TASIM_UNITDEF* d)
 static void fight_tick(CWORLD* w)
 {
     int k, s, i;
+    if (w->gametime % CW_SCAN == 0) sight_list(w);
     memset(w->sect_head, 0, (size_t)w->sw * w->sh * sizeof *w->sect_head);
     for (k = CW_SEATS - 1; k >= 0; k--)
         for (s = w->top[k]; s >= 1 + k * CW_EACH; s--) {
@@ -1590,6 +1653,8 @@ static void fight_tick(CWORLD* w)
                         continue;
                     }
                 }
+                if (!ts && u->retal[i] && keeps(w, u, wd, u->retal[i])) ts = u->retal[i];
+                u->retal[i] = 0;
                 if (!ts && keeps(w, u, wd, u->aimed[i])) ts = u->aimed[i];
                 if (!ts && !scan_turn(w, s)) {
                     u->reload[i] = w->gametime + (CW_SCAN - (w->gametime + (uint32_t)s) % CW_SCAN);

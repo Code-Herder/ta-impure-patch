@@ -82,6 +82,8 @@ typedef struct CUNIT {
     uint32_t reload[3];         /* a weapon slot's GameTime of its next shot (or next look for a target)     */
     uint16_t aimed[3];          /* the unit a weapon slot last shot at, 0 none                               */
     uint16_t killer;            /* the seat that dealt the killing hit, + 1; 0 none                          */
+    uint16_t seen;              /* THE SIGHT LIST: bit k when seat k saw it at the last rebuild (CW_SCAN)    */
+    uint16_t retal[3];          /* RETALIATION: the unit that last hurt it, a weapon slot's next target      */
     int16_t  wp[CW_WP][2];      /* the path's waypoints, 32-px blocks                                        */
     uint8_t  nwp, iwp, wp_more;  /* wp_more: the plan was cut at CW_WP, so its end is planned again    */
     uint8_t  plan_short;        /* the plan ends at the reached block nearest its goal: the goal's is not reached */
@@ -154,6 +156,7 @@ typedef struct CWORLD {
     int32_t*             pf_heap;
     uint32_t             pf_stamp;
     uint32_t             first_contact;    /* the GameTime of the first hit on an enemy, 0 none                */
+    int                  hitter;           /* the slot whose round is landing (shoot), for RETALIATION; 0 none   */
     uint32_t             plans, plan_nodes;
     int32_t*             wdmg_first;       /* by weapon index: its [DAMAGE] rows as types                      */
     int32_t*             wdmg_n;
