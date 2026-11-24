@@ -1254,6 +1254,69 @@ static void kill_unit(CWORLD* w, int s, int by)
    takes the weapon's damage for its type when the round lands within its half footprint, and the area of every
    round hurts the units about it. The energy a shot costs is taken from the seat's store; a store short of it
    holds the weapon. */
+/* THE ROUND'S PATH (DISASSEMBLED 2026-11-23, scout-intercept: the projectile tick moves each round by its velocity
+   and 0x49B090 tests the one map cell its head reaches): a round strikes the first unit standing in a cell it
+   crosses that is not the shooter's seat's -- a structure by its footprint, a mobile unit or a frame by its own --
+   whatever it was aimed at, and flies on past its aim point to its range, where it expires striking nothing. An
+   open factory gives up its yard's `c` cells (yard byte 0x2D) while it makes a product, so its walls -- the `o`
+   cells -- stand between the product's frame and every round but those from its open side. COARSE: the walk takes
+   8-px steps from the shooter (the engine's are weaponvelocity / 30, under a cell for these weapons, so no wall is
+   skipped either way); every unit counts as taller than a direct-fire round (the engine tests the model's top
+   against the round's altitude, never below a Flash's round for the units it meets); a ballistic round, which
+   flies over what stands between, and an anti-air one keep the landing test; the terrain stops nothing. Into
+   (*ix, *iz) the struck cell's point; the slot struck, 0 none. BOUND: range / 8 steps, each one occupancy read and
+   one sector's units */
+#define PATH_STEP 8
+
+static int unit_in_cell(const CWORLD* w, const CUNIT* t, int cx, int cz)
+{
+    const TASIM_UNITDEF* d = def_of(w, t->type);
+    const int fx = d ? foot(d->footx) : 1, fz = d ? foot(d->footz) : 1;
+    const int x0 = ((t->pos[0] >> 16) - fx * 8) >> 4, z0 = ((t->pos[2] >> 16) - fz * 8) >> 4;
+    return cx >= x0 && cx < x0 + fx && cz >= z0 && cz < z0 + fz;
+}
+
+static int path_hit(const CWORLD* w, const CUNIT* u, int32_t hx, int32_t hz, int range, int32_t* ix, int32_t* iz)
+{
+    const double x0 = u->pos[0] / 65536.0, z0 = u->pos[2] / 65536.0;
+    const double dx = hx / 65536.0 - x0, dz = hz / 65536.0 - z0, d = sqrt(dx * dx + dz * dz);
+    int step, lcx = -1, lcz = -1;
+    if (d <= 0.0) return 0;
+    for (step = PATH_STEP; step <= range; step += PATH_STEP) {
+        const double px = x0 + dx / d * step, pz = z0 + dz / d * step;
+        const int cx = (int)px >> 4, cz = (int)pz >> 4;
+        int s, sx, sz;
+        if (px < 0 || pz < 0 || cx >= w->w || cz >= w->h) return 0;
+        if (cx == lcx && cz == lcz) continue;
+        lcx = cx;
+        lcz = cz;
+        if ((s = structure_at(w, cx, cz, 0)) && w->u[s].owner != u->owner) {
+            const CUNIT* f = &w->u[s];
+            const TASIM_UNITDEF* fd = def_of(w, f->type);
+            const int open = f->making && fd && w->yard_n[f->type] &&
+                             w->yard[(size_t)f->type * CW_FOOT2 + (size_t)((cz - f->oz) * foot(fd->footx) + (cx - f->ox))] == 0x2D;
+            if (!open) {
+                *ix = (int32_t)(px * 65536.0);
+                *iz = (int32_t)(pz * 65536.0);
+                return s;
+            }
+        }
+        sx = (int)px / CW_SECT;
+        sz = (int)pz / CW_SECT;
+        if (sx >= w->sw) sx = w->sw - 1;
+        if (sz >= w->sh) sz = w->sh - 1;
+        for (s = w->sect_head[sz * w->sw + sx]; s; s = w->sect_next[s]) {
+            const CUNIT* t = &w->u[s];
+            if (!t->live || t->hp <= 0 || t->owner == u->owner || !mover(def_of(w, t->type)) || !unit_in_cell(w, t, cx, cz))
+                continue;
+            *ix = (int32_t)(px * 65536.0);
+            *iz = (int32_t)(pz * 65536.0);
+            return s;
+        }
+    }
+    return 0;
+}
+
 static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t ax, int32_t az)
 {
     const int seat = u->owner;
@@ -1286,6 +1349,22 @@ static int shoot(CWORLD* w, CUNIT* u, const TASIM_WEAPONDEF* wd, int ts, int32_t
         const int32_t hz = az + (int32_t)((across * ux + along * uz) * 65536.0);
         int direct = 0;
         w->seat[seat].shots++;
+        if (!(wd->flags & (TASIM_WF_BALLISTIC | TASIM_WF_TOAIR))) {
+            int32_t ix = hx, iz = hz;
+            const int hit = path_hit(w, u, hx, hz, wd->range, &ix, &iz);
+            if (hit) {
+                const double was = w->u[hit].hp;
+                if (hit == ts) w->seat[seat].hits++;
+                hurt(w, hit, damage_to(w, wd, w->u[hit].type), (wd->flags & TASIM_WF_PARALYZER) != 0, seat);
+                if (was > 0 && w->u[hit].hp <= 0 && w->trace_kills)
+                    fprintf(stderr, "kill t=%u by=%s at=%d,%d victim=%s built=%.2f\n", w->gametime,
+                            sd ? sd->unitname : "-", u->pos[0] >> 16, u->pos[2] >> 16,
+                            def_of(w, w->u[hit].type) ? def_of(w, w->u[hit].type)->unitname : "-", w->u[hit].built);
+                /* an area of effect of 16 or less hurts the struck unit alone (0x49A049, 0x49A062) */
+                if (wd->areaofeffect > 16) area(w, wd, ix, iz, seat, 0, hit);
+            }
+            continue;
+        }
         if (ts && w->u[ts].live) {
             const TASIM_UNITDEF* td = def_of(w, w->u[ts].type);
             const double rad = td ? 8.0 * foot(td->footx > td->footz ? td->footx : td->footz) : 8.0;
