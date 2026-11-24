@@ -6,18 +6,19 @@ the same way.
         a recording's trace, by default beside it as <name>.trace; the seats of p, tj and ts are the ImpAI seats of the
         bar.py result beside it (<name>.json), else every seat with a unit
 
-THE TRACE. Five kinds of line, a tick first:
+THE TRACE. Seven kinds of line, a tick first:
 
     b T SEAT SLOT TYPE X Z                  a unit born: a frame started, or a unit placed (X Z its point, px)
     f T SEAT SLOT TYPE                      its frame finished
     d T SEAT SLOT TYPE X Z KILLER_SEAT      a unit gone, at its last point (-1: no killing seat known)
     p T SEAT M E MMAX EMAX MI EI CX CZ      every 30 ticks, each ImpAI seat's stores, storage, incomes (the last
                                             economy pass's) and its commander's point (-1 -1: none)
+    u T SEAT SLOT X Z                       every 60 ticks, each unit of an ImpAI seat that moved since its last
     tj T SEAT SLOT KIND CX CZ               a job's kind or cell changed (IMPAI_JOB: kind IMPAI_JOB_*, the cell)
     ts T SEAT SQ TASK N TX TZ FLAGS TARGET  a squad's task, members, point (32-px block), flags or target changed
 
 The coarse world writes them itself: coarse_run's --trace FILE (coarse.py versus passes `<game>.trace` when
-COARSE_TRACE is set) holds b, d and p; each seat's log holds its brain's tj and ts (coarse_seat.c, THE BRAIN'S
+COARSE_TRACE is set) holds b, f, d, p and u; each seat's log holds its brain's tj and ts (coarse_seat.c, THE BRAIN'S
 TRACE). A recording gives the same lines here: b and d from its unit stream (think.py's extract) with the unit's
 point at the tick it is born and the tick before it is gone (tarec), f at the first tick a frame born after the start
 holds 0.0 as its build fraction left (unit +0x104, engine/units.md), p from the player records every 30 ticks
@@ -50,7 +51,7 @@ def _num(x):
 
 
 def load(trace, logs=()):
-    g = {"b": [], "f": [], "d": [], "p": {}, "tj": {}, "ts": {}}
+    g = {"b": [], "f": [], "d": [], "p": {}, "tj": {}, "ts": {}, "u": {}}
     for path in [trace, *logs]:
         for line in open(path, errors="replace"):
             k, _, rest = line.partition(" ")
@@ -61,7 +62,7 @@ def load(trace, logs=()):
                 g[k].append(tuple([int(f[0]), int(f[1]), int(f[2]), f[3]] + [int(x) for x in f[4:]]))
             else:
                 g[k].setdefault(int(f[1]), []).append(tuple([_num(f[0])] + [_num(x) for x in f[2:]]))
-    for k in ("p", "tj", "ts"):
+    for k in ("p", "tj", "ts", "u"):
         for v in g[k].values():
             v.sort(key=lambda r: r[0])
     for k in ("b", "f", "d"):
@@ -84,7 +85,7 @@ def engine(rec, to=None, trees=(), seats=None):
     born_at, gone_before = {}, {}
     for t, s, ty, b in units:
         (born_at if b else gone_before).setdefault(t if b else max(t - 1, 0), []).append(s)
-    pos, typ, coms, out, making = {}, {}, {}, [], {}
+    pos, typ, coms, out, making, moved = {}, {}, {}, [], {}, {}
     ui = [0]
 
     def on(w, kind, _body):
@@ -111,6 +112,16 @@ def engine(rec, to=None, trees=(), seats=None):
             ok, p = w.unit_of(s)
             if ok:
                 pos[(s, t)] = (p[0] >> 16, p[2] >> 16)
+        if g % 60 == 0:
+            for s, img in w.units.items():
+                seat = ex.seat_of(s)
+                if seat not in seats:
+                    continue
+                x, _y, z = struct.unpack_from("<iii", bytes(img), 0x6A)
+                x, z = x >> 16, z >> 16
+                if moved.get(s) != (x, z):
+                    moved[s] = (x, z)
+                    out.append((g, 2.5, f"u {g} {seat} {s} {x} {z}"))
         if g % 30 == 0:
             for seat in seats:
                 pr = w.players[seat]

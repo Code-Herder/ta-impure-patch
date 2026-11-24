@@ -233,8 +233,11 @@ typedef struct { EVENT ev[EV_MAX]; int n; int seat; const CWORLD* w; int kills[C
        b T SEAT SLOT TYPE X Z
        f T SEAT SLOT TYPE
        d T SEAT SLOT TYPE X Z KILLER_SEAT
-       p T SEAT M E MMAX EMAX MI EI CX CZ */
+       p T SEAT M E MMAX EMAX MI EI CX CZ
+   and every TRACE_MOVE ticks each unit of a played seat that moved since its last line:
+       u T SEAT SLOT X Z */
 #define TRACE_EVERY 30u
+#define TRACE_MOVE  60u
 static const char* tname(const CWORLD* w, int type);
 
 static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int type, int by)
@@ -724,6 +727,20 @@ int main(int argc, char** argv)
                     }
                 fprintf(tl.trace, "p %u %d %.1f %.1f %.0f %.0f %.3f %.3f %d %d\n", now, seat, c->m, c->e, c->mmax,
                         c->emax, c->mi, c->ei, cx, cz);
+            }
+        if (tl.trace && now % TRACE_MOVE == 0)
+            for (i = 0; i < np; i++) {
+                static int32_t was[CW_SLOTS][2];
+                const int seat = pl[i].seat;
+                int s;
+                if (pl[i].build < 0) continue;
+                for (s = 1 + seat * CW_EACH; s <= w.top[seat]; s++) {
+                    const int x = w.u[s].pos[0] >> 16, z = w.u[s].pos[2] >> 16;
+                    if (!w.u[s].live || (x == was[s][0] && z == was[s][1])) continue;
+                    was[s][0] = x;
+                    was[s][1] = z;
+                    fprintf(tl.trace, "u %u %d %d %d %d\n", now, seat, s, x, z);
+                }
             }
         if ((now % SAMPLE_EVERY == 0 || (now < 3000u && now % 300u == 0)) && nsamp < SAMPLES_MAX) {
             const int seat = tl.seat;
