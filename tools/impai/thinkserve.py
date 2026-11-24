@@ -41,6 +41,7 @@ definitions'. What could not be had is said in the page, never guessed.
 Everything derived from the game's archives (a picture, a mod's type names, the players' colours) is written
 under the library's `.cache/` and nowhere else."""
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -308,8 +309,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def send(self, code: int, body: bytes, ctype="application/json", cache="no-store"):
+        """Text (the page, the data, the answers) goes gzipped to a client that takes it; a picture is already
+        compressed and goes as it is."""
+        zipped = (not ctype.startswith("image/") and len(body) > 1024
+                  and "gzip" in (self.headers.get("Accept-Encoding") or "").lower())
+        if zipped:
+            body = gzip.compress(body, 6)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if zipped:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")

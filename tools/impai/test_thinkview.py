@@ -1048,7 +1048,7 @@ class Ground(unittest.TestCase):
         again = thinkview.terrain(found, {}, [self.dir], pictures)
         (raw, entry), = [v for k, v in pictures.items() if isinstance(k, int)]     # one picture a map file
         self.assertEqual(Image.open(__import__("io").BytesIO(raw)).size, (entry["w"], entry["h"]))
-        self.assertEqual((entry["px"], entry["from"], entry["w"], entry["h"]), ([MW * 32, MH * 32], "loose", 128, 96))
+        self.assertEqual((entry["px"], entry["from"], entry["w"], entry["h"]), ([MW * 32, MH * 32], "loose", MW * 32 // thinkmap.MAP_SCALE, MH * 32 // thinkmap.MAP_SCALE))
         self.assertRegex(entry["file"], r"^Test-Map\.[0-9a-f]{8}\.map\.webp$")
         self.assertIs(again["map"], entry)
         self.assertEqual(out["kinds"], {"1": thinkmap.F_EXTRACTS, "4": thinkmap.F_FLOATS})

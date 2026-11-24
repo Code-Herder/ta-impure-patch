@@ -30,8 +30,9 @@ sequence the engine loads its player colours from (`32xlogos` of `textures/logos
 research/notes/engine/recorder.md, `main+0x148DB`), through `palettes/palette.pal`, as the replay HUD takes a
 seat's colour (tagpu_replay.c, `tagpu_replay_logo_colour`). A mod's archives give the mod's colours.
 
-THE PICTURE is the whole map as one image: every 32-px tile reduced by a power of two, then the image resized so
-its long side is at most IMAGE_SIDE, and written as WebP at the best quality that keeps it under IMAGE_BYTES. It
+THE PICTURE is the whole map as one image at a quarter of the game's px a side (MAP_SCALE): every 32-px tile
+reduced by a power of two, then the image resized so its long side is the map's over MAP_SCALE and at most
+IMAGE_SIDE, and written as WebP at the best quality that keeps it under IMAGE_BYTES. It
 is DERIVED FROM THE ORIGINAL GAME: it is written beside the page's data and nowhere else.
 
 THE GAME'S VIEW. The tiles are drawn as the game shows the ground: a point at (x, z) and height h stands at
@@ -49,8 +50,9 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 
 CELL_PX, TILE_PX = 16, 32
-IMAGE_SIDE = 4096               # the picture's long side at most, px
-IMAGE_BYTES = 4_000_000         # ... and its file's size
+MAP_SCALE = 4                   # the picture is the map at a quarter of its px a side ...
+IMAGE_SIDE = 4096               # ... its long side at most this, px
+IMAGE_BYTES = 1_200_000         # ... and its file's size: quality 74 for Painted Desert's 2312x2336
 QUALITIES = (82, 74, 66, 58, 50, 42, 34)
 HEIGHT_SIDE = 320               # the heights handed to the page: at most this many values a side
 REC_CELL = 13                   # tarec.REC_CELL_BYTES
@@ -188,11 +190,14 @@ def palette(blob: bytes) -> list:
     return [tuple(blob[i * 4:i * 4 + 3]) for i in range(256)]
 
 
-def render(tnt, pal, side=IMAGE_SIDE):
-    """The whole map as a Pillow image, and the power of two each tile was reduced by before the resize."""
+def render(tnt, pal, side=None):
+    """The whole map as a Pillow image, and the power of two each tile was reduced by before the resize. The
+    long side is the map's over MAP_SCALE, at most IMAGE_SIDE, unless `side` names it."""
     import numpy as np
     from PIL import Image
     long = max(tnt.mw, tnt.mh) * TILE_PX
+    if side is None:
+        side = max(1, min(IMAGE_SIDE, long // MAP_SCALE))
     n = 1
     while n < TILE_PX and long // (n * 2) >= side:
         n *= 2
