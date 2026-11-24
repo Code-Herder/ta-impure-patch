@@ -43,7 +43,9 @@ games that ended with its 95 % Wilson interval, the mean end GameTime, the PAIRS
 twice by a, twice by b or split, and how many winners stood at the ImpAI seat. `--games all` plays every loadable
 scenario whose seats each start with one unit, once a map and placement. Only the played records' starts are served
 seated (`--starts played`, the default; `--starts scenario` seats every player record's, as the engine does, the
-cleared human record's start among them). A game ends early when it is DECIDED (`--decide S,H`, by default DECIDE_DEFAULT; `off` plays to the true end):
+cleared human record's start among them). With COARSE_TRACE set in the environment each game also writes THE TRACE
+(tools/impai/coarse/trace.py): the world's lines in `<game>.trace`, each brain's on its log (--logs), the lines a
+recording gives through trace.py, so one measure reads both worlds. A game ends early when it is DECIDED (`--decide S,H`, by default DECIDE_DEFAULT; `off` plays to the true end):
 one seat has held S of both seats' live value for H ticks, and wins at that GameTime; `--decide-observe` instead plays
 to the true end and records when each rule of coarse_run's grid would have decided. The games are submitted longest
 first by their walls in earlier runs (walls.json; `--in-order` keeps the listed order). `--a-income X` / `--b-income X` multiply that brain's production in every
@@ -1094,6 +1096,9 @@ def versus(a):
                 if x != 1.0:
                     args += ["--income", str(s), repr(x)]
             args += decide_args(a)
+            if os.environ.get("COARSE_TRACE"):
+                # THE TRACE (tools/impai/coarse/trace.py): the world's lines here, the brains' on their logs
+                args += ["--trace", str(out / f"{name}.trace")]
             with game() as argv:
                 t = time.monotonic()
                 r = subprocess.run(argv(args), capture_output=True, text=True)

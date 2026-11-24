@@ -5,6 +5,7 @@
      coarse_run --profile FILE --map FILE --player SEAT SO|- NAME X Z LOG|- [--player ...] [--start X Z SEATED]...
                 [--until T] [--seed N] [--wind W] [--wind-range LO HI] [--tide T] [--storage M E]
                 [--commander-death] [--timeline SEAT] [--income SEAT X]... [--decide S,H] [--decide-observe]
+                [--trace FILE]
      coarse_run --profile FILE --map FILE --fight FILE [--until T] [--seed N]
 
    --map is the map's values in classmap.c's stdin format (coarse.py writes it from the install with classcheck.py's
@@ -223,7 +224,18 @@ static int early_kind(const TASIM_UNITDEF* d)
 }
 
 typedef struct { uint32_t t; int kind, slot, type, by_type; } EVENT;
-typedef struct { EVENT ev[EV_MAX]; int n; int seat; const CWORLD* w; int kills[CW_SEATS][EK_KINDS]; } TIMELINE;
+typedef struct { EVENT ev[EV_MAX]; int n; int seat; const CWORLD* w; int kills[CW_SEATS][EK_KINDS]; FILE* trace; } TIMELINE;
+
+/* THE WORLD'S TRACE (--trace FILE), what tools/impai/coarse/trace.py reads beside the seats' brain trace and makes of
+   a recording the same way: each unit's birth (a frame started, or a unit placed), its frame's finish and its death,
+   with its point, and
+   every TRACE_EVERY ticks each played seat's stores, storage, incomes and its commander's point (-1 none):
+       b T SEAT SLOT TYPE X Z
+       f T SEAT SLOT TYPE
+       d T SEAT SLOT TYPE X Z KILLER_SEAT
+       p T SEAT M E MMAX EMAX MI EI CX CZ */
+#define TRACE_EVERY 30u
+static const char* tname(const CWORLD* w, int type);
 
 static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int type, int by)
 {
@@ -232,6 +244,17 @@ static void on_event(void* ctx, int kind, uint32_t t, int seat, int slot, int ty
         fprintf(stderr, "death t=%u seat=%d slot=%d type=%s by=%d at=%d,%d built=%.2f\n", t, seat, slot,
                 type >= 1 && type <= tl->w->L->nu ? tl->w->L->u[type - 1].unitname : "-", by,
                 tl->w->u[slot].pos[0] >> 16, tl->w->u[slot].pos[2] >> 16, tl->w->u[slot].built);
+    if (tl->trace) {
+        const CUNIT* u = &tl->w->u[slot];
+        if (kind == CW_EV_DONE)
+            fprintf(tl->trace, "f %u %d %d %s\n", t, seat, slot, tname(tl->w, type));
+        else if (kind == CW_EV_START)
+            fprintf(tl->trace, "b %u %d %d %s %d %d\n", t, seat, slot, tname(tl->w, type), u->pos[0] >> 16,
+                    u->pos[2] >> 16);
+        else
+            fprintf(tl->trace, "d %u %d %d %s %d %d %d\n", t, seat, slot, tname(tl->w, type), u->pos[0] >> 16,
+                    u->pos[2] >> 16, by < 0 ? -by - 1 : -1);
+    }
     if (kind == CW_EV_DEAD && by < 0 && -by - 1 < CW_SEATS && -by - 1 != seat && type >= 1 && type <= tl->w->L->nu)
         tl->kills[-by - 1][early_kind(&tl->w->L->u[type - 1])]++;
     if (seat != tl->seat || tl->n >= EV_MAX) return;
@@ -304,7 +327,7 @@ static int usage(void)
     fprintf(stderr, "usage: coarse_run --profile FILE --map FILE (--player SEAT SO|- NAME X Z LOG|-)... | --fight FILE "
                     "[--start X Z SEATED]... [--until T] [--seed N] [--wind W] [--wind-range LO HI] [--tide T] "
                     "[--storage M E] [--commander-death] [--timeline SEAT] [--income SEAT X]... [--decide S,H] "
-                    "[--decide-observe]\n");
+                    "[--decide-observe] [--trace FILE]\n");
     return 2;
 }
 
@@ -440,7 +463,7 @@ int main(int argc, char** argv)
     static CS_STATS mil[PLAYERS];
     TASIM_PROFILE prof;
     TASIM_LOAD_IN lin;
-    const char *profile = NULL, *mapfile = NULL, *fightfile = NULL;
+    const char *profile = NULL, *mapfile = NULL, *fightfile = NULL, *tracepath = NULL;
     int np = 0, nb = 0, nfu = 0, i, k, nstart = 0, cdeath = 0, tseat = -1, wlo = 0, whi = 0, winner = -1, ninc = 0;
     int inc_seat[CW_SEATS];
     double inc_x[CW_SEATS];
@@ -501,6 +524,7 @@ int main(int argc, char** argv)
             if (sscanf(argv[++i], "%lf,%u", &rule.s, &rule.h) != 2 || !(rule.s > 0.5 && rule.s <= 1)) return usage();
             deciding = 1;
         } else if (!strcmp(argv[i], "--decide-observe")) observing = 1;
+        else if (!strcmp(argv[i], "--trace") && i + 1 < argc) tracepath = argv[++i];
         else return usage();
     }
     if (!profile || !mapfile || (!np && !fightfile)) return usage();
@@ -528,6 +552,10 @@ int main(int argc, char** argv)
     tl.w = &w;
     w.ev = on_event;
     w.ev_ctx = &tl;
+    if (tracepath && !(tl.trace = fopen(tracepath, "w"))) {
+        fprintf(stderr, "coarse_run: %s: cannot write\n", tracepath);
+        return 2;
+    }
     host.L = &L;
     host.map = &md.m;
     host.cm = &md.cm;
@@ -598,6 +626,11 @@ int main(int argc, char** argv)
             }
         }
     }
+    if (tl.trace)
+        for (k = 1; k < CW_SLOTS; k++)
+            if (w.u[k].live)
+                fprintf(tl.trace, "b 0 %d %d %s %d %d\n", w.u[k].owner, k, tname(&w, w.u[k].type), w.u[k].pos[0] >> 16,
+                        w.u[k].pos[2] >> 16);
     samp = calloc(SAMPLES_MAX, sizeof *samp);
     if (!samp) return 2;
     {
@@ -677,6 +710,21 @@ int main(int argc, char** argv)
                 fprintf(pl[i].log, "impai: pulse seat=%d t=%u built=%u metal=%.0f energy=%.0f\n", pl[i].seat, now,
                         w.seat[pl[i].seat].built, w.seat[pl[i].seat].mtotal, w.seat[pl[i].seat].etotal);
         if (cw_pass_due(&w)) cw_pass(&w);
+        if (tl.trace && now % TRACE_EVERY == 0)
+            for (i = 0; i < np; i++) {
+                const int seat = pl[i].seat;
+                const CSEAT* c = &w.seat[seat];
+                int s, cx = -1, cz = -1;
+                if (pl[i].build < 0) continue;
+                for (s = 1 + seat * CW_EACH; s <= w.top[seat]; s++)
+                    if (w.u[s].live && (L.u[w.u[s].type - 1].flags245 & EF_COMMANDER)) {
+                        cx = w.u[s].pos[0] >> 16;
+                        cz = w.u[s].pos[2] >> 16;
+                        break;
+                    }
+                fprintf(tl.trace, "p %u %d %.1f %.1f %.0f %.0f %.3f %.3f %d %d\n", now, seat, c->m, c->e, c->mmax,
+                        c->emax, c->mi, c->ei, cx, cz);
+            }
         if ((now % SAMPLE_EVERY == 0 || (now < 3000u && now % 300u == 0)) && nsamp < SAMPLES_MAX) {
             const int seat = tl.seat;
             int s, ext = 0, units = 0;
@@ -860,5 +908,6 @@ int main(int argc, char** argv)
     printf("]}\n");
     for (i = 0; i < np; i++)
         if (pl[i].log) fclose(pl[i].log);
+    if (tl.trace) fclose(tl.trace);
     return 0;
 }

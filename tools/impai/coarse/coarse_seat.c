@@ -267,6 +267,9 @@ typedef struct {
     IMPAI_PLANTWALK_SEEN    walk_seen;
     CS_STATS                st;
     unsigned                squads_t;       /* COARSE_SQUADS: the GameTime of the next squad lines */
+    int                     trace;          /* COARSE_TRACE set: the brain's trace lines on the log        */
+    IMPAI_JOB*              job_was;        /* THE BRAIN'S TRACE: the job table and the squads as last written */
+    IMPAI_SQUAD             sq_was[IMPAI_SQUADS];
 } SEAT;
 
 static const char* tname(const TASIM_INSTALL* L, int type)
@@ -318,6 +321,8 @@ static void* cs_seat_new(void* content, int seat, FILE* log)
     s->seat = seat;
     s->nslots = n;
     s->log = log;
+    s->trace = log && getenv("COARSE_TRACE") != NULL;
+    s->job_was = (IMPAI_JOB*)calloc((size_t)n, sizeof *s->job_was);
     s->known = (IMPAI_ROW*)calloc((size_t)n, sizeof *s->known);
     s->hits = (IMPAI_HITROW*)calloc((size_t)n, sizeof *s->hits);
     s->job = (IMPAI_JOB*)calloc((size_t)n, sizeof *s->job);
@@ -328,10 +333,35 @@ static void* cs_seat_new(void* content, int seat, FILE* log)
     s->mbytes = impai_mil_scratch_bytes();
     s->bscr = malloc(s->bbytes);
     s->mscr = malloc(s->mbytes);
-    if (!s->known || !s->hits || !s->job || !s->clusters || !s->bits || !s->pref || !s->bscr || !s->mscr) return NULL;
+    if (!s->job_was || !s->known || !s->hits || !s->job || !s->clusters || !s->bits || !s->pref || !s->bscr || !s->mscr) return NULL;
     impai_brain_reset(&s->brain, s->job, n);
     impai_mil_reset(&s->mil, IMPAI_LV_HARD, &IMPAI_PERSONAS[IMPAI_LV_HARD], &IMPAI_TABLE_DEFAULT, 0);
     return s;
+}
+
+/* THE BRAIN'S TRACE (COARSE_TRACE): each job whose kind or cell changed, and each squad whose task, members, point,
+   flags or target changed, after the seat's turn -- what think.py's timeline reads of a recording's s_job and s_mil,
+   so tools/impai/coarse/trace.py measures both worlds from the same lines:
+       tj T SEAT SLOT KIND CX CZ
+       ts T SEAT SQ TASK N TX TZ FLAGS TARGET */
+static void brain_trace(SEAT* S, unsigned now)
+{
+    int k;
+    for (k = 0; k < S->nslots; k++) {
+        const IMPAI_JOB *j = &S->job[k], *o = &S->job_was[k];
+        if (j->kind == o->kind && j->cx == o->cx && j->cz == o->cz) continue;
+        fprintf(S->log, "tj %u %d %d %u %d %d\n", now, S->seat, k, j->kind, j->cx, j->cz);
+        S->job_was[k] = *j;
+    }
+    for (k = 0; k < IMPAI_SQUADS; k++) {
+        const IMPAI_SQUAD *q = &S->mil.sq[k], *o = &S->sq_was[k];
+        if (q->task == o->task && q->n == o->n && q->tx == o->tx && q->tz == o->tz && q->flags == o->flags &&
+            q->target == o->target)
+            continue;
+        fprintf(S->log, "ts %u %d %d %u %u %d %d %u %u\n", now, S->seat, k, q->task, q->n, q->tx, q->tz, q->flags,
+                q->target);
+        S->sq_was[k] = *q;
+    }
 }
 
 static void cs_seat_stats(void* seat, CS_STATS* out) { *out = ((const SEAT*)seat)->st; }
@@ -498,6 +528,7 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
                 S->st.mil_refused++;
         }
     S->st.brain_s += now_s() - a;
+    if (S->trace) brain_trace(S, now);
 }
 
 __attribute__((visibility("default"))) const CS_API* coarse_seat_api(void);
