@@ -99,6 +99,25 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
                                         (impai_econ.c) [hand-written]                                         */
 #define IMPAI_OPEN_E_FLOOR 0.12f     /* the share of the energy storage THE OPENING WAITS FOR ITS STORE keeps
                                         under the first plant's build, above the owner's 10 % [hand-written]   */
+#ifndef IMPAI_GROUND_ROUGH
+#define IMPAI_GROUND_ROUGH 0.60f     /* THE GROUND (impai_econ.c): the steep share above which the way is rough
+                                        and the plants are K-bots'. TUNED 2026-11-24 in the coarse simulator
+                                        (.data/impai/early/sweep.sh, 4 x 128 games): the ways measure Comet
+                                        Catcher 0.08-0.11, Full Moon 0.22-0.29, Wretched Ridges 0.22-0.29,
+                                        Painted Desert 0.50, and with either seat's plants switched from
+                                        vehicles to K-bots no map's showed the K-bots ahead -- the seat's
+                                        income and extractors at 18 000 fell on all four (Full Moon 17 -> 13,
+                                        Painted Desert 14 -> 11), the value it killed fell on three --, so the
+                                        line stands above the roughest way measured: the stock K-bots share
+                                        the tanks' class (TANKSH2, maxslope 15) but for CORTHUD and CORMORT */
+#endif
+#define IMPAI_COM_PLANT_T  600       /* ticks THE COMMANDER'S PLANT waits for the commander before any builder
+                                        takes the plant (impai_econ.c): two of the commander's usual jobs -- a
+                                        solar's buildtime 2 898 at its workertime 300 is 290 ticks (unit data) --
+                                        [hand-written] */
+#define IMPAI_FLOAT_FULL   0.9f      /* the share of its storage at which THE FLOAT reads the metal store as
+                                        climbing (impai_brain.c, economy): item 4a's own measure of a store
+                                        near full [hand-written]                                              */
 #define IMPAI_FLOAT_T      900       /* ticks between two reads of the metal store THE FLOAT compares
                                         (impai_brain.c, economy) [hand-written]                               */
 #define IMPAI_CMD_FOES     64        /* the seen armed enemies near the commander's reach a decision lists
@@ -220,8 +239,22 @@ typedef struct IMPAI_DEC {
                                                    energy and its build's passes by its builder             */
     int           has_bbox;
     IMPAI_RECT    bbox;
-    /* the economy: the plan's ratios (impai_brain_decide)                                              */
-    float         e_per_m, factory_per_m;
+    /* the economy: the plan's ratio (impai_brain_decide)                                               */
+    float         e_per_m;
+    /* THE PLANTS' FORECAST (impai_brain.c, economy): the metal a pass the seat's plants draw making their army
+       non-stop, all of them (frames included); the next level-1 plant's draw (impai_econ.c, impai_econ_plant_draws);
+       what its finished constructors asked in the last pass; the income the next plant needs (all three); 1 while
+       the forecast income pays it (plant_room, P4), and while it pays the plants standing (plant_run, P5); 1 when
+       the decision's plant want is the forecast's, which THE CHOICE answers with a level-1 plant and the ladder
+       with the commander (plant_lv1) */
+    float         draw_m, draw_next_m, cons_m, plant_need_m;
+    int           plant_room, plant_run, plant_lv1;
+    /* THE GROUND (impai_econ.c): the share of the way to the enemy base each movement class crosses on good
+       ground, -1 not yet read this decision; the choice's steep share (-1 unread) and the kind it kept (0 none,
+       1 vehicles, 2 K-bots) */
+    float         ground_good[WQ_MCLASSES];
+    float         ground_steep;
+    uint8_t       ground_keep;
     /* THE STEADY INCOME (impai_brain.c, economy): the census's one-off metal of the last pass -- each unit's
        but an extractor's, past its own make rate -- and the metal a pass less it, which every income gate reads */
     float         m_paid, m_steady;
@@ -473,6 +506,9 @@ int  impai_econ_metal_short(IMPAI_DEC* d);
 int  impai_econ_open_mex(const IMPAI_DEC* d);
 int  impai_econ_open_energy(const IMPAI_DEC* d, int ordered);
 void impai_econ_open_draw(IMPAI_DEC* d);
+/* THE PLANTS' DRAWS (impai_econ.c), for THE PLANTS' FORECAST: d->draw_m, every plant of the census's, and
+   d->draw_next_m, the next level-1 plant's, from the unit data */
+void impai_econ_plant_draws(IMPAI_DEC* d);
 /* 1 on A METAL MAP (impai_econ.c): the threshold 255, so no patch is ever published and the extractors stand on the
    base ring */
 int  impai_metal_map(const IMPAI_DEC* d);

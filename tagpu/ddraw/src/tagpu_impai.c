@@ -1721,9 +1721,10 @@ static int reach_view(IMPAI_REACH* r)
 }
 
 /* THE PLANT LINE, at each plant the economy orders (impai_econ.c, THE CHOICE): `impai: plant seat= gametime= want=
-   T= reach= chose= s= next= s=` -- the want it answered (first, factory, tech), the tech level the scores were read
-   at, the reach mask (bit c: movement class c reaches the estimate), the plant and the runner-up by name with their
-   scores, `none` for no runner-up or no score. Always on: the bar reads which plant each seat chose and why. */
+   T= reach= chose= s= next= s= steep= kind=` -- the want it answered (first, factory, tech), the tech level the
+   scores were read at, the reach mask (bit c: movement class c reaches the estimate), the plant and the runner-up by
+   name with their scores, `none` for no runner-up or no score; then THE GROUND's steep share of the way (`none`
+   unread) and the kind it kept (veh, kbot, `-` none). Always on: the bar reads which plant each seat chose and why. */
 static void plant_score_str(char* out, size_t cap, float s)
 {
     if (s <= IMPAI_Q_NONE) snprintf(out, cap, "none");
@@ -1733,14 +1734,17 @@ static void plant_score_str(char* out, size_t cap, float s)
 static void plant_line(int seat, const WORLDQ* q, const IMPAI_BRAIN_OUT* o)
 {
     static const char* const WANT[4] = { "?", "first", "factory", "tech" };
+    static const char* const KIND[3] = { "-", "veh", "kbot" };
     WQ_DEF chose, next;
-    char s[16], ns[16];
+    char s[16], ns[16], g[16];
     plant_score_str(s, sizeof s, o->plant_s);
     plant_score_str(ns, sizeof ns, o->plant_next_s);
-    tagpu_logf("impai: plant seat=%d gametime=%u want=%s T=%u reach=%08x chose=%s s=%s next=%s s=%s", seat,
-               (unsigned)q->ops->gametime(q), WANT[o->plant_want < 4 ? o->plant_want : 0], o->plant_T,
+    plant_score_str(g, sizeof g, o->ground_steep < 0.0f ? IMPAI_Q_NONE : o->ground_steep);
+    tagpu_logf("impai: plant seat=%d gametime=%u want=%s T=%u reach=%08x chose=%s s=%s next=%s s=%s steep=%s kind=%s",
+               seat, (unsigned)q->ops->gametime(q), WANT[o->plant_want < 4 ? o->plant_want : 0], o->plant_T,
                (unsigned)o->plant_reach, q->ops->def(q, o->plant, &chose) ? chose.name : "?", s,
-               o->plant_next && q->ops->def(q, o->plant_next, &next) ? next.name : "none", ns);
+               o->plant_next && q->ops->def(q, o->plant_next, &next) ? next.name : "none", ns, g,
+               KIND[o->ground_keep < 3 ? o->ground_keep : 0]);
 }
 
 /* THE SECOND FACTORY, for the bar's yard (tools/impai/bar.py, yard_verdict): once a level a seat, at the first
@@ -1749,8 +1753,8 @@ static void plant_line(int seat, const WORLDQ* q, const IMPAI_BRAIN_OUT* o)
    chose=sea|land sea_site=found|none|refused|-`: the military's naval judgement the economy read (-1 never
    judged, 0 land, 1 naval) and the decision's sea search, a site found, no candidate at all (impai_build.c, THE
    SEARCH: -1), given up after IMPAI_SEA_REFUSALS counted refusals, or `-` when the decision searched for none.
-   factory_max is 2 at every level (impai_brain.c), so this is the decision where the naval rule acts: the sea
-   plant is wanted only beside one factory (impai_brain.c, economy). A seat that ordered none by the level's end
+   This is the decision where the naval rule acts: the sea plant is wanted only beside one factory (impai_brain.c,
+   economy). A seat that ordered none by the level's end
    logs `chose=none sea_site=-` with its last judgement (impai_play_end). Logging alone: nothing reads it back. */
 static void second_line(int seat, unsigned now, const IMPAI_BRAIN_OUT* o)
 {

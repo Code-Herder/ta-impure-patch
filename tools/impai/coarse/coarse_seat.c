@@ -454,9 +454,11 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
                 if (out.plant && S->log) {
                     static const char* want[] = { "-", "first", "factory", "tech" };
                     fprintf(S->log, "impai: plant seat=%d gametime=%u want=%s T=%u reach=%08x chose=%s s=%.3f next=%s "
-                                 "s=%.3f\n", seat, now, want[out.plant_want < 4 ? out.plant_want : 0],
+                                 "s=%.3f steep=%.3f kind=%s\n", seat, now, want[out.plant_want < 4 ? out.plant_want : 0],
                             (unsigned)out.plant_T, out.plant_reach, tname(B->L, out.plant), (double)out.plant_s,
-                            out.plant_next ? tname(B->L, out.plant_next) : "none", (double)out.plant_next_s);
+                            out.plant_next ? tname(B->L, out.plant_next) : "none", (double)out.plant_next_s,
+                            (double)out.ground_steep,
+                            out.ground_keep == 1 ? "veh" : out.ground_keep == 2 ? "kbot" : "-");
                 }
             } else
                 S->st.refused++;

@@ -52,6 +52,9 @@ enum { WQ_KIND_NONE, WQ_KIND_MEX, WQ_KIND_GEO };   /* a resource building: what 
                                    0 is a building (0x485A9E), any other value neither (engine/units.md) */
 #define WQ_DF_ONOFF     0x20u   /* +0x245 bit 2, onoffable: the orders Activate 0x403010 and Deactivate
                                    0x403040 switch the unit (0x48B090 on +0x10E bit 0) only with it        */
+#define WQ_DF_UPRIGHT   0x40u   /* +0x241 bit 20, upright (engine/keys.md, *Flags in def +0x241*): the
+                                   unit data's mark of a walker, a K-bot (every stock K-bot's FBI carries
+                                   it, no vehicle's); ImpAI's THE GROUND reads it as the plant's kind      */
 
 typedef struct WQ_MAP {
     int32_t w, h;               /* cells of 16 px                                                          */

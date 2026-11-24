@@ -69,8 +69,7 @@ TUNE_PARAMS = {
     # the economy (IMPAI_PLAN, impai_brain.c and impai_econ.c)
     "open_mex":        (2, 1, 4),
     "open_t":          (1800, 600, 3600),
-    "factory_max":     (2, 1, 4),
-    "factory_per_m":   (8000, 4000, 16000),
+    "tech_plants":     (2, 1, 4),
     "cons_max":        (12, 4, 20),
     "army_per_cons":   (2, 1, 6),
     "stall_pm":        (200, 50, 600),
@@ -78,7 +77,7 @@ TUNE_PARAMS = {
     "surplus_frac":    (800, 600, 950),
 }
 TUNE_SCALE = {n: 1000 for n in ("attack_margin", "retreat_margin", "wave_value", "lead_in", "lead_out", "press_k",
-                                "com_stay_margin", "dgun_reserve", "factory_per_m", "surplus_frac")}
+                                "com_stay_margin", "dgun_reserve", "surplus_frac")}
 TUNE_ORDER = (("retreat_margin", "attack_margin", "below"), ("lead_out", "lead_in", "below"),
               ("raid_min", "raid_max", "at most"), ("stall_pm", "surplus_frac", "below"))
 

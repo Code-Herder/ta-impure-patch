@@ -638,7 +638,12 @@ static void world_init(FWORLD* w)
     def_set(w, T_COM, "COMMANDER", 2, 2, 1, 300, 2500, 25000);
     w->defs[T_COM].e.energymake = 25;
     w->defs[T_COM].e.metalmake = 1.5f;
-    def_set(w, T_CONS, "CONS", 2, 2, 1, 100, 120, 1500);
+    def_set(w, T_CONS, "CONS", 2, 2, 1, 100, 120, 360);
+    w->defs[T_CONS].e.buildtime = 3000;     /* THE PLANTS' DRAWS: 120 x 100 / 3 000 = 4 a pass at the factory's
+                                               workertime, so the second plant wants 4 + 4 a pass with no
+                                               constructor spending; its energy 360 x 100 / 3 000 = 12, at most
+                                               the factory's own build draw by any builder (THE OPENING'S DRAW:
+                                               36 by the commander, 12 by a constructor)                    */
     w->defs[T_COM].d.reach = w->defs[T_CONS].d.reach = 120;      /* builddistance, px */
     def_set(w, T_MEX, "MEX", 3, 3, 0, 0, 50, 500);
     w->defs[T_MEX].d.kind = WQ_KIND_MEX;
@@ -651,7 +656,7 @@ static void world_init(FWORLD* w)
     def_set(w, T_MAKER, "MAKER", 3, 3, 0, 0, 1, 1100);
     w->defs[T_MAKER].e.energyuse = 60;
     w->defs[T_MAKER].e.makesmetal = 1;
-    def_set(w, T_FACTORY, "FACTORY", 6, 6, 0, 0, 600, 1200);
+    def_set(w, T_FACTORY, "FACTORY", 6, 6, 0, 100, 600, 1200);
     w->defs[T_FACTORY].e.buildtime = 10000;    /* THE OPENING'S DRAW: 1 200 x 300 / 10 000 = 36 a pass, two
                                                   wind generators beside two extractors (impai_econ.c)        */
     def_set(w, T_TIDAL, "TIDAL", 3, 3, 0, 0, 80, 600);
@@ -4195,6 +4200,7 @@ static void harvest_world(int k)
     int x, z;
     reclaim_world(k >= 2);
     unit_add(&s_w, 4, T_FACTORY, 12, 6, 1);
+    s_ti[T_FACTORY].workertime = 0;   /* no level-1 draw: THE PLANTS' FORECAST stands aside, the harvest alone */
     f = &s_w.unit[4];
     f->list[0].action = A_BUILDINGBUILD;
     f->list[0].type = T_CONS;
@@ -4816,10 +4822,10 @@ static void check_reclaim(void)
     CHECK(decide(&out) == 0, "decide");
     CHECK(!reclaim_orders(0) && !out.reclaims, "a full store reclaims: %d orders", reclaim_orders(0));
 
-    /* metal in store and the income its next factory wants (factory_per_m a factory), no extractor yet: not
-       short, and no extractor's rate for a feature to beat */
+    /* metal in store and an income of 8 a pass, no extractor yet: not short, and no extractor's rate for a feature
+       to beat */
     reclaim_world(0);
-    s_w.econ[0].metal_in = s_plan->factory_per_m;
+    s_w.econ[0].metal_in = 8.0f;
     feat_add(22, 22, 2, 2, 20);
     feat_add(30, 30, 2, 2, 300);
     CHECK(decide(&out) == 0, "decide");
@@ -10084,8 +10090,8 @@ static void check_def_want(void)
 
 /* THE SENSORS (impai_econ.c). Three sensor types on the builders' menus: RAD, radar 800 px for 50, 20 energy a pass;
    RADB, radar 1600 for 150, 90 energy, past the flows' 80 unless a case lowers it; SONAR, sonar 1200 for 60,
-   water-only. The anchor is the commander's cell (20, 20), two factories finished at (30, 30) and (40, 30) --
-   factory_max --, two constructors beside the anchor, the energy flows 100 in and 20 out, the map explored. */
+   water-only. The anchor is the commander's cell (20, 20), two factories finished at (30, 30) and (40, 30), two
+   constructors beside the anchor, the energy flows 100 in and 20 out, the map explored. */
 #define S_RAD  M_SUB
 #define S_RADB M_DEST
 #define S_SON  M_AA
@@ -12209,7 +12215,7 @@ static void check_island_plant(void)
        rule for the plants past it does not touch;
    (g) (b) with the commander and so the anchor in the sea at cell (70, 64): THE CHOICE reads the water plants
        there, and takes the shipyard, a sea plant;
-   (h) (a) at a metal income of 2 a pass, below factory_per_m's pacing: no second shipyard;
+   (h) (a) at a metal income of 2 a pass, below THE PLANTS' FORECAST's: no second shipyard;
    (i) on THE ISLAND, the lab's K-bot a land fighting type and the estimate ashore, which its class reaches: the
        choice's reach disagrees with the military's verdict, so a land plant by the choice's own rule and no
        shipyard;
@@ -12250,6 +12256,7 @@ static void check_island_plants(void)
         }
         from = s_w.nlog;
         if (c == 6) {
+            s_w.econ[0].metal_in = 1000.0f;     /* THE PLANTS' FORECAST pays a further plant beside the yard */
             CHECK(decide(&out) == 0, "decide: %s", NAME[c]);
             printf("sea plant %s: plant %u want %u\n", NAME[c], out.plant, out.plant_want);
             CHECK(out.plant == E_SY && out.plant_want == 2, "%s: the shipyard chosen", NAME[c]);
@@ -12349,8 +12356,8 @@ static void check_island_hold(void)
    The plants past it, on THE ISLAND, the K-bot lab's menu offering a bomber (an air plant):
    (f) three land patches, one shipyard: the second shipyard;
    (g) two shipyards: the air plant, the lab;
-   (h) two shipyards and an air plant already, no patch open, factory_max 8 and the incomes 30 and 1 000 so a
-       fourth plant is wanted: the third shipyard;
+   (h) two shipyards and an air plant already, no patch open, the incomes 30 and 1 000 so a fourth plant is
+       wanted: the third shipyard;
    (i) eight land patches, one shipyard and no land plant: a land plant, the vehicle plant (the lab is an air
        plant), no shipyard;
    (j) (i) with a vehicle plant already, as (h)'s pacing: the land plant had, the shipyard;
@@ -12368,7 +12375,7 @@ static void check_island_hold(void)
        shipyard, so the sea's metal is more, the shipyard.
    THE AIR PLANT FOR THE BLIND, on (f)'s world (one shipyard, the lab an air plant):
    (p) an enemy area in need of the air scout (IMPAI_MIL.blind_t now), a PT boat of the seat's and no enemy sea
-       army seen, no prediction lost, the income 9 against factory_per_m 8: the air plant, the lab, before the
+       army seen, no prediction lost, the income 9 against THE PLANTS' FORECAST's: the air plant, the lab, before the
        second shipyard;
    (q) (p) with an enemy sea army of twice the PT boat's value seen lately (IMPAI_MIL.sea_held): the water not held,
        the second shipyard;
@@ -12468,7 +12475,6 @@ static void check_island_order(void)
     IMPAI_BRAIN_OUT out;
     int c, sy, land, lx_ae = -1;
     plan = IMPAI_PLAN_ROW;
-    plan.factory_max = 8;
     for (c = 0; c < 34; c++) {
         int from, vp, lab;
         const int blind = c >= 15;
@@ -12595,6 +12601,7 @@ static void check_island_order(void)
             }
         }
         if (c == 33) s_st.ring_grow = 8;
+        if (c == 23) s_w.econ[0].metal_in = 1000.0f;   /* the air plant's economy: THE PLANTS' FORECAST's room */
         from = s_w.nlog;
         sea_decide(NAME[c], &sy, &land);
         (void)out;
@@ -12777,10 +12784,10 @@ static void techup_decide(const char* name, int* lab, int* alab, int* avp, int* 
    tech_m, half its store full, the constructor a reclaimer with a 20-metal rock beside it, no patch and no
    extractor built, its energy income below the target: a seat not short builds energy, the rung above the harvest, so
    only a seat short of metal takes the rock. Two labs: the tech-up is the next want and its tech_m is not met --
-   short, the rock reclaimed. Two labs and the advanced lab built: the tech-up done, no plant wanted, not short --
-   no reclaim; with a quarter of the store full and more spent than comes in, a metal stall under stall_pm 300 and
-   none under 200: the plan's threshold is the stall's. Two labs with the store at 900 of 1 000, a surplus: never
-   short, whatever the income -- no reclaim (A SURPLUS IS NEVER SHORT). */
+   short, the rock reclaimed. Two labs and the advanced lab built: THE PLANTS' FORECAST still wants a level-1 lab,
+   whose income (two labs and a third at 4 a pass) the half tech_m does not pay -- short, the rock reclaimed, with a
+   quarter of the store full under stall_pm 200 and 300 alike. Two labs with the store at 900 of 1 000, a surplus:
+   never short, whatever the income -- no reclaim (A SURPLUS IS NEVER SHORT). */
 static void check_short_after_techup(void)
 {
     const float tech_m = IMPAI_TABLE_DEFAULT.tech_m;
@@ -12805,15 +12812,16 @@ static void check_short_after_techup(void)
         CHECK(decide(&out) == 0, "decide: short past the tech-up");
         printf("short of metal, %s: reclaims %d\n",
                done == 2 ? "two labs, a surplus" : done ? "the tech-up built" : "two labs", reclaim_orders(0));
-        CHECK(done ? !reclaim_orders(0) : reclaim_orders(0) == 1, "%s: %d reclaims",
+        CHECK(done == 2 ? !reclaim_orders(0) : reclaim_orders(0) == 1, "%s: %d reclaims",
               done == 2 ? "two labs, a surplus, not short"
-              : done    ? "the tech-up built, not short"
+              : done    ? "the tech-up built, short of the forecast's next lab"
                         : "two labs, short of the tech-up's income",
               reclaim_orders(0));
     }
     {
-        /* the tech-up built and a quarter of the store full, spending past the income: under stall_pm 300 a metal
-           stall, so short again -- the rock reclaimed; under Hard's 200 none */
+        /* the tech-up built and a quarter of the store full, spending past the income: short under either stall_pm,
+           the income below THE PLANTS' FORECAST's next lab (two labs and a third at 4 a pass, against tech_m / 2) --
+           the rock reclaimed */
         const IMPAI_PLAN* lv0 = s_plan;
         IMPAI_PLAN lv = *s_plan;
         int k;
@@ -12839,7 +12847,7 @@ static void check_short_after_techup(void)
             s_plan = lv0;
             printf("short of metal, the tech-up built, a quarter stored, stall_pm %u: reclaims %d\n", lv.stall_pm,
                    reclaim_orders(0));
-            CHECK(reclaim_orders(0) == k, "stall_pm %u, a quarter stored: %d reclaims", lv.stall_pm, reclaim_orders(0));
+            CHECK(reclaim_orders(0) == 1, "stall_pm %u, a quarter stored: %d reclaims", lv.stall_pm, reclaim_orders(0));
         }
     }
     s_spots = PATCHES;
@@ -12939,12 +12947,12 @@ static void check_steady_income(void)
     techup_decide("a payout past the income", &lab, &alab, &avp, &hp);
     CHECK(!lab && !alab && !avp && !hp, "a payout past the income: no plant");
     s_milp = NULL;
-    /* and short of metal: the reclaim world's income is the factory_per_m its next factory wants, which reclaims
+    /* and short of metal: the reclaim world's income is the 8 its next factory wants, which reclaims
        nothing (check_reclaim); with a constructor credited 100 the steady income is 0 and its builders reclaim. The
        store at half its storage: a surplus is never short */
     reclaim_world(0);
     s_w.econ[0].metal = 500.0f;
-    s_w.econ[0].metal_in = s_plan->factory_per_m;
+    s_w.econ[0].metal_in = 8.0f;
     s_w.unit[2].made_m = 100.0f;
     feat_add(22, 22, 2, 2, 20);
     feat_add(30, 30, 2, 2, 300);
@@ -12956,7 +12964,7 @@ static void check_steady_income(void)
 }
 
 /* IN A SURPLUS THE METAL PRODUCERS WAIT (impai_econ.c) on the tech-up world, its store full: past the opening, one
-   lab, the income at the plant's gate (factory_per_m a pass): no extractor, and the plant the income pays for is
+   lab, the income at the plant's gate (THE PLANTS' FORECAST, 8 a pass): no extractor, and the plant the income pays for is
    ordered instead; the income below the gate, 3 a pass: the extractors, which are the only way to the gate. At 700
    stored, or in the opening: the extractors. */
 static void check_surplus_mex(void)
@@ -12968,7 +12976,7 @@ static void check_surplus_mex(void)
     int c, from, mex, lab;
     for (c = 0; c < 4; c++) {
         techup_world();
-        s_w.econ[0].metal_in = c == 0 ? IMPAI_PLAN_ROW.factory_per_m : c == 1 ? 3.0f : 5.0f;
+        s_w.econ[0].metal_in = c == 0 ? 8.0f : c == 1 ? 3.0f : 5.0f;
         if (c < 3) unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
         if (c == 2) s_w.econ[0].metal = 700.0f;
         if (c == 3) s_w.gametime = 300;
@@ -13393,7 +13401,7 @@ static void check_techup(void)
           "build tech: lab %u, advanced lab %u, advanced plant %u, constructor %u, hover plant %u",
           s_ti[T_FACTORY].ctech, s_ti[U_ALAB].ctech, s_ti[U_AVP].ctech, s_ti[T_CONS].ctech, s_ti[U_HP].ctech);
     CHECK(s_w.econ[0].metal_in >= tech_m, "the income %g is at tech_m %g", s_w.econ[0].metal_in, tech_m);
-    /* two labs stand, factory_max of the highest build tech, 1: the advanced lab, the least value of build tech 2,
+    /* two labs stand, tech_plants of the highest build tech, 1: the advanced lab, the least value of build tech 2,
        and never the hover plant, the cheapest plant whose units are tech 2 (the cause: the offer took it) */
     unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
     unit_add(&s_w, 11, T_FACTORY, 40, 35, 1);
@@ -13432,20 +13440,21 @@ static void check_techup(void)
     unit_add(&s_w, 12, U_HP, 50, 30, 0);
     techup_decide("a hover plant's frame", &lab, &alab, &avp, &hp);
     CHECK(alab == 1 && !avp && !hp, "a hover plant does not end the tech-up");
-    /* one lab: not yet factory_max of the highest build tech, so no tech-up; the second factory is the ordinary
+    /* one lab: not yet tech_plants of the highest build tech, so no tech-up; the second factory is the ordinary
        choice, the least value of build tech 1, the lab */
     techup_world();
     unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
     techup_decide("one lab", &lab, &alab, &avp, &hp);
     CHECK(lab == 1 && !alab && !avp && !hp, "one lab: the second lab, no tech-up");
-    /* the advanced lab and the advanced plant stand, two plants of build tech 2, the store outside a surplus:
-       nothing builds more (in a surplus the factories are paced by income, check_surplus_plants) */
+    /* the advanced lab and the advanced plant stand, two plants of build tech 2 that draw nothing here, the store
+       outside a surplus, the income 30: THE PLANTS' FORECAST's room for a level-1 plant (4 a pass), and the plant
+       is the lab, of the least build tech (P4: level 1 whatever the seat already has) */
     techup_world();
     s_w.econ[0].metal = 700.0f;
     unit_add(&s_w, 10, U_ALAB, 30, 30, 1);
     unit_add(&s_w, 11, U_AVP, 40, 35, 1);
     techup_decide("two plants of build tech 2", &lab, &alab, &avp, &hp);
-    CHECK(!alab && !avp && !lab && !hp, "plants of build tech 2: no other plant");
+    CHECK(!alab && !avp && lab == 1 && !hp, "plants of build tech 2: the forecast's level-1 lab");
     /* a frame of the advanced lab beside two labs, the store outside a surplus: the seat's highest build tech is 2
        already */
     techup_world();
@@ -13642,6 +13651,7 @@ static void check_surplus_plants(void)
     for (c = 0; c < 7; c++) {
         const float req = c == 6 ? 0.0f : 5.0f;
         techup_world();
+        s_ti[T_FACTORY].workertime = 0;   /* no level-1 draw: THE PLANTS' FORECAST stands aside */
         if (c == 1) s_w.econ[0].metal = 700.0f;
         s_w.econ[0].metal_out = c == 4 ? 28.0f : 15.0f;
         unit_add(&s_w, 10, c == 3 ? U_ALAB : T_FACTORY, 30, 30, 1);
@@ -13673,23 +13683,26 @@ static void check_surplus_plants(void)
 
 /* THE FLOAT (impai_brain.c, economy): the surplus world's end state -- three factories, every one busy, each asking 5
    metal a pass -- outside a surplus, the store at 700 of 1 000. The store read IMPAI_FLOAT_T before:
-   (a) 600, so it climbs above half: a further plant, past factory_max;
+   (a) 600, so it climbs above half: a further plant, past THE PLANTS' FORECAST;
    (b) 800, so it falls: none;
    (c) the store at 450 and 400 before, climbing below half: none;
    (d) no read before (the level's first): none;
-   (e) as (a) with one factory idle: a further plant still (not gated on an idle factory). */
+   (e) as (a) with one factory idle: a further plant still (not gated on an idle factory);
+   (f) the store held at 950, at IMPAI_FLOAT_FULL of its storage or more, the seat spending all its income of 30 (no
+       surplus plant): it cannot climb, so it reads as climbing -- a further plant. */
 static void check_float_plants(void)
 {
-    static const char* const NAME[5] = { "climbing above half", "falling", "climbing below half", "the first read",
-                                         "climbing, a factory idle" };
+    static const char* const NAME[6] = { "climbing above half", "falling", "climbing below half", "the first read",
+                                         "climbing, a factory idle", "held near the cap" };
     IMPAI_BRAIN_OUT out;
     int c, from, lab, alab, avp, hp;
-    for (c = 0; c < 5; c++) {
+    for (c = 0; c < 6; c++) {
         techup_world();
+        s_ti[T_FACTORY].workertime = 0;   /* no level-1 draw: THE PLANTS' FORECAST stands aside */
         s_w.gametime = 6000;
-        s_w.econ[0].metal = c == 2 ? 450.0f : 700.0f;
-        s_w.econ[0].metal_out = 15.0f;
-        s_st.m_mark = c == 1 ? 800.0f : c == 2 ? 400.0f : 600.0f;
+        s_w.econ[0].metal = c == 2 ? 450.0f : c == 5 ? 950.0f : 700.0f;
+        s_w.econ[0].metal_out = c == 5 ? 30.0f : 15.0f;
+        s_st.m_mark = c == 1 ? 800.0f : c == 2 ? 400.0f : c == 5 ? 950.0f : 600.0f;
         s_st.m_mark_t = c == 3 ? 0 : (uint32_t)s_w.gametime - IMPAI_FLOAT_T;
         unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
         unit_add(&s_w, 11, T_FACTORY, 40, 35, 1);
@@ -13705,9 +13718,9 @@ static void check_float_plants(void)
         hp = builds_of(from, U_HP, NULL, NULL);
         printf("the float, %s: lab=%d alab=%d avp=%d hp=%d climb=%u mark %.0f at %u\n", NAME[c], lab, alab, avp, hp,
                s_st.m_climb, s_st.m_mark, s_st.m_mark_t);
-        CHECK(s_st.m_climb == (c == 0 || c == 2 || c == 4) && s_st.m_mark_t == (uint32_t)s_w.gametime,
+        CHECK(s_st.m_climb == (c == 0 || c == 2 || c >= 4) && s_st.m_mark_t == (uint32_t)s_w.gametime,
               "%s: the read", NAME[c]);
-        if (c == 0 || c == 4) CHECK(lab + alab + avp + hp == 1 && out.plant, "%s: one further plant", NAME[c]);
+        if (c == 0 || c >= 4) CHECK(lab + alab + avp + hp == 1 && out.plant, "%s: one further plant", NAME[c]);
         else CHECK(!lab && !alab && !avp && !hp && !out.plant, "%s: no plant", NAME[c]);
     }
     s_milp = NULL;
@@ -13997,13 +14010,15 @@ static void plant_world(void)
     int t;
     brain_world();
     s_w.ndefs = C_N;
-    def_set(&s_w, T_FACTORY, "LAB", 6, 6, 0, 0, 600, 1200);
-    def_set(&s_w, C_VP, "VP", 6, 6, 0, 0, 560, 1500);
+    /* the plants' workertime 100, so THE PLANTS' DRAWS are each army unit's metal / 10 a pass: the lab's AK 6, the
+       plant's GATOR 11, the hover plant's raider 13, the advanced plants' 45 and 50 */
+    def_set(&s_w, T_FACTORY, "LAB", 6, 6, 0, 100, 600, 1200);
+    def_set(&s_w, C_VP, "VP", 6, 6, 0, 100, 560, 1500);
     def_set(&s_w, C_CV, "CV", 2, 2, 1, 100, 140, 1600);
     def_set(&s_w, C_CH, "CH", 2, 2, 1, 100, 150, 2500);
-    def_set(&s_w, C_HP, "HP", 6, 6, 0, 0, 1650, 3000);
-    def_set(&s_w, C_ALAB, "ALAB", 6, 6, 0, 0, 1800, 3000);
-    def_set(&s_w, C_AVP, "AVP", 6, 6, 0, 0, 2000, 3500);
+    def_set(&s_w, C_HP, "HP", 6, 6, 0, 100, 1650, 3000);
+    def_set(&s_w, C_ALAB, "ALAB", 6, 6, 0, 100, 1800, 3000);
+    def_set(&s_w, C_AVP, "AVP", 6, 6, 0, 100, 2000, 3500);
     def_set(&s_w, C_ACK, "ACK", 2, 2, 1, 200, 400, 6000);
     def_set(&s_w, C_FUS, "FUS", 5, 5, 0, 0, 3000, 20000);
     def_set(&s_w, C_AK, "AK", 2, 2, 1, 0, 60, 500);
@@ -14396,6 +14411,90 @@ static void check_metal_reach(void)
         unit_add(&s_w, 12, T_FACTORY, 40, 40, 0);
         plant_decide(c ? "the reach, a lab frame alone" : "the reach, a lab frame beside the lab", &out, n);
         CHECK(!out.plant && !n[C_HP], "(%c) a plant frame standing: no plant, plant %u", c ? 'l' : 'k', out.plant);
+    }
+}
+
+/* THE PLANTS' FORECAST, THE COMMANDER'S PLANT, THE PLANTS RUN FIRST and THE GROUND (impai_brain.c, economy;
+   impai_econ.c), the owner's P4-P6 of 2026-11-24, on the tech-up world (a lab draws 4 a pass: its CONS's 120 metal x
+   its workertime 100 / buildtime 3 000) and the plant world (the lab's AK, the vehicle plant's GATOR):
+   (a) one lab, an idle constructor and the commander, the income 7.9 against 4 + 4: no plant; at 8 the second lab,
+       and the commander builds it, not the constructor; with the commander busy, a decision every 15 ticks, the
+       constructor builds it once the wait has lasted IMPAI_COM_PLANT_T;
+   (b) two labs at the tech-up's income 8, which pays them both (8): the tech-up; with the constructor asking 5 a pass
+       the labs no longer run (13 against 8): no tech-up (P5);
+   (c) the plant world, the AK upright: on a way all good the vehicle plant though the lab's AK scores higher, and
+       with the land class blocked over the way the lab (P6). */
+static void check_plants_forecast(void)
+{
+    IMPAI_BRAIN_OUT out;
+    int lab, alab, avp, hp, c, k, from, by_com, n[C_N];
+    for (c = 0; c < 2; c++) {
+        techup_world();
+        s_w.econ[0].metal_in = c ? 8.0f : 7.9f;
+        s_w.econ[0].metal_out = 0.0f;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        from = s_w.nlog;
+        CHECK(decide(&out) == 0, "decide: the forecast, income %d", c);
+        lab = builds_of(from, T_FACTORY, NULL, NULL);
+        for (k = from, by_com = 0; k < s_w.nlog; k++)
+            by_com += s_w.log[k].c.verb == WQ_CMD_NEW && s_w.log[k].c.type == T_FACTORY && s_w.log[k].c.unit == 1;
+        printf("the plants' forecast, income %.1f: lab=%d by the commander %d\n", c ? 8.0 : 7.9, lab, by_com);
+        CHECK(c ? lab == 1 && by_com == 1 : !lab, "(a) the forecast at income %s: %s", c ? "8" : "7.9",
+              c ? "the second lab, the commander's" : "no plant");
+    }
+    {
+        const int t0 = (techup_world(), s_w.gametime);
+        int by = 0;
+        s_w.econ[0].metal_in = 8.0f;
+        s_w.econ[0].metal_out = 0.0f;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        plant_builder(1, T_COM, 20, 20, 1);
+        for (lab = 0; !lab && s_w.gametime - t0 <= 2 * IMPAI_COM_PLANT_T; s_w.gametime += 15) {
+            from = s_w.nlog;
+            CHECK(decide(&out) == 0, "decide: the commander busy");
+            for (k = from; k < s_w.nlog; k++)
+                if (s_w.log[k].c.verb == WQ_CMD_NEW && s_w.log[k].c.type == T_FACTORY) {
+                    lab++;
+                    by = s_w.log[k].c.unit;
+                }
+            if (lab) break;
+        }
+        printf("the plants' forecast, the commander busy: lab=%d by %d after %d ticks\n", lab, by, s_w.gametime - t0);
+        CHECK(lab == 1 && by == 2 && s_w.gametime - t0 >= IMPAI_COM_PLANT_T &&
+                  s_w.gametime - t0 < IMPAI_COM_PLANT_T + 30,
+              "(a) the commander busy: the constructor's lab after the wait");
+    }
+    for (c = 0; c < 2; c++) {
+        techup_world();
+        s_w.econ[0].metal_in = IMPAI_TABLE_DEFAULT.tech_m;
+        s_w.econ[0].metal_out = 0.0f;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        unit_add(&s_w, 11, T_FACTORY, 40, 35, 1);
+        if (c) {
+            unit_add(&s_w, 3, T_CONS, 22, 22, 1);
+            s_w.unit[3].req_m = 5.0f;
+            s_w.unit[3].list[0].action = A_MOVE;
+            s_w.unit[3].list[1].action = A_MOVE;
+            s_w.unit[3].n = 2;
+        }
+        techup_decide(c ? "the labs short of running" : "the labs running", &lab, &alab, &avp, &hp);
+        CHECK(c ? !alab && !avp : alab + avp == 1, "(b) %s", c ? "the labs short of running: no tech-up (P5)"
+                                                               : "the labs running: the tech-up");
+    }
+    for (c = 0; c < 2; c++) {
+        plant_world();
+        s_w.defs[C_AK].d.flags |= WQ_DF_UPRIGHT;
+        s_umil.ebx = 50;
+        s_umil.ebz = 10;
+        if (c) water_add(&s_w, 40, 0, 110, 45, -100);
+        unit_add(&s_w, 10, C_VP, 30, 30, 1);
+        plant_builder(4, T_CONS, 26, 24, 0);
+        plant_decide(c ? "the ground, the way blocked" : "the ground, the way good", &out, n);
+        printf("the ground, %s: steep %.3f kind %u\n", c ? "blocked" : "good", (double)out.ground_steep,
+               out.ground_keep);
+        CHECK(c ? out.plant == T_FACTORY && out.ground_keep == 2 && out.ground_steep > IMPAI_GROUND_ROUGH
+                : out.plant == C_VP && out.ground_keep == 1 && out.ground_steep == 0.0f,
+              "(c) the ground %s", c ? "rough: the lab" : "flat: the vehicle plant");
     }
 }
 
@@ -15132,7 +15231,7 @@ static void check_sea_plant(void)
     coast_world(C_COAST, -1, 9);
     sea_decide("COAST, not judged", &sy, &land);
     CHECK(!sy && !land, "the second factory waits for the judgement");
-    /* THE LAND PLANT'S METAL: an income of 6, below factory_per_m's 8, the store full and the lab asking 2 of the
+    /* THE LAND PLANT'S METAL: an income of 6, below THE PLANTS' FORECAST's 8, the store full and the lab asking 2 of the
        3 unspent -- the surplus pays a further plant: naval, the shipyard; not naval, the land plant */
     for (k = 0; k < 2; k++) {
         coast_world(C_COAST, !k, 6);
@@ -15259,7 +15358,7 @@ static int build_unit(int from, int type)
    (a) naval, not dry: no candidate within comm_r, remembered against the radius, and the land factory;
    (b) the same memory, dry, a constructor idle beside the commander: the shipyard past comm_r, the commander's,
    the first builder, its reach widened in the dry hunt (THE COMMANDER'S REACH, build_at);
-   (c) dry with factory_max labs and an income of 3, below the second factory's pacing: the shipyard still; with
+   (c) dry with tech_plants labs and an income of 3, below the second factory's pacing: the shipyard still; with
    IMPAI_IDLE_CAP labs, none -- a factory past it would fall out of the factory lists;
    (d) dry, the commander held by the military's window: the constructor's, on the shore beside the water;
    (e) not naval and not dry: no shipyard; (f) judged not naval, dry: the shipyard -- the dry hunt is the want;
@@ -15330,9 +15429,9 @@ static void check_sea_finish(void)
     fx0 = x0;
     fz0 = z0;
     far_world(1, 1, 1, 3);
-    for (k = 0; k < IMPAI_PLAN_ROW.factory_max; k++) unit_add(&s_w, 20 + k, E_LAB, 4 + 8 * k, 100, 1);
-    sea_decide("the finish, (c) dry, factory_max labs, income 3", &sy, &land);
-    CHECK(sy == 1 && !land, "(c) dry: the shipyard past factory_max and the pacing");
+    for (k = 0; k < IMPAI_PLAN_ROW.tech_plants; k++) unit_add(&s_w, 20 + k, E_LAB, 4 + 8 * k, 100, 1);
+    sea_decide("the finish, (c) dry, tech_plants labs, income 3", &sy, &land);
+    CHECK(sy == 1 && !land, "(c) dry: the shipyard past the forecast");
     far_world(1, 1, 1, 9);
     s_w.last[0] = 63;
     for (k = 0; k < IMPAI_IDLE_CAP; k++) unit_add(&s_w, 20 + k, E_LAB, 4 + 8 * (k % 4), 60 + 8 * (k / 4), 1);
@@ -18130,6 +18229,7 @@ int main(void)
     check_content_price();
     check_values();
     check_plant_choice();
+    check_plants_forecast();
     check_metal_reach();
     check_plant_gate();
     check_military();

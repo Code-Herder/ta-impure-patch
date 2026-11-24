@@ -10,6 +10,7 @@
 
 #define F241_BUILDER  (1u << 6)
 #define F241_CANFLY   (1u << 11)
+#define F241_UPRIGHT  (1u << 20)
 #define F245_ONOFF    (1u << 2)
 #define F245_ASSIST   (1u << 9)
 #define F245_RECLAIM  (1u << 10)
@@ -1778,6 +1779,7 @@ static int q_def(const WORLDQ* q, int type, WQ_DEF* out)
     if (d->flags245 & F245_RECLAIM) out->flags |= WQ_DF_RECLAIMER;
     if (d->bmcode == 1) out->flags |= WQ_DF_MOVER;
     if (d->flags245 & F245_ONOFF) out->flags |= WQ_DF_ONOFF;
+    if (d->flags241 & F241_UPRIGHT) out->flags |= WQ_DF_UPRIGHT;
     out->workertime = d->workertime;
     out->reach = d->builddistance;
     out->speed = d->maxvelocity;

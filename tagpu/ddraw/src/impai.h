@@ -523,6 +523,9 @@ typedef struct IMPAI_BRAIN {
     float      m_mark;          /* THE FLOAT (impai_brain.c, economy): the metal store at its last read,  */
     uint32_t   m_mark_t;        /* that read's GameTime, 0 before the level's first, and                  */
     uint8_t    m_climb;         /* 1 when that read found the store higher than the read before          */
+    uint32_t   com_plant_t;     /* THE COMMANDER'S PLANT (impai_econ.c): the GameTime another builder first
+                                   passed the plant to the commander in the current wait, and           */
+    uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&
@@ -537,7 +540,9 @@ _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_t
    - RUSH, the raider: its first plant makes fast raiders before any constructor, and they raid the enemy's
      extractors from the first minutes, spending themselves on them (impai_econ.c, THE RUSH; impai_mil.c, THE
      RUSH'S RAIDS, THE RAID'S TRADE);
-   - ECO, the builder: more energy before its first plant and a third plant, so its economy outgrows the others'. */
+   - ECO, the builder: a third plant before its tech-up, so its economy outgrows the others'.
+   Every style builds its level-1 plants by THE PLANTS' FORECAST and of the kind THE GROUND gives (impai_brain.c,
+   economy; impai_econ.c, THE CHOICE): economy rules, not a style's. */
 enum { IMPAI_LV_EASY, IMPAI_LV_NORMAL, IMPAI_LV_HARD, IMPAI_LVS };
 enum { IMPAI_STYLE_BASE, IMPAI_STYLE_RUSH, IMPAI_STYLE_ECO, IMPAI_STYLES };
 /* the style a seat takes at its reset (impai_mil_reset) */
@@ -548,8 +553,9 @@ typedef struct IMPAI_PLAN {
     uint8_t  open_mex;          /* the first factory once this many extractors and the energy for its draw
                                    (impai_econ.c, THE OPENING'S DRAW)..                                    */
     uint16_t open_t;            /* ...or from this GameTime                                               */
-    uint8_t  factory_max;       /* factories built in all                                                 */
-    float    factory_per_m;     /* another factory per this metal income a pass                           */
+    uint8_t  tech_plants;       /* plants of its highest build tech a seat holds before its tech-up and its
+                                   sensors; never a cap on the level-1 plants (impai_brain.c, THE PLANTS'
+                                   FORECAST)                                                               */
     float    e_per_m;           /* the energy income kept per metal income, for a content with no figure of its
                                    own (IMPAI_BRAIN_IN.e_per_m)                                            */
     uint8_t  cons_open, cons_max;    /* constructors the governor queues free of its rules; the most it keeps
@@ -1136,6 +1142,8 @@ typedef struct IMPAI_BRAIN_OUT {
        enemy base, impai_econ.c THE REACH) */
     uint16_t plant, plant_next;
     float    plant_s, plant_next_s;
+    float    ground_steep;              /* THE GROUND (impai_econ.c): the steep share of the way, -1 unread, and */
+    uint8_t  ground_keep;               /* the kind it kept: 0 none, 1 vehicles, 2 K-bots                      */
     uint8_t  plant_want, plant_T;
     uint16_t poor;                      /* idle factories THE ARMY ORDERS gated out as poor, left without an order */
     uint32_t plant_reach;

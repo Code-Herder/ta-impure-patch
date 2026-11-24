@@ -1989,3 +1989,22 @@ Two of the four are won sooner and two later. In ca-2 the seat's metal income at
 The session tier against 913d8398: no game in a worse category, 13 the same in every decision line and 2 parted, both won sooner -- Metal Heck aa-2 at 54 084 for 71 733, parted at 12 224, and Core Prime cc-1 at 47 840 for 60 020, parted at 39 300 --, so every opening of the tier is equal line for line. The rule acts only where a walk exhausts ring 8: in thirteen of the fifteen games none does. The two Metal Heck games won later are whole games played beside the tier.
 
 **Gaps.** A walk that leaves its ring writes nothing, so a seat whose commander is the only builder asked keeps `ring_grow` at a ring wholly past `comm_r` until another builder's walk exhausts or orders on it. A builder under its far record that reaches no ring site moves `ring_grow` one ring a walk for as long as the record lives, so the other builders' walks meet the ring it left and not the base's nearest; a far record's sites still count as refusals, since that growth is how such a builder comes to the rings near it. The energy want itself is not bounded by what the seat uses (ac-1 above; the two fusion plants aa-2 bought at the base). The fixture (`impai_brain_test.c`, `check_ring_widest`) and `tools/impai/mutations/widest-ring.py` hold the rule.
+
+## The plants by the forecast and the ground (2026-11-24)
+
+The owner's P4-P6 for every style ([the brain](brain.html), *The military*: *The ground*, *The plants' forecast*).
+
+- **No count for level 1.** `factory_max` and `factory_per_m` are gone from the plan; `tech_plants` keeps only the
+  tech-up's and the sensors' count of plants of the top build tech. The income decides how many level-1 plants
+  stand, through draws taken from the unit data, so a mod's dearer army asks a richer economy without a knob.
+  **Why not a margin**: none was asked for, and the rule as written already lands later than the old pacing (the
+  rusher's second plant 1 000-2 100 ticks later in the engine games); a margin below 1 would build plants that
+  cannot run.
+- **The commander builds the forecast's plant, with a bounded wait.** Another builder passes it for at most
+  `IMPAI_COM_PLANT_T` (600 ticks), so a commander held by a long job or by the military never stops the plants.
+- **The kind is a threshold on one measure, not a score.** The first try ranked plants by speed times good share
+  and gave verdicts that depended on the side and the start: on Painted Desert Arm chose the vehicle plant and Core
+  the lab, and on Full Moon the kinds were within 1.5 %. A plant's kind (upright or not) and one steep share of the
+  way give one answer for both sides of a map.
+- **A full store reads as a float.** THE FLOAT compared the store with its last read, and a store held at its cap
+  reads no climb; at 0.9 of its storage or more it now counts as climbing.

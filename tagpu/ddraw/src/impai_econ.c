@@ -177,7 +177,7 @@ static int choose_maker(IMPAI_DEC* d, const uint16_t* menu, int n)
      (IMPAI_DEC.ftop); a first or further plant only one at or below max(ftop, lo), lo the least among the
      candidates, so the economy's income gate stays the only way up and a mod whose cheapest plant already
      brings tech 2 still has a first plant.
-   THE TECH-UP FIRST: a seat that wants both -- a surplus's plant past factory_max beside a tech-up that is due
+   THE TECH-UP FIRST: a seat that wants both -- a further plant beside a tech-up that is due
    (impai_brain.c, economy) -- takes the tech-up's passes first and the further plant's only when they find
    none, so a full store never builds a third plant of tech 1 in place of the tech-up, and a seat with nothing
    above its highest tech is not held at its count by a tech-up no menu offers.
@@ -498,7 +498,105 @@ static float plant_score(const IMPAI_DEC* d, const uint16_t* menu, int n, unsign
     return s;
 }
 
-typedef struct PLANT_CAND { uint16_t type, via; uint8_t ctech, army, isle, air; float s; } PLANT_CAND;
+/* THE GROUND (P6, the owner's rule of 2026-11-24): the kind of every plant THE CHOICE takes, the first included and
+   a tech-up's, is the terrain's -- "on large flat maps, vehicles are favored. Kbots are better in rough terrain or
+   hilly regions" --, measured on the way between the bases from the map's heights against the army's own climbing
+   limits, never from a list of maps:
+   - THE KIND of a plant: of its land army (plant_score's types), a K-bot plant when most are upright (WQ_DF_UPRIGHT,
+     the unit data's walker), a vehicle plant when most are not; no kind -- judged as before -- when one of them
+     hovers (canhover, IMPAI_TA_HOVER) or has no movement class, or the counts tie.
+   - THE WAY: the straight line from the anchor to the enemy base's estimate (IMPAI_MIL.ebx, impai_mil.c: the
+     enemy's structures, else a start), sampled every GROUND_STEP px (at most GROUND_ROWS + 1 rows) and at
+     GROUND_SIDE px steps up to GROUND_HALF each side of it, a band 512 px wide; a sample off the map is no sample.
+   - THE GOOD SHARE of movement class c: the share of the samples the class's content map holds good (worldq.h,
+     passable: 3). The map is the engine's own judgement of the class's limits over the heights -- a cell whose
+     2x2 rise passes the class's badslope is bad, past its maxslope blocked (tasim_class.c, ts_class_ground) -- and
+     a unit's climbing limit is its class's: a named class replaces the unit's own maxslope (DISASSEMBLED,
+     engine/keys.md, *Movement*). Read at first use, once a class a decision (IMPAI_DEC.ground_good).
+   - THE STEEP SHARE: 1 less the vehicles' good share, the mean over the vehicle plant's land army of its types'
+     classes' good shares (the best vehicle plant of the pass). The way is ROUGH when it is above
+     IMPAI_GROUND_ROUGH.
+   - THE GROUND'S PLANTS: in a pass that has candidates of both kinds, a rough way keeps the K-bot plants alone and
+     a flat one the vehicle plants alone; THE BEST orders what is left, plants of no kind with them.
+   With no estimate, no anchor or no military there is no way, and the ground judges nothing. BOUND: at most
+   (GROUND_ROWS + 1) x (2 GROUND_HALF + 1) passable reads of one cell a class, for the classes of the vehicle
+   candidates' armies, at most WQ_MCLASSES a decision; a def read a type for its kind. */
+#define GROUND_STEP  32
+#define GROUND_ROWS  256
+#define GROUND_HALF  2
+#define GROUND_SIDE  128
+enum { GK_NONE, GK_VEH, GK_KBOT };
+
+static int ground_way(const IMPAI_DEC* d, int32_t* ax, int32_t* az, int32_t* ex, int32_t* ez)
+{
+    const IMPAI_MIL* m = d->in->mil;
+    if (!m || m->ebx == IMPAI_NO_ANCHOR || d->in->st->ax == IMPAI_NO_ANCHOR) return 0;
+    *ax = d->in->st->ax * 16 + 8;
+    *az = d->in->st->az * 16 + 8;
+    *ex = m->ebx * 32 + 16;
+    *ez = m->ebz * 32 + 16;
+    return 1;
+}
+
+static float ground_good(IMPAI_DEC* d, unsigned c)
+{
+    uint8_t cell[WQ_PASS_CAP(1, 1)];
+    int32_t ax, az, ex, ez;
+    int64_t dx, dz;
+    uint32_t len;
+    int rows, r, k, n = 0, good = 0;
+    if (c >= WQ_MCLASSES) return 0.0f;
+    if (d->ground_good[c] >= 0.0f) return d->ground_good[c];
+    if (!ground_way(d, &ax, &az, &ex, &ez)) return d->ground_good[c] = 0.0f;
+    dx = (int64_t)ex - ax;
+    dz = (int64_t)ez - az;
+    len = impai_isqrt((uint64_t)(dx * dx + dz * dz));
+    rows = (int)(len / GROUND_STEP);
+    if (rows < 1) rows = 1;
+    if (rows > GROUND_ROWS) rows = GROUND_ROWS;
+    for (r = 0; r <= rows; r++)
+        for (k = -GROUND_HALF; k <= GROUND_HALF; k++) {
+            const int64_t px = ax + dx * r / rows - (len ? dz * k * GROUND_SIDE / (int64_t)len : 0);
+            const int64_t pz = az + dz * r / rows + (len ? dx * k * GROUND_SIDE / (int64_t)len : 0);
+            const int64_t cx = px >> 4, cz = pz >> 4;
+            if (px < 0 || pz < 0 || cx >= d->m.w || cz >= d->m.h ||
+                !d->q->ops->passable(d->q, (int)c, (int)cx, (int)cz, 1, 1, cell, sizeof cell))
+                continue;
+            n++;
+            good += cell[0] == 3;
+        }
+    return d->ground_good[c] = n ? (float)good / (float)n : 0.0f;
+}
+
+/* THE KIND of the plant whose menu is menu[0..n) (GK_*); *good its land army's mean good share, read for a vehicle
+   plant only (-1 otherwise) */
+static int ground_kind(IMPAI_DEC* d, const uint16_t* menu, int n, uint32_t mask, unsigned want, float* good)
+{
+    int32_t ax, az, ex, ez;
+    int k, na = 0, up = 0, kind;
+    *good = -1.0f;
+    for (k = 0; k < n; k++) {
+        const IMPAI_TINFO* t;
+        WQ_DEF def;
+        if (!gated_reaching(d, mask, menu[k]) || !(impai_type_hits(&d->in->ti[menu[k]]) & want)) continue;
+        t = &d->in->ti[menu[k]];
+        if ((t->attack & IMPAI_TA_HOVER) || t->mclass >= WQ_MCLASSES || !d->q->ops->def(d->q, menu[k], &def))
+            return GK_NONE;
+        up += (def.flags & WQ_DF_UPRIGHT) != 0;
+        na++;
+    }
+    kind = !na || 2 * up == na ? GK_NONE : 2 * up > na ? GK_KBOT : GK_VEH;
+    if (kind == GK_VEH && ground_way(d, &ax, &az, &ex, &ez)) {
+        float sum = 0.0f;
+        for (k = 0; k < n; k++)
+            if (gated_reaching(d, mask, menu[k]) && (impai_type_hits(&d->in->ti[menu[k]]) & want))
+                sum += ground_good(d, d->in->ti[menu[k]].mclass);
+        *good = sum / (float)na;
+    }
+    return kind;
+}
+
+typedef struct PLANT_CAND { uint16_t type, via; uint8_t ctech, army, isle, air, gk; float s, g; } PLANT_CAND;
 
 static unsigned targets_bought_for(IMPAI_DEC* d);
 
@@ -649,8 +747,8 @@ static int island_plant(const IMPAI_DEC* d, unsigned t, const uint16_t* menu, in
      commander at its shore, the towers --, which is what the air scout is for, not the water war (MEASURED
      2026-11-17, exploit-naval-turtle at b54d27f3: a retreat at GameTime 8 460 from the shore, the second plant due
      at 8 587, no enemy ship seen);
-   - the economy pays for it: no metal or energy stall, not in THE HOLD, and a steady metal income (m_steady) of
-     factory_per_m a pass or more, the plan's own pace for one more plant.
+   - the economy pays for it: no metal or energy stall, not in THE HOLD, and the income paying one more plant
+     (THE PLANTS' FORECAST's plant_room, impai_brain.c).
    WHY: "When blind AND you safely control the water. Not much upside to seeing the island if you're losing the
    water war ... a heuristic that is not too safe but also a bit cautious, so that an air plant won't hobble your
    naval forces in the early game" (the owner, 2026-11-17). A recorded sea_held that is not a finite non-negative
@@ -666,7 +764,7 @@ static int air_for_blind(const IMPAI_DEC* d)
     if (!(m->sea_held >= 0.0f && m->sea_held < 1e30f) || m->sea_held_t > d->now) return 0;
     for (k = IMPAI_K_SRAIDER; k <= IMPAI_K_SSCOUT; k++) own += d->kspent[k];
     if (!(own > 0.0f) || own < WATER_HOLD_K * m->sea_held) return 0;
-    return !d->m_stall && !d->e_stall && !d->hold && d->m_steady >= d->in->plan->factory_per_m;
+    return !d->m_stall && !d->e_stall && !d->hold && d->plant_room;
 }
 #define ISLE_CONS      16
 
@@ -806,8 +904,10 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
     const unsigned want = targets_bought_for(d);
     PLANT_CAND c[IMPAI_PLANT_CANDS];
     uint16_t plant[PLANT_MENU], src[IMPAI_SEA_BUILDERS + PLANT_VIA], looked[PLANT_LOOK];
-    int nc = 0, nl = 0, b, k, j, best = -1, second = -1, nsrc = d->nbtype, nown = d->nbtype, isle_only = 0, no_air = 0;
-    unsigned lo = 256;
+    int nc = 0, nl = 0, b, k, j, best = -1, second = -1, keep = GK_NONE, nsrc = d->nbtype, nown = d->nbtype, isle_only = 0,
+        no_air = 0;
+    unsigned lo = 256, top, kinds = 0;
+    float veh_good = -1.0f;
     memcpy(src, d->btype, (size_t)d->nbtype * sizeof src[0]);
     if (d->count[IMPAI_C_FACTORY] > 0 && cons_room(d)) nsrc += plant_unlocks(d, src + nsrc);
     for (b = 0; b < nsrc; b++) {
@@ -831,16 +931,20 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
             c[nc].via = (uint16_t)(b < nown ? 0 : src[b]);
             c[nc].ctech = in->ti[t].ctech;
             c[nc].s = plant_score(d, plant, np, T, mask, want, &c[nc].army);
+            c[nc].gk = (uint8_t)ground_kind(d, plant, np, mask, want, &c[nc].g);
             c[nc].air = (uint8_t)(!(in->ti[t].flags & IMPAI_TF_WATER) && menu_air(d, plant, np));
             c[nc].isle = (uint8_t)(island && island_plant(d, t, plant, np));
             if (c[nc].ctech < lo) lo = c[nc].ctech;
             nc++;
         }
     }
+    /* the build tech a further plant may have: the seat's highest, or the least among the candidates while the
+       want is THE PLANTS' FORECAST's level-1 plant (plant_lv1) */
+    top = !up && d->plant_lv1 && lo < 256 ? lo : d->ftop > lo ? d->ftop : lo;
     if (armed && !up) {
         int pickable = 0, ground = 0;
         for (k = 0; k < nc; k++) {
-            if (c[k].ctech > (d->ftop > lo ? d->ftop : lo)) continue;
+            if (c[k].ctech > top) continue;
             if (c[k].army) break;
             pickable = 1;
             ground |= !c[k].air;
@@ -852,7 +956,7 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
     if (island) {
         int air = 0;
         for (k = 0; k < nc; k++)
-            if ((up || c[k].ctech <= (d->ftop > lo ? d->ftop : lo)) && c[k].army) break;
+            if ((up || c[k].ctech <= top) && c[k].army) break;
         isle_only = k == nc;
         /* THE ISLAND'S PLANT ORDER past the first plant: a land plant while the seat has none on an island big
            enough for one; else the sea plant, then an air plant once the seat holds ISLE_SEA_BEFORE_AIR sea
@@ -863,7 +967,7 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
             no_air = 1;
         }
         for (k = 0; k < nc && isle_only; k++)
-            air |= c[k].isle && c[k].air && (up || c[k].ctech <= (d->ftop > lo ? d->ftop : lo));
+            air |= c[k].isle && c[k].air && (up || c[k].ctech <= top);
         if (!up) {
             const int sea = isle_only && (d->sea_plants < ISLE_SEA_BEFORE_AIR || d->air_plants || !air);
             d->plant_air_blind = sea && air && air_for_blind(d);
@@ -875,16 +979,27 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
        here. BOUND: plant_air_blind is set only when `air` found an island air candidate under the same ctech
        bound, so the pass always has one */
     const int air_only = !up && d->plant_air_blind;
+#define PLANT_SKIP(k) ((!up && c[k].ctech > top) || (isle_only && !c[k].isle) || (no_air && c[k].air) || \
+                       (air_only && !c[k].air))
+    /* THE GROUND'S PLANTS: the steep share by the best vehicle plant the pass may take, and the kind it keeps */
     for (k = 0; k < nc; k++) {
-        if ((!up && c[k].ctech > (d->ftop > lo ? d->ftop : lo)) || (isle_only && !c[k].isle) || (no_air && c[k].air) ||
-            (air_only && !c[k].air))
-            continue;
+        if (PLANT_SKIP(k) || !c[k].gk) continue;
+        kinds |= 1u << c[k].gk;
+        if (c[k].gk == GK_VEH && c[k].g >= 0.0f && (veh_good < 0.0f || c[k].g > veh_good)) veh_good = c[k].g;
+    }
+    if (kinds == (1u << GK_VEH | 1u << GK_KBOT) && veh_good >= 0.0f)
+        keep = 1.0f - veh_good > IMPAI_GROUND_ROUGH ? GK_KBOT : GK_VEH;
+    d->ground_steep = veh_good >= 0.0f ? 1.0f - veh_good : -1.0f;
+    d->ground_keep = (uint8_t)keep;
+    for (k = 0; k < nc; k++) {
+        if (PLANT_SKIP(k) || (keep && c[k].gk && c[k].gk != keep)) continue;
         if (best < 0 || plant_before(d, &c[k], &c[best], scored, armed)) {
             second = best;
             best = k;
         } else if (second < 0 || plant_before(d, &c[k], &c[second], scored, armed))
             second = k;
     }
+#undef PLANT_SKIP
     *via = best >= 0 ? c[best].via : 0;
     *next = second >= 0 ? c[second].type : 0;
     *s = best >= 0 ? c[best].s : IMPAI_Q_NONE;
@@ -957,6 +1072,9 @@ static void plant_ordered(IMPAI_DEC* d, int type)
     o->plant_want = (uint8_t)(d->count[IMPAI_C_FACTORY] == 0 ? 1 : d->plant_up ? 3 : 2);
     o->plant_T = (uint8_t)choice_tech(d, d->plant_up);
     o->plant_reach = reach_mask_of(d);
+    o->ground_steep = d->ground_steep;
+    o->ground_keep = d->ground_keep;
+    d->in->st->com_plant_t = d->in->st->com_plant_last = 0;
 }
 
 /* THE PLANT WALK'S TRACE (impai.h): the decision keeps the first builder's walk of the base ring, and with no
@@ -1068,7 +1186,7 @@ static int choose_def(IMPAI_DEC* d, const uint16_t* menu, int n)
 
 /* THE SENSORS. Past its sight a seat knows only its radar and sonar contacts (tagpu_worldq.c, THE SEAT'S RADAR
    PASS: its own acquisition's), which feed its picture, the threat maps, the lead's evidence and the hunts; its
-   commander's and its army's own distances reach little past their sight. So once its factory_max plants are
+   commander's and its army's own distances reach little past their sight. So once its tech_plants plants are
    finished the ladder stands sensor structures (impai_sensor_struct) by COVERAGE, NOT BY COUNT: a point is covered when it lies
    within three quarters of the distance of a building of the seat's with a sensor of its kind, built, framed or
    ordered (the census, sens: a plant with a radar covers too), and the want (impai_brain.c, sensor_want) is the
@@ -1197,10 +1315,9 @@ int impai_metal_map(const IMPAI_DEC* d) { return d->m.threshold >= 255; }
      well.
    IN A SURPLUS THE METAL PRODUCERS WAIT, past the opening (surplus_waits): the extractor rule (its reclaim before
    the extractor included) and the maker rule are skipped while the store is at SURPLUS_FRAC of its maximum or
-   more (impai_brain.c, hold_read) AND the income already pays for a further plant -- below factory_max,
-   factory_per_m a pass for each factory, at least one, want_factory's own income test; at factory_max or more,
-   THE PLANT'S PRICE's overflow, the seat making a busy plant's request a pass more than it asks (impai_brain.c,
-   economy). While the store is at its maximum the economy pass adds every further unit of
+   more (impai_brain.c, hold_read) AND the income already pays for a further plant -- THE PLANTS' FORECAST's room
+   (plant_room), or THE PLANT'S PRICE's overflow, the seat making a busy plant's request a pass more than it asks
+   (impai_brain.c, economy). While the store is at its maximum the economy pass adds every further unit of
    metal to MetalWasted, the double at player +0xD4, holding the store +0x98 to the storage +0xA8
    (0x401AF0..0x401B27, DISASSEMBLED), so an extractor or a maker built then adds only waste. The
    ladder reaches energy first, at its unchanged target, then the assist, which helps the factories'
@@ -1208,7 +1325,7 @@ int impai_metal_map(const IMPAI_DEC* d) { return d->m.threshold >= 255; }
    extractors come back by the same test. Its 80 % is a chosen margin below the full store, where nothing is
    wasted yet, so the producers wait before the waste begins rather than after.
    INVARIANT, a bound: whenever the extractor and maker rules wait, the seat already makes more metal than it asks
-   by the second factory's income or by a busy plant's measured request (impai_brain.c, IN A SURPLUS THE FACTORIES
+   by every plant's draw and the next one's or by a busy plant's measured request (impai_brain.c, IN A SURPLUS THE FACTORIES
    ARE PACED BY WHAT THEY SPEND), so the full store has a spender: the next plant, the energy it waits for
    (plant_e_need), or the factories standing, which the governor keeps busy as the persona's actions allow. Below
    that income no plant comes, the extractors are the only way to it, and they never wait; with no factory asking
@@ -1297,19 +1414,115 @@ void impai_econ_open_draw(IMPAI_DEC* d)
     }
 }
 
+/* THE PLANT'S DRAW: the metal a pass plant type p asks while it makes its army non-stop -- a builder spends a pass
+   its workertime of build time and the build asks the cost in proportion (THE OPENING'S DRAW), so a unit asks its
+   metal cost x the plant's workertime / its buildtime --, the mean over its menu's land army (the gated fighting
+   classes, a value above 0, mobile); with none on its menu the mean over its mobile products; 0 with neither or no
+   workertime. Stock CORVP: CORGATOR 6.33, CORRAID 7.11, CORLEVLR 6.94, CORMIST 6.37, CORFAV 2.51, so 5.85 a pass
+   (the unit data: cost 110 x 100 / buildtime 1 737 for the CORGATOR). *air: its menu offers an air army type. */
+static float plant_draw(const IMPAI_DEC* d, unsigned p, int* air)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const float wt = p < in->nti ? (float)in->ti[p].workertime : 0.0f;
+    uint16_t prod[PLANT_MENU];
+    float army = 0.0f, any = 0.0f;
+    int na = 0, nm = 0, j;
+    const int n = p < in->nti ? d->q->ops->build_options(d->q, (int)p, prod, PLANT_MENU) : 0;
+    *air = n > 0 && menu_air(d, prod, n);
+    for (j = 0; j < n && wt > 0.0f; j++) {
+        const unsigned t = prod[j];
+        WQ_DEF_ECON e;
+        float r;
+        if (t >= in->nti || !(in->ti[t].flags & IMPAI_TF_MOBILE) || !d->q->ops->def_econ(d->q, (int)t, &e) ||
+            !e.buildtime || !(e.cost_m >= 0.0f && e.cost_m <= FLT_MAX))
+            continue;
+        r = e.cost_m * wt / (float)e.buildtime;
+        any += r;
+        nm++;
+        if (in->ti[t].klass < IMPAI_KS && (IMPAI_GATED >> in->ti[t].klass & 1u) && in->ti[t].value > 0.0f) {
+            army += r;
+            na++;
+        }
+    }
+    return na ? army / (float)na : nm ? any / (float)nm : 0.0f;
+}
+
+#define DRAW_MEMO 16
+typedef struct DRAWS { uint16_t type[DRAW_MEMO]; float m[DRAW_MEMO]; uint8_t air[DRAW_MEMO]; int n; } DRAWS;
+
+/* plant_draw once a type a decision: the first DRAW_MEMO types are kept, a type past them is read again */
+static float draw_of(const IMPAI_DEC* d, DRAWS* w, unsigned p, int* air)
+{
+    int k, a;
+    float m;
+    for (k = 0; k < w->n; k++)
+        if (w->type[k] == p) {
+            *air = w->air[k];
+            return w->m[k];
+        }
+    m = plant_draw(d, p, &a);
+    *air = a;
+    if (w->n < DRAW_MEMO) {
+        w->type[w->n] = (uint16_t)p;
+        w->m[w->n] = m;
+        w->air[w->n++] = (uint8_t)a;
+    }
+    return m;
+}
+
+/* THE PLANTS' DRAWS, for THE PLANTS' FORECAST (impai_brain.c, economy), from the unit data alone:
+   - draw_m, every plant of the seat's: its finished factories (the census's idle and busy lists) and its factory
+     frames (nano), each its own type's draw, whatever its tech;
+   - draw_next_m, the next level-1 plant's: the largest draw among the plants on its finished builders' menus that
+     THE CHOICE could take as a further land plant -- placed on dry ground (or the anchor wet), no air army, a
+     constructor of build tech 1 or more (ctech) -- of the least build tech among them, the level-1 plants. The
+     largest, since THE GROUND picks the kind after the want, and the forecast must pay whichever it picks.
+   BOUND: at most IMPAI_IDLE_CAP x 2 + IMPAI_NANO_MAX plants and IMPAI_SEA_BUILDERS menus of at most WQ_TYPES_MAX
+   types, each plant's menu read once while DRAW_MEMO types are kept, each product one def read. */
+void impai_econ_plant_draws(IMPAI_DEC* d)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const int wet = anchor_wet(d);
+    DRAWS w;
+    unsigned lo = 256;
+    int i, b, k, air;
+    w.n = 0;
+    d->draw_m = d->draw_next_m = 0.0f;
+    for (i = 0; i < d->nfidle + d->nfbusy; i++)
+        d->draw_m += draw_of(d, &w, i < d->nfidle ? d->fidle[i].type : d->fbusy[i - d->nfidle].type, &air);
+    for (i = 0; i < d->nnano; i++)
+        if (d->nano[i].type < in->nti && in->ti[d->nano[i].type].cat == IMPAI_C_FACTORY)
+            d->draw_m += draw_of(d, &w, d->nano[i].type, &air);
+    for (b = 0; b < d->nbtype; b++) {
+        const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu, WQ_TYPES_MAX);
+        for (k = 0; k < n; k++) {
+            const unsigned p = d->menu[k];
+            float m;
+            if (p >= in->nti || in->ti[p].cat != IMPAI_C_FACTORY || ((in->ti[p].flags & IMPAI_TF_WATER) && !wet) ||
+                !in->ti[p].ctech || in->ti[p].ctech > lo)
+                continue;
+            m = draw_of(d, &w, p, &air);
+            if (air) continue;
+            if (in->ti[p].ctech < lo) {
+                lo = in->ti[p].ctech;
+                d->draw_next_m = 0.0f;
+            }
+            if (m > d->draw_next_m) d->draw_next_m = m;
+        }
+    }
+}
+
 /* 1 when the metal producers wait (IN A SURPLUS THE METAL PRODUCERS WAIT): a surplus past the opening -- the seat's
    open_mex extractors finished and the energy for THE OPENING'S DRAW standing, or open_t reached, the first factory's
-   own terms (impai_brain.c, economy) less NO PATCH ON THE MAP, which wants the plant without ending the opening --, with the steady income at factory_per_m a pass for
-   each factory, at least one. A seat's store starts full -- 1000 of 1000 in impai_brain_test's economy game and the
+   own terms (impai_brain.c, economy) less NO PATCH ON THE MAP, which wants the plant without ending the opening --, with
+   the income paying a further plant (THE PLANTS' FORECAST's plant_room) or THE OVERFLOW. A seat's store starts full -- 1000 of 1000 in impai_brain_test's economy game and the
    replay scenarios -- so without the opening's exemption the rule would hold back the very extractors the opening
    is for (the first at GameTime 3282 against 529 in impai_brain_test's economy game) */
 static int surplus_waits(const IMPAI_DEC* d)
 {
-    const IMPAI_PLAN* plan = d->in->plan;
-    const int nf = d->count[IMPAI_C_FACTORY] > 1 ? d->count[IMPAI_C_FACTORY] : 1;
-    return d->surplus && ((impai_econ_open_mex(d) && impai_econ_open_energy(d, 0)) || d->now >= plan->open_t) &&
-           ((d->count[IMPAI_C_FACTORY] < plan->factory_max && d->m_steady >= d->factory_per_m * (float)nf) ||
-            d->over_m);
+    return d->surplus &&
+           ((impai_econ_open_mex(d) && impai_econ_open_energy(d, 0)) || d->now >= d->in->plan->open_t) &&
+           (d->plant_room || d->over_m);
 }
 
 /* THE MAKERS: the seat's makers are switched off and on with the engine's own orders, so energy is traded for metal
@@ -1661,6 +1874,31 @@ static int rung_sea_plant(IMPAI_DEC* d, IMPAI_ASK* a)
     return 0;
 }
 
+/* THE COMMANDER'S PLANT (P4, the owner's rule of 2026-11-24): the level-1 plant THE PLANTS' FORECAST wants
+   (plant_lv1, not a tech-up's pass) is the commander's to build -- "it should always be the commander constructing
+   additional plants" -- so while the seat's commander is listed outside the military's window (d->commander,
+   com_held 0) and its own menu offers the choice's plant, another builder asked the plant rung passes it by (1)
+   and the plant waits for the commander's next free decision; the plant rung stands above the extractor's, so the
+   commander takes it at the first decision it is free. The wait is bounded: IMPAI_COM_PLANT_T after the first
+   pass of the current wait (com_plant_t; a wait ends when a plant is ordered, or when no builder has passed the
+   plant for IMPAI_COM_PLANT_T) the plant is any builder's. WHY the bound: a commander busy with a long job left the
+   wanted plant unordered for 3 200 ticks while the store stood full (MEASURED 2026-11-24, runs/engine-4a1, Comet
+   Catcher ac-1 seat 3: want_factory taken from GameTime 8 151, the plant ordered at 11 361; Painted Desert ca-0
+   seat 1, 11 872 to 13 087). With no commander, one the military holds, or one whose menu lacks the plant, any
+   builder takes it as before. BOUND: one menu read (menu3, which THE CHOICE has finished with in this decision) */
+static int commander_plant(IMPAI_DEC* d, const IMPAI_ASK* a)
+{
+    IMPAI_BRAIN* st = d->in->st;
+    const unsigned t = d->plant_t ? d->plant_t : d->plant_tw;
+    if (!d->plant_lv1 || d->plant_up || !t || !d->commander.slot || d->com_held || a->b->slot == d->commander.slot ||
+        d->count[IMPAI_C_FACTORY] < 1 ||
+        !on_menu(d->menu3, d->q->ops->build_options(d->q, d->commander.type, d->menu3, WQ_TYPES_MAX), t))
+        return 0;
+    if (!st->com_plant_last || d->now - st->com_plant_last > IMPAI_COM_PLANT_T) st->com_plant_t = d->now;
+    st->com_plant_last = d->now | 1u;
+    return d->now - st->com_plant_t < IMPAI_COM_PLANT_T;
+}
+
 static int rung_plant(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -1680,6 +1918,7 @@ static int rung_plant(IMPAI_DEC* d, IMPAI_ASK* a)
        is let go, so the ladder asks the sea plant first; the choice's plant (plant_t, which may still be
        that air plant) comes below only where the sea plant cannot be had, as before the rule */
     if (d->plant_air_blind) air_let_go(d);
+    if (!d->plant_sea && commander_plant(d, a)) return 0;
     memset(&w, 0, sizeof w);
     w.set = 1;
     w.sea = IMPAI_PW_SEA_UNASKED;
