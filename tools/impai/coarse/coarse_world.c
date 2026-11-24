@@ -342,14 +342,19 @@ static void pop(CUNIT* u)
 }
 
 /* THE BUILD'S REQUEST on the builder's ledger (tasim_econ.c, tasim_econ_request): always added, granted unless
-   either debt is above 0; progress only on a grant. The increment is workertime / 30 / buildtime. */
+   either debt is above 0; progress only on a grant. The increment is the build step's work over buildtime, the work
+   floor(workertime / 30): the engine divides the def's workertime by 30 in integers (0x88888889, sar 4) before the
+   step 0x41BA60 takes it as a float -- BuildingBuild at 0x4029E6, MobileBuild 0x403E1D, HelpBuild 0x404111
+   (engine/weapons.md, the unit reclaim step's row; engine/cob.md, MobileBuild's states). So a plant of workertime
+   100 builds at 3 a tick, not 3.33: MEASURED 2026-11-24 on Full Moon ac-0 (engine-rush-prod1, ARMVP), the Flash's
+   metal drawn 5.69 a pass where 106 x 3.33 / 1 676 x 30 would draw 6.33. */
 static int credit(CWORLD* w, CUNIT* b, int frame)
 {
     CUNIT* f = &w->u[frame];
     const TASIM_UNITDEF *bd = def_of(w, b->type), *fd = def_of(w, f->type);
     double inc, left, dd;
     if (!bd || !fd || f->built >= 1) return f->built >= 1;
-    inc = (double)bd->workertime / 30.0 / (double)(fd->buildtime > 0 ? fd->buildtime : 1);
+    inc = (double)(bd->workertime / 30) / (double)(fd->buildtime > 0 ? fd->buildtime : 1);
     left = 1 - f->built;
     dd = inc < left ? inc : left;
     b->eR += dd * fd->buildcostenergy;
