@@ -431,8 +431,8 @@ def _vfs_opener(root):
 def game_args(exe, root, prof, scenario, until, log, seat=None, seats=None, seed=None, played_starts=False):
     """coarse_run's command line for a scenario: `seats` {seat: (shared object, log)} names the seats a brain plays
     (every other seat with a unit stands with no brain), else `seat` (the scenario's ImpAI seat by default) alone
-    is played, by `exe`'s pair's shared object and `log`. With `seed` the world draws the wind each pass and every
-    shot from it, and the setup's commander death is the game's rule. With `played_starts` only the records that
+    is played, by `exe`'s pair's shared object and `log`. With `seed` the world draws the wind on the engine's
+    clock and every shot from it, and the setup's commander death is the game's rule. With `played_starts` only the records that
     have a unit stand at their starts: the start of a record whose commander the scenario cleared is served empty,
     where the engine (and so `play` and `duo`) serves it seated."""
     scen = json.loads(Path(scenario).read_text())

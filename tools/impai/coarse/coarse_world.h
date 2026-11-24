@@ -137,6 +137,7 @@ typedef struct CWORLD {
     uint64_t             rng;
     int                  wind_lo, wind_hi;  /* the map's wind range; wind_hi 0: every pass pays the mean     */
     float                wind_now;
+    uint32_t             wind_next;         /* the GameTime past which the wind is drawn again (cw_pass)       */
     int                  commander_death;  /* a seat whose commander dies loses every unit (the setup's rule) */
     int                  free_shots;       /* a shot's energy is not charged: a fight's seats hold no economy     */
     uint16_t*            sight[CW_SEATS];  /* the units that see each 32-px block, by seat                     */

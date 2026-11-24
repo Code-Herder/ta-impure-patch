@@ -676,17 +676,24 @@ static void settle(double* cur, double P, double D, double G, double max, double
 
 static double rnd(CWORLD* w);
 
-/* THE WIND OF A PASS: with the map's range, each pass draws a speed uniform on [lo, hi - 1] (lo alone when the range
-   is under 2) and pays a windgenerator min(speed, 5000) / 5000 of its key (the divisor main+0x37EC8, coarse.py
-   WIND_DIVISOR); without it, the mean (cw_init). COARSE: the engine changes the wind on its own clock. */
+/* THE WIND, on the engine's clock (engine/map.md, The wind, 0x490C40): once GameTime passes `next`, the engine moves
+   `next` on by 30 (5 + rand() 10 / 0x8000) ticks -- 150..420, a new wind every 9.5 s on average -- and draws a speed
+   uniform on [lo, hi - 1] (lo alone when the range is under 2); every pass until the next draw pays a windgenerator
+   min(speed, 5000) / 5000 of its key (the divisor main+0x37EC8, coarse.py WIND_DIVISOR). So the income a wind farm
+   gives holds for seconds at a time, as the brain sees it in the engine, rather than changing every pass. Without
+   the range, the mean (cw_init). COARSE: the draw is tested at the pass, not each tick, and from the world's
+   generator, not the CRT's rand and the sim's. */
 void cw_pass(CWORLD* w)
 {
     int k, s;
     w->next_pass += 30;
     if (w->wind_hi) {
-        const int span = w->wind_hi - w->wind_lo >= 2 ? w->wind_hi - w->wind_lo : 1;
-        const int speed = w->wind_lo + (int)(rnd(w) * span);
-        w->wind_now = (float)((speed < 5000 ? (speed < 0 ? 0 : speed) : 5000) / 5000.0);
+        if (w->gametime > w->wind_next) {
+            const int span = w->wind_hi - w->wind_lo >= 2 ? w->wind_hi - w->wind_lo : 1;
+            const int speed = w->wind_lo + (int)(rnd(w) * span);
+            w->wind_next += 30u * (5u + (uint32_t)(rnd(w) * 10));
+            w->wind_now = (float)((speed < 5000 ? (speed < 0 ? 0 : speed) : 5000) / 5000.0);
+        }
     } else
         w->wind_now = w->wind_mean;
     for (k = 0; k < CW_SEATS; k++) {
