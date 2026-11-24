@@ -23,8 +23,12 @@ point at the tick it is born and the tick before it is gone (tarec), f at the fi
 holds 0.0 as its build fraction left (unit +0x104, engine/units.md), p from the player records every 30 ticks
 (+0x98 metal, +0x8C energy, +0xA8 / +0xA4 their storage, +0x9C / +0x90 the incomes), tj and ts from the brain's
 s_job and s_mil rows (think.py's changes, every row of the seat's). A recording's tick holds what the step before it
-wrote, so its brain lines stand one tick after the coarse world's (think.py, A TICK); the measures read windows far
-wider than that.
+wrote (think.py, A TICK): every line here is stamped with the GameTime whose step wrote it, the recording's tick
+less one, as the coarse world stamps its own. That matters for p: the economy pass writes the stores in the step of
+GameTime 0 mod 30 (MEASURED on engine-r2's Painted Desert ca-1: every change of +0x8C and +0x98 to GameTime 3000
+showed at a tick 1 mod 30), so a sample taken at the recording's tick 0 mod 30 holds the pass of 29 ticks before,
+where the coarse world's holds the pass just made, and a brain that ends a reclaim on the store it reads would look
+late in one world only.
 
 `load(trace, logs)` reads a game's lines into a GAME: {"b": [...], "d": [...], "p": {seat: [...]},
 "tj": {seat: [...]}, "ts": {seat: [...]}} of tuples in the line's order (the tick first, SEAT left out where the dict
@@ -87,6 +91,7 @@ def engine(rec, to=None, trees=(), seats=None):
         if kind is not None or w.tick is None:
             return
         t = w.tick
+        g = t - 1                       # the GameTime whose step this tick holds
         while ui[0] < len(units) and units[ui[0]][0] <= t:
             _t, s, ty, b = units[ui[0]]
             if b:
@@ -101,12 +106,12 @@ def engine(rec, to=None, trees=(), seats=None):
         for s in list(making):
             img = w.units.get(s)
             if img is not None and struct.unpack_from("<f", img, 0x104)[0] == 0.0:
-                out.append((t, 0.5, f"f {t} {ex.seat_of(s)} {s} {name(making.pop(s))}"))
+                out.append((g, 0.5, f"f {g} {ex.seat_of(s)} {s} {name(making.pop(s))}"))
         for s in born_at.get(t, []) + gone_before.get(t, []):
             ok, p = w.unit_of(s)
             if ok:
                 pos[(s, t)] = (p[0] >> 16, p[2] >> 16)
-        if t % 30 == 0:
+        if g % 30 == 0:
             for seat in seats:
                 pr = w.players[seat]
                 f = lambda o: struct.unpack_from("<f", pr, o)[0]
@@ -116,17 +121,20 @@ def engine(rec, to=None, trees=(), seats=None):
                     ok, p = w.unit_of(c)
                     if ok:
                         cx, cz = p[0] >> 16, p[2] >> 16
-                out.append((t, 2, f"p {t} {seat} {f(0x98):.1f} {f(0x8C):.1f} {f(0xA8):.0f} {f(0xA4):.0f} "
+                out.append((g, 2, f"p {g} {seat} {f(0x98):.1f} {f(0x8C):.1f} {f(0xA8):.0f} {f(0xA4):.0f} "
                                   f"{f(0x9C):.3f} {f(0x90):.3f} {cx} {cz}"))
     h, bl, _ = tarec.load(str(rec))
-    tarec.stream_to(h, bl, want=end, on_record=on)
+    tarec.stream_to(h, bl, want=end + 1, on_record=on)
+    held = {}
     for t, s, ty, b in units:
+        g = max(t - 1, 0)
         if b:
+            held[s] = ty
             x, z = pos.get((s, t), (-1, -1))
-            out.append((t, 0, f"b {t} {ex.seat_of(s)} {s} {name(ty)} {x} {z}"))
+            out.append((g, 0, f"b {g} {ex.seat_of(s)} {s} {name(ty)} {x} {z}"))
         else:
             x, z = pos.get((s, max(t - 1, 0)), (-1, -1))
-            out.append((t, 1, f"d {t} {ex.seat_of(s)} {s} {name(typ.get(s, 0))} {x} {z} -1"))
+            out.append((g, 1, f"d {g} {ex.seat_of(s)} {s} {name(held.pop(s, 0))} {x} {z} -1"))
     lays = think.layouts([str(TREE), *trees])
     lay = think.fit(ex, lays)
     for seat in seats:
@@ -139,7 +147,7 @@ def engine(rec, to=None, trees=(), seats=None):
         for (t, row) in sorted(last):
             st = state.setdefault(row, {"kind": 0, "cx": 0, "cz": 0})
             st.update(last[(t, row)])
-            out.append((t, 3, f"tj {t} {seat} {row} {st['kind']} {st['cx']} {st['cz']}"))
+            out.append((t - 1, 3, f"tj {t - 1} {seat} {row} {st['kind']} {st['cx']} {st['cz']}"))
         _s, ev = think.changes(ex, think.select(ex, lay, seat, ["mil.sq[*].task", "mil.sq[*].n", "mil.sq[*].tx",
                                                                 "mil.sq[*].tz", "mil.sq[*].flags",
                                                                 "mil.sq[*].target"]), None, end)
@@ -151,8 +159,8 @@ def engine(rec, to=None, trees=(), seats=None):
         for (t, k) in sorted(last):
             st = state.setdefault(k, {"task": 0, "n": 0, "tx": 0, "tz": 0, "flags": 0, "target": 0})
             st.update(last[(t, k)])
-            out.append((t, 4, f"ts {t} {seat} {k} {st['task']} {st['n']} {st['tx']} {st['tz']} {st['flags']} "
-                              f"{st['target']}"))
+            out.append((t - 1, 4, f"ts {t - 1} {seat} {k} {st['task']} {st['n']} {st['tx']} {st['tz']} {st['flags']} "
+                                  f"{st['target']}"))
     out.sort(key=lambda r: (r[0], r[1]))
     return [line for _t, _k, line in out]
 
