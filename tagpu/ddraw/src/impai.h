@@ -832,7 +832,15 @@ enum { EST_START = 0, EST_STRUCT = 1, EST_KEPT = 2 };
 #define IMPAI_AREAS      17             /* the enemy areas THE BLIND SPOT weighs: 16 starts and the estimate     */
 #define IMPAI_SEA_HOLD   5400           /* ticks THE WATER HELD keeps an enemy sea value seen: three minutes
                                            [hand-written: the bar's to move]                                     */
-#define IMPAI_EYED_REFRESH 2700         /* ticks an area the air scout had in its eyes needs no new look: ninety
+/* THE ASSUMED EXTRACTORS (impai_mil.c): IMPAI_SPOTS_SEEN patches the seat remembers seeing free, and the ticks one
+   stays free before an extractor is assumed rebuilt on it: the median time from an extractor's death to its
+   owner's next frame on the same patch, 2 469 ticks over the 37 rebuilt in item 1's early judge (runs/engine-eco3,
+   12 games to 18 000; 2 416 over the 34 a BASE seat rebuilt), 3 087 over 82 in runs/engine-rush-prod1 (to
+   27 000) -- MEASURED 2026-11-24, .data/impai/early/rebuild.py */
+#define IMPAI_SPOTS_SEEN 64
+#define IMPAI_REBUILD_T  2400
+typedef struct IMPAI_SPOTSEEN { int16_t bx, bz; uint32_t t; } IMPAI_SPOTSEEN;    /* 8 bytes */
+#define IMPAI_EYED_REFRESH 2700        /* ticks an area the air scout had in its eyes needs no new look: ninety
                                            seconds (the owner's "about 1-2 game minutes") [hand-written: the bar's
                                            to move]                                                          */
 
@@ -943,6 +951,12 @@ typedef struct IMPAI_MIL {
        finite or below 0 or a tick past now let go where it is read (impai_econ.c, THE AIR PLANT FOR THE BLIND) */
     float         sea_held;
     uint32_t      sea_held_t;
+    /* THE SPOTS SEEN FREE (impai_mil.c, THE ASSUMED EXTRACTORS): the metal patches on THE ENEMY'S GROUND the seat
+       last saw with no enemy structure on them -- an extractor killed under its eyes, or none built --, each its
+       centre's 32-px block and the GameTime it was last seen so, t 0 an empty entry; a patch not listed takes the
+       oldest entry. Such a patch holds no assumed extractor for IMPAI_REBUILD_T ticks from its stamp. Recorded data:
+       an entry is read only by the patch whose block it names, and a time past now holds nothing */
+    IMPAI_SPOTSEEN spot_seen[IMPAI_SPOTS_SEEN];
 } IMPAI_MIL;
 /* the plan row the seat plays (THE STYLE): its style's, BASE's for a style past IMPAI_STYLES or no record */
 static inline const IMPAI_PLAN* impai_plan_of(const IMPAI_MIL* m)

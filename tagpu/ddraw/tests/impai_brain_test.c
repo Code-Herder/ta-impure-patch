@@ -6171,6 +6171,8 @@ static IMPAI_FWEAPON s_fwp[FW_DEFS];
 static IMPAI_FCONTENT s_fc;
 static void*         s_mscratch;
 static const IMPAI_REACH* s_mil_reach;      /* the military's reach labels, NULL none (mil_world) */
+static const SNAP_PATCH* s_mil_spots;       /* the military's view's patches, NULL none (mil_world) */
+static int s_mil_nspots;
 
 static void mil_def(int t, const char* name, float cost, uint32_t hp, int32_t speed, uint16_t range, uint16_t dmg)
 {
@@ -6251,6 +6253,8 @@ static void mil_world(void)
     s_st.az = 20;
     impai_mil_reset(&s_mil, IMPAI_LV_HARD, &IMPAI_PERSONAS[IMPAI_LV_HARD], &IMPAI_TABLE_DEFAULT, 0);
     s_mil_reach = NULL;
+    s_mil_spots = NULL;
+    s_mil_nspots = 0;
     s_allies = 0;
     s_w.gametime = 38;                       /* a military tick of seat 0 at every level: 38 % 15 == 8 */
 }
@@ -6323,6 +6327,8 @@ static int mil_decide(const IMPAI_PLAN* lv, int with_content, IMPAI_MIL_OUT* out
     v.hits.at = s_hits;
     v.hits.n = FW_SLOTS;
     v.hits.stride = (unsigned)sizeof(WQ_RADAR_HIT);
+    v.clusters = s_mil_spots;
+    v.nclusters = s_mil_nspots;
     memset(&in, 0, sizeof in);
     in.q = &q;
     in.view = &v;
@@ -6940,6 +6946,114 @@ static void check_mil_starts_looked(void)
         printf("the base's floor, two foes: own %.0f enemy %.0f, three bases and two floors %.0f\n", (double)o.own_v,
                (double)o.enemy_v, (double)want);
         CHECK(o.enemy_v >= want - 1.0f, "the base's floor, a foe at a time");
+    }
+}
+
+/* THE ASSUMED EXTRACTORS (impai_mil.c; the owner's M1, M2): the seat's start at (328, 328), the enemy's seated at
+   (1900, 1900), three patches and four raiders at the base -- the scouting may take one --, the BASE row, no enemy
+   structure known.
+   - THE ENEMY'S GROUND: the patches at (1296, 1200) and (1696, 1808) lie nearer the enemy's start than the anchor,
+     the one at (800, 496) does not; all three dark. The raid goes for the nearer assumed extractor, (1296,
+     1200), with no target slot.
+   - THE SPOT FOUND: the raiders at the patch see an enemy extractor on it: the raid takes it as its target.
+   - KILLED: its row gone and the patch lit, the patch is stamped seen free at now; the raid, the BASE row's, goes
+     home after its one target, and in the same decision the next raid takes the other assumed extractor, (1696,
+     1808). The raiders leave the first patch dark behind them.
+   - SEEN EMPTY: the raiders at that patch, lit, nothing on it: stamped; the raid has no target left and goes back
+     to FORM, and no new raid starts while both are free: the seat's own patch, dark and empty, holds no assumed
+     extractor.
+   - REBUILT: both dark again; IMPAI_REBUILD_T ticks after the first's stamp a raid goes for it again, and one
+     decision before that none does. */
+static int raid_squad(void)
+{
+    int k;
+    for (k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_RAID) return k;
+    return -1;
+}
+
+static void raiders_to(int32_t x, int32_t z)
+{
+    int k;
+    for (k = 0; k < 4; k++) {
+        s_w.unit[4 + k].pos[0] = (x + 16 * k) << 16;
+        s_w.unit[4 + k].pos[2] = z << 16;
+    }
+}
+
+static void spot_lit(const SNAP_PATCH* p, int lit)
+{
+    const int bx = (p->x0 + p->x1 + 1) / 4, bz = (p->z0 + p->z1 + 1) / 4;
+    s_w.explored[bz * 2][bx * 2] = (uint8_t)lit;
+}
+
+static void check_mil_assumed_extractors(void)
+{
+    static const WQ_START STARTS[] = { { 328, 328, 0, 1 }, { 1900, 1900, 1, 2 } };
+    static const SNAP_PATCH SPOTS[] = {
+        { 49, 30, 49, 30, 50, 31, 4 },          /* (800, 496): the seat's ground                          */
+        { 80, 74, 80, 74, 81, 75, 4 },          /* (1296, 1200): the enemy's                              */
+        { 105, 112, 105, 112, 106, 113, 4 },    /* (1696, 1808): the enemy's                              */
+    };
+    IMPAI_MIL_OUT o;
+    uint32_t stamp;
+    int k, s, step;
+    mil_world();
+    memcpy(s_w.starts, STARTS, sizeof STARTS);
+    s_w.nstarts = 2;
+    s_mil_spots = SPOTS;
+    s_mil_nspots = 3;
+    for (k = 0; k < 4; k++) own(4 + k, M_RAIDER, 24 + 2 * k, 28);
+    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the assumed extractors' decision runs");
+    s = raid_squad();
+    printf("assumed extractors: raids %u, the raid's point (%d, %d) target %u\n", o.raids,
+           s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1,
+           s >= 0 ? s_mil.sq[s].target : 0);
+    CHECK(s >= 0 && s_mil.sq[s].tx == 1296 / 32 && s_mil.sq[s].tz == 1200 / 32 && s_mil.sq[s].target == WQ_NONE,
+          "the raid goes for the nearer assumed extractor, no slot");
+    /* THE SPOT FOUND */
+    raiders_to(1200, 1150);
+    spot_lit(&SPOTS[1], 1);
+    enemy(1300, T_MEX, 81, 75, IMPAI_LOS, 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the spot found's decision runs");
+    s = raid_squad();
+    CHECK(s >= 0 && s_mil.sq[s].target == 1300, "the raid takes the extractor seen on its patch: target %u",
+          s >= 0 ? s_mil.sq[s].target : 0);
+    /* KILLED */
+    memset(&s_rows[1300], 0, sizeof s_rows[1300]);
+    s_w.unit[1300].type = 0;
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    stamp = s_w.gametime;
+    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the kill's decision runs");
+    for (k = 0; k < IMPAI_SPOTS_SEEN; k++)
+        if (s_mil.spot_seen[k].t && s_mil.spot_seen[k].bx == 1296 / 32 && s_mil.spot_seen[k].bz == 1200 / 32) break;
+    CHECK(k < IMPAI_SPOTS_SEEN && s_mil.spot_seen[k].t == stamp, "the killed extractor's patch is stamped seen free");
+    spot_lit(&SPOTS[1], 0);
+    s = raid_squad();
+    CHECK(s >= 0 && s_mil.sq[s].tx == 1696 / 32 && s_mil.sq[s].tz == 1808 / 32 && s_mil.sq[s].target == WQ_NONE,
+          "the next raid takes the other assumed extractor: (%d, %d)", s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1,
+          s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1);
+    /* SEEN EMPTY */
+    raiders_to(1650, 1780);
+    spot_lit(&SPOTS[2], 1);
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the empty patch's decision runs");
+    CHECK(raid_squad() < 0, "both patches free: the raid is over");
+    s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
+    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && raid_squad() < 0, "and no new raid starts");
+    /* REBUILT */
+    raiders_to(400, 450);
+    spot_lit(&SPOTS[1], 0);
+    spot_lit(&SPOTS[2], 0);
+    for (step = 0; step < 2; step++) {
+        s_w.gametime = stamp + IMPAI_REBUILD_T - (step ? 0 : 15);
+        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the rebuild's decision runs");
+        s = raid_squad();
+        printf("assumed extractors, %d ticks after the kill: raid %d\n", (int)(s_w.gametime - (int)stamp), s);
+        if (!step) CHECK(s < 0, "within the rebuild time no raid goes");
+        else
+            CHECK(s >= 0 && s_mil.sq[s].tx == 1296 / 32 && s_mil.sq[s].tz == 1200 / 32,
+                  "the rebuild time over, the raid goes for the killed one's patch again");
     }
 }
 
@@ -17594,6 +17708,7 @@ static void check_military(void)
     check_mil_estimate();
     check_mil_starts_looked();
     check_mil_raid_scout();
+    check_mil_assumed_extractors();
     check_mil_commander();
     check_commander_handback();
     check_stand_dgun();

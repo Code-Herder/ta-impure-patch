@@ -249,6 +249,43 @@ decision a seat every `look_mil` ticks of its persona, on a tick the economy nev
    (`IMPAI_MIL.foe`, one a seat): a foe's commander in the seat's own line of sight (`IMPAI_LOS`), its slot, block
    and GameTime -- never an ally's sharing (`IMPAI_SHARED`), a position only, which may describe a unit that has
    left the slot since; nothing else writes it, and the sweep forgets it (below), never a read of the other seat.
+   **The assumed extractors** (`impai_mil.c`, THE ASSUMED EXTRACTORS; the owner's M1 and M2, 2026-11-24): every
+   metal patch the seat knows (the view's published patches) on **the enemy's ground** holds an enemy extractor as
+   far as the seat assumes, seen or not, unless the picture holds an enemy structure on it (a known extractor is
+   the picture's own row) or the seat saw it free within `IMPAI_REBUILD_T` ticks. The enemy's ground: a patch
+   whose centre lies strictly nearer an enemy base point than any of the seat's -- the enemy's are every identified
+   enemy structure, seen now or a ghost, and each start that can hold an enemy's base (a seated one always; at
+   random starts one only while no enemy structure is known, or when it is the only such start), the seat's its
+   finished structures and its anchor; an extractor goes where its owner's builders come first, and they work
+   outward from its start and structures. **Seen free** (`IMPAI_MIL.spot_seen`, 64 entries of block and GameTime
+   at the record's end, the oldest overwritten): at every decision a patch on the enemy's ground with no enemy
+   structure on it whose centre block the seat sees now is stamped -- empty, or its extractor died under the
+   seat's eyes (the knowledge drops a structure's row when it sees it gone), so a kill and an empty look are one
+   stamp --, and `IMPAI_REBUILD_T` (2 400) ticks after its last stamp the patch holds an assumed extractor again,
+   rebuilt. That time is the median from an extractor's death to its owner's next frame on the same patch: 2 469
+   ticks over the 37 rebuilt in the early judge's games of item 1 (`runs/engine-eco3`, 2 416 over the 34 a BASE
+   seat rebuilt, quartiles 1 945 and 4 205), 3 087 over 82 in `runs/engine-rush-prod1` to 27 000; 55 of the 92
+   killed before 18 000 in the first set were never rebuilt (MEASURED 2026-11-24, `.data/impai/early/rebuild.py`).
+   **How the raid reads it** (THE RAID'S TARGET, `raid_pick`): an assumed extractor is a candidate by the same
+   tests and order as a known target -- the commander's keep and the split under the rush's rules, the reach, the
+   least ground threat, ties to the nearer -- at its patch's centre, with no target slot, and only when no known
+   extractor or energy building passes them; so it takes the flank point's place while nothing is known. **The
+   spot found**: a raid going for an assumed extractor whose patch the picture then holds an enemy extractor on
+   takes that extractor as its target, so it stays for it (THE CHAIN takes the next once that row is gone)
+   instead of reading the patch as a point reached; a patch found empty is stamped seen free as the raid arrives,
+   and the point reached sends it on. Item 3's rules (P1-P3) read the same picture: `spot_assumed` says whether a
+   patch holds one, `spot_free` whether a kill or a look is fresh, and a raid's goal with target `WQ_NONE` at a
+   patch's centre block is one. MEASURED 2026-11-24, RUSH against BASE in the engine (the early
+   judge's 12 games, cap 18 000, `runs/engine-pic2` against item 1's `runs/engine-eco3`), Comet Catcher / Full Moon
+   / Painted Desert: BASE's extractors the rusher killed by ten minutes 6.8 / 9.0 / 4.8 to 8.2 / 10.0 / 5.2 and its
+   energy buildings 1.5 / 3.8 / 3.0 to 1.8 / 4.2 / 3.8; by five minutes 1.2 / 4.2 / 0.8 to 0.8 / 3.2 / 1.0 (the
+   rush's first raids go to the nearest assumed patches, which are often still empty); the rusher's raid goals with
+   an enemy extractor within 96 px at the goal's tick 37 / 55 / 39 to 69 / 52 / 52 (`.data/impai/early/
+   raidgoals.py`); the rusher's own extractors and energy buildings lost by ten minutes 1.0 / 1.0 / 0.5 to
+   0.2 / 2.0 / 1.2. A raid sent to an assumed extractor found one there at 16-37 % of those goals. Tried and not
+   kept: an assumed extractor competing with known targets on threat alone (BASE's extractors lost 7.0 / 11.2 /
+   5.0, the raids leaving known targets for empty patches), and assumed extractors taken nearest the enemy's base
+   first (4.5 / 8.2 / 3.5: the raids went into the core and died there).
    **Contacts**: the enemies seen now, joined across 256-px cells within 768 px, seeded nearest the anchor first,
    at most 32.
 3. **Defence**: a contact threatens the base only through a member that is **mobile and armed** (any dps in the
@@ -1543,7 +1580,8 @@ BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simula
   `rush_scout_px`, the first that many are the armed scout class (a Jeffy, a Weasel). The raids take every raider
   and armed scout of the FORM squad as one pack at its slowest member's pace; a target is an extractor or energy
   building at least 768 px from every enemy commander the seat has seen; the second raid's target lies at least
-  1 024 px from the first's while one does (two directions); with no target known a raid goes to the flank point,
+  1 024 px from the first's while one does (two directions); with no target known a raid goes to an assumed
+  extractor (*The military*, step 2, the assumed extractors), and with none of those either to the flank point,
   the enemy base's estimate moved 768 px across the line from the anchor; and a raid chains -- its target gone,
   its point reached or its prediction lost, it takes the next target from where it stands, falling back only with
   none. Past `rush_t` the raid is the prods' (below) in a row with `prod_min`, else BASE's.
@@ -1635,9 +1673,9 @@ The value share at ten minutes is decided by the side (ARM about 0.55 whichever 
 than 0.01 for either style: an extractor's value is small beside a commander's.
 
 **What the styles do not yet do.** ECO loses to RUSH as BASE does: nothing in it answers a raid on an outlying
-extractor before the raiders reach the base box. A raid with no target known parks at its flank point while it
-fights there -- in the engine 3 200 ticks on Comet Catcher, killing what stands about it -- and moves on only once
-it arrives.
+extractor before the raiders reach the base box. A raid with no target and no assumed extractor parks at its flank
+point while it fights there -- in the engine 3 200 ticks on Comet Catcher, killing what stands about it -- and moves
+on only once it arrives.
 
 **The persona** (`IMPAI_PERSONA`, 16 bytes) is the seat's, recorded in its `IMPAI_MIL` so a replay and a takeover
 carry the decisions out as the game did:

@@ -2947,44 +2947,210 @@ static int other_raid(const MDEC* d, int s, int32_t* ox, int32_t* oz)
     return 0;
 }
 
+/* THE ASSUMED EXTRACTORS (the owner's M1 and M2, 2026-11-24): every metal patch the seat knows (the view's
+   published patches) on THE ENEMY'S GROUND holds an enemy extractor as far as the seat assumes, seen or not, unless
+   the picture holds an enemy structure on it -- a known extractor is the picture's own row -- or the seat saw it
+   free within the last IMPAI_REBUILD_T ticks. The raid reads them (THE RAID'S TARGET); nothing else does.
+   - THE ENEMY'S GROUND: a patch whose centre lies strictly nearer an enemy base point than any of the seat's. The
+     enemy's points: each identified enemy structure the picture holds, seen now or a ghost, and each start that can
+     hold an enemy's base (THE FOE'S STARTS) -- a seated one always, its enemy started there; at random starts
+     (seated 0) one only while the picture holds no enemy structure, or when it is the only such start. The seat's:
+     its finished structures (census) and the anchor. WHY: an extractor goes where its owner's builders come first,
+     and they work outward from the owner's start and structures, the owner's rule's own terms.
+   - THE SPOTS SEEN FREE (M2): at every decision a patch on the enemy's ground with no enemy structure on it, whose
+     centre block the seat sees now (block_lit), is stamped at now (IMPAI_MIL.spot_seen): nothing stands there, or
+     what stood there died under the seat's eyes -- the knowledge drops a structure's row when it sees it gone
+     (impai_know.c, A UNIT SEEN GONE) --, so "killed" and "seen empty" are one stamp. IMPAI_REBUILD_T ticks after
+     its last stamp the patch holds an assumed extractor again: rebuilt, a target again. A patch the enemy builds on
+     again while the seat looks holds the frame's row, a structure, and no assumption.
+   BOUND: the view's patches, at most IMPAI_CLUSTERS_HALF, each against the picture's enemies, the seat's structures
+   (IMPAI_STRUCT_MAX), the starts (STARTS) and the IMPAI_SPOTS_SEEN entries. RESIDUAL: a patch's centre block lit
+   while its far cells are dark is seen whole; ground is straight distance, blind to water and cliffs. */
+static void spot_centre(const SNAP_PATCH* p, int32_t* x, int32_t* z)
+{
+    *x = ((int32_t)p->x0 + p->x1 + 1) * 8;
+    *z = ((int32_t)p->z0 + p->z1 + 1) * 8;
+}
+
+/* 1 when the picture holds an identified enemy structure on patch p -- its block's centre within the patch's cells
+   grown by a block --, its enemy index into *e */
+static int spot_struct(const MDEC* d, const SNAP_PATCH* p, int* e)
+{
+    const int32_t x0 = p->x0 * 16 - 32, z0 = p->z0 * 16 - 32, x1 = (p->x1 + 1) * 16 + 32, z1 = (p->z1 + 1) * 16 + 32;
+    int k;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* m = &d->en[k];
+        if (m->mobile || m->type == WQ_NONE || m->x < x0 || m->x >= x1 || m->z < z0 || m->z >= z1) continue;
+        *e = k;
+        return 1;
+    }
+    return 0;
+}
+
+/* THE ENEMY'S GROUND at (x, z) px */
+static int enemy_ground(const MDEC* d, int32_t x, int32_t z)
+{
+    uint32_t own = dist(d->ax, d->az, x, z), foe = UINT32_MAX, y;
+    int k, structs = 0, random = 0;
+    for (k = 0; k < d->nown; k++)
+        if ((y = dist(d->own[k].x, d->own[k].z, x, z)) < own) own = y;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* m = &d->en[k];
+        if (m->mobile || m->type == WQ_NONE) continue;
+        structs = 1;
+        if ((y = dist(m->x, m->z, x, z)) < foe) foe = y;
+    }
+    for (k = 0; k < d->nstarts; k++) random += start_foe(d, k) && !d->starts[k].seated;
+    for (k = 0; k < d->nstarts; k++)
+        if (start_foe(d, k) && (d->starts[k].seated || !structs || random == 1) &&
+            (y = dist(d->starts[k].x, d->starts[k].z, x, z)) < foe)
+            foe = y;
+    return foe < own;
+}
+
+/* the view's patches: their count, bounded by the published half */
+static int spots_known(const MDEC* d)
+{
+    const IMPAI_VIEW* v = d->in->view;
+    if (!v || !v->clusters || v->nclusters < 1) return 0;
+    return v->nclusters < IMPAI_CLUSTERS_HALF ? v->nclusters : IMPAI_CLUSTERS_HALF;
+}
+
+/* 1 when the patch at block (bx, bz) was seen free within IMPAI_REBUILD_T ticks */
+static int spot_free(const MDEC* d, int32_t bx, int32_t bz)
+{
+    int j;
+    for (j = 0; j < IMPAI_SPOTS_SEEN; j++) {
+        const IMPAI_SPOTSEEN* e = &d->st->spot_seen[j];
+        if (e->t && e->t <= d->now && d->now - e->t < IMPAI_REBUILD_T && e->bx == bx && e->bz == bz) return 1;
+    }
+    return 0;
+}
+
+/* THE SPOTS SEEN FREE, stamped at the decision's start, after the picture */
+static void spots_seen(MDEC* d)
+{
+    const int n = spots_known(d);
+    int k, j, e;
+    for (k = 0; k < n; k++) {
+        const SNAP_PATCH* p = &d->in->view->clusters[k];
+        IMPAI_SPOTSEEN* slot = NULL;
+        int32_t x, z;
+        spot_centre(p, &x, &z);
+        if (!d->q->ops->block_lit(d->q, x >> 5, z >> 5) || spot_struct(d, p, &e) || !enemy_ground(d, x, z)) continue;
+        for (j = 0; j < IMPAI_SPOTS_SEEN; j++) {
+            IMPAI_SPOTSEEN* s = &d->st->spot_seen[j];
+            const uint32_t t = s->t > d->now ? 0 : s->t;
+            if (s->t && s->bx == x >> 5 && s->bz == z >> 5) {
+                slot = s;
+                break;
+            }
+            if (!slot || t < (slot->t > d->now ? 0 : slot->t)) slot = s;
+        }
+        slot->bx = (int16_t)(x >> 5);
+        slot->bz = (int16_t)(z >> 5);
+        slot->t = d->now ? d->now : 1;
+    }
+}
+
+/* 1 when patch p holds an ASSUMED EXTRACTOR, its centre into (*x, *z) */
+static int spot_assumed(const MDEC* d, const SNAP_PATCH* p, int32_t* x, int32_t* z)
+{
+    int e;
+    spot_centre(p, x, z);
+    return !spot_struct(d, p, &e) && !spot_free(d, *x >> 5, *z >> 5) && enemy_ground(d, *x, *z);
+}
+
+/* THE SPOT FOUND: a RAID going for an assumed extractor -- no target slot, its point a patch's centre block -- whose
+   patch the picture now holds an enemy extractor on takes that extractor as its target, so it stays for what it
+   came for (THE CHAIN takes the next only once that one is gone) rather than reading the patch as a point reached */
+static void spot_found(MDEC* d, int s)
+{
+    IMPAI_SQUAD* q = &d->st->sq[s];
+    const int n = spots_known(d);
+    int k, e;
+    for (k = 0; k < n; k++) {
+        const SNAP_PATCH* p = &d->in->view->clusters[k];
+        int32_t x, z;
+        spot_centre(p, &x, &z);
+        if (x >> 5 != q->tx || z >> 5 != q->tz) continue;
+        if (spot_struct(d, p, &e) && d->en[e].type < d->in->nti && d->in->ti[d->en[e].type].cat == IMPAI_C_MEX)
+            q->target = d->en[e].slot;
+        return;
+    }
+}
+
+/* a raid's target: its point, px, and its unit slot, WQ_NONE for an assumed extractor */
+typedef struct RTARGET { int32_t x, z; uint16_t slot; } RTARGET;
+
+/* 1 when (x, z) passes THE RUSH'S RAIDS' keep and split (raid_pick) */
+static int raid_point_ok(const MDEC* d, int rush, int pass, int32_t x, int32_t z, int avoid, int32_t avx,
+                         int32_t avz, int32_t ox, int32_t oz)
+{
+    return !rush || !(near_foe_commander(d, x, z, RUSH_COM_KEEP_PX) ||
+                      (avoid && dist(x, z, avx, avz) <= RUSH_COM_KEEP_PX) ||
+                      (!pass && dist(x, z, ox, oz) < RUSH_SPLIT_PX));
+}
+
+/* the ground threat on the maps' cell of (x, z) */
+static uint64_t ground_threat(const MDEC* d, int32_t x, int32_t z)
+{
+    const int cx = x / IMPAI_CELL_PX, cz = z / IMPAI_CELL_PX;
+    return cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
+}
+
 /* THE RAID'S TARGET for squad s (or the squad it is formed from) whose raiders are of `type`, the first standing
    at (ux, uz), measured from (fx, fz): the seen or remembered enemy extractor or energy building of least threat
    on its cell of the ground threat map (ties to the nearer to (fx, fz), then the lower index) that the unit
    reaches (unit_reaches); under THE RUSH'S RAIDS none within RUSH_COM_KEEP_PX of an enemy commander or of
-   (avx, avz) when `avoid`, and the second raid's split while it leaves one. Its enemy index, -1 none */
+   (avx, avz) when `avoid`, and the second raid's split while it leaves one. AN ASSUMED EXTRACTOR (THE ASSUMED
+   EXTRACTORS), by the same tests and order at its patch's centre, only when no known structure passes them: a known
+   target is always the better, since a raid sent to an assumed one found an extractor there at 20-32 % of its goals
+   when the two competed on threat alone (MEASURED 2026-11-24, runs/engine-pic1, raidgoals.py: an extractor within
+   96 px of the goal at the goal's tick). Into *t: 1, or 0 with none */
 static int raid_pick(MDEC* d, int s, uint16_t type, int32_t ux, int32_t uz, int32_t fx, int32_t fz, int avoid,
-                     int32_t avx, int32_t avz)
+                     int32_t avx, int32_t avz, RTARGET* t)
 {
-    const int rush = raid_rules(d), metal = prods_on(d);
-    int32_t ox = 0, oz = 0;
+    const int rush = raid_rules(d), metal = prods_on(d), n = spots_known(d);
+    int32_t ox = 0, oz = 0, x, z;
     const int split = rush && other_raid(d, s, &ox, &oz);
-    int pass, k, best = -1;
-    uint64_t best_threat = 0;
-    for (pass = split ? 0 : 1; pass < 2 && best < 0; pass++)
+    int pass, k, best = -1, spot = -1;
+    uint64_t best_threat = 0, th;
+    for (pass = split ? 0 : 1; pass < 2 && best < 0 && spot < 0; pass++) {
         for (k = 0; k < d->nen; k++) {
             const MENEMY* e = &d->en[k];
-            int cx, cz;
-            uint64_t th;
             if (e->mobile || e->type == WQ_NONE) continue;
             if (d->in->ti[e->type].cat != IMPAI_C_MEX && d->in->ti[e->type].cat != IMPAI_C_ENERGY &&
                 d->in->ti[e->type].cat != IMPAI_C_GEO)
                 continue;
-            if (rush && (near_foe_commander(d, e->x, e->z, RUSH_COM_KEEP_PX) ||
-                         (avoid && dist(e->x, e->z, avx, avz) <= RUSH_COM_KEEP_PX) ||
-                         (!pass && dist(e->x, e->z, ox, oz) < RUSH_SPLIT_PX)))
-                continue;
+            if (!raid_point_ok(d, rush, pass, e->x, e->z, avoid, avx, avz, ox, oz)) continue;
             if (!unit_reaches(d, type, ux, uz, e->x, e->z)) continue;
-            cx = e->x / IMPAI_CELL_PX;
-            cz = e->z / IMPAI_CELL_PX;
-            th = cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
+            th = ground_threat(d, e->x, e->z);
             if (metal && d->in->ti[e->type].cat != IMPAI_C_MEX) th = 2 * th + 1;      /* MOSTLY METAL */
             if (best < 0 || th < best_threat ||
                 (th == best_threat && dist(e->x, e->z, fx, fz) < dist(d->en[best].x, d->en[best].z, fx, fz))) {
                 best = k;
                 best_threat = th;
+                t->x = e->x;
+                t->z = e->z;
+                t->slot = e->slot;
             }
         }
-    return best;
+        for (k = 0; k < n && best < 0; k++) {
+            if (!spot_assumed(d, &d->in->view->clusters[k], &x, &z) ||
+                !raid_point_ok(d, rush, pass, x, z, avoid, avx, avz, ox, oz) || !unit_reaches(d, type, ux, uz, x, z))
+                continue;
+            th = ground_threat(d, x, z);
+            if (spot < 0 || th < best_threat || (th == best_threat && dist(x, z, fx, fz) < dist(t->x, t->z, fx, fz))) {
+                spot = k;
+                best_threat = th;
+                t->x = x;
+                t->z = z;
+                t->slot = (uint16_t)WQ_NONE;
+            }
+        }
+    }
+    return best >= 0 || spot >= 0;
 }
 
 /* THE FLANK POINT for squad s, raiders of `type` with the first at (ux, uz): the estimate moved RUSH_FLANK_PX
@@ -3022,12 +3188,13 @@ static int raid_flank(MDEC* d, uint16_t type, int32_t ux, int32_t uz, int avoid,
 static int raid_next(MDEC* d, int s, int avoid, int32_t avx, int32_t avz)
 {
     IMPAI_SQUAD* q = &d->st->sq[s];
-    int k, e;
+    RTARGET t;
+    int k;
     int32_t x, z;
     for (k = 0; k < d->narmy && d->army[k].sq != s; k++) {}
     if (k == d->narmy || !mil_maps(d)) return 0;
-    e = raid_pick(d, s, d->army[k].type, d->army[k].x, d->army[k].z, d->sq[s].x, d->sq[s].z, avoid, avx, avz);
-    if (e >= 0) return become(d, s, IMPAI_SQ_RAID, d->en[e].x, d->en[e].z, d->en[e].slot) == s;
+    if (raid_pick(d, s, d->army[k].type, d->army[k].x, d->army[k].z, d->sq[s].x, d->sq[s].z, avoid, avx, avz, &t))
+        return become(d, s, IMPAI_SQ_RAID, t.x, t.z, t.slot) == s;
     if (!raid_flank(d, d->army[k].type, d->army[k].x, d->army[k].z, 1, q->tx * 32 + 16, q->tz * 32 + 16, &x, &z))
         return 0;
     return become(d, s, IMPAI_SQ_RAID, x, z, (uint16_t)WQ_NONE) == s;
@@ -3121,8 +3288,9 @@ static int raider_of(const MDEC* d, int k, int form, uint16_t fast, int rush)
    under THE PRODS, prod_min..prod_max of the raider and scout classes, by the same rules */
 static void raid(MDEC* d)
 {
-    int k, raids = 0, form = -1, best = -1, s, n = 0, first = -1;
+    int k, raids = 0, form = -1, s, n = 0, first = -1;
     const int rush = raid_rules(d), prods = prods_on(d);
+    RTARGET t;
     const int least = prods ? d->plan->prod_min : d->plan->raid_min;
     const int most = prods && d->plan->prod_max && d->plan->prod_max < RAID_MAX ? d->plan->prod_max : RAID_MAX;
     uint16_t fast = 0;
@@ -3147,18 +3315,19 @@ static void raid(MDEC* d)
     if (n < least || !mil_maps(d)) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
-    best = raid_pick(d, s, fast, d->army[first].x, d->army[first].z, d->sq[form].x, d->sq[form].z, 0, 0, 0);
-    if (best >= 0) {
-        x = d->en[best].x;
-        z = d->en[best].z;
+    if (raid_pick(d, s, fast, d->army[first].x, d->army[first].z, d->sq[form].x, d->sq[form].z, 0, 0, 0, &t)) {
+        x = t.x;
+        z = t.z;
     } else if (!rush || !raid_flank(d, fast, d->army[first].x, d->army[first].z, other_raid(d, s, &ox, &oz), ox, oz,
                                     &x, &z)) {
         return;
+    } else {
+        t.slot = (uint16_t)WQ_NONE;
     }
     d->st->sq[s].layer = TASIM_LAYER_LAND;
     /* never leaves members in a squad that holds no task: THE ATTENTION was tested above, and any refusal ends
        the raid before a member joins */
-    if (become(d, s, IMPAI_SQ_RAID, x, z, best >= 0 ? d->en[best].slot : (uint16_t)WQ_NONE) != s) return;
+    if (become(d, s, IMPAI_SQ_RAID, x, z, t.slot) != s) return;
     for (k = 0, n = 0; k < d->narmy && n < most; k++)
         if (raider_of(d, k, form, fast, rush)) {
             d->sq[form].n--;
@@ -3787,6 +3956,7 @@ static void tasks(MDEC* d)
             goal_to(d, s, gx, gz);
             aim(d, s, gt);
         }
+        if (q->task == IMPAI_SQ_RAID && q->target == WQ_NONE) spot_found(d, s);
         if (q->task == IMPAI_SQ_RAID &&
             (task_over(d, s) || (q->target != WQ_NONE && !target_known(d, q->target)) ||
              (q->target == WQ_NONE && dist(d->sq[s].x, d->sq[s].z, q->tx * 32 + 16, q->tz * 32 + 16) <= ARRIVE_PX))) {
@@ -5614,6 +5784,7 @@ int impai_mil_decide(const IMPAI_MIL_IN* in, IMPAI_MIL_OUT* out)
     d->st->air_seen = 0.0f;
     census(d);
     picture(d);
+    spots_seen(d);
     naval(d);
     d->was_dry = d->st->dry;
     d->was_lead = d->st->lead;
