@@ -545,7 +545,8 @@ enum { IMPAI_STYLE_BASE, IMPAI_STYLE_RUSH, IMPAI_STYLE_ECO, IMPAI_STYLES };
 #define IMPAI_STYLE_DEFAULT IMPAI_STYLE_BASE
 #endif
 typedef struct IMPAI_PLAN {
-    uint8_t  open_mex, open_energy;  /* the first factory once this many extractors and energy buildings..  */
+    uint8_t  open_mex;          /* the first factory once this many extractors and the energy for its draw
+                                   (impai_econ.c, THE OPENING'S DRAW)..                                    */
     uint16_t open_t;            /* ...or from this GameTime                                               */
     uint8_t  factory_max;       /* factories built in all                                                 */
     float    factory_per_m;     /* another factory per this metal income a pass                           */

@@ -1226,7 +1226,75 @@ int impai_econ_open_mex(const IMPAI_DEC* d) { return d->done[IMPAI_C_MEX] >= d->
 
 int impai_econ_open_energy(const IMPAI_DEC* d, int ordered)
 {
-    return d->count[IMPAI_C_ENERGY] + (ordered ? d->pending[IMPAI_C_ENERGY] : 0) >= d->in->plan->open_energy;
+    const float frames = d->pe_extra - d->pe_claims;
+    if (d->in->st->opened) return 1;
+    if (d->count[IMPAI_C_ENERGY] + d->pending[IMPAI_C_ENERGY] >= IMPAI_OPEN_E_MAX) return 1;
+    return d->e_expect + (ordered ? d->pe_extra : frames) >= d->open_draw;
+}
+
+/* THE OPENING'S DRAW: the energy a pass the first plant and its first products ask, so that the opening builds
+   the energy the map gives for them and not a fixed count. For each plant type on a finished builder's menu that
+   the seat could take as its first -- a land plant (no air plant, and a water plant only on a wet anchor, as
+   THE CHOICE takes them) --, the larger of
+   - its own build: its energy cost x the builder's workertime / its buildtime, and
+   - its products': the plant's workertime x the mean over its mobile products of energy cost / buildtime;
+   the draw is the largest over those plants and builders. A builder spends a pass workertime of build time, and
+   the build asks the cost in proportion (MEASURED 2026-11-24 in runs/engine-pic2, Painted Desert ca-1 seat 4: the
+   commander's CORVP asked 26.87 metal a pass, 600 x 300 / 6 700). THE TERM (impai_econ_open_energy): the
+   expected net income -- each finished unit's egain, which holds the wind at the map's mean (impai_tinfo.c,
+   THE GAIN; tagpu_worldq.c, THE WIND'S MEAN), the commander's make and the extractors' upkeep -- plus the energy
+   frames standing (with `ordered`, the claims too) at least the draw. So the count is the map's: on Painted
+   Desert's wind (mean ratio 0.41, 12.3 a generator) the Core commander's 24 less two extractors' 6 needs three
+   wind generators for the CORLAB's 53.6, and on Comet Catcher and Full Moon, where solar's 20 is the most a
+   value, two solar collectors. Which source is THE STALL's choice (choose_energy, the most egain a value).
+   BOUND: at most IMPAI_SEA_BUILDERS builder types, each one menu read of at most WQ_TYPES_MAX types, and for each
+   plant on it one menu read of at most PLANT_MENU types and a def read each; only while the seat has never had a
+   factory -- past it the draw is 0 and the term holds. The term holds too once IMPAI_OPEN_E_MAX energy
+   buildings are counted or ordered, so a draw no energy type on the menu can reach costs the opening
+   IMPAI_OPEN_E_MAX buildings at most; a draw no menu gives (no builder, no plant) is 0. */
+static float build_draw(const WORLDQ* q, int type, float wt, float* cost, float* passes)
+{
+    WQ_DEF_ECON e;
+    if (!(wt > 0.0f) || !q->ops->def_econ(q, type, &e) || e.buildtime == 0 || !(e.cost_e > 0.0f && e.cost_e <= FLT_MAX))
+        return 0.0f;
+    if (cost) *cost = e.cost_e;
+    if (passes) *passes = (float)e.buildtime / wt;
+    return e.cost_e * wt / (float)e.buildtime;
+}
+
+void impai_econ_open_draw(IMPAI_DEC* d)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const int wet = anchor_wet(d);
+    int b, k;
+    d->open_draw = d->open_cost = d->open_passes = 0.0f;
+    if (in->st->opened || d->count[IMPAI_C_FACTORY]) return;
+    for (b = 0; b < d->nbtype; b++) {
+        const float wt = d->btype[b] < in->nti ? (float)in->ti[d->btype[b]].workertime : 0.0f;
+        const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu, WQ_TYPES_MAX);
+        for (k = 0; k < n; k++) {
+            const int p = d->menu[k];
+            uint16_t prod[PLANT_MENU];
+            float draw, sum = 0.0f, cost = 0.0f, passes = 0.0f;
+            int np, j, nm = 0;
+            if (p >= (int)in->nti || in->ti[p].cat != IMPAI_C_FACTORY || ((in->ti[p].flags & IMPAI_TF_WATER) && !wet))
+                continue;
+            np = d->q->ops->build_options(d->q, p, prod, PLANT_MENU);
+            if (np > 0 && menu_air(d, prod, np)) continue;
+            for (j = 0; j < np; j++)
+                if (prod[j] < in->nti && (in->ti[prod[j]].flags & IMPAI_TF_MOBILE)) {
+                    sum += build_draw(d->q, prod[j], (float)in->ti[p].workertime, NULL, NULL);
+                    nm++;
+                }
+            draw = build_draw(d->q, p, wt, &cost, &passes);
+            if (cost > d->open_cost) {
+                d->open_cost = cost;
+                d->open_passes = passes;
+            }
+            if (nm && sum / (float)nm > draw) draw = sum / (float)nm;
+            if (draw > d->open_draw) d->open_draw = draw;
+        }
+    }
 }
 
 /* 1 when the metal producers wait (IN A SURPLUS THE METAL PRODUCERS WAIT): a surplus past the opening -- the seat's
@@ -1423,6 +1491,7 @@ typedef struct IMPAI_ASK {
     float                keep;
     uint8_t              yielded;       /* THE STALL YIELDS TO THE FIRST PLANT: the stall's rung passed this builder on */
     uint8_t              plant_asked;   /* the plant's rung was asked of it                                             */
+    uint8_t              held;          /* THE OPENING WAITS FOR ITS STORE: no rung is asked of it this decision         */
 } IMPAI_ASK;
 
 static int stall_energy(IMPAI_DEC* d, IMPAI_ASK* a)
@@ -1458,10 +1527,48 @@ static int stall_yields(const IMPAI_DEC* d)
     return !st->opened && !st->open_stall_over && !d->pending[IMPAI_C_FACTORY] && impai_econ_open_energy(d, 1);
 }
 
+/* THE OPENING WAITS FOR ITS STORE. When the first plant is asked the opening's energy meets THE OPENING'S DRAW, but
+   the store may already be spent on the opening's own buildings -- a wind generator costs 523 for 12.3 a pass on
+   Painted Desert, a solar collector 790 for 20, forty seconds of their income -- and the wind may blow under its
+   mean. A plant begun then is built out of an empty store: in runs/engine-pic2 the store stood under 10 % of its
+   storage at some tick of the first plant's build in 11 of 24 seats, at 0 in 6 (MEASURED 2026-11-24, e4meas.py).
+   So the builder the plant's rung is asked of is given nothing this decision (IMPAI_ASK.held: the ladder stops for
+   it) while the store holds less than IMPAI_OPEN_E_FLOOR of its storage plus what the dearest first plant's build
+   would take from it at the last pass's net income: its energy less that income x its build's passes. The
+   builder idle, the net income is the seat's own (the opening has no other spender), so the store fills and the
+   plant starts once it can carry the build. GAP: the pass after a build still holds its spending, so the first
+   decision after one reads the income low and may wait a decision longer. Another energy building would cost the store its price for forty
+   seconds of income: waiting is the quicker way to the line.
+   BOUNDS: only for the first plant (no factory counted, none ordered: the plant's rung is asked only while the
+   request stands); only while the seat's expected net income is above 0 (e_expect), so the store is expected to
+   rise; and never from open_t + IMPAI_OPEN_WAIT_T on. GAP: the sea plant's rung, above this one, does not wait. */
+static int opening_holds(const IMPAI_DEC* d)
+{
+    return !d->in->st->opened && !d->count[IMPAI_C_FACTORY] && d->e_expect > 0.0f &&
+           d->now < (uint32_t)d->in->plan->open_t + IMPAI_OPEN_WAIT_T && d->e.energy_max > 0.0f;
+}
+
+static int opening_waits(const IMPAI_DEC* d)
+{
+    const WQ_ECON* e = &d->e;
+    const float in = e->energy_in - e->energy_out, short_e = d->open_cost - (in > 0.0f ? in : 0.0f) * d->open_passes;
+    return opening_holds(d) && e->energy < IMPAI_OPEN_E_FLOOR * e->energy_max + (short_e > 0.0f ? short_e : 0.0f);
+}
+
+/* THE OPENING'S STALL WAITS: where the stall yields while the first plant is not wanted yet -- the opening's energy
+   meets its draw and open_mex extractors are not finished --, the row under the plant would ask the stall's energy
+   for each idle decision of the stall, and the opening's builder would take energy building after energy building
+   instead of its next extractor: on Full Moon a Core commander built four solar collectors after one extractor and
+   no second one before its plant at 2 560 (MEASURED 2026-11-24, runs/engine-e4b, ac-1 seat 1). The draw is met,
+   so the store rises by itself: the builder waits it out (IMPAI_ASK.held) and is asked the extractor once the store
+   is above the stall's line. BOUNDS: opening_holds, THE OPENING WAITS FOR ITS STORE's -- the opening only, the
+   expected net income above 0, never from open_t + IMPAI_OPEN_WAIT_T on --, and from open_t on the plant is
+   wanted, so the yield goes to its rows. */
 static int rung_stall_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     if (stall_yields(d)) {
-        a->yielded = 1;
+        if (!d->want_factory && opening_holds(d)) a->held = 1;
+        else a->yielded = 1;
         return 0;
     }
     return stall_energy(d, a);
@@ -1474,17 +1581,21 @@ static int rung_stall_yielded(IMPAI_DEC* d, IMPAI_ASK* a)
     return stall_energy(d, a);
 }
 
-/* THE OPENING'S ENERGY: the plan's terms for the first factory are open_mex extractors and open_energy energy
-   buildings (THE OPENING'S TERMS), and the builder of the opening meets them in that order: once open_mex
-   extractors are finished, and until open_energy energy buildings are counted or ordered, its next building is
-   energy -- before a further extractor and before the plant, whose rungs stand below this one. Without it a
-   commander with more than open_mex patches within comm_r walks patch to patch, the energy term is met by open_t
-   alone, and the first factory is ordered with no energy standing: MEASURED 2026-11-18, Escalation on Pin Cushion,
-   four extractors, the K-bot lab ordered at GameTime 2 160 and the first energy building at 3 150, on the first
-   stall. The type is the stall rung's, the most energy a value on the builder's menu, on the base ring.
+/* THE OPENING'S ENERGY: the plan's terms for the first factory are open_mex extractors and the energy for THE
+   OPENING'S DRAW (THE OPENING'S TERMS), and the builder of the opening meets the energy first: once one extractor
+   is finished, and until the energy term is met counting the orders, its next building is energy -- before a
+   further extractor and before the plant, whose rungs stand below this one. Without it a commander with more than
+   open_mex patches within comm_r walks patch to patch, the energy term is met by open_t alone, and the first
+   factory is ordered with no energy standing: MEASURED 2026-11-18, Escalation on Pin Cushion, four extractors, the
+   K-bot lab ordered at GameTime 2 160 and the first energy building at 3 150, on the first stall. WHY AFTER ONE
+   EXTRACTOR AND NOT open_mex: the energy pays from the tick it stands, and the plant's metal is in the start's
+   store; the second extractor's 514 energy before the generators left the Painted Desert seats' store under 10 %
+   at some tick of the first plant's build in 6 of 8 seats, and with a third wind generator after it the plant
+   came 14 s later (MEASURED 2026-11-24, runs/engine-pic2 and engine-e4a, e4meas.py). The type is the stall
+   rung's, the most energy a value on the builder's menu, on the base ring.
    BOUNDS. It is the opening's: it ends for the level with the first factory counted (IMPAI_BRAIN.opened, set by
-   the census before the ladder is asked) and waits while one is ordered, so it holds for open_energy buildings
-   at most and never beside a plant. It asks nothing
+   the census before the ladder is asked) and waits while one is ordered, so it holds for IMPAI_OPEN_E_MAX
+   buildings at most (THE OPENING'S TERMS) and never beside a plant. It asks nothing
    of a builder whose menu holds no energy type for the anchor's ground, at no site test.
    INVARIANT, an ordering, for a seat no site takes energy for: the FIRST walk of this rung that orders nothing
    ends the rule for the level (IMPAI_BRAIN.open_e_refused), whatever ended the walk -- no room, the builder's
@@ -1495,7 +1606,7 @@ static int rung_stall_yielded(IMPAI_DEC* d, IMPAI_ASK* a)
 static int open_energy_owed(const IMPAI_DEC* d)
 {
     const IMPAI_BRAIN* st = d->in->st;
-    return !st->opened && !st->open_e_refused && !d->pending[IMPAI_C_FACTORY] && impai_econ_open_mex(d) &&
+    return !st->opened && !st->open_e_refused && !d->pending[IMPAI_C_FACTORY] && d->done[IMPAI_C_MEX] >= 1 &&
            !impai_econ_open_energy(d, 1);
 }
 
@@ -1540,6 +1651,10 @@ static int rung_plant(IMPAI_DEC* d, IMPAI_ASK* a)
     /* THE CHOICE is the seat's, built by a builder whose menu holds it; with every plant type it would
        take passed over (THE PLANT'S FALLBACK), the waived pass's, the cramped exit. plant_choice reads
        menu2 and menu3 only, so this builder's menu is still d->menu */
+    if (opening_waits(d)) {
+        a->held = 1;
+        return 0;
+    }
     a->plant_asked = 1;
     if (!d->plant_done) plant_choice(d);
     /* the air plant AHEAD OF THE SEA PLANT is air_take's alone (NEVER NEITHER): one still held here --
@@ -1733,6 +1848,7 @@ static int assign(IMPAI_DEC* d, const IMPAI_UNITREF* b, int helper)
             (r->serves && !(open & r->serves)) || (open & r->waits))
             continue;
         if (r->serve(d, &a)) return 1;
+        if (a.held) return 0;
     }
     return 0;
 }

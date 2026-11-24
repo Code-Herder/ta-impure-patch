@@ -89,9 +89,16 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_RECLAIM_SCANS 2        /* builders a decision searches for a feature, each with its own look      */
 #define IMPAI_RECLAIM_TRIES 4        /* reach tests a search                                                    */
 #define IMPAI_RECLAIM_DECAY 1800     /* ticks: a remembered feature's confidence is DECAY / (DECAY + its age)   */
+#define IMPAI_CMD_RECLAIM_NEAR 512  /* px: THE COMMANDER'S RECLAIM REACH past comm_r, round the commander     */
 #define IMPAI_STORE_FULL 0.9f        /* a full store: NO RECLAIM ON A FULL STORE (impai_build.c, THE RECLAIM)
                                         at either store this full [the owner's rule], and THE ENERGY TERM
                                         held by an energy store this full (impai_brain.c, economy)           */
+#define IMPAI_OPEN_E_MAX   6         /* energy buildings, counted and ordered, that meet THE OPENING'S DRAW
+                                        whatever the income (impai_econ.c): its bound [hand-written]          */
+#define IMPAI_OPEN_WAIT_T  900       /* ticks past open_t THE OPENING WAITS FOR ITS STORE at most
+                                        (impai_econ.c) [hand-written]                                         */
+#define IMPAI_OPEN_E_FLOOR 0.12f     /* the share of the energy storage THE OPENING WAITS FOR ITS STORE keeps
+                                        under the first plant's build, above the owner's 10 % [hand-written]   */
 #define IMPAI_FLOAT_T      900       /* ticks between two reads of the metal store THE FLOAT compares
                                         (impai_brain.c, economy) [hand-written]                               */
 #define IMPAI_CMD_FOES     64        /* the seen armed enemies near the commander's reach a decision lists
@@ -204,6 +211,13 @@ typedef struct IMPAI_DEC {
     IMPAI_UNITREF commander, lowest;            /* slot 0: none                                          */
     float         pe_extra;                     /* the energy the seat's frames and build heads will add,
                                                    each building once (THE HEADS' COUNTS)                 */
+    float         pe_claims;                    /* the part of pe_extra the claims' heads add: energy
+                                                   ordered that no frame answers yet                      */
+    float         e_expect;                     /* the seat's expected net energy a pass: each finished
+                                                   unit's egain, the makers' left to THE MAKERS            */
+    float         open_draw;                    /* THE OPENING'S DRAW (impai_econ.c), 0 past the opening   */
+    float         open_cost, open_passes;       /* THE OPENING WAITS FOR ITS STORE: the dearest first plant's
+                                                   energy and its build's passes by its builder             */
     int           has_bbox;
     IMPAI_RECT    bbox;
     /* the economy: the plan's ratios (impai_brain_decide)                                              */
@@ -288,6 +302,7 @@ typedef struct IMPAI_DEC {
        decision's own look goes round (the census: the first reclaimer past IMPAI_BRAIN.fscan, else the first) */
     SWEEP_TARGET  rt[IMPAI_RECLAIM_LOOK];
     double        rscore[IMPAI_FEATS];
+    uint32_t      rdist[IMPAI_FEATS];           /* THE NEAREST WORTHWHILE: each candidate's distance, px  */
     uint8_t       fheld[IMPAI_FEATS];           /* the memory's entries a reclaim job claims, for THE PLACE IN A
                                                    FULL MEMORY (impai_build.c), set by impai_fmem_observe  */
     IMPAI_UNITREF fobs, ffirst, aobs, afirst;
@@ -450,11 +465,14 @@ int  impai_econ_air_plant(IMPAI_DEC* d, unsigned type);
    one; judges mr_open, mr_units and mr_make on the way */
 int  impai_econ_metal_short(IMPAI_DEC* d);
 /* THE OPENING'S TERMS, the plan's for the first factory, each term read through its function alone: open_mex
-   extractors finished; open_energy energy buildings counted, frames included -- with `ordered`, the orders no
-   frame answers yet as well. THE OPENING'S FAR PATCH (impai_build.c) holds plan.open_mex against another count,
-   the extractors counted and ordered, which is no term of these */
+   extractors finished; the energy for THE OPENING'S DRAW -- the expected income of the finished units and of the
+   energy frames standing, and with `ordered` of the orders no frame answers yet as well, at least the draw.
+   THE OPENING'S FAR PATCH (impai_build.c) holds plan.open_mex against another count, the extractors counted and
+   ordered, which is no term of these. impai_econ_open_draw sets d->open_draw, once a decision, before either
+   energy term is read */
 int  impai_econ_open_mex(const IMPAI_DEC* d);
 int  impai_econ_open_energy(const IMPAI_DEC* d, int ordered);
+void impai_econ_open_draw(IMPAI_DEC* d);
 /* 1 on A METAL MAP (impai_econ.c): the threshold 255, so no patch is ever published and the extractors stand on the
    base ring */
 int  impai_metal_map(const IMPAI_DEC* d);

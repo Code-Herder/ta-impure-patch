@@ -652,6 +652,8 @@ static void world_init(FWORLD* w)
     w->defs[T_MAKER].e.energyuse = 60;
     w->defs[T_MAKER].e.makesmetal = 1;
     def_set(w, T_FACTORY, "FACTORY", 6, 6, 0, 0, 600, 1200);
+    w->defs[T_FACTORY].e.buildtime = 10000;    /* THE OPENING'S DRAW: 1 200 x 300 / 10 000 = 36 a pass, two
+                                                  wind generators beside two extractors (impai_econ.c)        */
     def_set(w, T_TIDAL, "TIDAL", 3, 3, 0, 0, 80, 600);
     w->defs[T_TIDAL].e.tidal = 20;
     w->defs[T_TIDAL].e.minwater = 20;

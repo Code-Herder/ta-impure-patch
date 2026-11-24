@@ -2926,16 +2926,39 @@ int impai_store_full(const IMPAI_DEC* d)
            (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
 }
 
+/* THE COMMANDER'S RECLAIM REACH: a feature within comm_r of the anchor; or, past it, one within
+   IMPAI_CMD_RECLAIM_NEAR of the commander, within FAR_PATCH_K x comm_r of the anchor and on THE HELD GROUND -- the
+   ground THE COMMANDER WALKS OUT takes its extractors on and the military's leash allows (impai_mil.c, THE LEASH).
+   WHY: a commander out at its far extractors was sent back inside comm_r for a feature, past the ones round it: on
+   Painted Desert ca-1 seat 4 at GameTime 10 618, building at cell (505, 373), 1 475 px from the anchor, the seven
+   nearest features (274-588 px) all lay past comm_r and it walked 859 px to a 100-metal rock (MEASURED 2026-11-24,
+   runs/engine-eco3, think.py state brain.fmem). WHY NEAR THE COMMANDER: with the whole held ground in reach the
+   commander at the base walked up to 1 432 px out to a feature past comm_r with none nearer, and its mean reclaim
+   walk on Full Moon rose from 231 to 569 px (MEASURED 2026-11-24, runs/engine-e4a, e5meas.py): past comm_r the
+   reach is for the features round a commander already out there. */
+static int cmd_reclaim_reach(IMPAI_DEC* d, const IMPAI_UNITREF* b, const int32_t apos[3], int32_t x, int32_t z)
+{
+    const uint32_t r = impai_dist_px(apos, x, z);
+    return r <= d->in->plan->comm_r ||
+           (r <= (uint32_t)FAR_PATCH_K * d->in->plan->comm_r && impai_dist_px(b->pos, x, z) <= IMPAI_CMD_RECLAIM_NEAR &&
+            patch_held(d, x, z));
+}
+
 /* THE RECLAIM for builder b (impai_econ.c, THE LADDER, says when it is asked): first a look round b (THE FEATURE
-   MEMORY), then of the remembered features whose centre lies within IMPAI_HARVEST_R of b, the one that pays b the
-   most metal a tick, if that is more than `min_rate`. THE REACH is the score's: a far field pays by its metal over
+   MEMORY), then of the remembered features whose centre lies within IMPAI_HARVEST_R of b and that are WORTHWHILE
+   -- pay b more than `min_rate` metal a tick by the score below --, THE NEAREST to b, ties to the higher score
+   (the owner's rule: distance first, value second). THE REACH is the score's: a far field pays by its metal over
    the walk, and a walk past job_timeout takes none (below); IMPAI_HARVEST_R holds the candidates to the ground a
-   walk inside job_timeout could cover at the speeds of TA's builders, 2700 ticks at under a px a tick. A wreck is a feature like any other: a unit's corpse is
+   walk inside job_timeout could cover at the speeds of TA's builders, 2700 ticks at under a px a tick. WHY NEAREST
+   AND NOT THE BEST SCORE: the score's confidence halves a feature out of sight for a game minute, so one lit
+   across the base outscored the unlit ones round the builder, and a richer one outscored a nearer one, and the
+   commander walked past the features round it (THE COMMANDER'S RECLAIM REACH has the game); the nearest's walk is
+   the builder's time back soonest. A wreck is a feature like any other: a unit's corpse is
    spawned on the feature grid (0x423C50, engine/map.md) and the handler reclaims it as any reclaimable feature.
    Each is passed over when the claims cover its footprint (another builder's reclaim, a site), when it holds the
    builder's own unreachable record or that record is live and it lies beyond the builder's reach (impai_brain.c,
    THE FAR RECORD), when the seat sees ground threat at its centre or on the straight way there (THE ROUTE), and
-   for the commander when its centre lies beyond comm_r of the anchor, where its assist ends too, or where THE
+   for the commander when its centre lies beyond THE COMMANDER'S RECLAIM REACH, or where THE
    COMMANDER'S SAFE DISTANCE refuses it, and for every other builder when its centre lies on ground the seat does
    not hold (patch_held, THE HELD GROUND: the rule the extractors' patches keep, since the wrecks the army's look
    finds lie where the armies fought, the contested band that rule exists for; the commander keeps comm_r, as its
@@ -2959,7 +2982,7 @@ int impai_store_full(const IMPAI_DEC* d)
    ordered rose from 533 to 1 146 and the builders lost on them from 7 to 20, 52 % of the reclaims paid against 71 %
    (MEASURED 2026-11-15). The decay prices the unknown: a rich
    feature long out of the seat's sight loses to a poorer one it sees.
-   In score order, ties to the lower anchor cell, each is tested for THE ROUTE and the first IMPAI_RECLAIM_TRIES
+   Nearest first, ties to the higher score and then the lower anchor cell, each is tested for THE ROUTE and the first IMPAI_RECLAIM_TRIES
    clear of it for b's reach (builder_near_side, the feature's larger side), and the first that passes is taken: a feature shown now is
    ordered to be reclaimed (reclaim_order); a belief is walked to (resolver mode 2 at its centre, the job
    RECLAIM_GO), since only the draw may say whether it is still there, and once the draw shows it the job's
@@ -2968,7 +2991,7 @@ int impai_store_full(const IMPAI_DEC* d)
    holds (impai_brain.c, the census).
    BOUND, a decision: IMPAI_RECLAIM_SCANS builders searched, each with one look (above) however often the ladder
    asks for it, each asking the claims test of at most IMPAI_FEATS features (IMPAI_CLAIM_MAX overlaps each), then
-   in score order a route for each candidate taken off the list (impai_route_threat: within IMPAI_HARVEST_R of the
+   nearest first a route for each candidate taken off the list (impai_route_threat: within IMPAI_HARVEST_R of the
    builder, at most 66 samples), IMPAI_FEATS at most, and a reach test of builder_near's bound for each of the first
    IMPAI_RECLAIM_TRIES whose route is clear -- a threatened route uses no try, so a far field behind known threat
    never hides a clear feature nearer; the ladder asks at most twice a builder. Never per
@@ -3009,13 +3032,14 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
         fmem_target(d, e, &t);
         if (!sweep_inside(bx, bz, IMPAI_HARVEST_R, t.cx, t.cz)) continue;
         if (impai_claimed(d, &r) || impai_far_feat(d, b, &r, t.cx, t.cz) || threatened(d, t.cx, t.cz)) continue;
-        if (commander && (impai_dist_px(apos, t.cx, t.cz) > in->plan->comm_r || cmd_refused(d, b, t.cx, t.cz))) continue;
+        if (commander && (!cmd_reclaim_reach(d, b, apos, t.cx, t.cz) || cmd_refused(d, b, t.cx, t.cz))) continue;
         if (!commander && !patch_held(d, t.cx, t.cz)) continue;
         ticks = tasim_sweep_ticks(sb.speed, sb.reach, sb.x, sb.z, t.cx, t.cz, t.energy, t.metal);
         if (!(ticks > 0.0) || ticks > (double)in->plan->job_timeout) continue;
         conf = e->lit == d->now ? 1.0
              : (double)IMPAI_RECLAIM_DECAY / ((double)IMPAI_RECLAIM_DECAY + (double)(d->now - e->lit));
         d->rscore[k] = (double)(t.metal < d->m_room ? t.metal : d->m_room) * conf / ticks;
+        d->rdist[k] = impai_dist_px(b->pos, t.cx, t.cz);
     }
     for (tries = 0; tries < IMPAI_RECLAIM_TRIES;) {
         const IMPAI_FMEM* e;
@@ -3023,12 +3047,14 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
         IMPAI_RECT r;
         int best = -1;
         for (k = 0; k < st->nfmem; k++)
-            if (d->rscore[k] > 0.0 && (best < 0 || d->rscore[k] > d->rscore[best] ||
-                                       (d->rscore[k] == d->rscore[best] &&
-                                        st->fmem[k].az * d->m.w + st->fmem[k].ax <
-                                        st->fmem[best].az * d->m.w + st->fmem[best].ax)))
+            if (d->rscore[k] > min_rate &&
+                (best < 0 || d->rdist[k] < d->rdist[best] ||
+                 (d->rdist[k] == d->rdist[best] &&
+                  (d->rscore[k] > d->rscore[best] ||
+                   (d->rscore[k] == d->rscore[best] &&
+                    st->fmem[k].az * d->m.w + st->fmem[k].ax < st->fmem[best].az * d->m.w + st->fmem[best].ax)))))
                 best = k;
-        if (best < 0 || !(d->rscore[best] > min_rate)) return 0;
+        if (best < 0) return 0;
         e = &st->fmem[best];
         d->rscore[best] = -1.0;
         fmem_target(d, e, &t);

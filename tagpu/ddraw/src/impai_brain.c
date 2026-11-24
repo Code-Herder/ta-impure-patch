@@ -44,19 +44,19 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
 const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
     [IMPAI_STYLE_BASE] = {
         PLAN_SHARED, .style = IMPAI_STYLE_BASE,
-        .open_mex = 2, .open_energy = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
+        .open_mex = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
         .back_px = 512, .raid_min = 3,
     },
     [IMPAI_STYLE_RUSH] = {
         PLAN_SHARED, .style = IMPAI_STYLE_RUSH,
-        .open_mex = 2, .open_energy = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 3,
+        .open_mex = 2, .factory_max = 2, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 3,
         .back_px = 512, .raid_min = 3, .rush_first = 6, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
         .prod_min = 2, .prod_max = 3, .prod_stock = 6,
         .raid_trade = 1,
     },
     [IMPAI_STYLE_ECO] = {
         PLAN_SHARED, .style = IMPAI_STYLE_ECO,
-        .open_mex = 2, .open_energy = 3, .factory_max = 3, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
+        .open_mex = 2, .factory_max = 3, .factory_per_m = 8.0f, .cons_open = 1, .army_per_cons = 2,
         .back_px = 512, .raid_min = 3,
     },
 };
@@ -375,6 +375,7 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
     if (impai_water_plant(in, (unsigned)type)) d->sea_plants++;
     if (cat == IMPAI_C_FACTORY && impai_econ_air_plant(d, (unsigned)type)) d->air_plants++;
     if (u->finished) d->done[cat]++;
+    if (u->finished && cat != IMPAI_C_MAKER) d->e_expect += t->egain;    /* THE OPENING'S DRAW's income */
     if (u->finished && cat == IMPAI_C_CONS) d->gov_c++;
     if (u->finished && t->klass < IMPAI_KS) d->gov_a++;
     if (!d->lowest.slot) unit_ref(&d->lowest, u);
@@ -606,7 +607,10 @@ static void head_counts(IMPAI_DEC* d)
         if (impai_aa_struct(in, c->type)) d->aa_n++;
         if (impai_def_struct(in, c->type)) d->def_n++;
         sens_add(d, c->type, &c->r);
-        if (in->ti[c->type].cat == IMPAI_C_ENERGY) d->pe_extra += in->ti[c->type].egain;
+        if (in->ti[c->type].cat == IMPAI_C_ENERGY) {
+            d->pe_extra += in->ti[c->type].egain;
+            d->pe_claims += in->ti[c->type].egain;
+        }
     }
 }
 
@@ -1783,6 +1787,7 @@ static void economy(IMPAI_DEC* d)
        first whole scan nothing changes, and a seat that knows a patch, or stands on a metal map, whose extractors
        take the base ring and never a patch (impai_metal_map), never takes it. */
     no_patch = d->in->scanned && !d->in->nspots && !impai_metal_map(d);
+    impai_econ_open_draw(d);
     first = d->count[IMPAI_C_FACTORY] == 0 &&
             ((impai_econ_open_mex(d) && impai_econ_open_energy(d, 0)) || d->now >= plan->open_t || no_patch);
     d->want_factory = !d->pending[IMPAI_C_FACTORY] && (first || ((plant_metal || plant_reach) && d->plant_e));

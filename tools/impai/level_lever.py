@@ -68,7 +68,6 @@ TUNE_PARAMS = {
     "dgun_reserve":    (250, 0, 600),
     # the economy (IMPAI_PLAN, impai_brain.c and impai_econ.c)
     "open_mex":        (2, 1, 4),
-    "open_energy":     (2, 1, 4),
     "open_t":          (1800, 600, 3600),
     "factory_max":     (2, 1, 4),
     "factory_per_m":   (8000, 4000, 16000),
