@@ -1718,14 +1718,20 @@ static const char* open_energy_took(int from)
            : c->c.type == T_FACTORY ? "the plant" : "other";
 }
 
+/* THE OPENING'S DRAW in the fixture: the factory's own build asks 1 200 x 300 / 10 000 = 36 a pass (its products
+   ask nothing: the factory's workertime is 0); the commander makes 25, an extractor uses 3 and a wind generator
+   gives 40 x the map's mean 0.25 = 10. So two extractors and two generators (39), or one extractor and two (42),
+   meet it, and the energy is owed from the first extractor finished -- a frame is no extractor -- before the
+   second (impai_econ.c, WHY AFTER ONE EXTRACTOR) */
 static void check_open_energy(void)
 {
     static const struct { int mex, mex_frame, wind, wind_frame, factory, type; const char* what; } CASE[] = {
         { 2, 0, 0, 0, 0, T_WIND, "open_mex extractors finished, no energy: energy before the third extractor" },
         { 2, 0, 1, 0, 0, T_WIND, "one energy building standing: the second" },
-        { 1, 0, 0, 0, 0, T_MEX, "one extractor finished: the extractor" },
-        { 2, 1, 0, 0, 0, T_MEX, "the second extractor a frame: the extractor" },
-        { 2, 0, 2, 1, 0, T_FACTORY, "open_energy counted, a frame among them: the plant, on the opening's terms" },
+        { 1, 0, 0, 0, 0, T_WIND, "one extractor finished: energy before the second" },
+        { 2, 1, 0, 0, 0, T_WIND, "the second extractor a frame: energy, one extractor finished" },
+        { 1, 0, 2, 0, 0, T_MEX, "one extractor, the draw met: the second extractor" },
+        { 2, 0, 2, 1, 0, T_FACTORY, "the draw met, a frame among them: the plant, on the opening's terms" },
         { 2, 0, 0, 0, 1, T_MEX, "a factory standing: the extractor, as past the opening" },
     };
     IMPAI_BRAIN_OUT out;
@@ -1752,12 +1758,14 @@ static void check_open_energy(void)
     CHECK(decide(&out) == 0, "decide");
     printf("the opening's energy, the factory lost: %s\n", open_energy_took(n));
     CHECK(s_st.opened && !type_orders(T_WIND), "the opening's energy: not after the seat lost its factory");
-    /* the rule waits while a plant is ordered: the commander's, on open_t with one extractor; the second
-       extractor then finished, an idle constructor takes the patch */
-    open_energy_world(1, 0, 0, 0, 0);
+    /* the rule waits while a plant is ordered: the commander's, on open_t with one extractor and the draw met by
+       two wind generators; then one generator lost and the second extractor finished, the draw is short (29 of 36)
+       and an idle constructor takes the patch, not energy */
+    open_energy_world(1, 0, 2, 0, 0);
     s_w.gametime = 1900;
     CHECK(decide(&out) == 0, "decide");
     c = open_energy_cmd(0);
+    s_w.unit[9].live = 0;
     unit_add(&s_w, 4, T_MEX, 14, 10, 1);
     unit_add(&s_w, 2, T_CONS, 22, 22, 1);
     s_w.gametime += 15;
@@ -1766,8 +1774,9 @@ static void check_open_energy(void)
            open_energy_took(0), type_orders(T_WIND), s_job[2].kind == IMPAI_JOB_BUILD ? s_job[2].build : 0);
     CHECK(c && c->c.type == T_FACTORY && !type_orders(T_WIND) && s_job[2].kind == IMPAI_JOB_BUILD &&
           s_job[2].build == T_MEX, "the opening's energy: not beside an ordered plant");
-    /* an order counts: with one energy building standing and the commander's second ordered, an idle constructor
-       is not asked for a third by this rung */
+    /* an order counts: with one energy building standing and the commander's second ordered in the same decision,
+       the draw met counting it (impai_econ.c, energy_ordered), an idle constructor is not asked for a third by this
+       rung */
     open_energy_world(2, 0, 1, 0, 0);
     unit_add(&s_w, 2, T_CONS, 22, 22, 1);
     CHECK(decide(&out) == 0, "decide");
@@ -1812,12 +1821,52 @@ static void check_open_energy(void)
     CHECK(s_st.open_e_refused == 1 && !type_orders(T_WIND), "the opening's energy: over for the level");
 }
 
-/* THE STALL YIELDS TO THE FIRST PLANT (impai_econ.c): the store of the opening's world at 10 % of its 1 000 */
+/* THE OPENING'S DRAW by the map's wind (impai_econ.c): the opening's world with one extractor and one wind
+   generator finished, the factory's draw 36 a pass (check_open_energy). At the fixture's mean wind of 0.25 the
+   generator gives 10 and the income is 25 - 3 + 10 = 32: one more generator is owed before the second extractor.
+   At a mean of 0.5 it gives 20, the income 42 meets the draw, and the commander takes the second extractor: the
+   count is the map's, not the plan's. Then THE OPENING WAITS FOR ITS STORE: two extractors and two generators at
+   0.25 (39 a pass), past open_t, the plant wanted -- with the store at 10 % of 1 000 and the last pass's net income
+   0 the factory's 1 200 would empty it, and the commander is given nothing; with the store at 900, as full as
+   IMPAI_STORE_FULL holds the line, it takes the plant. */
+static void check_open_draw(void)
+{
+    TASIM_ROLE_OUT roles[T_N];
+    IMPAI_BRAIN_OUT out;
+    int k;
+    for (k = 0; k < 2; k++) {
+        open_energy_world(1, 0, 1, 0, 0);
+        if (k) {
+            s_w.wind_mean = 0.5f;
+            roles_set(roles);
+            CHECK(content_set(&s_w, T_N, roles) == T_N, "tinfo at a mean wind of 0.5");
+        }
+        CHECK(decide(&out) == 0, "decide");
+        printf("the opening's draw, a mean wind of %s: %s\n", k ? "0.5" : "0.25", open_energy_took(0));
+        CHECK(open_energy_cmd(0) && open_energy_cmd(0)->c.type == (k ? T_MEX : T_WIND),
+              "the opening's draw, a mean wind of %s: %s", k ? "0.5, the draw met: the second extractor" :
+              "0.25: a second generator", open_energy_took(0));
+    }
+    for (k = 0; k < 2; k++) {
+        open_energy_world(2, 0, 2, 0, 0);
+        s_w.gametime = 1900;
+        s_w.econ[0].energy = k ? 900.0f : 100.0f;
+        s_w.econ[0].energy_in = 0;
+        CHECK(decide(&out) == 0, "decide");
+        printf("the opening waits for its store, the store at %s: %s\n", k ? "900" : "100", open_energy_took(0));
+        CHECK(k ? open_energy_cmd(0) && open_energy_cmd(0)->c.type == T_FACTORY : !open_energy_cmd(0),
+              "the opening waits for its store, the store at %s", k ? "900: the plant" : "100: nothing");
+    }
+}
+
+/* THE STALL YIELDS TO THE FIRST PLANT (impai_econ.c): the store of the opening's world at 15 % of its 1 000, under
+   the stall's line (20 %), with a net income of 40 a pass that carries the factory's 1 200 over its 33 passes, so
+   THE OPENING WAITS FOR ITS STORE holds the plant only under its floor of 12 % */
 static void open_stall(void)
 {
-    s_w.econ[0].energy = 100;
-    s_w.econ[0].energy_in = 10;
-    s_w.econ[0].energy_out = 30;
+    s_w.econ[0].energy = 150;
+    s_w.econ[0].energy_in = 50;
+    s_w.econ[0].energy_out = 10;
 }
 
 /* the commander's job ended and a decision's time gone by */
@@ -1835,7 +1884,8 @@ static void check_stall_yields(void)
         { 2, 2, 1, 0, 900, T_FACTORY, "a frame among them: the plant" },
         { 2, 1, 0, 0, 900, T_WIND, "one energy building: the stall's energy" },
         { 2, 2, 0, 1, 900, T_WIND, "a factory standing: the stall's energy" },
-        { 1, 2, 0, 0, 900, T_WIND, "one extractor before open_t, the plant not wanted: the stall's energy" },
+        { 1, 2, 0, 0, 900, 0, "one extractor before open_t, the draw met, the plant not wanted: the builder waits "
+                              "(THE OPENING'S STALL WAITS)" },
         { 1, 2, 0, 0, 1900, T_FACTORY, "one extractor past open_t: the plant" },
         { 1, 1, 0, 0, 1900, T_WIND, "one extractor and one energy building past open_t, the plant wanted: the stall's energy" },
     };
@@ -1850,8 +1900,26 @@ static void check_stall_yields(void)
         CHECK(decide(&out) == 0, "decide");
         c = open_energy_cmd(0);
         printf("the stall yields, %s: %s\n", CASE[k].what, open_energy_took(0));
-        CHECK(c && c->c.type == CASE[k].type, "the stall yields, %s", CASE[k].what);
+        CHECK(CASE[k].type ? c && c->c.type == CASE[k].type : !c, "the stall yields, %s", CASE[k].what);
         CHECK(!s_st.open_stall_over, "the stall yields, %s: the yield stands", CASE[k].what);
+    }
+    /* THE OPENING'S STALL WAITS only while the expected net income is above 0: a commander that makes no energy,
+       one extractor finished and its draw met by four wind generators' frames alone, before open_t -- the yield
+       stands, the plant is not wanted, so its rows are not asked and end nothing, and the row under them asks the
+       builder the stall's energy */
+    {
+        TASIM_ROLE_OUT roles[T_N];
+        open_energy_world(1, 0, 0, 0, 0);
+        for (k = 0; k < 4; k++) unit_add(&s_w, 8 + (int)k, T_WIND, 10 + 4 * (int)k, 30, 0);
+        s_w.defs[T_COM].e.energymake = 0;
+        roles_set(roles);
+        CHECK(content_set(&s_w, T_N, roles) == T_N, "tinfo, a commander that makes no energy");
+        open_stall();
+        CHECK(decide(&out) == 0, "decide");
+        printf("the stall yields, no expected income, the draw met by frames: %s, over %u\n", open_energy_took(0),
+               s_st.open_stall_over);
+        CHECK(open_energy_cmd(0) && open_energy_cmd(0)->c.type == T_WIND && !s_st.open_stall_over,
+              "the stall yields, no expected income: the stall's energy from the row under the plant, the yield stands");
     }
     /* past the opening the stall's rung is first: the seat lost its only factory, so the first factory's terms
        want a plant again, and the stalled commander is asked energy */
@@ -1912,7 +1980,11 @@ static void check_stall_yields(void)
 }
 
 /* THE OPENING'S ORDER: a commander with four patches within its reach, each order built where it was placed
-   and finished before the next decision; with `stall`, the store at 10 % from the first energy building on */
+   and finished before the next decision: one extractor, the energy for THE OPENING'S DRAW (two wind generators,
+   check_open_energy), the second extractor, the plant. With `stall`, the store in the stall (open_stall) from the
+   first energy building on: the draw met and the plant not wanted with one extractor, the commander waits for the
+   store (THE OPENING'S STALL WAITS, 0 below) rather than build a third generator, and with the store full again it
+   takes the second extractor and then the plant */
 static const SNAP_PATCH OPEN_PATCHES[] = {
     { 22, 22, 22, 22, 24, 24, 9 }, { 38, 22, 38, 22, 40, 24, 9 }, { 22, 38, 22, 38, 24, 40, 9 }, { 38, 38, 38, 38, 40, 40, 9 },
 };
@@ -1923,7 +1995,8 @@ static void check_opening_order(void)
     int stall, k, n, x, z;
     unsigned i;
     for (stall = 0; stall < 2; stall++) {
-        const int WANT[6] = { T_MEX, T_MEX, T_WIND, T_WIND, T_FACTORY, stall ? T_WIND : T_MEX };
+        const int WANT[6] = { T_MEX, T_WIND, T_WIND, stall ? 0 : T_MEX, stall ? T_MEX : T_FACTORY,
+                              stall ? T_FACTORY : T_MEX };
         brain_world();
         memset(s_w.metal, 0, sizeof s_w.metal);
         s_spots = OPEN_PATCHES;
@@ -1942,7 +2015,13 @@ static void check_opening_order(void)
             c = open_energy_cmd(n);
             printf("the opening's order%s, building %d at %u: %s\n", stall ? ", stalled from the first energy" : "", k + 1,
                    (unsigned)s_w.gametime, open_energy_took(n));
-            CHECK(c && c->c.type == WANT[k], "the opening's order%s: building %d", stall ? ", stalled" : "", k + 1);
+            CHECK(WANT[k] ? c && c->c.type == WANT[k] : !c, "the opening's order%s: building %d", stall ? ", stalled" : "",
+                  k + 1);
+            if (!c && !WANT[k]) {
+                s_w.econ[0].energy = 1000;
+                s_w.gametime += 150;
+                continue;
+            }
             if (!c) break;
             unit_add(&s_w, 3 + k, c->c.type, cmd_x0(&c->c), cmd_z0(&c->c), 1);
             if (stall && c->c.type == T_WIND) open_stall();
@@ -3995,14 +4074,14 @@ static void check_cmd_safe_orders(void)
 
 /* THE RECLAIM'S ECONOMY (impai_econ.c, THE LADDER; impai_build.c, THE WORTH): once the first extractors are up, a
    feature that pays more metal a tick than an extractor makes wins over the extractor's site, and a poor far one
-   does not; a feature is worth no more than the store's room, so a nearer small rock beats a rich one the store
-   cannot hold, and each order takes its metal off the room for the next builder; a feature playing its sequence
+   does not; a feature is worth no more than the store's room, and the nearest worthwhile is taken whatever a
+   farther one pays, and each order takes its metal off the room for the next builder; a feature playing its sequence
    is never taken, and a job whose feature starts playing one -- a paid reclaim's -- ends with no record and its
    builder takes its next task in the same decision; a builder whose head another hand replaced ends its job. */
 static void check_reclaim_economy(void)
 {
     IMPAI_BRAIN_OUT out;
-    int i, a, small, big;
+    int i, a, big;
 
     /* two finished extractors and a metal income of 1 a pass: an extractor makes 1 / 2 / 30 metal a tick */
     reclaim_world(1);
@@ -4026,14 +4105,16 @@ static void check_reclaim_economy(void)
           "%d extractors", reclaim_orders(1), unit_mex_orders(1));
 
     /* a store with room for 300: a 5 000-metal rock beside the commander is worth 300 over its 2 516 ticks, a
-       100-metal one farther off 100 over about 180 */
+       100-metal one farther off 100 over about 180; the worth decides between features at one distance, and the
+       nearest worthwhile is taken (THE NEAREST WORTHWHILE, impai_build.c): the rock beside it, its worth held to
+       the room */
     reclaim_world(1);
     s_w.econ[0].metal_max = 350.0f;
     big = feat_add(22, 22, 2, 2, 5000);
-    small = feat_add(16, 34, 2, 2, 100);
+    feat_add(16, 34, 2, 2, 100);
     CHECK(decide(&out) == 0, "decide");
-    CHECK(reclaimed_by(1) == small, "the commander takes the small rock, not the %d-metal one the store cannot "
-          "hold: feature %d", (int)s_w.feat[big].metal, reclaimed_by(1));
+    CHECK(reclaimed_by(1) == big, "the commander takes the %d-metal rock beside it, the nearest, not the small one "
+          "farther off: feature %d", (int)s_w.feat[big].metal, reclaimed_by(1));
 
     /* room for 100: the first builder's order fills it */
     reclaim_world(1);
@@ -4271,9 +4352,10 @@ static void check_reclaim_full(void)
 }
 
 /* THE STALL TAKES THE RECLAIMERS in the opening (impai_econ.c): the yield is the ladder's, never a reclaimer's.
-   The opening's world with one extractor, open_energy wind generators, no patch and a metal store running short:
-   at 900, before open_t, the plant is not wanted and the commander goes to reclaim. At 1 900, past open_t, the
-   plant is wanted and the store is at 10 %: the stall's rung would pass an idle builder on to the plant, and the
+   The opening's world with one extractor, two wind generators (THE OPENING'S DRAW met), no patch and a metal store
+   running short: at 900, before open_t, the plant is not wanted and the commander goes to reclaim. At 1 900, past
+   open_t, the plant is wanted and the store is in the stall (open_stall): the stall's rung would pass an idle
+   builder on to the plant, and the
    commander at its reclaim is given the stall's energy in that decision -- with every plant site refused and with
    the plant's sites free alike, no plant walked and the yield left standing --; with every energy site refused
    it keeps its reclaim. Idle at the next decision, it is passed on: the plant where a site takes it, and where
@@ -4486,10 +4568,60 @@ static void check_feature_memory(void)
     s_nspots = NPATCH;
 }
 
+/* THE NEAREST WORTHWHILE and THE COMMANDER'S RECLAIM REACH (impai_build.c): reclaim_world's commander at (328, 328)
+   px with no constructor. (a) A 20-metal rock 72 px off and a 300-metal one 238 px off, which pays more a tick:
+   the nearest. (b) A 100- and a 200-metal rock 238 px off alike: the tie to the score, the richer. Then with a
+   comm_r of 384 px: (c) the commander 716 px out from the anchor, a rock 238 px from the anchor and 496 px from
+   the commander alone: past comm_r of the commander, no reclaim -- the walk back across the base is not taken;
+   (d) beside it a rock past comm_r of the anchor, 152 px from the commander on held ground: that one; (e) the
+   commander 302 px from the anchor, inside comm_r: the first rock, 88 px off. */
+static void check_reclaim_nearest(void)
+{
+    const IMPAI_PLAN* lv0 = s_plan;
+    IMPAI_PLAN lv = *s_plan;
+    IMPAI_BRAIN_OUT out;
+    int near, rich, poor, in, out_r, k;
+    reclaim_world(1);
+    s_w.unit[2].live = 0;
+    rich = feat_add(30, 30, 2, 2, 300);
+    near = feat_add(24, 20, 2, 2, 20);
+    CHECK(decide(&out) == 0, "decide");
+    printf("the nearest worthwhile: the commander reclaims feature %d (near %d, rich %d)\n", reclaimed_by(1), near, rich);
+    CHECK(reclaimed_by(1) == near, "the nearest worthwhile: the rock 72 px off, not the richer one 238 px off");
+    reclaim_world(1);
+    s_w.unit[2].live = 0;
+    poor = feat_add(30, 30, 2, 2, 100);
+    rich = feat_add(30, 9, 2, 2, 200);
+    CHECK(decide(&out) == 0, "decide");
+    printf("the nearest worthwhile, a tie: the commander reclaims feature %d (poor %d, rich %d)\n", reclaimed_by(1), poor,
+           rich);
+    CHECK(reclaimed_by(1) == rich, "the nearest worthwhile, at one distance: the higher score");
+    lv.comm_r = 384;
+    s_plan = &lv;
+    for (k = 0; k < 3; k++) {
+        static const char* const NAME[3] = { "out, a rock inside comm_r of the anchor alone",
+                                             "out, a rock round it past comm_r", "inside comm_r" };
+        reclaim_world(1);
+        s_w.unit[2].live = 0;
+        unit_add(&s_w, 1, T_COM, k == 2 ? 36 : 60, k == 2 ? 30 : 40, 1);
+        in = feat_add(30, 30, 2, 2, 100);
+        out_r = k == 1 ? feat_add(50, 40, 2, 2, 100) : -1;
+        CHECK(decide(&out) == 0, "decide");
+        printf("the commander's reclaim reach, %s: feature %d (in %d, out %d), %d reclaims\n", NAME[k], reclaimed_by(1),
+               in, out_r, reclaim_orders(1));
+        CHECK(k == 0 ? !reclaim_orders(1) && s_job[1].kind != IMPAI_JOB_RECLAIM_GO : reclaimed_by(1) == (k == 1 ? out_r : in),
+              "the commander's reclaim reach, %s", NAME[k]);
+    }
+    s_plan = lv0;
+    s_spots = PATCHES;
+    s_nspots = NPATCH;
+}
+
 /* THE CONFIDENCE from the seat's own sight (impai_build.c): reclaim_world at GameTime 54 000, a 300-metal rock at
-   (30, 30) and a 150-metal rock at (34, 34), both shown. With both blocks in the seat's sight the commander takes
-   the rich rock; with the rich rock's blocks out of it, never covered by the seat's sight, its confidence is
-   1 800 / 55 800 and the commander takes the poorer rock it sees. */
+   (30, 30) and a 150-metal rock at (30, 9), both shown, their centres 238 px from the commander alike, so the score
+   decides (THE NEAREST WORTHWHILE: distance first, the score on a tie). With both blocks in the seat's sight the
+   commander takes the rich rock; with the rich rock's blocks out of it, never covered by the seat's sight, its
+   confidence is 1 800 / 55 800 and the commander takes the poorer rock it sees. */
 static void check_reclaim_confidence(void)
 {
     IMPAI_BRAIN_OUT out;
@@ -4498,7 +4630,7 @@ static void check_reclaim_confidence(void)
         reclaim_world(1);
         s_w.gametime = 54000;
         rich = feat_add(30, 30, 2, 2, 300);
-        poor = feat_add(34, 34, 2, 2, 150);
+        poor = feat_add(30, 9, 2, 2, 150);
         if (k) s_w.dark[15][15] = s_w.dark[16][16] = 1;
         CHECK(decide(&out) == 0, "decide");
         got = reclaimed_by(1);
@@ -4511,8 +4643,9 @@ static void check_reclaim_confidence(void)
 }
 
 /* AN ENTRY ORDERED IS HELD at once (impai_build.c, impai_build_reclaim): 128 remembered rocks of 50 metal each,
-   shown, the commander on the first; reclaim_world's constructor away from them, and a 400-metal rock the memory
-   does not hold. The commander reclaims the first entry, the constructor's look finds the rich rock and its place
+   shown, the commander on the first; reclaim_world's constructor away from them, 64 px from a 400-metal rock the
+   memory does not hold. The commander reclaims the first entry, the constructor's look finds the rich rock, the
+   nearest to it, and its place
    goes to another entry than the one just ordered, so both reclaims' entries are remembered at the decision's
    end. Then a restored count past
    IMPAI_FEATS is held to it (THE MEMORY'S COUNT IS DATA, impai_brain.c). */
@@ -4533,6 +4666,7 @@ static void check_feature_memory_ordered(void)
         if (!i) first = f;
     }
     unit_add(&s_w, 1, T_COM, 34, 3, 1);
+    unit_add(&s_w, 2, T_CONS, 38, 36, 1);
     rich = feat_add(38, 40, 1, 1, 400.0f);
     CHECK(first >= 0 && rich >= 0, "the fake holds the rocks");
     s_st.fscan = 0;
@@ -4617,10 +4751,10 @@ static void check_reclaim(void)
 {
     IMPAI_BRAIN_OUT out;
     const FCMD* c;
-    int i, rich, far, a = -1, b = -1, unseen, n;
+    int i, rich, far, a = -1, b = -1, unseen, n, near;
 
     reclaim_world(1);
-    feat_add(22, 22, 2, 2, 20);              /* beside the commander: 20 metal, 26 ticks and no walk          */
+    near = feat_add(22, 22, 2, 2, 20);       /* beside the commander: 20 metal, 26 ticks and no walk          */
     rich = feat_add(30, 30, 2, 2, 300);      /* 300 metal, 166 ticks and a walk of about 90 px past its reach */
     feat_add(16, 34, 2, 2, 40);
     feat_add(40, 40, 1, 1, 0);               /* no metal: never a target                                      */
@@ -4635,10 +4769,11 @@ static void check_reclaim(void)
         if (s_w.log[i].c.unit == 2) b = reclaim_feat_of(&s_w.log[i].c);
         cmd_print(&s_w.log[i]);
     }
-    CHECK(a == rich, "the commander takes the most metal a tick, the rich rock: feature %d", a);
+    /* THE NEAREST WORTHWHILE (impai_build.c): the rock beside it, not the rich one that pays more a tick */
+    CHECK(a == near, "the commander takes the nearest, the rock beside it: feature %d", a);
     CHECK(b >= 0 && b != a && b != unseen, "the constructor takes another, the first claimed: feature %d", b);
-    CHECK(s_job[1].kind == IMPAI_JOB_RECLAIM && s_job[1].cx == 30 && s_job[1].cz == 30 &&
-          s_job[1].feat == s_w.feat[rich].def && s_job[1].build == WQ_NONE && s_job[1].target == WQ_NONE,
+    CHECK(s_job[1].kind == IMPAI_JOB_RECLAIM && s_job[1].cx == 22 && s_job[1].cz == 22 &&
+          s_job[1].feat == s_w.feat[near].def && s_job[1].build == WQ_NONE && s_job[1].target == WQ_NONE,
           "the job names the feature by its anchor and its definition");
     n = s_w.nlog;
     s_w.gametime = 915;
@@ -4646,14 +4781,14 @@ static void check_reclaim(void)
     for (i = n; i < s_w.nlog; i++)
         CHECK(s_w.log[i].c.unit != 1 && s_w.log[i].c.unit != 2, "a builder at its reclaim is ordered again");
     CHECK(s_job[1].kind == IMPAI_JOB_RECLAIM, "its job holds while the feature does");
-    s_w.feat[rich].live = 0;
+    s_w.feat[near].live = 0;
     s_w.unit[1].n = 0;          /* the handler ends an order whose feature is gone (0x404AF8) */
     s_w.gametime = 930;
     CHECK(decide(&out) == 0, "decide");
-    CHECK(!s_job[1].far_until && !(s_job[1].cx == 30 && s_job[1].cz == 30),
+    CHECK(!s_job[1].far_until && !(s_job[1].cx == 22 && s_job[1].cz == 22),
           "a vanished feature ends the job, avoided by no one");
-    CHECK(s_job[1].kind == IMPAI_JOB_RECLAIM && s_job[1].cx == 22 && s_job[1].cz == 22,
-          "the commander, idle again, takes the next rock: %d,%d", s_job[1].cx, s_job[1].cz);
+    CHECK(s_job[1].kind == IMPAI_JOB_RECLAIM && s_job[1].cx == 30 && s_job[1].cz == 30 && b != rich,
+          "the commander, idle again, takes the nearest unclaimed rock, the rich one: %d,%d", s_job[1].cx, s_job[1].cz);
     printf("reclaim commander=%d constructor=%d\n", a, b);
 
     reclaim_world(1);
@@ -4795,9 +4930,10 @@ static void route_row(unsigned how, int bx, int bz, int range)
 /* THE BLAST'S APPROACH (impai_mil.c, impai_blast_nearer; impai_build.c, cmd_refused): reclaim_world's commander at
    (328, 328) px, builddistance 120, 1 px a tick, a foe's commander of the same speed remembered at (1136, 336),
    808 px east, on Hard (H = 30): its keep is 475 + 64 + 30 + (30 + age), 899 px at age 300.
-   (a) seen 300 ticks ago, a 300-metal rock 328 px east and a 100-metal rock 264 px south: the walk east ends
-   208 px on, 600 px from the foe, inside the keep and nearer than the commander's 808: refused, and the decision
-   counted (blast_refused); the walk south ends 817 px off, farther: the commander takes the south rock;
+   (a) seen 300 ticks ago, a 300-metal rock 328 px east and a 100-metal rock 392 px south (the farther, so the
+   nearest worthwhile is the east rock where nothing refuses it): the walk east ends 208 px on, 600 px from the
+   foe, inside the keep and nearer than the commander's 808: refused, and the decision counted (blast_refused);
+   the walk south ends about 845 px off, farther: the commander takes the south rock;
    (b) the same, seen IMPAI_BLAST_SEEN_T + 15 ticks ago: the memory says nothing, and it takes the east rock;
    (c) seen 300 ticks ago, a 300-metal rock 88 px east -- nearer the foe, inside the keep, but within the
    builddistance, so it walks nowhere: never refused, and the commander takes it; a move to it (to_point), which
@@ -4825,7 +4961,7 @@ static void check_blast_approach(void)
         s_ti[T_TURRET].blast_r = 475;
         CHECK(s_w.defs[T_TURRET].d.speed == 0 && s_w.defs[T_COM].d.speed == 1 << 16, "the speeds");
         east = c == 2 ? feat_add(25, 20, 2, 2, 300) : feat_add(40, 20, 2, 2, 300);
-        feat_add(20, 36, 2, 2, 100);
+        feat_add(20, 44, 2, 2, 100);
         route_row(0, 0, 0, 0);
         s_rrows[41].seat[0].type = (uint16_t)foe;
         s_rrows[41].seat[0].how = IMPAI_GHOST;
@@ -4852,7 +4988,7 @@ static void check_blast_approach(void)
         printf("the blast's approach, %s: the commander's job %u at (%d, %d), blast_refused %u com_free %u com_idle %u\n",
                NAME[c], s_job[1].kind, s_job[1].cx, s_job[1].cz, out.blast_refused, out.com_free, out.com_idle);
         if (c == 0 || c == 3)
-            CHECK(a_reclaim(&s_job[1]) && s_job[1].cz == 36 && out.blast_refused == 1,
+            CHECK(a_reclaim(&s_job[1]) && s_job[1].cz == 44 && out.blast_refused == 1,
                   "%s: the commander passes the east rock for the south, counted", NAME[c]);
         else
             CHECK(a_reclaim(&s_job[1]) && s_job[1].cx == s_w.feat[east].ax && (c == 2 || !out.blast_refused),
@@ -17752,6 +17888,7 @@ static void check_military(void)
     check_feature_memory_ordered();
     check_blast_approach();
     check_reclaim_confidence();
+    check_reclaim_nearest();
     check_gov_loss_loop();
     check_hold_floor();
     check_hold_cons();
@@ -17827,6 +17964,7 @@ int main(void)
     check_stall();
     check_afloat();
     check_open_energy();
+    check_open_draw();
     check_stall_yields();
     check_stall_yield_reclaimer();
     check_opening_order();

@@ -2926,9 +2926,18 @@ int impai_store_full(const IMPAI_DEC* d)
            (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
 }
 
-/* THE COMMANDER'S RECLAIM REACH: a feature within comm_r of the anchor; or, past it, one within
-   IMPAI_CMD_RECLAIM_NEAR of the commander, within FAR_PATCH_K x comm_r of the anchor and on THE HELD GROUND -- the
-   ground THE COMMANDER WALKS OUT takes its extractors on and the military's leash allows (impai_mil.c, THE LEASH).
+/* THE COMMANDER'S RECLAIM REACH: a feature within comm_r of the anchor and of the commander; or, past comm_r of
+   the anchor, one within IMPAI_CMD_RECLAIM_NEAR of the commander, within FAR_PATCH_K x comm_r of the anchor and on
+   THE HELD GROUND -- the ground THE COMMANDER WALKS OUT takes its extractors on and the military's leash allows
+   (impai_mil.c, THE LEASH).
+   WHY A WALK OF comm_r AT MOST: a commander out at an extractor THE COMMANDER WALKS OUT sent it to, with no feature
+   round it, took the nearest one inside comm_r of the anchor, across the base: on Full Moon ac-1 seat 3 at GameTime
+   15 922, standing 1 754 px from the anchor, it walked 1 573 px back for an 88-metal wreck, and the Full Moon
+   RUSH commanders' mean reclaim walk rose from 231 to 676 px, every walk past 1 024 px one of these -- four of
+   1 509-1 736 px, for 50-88 metal, each from 1 750-1 940 px out (MEASURED
+   2026-11-24, runs/engine-e4c against engine-pic2, e5meas.py). The best builder's time is worth more at the
+   extractors than a rock is: past comm_r of the commander nothing is worth the walk, and the ladder's lower rungs
+   take it.
    WHY: a commander out at its far extractors was sent back inside comm_r for a feature, past the ones round it: on
    Painted Desert ca-1 seat 4 at GameTime 10 618, building at cell (505, 373), 1 475 px from the anchor, the seven
    nearest features (274-588 px) all lay past comm_r and it walked 859 px to a 100-metal rock (MEASURED 2026-11-24,
@@ -2938,10 +2947,9 @@ int impai_store_full(const IMPAI_DEC* d)
    reach is for the features round a commander already out there. */
 static int cmd_reclaim_reach(IMPAI_DEC* d, const IMPAI_UNITREF* b, const int32_t apos[3], int32_t x, int32_t z)
 {
-    const uint32_t r = impai_dist_px(apos, x, z);
-    return r <= d->in->plan->comm_r ||
-           (r <= (uint32_t)FAR_PATCH_K * d->in->plan->comm_r && impai_dist_px(b->pos, x, z) <= IMPAI_CMD_RECLAIM_NEAR &&
-            patch_held(d, x, z));
+    const uint32_t comm_r = d->in->plan->comm_r, r = impai_dist_px(apos, x, z), walk = impai_dist_px(b->pos, x, z);
+    if (r <= comm_r) return walk <= comm_r;
+    return r <= (uint32_t)FAR_PATCH_K * comm_r && walk <= IMPAI_CMD_RECLAIM_NEAR && patch_held(d, x, z);
 }
 
 /* THE RECLAIM for builder b (impai_econ.c, THE LADDER, says when it is asked): first a look round b (THE FEATURE

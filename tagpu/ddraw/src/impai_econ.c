@@ -1298,7 +1298,7 @@ void impai_econ_open_draw(IMPAI_DEC* d)
 }
 
 /* 1 when the metal producers wait (IN A SURPLUS THE METAL PRODUCERS WAIT): a surplus past the opening -- the seat's
-   open_mex extractors finished and open_energy energy buildings standing, or open_t reached, the first factory's
+   open_mex extractors finished and the energy for THE OPENING'S DRAW standing, or open_t reached, the first factory's
    own terms (impai_brain.c, economy) less NO PATCH ON THE MAP, which wants the plant without ending the opening --, with the steady income at factory_per_m a pass for
    each factory, at least one. A seat's store starts full -- 1000 of 1000 in impai_brain_test's economy game and the
    replay scenarios -- so without the opening's exemption the rule would hold back the very extractors the opening
@@ -1494,11 +1494,23 @@ typedef struct IMPAI_ASK {
     uint8_t              held;          /* THE OPENING WAITS FOR ITS STORE: no rung is asked of it this decision         */
 } IMPAI_ASK;
 
+/* An energy building ordered in this decision: its gain counts in the decision's income (pe_in, the ladder's energy
+   target) and, as an order no frame answers yet, in THE OPENING'S TERMS (pe_extra, pe_claims), which the builders
+   asked after it in the same decision read -- without it a second builder took the opening's energy again for an
+   order the first had already placed. The census's claims carry it from the next decision on. */
+static void energy_ordered(IMPAI_DEC* d, int t)
+{
+    const float g = d->in->ti[t].egain;
+    d->pe_in += g;
+    d->pe_extra += g;
+    d->pe_claims += g;
+}
+
 static int stall_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
     if (!((t = choose_energy(d, d->menu, a->n)) && impai_build_ring(d, a->b, t))) return 0;
-    d->pe_in += d->in->ti[t].egain;
+    energy_ordered(d, t);
     return 1;
 }
 
@@ -1506,9 +1518,9 @@ static int stall_energy(IMPAI_DEC* d, IMPAI_ASK* a)
    stand above the first plant for as long as the stall lasts: the opening's own energy buildings cost energy, so
    they bring the first stall forward, and each idle decision of it takes the commander for one more energy
    building before the plant is asked (decisions.md, *The opening's order*, has the games). So while the seat has never had a factory and none is ordered, once
-   open_energy energy buildings are counted or ordered (THE OPENING'S TERMS, the first factory's own) the stall's
-   rung passes a builder on to the plant's rungs, and the row below them asks it the stall's energy in the same
-   decision when they gave it no order.
+   the energy for THE OPENING'S DRAW is counted or ordered (THE OPENING'S TERMS, the first factory's own) the
+   stall's rung passes a builder on to the plant's rungs, and the row below them asks it the stall's energy in the
+   same decision when they gave it no order -- or, the plant not wanted yet, holds it (THE OPENING'S STALL WAITS).
    INVARIANT, an ordering, so that no seat is left stalled behind a plant it cannot place: a builder passed on is
    asked the stall's energy by the row under the plant in the same assignment -- both rows have the stall's gate
    and the same builders, and nothing between them but the plants' rows can take it --, and the first time the
@@ -1538,7 +1550,11 @@ static int stall_yields(const IMPAI_DEC* d)
    builder idle, the net income is the seat's own (the opening has no other spender), so the store fills and the
    plant starts once it can carry the build. GAP: the pass after a build still holds its spending, so the first
    decision after one reads the income low and may wait a decision longer. Another energy building would cost the store its price for forty
-   seconds of income: waiting is the quicker way to the line.
+   seconds of income: waiting is the quicker way to the line. A build the storage cannot carry -- the line past
+   IMPAI_STORE_FULL of the storage, a plant dearer than the store less the income over its build -- waits for that
+   full store and no longer: past it the store's low point under the build is the same whenever it starts, and the
+   line would hold the plant to the bound's end (impai_brain_test.c, the plant choice's opening: a 1 500-energy
+   plant built in 3.3 passes from a 1 000 storage).
    BOUNDS: only for the first plant (no factory counted, none ordered: the plant's rung is asked only while the
    request stands); only while the seat's expected net income is above 0 (e_expect), so the store is expected to
    rise; and never from open_t + IMPAI_OPEN_WAIT_T on. GAP: the sea plant's rung, above this one, does not wait. */
@@ -1552,7 +1568,9 @@ static int opening_waits(const IMPAI_DEC* d)
 {
     const WQ_ECON* e = &d->e;
     const float in = e->energy_in - e->energy_out, short_e = d->open_cost - (in > 0.0f ? in : 0.0f) * d->open_passes;
-    return opening_holds(d) && e->energy < IMPAI_OPEN_E_FLOOR * e->energy_max + (short_e > 0.0f ? short_e : 0.0f);
+    const float need = IMPAI_OPEN_E_FLOOR * e->energy_max + (short_e > 0.0f ? short_e : 0.0f);
+    const float full = IMPAI_STORE_FULL * e->energy_max;
+    return opening_holds(d) && e->energy < (need < full ? need : full);
 }
 
 /* THE OPENING'S STALL WAITS: where the stall yields while the first plant is not wanted yet -- the opening's energy
@@ -1618,7 +1636,7 @@ static int rung_open_energy(IMPAI_DEC* d, IMPAI_ASK* a)
         d->in->st->open_e_refused = 1;
         return 0;
     }
-    d->pe_in += d->in->ti[t].egain;
+    energy_ordered(d, t);
     return 1;
 }
 
@@ -1759,7 +1777,7 @@ static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
     if (!(d->pe_in < energy_target(d, a->keep) && (t = choose_energy(d, d->menu, a->n)) &&
           impai_build_ring(d, a->b, t)))
         return 0;
-    d->pe_in += d->in->ti[t].egain;
+    energy_ordered(d, t);
     return 1;
 }
 
