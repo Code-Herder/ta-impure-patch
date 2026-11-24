@@ -3,8 +3,9 @@
 
     tools/impai/coarse/early.py DIR [--at T,T,...] [--by-map]
 
-Each game's JSON carries THE EARLY RECORD (coarse_run.c): every 900 ticks each played seat's kills by the victim's
-kind, its finished extractors, its income and its finished armed mobiles' metal cost. A game `<id>.s<seed>.ab.json`
+Each game's JSON carries THE EARLY RECORD (coarse_run.c): every 300 ticks each played seat's kills by the victim's
+kind, its finished extractors, its income and its finished armed mobiles' metal cost (and its stores, its extractors,
+energy buildings and factories alive, and its commander's reclaim at full storage, which this judge does not print). A game `<id>.s<seed>.ab.json`
 has brain a at the scenario's ImpAI seat and b at the other; `.ba.` the swap. For each GameTime of --at (default 5400,
 9000, 13500, 18000: 3, 5, 7.5 and 10 minutes) it prints, for a and for b, the means over the games of: extractors, metal
 income, army metal, enemy extractors killed, enemy energy buildings killed, enemy builders killed, enemy army killed,

@@ -183,13 +183,25 @@ static int load_map(const char* path, MAPDATA* md)
 
 /* THE EARLY RECORD, the judge of an opening's: each seat's kills by the victim's kind, counted at the death (a death
    with no killing seat counts nowhere), and every EARLY_EVERY ticks each played seat's kills so far, its finished
-   extractors, its income and its finished armed mobiles' metal cost */
+   extractors, its income and its finished armed mobiles' metal cost; its stores and storage; its extractors, energy
+   buildings and factories alive with their frames (as engearly.py counts a recording's); and the ticks so far its
+   commander's head order was a reclaim while metal or energy stood at EARLY_FULL of its storage or more -- the
+   reclaim the economy wastes */
 #define EF_COMMANDER (1u << 18)         /* flags245's commander bit, as coarse_world.c's F245_COMMANDER */
-#define EARLY_EVERY  900u
-#define EARLY_MAX    128
+#define EF_BUILDER   (1u << 6)          /* flags241's builder bit, as coarse_world.c's F241_BUILDER     */
+#define EARLY_EVERY  300u
+#define EARLY_MAX    256
+#define EARLY_FULL   0.9
 enum { EK_MEX, EK_ENERGY, EK_BUILDER, EK_ARMY, EK_COMMANDER, EK_OTHER, EK_KINDS };
 static const char* const EK_NAME[EK_KINDS] = { "mex", "energy", "builder", "army", "commander", "other" };
-typedef struct { uint32_t t; int kills[EK_KINDS], ext; double mi, ei, army_m; } EARLY;
+enum { EA_MEX, EA_ENERGY, EA_FACTORY, EA_KINDS };
+static const char* const EA_NAME[EA_KINDS] = { "mex", "energy", "factory" };
+typedef struct {
+    uint32_t t;
+    int kills[EK_KINDS], ext, alive[EA_KINDS];
+    double mi, ei, army_m, m, e, mmax, emax;
+    uint32_t rec_full;
+} EARLY;
 
 static int def_armed(const TASIM_UNITDEF* d)
 {
@@ -444,6 +456,7 @@ int main(int argc, char** argv)
     int nval = 0;
     static EARLY early[EARLY_MAX][PLAYERS];
     int nearly = 0;
+    uint32_t rec_full[PLAYERS] = { 0 };
     const char* reason = "cap";
     DECIDE rule = { 0, 0, -1, 0, 0, -1, 0 }, grid[DECIDE_GRID];
     int deciding = 0, observing = 0, dseat[2] = { -1, -1 };
@@ -612,6 +625,15 @@ int main(int argc, char** argv)
             for (i = 0; i < np; i++) val[nval][i] = seat_value(&w, pl[i].seat);
             nval++;
         }
+        for (i = 0; i < np; i++) {
+            const CSEAT* c = &w.seat[pl[i].seat];
+            int s;
+            if (pl[i].build < 0 || !(c->m >= EARLY_FULL * c->mmax || c->e >= EARLY_FULL * c->emax)) continue;
+            for (s = 1 + pl[i].seat * CW_EACH; s <= w.top[pl[i].seat]; s++)
+                if (w.u[s].live && w.u[s].built >= 1 && (L.u[w.u[s].type - 1].flags245 & EF_COMMANDER) && w.u[s].nord &&
+                    (w.u[s].ord[0].action == CA_RECLAIM || w.u[s].ord[0].action == CA_VTOL_RECLAIM))
+                    rec_full[i]++;
+        }
         if (now % EARLY_EVERY == 0 && nearly < EARLY_MAX) {
             for (i = 0; i < np; i++) {
                 EARLY* r = &early[nearly][i];
@@ -621,12 +643,23 @@ int main(int argc, char** argv)
                 memcpy(r->kills, tl.kills[seat], sizeof r->kills);
                 r->mi = w.seat[seat].mi;
                 r->ei = w.seat[seat].ei;
+                r->m = w.seat[seat].m;
+                r->e = w.seat[seat].e;
+                r->mmax = w.seat[seat].mmax;
+                r->emax = w.seat[seat].emax;
+                r->rec_full = rec_full[i];
                 for (s = 1 + seat * CW_EACH; s <= w.top[seat]; s++) {
                     const TASIM_UNITDEF* d;
-                    if (!w.u[s].live || w.u[s].built < 1) continue;
+                    int k;
+                    if (!w.u[s].live) continue;
                     d = &L.u[w.u[s].type - 1];
+                    k = early_kind(d);
+                    if (k == EK_MEX) r->alive[EA_MEX]++;
+                    else if (k == EK_ENERGY) r->alive[EA_ENERGY]++;
+                    else if (d->bmcode != 1 && (d->flags241 & EF_BUILDER)) r->alive[EA_FACTORY]++;
+                    if (w.u[s].built < 1) continue;
                     r->ext += d->extractsmetal > 0 && d->bmcode != 1;
-                    if (early_kind(d) == EK_ARMY) r->army_m += d->buildcostmetal;
+                    if (k == EK_ARMY) r->army_m += d->buildcostmetal;
                 }
             }
             nearly++;
@@ -809,9 +842,12 @@ int main(int argc, char** argv)
         for (k = 0; k < nearly; k++) {
             const EARLY* r = &early[k][i];
             int j;
-            printf("%s{\"t\": %u, \"ext\": %d, \"mi\": %.2f, \"ei\": %.1f, \"army_m\": %.0f, \"kills\": {", k ? ", " : "",
-                   r->t, r->ext, r->mi, r->ei, r->army_m);
+            printf("%s{\"t\": %u, \"ext\": %d, \"mi\": %.2f, \"ei\": %.1f, \"army_m\": %.0f, \"m\": %.0f, \"e\": %.0f, "
+                   "\"mmax\": %.0f, \"emax\": %.0f, \"rec_full\": %u, \"kills\": {", k ? ", " : "", r->t, r->ext, r->mi,
+                   r->ei, r->army_m, r->m, r->e, r->mmax, r->emax, r->rec_full);
             for (j = 0; j < EK_KINDS; j++) printf("%s\"%s\": %d", j ? ", " : "", EK_NAME[j], r->kills[j]);
+            printf("}, \"alive\": {");
+            for (j = 0; j < EA_KINDS; j++) printf("%s\"%s\": %d", j ? ", " : "", EA_NAME[j], r->alive[j]);
             printf("}}");
         }
         printf("]");
