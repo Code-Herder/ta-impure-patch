@@ -2902,13 +2902,24 @@ static int mil_maps(MDEC* d)
    - THE CHAIN: a raid whose target is gone or whose point is reached with none takes the next target from where
      it stands (raid_next), and one that loses its prediction takes a target RUSH_COM_KEEP_PX away from the
      contact it lost to, falling back only with none (tasks). Each target is one become, which starts the task's
-     lifetime again, so a chain ends at rush_t, at a retreat, or with nothing left to take.
-   Past rush_t and in every other style the raid is BASE's: no scouts, no keep, one target, home after it. */
+     lifetime again, so a chain ends at rush_t (THE PRODS carry it on), at a retreat, or with nothing left to take.
+   Past rush_t the raid is THE PRODS' when the plan has them (prod_min), else BASE's: no scouts, no keep, one
+   target, home after it.
+   THE PRODS (the plan's prod_min, prod_max; RUSH's row): past the rush -- from the start in a style with no rush_t
+   -- raids keep going all game in packs of prod_min..prod_max raiders under the rush's rules above, so the enemy's
+   defences are tested again as they grow: each pack takes the target of least threat on the threat map, which a
+   tower seen raises, a lost prediction sends it on to a target away from the defence (THE CHAIN) and THE RAID'S
+   TRADE decides when it spends itself. MOSTLY METAL: a prod weighs an energy building's or a geothermal's threat
+   double, plus one, against an extractor's, so it takes energy only where it is clearly the less defended.
+   THE PRODS' STOCK (impai_econ.c) keeps the raiders coming. */
 #define RUSH_COM_KEEP_PX 768        /* [hand-written: the early judge's to move] */
 #define RUSH_SPLIT_PX    1024
 #define RUSH_FLANK_PX    768
 
 static int rush_on(const MDEC* d) { return d->plan->rush_t && d->now < d->plan->rush_t; }
+static int prods_on(const MDEC* d) { return d->plan->prod_min && !rush_on(d); }
+/* the rush's raid rules hold: under THE RUSH'S RAIDS or THE PRODS */
+static int raid_rules(const MDEC* d) { return rush_on(d) || prods_on(d); }
 
 /* 1 when (x, z) lies within `keep` px of an enemy commander the seat's picture holds */
 static int near_foe_commander(const MDEC* d, int32_t x, int32_t z, uint32_t keep)
@@ -2944,16 +2955,16 @@ static int other_raid(const MDEC* d, int s, int32_t* ox, int32_t* oz)
 static int raid_pick(MDEC* d, int s, uint16_t type, int32_t ux, int32_t uz, int32_t fx, int32_t fz, int avoid,
                      int32_t avx, int32_t avz)
 {
-    const int rush = rush_on(d);
+    const int rush = raid_rules(d), metal = prods_on(d);
     int32_t ox = 0, oz = 0;
     const int split = rush && other_raid(d, s, &ox, &oz);
     int pass, k, best = -1;
-    uint32_t best_threat = 0;
+    uint64_t best_threat = 0;
     for (pass = split ? 0 : 1; pass < 2 && best < 0; pass++)
         for (k = 0; k < d->nen; k++) {
             const MENEMY* e = &d->en[k];
             int cx, cz;
-            uint32_t th;
+            uint64_t th;
             if (e->mobile || e->type == WQ_NONE) continue;
             if (d->in->ti[e->type].cat != IMPAI_C_MEX && d->in->ti[e->type].cat != IMPAI_C_ENERGY &&
                 d->in->ti[e->type].cat != IMPAI_C_GEO)
@@ -2966,6 +2977,7 @@ static int raid_pick(MDEC* d, int s, uint16_t type, int32_t ux, int32_t uz, int3
             cx = e->x / IMPAI_CELL_PX;
             cz = e->z / IMPAI_CELL_PX;
             th = cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
+            if (metal && d->in->ti[e->type].cat != IMPAI_C_MEX) th = 2 * th + 1;      /* MOSTLY METAL */
             if (best < 0 || th < best_threat ||
                 (th == best_threat && dist(e->x, e->z, fx, fz) < dist(d->en[best].x, d->en[best].z, fx, fz))) {
                 best = k;
@@ -3105,11 +3117,14 @@ static int raider_of(const MDEC* d, int k, int form, uint16_t fast, int rush)
 
 /* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of the fastest type of a land FORM
    squad but its scouts (THE RUSH'S RAIDS: with them), at least the plan's raid_min, go for THE RAID'S TARGET
-   (raid_pick) from the FORM squad's centroid, or under THE RUSH'S RAIDS with none known for THE FLANK POINT */
+   (raid_pick) from the FORM squad's centroid, or under THE RUSH'S RAIDS with none known for THE FLANK POINT;
+   under THE PRODS, prod_min..prod_max of the raider and scout classes, by the same rules */
 static void raid(MDEC* d)
 {
     int k, raids = 0, form = -1, best = -1, s, n = 0, first = -1;
-    const int rush = rush_on(d);
+    const int rush = raid_rules(d), prods = prods_on(d);
+    const int least = prods ? d->plan->prod_min : d->plan->raid_min;
+    const int most = prods && d->plan->prod_max && d->plan->prod_max < RAID_MAX ? d->plan->prod_max : RAID_MAX;
     uint16_t fast = 0;
     int32_t fast_speed = 0, x = 0, z = 0, ox = 0, oz = 0;
     for (k = 0; k < IMPAI_SQUADS; k++) {
@@ -3129,7 +3144,7 @@ static void raid(MDEC* d)
             n++;
         }
     if (first >= 0) fast = d->army[first].type;
-    if (n < (int)d->plan->raid_min || !mil_maps(d)) return;
+    if (n < least || !mil_maps(d)) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
     best = raid_pick(d, s, fast, d->army[first].x, d->army[first].z, d->sq[form].x, d->sq[form].z, 0, 0, 0);
@@ -3144,7 +3159,7 @@ static void raid(MDEC* d)
     /* never leaves members in a squad that holds no task: THE ATTENTION was tested above, and any refusal ends
        the raid before a member joins */
     if (become(d, s, IMPAI_SQ_RAID, x, z, best >= 0 ? d->en[best].slot : (uint16_t)WQ_NONE) != s) return;
-    for (k = 0, n = 0; k < d->narmy && n < RAID_MAX; k++)
+    for (k = 0, n = 0; k < d->narmy && n < most; k++)
         if (raider_of(d, k, form, fast, rush)) {
             d->sq[form].n--;
             d->sq[form].value -= d->army[k].value;
@@ -3776,7 +3791,7 @@ static void tasks(MDEC* d)
             (task_over(d, s) || (q->target != WQ_NONE && !target_known(d, q->target)) ||
              (q->target == WQ_NONE && dist(d->sq[s].x, d->sq[s].z, q->tx * 32 + 16, q->tz * 32 + 16) <= ARRIVE_PX))) {
             /* THE CHAIN (THE RUSH'S RAIDS): a target gone or a point reached is the next target's start */
-            if (task_over(d, s) || !rush_on(d) || !raid_next(d, s, 0, 0, 0)) {
+            if (task_over(d, s) || !raid_rules(d) || !raid_next(d, s, 0, 0, 0)) {
                 back_to_form(d, s);
                 continue;
             }
@@ -3818,7 +3833,7 @@ static void tasks(MDEC* d)
                     lost(d);
                     /* THE CHAIN (THE RUSH'S RAIDS): a raid that would lose, and cannot trade (THE RAID'S TRADE),
                        goes for a target away from what beat its prediction, and falls back only with none */
-                    if (q->task == IMPAI_SQ_RAID && rush_on(d) && raid_next(d, s, 1, d->en[e].x, d->en[e].z))
+                    if (q->task == IMPAI_SQ_RAID && raid_rules(d) && raid_next(d, s, 1, d->en[e].x, d->en[e].z))
                         continue;
                     if (!retreat_home(d, s)) {
                         become(d, s, IMPAI_SQ_RETREAT, d->sq[s].x, d->sq[s].z, (uint16_t)WQ_NONE);

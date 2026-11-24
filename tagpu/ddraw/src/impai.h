@@ -606,6 +606,11 @@ typedef struct IMPAI_PLAN {
                                    first rush_scouts army units are the armed scout; the raider otherwise    */
     uint8_t  rush_scouts;
     uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
+    uint8_t  prod_min, prod_max;/* THE PRODS (impai_mil.c): past the rush (rush_t; from the start in a style with none) a
+                                   raid takes prod_min..prod_max raiders under the rush's raid rules, all game;
+                                   prod_min 0: none, the raids are BASE's                                     */
+    uint8_t  prod_stock;        /* THE PRODS' STOCK (impai_econ.c, THE RUSH): past the rush an idle factory makes
+                                   the rush's raider while the seat's raider class is worth less than this many */
     uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
                                    takes its ring order from (impai_build.c, THE BACK OF THE BASE); 0 none     */
 } IMPAI_PLAN;

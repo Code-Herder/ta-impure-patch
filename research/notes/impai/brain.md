@@ -1522,6 +1522,8 @@ byte past the styles. The rows share every field but these:
 | `rush_t` | 0 | 13 500 | 0 | GameTime THE RUSH and THE RUSH'S RAIDS hold to |
 | `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | 0, 0 | armed scouts first where the foe start lies past the distance |
 | `raid_trade` | 0 | 1 | 0 | a raid spends its units on the enemy's economy (*The raid's trade*) |
+| `prod_min`, `prod_max` | 0, 0 | 2, 3 | 0, 0 | past the rush, raids all game in packs of this many raiders (*The prods*) |
+| `prod_stock` | 0 | 6 | 0 | past the rush, raiders made while the seat's are worth less than this many (*The prods*) |
 | `back_px` | 512 | 512 | 512 | an energy building's or maker's ring origin moved this far from the enemy (*The back of the base*) |
 
 BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simulator's games of this tree against
@@ -1536,7 +1538,20 @@ BASE's values leave every rule as it was: MEASURED 2026-11-23, the coarse simula
   1 024 px from the first's while one does (two directions); with no target known a raid goes to the flank point,
   the enemy base's estimate moved 768 px across the line from the anchor; and a raid chains -- its target gone,
   its point reached or its prediction lost, it takes the next target from where it stands, falling back only with
-  none. Past `rush_t` the raid is BASE's.
+  none. Past `rush_t` the raid is the prods' (below) in a row with `prod_min`, else BASE's.
+- **The prods** (`prod_min`, `prod_max`, `prod_stock`; `impai_mil.c` THE PRODS, `impai_econ.c` THE PRODS'
+  STOCK): past `rush_t` -- from the start in a row with no `rush_t` -- raids go all game in packs of `prod_min` to
+  `prod_max` raiders and armed scouts, under the rush's raid rules (two directions, the chain, the trade), so the
+  enemy's defences are tested again as they grow: each pack takes the target of least threat on the threat map,
+  which a tower seen raises. MOSTLY METAL: an energy building's or geothermal's threat counts double, plus one,
+  against an extractor's, so a prod takes energy only where it is clearly the less defended. An idle factory makes
+  the rush's raider while the seat's raider class -- finished, building and queued -- is worth less than
+  `prod_stock` of it, so the packs keep coming. MEASURED 2026-11-24, RUSH against BASE in the engine (12 games, the
+  seatings below, cap 27 000; `think.py squads` shows packs of 2 and 3 leaving after 13 500 on every map): by
+  fifteen minutes BASE lost 8.2 extractors and 6.0 energy buildings on Comet Catcher, 14.8 and 6.2 on Full Moon,
+  6.8 and 9.0 on Painted Desert, against 5.5 and 4.2, 10.2 and 4.0, 3.3 and 2.0 without the prods; the rusher
+  lost more of its army (17.5, 24.0, 26.8 against 14.8, 21.0, 21.3) and BASE's army losses moved by 3 at most. At
+  ten minutes the difference is small: the rush still holds most of that time.
 - **The raid's trade** (`raid_trade`, `impai_mil.c` THE RAID'S TRADE): a raid's units are spent on the enemy's
   economy. Its fight's focus is the extractor, geothermal, energy building or maker it kills soonest -- never the
   commander first, as every other squad's is -- and a raid that would lose its fight stays while it kills one of

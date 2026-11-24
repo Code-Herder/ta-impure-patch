@@ -2379,6 +2379,9 @@ static int scout_due(const IMPAI_DEC* d, const float* share, const int32_t* type
    extractors before the raiders arrive. Of the class, the fastest armed type on the factory's menu, ties to the
    lower value, then the lower type; with no type of the scout class the raider's. With no start known the map
    counts as small. 0 for none, and 0 for every style but RUSH or past rush_t, so the buy is the table's as before.
+   THE PRODS' STOCK: past the rush -- or from the start in a style with no rush_t -- a row with prod_stock makes the
+   raider class's type while the seat's raiders, finished, building and queued (kspent), are worth less than
+   prod_stock of it, so THE PRODS (impai_mil.c) always have raiders to send; no scout class then.
    WHY THE RAIDER FIRST: MEASURED 2026-11-23 in the coarse simulator's early judge (Comet Catcher, Painted Desert,
    Wretched Ridges, Full Moon; 8 seeds, both orders), the Flash rush beat base ImpAI by +0.172 of value share at
    15 000 and the rush of two or three Jeffies first by +0.137 and +0.139, Comet Catcher included; so RUSH's row
@@ -2404,11 +2407,12 @@ static int64_t foe_start_d2(IMPAI_DEC* d)
 static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
 {
     const IMPAI_PLAN* plan = d->in->plan;
-    const int64_t d2 = plan->rush_t && d->now < plan->rush_t && d->gov_a < plan->rush_scouts ? foe_start_d2(d) : -1;
+    const int rush = plan->rush_t && d->now < plan->rush_t;
+    const int64_t d2 = rush && d->gov_a < plan->rush_scouts ? foe_start_d2(d) : -1;
     const int scout = d2 > (int64_t)plan->rush_scout_px * plan->rush_scout_px;
     int pass, t = -1;
     uint32_t i;
-    if (!plan->rush_t || d->now >= plan->rush_t) return 0;
+    if (!rush && !plan->prod_stock) return 0;
     for (pass = scout ? 0 : 1; pass < 2 && t < 0; pass++) {
         const unsigned k = pass ? IMPAI_K_LRAIDER : IMPAI_K_LSCOUT;
         if (!(eligible >> k & 1u)) continue;
@@ -2423,6 +2427,7 @@ static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
                 t = (int)u;
         }
     }
+    if (!rush && t > 0 && !(d->kspent[IMPAI_K_LRAIDER] < (float)plan->prod_stock * d->in->ti[t].value)) return 0;
     return t > 0 ? t : 0;
 }
 
