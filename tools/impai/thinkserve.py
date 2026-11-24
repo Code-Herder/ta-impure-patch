@@ -27,9 +27,10 @@ THE DENSE TRACKS every thinkview.DENSE_K ticks, the map's picture -- through thi
 thread, a build at a time, while the server goes on answering; the page shows the step and how far it is. THE
 CACHE is `<library>/.cache/<tool>/<key>/`: <tool> the digest of the sources a build is a function of
 (tool_digest), <key> the digest of the recording's bytes, so a second opening is the files' reading and an entry
-is never read by another version of the tools: at its start the server removes every other version's. An entry
+is never read by another version of the tools: at its start the server removes every other version's that
+no running server serves (served). An entry
 is whole when its `game.json` is there, which is written last, into a folder renamed into place. A map's picture
-is one file a map (`maps/`, by the map file's CRC), whatever the games played on it. A recording whose file
+is one file a map (`maps/`, by the map file's CRC), whatever the games played on it, and so is its features' art. A recording whose file
 changes while it is read or built is refused as being recorded.
 
 THE LAYOUT, THE ARCHIVES AND THE NAMES are the recording's own without anyone naming them (thinkview.py:
@@ -61,9 +62,26 @@ import thinkview  # noqa: E402
 
 HOST = "127.0.0.1"
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")        # a cache path's component
-TYPES = {".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".json": "application/json"}
+TYPES = {".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".png": "image/png", ".json": "application/json"}
 MAPS = "maps"
 WHOLE = "game.json"             # an entry's last file: THE LIST's row of its game
+
+
+LIVE = ".server"                # in a version's cache: the pid of the server that serves it
+
+
+def served(version: Path) -> bool:
+    """Whether a server still serves a version of the cache: the process its LIVE file names runs. A cache with no
+    LIVE file (one written before servers named themselves) is no server's. [A pid the system has given to another
+    process since reads as served: the cache is then kept, never removed wrongly.]"""
+    try:
+        pid = int((version / LIVE).read_text().split()[0])
+        os.kill(pid, 0)
+        return True
+    except PermissionError:                                     # another user's process: it runs
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def tool_digest() -> str:
@@ -95,14 +113,22 @@ class Builder(threading.Thread):
         for meta in sorted((self.root / MAPS).glob("*.json")) if (self.root / MAPS).is_dir() else []:
             try:
                 entry = json.loads(meta.read_text())
+                key = entry["key"]                              # a picture's CRC, or [CRC, "feat"]: its features' art
                 if (meta.parent / entry["file"]).is_file():
-                    self.pictures[int(entry["key"])] = (None, {k: v for k, v in entry.items() if k != "key"})
+                    self.pictures[tuple(key) if isinstance(key, list) else int(key)] = (None, {k: v for k, v in entry.items() if k != "key"})
             except (OSError, ValueError, KeyError, TypeError):
                 pass
 
     def prune(self, say=print):
-        """Every other version's entries, removed: none of them is ever read again."""
+        """Every other version's entries, removed, but a version a server still serves: another server -- another
+        worktree's, of other tools -- may share the library, and its entries are its pages' files. A version is
+        served while the process its LIVE file names runs; this server writes its own first."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / LIVE).write_text(f"{os.getpid()}\n")
         for other in sorted(p for p in self.root.parent.glob("*") if p.is_dir() and p != self.root):
+            if served(other):
+                say(f"thinkview: kept the cache of another version of the tools, {other.name}: a server serves it")
+                continue
             shutil.rmtree(other, ignore_errors=True)
             say(f"thinkview: removed the cache of another version of the tools, {other.name}")
 
@@ -188,7 +214,7 @@ class Builder(threading.Thread):
                 self.pictures[crc] = (None, entry)
         part = self.root / f"{key}.{os.getpid()}.part"
         shutil.rmtree(part, ignore_errors=True)
-        thinkview.write_files(part, {n: b for n, b in files.items() if not n.endswith(".map.webp")})
+        thinkview.write_files(part, {n: b for n, b in files.items() if not n.endswith((".map.webp", ".feat.png"))})
         (part / WHOLE).write_text(json.dumps(game, separators=(",", ":")))
         shutil.rmtree(self.root / key, ignore_errors=True)
         os.replace(part, self.root / key)

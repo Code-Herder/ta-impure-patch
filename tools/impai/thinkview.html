@@ -3,18 +3,20 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
-/* Layout: one instrument, read top to bottom. The flight recorder spans the width (time needs it), the sentence
-   for the moment sits under its cursor, and the war room below shows that moment on the map beside its figures.
-   Dark first: it stands beside a game. Gunmetal neutrals and a warm-steel accent, the replay HUD's look. */
+/* Layout: THE MAP IS THE WINDOW. A game opens as the whole window's map; over it float the game's title and the
+   zoom (top), a chip a seat with its economy (top, under them: a click shows that seat's thinking), and a drawer
+   that opens from the right with everything else -- the game's gist, the moment's sentence, the flight recorder,
+   the seat's figures, the layers and the notes. The play controls are a bar along the map's bottom. The library
+   is an ordinary page. Dark first: it stands beside a game. Gunmetal neutrals and a warm-steel accent. */
 :root {
   --bg:#121518; --panel:#1a1e22; --panel2:#21262b; --line:#323a41; --fg:#dde1e4; --muted:#8d969e;
   --steel:#c9a46a; --steel-ink:#1b1608; --cyan:#68b6cf;
-  --map:#0d1012; --grid:#232a30; --truth:#aeb7bf;
+  --map:#0d1012; --grid:#232a30; --truth:#aeb7bf; --glass:rgba(18,21,24,.82);
   --t-form:#8794a0; --t-defend:#5bb071; --t-raid:#e3a63b; --t-attack:#e05a52; --t-retreat:#a77ddb; --t-scout:#4fb8dd;
   --j-build:#c9a46a; --j-assist:#d8cf73; --j-reclaim:#6cc48a; --j-none:#6c757d;
   --enemy:#ff6b5e; --radar:#f2d45c; --ghost:#9aa3ab; --held:#c9a46a;
   --good:#5bb071; --warn:#e3a63b; --bad:#e05a52; --info:#68b6cf;
-  --metal:#4fe0d0; --mex:#4fe0d0; --f-energy:#7bd36a; --f-metal:#8fa2d8; --f-block:#8b8f96; --f-vent:#ff9f43; --veil:.42;
+  --metal:#4fe0d0; --mex:#4fe0d0; --energy:#f2d45c; --f-energy:#7bd36a; --f-metal:#8fa2d8; --f-block:#8b8f96; --f-vent:#ff9f43; --veil:.2;
   --font-display:"Saira Condensed","Arial Narrow",system-ui,sans-serif;
   --font-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
@@ -23,26 +25,27 @@
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
   --bg:#eceef0; --panel:#ffffff; --panel2:#f3f4f6; --line:#cfd4d8; --fg:#1a1e22; --muted:#5b646c;
   --steel:#8a6424; --steel-ink:#fff8ea; --cyan:#1f7896;
-  --map:#f7f8f9; --grid:#dfe3e6; --truth:#59626a;
+  --map:#f7f8f9; --grid:#dfe3e6; --truth:#59626a; --glass:rgba(255,255,255,.86);
   --t-form:#6b7884; --t-defend:#2f8a49; --t-raid:#b77908; --t-attack:#c23a32; --t-retreat:#7a4fb6; --t-scout:#1f88b0;
   --j-build:#8a6424; --j-assist:#8f841a; --j-reclaim:#2f8a49; --j-none:#7b848c;
   --enemy:#d0362a; --radar:#a88a00; --ghost:#6b737a; --held:#8a6424;
   --good:#2f8a49; --warn:#b77908; --bad:#c23a32; --info:#1f7896;
-  --metal:#00796b; --mex:#00695c; --f-energy:#2e7d32; --f-metal:#455a78; --f-block:#6b6f76; --f-vent:#c45a00; --veil:.5; color-scheme: light; } }
+  --metal:#00796b; --mex:#00695c; --energy:#a88a00; --f-energy:#2e7d32; --f-metal:#455a78; --f-block:#6b6f76; --f-vent:#c45a00; --veil:.25; color-scheme: light; } }
 :root[data-theme="light"] {
   --bg:#eceef0; --panel:#ffffff; --panel2:#f3f4f6; --line:#cfd4d8; --fg:#1a1e22; --muted:#5b646c;
   --steel:#8a6424; --steel-ink:#fff8ea; --cyan:#1f7896;
-  --map:#f7f8f9; --grid:#dfe3e6; --truth:#59626a;
+  --map:#f7f8f9; --grid:#dfe3e6; --truth:#59626a; --glass:rgba(255,255,255,.86);
   --t-form:#6b7884; --t-defend:#2f8a49; --t-raid:#b77908; --t-attack:#c23a32; --t-retreat:#7a4fb6; --t-scout:#1f88b0;
   --j-build:#8a6424; --j-assist:#8f841a; --j-reclaim:#2f8a49; --j-none:#7b848c;
   --enemy:#d0362a; --radar:#a88a00; --ghost:#6b737a; --held:#8a6424;
   --good:#2f8a49; --warn:#b77908; --bad:#c23a32; --info:#1f7896;
-  --metal:#00796b; --mex:#00695c; --f-energy:#2e7d32; --f-metal:#455a78; --f-block:#6b6f76; --f-vent:#c45a00; --veil:.5; color-scheme: light; }
+  --metal:#00796b; --mex:#00695c; --energy:#a88a00; --f-energy:#2e7d32; --f-metal:#455a78; --f-block:#6b6f76; --f-vent:#c45a00; --veil:.25; color-scheme: light; }
 * { box-sizing:border-box }
 [hidden] { display:none !important }
 body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 var(--font-body);
   padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px));
   padding-block:18px 56px }
+body.viewing { overflow:hidden; padding:0 }
 main { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; max-width:1680px; margin-inline:auto }
 h1, h2 { font-family:var(--font-display); letter-spacing:.02em; margin:0; text-wrap:balance }
 h1 { font-size:clamp(26px,3.2vw,36px); font-weight:700; line-height:1.05 }
@@ -57,68 +60,90 @@ header.top > div { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; m
 .chip { font:500 12px/1 var(--font-mono); padding:6px 8px; border:1px solid var(--line); border-radius:4px; background:var(--panel) }
 .chip.win { border-color:var(--steel); color:var(--steel) }
 select, .btn { font:600 13px/1 var(--font-mono); background:var(--panel2); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:8px 10px }
-.btn { cursor:pointer; white-space:nowrap }
+.btn { cursor:pointer; white-space:nowrap; text-decoration:none; display:inline-flex; align-items:center; gap:6px }
 .btn:hover { border-color:var(--steel) }
 .btn[aria-pressed="true"] { background:var(--steel); color:var(--steel-ink); border-color:var(--steel) }
 select { max-width:100%; min-width:0; text-overflow:ellipsis }
 :focus-visible { outline:2px solid var(--cyan); outline-offset:2px }
-.pane { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px; display:grid; gap:10px; min-width:0 }
-.panehead { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:baseline; justify-content:space-between }
-.transport { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
-.transport input[type=range] { flex:1 1 180px; min-width:0; accent-color:var(--steel) }
 canvas { display:block; max-width:100% }
-#rec { width:100%; touch-action:pan-y; cursor:crosshair; border-radius:4px }
-.readout { font:12.5px/1.45 var(--font-mono); color:var(--muted); min-height:2.9em; overflow-wrap:anywhere }
 .legend { display:flex; flex-wrap:wrap; gap:5px 14px; font-size:12px; color:var(--muted) }
-.legend span { white-space:nowrap }
-@media (max-width:640px) { .legend span { white-space:normal } }
-.sw { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; margin-right:5px }
+.legend span { white-space:normal }
+.sw { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; margin-right:5px; flex:none }
 .sw.ring { background:transparent; border:2px solid; border-radius:50% }
 .sw.hollow { background:transparent; border:1.5px dashed }
 /* a player's colour as the game drew it: outlined, since the game's white and black are both players */
 .sw.pl { width:12px; height:12px; border:1px solid currentColor; vertical-align:-1.5px }
 .sw.pl.none { background:repeating-linear-gradient(45deg, transparent 0 2px, currentColor 2px 3px) }
-/* THE DECK: the one bar between the two halves -- the transport, the clock and the seat shown. It keeps to the
-   window's top while the war room is read and to its bottom while the recorder is, so it is always at hand. */
-.deck { position:sticky; top:0; bottom:0; z-index:4; display:flex; flex-wrap:wrap; gap:8px 18px; align-items:center;
-  background:var(--panel2); border:1px solid var(--line); border-left:4px solid var(--steel); border-radius:0 6px 6px 0; padding:8px 12px;
-  box-shadow:0 0 0 3px var(--bg), 0 6px 18px -8px #000a }
-.deck .transport { flex:0 0 auto }
+.tip { position:absolute; z-index:5; pointer-events:none; max-width:min(320px,80%); background:var(--panel2); color:var(--fg);
+  border:1px solid var(--line); border-radius:4px; padding:5px 7px; font:12px/1.4 var(--font-mono) }
+.tip .sw.pl { margin-right:6px }
+.err { border:1px solid var(--bad); color:var(--bad); background:var(--panel); border-radius:6px; padding:12px; font:13px var(--font-mono) }
+
+/* ---------- THE VIEWER: the map is the window ---------- */
+#viewer { position:fixed; inset:0; display:flex; flex-direction:column; background:var(--map); z-index:1 }
+.mapwrap { position:relative; flex:1 1 auto; min-height:0; overflow:hidden; background:var(--map) }
+#map { position:absolute; inset:0; width:100%; height:100%; cursor:grab; touch-action:none }
+.glass { background:var(--glass); border:1px solid var(--line); border-radius:6px; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px) }
+/* the top: the game, the zoom, the drawer's button; under it a chip a seat */
+.hudtop { position:absolute; z-index:3; top:max(10px, env(safe-area-inset-top, 0px)); left:max(10px, env(safe-area-inset-left, 0px));
+  right:max(10px, env(safe-area-inset-right, 0px)); display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; pointer-events:none }
+.hudtop > * { pointer-events:auto }
+.gametitle { padding:6px 10px; min-width:0; max-width:min(520px, 100%); display:grid; gap:1px }
+.gametitle b { font:700 19px/1.1 var(--font-display); letter-spacing:.03em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.gametitle small { font:500 11.5px/1.3 var(--font-mono); color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.hudtop .spacer { flex:1 1 0; min-width:0; pointer-events:none }
+.zoom { display:flex; gap:4px; align-items:center; padding:4px }
+.zoom .btn { padding:6px 10px; background:var(--panel) }
+.zoom span { font:600 12px/1 var(--font-mono); min-width:3.4em; text-align:center; color:var(--muted) }
+/* a chip a seat: its colour, who and how it plays, and its economy at the moment. A click shows its thinking. */
+.seatchips { flex:1 0 100%; display:flex; gap:8px; overflow-x:auto; padding-bottom:2px; scrollbar-width:thin }
+.seatchip { flex:none; display:grid; grid-template-columns:auto auto; gap:3px 10px; align-items:center; text-align:left; cursor:pointer;
+  font:500 12px/1.2 var(--font-mono); color:var(--fg); padding:7px 10px 7px 9px; border-left:5px solid var(--pc, var(--line)); min-width:184px }
+.seatchip:hover { border-color:var(--steel); border-left-color:var(--pc, var(--steel)) }
+.seatchip[aria-pressed="true"] { box-shadow:0 0 0 2px var(--steel); }
+.seatchip[aria-disabled="true"] { cursor:not-allowed; opacity:.82 }
+.seatchip .who { grid-column:1 / -1; display:flex; align-items:baseline; gap:6px; white-space:nowrap }
+.seatchip .who b { font:700 15px/1 var(--font-display); letter-spacing:.04em }
+.seatchip .who em { font-style:normal; font-weight:700; font-size:10px; letter-spacing:.08em; color:var(--steel) }
+.seatchip .who small { color:var(--muted); font-size:11px }
+.res { display:grid; gap:2px; min-width:76px }
+.res .rate { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
+.res .rate i { font-style:normal; color:var(--muted); font-weight:500; margin-right:4px }
+.res.m .rate { color:var(--metal) } .res.e .rate { color:var(--energy) }
+.res .bar { height:4px; border-radius:2px; background:color-mix(in srgb, var(--fg) 14%, transparent); overflow:hidden }
+.res .bar > span { display:block; height:100%; background:currentColor; width:0 }
+.res.m .bar { color:var(--metal) } .res.e .bar { color:var(--energy) }
+.res .store { font-size:10.5px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
+/* the play bar, along the map's bottom */
+.deck { flex:none; z-index:3; display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; background:var(--panel2); border-top:1px solid var(--line);
+  padding:8px max(12px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)) }
 .deck .btn, .deck select { background:var(--panel) }
 .deck .btn[aria-pressed="true"] { background:var(--steel) }
-#play { min-width:5.6em; font-size:14px; padding:9px 14px }
-.when { font:700 28px/1 var(--font-display); letter-spacing:.02em; white-space:nowrap; display:flex; align-items:baseline; gap:10px; min-width:8.2em }
-.when small { font:500 12px/1.2 var(--font-mono); color:var(--muted); letter-spacing:0 }
-/* who is shown: a button a seat of the game, and the sentence that says it */
-.seats { display:flex; flex-wrap:wrap; gap:6px; margin-left:auto }
-@media (max-width:980px) { .seats { margin-left:0 } }
-.seat { display:inline-flex; flex-wrap:wrap; align-items:center; gap:3px 2px; padding:7px 10px; white-space:normal; text-align:left; font-weight:500; line-height:1.25 }
-.seat b { font-weight:700; margin-right:.5ch }
-.seat em { font-style:normal; font-weight:700; font-size:11px; letter-spacing:.08em; margin-left:1ch }
-.seat small { font-size:11px; margin-left:1ch }
-.seat[aria-disabled="true"] { cursor:not-allowed; color:var(--muted); background:transparent; border-style:dashed }
-.seat[aria-disabled="true"]:hover { border-color:var(--line) }
-.whose { font:16px/1.55 var(--font-body); background:var(--panel); border:1px solid var(--line); border-left:6px solid var(--steel);
-  border-radius:0 6px 6px 0; padding:10px 14px; overflow-wrap:anywhere }
-.whose strong { font:700 20px/1 var(--font-display); letter-spacing:.04em }
+.transport { display:flex; gap:6px; align-items:center }
+#play { min-width:5.4em; justify-content:center; font-size:14px; padding:9px 14px }
+#scrub { flex:1 1 260px; min-width:0; accent-color:var(--steel); height:28px }
+.when { display:flex; align-items:baseline; gap:8px; white-space:nowrap }
+.when b { font:700 24px/1 var(--font-display); letter-spacing:.02em }
+.when small { font:500 12px/1.2 var(--font-mono); color:var(--muted) }
+@media (max-width:640px) { #scrub { order:-1; flex-basis:100% } .gametitle small { display:none } .seatchip { min-width:168px; padding:5px 8px } .deck .when b { font-size:20px } .speedsel { max-width:6.5em } }
+/* THE DRAWER: what the map does not show, kept one click away */
+.drawer { position:absolute; z-index:4; top:0; right:0; bottom:0; width:min(480px, 100%); overflow-y:auto; overscroll-behavior:contain;
+  background:var(--bg); border-left:1px solid var(--line); box-shadow:-12px 0 30px -12px #000a; padding:12px 14px 24px; display:grid; gap:14px; align-content:start }
+.drawer > header { display:flex; gap:8px; align-items:center; justify-content:space-between; position:sticky; top:-12px; background:var(--bg); padding-block:8px; z-index:1 }
+.drawer section { display:grid; gap:8px; min-width:0 }
+.drawer section + section { border-top:1px solid var(--line); padding-top:12px }
+.drawer p { font-size:13px }
+.whose { font:14px/1.5 var(--font-body); overflow-wrap:anywhere }
+.whose strong { font:700 17px/1 var(--font-display); letter-spacing:.04em }
 .whose b { font-weight:600 }
-.tip .sw.pl { margin-right:6px }
-/* the sentence for the moment: the joint between the two halves */
-.now { border-left:4px solid var(--steel); background:var(--panel); border-radius:0 6px 6px 0; padding:10px 12px; display:grid;
-  grid-template-columns:minmax(0,1fr) auto; gap:6px 14px; align-items:start }
-.now p { font:14px/1.5 var(--font-mono); overflow-wrap:anywhere; user-select:text }
-/* a heading that names the seat it speaks of, with the player's colour */
+.gist { font:13.5px/1.5 var(--font-body) }
+.gist b { font-weight:600; color:var(--steel) }
+.now { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 10px; align-items:start; border-left:4px solid var(--steel); padding-left:10px }
+.now p { font:13px/1.5 var(--font-mono); overflow-wrap:anywhere; user-select:text }
 .of { font:600 12px/1 var(--font-mono); letter-spacing:.04em; color:var(--muted); margin-left:10px; white-space:nowrap }
 .of .sw.pl, h3 .sw.pl { margin-right:6px }
-.bench { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(300px,.85fr); gap:14px; align-items:start }
-@media (max-width:980px) { .bench { grid-template-columns:1fr } }
-.mapwrap { position:relative; display:grid; justify-items:center; background:var(--map); border-radius:4px; overflow:hidden }
-#map { cursor:grab; touch-action:pan-y }
-.zoom { display:flex; gap:4px; align-items:center }
-.zoom .btn { padding:5px 9px }
-.zoom span { font:600 12px/1 var(--font-mono); min-width:3.4em; text-align:center; color:var(--muted) }
-.tip { position:absolute; z-index:3; pointer-events:none; max-width:min(300px,80%); background:var(--panel2); color:var(--fg);
-  border:1px solid var(--line); border-radius:4px; padding:5px 7px; font:12px/1.4 var(--font-mono) }
+#rec { width:100%; touch-action:pan-y; cursor:crosshair; border-radius:4px }
+.readout { font:12px/1.45 var(--font-mono); color:var(--muted); min-height:2.9em; overflow-wrap:anywhere }
 .ctl { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; font-size:13px }
 .ctl label { display:flex; gap:5px; align-items:center; cursor:pointer; white-space:nowrap }
 .ctl input { accent-color:var(--steel) }
@@ -134,13 +159,10 @@ table.mini tr.pick { cursor:pointer }
 table.mini tr.pick:hover td { background:var(--panel2) }
 table.mini tr.sel td { background:color-mix(in srgb, var(--steel) 20%, transparent) }
 .side { display:grid; gap:14px; min-width:0 }
-.side section { display:grid; gap:7px; min-width:0 }
-.side p { font-size:13px }
-.foot { font-size:12.5px; color:var(--muted); max-width:95ch }
-.gist { font:14px/1.5 var(--font-body); max-width:120ch }
-.gist b { font-weight:600; color:var(--steel) }
-.err { border:1px solid var(--bad); color:var(--bad); border-radius:6px; padding:12px; font:13px var(--font-mono) }
-#viewer { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; min-width:0 }
+.side section { display:grid; gap:7px; min-width:0; border:0 !important; padding:0 !important }
+.foot { font-size:12px; color:var(--muted) }
+#viewer .err { position:absolute; z-index:6; left:50%; top:50%; transform:translate(-50%, -50%); max-width:min(560px, 90%) }
+
 /* THE LIBRARY: a group a label, a row a recording. A row is a link, so its address can be copied. */
 .libbar { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; position:sticky; top:0; z-index:3; background:var(--bg); padding:8px 0 }
 .libbar input { flex:1 1 260px; min-width:0; max-width:520px; font:500 14px/1 var(--font-mono); background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:9px 11px }
@@ -164,6 +186,7 @@ a.rec:hover { background:color-mix(in srgb, var(--steel) 14%, transparent) }
 .rec.off { color:var(--muted) }
 .group .more { margin:8px 12px }
 @media (max-width:1100px) { .rec { grid-template-columns:1fr 1fr } .rec.head { display:none } }
+.pane { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px; display:grid; gap:10px; min-width:0 }
 #building progress { width:min(520px,100%); height:10px; accent-color:var(--steel) }
 #building p { font:14px/1.5 var(--font-mono) }
 </style>
@@ -172,13 +195,8 @@ a.rec:hover { background:color-mix(in srgb, var(--steel) 14%, transparent) }
   <header class="top">
     <div>
       <h1>ImpAI Thought Viewer</h1>
-      <p class="muted" id="lede">What a seat held in mind through one recorded game: the whole game in time above, that moment on the map below.</p>
+      <p class="muted" id="lede">What a seat held in mind through one recorded game, on the game's own map.</p>
     </div>
-    <div id="pickwrap">
-      <label class="muted" for="pick" style="font-size:12px">Game</label>
-      <select id="pick"></select>
-    </div>
-    <div id="backwrap" hidden><a class="btn" id="back" href="#" style="text-decoration:none">← Library</a></div>
   </header>
   <div class="err" id="err" hidden></div>
 
@@ -195,73 +213,83 @@ a.rec:hover { background:color-mix(in srgb, var(--steel) 14%, transparent) }
     <h2 id="buildname"></h2>
     <p id="buildwhat"></p>
     <progress id="buildbar" max="1"></progress>
-    <p class="foot">A recording is built once -- a data file a seat, its units' dense positions, its map's picture -- and kept: the next opening is at once.</p>
+    <p class="foot">A recording is built once -- a data file a seat, its units' dense positions, its map's picture and its features' art -- and kept: the next opening is at once.</p>
     <div><button class="btn" id="buildagain" hidden>Try again</button></div>
   </section>
+</main>
 
-  <div id="viewer">
-  <p class="whose" id="whose" hidden></p>
-  <div class="chips" id="chips"></div>
-  <p class="gist" id="gist"></p>
-
-  <section class="pane" aria-label="Flight recorder">
-    <div class="panehead">
-      <h2>Flight recorder<span class="of" id="recseat"></span></h2>
+<div id="viewer" hidden>
+  <div class="mapwrap" id="mapwrap">
+    <canvas id="map" aria-label="The shown seat's picture of the map at the moment. The wheel zooms about the cursor, a drag pans."></canvas>
+    <div class="tip" id="tip" hidden></div>
+    <div class="hudtop">
+      <a class="btn glass" id="back" href="#" hidden>← Library</a>
+      <div class="glass" id="pickwrap"><select id="pick" aria-label="The game shown"></select></div>
+      <div class="gametitle glass"><b id="gtitle"></b><small id="gsub"></small></div>
+      <span class="spacer"></span>
+      <div class="zoom glass" role="group" aria-label="Zoom"><button class="btn" id="zout" title="Zoom out (-)">−</button><span id="zoomsays" class="tnum">fit</span><button class="btn" id="zin" title="Zoom in (+)">+</button><button class="btn" id="zfit" title="The whole map (0)">Fit</button></div>
+      <button class="btn glass" id="drawerbtn" aria-expanded="false" aria-controls="drawer" title="The game, the flight recorder, the seat's figures, the layers (d)">☰ Details</button>
+      <div class="seatchips" id="seats" role="group" aria-label="A chip a seat: its economy at the moment; a click shows what it was thinking"></div>
     </div>
-    <canvas id="rec" tabindex="0" aria-label="The game on one time axis: events, judgements, a lane a squad, curves. Drag to set the moment."></canvas>
-    <input type="range" id="scrub" min="0" max="1" value="0" step="1" aria-label="Game tick">
-    <p class="readout" id="hover"></p>
-    <div class="legend" id="reclegend"></div>
-  </section>
-
-  <div class="deck" id="deck" role="group" aria-label="The clock both halves show, and the seat whose thinking is shown">
+    <aside class="drawer" id="drawer" hidden aria-label="The game's details">
+      <header><h2>Details<span class="of" id="recseat"></span></h2><button class="btn" id="drawerclose" title="Close (Escape)">✕</button></header>
+      <section aria-label="The game">
+        <p class="whose" id="whose" hidden></p>
+        <div class="chips" id="chips"></div>
+        <p class="gist" id="gist"></p>
+      </section>
+      <section aria-label="The moment">
+        <h3>THE MOMENT</h3>
+        <div class="now" aria-live="off"><p id="nowtext"></p><button class="btn" id="copy">Copy</button></div>
+      </section>
+      <section aria-label="Flight recorder">
+        <h3>FLIGHT RECORDER</h3>
+        <canvas id="rec" tabindex="0" aria-label="The game on one time axis: events, judgements, a lane a squad, curves. Drag to set the moment."></canvas>
+        <p class="readout" id="hover"></p>
+        <div class="legend" id="reclegend"></div>
+      </section>
+      <section class="side" id="side" aria-label="The shown seat's figures at the moment"></section>
+      <section aria-label="The map's layers">
+        <h3>LAYERS</h3>
+        <div class="ctl" id="layers"></div>
+        <div class="legend" id="maplegend"></div>
+      </section>
+      <section aria-label="What the map is drawn from">
+        <p class="foot" id="sampled"></p>
+        <p class="foot" id="groundnote"></p>
+        <p class="foot" id="foot"></p>
+      </section>
+    </aside>
+    <div class="err" id="verr" hidden></div>
+  </div>
+  <div class="deck" id="deck" role="group" aria-label="Play controls: the clock every part of the page shows">
     <div class="transport">
-      <button class="btn" id="prev" title="The decision before (left arrow)">◀ decision</button>
+      <button class="btn" id="prev" title="The decision before (left arrow)" aria-label="The decision before">⏮</button>
       <button class="btn" id="play" aria-pressed="false" title="Play or pause (space)">Play</button>
-      <button class="btn" id="next" title="The next decision (right arrow)">decision ▶</button>
-      <select id="speed" aria-label="Playing speed">
-        <option value="1">1× game speed</option><option value="2">2×</option><option value="4">4×</option><option value="8" selected>8×</option><option value="16">16×</option><option value="32">32×</option>
+      <button class="btn" id="next" title="The next decision (right arrow)" aria-label="The next decision">⏭</button>
+      <select id="speed" class="speedsel" aria-label="Playing speed">
+        <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8" selected>8×</option><option value="16">16×</option><option value="32">32×</option>
       </select>
     </div>
-    <div class="when" title="The tick both halves show, and the game's time at it"><span id="nowtick" class="tnum">0</span><small id="nowclock"></small></div>
-    <div class="seats" id="seats" role="group" aria-label="The seat whose thinking is shown"></div>
+    <input type="range" id="scrub" min="0" max="1" value="0" step="1" aria-label="Game tick">
+    <div class="when" title="The game's time at the moment, and its tick"><b id="nowtick" class="tnum">0:00</b><small id="nowclock"></small></div>
   </div>
-
-  <div class="now" aria-live="off">
-    <p id="nowtext"></p>
-    <button class="btn" id="copy">Copy</button>
-  </div>
-
-  <div class="bench">
-    <section class="pane" aria-label="War room">
-      <div class="panehead">
-        <h2>War room<span class="of" id="warseat"></span></h2>
-        <div class="ctl" id="layers"><div class="zoom" role="group" aria-label="Zoom"><button class="btn" id="zout" title="Zoom out (-)">−</button><span id="zoomsays" class="tnum">fit</span><button class="btn" id="zin" title="Zoom in (+)">+</button><button class="btn" id="zfit" title="The whole map (0)">Fit</button></div></div>
-      </div>
-      <div class="mapwrap" id="mapwrap"><canvas id="map" aria-label="The shown seat's picture of the map at the moment. The wheel zooms about the cursor, a drag pans."></canvas><div class="tip" id="tip" hidden></div></div>
-      <div class="legend" id="maplegend"></div>
-      <p class="foot" id="sampled"></p>
-      <p class="foot" id="groundnote"></p>
-    </section>
-    <aside class="pane side" id="side" aria-label="The shown seat's figures at the moment"></aside>
-  </div>
-
-  <p class="foot" id="foot"></p>
-  </div>
-</main>
+</div>
 
 <script>
 /* THE DATA is thinkview.py's (build): a recording's file calls thinkviewData(id, data). Exact at every tick:
    `tracks` {field: [[tick...], [value...]]}, `lanes`, `judgements`, `events`, `episodes`, `known`. Sampled:
    `frames` [{t, m: [life, x, z, ...], j: indices into `jrows` [[slot, kind, build, cx, cz, squad, target], ...], k:
    indices into `krows` [[slot, type, how, owner, bx, bz], ...], h: index into `helds`, held ground's cells, each
-   written as [cells added, cells removed] from the one before, a: units alive a seat, i: metal income a seat}],
+   written as [cells added, cells removed] from the one before, a: units alive a seat, i: metal income a seat, r: THE
+   ECONOMY a seat, [metal income, energy income, metal stored, energy stored, metal storage, energy storage]}],
    with `lives`
    [[slot, type, born, gone, structure, x, z, complete], ...]. Places: blocks x units.block px, cells x units.cell.
    THE GROUND (thinkmap.py): `ground` {gw, gh: the feature grid's cells, hstep, hw, hh, h: the heights every hstep
    cells, base64 of a byte each, sea, metal: {rle: [value, cells, ...] in row order, base, max}, defs: {def: [name,
-   kind, footprint x, z, metal, energy, description]} of the map file's table, lives: [[cell, def, first sample,
-   the sample it is gone at or null], ...], at: the sample the heights and the metal are read at}; `picture` {file,
+   kind, footprint x, z, metal, energy, description]} of the map file's table and of the defs made in play that a death
+   names, made: {def: 1} of those, sprites: {file, looks: {lowercase name: [body, shadow] each [x, y, w, h, hotspot x,
+   y] in the atlas or null}}, lives: [[cell, def, first sample, the sample it is gone at or null, lift, heading?], ...], at: the sample the heights and the metal are read at}; `picture` {file,
    w, h, px: the world px it covers, from, tile, archives}; `kinds` {type: 1 extracts | 2 floats | 4 flies};
    `said`: what could not be read or rendered.
    WHO PLAYS (thinkview.py, seat_facts): `who` [{seat, name, side, kind: impai | human | ai | net | null, by, logo:
@@ -289,7 +317,7 @@ let D = null, T = 0, SEL = -1, playing = 0, HOVER = null;
    at TF: a place between the two kept positions about it (unitsAt). */
 let TF = 0, U = new Map(), MOVES = { how: 'samples' };
 let GAME = null;                  // the game shown: another seat of it keeps the clock's tick and the map's view
-const LAYERS = { map: true, grid: true, metal: true, features: true, truth: true, models: true, held: true, jobs: true, trails: true, labels: true };
+const LAYERS = { map: true, metal: false, features: true, truth: true, models: true, held: true, jobs: true, trails: true, labels: true };
 const DRAG_PX = 4;                // a pointer that moves less between down and up is a click
 const TASKVAR = { FORM: 't-form', DEFEND: 't-defend', RAID: 't-raid', ATTACK: 't-attack', RETREAT: 't-retreat', SCOUT: 't-scout' };
 const JOBVAR = { BUILD: 'j-build', ASSIST: 'j-assist', RECLAIM: 'j-reclaim', RECLAIM_GO: 'j-reclaim' };
@@ -301,7 +329,7 @@ const MONO = '"IBM Plex Mono", ui-monospace, Menlo, monospace', DISPLAY = '"Sair
 
 function colors() {
   const cs = getComputedStyle(document.documentElement);
-  for (const k of ['bg', 'panel', 'panel2', 'line', 'fg', 'muted', 'steel', 'steel-ink', 'cyan', 'map', 'grid', 'truth', 't-form', 't-defend', 't-raid',
+  for (const k of ['bg', 'panel', 'panel2', 'line', 'fg', 'muted', 'steel', 'steel-ink', 'cyan', 'map', 'truth', 'energy', 't-form', 't-defend', 't-raid',
     't-attack', 't-retreat', 't-scout', 'j-build', 'j-assist', 'j-reclaim', 'j-none', 'enemy', 'radar', 'ghost', 'held', 'good', 'warn', 'bad', 'info', 'metal', 'mex', 'f-energy', 'f-metal', 'f-block', 'f-vent'])
     C[k] = cs.getPropertyValue('--' + k).trim();
   C.veil = parseFloat(cs.getPropertyValue('--veil')) || .4;
@@ -719,35 +747,61 @@ function under(x, y) {
 
 /* ---------- the war room ---------- */
 /*VIEW*/
-/* THE VIEW: the war room's window on the map, {k, x, z}: the zoom, 1 the whole map fitted to the canvas, and
-   the world px at the canvas's centre. The canvas keeps the map's shape, so one scale serves both axes:
-   k * w / pw canvas px a world px. THE GAME'S VIEW: a point at (x, z) and height h is drawn at (x, z - h / 2),
-   as the map's picture shows the ground (thinkmap.py), so every marker is lifted by half the height it stands
-   at. These are pure: test_thinkview.py evaluates this block. */
+/* THE VIEW: the map's window on the map, {k, x, z}: the zoom, 1 the whole map fitted inside the canvas (the
+   canvas is the window, of any shape: the map stands in its middle, the rest of the canvas the map's ground), and
+   the world px at the canvas's centre. One scale serves both axes: k x base canvas px a world px, base the fit's,
+   min(w / pw, h / ph). THE GAME'S VIEW: a point at (x, z) and height h is drawn at (x, z - h / 2), as the map's
+   picture shows the ground (thinkmap.py), so every marker is lifted by half the height it stands at. These are
+   pure: test_thinkview.py evaluates this block. */
 const View = {
+  base: (pw, ph, w, h) => Math.min(w / pw, h / ph),
   fit: (pw, ph) => ({ k: 1, x: pw / 2, z: ph / 2 }),
   /* the most zoom: 3 canvas px a world px, and never under 8 times the fit */
-  kmax: (pw, w) => Math.max(8, 3 * pw / w),
-  scale: (v, pw, w) => v.k * w / pw,
-  /* the map never leaves the canvas: the centre stays half a window from each edge */
-  clamp(v, pw, ph, w) {
-    const k = Math.max(1, Math.min(View.kmax(pw, w), v.k)), hx = pw / (2 * k), hz = ph / (2 * k);
-    return { k, x: Math.max(hx, Math.min(pw - hx, v.x)), z: Math.max(hz, Math.min(ph - hz, v.z)) };
+  kmax: (pw, ph, w, h) => Math.max(8, 3 / View.base(pw, ph, w, h)),
+  scale: (v, pw, ph, w, h) => v.k * View.base(pw, ph, w, h),
+  /* the map never leaves the canvas: on an axis the window is wider than the map at this zoom, the map stands in
+     its middle; on another the centre stays half a window from each edge */
+  clamp(v, pw, ph, w, h) {
+    const k = Math.max(1, Math.min(View.kmax(pw, ph, w, h), v.k)), s = k * View.base(pw, ph, w, h), hx = w / (2 * s), hz = h / (2 * s);
+    return { k, x: 2 * hx >= pw ? pw / 2 : Math.max(hx, Math.min(pw - hx, v.x)), z: 2 * hz >= ph ? ph / 2 : Math.max(hz, Math.min(ph - hz, v.z)) };
   },
   /* world px (z already lifted) to canvas px, and back */
-  to: (v, pw, w, h, x, z) => { const s = View.scale(v, pw, w); return [(x - v.x) * s + w / 2, (z - v.z) * s + h / 2]; },
-  from: (v, pw, w, h, cx, cy) => { const s = View.scale(v, pw, w); return [v.x + (cx - w / 2) / s, v.z + (cy - h / 2) / s]; },
+  to: (v, pw, ph, w, h, x, z) => { const s = View.scale(v, pw, ph, w, h); return [(x - v.x) * s + w / 2, (z - v.z) * s + h / 2]; },
+  from: (v, pw, ph, w, h, cx, cy) => { const s = View.scale(v, pw, ph, w, h); return [v.x + (cx - w / 2) / s, v.z + (cy - h / 2) / s]; },
   /* zoom by f about the canvas point (cx, cy): the world point under it stays under it, until the clamp */
   zoomAt(v, f, cx, cy, pw, ph, w, h) {
-    const [x, z] = View.from(v, pw, w, h, cx, cy), k = Math.max(1, Math.min(View.kmax(pw, w), v.k * f)), s = k * w / pw;
-    return View.clamp({ k, x: x - (cx - w / 2) / s, z: z - (cy - h / 2) / s }, pw, ph, w);
+    const [x, z] = View.from(v, pw, ph, w, h, cx, cy), k = Math.max(1, Math.min(View.kmax(pw, ph, w, h), v.k * f)), s = k * View.base(pw, ph, w, h);
+    return View.clamp({ k, x: x - (cx - w / 2) / s, z: z - (cy - h / 2) / s }, pw, ph, w, h);
   },
   /* drag by (dx, dy) canvas px: the map follows the pointer */
-  pan(v, dx, dy, pw, ph, w) { const s = View.scale(v, pw, w); return View.clamp({ k: v.k, x: v.x - dx / s, z: v.z - dy / s }, pw, ph, w); },
+  pan(v, dx, dy, pw, ph, w, h) { const s = View.scale(v, pw, ph, w, h); return View.clamp({ k: v.k, x: v.x - dx / s, z: v.z - dy / s }, pw, ph, w, h); },
   /* the ground's z a lifted z shows at column x: the z with z - height(x, z) / 2 = zl, by fixed point */
   ground(x, zl, height) { let z = zl; for (let i = 0; i < 8; i++) z = zl + height(x, z) / 2; return z; },
-  /* the blocks between two grid lines so that they stand at least `gap` canvas px apart */
-  gridStep: (s, block, gap) => [1, 2, 4, 8, 16, 32, 64].find(n => n * block * s >= gap) || 128,
+};
+/* THE FEATURES' ART (thinkmap.feature_atlas): a feature life [cell, def, first, gone, lift, heading?] of a grid gw
+   cells wide, its def's footprint (fx, fz) in cells, is drawn as the engine draws it (tagpu_feat.c, draw_feature):
+   its anchor point at (col x 16 + fx x 8, row x 16 + fz x 8 - lift) on the lifted map, a frame [x, y, w, h, hotspot
+   x, hotspot y] of the atlas with its hotspot on that point. A 3DO feature (a wreck) stands at its footprint's
+   centre, on the ground there. */
+const Feat = {
+  anchor: (life, gw, fx, fz) => { const col = life[0] % gw, row = Math.floor(life[0] / gw); return [col * 16 + fx * 8, row * 16 + fz * 8 - (life[4] || 0)]; },
+  centre: (life, gw, fx, fz) => { const col = life[0] % gw, row = Math.floor(life[0] / gw); return [col * 16 + fx * 8, row * 16 + fz * 8]; },
+  /* the frame's box on the lifted map, world px: [left, top, w, h] */
+  box: (anchor, look) => [anchor[0] - look[4], anchor[1] - look[5], look[2], look[3]],
+  standing: (life, t) => life[2] <= t && (life[3] == null || life[3] > t),
+};
+/* THE ECONOMY of a seat at a tick (thinkview.py, PLAYER_RES): the sample at or before it, [metal income, energy
+   income, metal stored, energy stored, metal storage, energy storage], and what a chip prints of it. */
+const Econ = {
+  row(frames, t, i) {
+    let lo = 0, hi = frames.length - 1; if (hi < 0) return null;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (frames[m].t <= t) lo = m; else hi = m - 1; }
+    const f = frames[lo], r = f.r && f.r[i];
+    return r ? { t: f.t, mi: r[0], ei: r[1], ms: r[2], es: r[3], mx: r[4], ex: r[5] } : null;
+  },
+  rate: v => (v >= 0 ? '+' : '−') + (Math.abs(v) >= 100 ? Math.round(Math.abs(v)) : Math.abs(v).toFixed(1)),
+  amount: v => v >= 10000 ? `${(v / 1000).toFixed(v >= 100000 ? 0 : 1)}k` : String(Math.round(v)),
+  frac: (stored, storage) => storage > 0 ? Math.max(0, Math.min(1, stored / storage)) : 0,
 };
 /*END VIEW*/
 const MAP = { w: 0, h: 0, hits: [], rings: [], feats: [] };
@@ -776,7 +830,9 @@ function standAt(x, z, type) {
 }
 const cellMetal = (x, z) => { const G = D.G; if (!G || !G.mb) return null; const cx = Math.floor(x / D.units.cell), cz = Math.floor(z / D.units.cell); return cx < 0 || cz < 0 || cx >= G.gw || cz >= G.gh ? null : G.mb[cz * G.gw + cx]; };
 const FEATSAYS = { energy: 'reclaims for energy', metal: 'reclaims for metal', block: 'blocks building, not reclaimable', vent: 'a geothermal vent', decor: 'neither blocks nor reclaims', play: 'made in play: a wreck, or a feature the game added (its def is not of the map file\'s table)' };
-function featOf(life) { const d = D.G.defs[life[1]]; return d ? { name: d[0], kind: d[1], fx: d[2], fz: d[3], metal: d[4], energy: d[5], says: d[6] } : { name: `def ${life[1]}`, kind: 'play', fx: 1, fz: 1, metal: 0, energy: 0, says: '' }; }
+/* a feature life's def as the page reads it; `made` a def loaded in play and named by the deaths that leave it (thinkmap.made_defs) */
+function featOf(life) { const d = D.G.defs[life[1]], made = !!(D.G.made && D.G.made[life[1]]);
+  return d ? { name: d[0], kind: d[1], fx: d[2], fz: d[3], metal: d[4], energy: d[5], says: d[6], made } : { name: `def ${life[1]}`, kind: 'play', fx: 1, fz: 1, metal: 0, energy: 0, says: '', made: false }; }
 /* the metal layer, a canvas px a cell, each cell lifted by its height: built once a recording and theme */
 function metalLayer() {
   const G = D.G; if (!G || !G.mb) return null;
@@ -820,76 +876,75 @@ function drawModel(g, m, x0, y0, s, heading, team, alpha) {
     g.closePath(); g.fill(); g.stroke(); }
   g.globalAlpha = 1;
 }
+/* the features standing at tick t onto g (the features' canvas), far to near: their shadows first, then each in its
+   own art (THE FEATURES' ART), its 3DO for a wreck where it is MODEL_PX across, else a mark of what it is. GC.feats
+   takes [x, y, life, its def] of each for the tooltip. */
+function drawFeatures(g, t, s, sx, syl, gy, seen) {
+  const G = D.G, cpx = D.units.cell, atlas = D._atlas, looks = (G.sprites && G.sprites.looks) || {}, list = [];
+  for (const l of G.lives) { if (!Feat.standing(l, t)) continue;
+    const ft = featOf(l), [ax, az] = Feat.anchor(l, G.gw, ft.fx, ft.fz); if (!seen(ax, az)) continue;
+    list.push([az, l, ft, ax]); }
+  list.sort((a, b) => a[0] - b[0]);
+  const blit = (look, a) => { const [x, y, bw, bh] = Feat.box(a, look); g.drawImage(atlas, look[0], look[1], look[2], look[3], sx(x), syl(y), bw * s, bh * s); };
+  if (atlas) for (const [az, l, ft, ax] of list) { const lk = looks[ft.name.toLowerCase()]; if (lk && lk[1]) blit(lk[1], [ax, az]); }
+  for (const [az, l, ft, ax] of list) {
+    const lk = atlas ? looks[ft.name.toLowerCase()] : null, md = LAYERS.models ? modelOf('f' + ft.name.toLowerCase()) : null;
+    let x = sx(ax), y = syl(az);
+    if (lk && lk[0]) blit(lk[0], [ax, az]);
+    else if (md && 2 * md.r * s >= MODEL_PX) { const [cx, cz] = Feat.centre(l, G.gw, ft.fx, ft.fz); x = sx(cx); y = gy(cx, cz); drawModel(g, md, x, y, s, l[5] ?? 0, null, .95); }
+    else if (ft.kind !== 'decor') {
+      const fw = Math.max(2.4, ft.fx * cpx * s), fh = Math.max(2.4, ft.fz * cpx * s), col = C['f-' + (ft.made ? 'metal' : ft.kind)] || C['f-block'];
+      g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 1.2;
+      if (ft.kind === 'vent') { g.beginPath(); g.arc(x, y, Math.max(4, fw / 2), 0, 7); g.stroke(); g.beginPath(); g.arc(x, y, 1.4, 0, 7); g.fill(); }
+      else if (ft.made || ft.kind === 'play') { g.globalAlpha = .95; const r = Math.max(2.6, Math.min(7, fw / 2)); g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke(); }
+      else if (ft.kind === 'energy') { const r = Math.min(4.5, Math.min(fw, fh) * .35); g.globalAlpha = r < 2 ? .6 : .8; g.beginPath(); g.arc(x, y, Math.max(1, r), 0, 7); g.fill(); }
+      else { g.globalAlpha = ft.kind === 'block' ? .8 : .95; g.fillRect(x - fw / 2, y - fh / 2, fw, fh); }
+      g.globalAlpha = 1; }
+    GC.feats.push([x, y, l, ft]); }
+}
 const teamRgb = seat => { const w = whoOf(seat); return w && w.rgb ? w.rgb : null; };
 function drawMap() {
   const cv = $('map'), wrap = $('mapwrap'), [pw, ph] = D.px, G = D.G;
-  let w = wrap.clientWidth, h = w * ph / pw; const maxh = Math.max(360, Math.min(window.innerHeight * .78, 820));
-  if (h > maxh) { h = maxh; w = h * pw / ph; }
-  cv.style.width = w + 'px';
-  V = View.clamp(V, pw, ph, w);
-  const g = sized(cv, w, h), s = View.scale(V, pw, w), f = D.frames[frameIndex(T)], u = U, small = w < 460;
+  const w = Math.max(1, wrap.clientWidth), h = Math.max(1, wrap.clientHeight);
+  V = View.clamp(V, pw, ph, w, h);
+  const g = sized(cv, w, h), s = View.scale(V, pw, ph, w, h), f = D.frames[frameIndex(T)], u = U, small = w < 460;
   const sx = x => (x - V.x) * s + w / 2, syl = zl => (zl - V.z) * s + h / 2;
   const gy = (x, z) => syl(z - heightAt(x, z) / 2);                     // a point of the ground
   const uy = (x, z, type) => syl(z - standAt(x, z, type) / 2);          // a unit standing there
   const bxy = (bx, bz) => { const x = blockPx(bx), z = blockPx(bz); return [sx(x), gy(x, z)]; };
-  const [vx0, vz0] = View.from(V, pw, w, h, 0, 0), [vx1, vz1] = View.from(V, pw, w, h, w, h), slack = 160;
+  const [vx0, vz0] = View.from(V, pw, ph, w, h, 0, 0), [vx1, vz1] = View.from(V, pw, ph, w, h, w, h), slack = 160;
   const seen = (x, z) => x >= vx0 - slack && x <= vx1 + slack && z >= vz0 - slack && z <= vz1 + 2 * slack;
   Object.assign(MAP, { w, h, hits: [], rings: [] });
-  cv.style.touchAction = V.k > 1.001 ? 'none' : 'pan-y';
   $('zoomsays').textContent = V.k > 1.001 ? `×${V.k < 10 ? V.k.toFixed(1) : Math.round(V.k)}` : 'fit';
   const labels = [];
   const label = (x, y, text, col, bold) => { if (x > -40 && x < w + 10 && y > -10 && y < h + 10) labels.push([x, y, text, col, bold]); };
   const pic = LAYERS.map && D._img ? D.picture : null, B = D.units.block;
   const view = [D.name, D.seat, w, h, window.devicePixelRatio, V.k, V.x, V.z, !!pic, C.map, C.fg, C.metal].join('|');
-  const gkey = [view, LAYERS.metal, LAYERS.grid].join('|');
-  if (GC.key !== gkey) { GC.key = gkey; GC.okey = ''; GC.base = GC.base || document.createElement('canvas'); const g = sized(GC.base, w, h);
-  g.fillStyle = C.map; g.fillRect(0, 0, w, h);
-  // the map's picture, under a veil of the map's ground so the markers read over bright terrain
-  if (pic) { const k = s * pic.px[0] / pic.w;       // canvas px an image px: crisp when magnified, smooth when reduced
-    g.imageSmoothingEnabled = k < 1.5; g.imageSmoothingQuality = 'high';
-    g.drawImage(D._img, sx(0), syl(0), pic.px[0] * s, pic.px[1] * s);
-    g.fillStyle = C.map; g.globalAlpha = C.veil; g.fillRect(0, 0, w, h); g.globalAlpha = 1; }
-  if (LAYERS.metal) { const m = metalLayer(); if (m) { g.imageSmoothingEnabled = false; g.drawImage(m, sx(0), syl(0), G.gw * D.units.cell * s, G.gh * D.units.cell * s); } }
-  g.imageSmoothingEnabled = true;
-  // the block grid, numbered as think.py prints a place and laid on the ground: thinner as the zoom falls
-  if (LAYERS.grid) { const stepB = View.gridStep(s, B, 58), dx = Math.max(D.units.cell * (G ? G.hstep : 4), 6 / s);
-    g.strokeStyle = pic ? C.fg : C.grid; g.globalAlpha = pic ? .2 : 1; g.lineWidth = 1; g.font = `500 10px ${MONO}`; g.textBaseline = 'top'; g.textAlign = 'left';
-    const marks = [];
-    for (let b = Math.max(0, Math.floor(vx0 / B / stepB) * stepB); b * B <= Math.min(pw, vx1); b += stepB) { const x = Math.round(sx(b * B)) + .5; g.beginPath(); g.moveTo(x, gy(b * B, 0)); g.lineTo(x, gy(b * B, ph)); g.stroke(); if (b) marks.push([x + 2, 2, b]); }
-    for (let b = Math.max(0, Math.floor(vz0 / B / stepB) * stepB); b * B <= Math.min(ph, vz1 + 2 * slack); b += stepB) { const z = b * B; g.beginPath();
-      for (let x = Math.max(0, vx0), first = true; ; x = Math.min(x + dx, pw, vx1)) { const y = gy(x, z); if (first) { g.moveTo(sx(x), y); first = false; } else g.lineTo(sx(x), y); if (x >= Math.min(pw, vx1)) break; }
-      g.stroke(); if (b) marks.push([2, gy(Math.max(0, vx0), z) + 2, b]); }
-    g.globalAlpha = 1;
-    for (const [x, y, b] of marks) { if (pic) { g.fillStyle = C.map; g.globalAlpha = .6; g.fillRect(x - 1, y - 1, g.measureText(b).width + 2, 11); g.globalAlpha = 1; } g.fillStyle = C.muted; g.fillText(b, x, y); } }
-  }
-  // the features standing at the sample: what a reclaim gives, what blocks building
-  const fkey = LAYERS.features && G && G.lives ? [view, featEpoch(f.t)].join('|') : '';
+  /* THE GROUND IS DRAWN ONCE A VIEW: the picture on one canvas, the features on another, each kept until the view,
+     the layers, the theme or (the features) the set standing changes; then the two, the veil, the metal and the
+     held ground on a third. A frame of play lays that one down and draws only what moves over it. */
+  if (GC.key !== view) { GC.key = view; GC.okey = ''; GC.base = GC.base || document.createElement('canvas'); const g = sized(GC.base, w, h);
+    g.fillStyle = C.map; g.fillRect(0, 0, w, h);
+    if (pic) { const k = s * pic.px[0] / pic.w;       // canvas px an image px: crisp when magnified, smooth when reduced
+      g.imageSmoothingEnabled = k < 1.5; g.imageSmoothingQuality = 'high';
+      g.drawImage(D._img, sx(0), syl(0), pic.px[0] * s, pic.px[1] * s); g.imageSmoothingEnabled = true; } }
+  // the features standing at the sample, in the game's own art where it was read, else a mark of what they are
+  const fkey = LAYERS.features && G && G.lives ? [view, featEpoch(f.t), !!D._atlas, LAYERS.models].join('|') : '';
   if (GC.fkey !== fkey) { GC.fkey = fkey; GC.okey = ''; GC.feats = []; GC.feat = GC.feat || document.createElement('canvas'); const g = sized(GC.feat, w, h); g.clearRect(0, 0, w, h);
-  if (fkey) { const cpx = D.units.cell;
-    for (const l of G.lives) { if (l[2] > f.t || (l[3] != null && l[3] <= f.t)) continue;
-      const ft = featOf(l); if (ft.kind === 'decor') continue;
-      const wx = (l[0] % G.gw) * cpx, wz = Math.floor(l[0] / G.gw) * cpx; if (!seen(wx, wz)) continue;
-      const fw = Math.max(2.4, ft.fx * cpx * s), fh = Math.max(2.4, ft.fz * cpx * s), x = sx(wx + ft.fx * cpx / 2), y = gy(wx + ft.fx * cpx / 2, wz + ft.fz * cpx / 2);
-      const col = C['f-' + (ft.kind === 'play' ? 'metal' : ft.kind)];
-      g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 1.2;
-      if (ft.kind === 'vent') { g.beginPath(); g.arc(x, y, Math.max(4, fw / 2), 0, 7); g.stroke(); g.beginPath(); g.arc(x, y, 1.4, 0, 7); g.fill(); }
-      else if (ft.kind === 'energy') { const r = Math.min(4.5, Math.min(fw, fh) * .35); g.globalAlpha = r < 2 ? .6 : .8; g.beginPath(); g.arc(x, y, Math.max(1, r), 0, 7); g.fill(); }
-      else if (ft.kind === 'play') { g.globalAlpha = .95; const r = Math.max(2.6, Math.min(7, fw / 2)); g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke(); }
-      else { g.globalAlpha = ft.kind === 'block' ? .8 : .95; g.fillRect(x - fw / 2, y - fh / 2, fw, fh); }
-      g.globalAlpha = 1; GC.feats.push([x, y, l, ft]); } }
-  }
+    if (fkey) drawFeatures(g, f.t, s, sx, syl, gy, seen); }
   MAP.feats = GC.feats;
-  // the ground whole -- the held ground over the base, the features over both -- is one canvas too, laid again
-  // only when one of the three changes: a frame of play lays the ground down once
-  const okey = [gkey, fkey, LAYERS.held ? `${f.h}|${C.held}` : ''].join('#');
+  const okey = [view, fkey, LAYERS.metal, LAYERS.held ? `${f.h}|${C.held}` : '', C.veil].join('#');
   if (GC.okey !== okey) { GC.okey = okey; GC.ground = GC.ground || document.createElement('canvas'); const g = sized(GC.ground, w, h);
-  g.drawImage(GC.base, 0, 0, w, h);
-  // held ground: each 256-px cell laid on the ground
-  if (LAYERS.held) { const cells = D.helds[f.h] || [], row = D.units.held_row, c = D.units.held; g.fillStyle = C.held; g.globalAlpha = pic ? .18 : .13;
-    for (const i of cells) { const x0 = (i % row) * c, z0 = Math.floor(i / row) * c; if (!seen(x0 + c / 2, z0 + c / 2) && V.k > 1.5) continue;
-      g.beginPath(); for (let n = 0; n <= 4; n++) { const x = x0 + c * n / 4; g.lineTo(sx(x), gy(x, z0)); } for (let n = 4; n >= 0; n--) { const x = x0 + c * n / 4; g.lineTo(sx(x), gy(x, z0 + c)); } g.fill(); }
-    g.globalAlpha = 1; }
-  if (fkey) g.drawImage(GC.feat, 0, 0, w, h);
+    g.drawImage(GC.base, 0, 0, w, h);
+    if (fkey) g.drawImage(GC.feat, 0, 0, w, h);
+    // a light veil of the map's ground over the picture and its features, so the marks read over bright terrain
+    if (pic) { g.fillStyle = C.map; g.globalAlpha = C.veil; g.fillRect(0, 0, w, h); g.globalAlpha = 1; }
+    if (LAYERS.metal) { const m = metalLayer(); if (m) { g.imageSmoothingEnabled = false; g.drawImage(m, sx(0), syl(0), G.gw * D.units.cell * s, G.gh * D.units.cell * s); g.imageSmoothingEnabled = true; } }
+    // held ground: each 256-px cell laid on the ground
+    if (LAYERS.held) { const cells = D.helds[f.h] || [], row = D.units.held_row, c = D.units.held; g.fillStyle = C.held; g.globalAlpha = pic ? .18 : .13;
+      for (const i of cells) { const x0 = (i % row) * c, z0 = Math.floor(i / row) * c; if (!seen(x0 + c / 2, z0 + c / 2) && V.k > 1.5) continue;
+        g.beginPath(); for (let n = 0; n <= 4; n++) { const x = x0 + c * n / 4; g.lineTo(sx(x), gy(x, z0)); } for (let n = 4; n >= 0; n--) { const x = x0 + c * n / 4; g.lineTo(sx(x), gy(x, z0 + c)); } g.fill(); }
+      g.globalAlpha = 1; }
   }
   g.drawImage(GC.ground, 0, 0, w, h);
   g.textBaseline = 'middle';
@@ -1051,7 +1106,7 @@ function featEpoch(t) {
 }
 /* what the ground holds under a canvas point: {x, z} in world px on the ground, and a line for the tip */
 function groundAt(cx, cy) {
-  const [pw] = D.px, [x, zl] = View.from(V, pw, MAP.w, MAP.h, cx, cy), z = View.ground(x, zl, heightAt), G = D.G;
+  const [pw, ph] = D.px, [x, zl] = View.from(V, pw, ph, MAP.w, MAP.h, cx, cy), z = View.ground(x, zl, heightAt), G = D.G;
   let text = `block (${Math.floor(x / D.units.block)},${Math.floor(z / D.units.block)})`;
   if (G) { const hgt = heightAt(x, z), m = cellMetal(x, z); text += `, height ${hgt}${G.sea != null && hgt < G.sea ? ', under the sea' : ''}`; if (m != null && (m > G.metal.base || G.metal.base >= G.metal.max)) text += `, metal ${m}`; }
   return { x, z, text };
@@ -1095,9 +1150,44 @@ function setT(t) { TF = T = Math.max(0, Math.min(D.end, Math.round(t))); paint(t
 function paint(all) {
   if ($('viewer').hidden) return;                       // the library is up: nothing of the game has a size to draw at
   denseWant(TF); U = unitsAt(TF);
-  if (paint.t !== T) { paint.t = T; $('scrub').value = T; $('nowtick').textContent = fmt(T); $('nowclock').textContent = `tick · ${clock(T)} of play`; }
-  drawRecorder(); drawMap();
-  if (all) { $('nowtext').textContent = nowText(); drawSide(); }
+  if (paint.t !== T) { paint.t = T; $('scrub').value = T; $('nowtick').textContent = clock(T); $('nowclock').textContent = `tick ${fmt(T)} of ${fmt(D.end)} · ${clock(D.end)}`; }
+  const open = !$('drawer').hidden;                     // the drawer's parts are drawn while it is open
+  if (open) drawRecorder();
+  drawMap();
+  if (all) { chipsNow(); if (open) { $('nowtext').textContent = nowText(); drawSide(); } }
+}
+/* the drawer: open or closed; opened, its parts are drawn at once */
+function drawer(on) {
+  $('drawer').hidden = !on; $('drawerbtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+  try { localStorage.setItem('thinkview.drawer', on ? '1' : ''); } catch (e) { /* a page with no storage keeps it closed next time */ }
+  if (on && D) { R.still = null; paint(true); }
+}
+/* THE SEATS' CHIPS: a chip a seat that played, over the map. Its colour, number, side, who played it and its
+   style, and its economy at the moment: metal and energy income and the stores against their storage, the sample
+   at or before the clock (Econ). A click on a seat with a data file shows its thinking (openRec); the address's
+   `s=` names the seat shown. A seat that never had a unit of its own (an empty slot of the lobby) has no chip. */
+function seatChips(g, id) {
+  const none = w => w.kind === 'impai' ? 'its thinking is not in this page: thinkview.py was given one --seat' : `no thinking recorded: ${w.kind === 'human' ? 'played by a human' : w.kind === 'ai' ? 'played by another AI' : w.kind === 'net' ? 'played on another machine' : 'who played it could not be read'}`;
+  const styles = (g.result && g.result.styles) || {};
+  $('seats').innerHTML = (g.who || []).filter(w => g.seats.some(s => s.seat === w.seat) || played(w.seat)).map(w => { const s = g.seats.find(s => s.seat === w.seat), on = !!s && s.id === id;
+    const where = w.where ? `started ${w.where}` : w.start === null ? 'no start read' : '', style = styles[w.seat];
+    return `<button class="seatchip glass" data-seat="${w.seat}" ${s ? `data-id="${esc(s.id)}" aria-pressed="${on}"` : 'aria-disabled="true"'}${rgbOf(w) ? ` style="--pc:${rgbOf(w)}"` : ''} title="${esc((s ? on ? 'the seat shown' : `show what seat ${w.seat} was thinking, at the same tick and the same view of the map` : none(w)) + (where ? `; ${where}` : ''))}">`
+      + `<span class="who">${sw(w)}<b>${w.seat} · ${esc(sideOf(w))}</b><small>${esc(w.by || '?')}${style ? ' · ' + esc(style) : ''}</small>${on ? '<em>SHOWN</em>' : ''}</span>`
+      + `<span class="res m"><span class="rate"><i>M</i><span data-v="mi">–</span></span><span class="bar"><span data-v="mf"></span></span><span class="store" data-v="ms"></span></span>`
+      + `<span class="res e"><span class="rate"><i>E</i><span data-v="ei">–</span></span><span class="bar"><span data-v="ef"></span></span><span class="store" data-v="es"></span></span></button>`; }).join('');
+  $('seats').querySelectorAll('[data-id]').forEach(b => { b.onclick = () => { if (b.getAttribute('aria-pressed') !== 'true') openRec(b.dataset.id); }; });
+  chipsNow.said = '';
+}
+/* the chips' figures at the clock */
+function chipsNow() {
+  if (!D) return;
+  for (const b of $('seats').children) {
+    const i = D.seats.indexOf(+b.dataset.seat), e = i < 0 ? null : Econ.row(D.frames, T, i), set = (k, v) => { const el = b.querySelector(`[data-v="${k}"]`); if (el) el.textContent = v; };
+    if (!e) { set('mi', '–'); set('ei', '–'); set('ms', 'not read'); set('es', ''); continue; }
+    set('mi', Econ.rate(e.mi)); set('ei', Econ.rate(e.ei));
+    set('ms', `${Econ.amount(e.ms)} / ${Econ.amount(e.mx)}`); set('es', `${Econ.amount(e.es)} / ${Econ.amount(e.ex)}`);
+    b.querySelector('[data-v="mf"]').style.width = `${100 * Econ.frac(e.ms, e.mx)}%`; b.querySelector('[data-v="ef"]').style.width = `${100 * Econ.frac(e.es, e.ex)}%`;
+  }
 }
 function select(k) { SEL = SEL === k ? -1 : k; R.still = null; setT(T); }
 function step(dir) {
@@ -1147,11 +1237,13 @@ function gist() {
 /* what the ground's layers are drawn from, and what could not be read: said under the map */
 function groundNote() {
   const G = D.G, pic = D.picture, out = [];
-  if (pic) out.push(`The map is maps/${D.map}.tnt from ${pic.from === 'loose' ? 'the game directory' : pic.from}, as the recording's game opened it: one image of ${pic.w} × ${pic.h} px, ${(pic.px[0] / pic.w).toFixed(1)} world px an image px. It is the game's view: a point of the ground at height h stands h/2 px higher, and every marker, the grid and the held ground are lifted the same way, from the recording's heights${G && G.hstep > 1 ? ` (a value every ${G.hstep} cells)` : ''}. A unit over water stands at the sea's level unless its type neither floats nor flies; an aircraft is drawn at the ground under it.` + (pic.archives.length ? ` Archives not as the recording lists them: ${pic.archives.join('; ')}.` : ''));
+  if (pic) out.push(`The map is maps/${D.map}.tnt from ${pic.from === 'loose' ? 'the game directory' : pic.from}, as the recording's game opened it: one image of ${pic.w} × ${pic.h} px, ${(pic.px[0] / pic.w).toFixed(1)} world px an image px. It is the game's view: a point of the ground at height h stands h/2 px higher, and every marker and the held ground are lifted the same way, from the recording's heights${G && G.hstep > 1 ? ` (a value every ${G.hstep} cells)` : ''}. A unit over water stands at the sea's level unless its type neither floats nor flies; an aircraft is drawn at the ground under it.` + (pic.archives.length ? ` Archives not as the recording lists them: ${pic.archives.join('; ')}.` : ''));
   if (G) { const m = G.metal, above = m.base >= m.max ? 0 : G.mb.reduce((a, v) => a + (v > m.base), 0);
     out.push(`Metal is the engine's own value of each 16-px cell, exact, read from the recording's grid at its first sample (tick ${fmt(G.at)}): ` + (m.base >= m.max ? `every cell holds ${m.max}, a metal map.` : `the ground holds ${m.base}, and ${fmt(above)} cells stand above it, up to ${m.max}.`));
     const made = G.lives.filter(l => !G.defs[l[1]]).length;
-    out.push(`Features are the recording's grid at each sample, so one made and gone between two samples is not seen: ${fmt(G.lives.length)} over the game, ${fmt(made)} of them of defs past the map file's table (made in play: a wreck, or one the game added), which have no name here. ` + (G.named ? `Names, footprints and what a reclaim gives are the map file's ${G.named} defs' sections in the recording's archives.` : 'No map file\'s table: no feature has a name, and each is drawn as one made in play.')); }
+    const named = Object.keys(G.made || {}).length;
+    out.push(`Features are the recording's grid at each sample, so one made and gone between two samples is not seen: ${fmt(G.lives.length)} over the game, ${fmt(made)} of them of defs neither the map file's table nor a death names. ` + (G.named ? `Names, footprints and what a reclaim gives are the map file's ${G.named} defs' sections in the recording's archives` + (named ? `, and ${plural(named, 'def')} loaded in play (a wreck, a heap, a crushed rock) is named by the deaths that leave it: the corpse of a unit gone just before it appears where that unit stood, or what a named feature leaves where it went` : '') + '.' : 'No map file\'s table: no feature has a name, and each is drawn as one made in play.')
+      + (G.sprites ? ` A feature is drawn in its own art, the first frame of its sequence in anims/, its hotspot on its anchor as the engine draws it, its shadow at half strength; a wreck as its 3D model where it is ${MODEL_PX} px across or more.` : ' The features\' art was not read: each is a mark of what it is.')); }
   out.push(Object.keys(D.kinds || {}).length ? "An extractor is a type whose FBI in the recording's archives extracts metal." : 'Extractors are not told from other buildings here: the types have no facts.');
   $('groundnote').textContent = out.concat(D.said.map(x => x[0].toUpperCase() + x.slice(1) + '.')).join(' ');
 }
@@ -1174,11 +1266,15 @@ function show(d, keep, game, at) {
   const base = (game && game.base) || '';
   if (!game || DN.id !== game.id || DN.base !== base) Object.assign(DN, { id: game ? game.id : null, info: (game && game.dense) || null, base, chunks: new Map(), asked: new Set(), failed: '' });
   GC.key = GC.fkey = ''; paint.t = -1;
+  $('gtitle').textContent = D.map || D.name; if (!APP) $('gsub').textContent = D.name;
+  const sprites = D.G && D.G.sprites;
+  if (sprites && !D._atlas) { const im = new Image(); im.onload = () => { d._atlas = im; if (D === d) { GC.fkey = ''; drawMap(); } };
+    im.onerror = () => { d.said.push(`the features' art is not drawn: ${sprites.file} did not load`); if (D === d) groundNote(); }; im.src = ((game && game.pictures) ?? base) + sprites.file; }
   if (D.picture && !D._img) { const im = new Image(); im.onload = () => { d._img = im; if (D === d) drawMap(); };
     im.onerror = () => { d.said.push(`the map's picture is not drawn: ${d.picture.file} did not load, it stands beside this page`); if (D === d) groundNote(); }; im.src = ((game && game.pictures) ?? base) + D.picture.file; }
   groundNote();
   whose();
-  for (const id of ['recseat', 'warseat']) $(id).innerHTML = sw(whoOf(D.seat)) + esc(seatTitle(D.seat));
+  $('recseat').innerHTML = sw(whoOf(D.seat)) + esc(seatTitle(D.seat));
   $('map').setAttribute('aria-label', `${seatTitle(D.seat)}: its picture of the map at the moment. The wheel zooms about the cursor, a drag pans.`);
   $('side').setAttribute('aria-label', `${seatTitle(D.seat)}: its figures at the moment`);
   const res = D.result || {};
@@ -1203,16 +1299,6 @@ function show(d, keep, game, at) {
 }
 /* THE LIST's entry of a data file's id: {g: its game, s: its seat's row} */
 const entryOf = id => { for (const g of LIST) { const s = g.seats.find(s => s.id === id); if (s) return { g, s }; } return null; };
-/* a button a seat of the game: its player colour, who played it and where it started; a seat with no data file
-   is shown and cannot be picked */
-function seatBar(g, id) {
-  const none = w => w.kind === 'impai' ? 'its thinking is not in this page: thinkview.py was given one --seat' : `no thinking recorded: ${w.kind === 'human' ? 'played by a human' : w.kind === 'ai' ? 'played by another AI' : w.kind === 'net' ? 'played on another machine' : 'who played it could not be read'}`;
-  $('seats').innerHTML = (g.who || []).map(w => { const s = g.seats.find(s => s.seat === w.seat), on = !!s && s.id === id;
-    const where = w.where ? `started ${w.where}` : w.start === null ? 'no start read' : '';
-    return `<button class="btn seat" ${s ? `data-id="${esc(s.id)}" aria-pressed="${on}"` : 'aria-disabled="true"'} title="${esc((s ? on ? 'the seat shown' : `show what seat ${w.seat} was thinking, at the same tick and the same view of the map` : none(w)) + (where ? `; ${where}` : ''))}">`
-      + `${sw(w)}<b>Seat ${w.seat}</b>· ${esc(sideOf(w))} · ${esc(w.by || 'played by ?')}${on ? '<em>SHOWN</em>' : ''}</button>`; }).join('');
-  $('seats').querySelectorAll('[data-id]').forEach(b => { b.onclick = () => { if (b.getAttribute('aria-pressed') !== 'true') openRec(b.dataset.id); }; });
-}
 /* a data file is kept by its address, not its id: two recordings of one name, under two labels, are two games */
 window.thinkviewData = (id, data) => { if (waiting[id]) { waiting[id](data); delete waiting[id]; } };
 function load(id) {
@@ -1227,11 +1313,23 @@ function load(id) {
 }
 /* show a seat's data file; `at`, a tick to stand on. Another seat of the game shown keeps the clock and the view. */
 function openRec(id, at) {
-  $('err').hidden = true;
-  const e = entryOf(id); if (e) { $('pick').value = e.g.id; seatBar(e.g, id); }
-  load(id).then(d => { const game = (e.g.base || '') + e.g.id, keep = !!D && GAME === game; GAME = game; show(d, keep, e.g, at); address(); })
-    .catch(e => { $('err').hidden = false; $('err').textContent = e.message; });
+  showErr('');
+  const e = entryOf(id); if (e) $('pick').value = e.g.id;
+  load(id).then(d => { const game = (e.g.base || '') + e.g.id, keep = !!D && GAME === game; GAME = game; show(d, keep, e.g, at); seatChips(e.g, id); chipsNow(); address(); })
+    .catch(e => showErr(e.message));
 }
+/* a line of what went wrong, where it can be seen: over the map while a game is up, else at the page's top */
+function showErr(text) {
+  for (const id of ['err', 'verr']) $(id).hidden = true;
+  if (!text) return; const el = $(!$('viewer').hidden ? 'verr' : 'err'); el.hidden = false; el.textContent = text;
+}
+/* the game's map up (the window is the map), or the page under it (the library, a build's progress) */
+function viewing(on) {
+  $('viewer').hidden = !on; document.body.classList.toggle('viewing', on);
+  for (const id of ['library', 'building']) if (on) $(id).hidden = true;
+  if (!on) tipHide();
+}
+const tipHide = () => { $('tip').hidden = true; };
 /* THE ADDRESS names what is shown, so a link can be pasted into a note: the export's `#<data file's id>`; the
    app's `#l=<label>` or `#i=<instance>`, `&r=<recording>&s=<seat>&t=<tick>`. */
 function address() {
@@ -1268,29 +1366,29 @@ function drawLibrary() {
 function showLibrary() {
   if (D) play(false);
   LIB.want++; clearTimeout(LIB.timer); LIB.shown = '';
-  $('viewer').hidden = $('building').hidden = $('backwrap').hidden = true; $('library').hidden = false; $('err').hidden = true;
+  viewing(false); $('building').hidden = true; $('library').hidden = false; showErr('');
   $('lede').textContent = 'The recordings kept in the library, a group a label, and the games played, a group an instance. Opening one builds its page, once.';
   document.title = 'ImpAI Thought Viewer';
   const draw = () => { drawLibrary(); scrollTo(0, LIB.y); };
   if (LIB.data) draw(); else $('groups').innerHTML = '<p class="muted">Reading the library…</p>';
   fetch('api/library').then(r => r.json()).then(d => { LIB.data = d; if (!$('library').hidden) draw(); })
-    .catch(e => { $('err').hidden = false; $('err').textContent = `The library could not be read: ${e.message}`; });
+    .catch(e => showErr(`The library could not be read: ${e.message}`));
 }
 /* open a recording of the library: ask the server for its build, show how far it is, then show the game */
 function openGame(kind, group, name, seat, tick) {
   const token = ++LIB.want, key = [kind, group, name].join('\n'); clearTimeout(LIB.timer);
   if (LIB.shown === key && D) { const e = LIST[0], s = e && (e.seats.find(s => String(s.seat) === String(seat)) || e.seats.find(s => s.seat === D.seat));
-    $('library').hidden = $('building').hidden = true; $('viewer').hidden = $('backwrap').hidden = false; redraw();
+    viewing(true); redraw();
     if (s && s.seat !== D.seat) openRec(s.id, tick == null ? undefined : +tick); else if (tick != null) setT(+tick); return; }
   if (!$('library').hidden) LIB.y = scrollY;
   if (D) play(false);
-  $('library').hidden = $('viewer').hidden = true; $('building').hidden = $('backwrap').hidden = false; $('err').hidden = true; $('buildagain').hidden = true;
+  viewing(false); $('library').hidden = true; $('building').hidden = false; showErr(''); $('buildagain').hidden = true;
   $('buildname').textContent = name; $('buildwhat').textContent = 'Asking for it…'; $('buildbar').removeAttribute('value'); scrollTo(0, 0);
   const ask = again => fetch(`api/open?k=${kind}&g=${encodeURIComponent(group)}&r=${encodeURIComponent(name)}${again ? '&again=1' : ''}`).then(r => r.json()).then(st => {
     if (token !== LIB.want) return;
     if (st.state === 'ready') { const g = Object.assign(st.game, { app: { kind, group, name } }); LIST = [g]; LIB.shown = key; GAME = null;
-      $('building').hidden = true; $('viewer').hidden = false; document.title = `${g.map} · ${group} · ImpAI Thought Viewer`;
-      $('lede').textContent = `${kind === 'label' ? group : 'played · ' + group} · ${name}`;
+      viewing(true); document.title = `${g.map} · ${group} · ImpAI Thought Viewer`;
+      $('gsub').textContent = `${kind === 'label' ? group : 'played · ' + group} · ${name}`;
       openRec((g.seats.find(s => String(s.seat) === String(seat)) || g.seats[0]).id, tick == null ? undefined : +tick); }
     else if (st.state === 'failed') { $('buildwhat').textContent = `It could not be built: ${st.error}`; $('buildbar').value = 0; $('buildagain').hidden = false; $('buildagain').onclick = () => { $('buildagain').hidden = true; ask(true); }; }
     else { $('buildwhat').textContent = (st.state === 'queued' ? (st.ahead ? `Waiting: ${plural(st.ahead, 'build')} before it` : 'About to begin') : st.what || 'Building') + (st.frac != null ? ` — ${Math.round(st.frac * 100)} %` : '');
@@ -1322,9 +1420,10 @@ function route() {
     + '<span>3D models: where a unit is 10 px across or more, its model in its heading, team faces in its player colour, a frame faded, an own mobile unit with a dot of its job\'s colour</span>'
     + '<span><i class="sw" style="background:var(--fg)"></i>own structure</span><span><i class="sw" style="background:var(--j-build);border-radius:50%"></i>builder, with its site</span><span><i class="sw" style="background:var(--held);opacity:.4"></i>held ground</span>'
     + '<span><i class="sw" style="background:transparent;border:1.6px solid var(--mex);box-shadow:inset 0 0 0 2px var(--panel), inset 0 0 0 5px var(--mex)"></i>extractor: own solid, the truth hollow, a known enemy\'s boxed</span>'
-    + '<span><i class="sw" style="background:var(--metal);opacity:.7"></i>metal: the recording\'s grid, exact</span>'
-    + '<span><i class="sw" style="background:var(--f-energy);border-radius:50%"></i>feature: reclaims for energy</span><span><i class="sw" style="background:var(--f-metal)"></i>reclaims for metal</span><span><i class="sw" style="background:var(--f-block)"></i>blocks building</span><span><i class="sw ring" style="border-color:var(--f-vent)"></i>vent</span><span style="color:var(--f-metal)">✕ made in play (a wreck)</span><span>features: the recording\'s grid, sampled; names from the map file</span>';
-  const names = { map: 'the map', grid: 'grid', metal: 'metal', features: 'features', truth: 'the truth underneath', models: '3D models', held: 'held ground', jobs: 'builders\' sites', trails: 'squads\' trails', labels: 'labels' };
+    + '<span><i class="sw" style="background:var(--metal);opacity:.7"></i>metal values (off by default): the recording\'s grid, exact</span>'
+    + '<span>features -- metal patches, rocks, trees, ruins, wrecks -- in the game\'s own art and 3D models, read from the recording\'s archives; where none was read: <i class="sw" style="background:var(--f-energy);border-radius:50%"></i>reclaims for energy <i class="sw" style="background:var(--f-metal)"></i>for metal <i class="sw" style="background:var(--f-block)"></i>blocks building <i class="sw ring" style="border-color:var(--f-vent)"></i>vent <span style="color:var(--f-metal)">✕</span> made in play</span>'
+    + '<span>the chips: a seat\'s metal (M) and energy (E) income a second, and each store against its storage, at the sample at or before the clock</span>';
+  const names = { map: 'the map', metal: 'metal values', features: 'features', truth: 'the truth underneath', models: '3D models', held: 'held ground', jobs: 'builders\' sites', trails: 'squads\' trails', labels: 'labels' };
   for (const k of Object.keys(LAYERS)) { const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" id="layer-${k}" ${LAYERS[k] ? 'checked' : ''}> ${names[k]}`; l.firstChild.onchange = e => { LAYERS[k] = e.target.checked; if (D) drawMap(); }; $('layers').append(l); }
   $('speed').onchange = e => e.target.blur();          // the space bar is play and pause again
   $('prev').onclick = () => { play(false); step(-1); }; $('next').onclick = () => { play(false); step(1); };
@@ -1359,10 +1458,10 @@ function route() {
     if (!best && r) text = `sq[${r.k}]: click to ${SEL === r.k ? 'let go of' : 'pick'} its lane`;
     if (!text) { let ft = null; for (const m of MAP.feats) { const d = Math.hypot(m[0] - x, m[1] - y); if (d < 8 && (!ft || d < ft.d)) ft = { m, d }; }
       const gr = groundAt(x, y).text;
-      if (ft) { const [, , l, k] = ft.m; text = `${k.name}${k.says ? ` (${k.says})` : ''}: ${FEATSAYS[k.kind]}${k.metal || k.energy ? `, metal ${k.metal}, energy ${k.energy}` : ''}; ${l[2] ? `first seen at the sample of tick ${fmt(l[2])}` : 'there at the first sample'}; ${gr}`; }
+      if (ft) { const [, , l, k] = ft.m; text = `${k.name}${k.says ? ` (${k.says})` : ''}: ${FEATSAYS[k.kind]}${k.metal || k.energy ? `, metal ${k.metal}, energy ${k.energy}` : ''}${k.made ? '; made in play, named by the deaths that leave it' : ''}; ${l[2] ? `first seen at the sample of tick ${fmt(l[2])}` : 'there at the first sample'}; ${gr}`; }
       else text = gr; }
     const whose = best && best.h[3] != null && best.h[3] >= 0 ? sw(whoOf(best.h[3])) : '';
-    tip.hidden = false; tip.innerHTML = whose + esc(text); const off = map.offsetLeft; tip.style.left = Math.max(2, Math.min(off + x + 14, $('mapwrap').clientWidth - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(2, y - tip.offsetHeight - 8) + 'px'; };
+    tip.hidden = false; tip.innerHTML = whose + esc(text); tip.style.left = Math.max(2, Math.min(x + 14, $('mapwrap').clientWidth - tip.offsetWidth - 4)) + 'px'; tip.style.top = Math.max(2, y - tip.offsetHeight - 8) + 'px'; };
   const touches = new Map(); let drag = null, raf = 0;
   const later = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (D) drawMap(); }); };
   map.addEventListener('pointerdown', e => { if (!D) return; const [x, y] = mpos(e); touches.set(e.pointerId, [x, y]); try { map.setPointerCapture(e.pointerId); } catch (err) { /* a pointer already gone */ }
@@ -1371,32 +1470,35 @@ function route() {
     if (touches.has(e.pointerId) && touches.size === 2) {     // a pinch: the spread zooms about the fingers' middle, which the map follows
       const [a0, b0] = [...touches.values()]; touches.set(e.pointerId, [x, y]); const [a1, b1] = [...touches.values()];
       const m0 = [(a0[0] + b0[0]) / 2, (a0[1] + b0[1]) / 2], m1 = [(a1[0] + b1[0]) / 2, (a1[1] + b1[1]) / 2];
-      V = View.pan(View.zoomAt(V, Math.hypot(a1[0] - b1[0], a1[1] - b1[1]) / Math.max(1, Math.hypot(a0[0] - b0[0], a0[1] - b0[1])), m0[0], m0[1], pw, ph, w, h), m1[0] - m0[0], m1[1] - m0[1], pw, ph, w);
+      V = View.pan(View.zoomAt(V, Math.hypot(a1[0] - b1[0], a1[1] - b1[1]) / Math.max(1, Math.hypot(a0[0] - b0[0], a0[1] - b0[1])), m0[0], m0[1], pw, ph, w, h), m1[0] - m0[0], m1[1] - m0[1], pw, ph, w, h);
       tip.hidden = true; later(); return; }
     if (drag && !drag.pinch && touches.has(e.pointerId)) { const dx = x - drag.x, dy = y - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) > DRAG_PX) drag.moved = true;
-      if (drag.moved) { V = View.pan(drag.v, dx, dy, pw, ph, w); map.style.cursor = 'grabbing'; tip.hidden = true; later(); return; } }
+      if (drag.moved) { V = View.pan(drag.v, dx, dy, pw, ph, w, h); map.style.cursor = 'grabbing'; tip.hidden = true; later(); return; } }
     hover(x, y); });
   const up = e => { if (!touches.has(e.pointerId)) return; touches.delete(e.pointerId); const was = drag; if (!touches.size) { drag = null; map.style.cursor = ''; }
     if (!D || !was || was.moved || e.type !== 'pointerup') return; const [x, y] = mpos(e), r = ring(x, y); if (r) select(r.k); else if (SEL >= 0) select(SEL); };
   map.addEventListener('pointerup', up); map.addEventListener('pointercancel', up);
   map.addEventListener('pointerleave', () => { tip.hidden = true; });
-  // zooming out of the fitted map is the page's scroll, so the wheel is taken only while it has something to do here
-  map.addEventListener('wheel', e => { if (!D || (e.deltaY > 0 && V.k <= 1.0005)) return; e.preventDefault(); const [x, y] = mpos(e);
+  map.addEventListener('wheel', e => { if (!D) return; e.preventDefault(); const [x, y] = mpos(e);
     zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? .05 : e.ctrlKey ? .01 : .0016)), x, y); hover(x, y); }, { passive: false });
   $('zin').onclick = () => zoomBy(1.5); $('zout').onclick = () => zoomBy(1 / 1.5); $('zfit').onclick = fit;
   document.addEventListener('keydown', e => { if (!D || $('viewer').hidden || e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
     if (e.key === 'ArrowRight') { e.preventDefault(); play(false); step(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); play(false); step(-1); }
     else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); play(!playing); }
+    else if (e.key === 'Escape' && !$('drawer').hidden) drawer(false); else if (e.key === 'd') drawer($('drawer').hidden);
     else if (e.key === '+' || e.key === '=') zoomBy(1.5); else if (e.key === '-' || e.key === '_') zoomBy(1 / 1.5); else if (e.key === '0') fit(); });
   let rs = 0; window.addEventListener('resize', () => { clearTimeout(rs); rs = setTimeout(redraw, 80); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
   new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(redraw);
-  if (APP) { $('pickwrap').hidden = true; $('viewer').hidden = true;
+  try { if (localStorage.getItem('thinkview.drawer')) drawer(true); } catch (e) { /* no storage: the drawer starts closed */ }
+  $('drawerbtn').onclick = () => drawer($('drawer').hidden); $('drawerclose').onclick = () => drawer(false);
+  if (APP) { $('pickwrap').hidden = true; $('back').hidden = false; viewing(false);
     $('filter').oninput = drawLibrary; $('refresh').onclick = () => { LIB.y = scrollY; showLibrary(); };
     window.addEventListener('hashchange', route); route(); return; }
-  if (!LIST.length) { $('err').hidden = false; $('err').textContent = 'This page lists no recording: thinkview.py writes the list in.'; return; }
+  if (!LIST.length) { showErr('This page lists no recording: thinkview.py writes the list in.'); return; }
+  viewing(true);
   const want = decodeURIComponent(location.hash.slice(1));
   openRec(entryOf(want) ? want : (LIST.find(g => g.id === want) || LIST[0]).seats[0].id);
 })();

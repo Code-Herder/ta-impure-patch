@@ -82,8 +82,6 @@ def unit_model(src, name: str, bank: Bank, ta3do, pal):
         fbi, _w = src.open(f"units/{name}.fbi")
         keys = src.tavfs.tascene.parse_tdf(fbi.decode("latin-1")).get("unitinfo") or {}
         obj = str(keys.get("objectname") or name).strip() or name
-        blob, _w = src.open(f"objects3d/{obj}.3do")
-        root = ta3do.parse_3do(blob)
     except Exception:                                           # noqa: BLE001
         return None
     try:
@@ -91,6 +89,17 @@ def unit_model(src, name: str, bank: Bank, ta3do, pal):
         hidden = {h.lower() for h in ta3do.hidden_at_create(cob)}
     except Exception:                                           # noqa: BLE001
         hidden = set()
+    return object_model(src, obj, bank, ta3do, pal, hidden)
+
+
+def object_model(src, obj: str, bank: Bank, ta3do, pal, hidden=frozenset()):
+    """The entry of `objects3d/<obj>.3do` with the pieces `hidden` left out, or None when the archives do not give
+    it: a unit's model, or a 3DO feature's (a wreck, a heap: its section's `object`)."""
+    try:
+        blob, _w = src.open(f"objects3d/{obj}.3do")
+        root = ta3do.parse_3do(blob)
+    except Exception:                                           # noqa: BLE001
+        return None
     verts, faces, colours, index = [], [], [], {}
     r2 = 0.0
 
@@ -135,8 +144,10 @@ def unit_model(src, name: str, bank: Bank, ta3do, pal):
     return {"v": verts, "f": faces, "c": colours, "r": round(r2 ** 0.5, 1)}
 
 
-def models(src, names: dict) -> dict:
-    """{type index as text: its entry} of the types `names` ({index: UnitName}) the archives give a model for."""
+def models(src, names: dict, objects=None) -> dict:
+    """{type index as text: its entry} of the types `names` ({index: UnitName}) the archives give a model for, and
+    {"f" + a feature's lowercase name: its entry} of `objects` ({feature's lowercase name: its `object`}), the 3DO
+    features."""
     import thinkmap
     ta3do = src.tavfs.ta3do
     try:
@@ -150,6 +161,10 @@ def models(src, names: dict) -> dict:
         m = unit_model(src, name, bank, ta3do, pal)
         if m:
             out[str(i)] = m
+    for name, obj in (objects or {}).items():
+        m = object_model(src, obj, bank, ta3do, pal)
+        if m:
+            out["f" + name] = m
     return out
 
 
