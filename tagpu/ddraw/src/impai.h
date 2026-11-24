@@ -461,9 +461,9 @@ typedef struct IMPAI_FMEM {
 } IMPAI_FMEM;
 
 /* One seat's standing state between decisions. */
-/* the opening's far patch lies within FAR_PATCH_K x comm_r of the anchor (impai_build.c, THE OPENING'S FAR PATCH),
-   the one commander site past comm_r, and the military's leash allows the commander as far before the first
-   factory (impai_mil.c, THE LEASH) */
+/* the commander's extractors past comm_r lie within FAR_PATCH_K x comm_r of the anchor (impai_build.c, THE
+   OPENING'S FAR PATCH and THE COMMANDER WALKS OUT), and the military's leash allows it as far (impai_mil.c, THE
+   LEASH) */
 #define FAR_PATCH_K 2
 
 typedef struct IMPAI_BRAIN {
@@ -487,8 +487,7 @@ typedef struct IMPAI_BRAIN {
     uint8_t    nway;
     uint8_t    nwfail, wfail_next;
     uint8_t    opened;          /* 1 once a census has counted a factory of the seat's, frames included: the
-                                   opening is over for the level (impai_build.c, THE OPENING'S FAR PATCH),
-                                   whose commander may walk FAR_PATCH_K x comm_r from the anchor           */
+                                   opening is over for the level (impai_build.c, THE OPENING'S FAR PATCH)  */
     uint8_t    root_turn;       /* THE FACTORIES' TURN (impai_brain.c, root_cap_of): 1 when the next decision
                                    of one command whose idle factories want a root gives it to them        */
     uint8_t    open_e_refused;  /* 1 once a walk of THE OPENING'S ENERGY (impai_econ.c) ordered nothing: the
@@ -521,6 +520,9 @@ typedef struct IMPAI_BRAIN {
     uint8_t    held[IMPAI_GRID_MAX * IMPAI_GRID_MAX / 8];  /* THE HELD GROUND (impai_build.c): bit gx & 7 of byte
                                    (gz IMPAI_GRID_MAX + gx) >> 3 is 1 while 256-px cell (gx, gz) is held, as the
                                    seat's last decision judged it; all 0 at the level's start                */
+    float      m_mark;          /* THE FLOAT (impai_brain.c, economy): the metal store at its last read,  */
+    uint32_t   m_mark_t;        /* that read's GameTime, 0 before the level's first, and                  */
+    uint8_t    m_climb;         /* 1 when that read found the store higher than the read before          */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&

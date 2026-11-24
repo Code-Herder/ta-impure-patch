@@ -1984,11 +1984,14 @@ static void check_far_patch(void)
     CHECK(!mex_orders(), "nor one past the job_timeout walk: %d extractor orders", mex_orders());
     far_patch_world(1, 0);
     CHECK(decide(&out) == 0, "decide");
-    CHECK(!mex_orders(), "with a factory standing it keeps to comm_r: %d extractor orders", mex_orders());
+    CHECK(mex_orders() == 1 && count_unit(1, -1) >= 1,
+          "THE COMMANDER WALKS OUT: with a factory standing it takes a far patch: %d extractor orders", mex_orders());
     s_w.unit[2].live = 0;
+    s_w.unit[1].n = 0;
+    impai_job_end(&s_job[1]);
     s_w.gametime += 15;
     CHECK(decide(&out) == 0, "decide");
-    CHECK(s_st.opened && !mex_orders(), "nor after the seat lost it: %d extractor orders", mex_orders());
+    CHECK(s_st.opened && mex_orders() == 2, "and after the seat lost it: %d extractor orders", mex_orders());
     far_patch_world(0, 1);
     CHECK(decide(&out) == 0, "decide");
     CHECK(!mex_orders(), "with open_mex extractors counted it keeps to comm_r: %d extractor orders", mex_orders());
@@ -4228,6 +4231,43 @@ static void check_stall_reclaimers(void)
     s_nspots = NPATCH;
 }
 
+static int reclaim_job_of(int slot)
+{
+    return s_job[slot].kind == IMPAI_JOB_RECLAIM || s_job[slot].kind == IMPAI_JOB_RECLAIM_GO;
+}
+
+/* NO RECLAIM ON A FULL STORE (impai_build.c, THE RECLAIM): the stall's reclaim world, two features in reach, the
+   metal store at 50 of 1 000 so both builders are short of metal. With the energy store at 500 both reclaim; at
+   900 (the line, IMPAI_STORE_FULL of 1 000) and at 1 000 neither does. THE RECLAIM'S CHECK, FULL: the two reclaims
+   under way and the energy store at 950 at the next decision, both jobs end and no reclaim is ordered. */
+static void check_reclaim_full(void)
+{
+    static const float E[3] = { 500.0f, 900.0f, 1000.0f };
+    IMPAI_BRAIN_OUT out;
+    int k;
+    for (k = 0; k < 3; k++) {
+        reclaim_world(1);
+        s_w.econ[0].energy = E[k];
+        feat_add(22, 22, 2, 2, 20);
+        feat_add(30, 30, 2, 2, 300);
+        CHECK(decide(&out) == 0, "decide");
+        printf("reclaim on a full store, energy %.0f: reclaims %d, jobs %u %u\n", E[k], reclaim_orders(0), s_job[1].kind,
+               s_job[2].kind);
+        CHECK(reclaim_orders(0) == (k ? 0 : 2), "energy %.0f of 1 000: %d reclaim orders", E[k], reclaim_orders(0));
+        if (!k) {
+            s_w.econ[0].energy = 950.0f;
+            s_w.gametime = 915;
+            CHECK(decide(&out) == 0, "decide");
+            printf("reclaim on a full store, filled under way: reclaims %d, jobs %u %u\n", reclaim_orders(0),
+                   s_job[1].kind, s_job[2].kind);
+            CHECK(reclaim_orders(0) == 2 && !reclaim_job_of(1) && !reclaim_job_of(2),
+                  "the store filled under way: both reclaim jobs end, no reclaim ordered");
+        }
+    }
+    s_spots = PATCHES;
+    s_nspots = NPATCH;
+}
+
 /* THE STALL TAKES THE RECLAIMERS in the opening (impai_econ.c): the yield is the ladder's, never a reclaimer's.
    The opening's world with one extractor, open_energy wind generators, no patch and a metal store running short:
    at 900, before open_t, the plant is not wanted and the commander goes to reclaim. At 1 900, past open_t, the
@@ -4251,6 +4291,7 @@ static void check_stall_yield_reclaimer(void)
         s_w.econ[0].metal = 50.0f;
         s_w.econ[0].metal_in = 1.0f;
         s_w.econ[0].metal_out = 6.0f;
+        s_w.econ[0].energy = 500.0f;        /* below NO RECLAIM ON A FULL STORE's line */
         feat_add(22, 22, 2, 2, 20);
         CHECK(decide(&out) == 0, "decide");
         ordered = s_job[1].kind == IMPAI_JOB_RECLAIM;
@@ -7035,8 +7076,8 @@ static uint32_t from_anchor(int32_t x, int32_t z)
      commander's approach alone, it flees; 904 px off it stays; seen 544 px east with
      an own structure 960 px north, the farthest, and the anchor and a structure west, safe: it flees west (THE
      FLIGHT OPENS THE GAP);
-   - THE LEASH: 1 696 px from the anchor once the seat has had a factory, past 1 024 + 512: home to the anchor;
-     before it, inside 2 048 + 512: no move.
+   - THE LEASH, FAR_PATCH_K x comm_r + LEASH_PAD_PX = 2 560 px, with a factory had: 1 696 px from the anchor, no
+     move; 2 720 px, home to the anchor.
    And every level's rally point lies within comm_r of the anchor. */
 static void check_mil_commander(void)
 {
@@ -7150,10 +7191,10 @@ static void check_mil_commander(void)
     for (far = 0; far <= 1; far++) {
         mil_world();
         armcom();
-        s_st.opened = (uint8_t)!far;
-        own(1, T_COM, 126, 20);
-        moved = com_case(far ? "1 696 px out before a factory" : "1 696 px out", &o, &x, &z);
-        if (far) CHECK(!moved && !o.leash, "the leash before a factory");
+        s_st.opened = 1;
+        own(1, T_COM, far ? 190 : 126, 20);
+        moved = com_case(far ? "2 720 px out" : "1 696 px out", &o, &x, &z);
+        if (!far) CHECK(!moved && !o.leash, "the leash: FAR_PATCH_K x comm_r + LEASH_PAD_PX, with a factory too");
         else CHECK(moved && o.leash == 1 && x == 328 && z == 328 && s_mil.safe_until == (uint32_t)s_w.gametime + 300,
                    "the leash brings the commander to the anchor and holds the window");
     }
@@ -10849,8 +10890,7 @@ static void check_dry_hunt(void)
         CHECK(s_mil.dry && !s_mil.sea_t && s_mil.land_t == 1u, "(n) every cell the land army reaches stood in: dry");
     }
     /* (i) THE LEASH in a dry hunt: the commander 1 696 px out on the strait world's west bank, its land stamp long
-       past -- past comm_r + LEASH_PAD_PX, within FAR_PATCH_K x comm_r + LEASH_PAD_PX: not leashed while dry, and
-       leashed again once a land enemy is seen */
+       past -- within FAR_PATCH_K x comm_r + LEASH_PAD_PX: not leashed while dry, nor once a land enemy is seen */
     {
         int32_t x, z;
         int moved;
@@ -10867,7 +10907,7 @@ static void check_dry_hunt(void)
         enemy(1300, T_MEX, 100, 100, IMPAI_LOS, 1);
         s_w.gametime += 15;
         moved = com_case("(i) a land enemy seen again", &o, &x, &z);
-        CHECK(!s_mil.dry && moved && o.leash == 1, "(i) the dry hunt over: leashed at comm_r");
+        CHECK(!s_mil.dry && !moved && !o.leash, "(i) the dry hunt over: the same leash");
     }
     s_mil_reach = NULL;
 }
@@ -12415,6 +12455,7 @@ static void check_short_after_techup(void)
         s_w.econ[0].metal = done == 2 ? 900 : 500;
         s_w.econ[0].metal_in = tech_m / 2;
         s_w.econ[0].metal_out = 1;
+        s_w.econ[0].energy = 500;           /* below NO RECLAIM ON A FULL STORE's line */
         s_w.econ[0].energy_in = 1;
         s_w.econ[0].energy_out = 0;
         unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
@@ -12447,6 +12488,7 @@ static void check_short_after_techup(void)
             s_w.econ[0].metal = 250;
             s_w.econ[0].metal_in = tech_m / 2;
             s_w.econ[0].metal_out = tech_m;
+            s_w.econ[0].energy = 500;
             s_w.econ[0].energy_in = 1;
             s_w.econ[0].energy_out = 0;
             unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
@@ -13291,24 +13333,68 @@ static void check_surplus_plants(void)
     s_milp = NULL;
 }
 
+/* THE FLOAT (impai_brain.c, economy): the surplus world's end state -- three factories, every one busy, each asking 5
+   metal a pass -- outside a surplus, the store at 700 of 1 000. The store read IMPAI_FLOAT_T before:
+   (a) 600, so it climbs above half: a further plant, past factory_max;
+   (b) 800, so it falls: none;
+   (c) the store at 450 and 400 before, climbing below half: none;
+   (d) no read before (the level's first): none;
+   (e) as (a) with one factory idle: a further plant still (not gated on an idle factory). */
+static void check_float_plants(void)
+{
+    static const char* const NAME[5] = { "climbing above half", "falling", "climbing below half", "the first read",
+                                         "climbing, a factory idle" };
+    IMPAI_BRAIN_OUT out;
+    int c, from, lab, alab, avp, hp;
+    for (c = 0; c < 5; c++) {
+        techup_world();
+        s_w.gametime = 6000;
+        s_w.econ[0].metal = c == 2 ? 450.0f : 700.0f;
+        s_w.econ[0].metal_out = 15.0f;
+        s_st.m_mark = c == 1 ? 800.0f : c == 2 ? 400.0f : 600.0f;
+        s_st.m_mark_t = c == 3 ? 0 : (uint32_t)s_w.gametime - IMPAI_FLOAT_T;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        unit_add(&s_w, 11, T_FACTORY, 40, 35, 1);
+        unit_add(&s_w, 12, U_ALAB, 50, 30, 1);
+        factory_busy(10, U_ZEUS, 5.0f, 10.0f);
+        factory_busy(11, U_ZEUS, 5.0f, 10.0f);
+        if (c != 4) factory_busy(12, U_ZEUS, 5.0f, 10.0f);
+        from = s_w.nlog;
+        CHECK(decide(&out) == 0, "decide: %s", NAME[c]);
+        lab = builds_of(from, T_FACTORY, NULL, NULL);
+        alab = builds_of(from, U_ALAB, NULL, NULL);
+        avp = builds_of(from, U_AVP, NULL, NULL);
+        hp = builds_of(from, U_HP, NULL, NULL);
+        printf("the float, %s: lab=%d alab=%d avp=%d hp=%d climb=%u mark %.0f at %u\n", NAME[c], lab, alab, avp, hp,
+               s_st.m_climb, s_st.m_mark, s_st.m_mark_t);
+        CHECK(s_st.m_climb == (c == 0 || c == 2 || c == 4) && s_st.m_mark_t == (uint32_t)s_w.gametime,
+              "%s: the read", NAME[c]);
+        if (c == 0 || c == 4) CHECK(lab + alab + avp + hp == 1 && out.plant, "%s: one further plant", NAME[c]);
+        else CHECK(!lab && !alab && !avp && !hp && !out.plant, "%s: no plant", NAME[c]);
+    }
+    s_milp = NULL;
+}
+
 /* ENERGY THE LIMIT (impai_brain.c, THE PLANT'S PRICE; impai_econ.c, energy_target): the end state of the tech-up
    world at an income of 12, its three factories each asking 3 metal (the seat 9), the energy 120 made against 100
    asked -- above the ladder's own target, 1.1 x 100 and 8 x 12. With each factory asking 10 energy the plant pays,
    and is ordered; asking 30, the plant is 10 a pass short, so no plant and one energy building; outside a surplus
    neither, the extractors back. THE FLOWS' LAG: asking 30 beside an onoffable maker of 60 switched on since the
    pass -- active, its ledger asking nothing --: its 60 is added to the energy asked as it is to the makers' cost
-   added back, the room 20 still: no plant. */
+   added back, the room 20 still: no plant. Each with the energy store at 500 of 1 000; asking 30 with the store
+   at 900, a full store holds the term: the plant. */
 static void check_surplus_energy(void)
 {
-    static const char* const NAME[4] = { "energy pays", "energy the limit", "no surplus",
-                                         "energy the limit, a maker on since the pass" };
+    static const char* const NAME[5] = { "energy pays", "energy the limit", "no surplus",
+                                         "energy the limit, a maker on since the pass", "energy short, the store full" };
     IMPAI_BRAIN_OUT out;
     int c, from, plants, energy;
-    for (c = 0; c < 4; c++) {
+    for (c = 0; c < 5; c++) {
         const float req_e = c == 0 ? 10.0f : 30.0f;
         techup_world();
         s_w.econ[0].metal_in = 12.0f;
         s_w.econ[0].metal_out = 9.0f;
+        s_w.econ[0].energy = c == 4 ? 900.0f : 500.0f;
         s_w.econ[0].energy_in = 120.0f;
         s_w.econ[0].energy_out = 100.0f;
         if (c == 2) s_w.econ[0].metal = 500.0f;
@@ -13334,12 +13420,13 @@ static void check_surplus_energy(void)
         if (c == 1) CHECK(!plants && energy == 1, "%s: energy first", NAME[c]);
         if (c == 2) CHECK(!plants && !energy, "%s: neither", NAME[c]);
         if (c == 3) CHECK(!plants, "%s: no plant", NAME[c]);
+        if (c == 4) CHECK(plants == 1, "%s: the plant", NAME[c]);
     }
     s_milp = NULL;
 }
 
 /* EVERY PLANT PAST THE FIRST WAITS ON THE ENERGY TERM (impai_brain.c, THE PLANT'S PRICE), below a surplus: the
-   tech-up world with no patch, its store at 500, the energy 120 made against 100 asked. One lab and 12 a pass, the
+   tech-up world with no patch, its stores at 500, the energy 120 made against 100 asked. One lab and 12 a pass, the
    lab asking 3 metal: asking 10 energy, the second lab; asking 30, 10 a pass short -- no plant, and the energy
    rung's target raised to 130 builds one energy building. Two labs at the tech-up's income: asking 10 each, the
    advanced lab; asking 30, none. One lab at 5 a pass, below the second plant's 8, asking 30: no plant's metal, so
@@ -13360,6 +13447,7 @@ static void check_plant_energy(void)
         s_w.econ[0].metal = 500.0f;
         s_w.econ[0].metal_in = c == 4 ? 5.0f : c < 2 ? 12.0f : tech_m + 6.0f;
         s_w.econ[0].metal_out = c < 2 || c == 4 ? 3.0f : 6.0f;
+        s_w.econ[0].energy = 500.0f;
         s_w.econ[0].energy_in = 120.0f;
         s_w.econ[0].energy_out = 100.0f;
         unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
@@ -15050,7 +15138,10 @@ static void check_finish_yards(void)
             (uint32_t)s_w.gametime - (c == 8 ? IMPAI_TG_HOLD + 1u : 0u);
         s_w.econ[0].metal_out = c == 2 ? 28.0f : 15.0f;
         if (c == 3) s_w.econ[0].metal = 700.0f;
-        if (c == 10) s_w.econ[0].energy_out = s_w.econ[0].energy_in - 5.0f;
+        if (c == 10) {
+            s_w.econ[0].energy_out = s_w.econ[0].energy_in - 5.0f;
+            s_w.econ[0].energy = 500.0f;    /* below the full store, which would hold the term */
+        }
         unit_add(&s_w, 5, E_SY, c == 6 ? 64 : fx0, c == 6 ? 60 : fz0, 1);
         if (c != 1) factory_busy(5, E_PT, c == 5 ? 0.0f : 5.0f, 10.0f);
         if (c == 4) unit_add(&s_w, 6, E_SY, fx0, fz0 + 24, 0);
@@ -17535,6 +17626,7 @@ static void check_military(void)
     check_eco_shares();
     check_factory_turn();
     check_stall_reclaimers();
+    check_reclaim_full();
     check_plant_energy();
     check_harvest_lost();
     check_feature_drawn();
@@ -17680,6 +17772,7 @@ int main(void)
     check_frames_once();
     check_hold_wants();
     check_surplus_plants();
+    check_float_plants();
     check_surplus_energy();
     check_makers();
     check_steady_income();

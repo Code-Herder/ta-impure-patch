@@ -5285,10 +5285,9 @@ static int stands(MDEC* d, const SIDEIN* army, const SIDEIN* b, int c, int16_t e
       for 11 000 ticks while 78 constructor frames died on its factory's yard. The second prediction counts
       against predict_max as every prediction does, so a decision with none left flees.
    3. THE LEASH, a bound on where the commander stands, whatever moved it: farther than its reach + LEASH_PAD_PX
-      from the anchor -- the reach comm_r once the seat has had a factory (IMPAI_BRAIN.opened), FAR_PATCH_K x
-      comm_r before, the opening's far patch, and in THE DRY HUNT, THE FINISH AT SEA's sea plant (impai_build.c,
-      sea_radius) -- it moves to the anchor, which holds the window as the flight does. A dry hunt that ends with the
-      commander past comm_r + LEASH_PAD_PX brings it home at the next decision. The engine moves units between decisions
+      from the anchor -- the reach FAR_PATCH_K x comm_r, the farthest site any economy order gives it: THE
+      COMMANDER WALKS OUT's extractors and THE FINISH AT SEA's sea plant (impai_build.c, impai_spot_pick and
+      sea_radius) -- it moves to the anchor, which holds the window as the flight does. The engine moves units between decisions
       (defaults, pushes), so between two decisions the commander passes the leash by at most its speed
       x (look_mil + react). */
 static void commander(MDEC* d)
@@ -5347,7 +5346,7 @@ static void commander(MDEC* d)
             !stands(d, &a, &b, worst, e, gap) && flee(d, d->en[e].x, d->en[e].z, IMPAI_CMD_SAFE_PX) > 0)
             return;
     }
-    reach = (uint32_t)(d->in->brain->opened && !d->st->dry ? 1 : FAR_PATCH_K) * plan->comm_r;
+    reach = (uint32_t)FAR_PATCH_K * plan->comm_r;
     if (dist(d->com_x, d->com_z, d->ax, d->az) > reach + LEASH_PAD_PX && d->acts >= 1 &&
         (r = move_to(d, (uint16_t)d->com, d->com_type, d->com_x, d->com_z, d->ax, d->az)) > 0) {
         d->st->safe_until = d->now + SAFE_TICKS;

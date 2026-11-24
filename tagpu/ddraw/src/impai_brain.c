@@ -862,6 +862,9 @@ static int reclaim_replaced(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_JO
      again, the job ends with no failure, and a builder still on its way is listed idle so that this decision
      gives it its next task. The seat's own payouts are counted where the engine makes them (tagpu_impai.c,
      THE PAYOUT), not here: the feature alone cannot say who took it.
+   - FULL: the feature not seen gone and either store at IMPAI_STORE_FULL of its maximum or more
+     (impai_build.c, NO RECLAIM ON A FULL STORE): the job ends with no failure and no far record and the builder
+     is listed idle, so that this decision gives it its next task, whose order replaces the reclaim's.
    - ARRIVED: a RECLAIM_GO whose feature the draw shows there is ordered to reclaim it
      (impai_reclaim_arrived), the decision's commands permitting; a refusal there is the builder's to avoid.
    - UNSAFE: the commander's feature, shown there, is a point THE COMMANDER'S SAFE DISTANCE refuses
@@ -880,6 +883,11 @@ static void reclaim_check(IMPAI_DEC* d, const IMPAI_UNITREF* b, int idle, IMPAI_
         const int k = impai_fmem_find(st, j->cx, j->cz);
         if (k >= 0) impai_fmem_drop(d, k);
         if (ordered) d->out->rc_gone++;
+        impai_job_end(j);
+        if (!idle && d->nidle < d->in->plan->idle_max && d->nidle < IMPAI_IDLE_CAP) d->idle[d->nidle++] = *b;
+        return;
+    }
+    if (impai_store_full(d)) {
         impai_job_end(j);
         if (!idle && d->nidle < d->in->plan->idle_max && d->nidle < IMPAI_IDLE_CAP) d->idle[d->nidle++] = *b;
         return;
@@ -1596,7 +1604,7 @@ static void economy(IMPAI_DEC* d)
     const float fac = (float)d->count[IMPAI_C_FACTORY];
     const int mex_done = d->done[IMPAI_C_MEX] > 0 ? d->done[IMPAI_C_MEX] : 1;
     const int judged = d->pos.naval >= 0;
-    int plant_pace, plant_metal, plant_reach = 0, reach_need = 0, tech_metal = 0, no_patch, first;
+    int plant_pace, plant_metal, plant_reach = 0, reach_need = 0, tech_metal = 0, no_patch, first, floating;
     unsigned need = 0;              /* THE REASON TRACE: bit k, want k with every gate down (why_read)       */
     /* THE STEADY INCOME: the seat's metal a pass, less what the last pass settled from writers outside it.
        - The economy pass 0x401360 writes a unit's produced metal +0xD4 only with an extractor's ExtractsMetal x
@@ -1689,7 +1697,12 @@ static void economy(IMPAI_DEC* d)
          the energy a pass short, and THE LADDER's energy rule raises its target by it (impai_econ.c), so the
          energy comes first and the plant at a later decision. WHY: on Escalation, whose first products ask about
          3 000 energy each (ARMCK 3 045, ARMCV 3 615), the second plant came on metal alone and was built with the
-         store at 0 (MEASURED 2026-11-15, the economy diagnosis at d665a00a).
+         store at 0 (MEASURED 2026-11-15, the economy diagnosis at d665a00a). AN ENERGY STORE AT IMPAI_STORE_FULL
+         OF ITS MAXIMUM OR MORE HOLDS THE TERM TOO: the economy pass is about to cap it, so the energy is there
+         whatever one pass's flows say -- they swing with the factories' products, and on Painted Desert the
+         rusher's store stood at 1 100 of 1 100 while the flows' term came and went every few decisions and held
+         its second plant from 6 600 to 14 100 (MEASURED 2026-11-24, the float's second try, ca-1 seat 4). A store
+         that drains below the line gives the term back to the flows.
        - Below factory_max the plan's pacing stands: a second plant at factory_per_m of steady income a pass for
          each factory, its energy permitting.
        INVARIANT, a bound: a surplus plant is wanted only while every factory is busy, at least one asking metal,
@@ -1712,7 +1725,7 @@ static void economy(IMPAI_DEC* d)
         const float e_room = e->energy_in - (e->energy_out + d->mk_lag_e) + d->mk_on_e;
         d->over_m = d->surplus && d->price_n > 0 && d->m_steady - e->metal_out >= p_m;
         d->plant_m = d->over_m && d->nfidle == 0 && d->count[IMPAI_C_FACTORY] < IMPAI_IDLE_CAP;
-        d->plant_e = e_room >= p_e;
+        d->plant_e = e_room >= p_e || (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
         d->plant_e_need = p_e - e_room;
     }
     /* plant_metal: the next plant past the first is paid in metal; the energy term waits on it in want_factory.
@@ -1725,8 +1738,36 @@ static void economy(IMPAI_DEC* d)
        commander, busy every decision, wanted the yard from GameTime 11 707 to the end and never ran THE CHOICE,
        which want_sea holds back, nor ordered the yard (MEASURED 2026-11-16, round 3's p:L5 ca-1 with a diagnostic
        build at 1322160c: `naval=1 chose=none sea_site=-`) */
+    /* THE FLOAT, a further plant whenever the plants cannot spend what comes in: the metal store at half its
+       maximum or more and higher than at its read IMPAI_FLOAT_T before, with fewer than IMPAI_IDLE_CAP factories
+       (the census's factory lists' bound), whatever factory_max and the steady income say. The
+       store is the test and not the flows because it sums every pass's income, reclaim payouts included, less
+       every pass's spending, so a store that climbs over IMPAI_FLOAT_T is income the plants standing did not
+       spend; above half it already pays the plant's first frame. The plant still waits on THE ENERGY TERM, the
+       want's gates and one pending plant at a time, and THE CHOICE picks it, so the early game fills with level-1
+       plants while one is the cheapest. A seat floating is never SHORT OF METAL (below): the store pays its next
+       want. The read's first value is no climb, since a level starts with its store set, not earned. WHY: the
+       RUSH seats held one plant for the whole rush while their metal climbed to the cap (MEASURED 2026-11-24,
+       runs/engine-rush-prod1, Painted Desert ca-1 seat 4: 378 of 1 100 at GameTime 5 100, 1 100 at 8 700, want_factory
+       "not needed" throughout). NOT GATED ON AN IDLE FACTORY, as THE METAL TERM is: below a surplus the governor
+       leaves a factory idle by its own rules (THE RUSH, THE ARMY'S ROWS), and a factory between two products is
+       idle at the census in part of the decisions, so the want came and went with it and no idle builder met it
+       (MEASURED 2026-11-24, the rule's first try on Painted Desert ca-1 seat 4: wanted 3 765 of the 13 000 ticks
+       from 5 000, in 28 short spans, the second plant at 14 302). BOUND: one read of the store a decision, one
+       write of three fields each IMPAI_FLOAT_T. */
+    {
+        IMPAI_BRAIN* st = d->in->st;
+        if (d->now - st->m_mark_t >= IMPAI_FLOAT_T) {
+            st->m_climb = (uint8_t)(st->m_mark_t != 0 && e->metal > st->m_mark);
+            st->m_mark = e->metal;
+            st->m_mark_t = d->now;
+        }
+        floating = d->count[IMPAI_C_FACTORY] >= 1 && d->count[IMPAI_C_FACTORY] < IMPAI_IDLE_CAP && st->m_climb &&
+                   e->metal_max > 0.0f && e->metal >= 0.5f * e->metal_max;
+    }
     plant_pace = d->count[IMPAI_C_FACTORY] >= 1 &&
-                 ((d->count[IMPAI_C_FACTORY] < plan->factory_max && d->m_steady >= d->factory_per_m * fac) || d->plant_m);
+                 ((d->count[IMPAI_C_FACTORY] < plan->factory_max && d->m_steady >= d->factory_per_m * fac) || d->plant_m ||
+                  floating);
     plant_metal = plant_pace && !(d->gates & impai_veto[IMPAI_W_FACTORY].gates);
     if (d->count[IMPAI_C_FACTORY] >= 1 && !d->pending[IMPAI_C_FACTORY] && impai_econ_metal_short(d) &&
         impai_econ_reach_plant(d)) {
@@ -1840,7 +1881,7 @@ static void economy(IMPAI_DEC* d)
         const int nf = d->count[IMPAI_C_FACTORY];
         float want_m = nf < plan->factory_max ? d->factory_per_m * (float)(nf > 1 ? nf : 1) : 0.0f;
         if (nf >= plan->factory_max && mil && d->ftop_n >= plan->factory_max) want_m = mil->table.tech_m;
-        d->m_short = d->m_stall || (!d->surplus && d->m_steady < want_m);
+        d->m_short = d->m_stall || (!d->surplus && !floating && d->m_steady < want_m);
         d->m_room = e->metal_max - e->metal - d->m_inflight;
     }
     why_read(d, need);

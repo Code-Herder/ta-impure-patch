@@ -89,6 +89,11 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_RECLAIM_SCANS 2        /* builders a decision searches for a feature, each with its own look      */
 #define IMPAI_RECLAIM_TRIES 4        /* reach tests a search                                                    */
 #define IMPAI_RECLAIM_DECAY 1800     /* ticks: a remembered feature's confidence is DECAY / (DECAY + its age)   */
+#define IMPAI_STORE_FULL 0.9f        /* a full store: NO RECLAIM ON A FULL STORE (impai_build.c, THE RECLAIM)
+                                        at either store this full [the owner's rule], and THE ENERGY TERM
+                                        held by an energy store this full (impai_brain.c, economy)           */
+#define IMPAI_FLOAT_T      900       /* ticks between two reads of the metal store THE FLOAT compares
+                                        (impai_brain.c, economy) [hand-written]                               */
 #define IMPAI_CMD_FOES     64        /* the seen armed enemies near the commander's reach a decision lists
                                         (impai_build.c, THE COMMANDER'S SAFE DISTANCE)                        */
 
@@ -494,6 +499,7 @@ int  impai_ring_grown(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type);
 int  impai_plant_off(const IMPAI_DEC* d, int type);
 /* 1 when b is sent to a feature paying more than `min_rate` metal a tick (THE RECLAIM) */
 int  impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate);
+int  impai_store_full(const IMPAI_DEC* d);
 /* THE FEATURE MEMORY (impai_build.c): the decision's refresh of what the seat is shown and its looks; the
    remembered feature anchored at (ax, az), its index or -1; its removal */
 void impai_fmem_refresh(IMPAI_DEC* d);

@@ -720,8 +720,9 @@ static int site_within(const IMPAI_DEC* d, int type, int cx, int cz, uint32_t re
    resolver refuses (the site is then skipped as a refused site test) or the decision's commands are spent.
    THE COMMANDER'S REACH: a site for the commander whose footprint centre lies farther than `com_reach` from the
    anchor is refused here, so every economy build order to the commander has its site within comm_r of the
-   anchor -- the opening's far patch, both plus the snap's slack (impai_build_spot), and THE FINISH AT SEA's sea
-   plant (sea_radius) within FAR_PATCH_K x comm_r, the two radii THE LEASH allows it (impai_mil.c). Every build
+   anchor -- the far patch (THE OPENING'S FAR PATCH, THE COMMANDER WALKS OUT), both plus the snap's slack
+   (impai_build_spot), and THE FINISH AT SEA's sea plant (sea_radius) within FAR_PATCH_K x comm_r, the radius
+   THE LEASH allows it (impai_mil.c). Every build
    order passes here, so no build path, present or added, can send the commander past it. The ring and the sea
    plant's search hold their candidates to the radius they pass here, so it refuses nothing they offer.
    MEASURED in the bar's round 1 (153 recordings, the ImpAI commander's head order every 300 ticks): at the
@@ -1395,9 +1396,18 @@ int impai_mex_at(const IMPAI_DEC* d, const IMPAI_MEX* mex, int px, int pz)
    until about GameTime 13 800, and the seat sent no attack before 27 000. BOUND: the walk is at most
    FAR_PATCH_K x comm_r from the anchor (2048 px at every level's comm_r of 1024, past Trout Farm's 1353) and
    inside the build job's timeout; it orders open_mex extractors at most, and none once a factory has been
-   counted, so a seat that lost its factories keeps its commander home. The nearest, not the richest: past comm_r
-   every patch is a walk away from the base, and the shortest walk is the soonest income. A commander with no
-   maxvelocity takes no far patch. FAR_PATCH_K: impai.h. */
+   counted. The nearest, not the richest: past comm_r every patch is a walk away from the base, and the shortest
+   walk is the soonest income. A commander with no maxvelocity takes no far patch. FAR_PATCH_K: impai.h.
+   THE COMMANDER WALKS OUT: past the opening a commander with no patch within comm_r takes the nearest free patch
+   past it the same way -- within FAR_PATCH_K x comm_r of the anchor and its build job's walk of where it stands --
+   on THE HELD GROUND only, so it expands the base outward on the seat's side and never toward ground the enemy's
+   strength reaches first. It is the seat's fastest early builder, and a constructor is many minutes away in a
+   rush (THE RUSH's rush_first army units come first). Each patch taken moves it, and the next nearest is
+   measured from there, so it walks the patches outward one by one. WHY: the RUSH commander with no patch
+   within comm_r reclaimed or stood beside a full store while its third extractor waited for the first
+   constructor (MEASURED 2026-11-24, runs/engine-rush-prod1, Painted Desert ca-1 seat 4: the third at GameTime
+   8 853). With the walk, the extractors alive at 5 400 rose on all three maps of the early judge, both styles
+   (brain.md, The styles). */
 /* THE HELD GROUND: a constructor claims a patch, and a feature to reclaim (THE RECLAIM), only on a 256-px cell the
    seat holds now -- one its strength reaches before any known enemy strength does. Every decision of a seat with
    a unit judges it once, at its start (impai_held_judge), and walks the maps' grid twice in 8-neighbour steps,
@@ -1660,15 +1670,16 @@ const SNAP_PATCH* impai_spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IM
     const SNAP_PATCH* best;
     WQ_DEF def;
     int64_t walk;
+    int opening;
     if (type) *type = 0;
     if (in->ti[b->type].cat != IMPAI_C_COMMANDER) return spot_pick(d, b, mex, -1, -1, 1, type);
     if ((best = spot_pick(d, b, mex, in->plan->comm_r, -1, 0, type))) return best;
-    if (in->st->opened || d->count[IMPAI_C_FACTORY] + d->pending[IMPAI_C_FACTORY] ||
-        d->count[IMPAI_C_MEX] + d->pending[IMPAI_C_MEX] >= in->plan->open_mex || !d->q->ops->def(d->q, b->type, &def) ||
-        def.speed <= 0)
-        return NULL;
+    if (!d->q->ops->def(d->q, b->type, &def) || def.speed <= 0) return NULL;
+    opening = !in->st->opened && !(d->count[IMPAI_C_FACTORY] + d->pending[IMPAI_C_FACTORY]) &&
+              d->count[IMPAI_C_MEX] + d->pending[IMPAI_C_MEX] < in->plan->open_mex;
     walk = ((int64_t)def.speed * in->plan->job_timeout) >> 16;
-    return spot_pick(d, b, mex, FAR_PATCH_K * in->plan->comm_r, walk < INT32_MAX ? (int)walk : INT32_MAX, 0, type);
+    return spot_pick(d, b, mex, FAR_PATCH_K * in->plan->comm_r, walk < INT32_MAX ? (int)walk : INT32_MAX, !opening,
+                     type);
 }
 
 /* The extractor on b's spot, the patch's own (THE EXTRACTOR FOR THE PATCH): the snap places it (tasim_snap_site, the build cursor's scorer: the footprint over
@@ -2907,6 +2918,14 @@ int impai_reclaim_arrived(IMPAI_DEC* d, const IMPAI_UNITREF* b, const WQ_FEAT* f
     return reclaim_order(d, b, &t);
 }
 
+/* NO RECLAIM ON A FULL STORE's test (below); a NaN store fails each compare and reads not full */
+int impai_store_full(const IMPAI_DEC* d)
+{
+    const WQ_ECON* e = &d->e;
+    return (e->metal_max > 0.0f && e->metal >= IMPAI_STORE_FULL * e->metal_max) ||
+           (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
+}
+
 /* THE RECLAIM for builder b (impai_econ.c, THE LADDER, says when it is asked): first a look round b (THE FEATURE
    MEMORY), then of the remembered features whose centre lies within IMPAI_HARVEST_R of b, the one that pays b the
    most metal a tick, if that is more than `min_rate`. THE REACH is the score's: a far field pays by its metal over
@@ -2953,7 +2972,16 @@ int impai_reclaim_arrived(IMPAI_DEC* d, const IMPAI_UNITREF* b, const WQ_FEAT* f
    builder, at most 66 samples), IMPAI_FEATS at most, and a reach test of builder_near's bound for each of the first
    IMPAI_RECLAIM_TRIES whose route is clear -- a threatened route uses no try, so a far field behind known threat
    never hides a clear feature nearer; the ladder asks at most twice a builder. Never per
-   tick: only inside a decision. */
+   tick: only inside a decision.
+   NO RECLAIM ON A FULL STORE: with the metal or the energy store at IMPAI_STORE_FULL of its maximum or more no
+   builder reclaims, and the ladder's lower rungs -- energy, makers, the assist -- or THE COMMANDER WALKS OUT's
+   extractors take it instead. A store that full spends nothing a feature would add to: a rock's metal goes to a
+   store that is already paying every want, a tree's energy to one the economy pass is about to cap
+   (0x401AFE..0x401B27), and the builder's time is the scarce thing. A reclaim job already under way ends at the
+   first decision that finds the store full (impai_brain.c, THE RECLAIM'S CHECK, FULL). MEASURED 2026-11-24, the owner's game
+   (runs/engine-rush-prod1, Painted Desert ca-1, seat 4): the RUSH commander reclaimed from GameTime 4 874 to
+   8 384 with energy at 1 100 of 1 100 from 5 700 and metal rising to 1 100 of 1 100, its third extractor at
+   8 853. */
 int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -2964,7 +2992,7 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
     const int32_t bx = b->pos[0] >> 16, bz = b->pos[2] >> 16;
     SweepBuilder sb;
     int k, tries;
-    if (d->roots >= d->root_cap || !(d->m_room > 0.0f)) return 0;
+    if (d->roots >= d->root_cap || !(d->m_room > 0.0f) || impai_store_full(d)) return 0;
     if (b->slot != d->rslot && d->reclaim_scans >= IMPAI_RECLAIM_SCANS) return 0;
     if (reclaim_act(d, b) <= 0 || !tasim_sweep_builder(d->q, b->slot, &sb)) return 0;
     if (b->slot != d->rslot) {
