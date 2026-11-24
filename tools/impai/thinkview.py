@@ -115,6 +115,7 @@ import think  # noqa: E402
 import thinklayout  # noqa: E402
 import thinklib  # noqa: E402
 import thinkmap  # noqa: E402
+import thinkmodel  # noqa: E402
 
 TEMPLATE = HERE / "thinkview.html"
 MAX_BYTES = 3_000_000
@@ -141,9 +142,10 @@ JUDGEMENTS = (("naval", "naval", "mil.naval", {1: ("the map is judged naval", "i
                                                         "KEPT": ("the enemy base is a centre kept from memory", "ghost")}))
 FOE_GAP = 900                   # ticks between two sightings of a commander that are two events
 START_TICKS = 60                # every unit's first place is kept exactly through these first ticks (sample, "first")
+U_HEADING = 0x66                # the unit record's heading, u16 (engine/render.md, 0x485A40)
 DENSE_K = 6                     # THE DENSE TRACKS: ticks between two positions of a mobile unit, where they are kept
 DENSE_CHUNK_TICKS = 4096        # ... and the ticks one of their files covers
-DENSE_MAGIC = b"TVD1"
+DENSE_MAGIC = b"TVD2"
 PLACEHOLDER_TICKS = 30          # a unit gone within these ticks of its making is the engine's placeholder, no player's
 SIDES = {0: "Arm", 1: "Core"}   # the header's side byte, PlayerInfo +0x95
 # who played a seat, by the header's controller byte (player record +0x73): (the data's word, what the page says)
@@ -508,7 +510,7 @@ def unit_lives(ex) -> list:
 
 
 def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
-    """((the map's width, height in px), {tick: {"units": [(slot, x, z, structure, frame), ...], "metal": {seat:
+    """((the map's width, height in px), {tick: {"units": [(slot, x, z, structure, frame, heading), ...], "metal": {seat:
     income}}}, the ground: {"track": thinkmap.Track of the feature grid over the samples or None without numpy,
     "archives": the header's, "map": its map's name, "first": {slot: [(tick, x, z), ...]}, each unit's place at
     each of the first START_TICKS ticks, whatever `ticks` holds, "dense": THE DENSE TRACKS' {life: [[first
@@ -518,13 +520,14 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
     A PLACE is in px. A structure's is its footprint's centre (tarec.rect: the cells it stands on); a mobile
     unit's is its own position, the unit record's +0x6A (x) and +0x72 (z), 16.16 fixed point, which the recording
     keeps exact at every tick (tarec.py refuses a hold on a byte of it, REC_HOLD_POS). `structure` is
-    tarec.structure, `frame` 1 while its build fraction is not 0; a seat's income its player record's last pass
+    tarec.structure, `frame` 1 while its build fraction is not 0, `heading` the unit record's +0x66 (u16, 0 faces -z,
+    0x8000 +z; engine/render.md, the spawn initialiser 0x485A40); a seat's income its player record's last pass
     (bar.py's PLAYER_METAL_IN), {} when bar.py cannot be loaded. The world is taken as tick T's last record
     leaves it, which is what think.py's tick T holds.
 
-    THE DENSE TRACKS (`dense` K > 0, `lives` unit_lives' answer): every mobile unit's place at every tick that K
-    divides, sample j at tick j x K, kept a life: runs of consecutive samples as [the first's index, array of x,
-    array of z]. A unit the stream does not hold at a sample ends its run, and the next begins another.
+    THE DENSE TRACKS (`dense` K > 0, `lives` unit_lives' answer): every mobile unit's place and heading at every
+    tick that K divides, sample j at tick j x K, kept a life: runs of consecutive samples as [the first's index,
+    array of x, array of z, array of headings >> 8]. A unit the stream does not hold at a sample ends its run, and the next begins another.
     `progress(fraction)` is called as the pass goes, with how far through `ticks` it is."""
     sys.path.insert(0, str(think.TREE / "tools" / "replay"))
     import tarec
@@ -541,7 +544,7 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
         h, bl, _stop = tarec.load(str(path))
         seats = [p["index"] for p in h["players"]]
         built = struct.Struct("<f")
-        where, state = struct.Struct("<i4xi"), struct.Struct("<I")
+        where, state, turn = struct.Struct("<i4xi"), struct.Struct("<I"), struct.Struct("<H")
         gw, gh = h["features"][0], h["features"][1]
         try:
             track = thinkmap.Track(gw, gh)
@@ -560,7 +563,8 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
                 else:
                     x, z = where.unpack_from(u, 0x6A)
                     x, z, fixed = x >> 16, z >> 16, 0
-                units.append((slot, x, z, fixed, 1 if built.unpack_from(u, tarec.U_BUILT)[0] else 0))
+                units.append((slot, x, z, fixed, 1 if built.unpack_from(u, tarec.U_BUILT)[0] else 0,
+                              turn.unpack_from(u, U_HEADING)[0]))
             return units
 
         def take(w):
@@ -586,15 +590,16 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
                 x, z = where.unpack_from(u, 0x6A)
                 runs_ = tracks.setdefault(k, [])
                 if not runs_ or runs_[-1][0] + len(runs_[-1][1]) != j:
-                    runs_.append([j, array.array("h"), array.array("h")])
+                    runs_.append([j, array.array("h"), array.array("h"), array.array("B")])
                 runs_[-1][1].append(max(-32768, min(32767, x >> 16)))
                 runs_[-1][2].append(max(-32768, min(32767, z >> 16)))
+                runs_[-1][3].append(turn.unpack_from(u, U_HEADING)[0] >> 8)
 
         def whole(w):
             if w.tick is None:
                 return
             if w.tick <= START_TICKS:
-                for slot, x, z, _structure, _frame in places(w):
+                for slot, x, z, *_rest in places(w):
                     first.setdefault(slot, []).append((w.tick, x, z))
             if w.tick in want and w.tick not in out:
                 take(w)
@@ -618,10 +623,11 @@ def dense_chunks(tracks: dict, k: int, end: int, chunk_ticks=DENSE_CHUNK_TICKS) 
     """THE DENSE TRACKS as the page loads them: ({"k": K, "per": the samples a chunk starts every, "n": the
     chunks}, [a chunk's bytes, ...]). Chunk c holds the samples c x per .. (c + 1) x per INCLUSIVE, so the two
     positions about any moment lie in one chunk. A chunk is zlib-deflated:
-        "TVD1", u16 K, u16 0, u32 its first sample, u32 its samples, u32 its runs, then a run each:
+        "TVD2", u16 K, u16 0, u32 its first sample, u32 its samples, u32 its runs, then a run each:
         u32 the life, u16 the run's first sample from the chunk's, u16 its samples, i16 x, i16 z of the first,
-        then a step each further sample: i8 dx, i8 dz -- or i8 -128, i8 0, i16 x, i16 z where a step passes 127 px.
-    Positions are whole px."""
+        then a step each further sample: i8 dx, i8 dz -- or i8 -128, i8 0, i16 x, i16 z where a step passes 127 px;
+        then u8 a heading each sample, the unit's +0x66 >> 8.
+    Positions are whole px. A run of no headings (a fourth array missing) has 0x80, facing +z."""
     per = max(16, chunk_ticks // k)
     total = end // k + 1
     n = max(1, -(-(total - 1) // per))
@@ -630,7 +636,9 @@ def dense_chunks(tracks: dict, k: int, end: int, chunk_ticks=DENSE_CHUNK_TICKS) 
         s0, s1 = c * per, min((c + 1) * per, total - 1)
         body, count = bytearray(), 0
         for life in sorted(tracks):
-            for j0, xs, zs in tracks[life]:
+            for run in tracks[life]:
+                j0, xs, zs = run[:3]
+                hs = run[3] if len(run) > 3 else None
                 a, b = max(j0, s0), min(j0 + len(xs) - 1, s1)
                 if a > b:
                     continue
@@ -644,6 +652,7 @@ def dense_chunks(tracks: dict, k: int, end: int, chunk_ticks=DENSE_CHUNK_TICKS) 
                         body += struct.pack("<bb", dx, dz)
                     else:
                         body += struct.pack("<bbhh", -128, 0, x, z)
+                body += bytes(hs[a - j0:b - j0 + 1]) if hs is not None else bytes([0x80] * (b - a + 1))
         out.append(zlib.compress(DENSE_MAGIC + struct.pack("<HHIII", k, 0, s0, s1 - s0 + 1, count) + bytes(body), 9))
     return {"k": k, "per": per, "n": n}, out
 
@@ -879,6 +888,7 @@ def terrain(found: dict, names: dict, dirs: list, pictures: dict) -> dict:
     if lost:
         out["said"].append("no features/**.tdf holds " + ", ".join(lost[:6]) + (f" and {len(lost) - 6} more" if len(lost) > 6 else ""))
     out["kinds"] = {str(i): k for i, k in thinkmap.unit_kinds(src, names).items()}
+    out["models"] = thinkmodel.models(src, names)
     if names and not out["kinds"]:
         out["said"].append("no units/<name>.fbi of the types' names in the recording's archives: extractors are not told apart")
     key = zlib.crc32(tnt.blob)
@@ -1064,7 +1074,8 @@ def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_B
     dims, world, *found = sampler(ticks)
     used = set()
     seat_side = seat_frames(ex, lay, seat, ticks, used)
-    lives = [life + [0, 0, 0, None] for life in unit_lives(ex)]     # + structure, x, z, the tick it is complete
+    lives = [life + [0, 0, 0, None, 0x8000] for life in unit_lives(ex)]  # + structure, x, z, the tick it is
+                                                                          # complete, a structure's heading
     at_slot, li, frames, helds, jrows, krows = {}, 0, [], {}, {}, {}
     seats = sorted({p["index"] for p in ex.players})
     counts = ex.alive(ticks=ticks)[1]
@@ -1074,14 +1085,14 @@ def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_B
             li += 1
         w = world.get(t) or {"units": [], "metal": {}}
         mobile = []
-        for slot, x, z, structure, frame in w["units"]:
+        for slot, x, z, structure, frame, heading in w["units"]:
             k = at_slot.get(slot)
             if k is None or (lives[k][3] is not None and lives[k][3] <= t):
                 continue
             life = lives[k]
             used.add(life[1])
             if structure:
-                life[4], life[5], life[6] = 1, x, z
+                life[4], life[5], life[6], life[8] = 1, x, z, heading
             else:
                 mobile += [k, x, z]
             if not frame and life[7] is None:
@@ -1101,6 +1112,7 @@ def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_B
     read = found[0] if found and found[0] else {}
     who = seat_facts(ex, rows, shades, world, read.get("first") or {}, dims)
     data = {"v": 3, "ground": under.get("ground") or {}, "picture": under.get("map"), "kinds": under.get("kinds") or {},
+            "models": under.get("models") or {},
             "said": under.get("said") or [], "layout": layout, "name": ex.name, "build": ex.build, "map": ex.map, "seat": seat, "each": ex.each,
             "players": ex.players, "who": who, "colours": {"from": shades["from"], "why": shades["why"]},
             "seats": seats, "end": end, "last": ex.end, "result": result, "stop": ex.stop,

@@ -84,8 +84,8 @@ def episode(squad, task, t0, t1, n=(1, 1), legs=None):
 def fake_sample(ticks):
     """thinkview.sample's answer: a structure of the seat's at (100, 200), its boat sailing east a px a tick, and
     the opponent's tower until tick 350."""
-    return (640, 480), {t: {"units": [(11, 100, 200, 1, 0), (12, 50 + t, 60, 0, 0)]
-                            + ([(21, 300, 300, 1, 0)] if t < 350 else []),
+    return (640, 480), {t: {"units": [(11, 100, 200, 1, 0, 0x8000), (12, 50 + t, 60, 0, 0, 0x4000)]
+                            + ([(21, 300, 300, 1, 0, 0x8000)] if t < 350 else []),
                             "metal": {0: 0, 1: 5.0, 2: 1.0}} for t in ticks}
 
 
@@ -432,7 +432,7 @@ def unchunk(blob: bytes) -> tuple:
     first sample from the chunk's, [x, ...], [z, ...]), ...])."""
     raw = zlib.decompress(blob)
     magic, k, _zero, s0, ns, n = struct.unpack_from("<4sHHIII", raw)
-    assert magic == b"TVD1"
+    assert magic == b"TVD2"
     at, runs = 20, []
     for _ in range(n):
         life, off, m, x, z = struct.unpack_from("<IHHhh", raw, at)
@@ -448,6 +448,7 @@ def unchunk(blob: bytes) -> tuple:
                 x, z = x + dx, z + dz
             xs.append(x)
             zs.append(z)
+        at += m                                     # a heading a sample
         runs.append((life, off, xs, zs))
     assert at == len(raw)
     return k, s0, ns, runs

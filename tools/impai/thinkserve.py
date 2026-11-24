@@ -70,7 +70,7 @@ def tool_digest() -> str:
     """The digest of what a build is a function of beside the recording's bytes: the reader's sources
     (think.reader_digest), the viewer's own that make the data, and the dense tracks' K."""
     h = hashlib.sha256(think.reader_digest().encode() + f"dense={thinkview.DENSE_K}".encode())
-    for name in ("thinkview.py", "thinkmap.py", "thinklayout.py"):
+    for name in ("thinkview.py", "thinkmap.py", "thinklayout.py", "thinkmodel.py"):
         try:
             h.update((HERE / name).read_bytes())
         except OSError:

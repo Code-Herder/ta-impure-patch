@@ -289,7 +289,7 @@ let D = null, T = 0, SEL = -1, playing = 0, HOVER = null;
    at TF: a place between the two kept positions about it (unitsAt). */
 let TF = 0, U = new Map(), MOVES = { how: 'samples' };
 let GAME = null;                  // the game shown: another seat of it keeps the clock's tick and the map's view
-const LAYERS = { map: true, grid: true, metal: true, features: true, truth: true, held: true, jobs: true, trails: true, labels: true };
+const LAYERS = { map: true, grid: true, metal: true, features: true, truth: true, models: true, held: true, jobs: true, trails: true, labels: true };
 const DRAG_PX = 4;                // a pointer that moves less between down and up is a click
 const TASKVAR = { FORM: 't-form', DEFEND: 't-defend', RAID: 't-raid', ATTACK: 't-attack', RETREAT: 't-retreat', SCOUT: 't-scout' };
 const JOBVAR = { BUILD: 'j-build', ASSIST: 'j-assist', RECLAIM: 'j-reclaim', RECLAIM_GO: 'j-reclaim' };
@@ -378,14 +378,15 @@ const chunkOf = tf => Math.max(0, Math.min(DN.info.n - 1, Math.floor(tf / DN.inf
    test_thinkview.py evaluates this block. */
 function denseParse(buf) {
   const v = new DataView(buf), n = v.getUint32(16, true), runs = []; let o = 20;
-  if (String.fromCharCode(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3)) !== 'TVD1') throw new Error('not a chunk of dense tracks');
+  if (String.fromCharCode(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3)) !== 'TVD2') throw new Error('not a chunk of dense tracks');
   for (let r = 0; r < n; r++) {
     const life = v.getUint32(o, true), off = v.getUint16(o + 4, true), m = v.getUint16(o + 6, true), xs = new Int16Array(m), zs = new Int16Array(m);
     let x = v.getInt16(o + 8, true), z = v.getInt16(o + 10, true); o += 12; xs[0] = x; zs[0] = z;
     for (let j = 1; j < m; j++) { const dx = v.getInt8(o), dz = v.getInt8(o + 1); o += 2;
       if (dx === -128) { x = v.getInt16(o, true); z = v.getInt16(o + 2, true); o += 4; } else { x += dx; z += dz; }
       xs[j] = x; zs[j] = z; }
-    runs.push({ life, off, n: m, xs, zs });
+    const hs = new Uint8Array(buf.slice(o, o + m)); o += m;
+    runs.push({ life, off, n: m, xs, zs, hs });
   }
   return { s0: v.getUint32(8, true), runs };
 }
@@ -406,20 +407,25 @@ function denseWant(tf) {
     const el = document.createElement('script'); el.src = DN.base + DN.info.files[i]; el.onerror = () => { DN.failed = `${DN.info.files[i]} did not load`; }; document.head.append(el); };
   ask(c); if (playing) ask(c + 1);
 }
-/* THE UNITS AT A MOMENT, by slot: [x, z, life] in px. A structure stands where its life says. A mobile unit is
+/* a heading between two, u16 (0 faces -z, 0x8000 +z), the short way round */
+const turnBetween = (a, b, w) => { const d = ((b - a + 0x18000) & 0xFFFF) - 0x8000; return (a + d * w) & 0xFFFF; };
+/* the heading a move from (x0, z0) to (x1, z1) faces: direction d of the engine's table is heading d x 0x2000, d 0
+   facing -z and d 2 -x (engine/units.md, the tables); `none` when it does not move */
+const turnOfMove = (dx, dz, none) => dx || dz ? Math.round(Math.atan2(-dx, -dz) / (2 * Math.PI) * 65536) & 0xFFFF : none;
+/* THE UNITS AT A MOMENT, by slot: [x, z, life, heading] in px, the heading the unit record's +0x66. A structure stands where its life says. A mobile unit is
    drawn between the two positions kept about the clock: THE DENSE TRACKS' where the game has them and the
    stretch is loaded (its own position every K ticks, so the line between two is the path within a pixel or
    two), else the two samples' about it (hundreds of ticks apart: a straight line that is not the path it
    took). A life begins and ends at its own tick, exact, either way. MOVES says which was drawn. */
 function unitsAt(tf) {
   const t = Math.floor(tf), u = new Map();
-  for (const i of D.structs) { const l = D.lives[i]; if (alive(l, t)) u.set(l[0], [l[5], l[6], l]); }
+  for (const i of D.structs) { const l = D.lives[i]; if (alive(l, t)) u.set(l[0], [l[5], l[6], l, l[8] ?? 0x8000]); }
   const ch = DN.info ? DN.chunks.get(chunkOf(tf)) : null;
   if (ch) {
     const js = tf / DN.info.k - ch.s0;
     for (const r of ch.runs) { const l = D.lives[r.life]; if (!l || l[4] || !alive(l, t) || (js < r.off && u.has(l[0]))) continue;
       const j = Math.max(0, Math.min(r.n - 1, js - r.off)), a = Math.floor(j), b = Math.min(r.n - 1, a + 1), w = j - a;
-      u.set(l[0], [r.xs[a] + (r.xs[b] - r.xs[a]) * w, r.zs[a] + (r.zs[b] - r.zs[a]) * w, l]); }
+      u.set(l[0], [r.xs[a] + (r.xs[b] - r.xs[a]) * w, r.zs[a] + (r.zs[b] - r.zs[a]) * w, l, turnBetween(r.hs[a] << 8, r.hs[b] << 8, w)]); }
     MOVES = { how: 'dense', k: DN.info.k };
     return u;
   }
@@ -427,9 +433,10 @@ function unitsAt(tf) {
   const next = g ? (g._ix || (g._ix = (() => { const m = new Map(); for (let i = 0; i < g.m.length; i += 3) m.set(g.m[i], i); return m; })())) : null;
   for (let i = 0; i < f.m.length; i += 3) { const l = D.lives[f.m[i]]; if (!alive(l, t)) continue;
     const j = next ? next.get(f.m[i]) : undefined;
-    u.set(l[0], j === undefined ? [f.m[i + 1], f.m[i + 2], l] : [f.m[i + 1] + (g.m[j + 1] - f.m[i + 1]) * w, f.m[i + 2] + (g.m[j + 2] - f.m[i + 2]) * w, l]); }
+    u.set(l[0], j === undefined ? [f.m[i + 1], f.m[i + 2], l, 0x8000] : [f.m[i + 1] + (g.m[j + 1] - f.m[i + 1]) * w, f.m[i + 2] + (g.m[j + 2] - f.m[i + 2]) * w, l,
+      turnOfMove(g.m[j + 1] - f.m[i + 1], g.m[j + 2] - f.m[i + 2], 0x8000)]); }
   // a unit made since the earlier sample stands where the later one first holds it
-  if (g) for (let i = 0; i < g.m.length; i += 3) { const l = D.lives[g.m[i]]; if (alive(l, t) && !u.has(l[0])) u.set(l[0], [g.m[i + 1], g.m[i + 2], l]); }
+  if (g) for (let i = 0; i < g.m.length; i += 3) { const l = D.lives[g.m[i]]; if (alive(l, t) && !u.has(l[0])) u.set(l[0], [g.m[i + 1], g.m[i + 2], l, 0x8000]); }
   MOVES = { how: DN.info ? (DN.failed ? 'failed' : 'loading') : 'samples', from: f.t, to: g ? g.t : f.t };
   return u;
 }
@@ -782,6 +789,38 @@ function metalLayer() {
     g.globalAlpha = .45 + .45 * (v - m.base) / span; g.fillRect(cx, Math.round(cz - heightAt((cx + .5) * D.units.cell, (cz + .5) * D.units.cell) / (2 * D.units.cell)), 1, 1); }
   G._metal = cv; G._metalCol = C.metal; return cv;
 }
+/* THE MODELS (thinkmodel.py): a unit drawn as its 3D model in the rest pose, turned by its heading and projected as
+   the map is -- a point (x, y, z) at (x, z - y / 2), y up --, its faces flat in their colours (a team face its
+   owner's player colour), shaded by one light, the faces away from the eye left out and the rest painted far to
+   near. The file's model faces -z: heading h turns it by h x 2 pi / 65536 (0x4000 faces -x, engine/units.md, the
+   tables), so 0x8000, a new unit's, faces the eye. A model is drawn only where it is MODEL_PX across or more, the
+   mark otherwise. */
+const MODEL_PX = 10, LIGHT = (() => { const l = [-0.45, 0.8, 0.4], n = Math.hypot(...l); return l.map(c => c / n); })();
+function modelOf(type) { return D.models ? D.models[type] : null; }
+function drawModel(g, m, x0, y0, s, heading, team, alpha) {
+  const a = heading / 65536 * 2 * Math.PI, ca = Math.cos(a), sa = Math.sin(a), v = m.v, f = m.f, nv = v.length / 3;
+  const P = m._p || (m._p = new Float32Array(nv * 3));
+  for (let i = 0; i < nv; i++) { const x = v[3 * i] / 4, y = v[3 * i + 1] / 4, z = v[3 * i + 2] / 4;
+    P[3 * i] = x * ca + z * sa; P[3 * i + 1] = y; P[3 * i + 2] = -x * sa + z * ca; }
+  const faces = [];
+  for (let i = 0; i < f.length;) { const n = f[i], c = f[i + 1], i0 = i + 2; i += 2 + n;
+    const A = 3 * f[i0], B = 3 * f[i0 + 1], Cc = 3 * f[i0 + 2];
+    const e1x = P[B] - P[A], e1y = P[B + 1] - P[A + 1], e1z = P[B + 2] - P[A + 2], e2x = P[Cc] - P[A], e2y = P[Cc + 1] - P[A + 1], e2z = P[Cc + 2] - P[A + 2];
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    if (2 * ny + nz <= 0) continue;                         // away from the eye, which looks along -(0, 2, 1)
+    let d = 0; for (let k = 0; k < n; k++) { const q = 3 * f[i0 + k]; d += 2 * P[q + 1] + P[q + 2]; }
+    const nl = Math.hypot(nx, ny, nz) || 1, lit = .55 + .45 * Math.max(0, (nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]) / nl);
+    faces.push([d / n, i0, n, c, lit]); }
+  faces.sort((p, q) => p[0] - q[0]);
+  g.globalAlpha = alpha; g.lineJoin = 'round'; g.lineWidth = .6;
+  for (const [, i0, n, c, lit] of faces) {
+    const rgb = m.c[c] || team || [200, 200, 200], col = `rgb(${rgb[0] * lit | 0},${rgb[1] * lit | 0},${rgb[2] * lit | 0})`;
+    g.fillStyle = col; g.strokeStyle = col; g.beginPath();
+    for (let k = 0; k < n; k++) { const q = 3 * f[i0 + k], px = x0 + P[q] * s, py = y0 + (P[q + 2] - P[q + 1] / 2) * s; if (k) g.lineTo(px, py); else g.moveTo(px, py); }
+    g.closePath(); g.fill(); g.stroke(); }
+  g.globalAlpha = 1;
+}
+const teamRgb = seat => { const w = whoOf(seat); return w && w.rgb ? w.rgb : null; };
 function drawMap() {
   const cv = $('map'), wrap = $('mapwrap'), [pw, ph] = D.px, G = D.G;
   let w = wrap.clientWidth, h = w * ph / pw; const maxh = Math.max(360, Math.min(window.innerHeight * .78, 820));
@@ -872,11 +911,14 @@ function drawMap() {
   // the truth underneath: every other seat's unit as it stands, faint and hollow
   if (LAYERS.truth) { g.strokeStyle = C.truth; g.lineWidth = 1.2; g.globalAlpha = pic ? .85 : .6;
     for (const [slot, p] of u) { if (seatOf(slot) === D.seat || !seen(p[0], p[1])) continue; const x = sx(p[0]), y = uy(p[0], p[1], p[2][1]), r = p[2][4] ? 4.5 : 3.5;
-      if (p[2][4] && isMex(p[2][1])) mex(x, y, C.truth, true);
+      const md = LAYERS.models ? modelOf(p[2][1]) : null;
+      if (md && 2 * md.r * s >= MODEL_PX) { drawModel(g, md, x, y, s, p[3] ?? 0x8000, teamRgb(seatOf(slot)), p[2][7] == null || p[2][7] > T ? .45 : .95);
+        g.strokeStyle = C.truth; g.lineWidth = 1.2; g.globalAlpha = pic ? .85 : .6; }
+      else if (p[2][4] && isMex(p[2][1])) mex(x, y, C.truth, true);
       else { g.setLineDash([2, 2]); g.strokeStyle = C.truth; g.lineWidth = 1.2; g.beginPath(); if (p[2][4]) g.rect(x - r, y - r, 2 * r, 2 * r); else g.arc(x, y, r, 0, 7); g.stroke(); g.setLineDash([]); }
       // whose it is: a thin line round the mark in its owner's player colour, so two other seats are told apart
       const pc = rgbOf(whoOf(seatOf(slot))), ro = (p[2][4] && isMex(p[2][1]) ? 5 : r) + 2.6;
-      if (pc) { g.strokeStyle = pc; g.lineWidth = 1.1; g.beginPath(); if (p[2][4]) g.rect(x - ro, y - ro, 2 * ro, 2 * ro); else g.arc(x, y, ro, 0, 7); g.stroke(); }
+      if (pc && !(md && 2 * md.r * s >= MODEL_PX)) { g.strokeStyle = pc; g.lineWidth = 1.1; g.beginPath(); if (p[2][4]) g.rect(x - ro, y - ro, 2 * ro, 2 * ro); else g.arc(x, y, ro, 0, 7); g.stroke(); }
       MAP.hits.push([x, y, () => `${nm(p[2][1])} of ${seatSays(seatOf(slot))}, slot ${slot}: as it stands` + (knownRows(f).some(k => k.slot === slot) ? '' : `; seat ${D.seat} does not know it`), seatOf(slot)]); }
     g.globalAlpha = 1; }
   // the seat's own units, by job
@@ -888,7 +930,14 @@ function drawMap() {
     let col = C['j-none'], what = j ? j.kind : 'no job';
     if (j && j.kind === 'SQUAD') { col = C[TASKVAR[taskOf[j.squad] || 'FORM']]; what = `sq[${j.squad}] ${taskOf[j.squad] || 'FREE'}`; }
     else if (j && JOBVAR[j.kind]) { col = C[JOBVAR[j.kind]]; if (j.kind === 'BUILD') what = `BUILD ${nm(j.build)}`; }
-    if (l[4] && isMex(l[1])) { g.globalAlpha = frame ? .6 : 1; mex(x, y, C.mex, frame); g.globalAlpha = 1; }
+    const md = LAYERS.models ? modelOf(l[1]) : null;
+    if (md && 2 * md.r * s >= MODEL_PX) {
+      const dimmed = SEL >= 0 && !(j && j.kind === 'SQUAD' && j.squad === SEL);
+      drawModel(g, md, x, y, s, p[3] ?? 0x8000, teamRgb(D.seat), frame ? .45 : dimmed ? .5 : 1);
+      if (!l[4]) { g.fillStyle = col; g.strokeStyle = C.map; g.lineWidth = 1; g.beginPath(); g.arc(x, y + Math.max(4, md.r * s * .5), 2.6, 0, 7); g.fill(); g.stroke(); }
+      else if (isMex(l[1])) { g.strokeStyle = C.mex; g.lineWidth = 1.4; g.strokeRect(x - md.r * s * .8, y - md.r * s * .8, md.r * s * 1.6, md.r * s * 1.6); }
+    }
+    else if (l[4] && isMex(l[1])) { g.globalAlpha = frame ? .6 : 1; mex(x, y, C.mex, frame); g.globalAlpha = 1; }
     else if (l[4]) { g.globalAlpha = frame ? .55 : .9; g.fillStyle = C.fg; g.strokeStyle = C.fg; g.lineWidth = 1; if (frame) g.strokeRect(x - 3, y - 3, 6, 6); else { g.fillRect(x - 3, y - 3, 6, 6); if (pic) { g.strokeStyle = C.map; g.strokeRect(x - 3.5, y - 3.5, 7, 7); } } g.globalAlpha = 1; }
     else { const dimmed = SEL >= 0 && !(j && j.kind === 'SQUAD' && j.squad === SEL); g.globalAlpha = dimmed ? .45 : 1; g.fillStyle = col; g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 4, 0, 7); if (frame) g.stroke(); else { g.fill(); if (pic) { g.strokeStyle = C.map; g.lineWidth = 1; g.stroke(); } } g.globalAlpha = 1; }
     MAP.hits.push([x, y, () => `${nm(l[1])}, slot ${slot}: ${l[4] && isMex(l[1]) ? `an extractor on metal ${cellMetal(p[0], p[1]) ?? '?'}; ` : ''}${what}${frame ? ' (a frame under construction)' : ''}`]);
@@ -1270,11 +1319,12 @@ function route() {
       contact: '<circle r="5" fill="currentColor"/>', sight: '<circle r="2.6" fill="currentColor"/>', cmdr: '<path d="M0-6L6 0L0 6L-6 0z" fill="currentColor"/>', judge: '<circle r="3.2" stroke="currentColor" stroke-width="1.5" fill="none"/>' }[k]}</svg>${text}</span>`).join('');
   $('maplegend').innerHTML = '<span><i class="sw" style="background:var(--enemy);transform:rotate(45deg)"></i>enemy in sight</span><span><i class="sw ring" style="border-color:var(--radar)"></i>radar or sonar contact</span><span style="color:var(--ghost)">✕ remembered (a ghost)</span><span>◇ an ally\'s unit the shown seat knows of, in the ally\'s player colour</span>'
     + '<span><i class="sw hollow" style="border-color:var(--truth)"></i>the truth: another seat\'s unit as it stands</span><span><i class="sw ring" style="border-color:var(--fg);border-width:1px"></i>a thin line round it: its owner\'s player colour</span><span>⚑ a seat\'s start, in its player colour</span><span><i class="sw ring" style="border-color:var(--t-attack)"></i>a squad, in its task\'s colour, with its goal line</span>'
+    + '<span>3D models: where a unit is 10 px across or more, its model in its heading, team faces in its player colour, a frame faded, an own mobile unit with a dot of its job\'s colour</span>'
     + '<span><i class="sw" style="background:var(--fg)"></i>own structure</span><span><i class="sw" style="background:var(--j-build);border-radius:50%"></i>builder, with its site</span><span><i class="sw" style="background:var(--held);opacity:.4"></i>held ground</span>'
     + '<span><i class="sw" style="background:transparent;border:1.6px solid var(--mex);box-shadow:inset 0 0 0 2px var(--panel), inset 0 0 0 5px var(--mex)"></i>extractor: own solid, the truth hollow, a known enemy\'s boxed</span>'
     + '<span><i class="sw" style="background:var(--metal);opacity:.7"></i>metal: the recording\'s grid, exact</span>'
     + '<span><i class="sw" style="background:var(--f-energy);border-radius:50%"></i>feature: reclaims for energy</span><span><i class="sw" style="background:var(--f-metal)"></i>reclaims for metal</span><span><i class="sw" style="background:var(--f-block)"></i>blocks building</span><span><i class="sw ring" style="border-color:var(--f-vent)"></i>vent</span><span style="color:var(--f-metal)">✕ made in play (a wreck)</span><span>features: the recording\'s grid, sampled; names from the map file</span>';
-  const names = { map: 'the map', grid: 'grid', metal: 'metal', features: 'features', truth: 'the truth underneath', held: 'held ground', jobs: 'builders\' sites', trails: 'squads\' trails', labels: 'labels' };
+  const names = { map: 'the map', grid: 'grid', metal: 'metal', features: 'features', truth: 'the truth underneath', models: '3D models', held: 'held ground', jobs: 'builders\' sites', trails: 'squads\' trails', labels: 'labels' };
   for (const k of Object.keys(LAYERS)) { const l = document.createElement('label'); l.innerHTML = `<input type="checkbox" id="layer-${k}" ${LAYERS[k] ? 'checked' : ''}> ${names[k]}`; l.firstChild.onchange = e => { LAYERS[k] = e.target.checked; if (D) drawMap(); }; $('layers').append(l); }
   $('speed').onchange = e => e.target.blur();          // the space bar is play and pause again
   $('prev').onclick = () => { play(false); step(-1); }; $('next').onclick = () => { play(false); step(1); };
