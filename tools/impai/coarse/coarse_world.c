@@ -1072,8 +1072,27 @@ static void plan(CWORLD* w, CUNIT* u, int cls, int32_t gx, int32_t gz)
     u->plan_t = w->gametime;
 }
 
+/* THE OCTILE LEG: a ground unit's leg to a point runs on the eight directions, the diagonal first while both axes
+   have ground left (more than OCTILE_EPS px), then straight along the one left -- as the engine's grid paths do.
+   MEASURED 2026-11-24 on Full Moon ac-0 (engine-rush-prod1, ARMCOM slot 1502, positions +0x6A a tick): on open
+   ground from (3766,2169) to the extractor at (3528,1896) the commander walked at 45 degrees to (3526,1942), 330 px
+   in 277 ticks, and from (3532,1928) to the solar at (3768,2088) at 45 degrees to (3702,2102), 258 px in 222 ticks;
+   a straight walk to the same arrival stops after 287 and 166 px. */
+#define OCTILE_EPS 2.0
+static void steer_octile(CWORLD* w, CUNIT* u, const int32_t to[3])
+{
+    const double dx = (double)(to[0] - u->pos[0]) / 65536.0, dz = (double)(to[2] - u->pos[2]) / 65536.0;
+    const double m = fabs(dx) < fabs(dz) ? fabs(dx) : fabs(dz);
+    int32_t c[3];
+    if (m <= OCTILE_EPS) { steer(w, u, to); return; }
+    c[0] = u->pos[0] + (int32_t)lround((dx < 0 ? -m : m) * 65536.0);
+    c[1] = to[1];
+    c[2] = u->pos[2] + (int32_t)lround((dz < 0 ? -m : m) * 65536.0);
+    steer(w, u, c);
+}
+
 /* THE WALK: an aircraft, or a unit with no class map, steers straight; any other follows its plan's waypoints, a
-   block's centre at a time, then steers straight to the point. The plan is made again for a new order, for the
+   block's centre at a time, then takes the octile leg to the point. The plan is made again for a new order, for the
    point moved more than 48 px from where it was planned to (a moving target, at most every 30 ticks), and at the
    end of a cut plan. */
 static void walk_to(CWORLD* w, CUNIT* u, const int32_t to[3], uint32_t serial)
@@ -1095,6 +1114,8 @@ static void walk_to(CWORLD* w, CUNIT* u, const int32_t to[3], uint32_t serial)
             }
             u->iwp++;
         }
+        steer_octile(w, u, to);
+        return;
     }
     steer(w, u, to);
 }

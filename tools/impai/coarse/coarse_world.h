@@ -8,9 +8,10 @@
    EXACT where the brain is sensitive and the arithmetic is cheap: the economy pass's ledgers and settle (the
    engine's 0x401360 as tasim_econ.c models it), build progress from build power, the build menus (the loader's),
    the map's metal, heights, water and features, the site test's bounds, occupancy and height tail.
-   COARSE: movement (a turn-and-accelerate walk along a block path planned over the unit's class map, aircraft
-   straight; no collision, no slope speed), the build stance (measured waits, no script), sight and radar (each
-   seat's 32-px blocks within its finished units' sightdistance and radardistance, counted incrementally).
+   COARSE: movement (a turn-and-accelerate walk along a block path planned over the unit's class map, its legs on
+   the eight directions, aircraft straight; no collision, no slope speed), the build stance (measured waits, no
+   script), sight and radar (each seat's 32-px blocks within its finished units' sightdistance and radardistance,
+   counted incrementally).
    COARSE: a feature's reclaim (the countdown, the payout into the pass, the feature destroyed; no successor).
    COARSE: combat (coarse_world.c, THE FIGHT): a shot lands at once, its hit drawn from the world's seeded
    generator; damage by the weapon's [DAMAGE] row for the target's type, area damage by the shared falloff
