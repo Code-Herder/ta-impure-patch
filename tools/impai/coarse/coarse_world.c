@@ -466,6 +466,39 @@ static void work_build(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     if (credit(w, u, o->frame)) pop(u);
 }
 
+/* THE YARD'S HOLD: BuildingBuild 0x402640's state 2 tests the frame's footprint with the placement test 0x47DB70,
+   pushing no unit to ignore (0x402896), so every unit standing on it counts, and on a refusal sleeps 15 ticks
+   (0x4028A2..0x4028A6) and asks again (engine/map.md, *A lab can open its yard*). So a plant's next product waits
+   for the last one to drive off the yard. MEASURED on engine-r2's recordings (Comet Catcher ac-0, Painted Desert
+   ca-1, Full Moon ac-0, the vehicle plants' 21 products to 12 000): the next frame was created 2 to 15 ticks after
+   the first tick the previous product's footprint (unit +0x76/+0x78 by +0x7E/+0x80) left the frame's, 29 to 157
+   ticks after its completion. 1 when a live unit's footprint, the cells origin() gives its centre, overlaps the
+   footprint `type` would take centred at `at` */
+#define CW_YARD_RETRY 15
+static int yard_taken(const CWORLD* w, int type, const int32_t at[3])
+{
+    const TASIM_UNITDEF* td = def_of(w, type);
+    int k, s, fx, fz, x0, z0;
+    if (!td) return 0;
+    fx = foot(td->footx);
+    fz = foot(td->footz);
+    x0 = origin(at[0], fx);
+    z0 = origin(at[2], fz);
+    for (k = 0; k < CW_SEATS; k++)
+        for (s = 1 + k * CW_EACH; s <= w->top[k]; s++) {
+            const CUNIT* v = &w->u[s];
+            const TASIM_UNITDEF* d;
+            int ux, uz, ufx, ufz;
+            if (!v->live || !(d = def_of(w, v->type)) || !mover(d)) continue;
+            ufx = foot(d->footx);
+            ufz = foot(d->footz);
+            ux = origin(v->pos[0], ufx);
+            uz = origin(v->pos[2], ufz);
+            if (ux < x0 + fx && x0 < ux + ufx && uz < z0 + fz && z0 < uz + ufz) return 1;
+        }
+    return 0;
+}
+
 static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
 {
     CORDER* o = &u->ord[0];
@@ -484,6 +517,10 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     if (!u->making) {
         int f;
         if (w->gametime < u->ready) return;
+        if (yard_taken(w, o->type, u->pos)) {
+            u->ready = w->gametime + CW_YARD_RETRY;
+            return;
+        }
         f = make_unit(w, u->owner, o->type, u->pos[0], u->pos[2]);
         if (!f) return;
         u->making = (uint16_t)f;
@@ -494,13 +531,16 @@ static void work_factory(CWORLD* w, int s, CUNIT* u, const TASIM_UNITDEF* d)
     if (credit(w, u, u->making)) {
         CUNIT* n = &w->u[u->making];
         const TASIM_UNITDEF* fd = def_of(w, u->type);
-        /* COARSE: the unit leaves at once, a footprint south of the yard, and parks */
-        n->pos[2] += (int32_t)((unsigned)(fd ? foot(fd->footz) * 8 + 24 : 40) << 16);
+        /* THE PARK (GetBuilt 0x402DA0's PARK, handler 0x4061A0): the product drives off the yard from where it was
+           made, from rest, as THE YARD'S HOLD needs it to. COARSE: its goal is a footprint south of the yard, in a
+           straight line (MEASURED on engine-r2's Comet Catcher ac-0, ARMFLASH 1509: from rest at its frame's point,
+           due +z, 1.1 px a tick after 60 ticks) */
         n->nord = 1;
         memset(&n->ord[0], 0, sizeof n->ord[0]);
         n->ord[0].action = CA_PARK;
         n->ord[0].target = (uint16_t)WQ_NONE;
         memcpy(n->ord[0].pos, n->pos, sizeof n->pos);
+        n->ord[0].pos[2] += (int32_t)((unsigned)(fd ? foot(fd->footz) * 8 + 24 : 40) << 16);
         n->ord[0].serial = ++w->serial;
         u->making = 0;
         u->ready = w->gametime + CW_FACTORY_NEXT;
@@ -639,7 +679,10 @@ static void work(CWORLD* w, int s)
         break;
     case CA_ATTACK: case CA_ATTACKSPECIAL: work_attack(w, u, d); break;
     case CA_RECLAIM: case CA_VTOL_RECLAIM: work_reclaim(w, u); break;
-    case CA_PARK: break;
+    case CA_PARK:
+        if (dist_px(u->pos, u->ord[0].pos) > 1.0) steer(w, u, u->ord[0].pos);
+        else u->speed = 0;
+        break;
     default: pop(u); break;
     }
 }
