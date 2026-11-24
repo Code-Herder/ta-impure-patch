@@ -1176,6 +1176,8 @@ typedef struct IMPAI_BRAIN_OUT {
                                            RECLAIMERS gave the stall's energy (impai_econ.c, impai_econ_assign) */
     uint16_t harvest_lost;              /* builders the census found gone -- another type's in the slot --
                                            while their job was an ordered reclaim (impai_brain.c)               */
+    uint16_t plant_calls;               /* the commander's jobs THE PLANT'S CALL ended for the forecast's plant
+                                           (impai_brain.c)                                                      */
     uint16_t rc_turned, rc_given_up, rc_replaced, rc_gone, rc_unsafe;
                                         /* how the ordered reclaims (IMPAI_JOB_RECLAIM, counted in `reclaims`)
                                            ended other than by the stall or a loss (impai_brain.c, THE RECLAIM'S

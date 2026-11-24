@@ -2006,5 +2006,10 @@ The owner's P4-P6 for every style ([the brain](brain.html), *The military*: *The
   and gave verdicts that depended on the side and the start: on Painted Desert Arm chose the vehicle plant and Core
   the lab, and on Full Moon the kinds were within 1.5 %. A plant's kind (upright or not) and one steep share of the
   way give one answer for both sides of a map.
+- **The commander leaves a job for the forecast's plant.** Waiting for a free commander was not enough: it was on
+  other jobs in the short spans the plant was wanted. It leaves only a job that costs nothing to leave -- a reclaim,
+  or a build whose frame has not started --, and only when a site takes the plant, so a started frame is never
+  abandoned and a commander with no site keeps its work. **Why not any job**: a started frame's metal is spent, and
+  leaving it half-built wastes what the forecast is trying to spend well.
 - **A full store reads as a float.** THE FLOAT compared the store with its last read, and a store held at its cap
   reads no climb; at 0.9 of its storage or more it now counts as climbing.

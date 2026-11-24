@@ -2258,6 +2258,42 @@ static void air_take(IMPAI_DEC* d, int keep)
     }
 }
 
+/* THE PLANT'S CALL (P4, the owner's rule of 2026-11-24: "it should always be the commander constructing additional
+   plants as soon as the economy prediction shows that he can support" them), after the idle builders: while THE
+   PLANTS' FORECAST's level-1 plant is still wanted (want_factory with plant_lv1, not a tech-up's pass, not the sea
+   or air plant's) and the commander, outside the military's window, is on a job it can leave without loss
+   (impai_job_leavable: a reclaim, or a build whose frame has not started) and its menu holds THE CHOICE's plant, the
+   commander is asked the plant rung directly; its job is replaced only when a site takes the plant, so a commander
+   with no site keeps its job. A job given in this decision is left as it is. WHY: the commander and the
+   constructors were all on other jobs in the short spans the forecast wanted the plant, and nothing made one leave
+   its job for it -- THE COMMANDER'S PLANT waits for a commander that is free --: on Comet Catcher the rusher's
+   store sat near full for about 3 600 ticks before its second plant (MEASURED 2026-11-24, runs/engine-4a3, ac-1:
+   the plant wanted at 10 597-11 377, no builder reached the plant rung). BOUND: one commander, one menu read, one
+   plant rung a decision, within the assignment's budget (assign_max, root_cap). */
+static void plant_call(IMPAI_DEC* d, int keep)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    IMPAI_ASK a;
+    unsigned t;
+    int i;
+    if (!d->want_factory || !d->plant_lv1 || d->want_tech || !d->commander.slot || d->com_held ||
+        d->assigned + keep >= in->plan->assign_max || d->roots + keep >= d->root_cap)
+        return;
+    for (i = 0; i < d->njobbed && d->jobbed[i].slot != d->commander.slot; i++) {}
+    if (i == d->njobbed || d->jobbed_idle[i] || in->job[d->jobbed[i].slot].since == d->now ||
+        !impai_job_leavable(d, &in->job[d->jobbed[i].slot]))
+        return;
+    if (!d->plant_done) plant_choice(d);
+    t = d->plant_t ? d->plant_t : d->plant_tw;
+    if (!t || d->plant_up || d->plant_sea || d->plant_air_blind) return;
+    memset(&a, 0, sizeof a);
+    a.b = &d->jobbed[i];
+    a.n = d->q->ops->build_options(d->q, a.b->type, d->menu, WQ_TYPES_MAX);
+    if (!on_menu(d->menu, a.n, t) || !rung_plant(d, &a)) return;
+    d->assigned++;
+    d->out->plant_calls++;
+}
+
 void impai_econ_assign(IMPAI_DEC* d)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -2275,6 +2311,7 @@ void impai_econ_assign(IMPAI_DEC* d)
             d->busied++;
         }
     }
+    plant_call(d, keep);
     /* THE STALL TAKES THE RECLAIMERS: in an energy stall (impai_brain.c, THE STALLS) a builder at a reclaim, or on
        its way to one, is given the stall's energy -- the ladder's first rung alone, replacing the job only when
        a site takes it, so a builder with no energy to place keeps its reclaim. A job given in this decision (its

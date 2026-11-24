@@ -590,6 +590,14 @@ static const IMPAI_STRUCT* built_at(const IMPAI_DEC* d, int type, int cx, int cz
     return NULL;
 }
 
+/* 1 when builder job j can be left without loss (impai_econ.c, THE PLANT'S CALL): a reclaim, ordered or on its way
+   -- what it has drained is paid, the rest stays on the ground --, or a build whose site holds no building of its
+   type, frame or finished (built_at, the job check's own test): a started frame is never left, its metal is spent */
+int impai_job_leavable(const IMPAI_DEC* d, const IMPAI_JOB* j)
+{
+    return reclaim_job(j) || (j->kind == IMPAI_JOB_BUILD && j->build != WQ_NONE && !built_at(d, j->build, j->cx, j->cz, 0));
+}
+
 /* THE HEADS' COUNTS, after the census: each builder's build head adds its anti-air structure (aa_n), its ground
    defence (def_n) and its energy (pe_extra) unless its site already holds a building of its type, a frame or
    finished, which the census counted. A head stays at its builder's list while the builder works on the frame it

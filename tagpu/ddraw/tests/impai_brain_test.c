@@ -14464,6 +14464,44 @@ static void check_plants_forecast(void)
                   s_w.gametime - t0 < IMPAI_COM_PLANT_T + 30,
               "(a) the commander busy: the constructor's lab after the wait");
     }
+    /* (d) THE PLANT'S CALL (impai_brain.c): the commander on its way to a solar site with no frame there leaves the
+       job in the decision the forecast wants the plant and builds the lab itself; with the solar's frame standing at
+       the site it keeps the job, and no lab is the commander's in that decision */
+    for (c = 0; c < 2; c++) {
+        int by = 0;
+        techup_world();
+        s_w.econ[0].metal_in = 8.0f;
+        s_w.econ[0].metal_out = 0.0f;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        unit_add(&s_w, 1, T_COM, 20, 20, 1);
+        s_job[1].type = T_COM;
+        s_job[1].build = T_SOLAR;
+        s_job[1].target = (uint16_t)WQ_NONE;
+        s_job[1].kind = IMPAI_JOB_BUILD;
+        s_job[1].cx = 24;
+        s_job[1].cz = 20;
+        s_job[1].since = s_w.gametime - 60;     /* given in an earlier decision */
+        s_w.unit[1].list[0].action = A_MOBILEBUILD;
+        s_w.unit[1].list[0].type = T_SOLAR;
+        s_w.unit[1].list[0].target = (uint16_t)WQ_NONE;
+        s_w.unit[1].list[0].pos[0] = (24 * 16 + 16) << 16;
+        s_w.unit[1].list[0].pos[2] = (20 * 16 + 16) << 16;
+        s_w.unit[1].n = 1;
+        if (c) unit_add(&s_w, 12, T_SOLAR, 24, 20, 0);
+        from = s_w.nlog;
+        CHECK(decide(&out) == 0, "decide: the plant's call %d", c);
+        for (k = from, lab = 0; k < s_w.nlog; k++)
+            if (s_w.log[k].c.verb == WQ_CMD_NEW && s_w.log[k].c.type == T_FACTORY) {
+                lab++;
+                by = s_w.log[k].c.unit;
+            }
+        printf("the plant's call, %s: lab=%d by %d calls %u job %u\n", c ? "the frame standing" : "no frame", lab, by,
+               out.plant_calls, s_job[1].kind);
+        CHECK(c ? !out.plant_calls && by != 1 && s_job[1].kind == IMPAI_JOB_BUILD && s_job[1].build == T_SOLAR
+                : out.plant_calls == 1 && lab == 1 && by == 1,
+              "(d) the plant's call, %s", c ? "the frame standing: the commander keeps its job"
+                                           : "no frame: the commander leaves its job for the lab");
+    }
     for (c = 0; c < 2; c++) {
         techup_world();
         s_w.econ[0].metal_in = IMPAI_TABLE_DEFAULT.tech_m;

@@ -1115,13 +1115,25 @@ COMMANDER'S PLANT; the owner: "it should always be the commander constructing ad
 forecast wants a level-1 plant and the commander is listed outside the military's window with the plant on its menu,
 another builder asked the plant rung passes it, and the commander takes it at its first free decision; after
 `IMPAI_COM_PLANT_T` (600 ticks) of such passes -- a wait ends when a plant is ordered or no builder has passed it for
-as long -- the plant is any builder's. **The plants run first** (P5): the tech-up below also needs `plant_run`, the
+as long -- the plant is any builder's. **The plant's call** (`impai_econ.c`, THE PLANT'S CALL): the commander is
+seldom free -- the forecast wanted the plant in short spans while it and the constructors were all on other jobs,
+and the rusher's store sat near full for about 3 600 ticks on Comet Catcher --, so after the idle builders the
+assignment asks the commander the plant rung directly while the plant is still wanted, when its job can be left
+without loss (`impai_job_leavable`: a reclaim, ordered or on its way, or a build whose site holds no building of its
+type yet; a started frame is never left) and its menu holds the choice's plant -- never the sea or air plant, never
+a tech-up. The job is replaced only when a site takes the plant, and a job given in the same decision is left as it
+is; one commander and one plant rung a decision, within the assignment's budget. The level-end line counts the calls
+(`plant_calls=`). **The plants run first** (P5): the tech-up below also needs `plant_run`, the
 income paying the plants standing, `pm_in >= draw_m + cons_m`, so no advanced plant comes while the level-1 plants
 cannot all run non-stop. The engine games (GDI, `rush.base` on Comet Catcher, Full Moon and Painted Desert, 12 games
 against the same games at 4da8131a, MEASURED 2026-11-24): the second plant came later -- the rusher's at GameTime
 12 406, 11 903 and 10 126 on the three maps against 10 258, 10 919 and 9 036 --, and by GameTime 18 000 the rusher
 stood 2-3 vehicle plants where it had one and a lab, the base 1-2 vehicle plants (`.data/impai/early/rules-brief.md`,
-*Item 4a: done*). **Gap**: `pm_in` leaves the reclaim out, so on a map of rocks the forecast is short of what comes in;
+*Item 4a: done*). With the plant's call (the same 12 games, MEASURED 2026-11-24, runs/engine-4c2) the rusher's second
+plant came at GameTime 8 794, 11 826 and 9 629, the base's at 12 853, 15 347 (none before) and 9 894, and the
+rusher's store stood at 90 % of its storage or more for 8, 630 and 112 ticks to GameTime 18 000 against 3 292, 1 425
+and 248; on Full Moon and Painted Desert the forecast itself holds the plant to about GameTime 9 600-11 800, an
+income of 7-10 a pass paying one plant and the constructors. **Gap**: `pm_in` leaves the reclaim out, so on a map of rocks the forecast is short of what comes in;
 THE FLOAT's full store is what adds the plant there.
 
 **Tech-up**: with `tech_plants` factories at the seat's build tech, the level-1 plants running (`plant_run`, above), a

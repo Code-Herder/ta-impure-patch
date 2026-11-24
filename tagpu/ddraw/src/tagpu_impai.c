@@ -1563,6 +1563,7 @@ static struct {
     unsigned makers_off[PLAYER_COUNT], makers_on[PLAYER_COUNT], finish_rows[PLAYER_COUNT];
     unsigned e_empty[PLAYER_COUNT], f_idle[PLAYER_COUNT], f_all[PLAYER_COUNT], stall_taken[PLAYER_COUNT];
     unsigned harvest_lost[PLAYER_COUNT];
+    unsigned plant_calls[PLAYER_COUNT];
     unsigned rc_turned[PLAYER_COUNT], rc_given_up[PLAYER_COUNT], rc_replaced[PLAYER_COUNT], rc_unsafe[PLAYER_COUNT];
     unsigned rc_gone[PLAYER_COUNT], turn_unspent[PLAYER_COUNT], blast_refused[PLAYER_COUNT], com_free[PLAYER_COUNT];
     unsigned com_idle[PLAYER_COUNT], sensors[PLAYER_COUNT];
@@ -1916,6 +1917,7 @@ static void impai_decide(int seat)
     s_play.f_all[seat] += out.f_all;
     s_play.stall_taken[seat] += out.stall_taken;
     s_play.harvest_lost[seat] += out.harvest_lost;
+    s_play.plant_calls[seat] += out.plant_calls;
     s_play.rc_turned[seat] += out.rc_turned;
     s_play.rc_given_up[seat] += out.rc_given_up;
     s_play.rc_replaced[seat] += out.rc_replaced;
@@ -2179,6 +2181,7 @@ static void count_list(char* out, size_t cap, const uint32_t* count, unsigned n,
    impai_brain.c THE FACTORIES' TURN); the decisions in which THE BLAST'S APPROACH refused the commander a point
    (`blast_refused=`, impai_build.c cmd_refused), and those that ended with the commander outside the military's
    window and given no job (`com_idle=`) of those it lived outside it (`com_free=`: the idle share is their ratio);
+   the commander's jobs THE PLANT'S CALL ended for the forecast's plant (`plant_calls=`, impai_brain.c);
    the `mil` line with the metal income a pass at which the seat techs up (`tech_m=`,
    the table's, impai_brain.c TECH-UP), the decisions that stamped THE PRESSURE (`press=`, impai_mil.c), and the
    waves each layer formed and the waves reset (`waves_l=`, `waves_s=`, `waves_a=`, `wave_resets=`). */
@@ -2202,7 +2205,7 @@ static void impai_play_end(const char* ta, unsigned now)
                    "pressed=%u poor=%u hold=%u held=%u released=%u yard=%u yard_left=%u help_refused=%u "
                    "makers_off=%u makers_on=%u finish_rows=%u e_empty=%u f_idle=%u f_all=%u stall_taken=%u harvest_lost=%u "
                    "rc_turned=%u rc_given_up=%u rc_replaced=%u rc_gone=%u rc_unsafe=%u rc_military=%u turn_unspent=%u "
-                   "blast_refused=%u com_idle=%u com_free=%u sensors=%u",
+                   "blast_refused=%u com_idle=%u com_free=%u sensors=%u plant_calls=%u",
                    i, s_play.decisions[i],
                    s_play.orders[i], s_play.queued[i], s_play.failed[i], s_play.army[i], k[IMPAI_C_MEX],
                    k[IMPAI_C_ENERGY],
@@ -2216,7 +2219,7 @@ static void impai_play_end(const char* ta, unsigned now)
                    s_play.stall_taken[i], s_play.harvest_lost[i], s_play.rc_turned[i], s_play.rc_given_up[i],
                    s_play.rc_replaced[i], s_play.rc_gone[i], s_play.rc_unsafe[i], s_milp.rc_taken[i],
                    s_play.turn_unspent[i], s_play.blast_refused[i], s_play.com_idle[i], s_play.com_free[i],
-                   s_play.sensors[i]);
+                   s_play.sensors[i], s_play.plant_calls[i]);
         tagpu_logf("impai: work seat=%u decisions=%u refused=%u census_max=%u/%u sites_max=%u/%u snaps_max=%u/%u "
                    "roots_max=%u/%u queue_max=%u/%u", i, s_play.decisions[i], s_play.refused[i],
                    s_play.census_max[i], s_play.block_max[i], s_play.sites_max[i], plan->site_tests,

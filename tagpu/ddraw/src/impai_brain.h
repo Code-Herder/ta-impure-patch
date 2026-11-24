@@ -612,6 +612,8 @@ void impai_ways_keep(IMPAI_DEC* d);
 int  impai_help_refused(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const int32_t pos[3]);
 /* 1 while the builder's far record is live (impai_brain.c, THE FAR RECORD) */
 int  impai_far(const IMPAI_DEC* d, const IMPAI_UNITREF* b);
+/* 1 when a builder's job can be left without loss (impai_brain.c; impai_econ.c, THE PLANT'S CALL) */
+int  impai_job_leavable(const IMPAI_DEC* d, const IMPAI_JOB* j);
 /* 1 when the builder's far record is live and a site of `type` centred at px (pcx, pcz) lies beyond its reach from
    where it stands (THE REACH ABANDON's compare) */
 int  impai_far_px(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int pcx, int pcz);
