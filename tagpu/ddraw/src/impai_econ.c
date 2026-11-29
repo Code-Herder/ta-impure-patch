@@ -2059,6 +2059,18 @@ static int rung_harvest(IMPAI_DEC* d, IMPAI_ASK* a)
 
 static int rung_assist(IMPAI_DEC* d, IMPAI_ASK* a) { return impai_build_assist(d, a->b); }
 
+/* THE COMMANDER SPENDS THE STORE: with the metal store at IMPAI_ASSIST_STORE of its storage or more, the commander
+   helps the nearest unfinished building or plant's product within comm_r (THE ASSIST) ahead of the extractor it
+   would walk out for. A store that full is metal the plants are not spending, and the commander's worker time on a
+   plant's product turns it into army at once, where an extractor adds income the store already cannot use. A help
+   ends with its frame (impai_build.c, NO BUILDER GUARDS), so the commander is asked again at each product and goes
+   back to its extractors once the store falls under the line. Not in THE HOLD, which keeps the store. */
+static int rung_store_assist(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    return d->in->ti[a->b->type].cat == IMPAI_C_COMMANDER && !d->hold && d->e.metal_max > 0.0f &&
+           d->e.metal >= IMPAI_ASSIST_STORE * d->e.metal_max && impai_build_assist(d, a->b);
+}
+
 /* THE LADDER'S ORDER: the rungs of THE LADDER, one row each, asked top to bottom; a builder takes the first that
    gives it an order. A row is asked of the builders its `who` names, while a request it serves stands and none it
    waits for does, with its gates as its `on` and `veto` say, and not of a builder held by its far record where it
@@ -2093,6 +2105,7 @@ const IMPAI_RUNG impai_ladder[] = {
     { "defence",       ASK_MENUS,                         RQ(DEF),                0,       0, 0,               0,       rung_def },
     { "anti-air",      ASK_MENUS,                         RQ(AA),                 0,       0, 0,               0,       rung_aa },
     { "sensor",        ASK_MENUS,                         RQ(SENSOR),             0,       0, 0,               0,       rung_sensor },
+    { "store-assist",  IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_store_assist },
     { "extractor",     IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_mex },
     { "short-reclaim", ASK_MENUS | IMPAI_ASK_HELPER_BARE, 0,                      0,       0, 0,               0,       rung_short_reclaim },
     { "energy",        IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_energy },

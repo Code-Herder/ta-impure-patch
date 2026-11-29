@@ -116,6 +116,10 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
                                         line stands above the roughest way measured: the stock K-bots share
                                         the tanks' class (TANKSH2, maxslope 15) but for CORTHUD and CORMORT */
 #endif
+#ifndef IMPAI_ASSIST_STORE
+#define IMPAI_ASSIST_STORE 0.35f     /* the share of its storage the metal store holds at which THE COMMANDER
+                                        SPENDS THE STORE (impai_econ.c) [hand-written]                        */
+#endif
 #ifndef IMPAI_PLANT_STORE_T
 #define IMPAI_PLANT_STORE_T 120.0f   /* passes (game seconds) THE PLANTS' FORECAST spreads the metal store over
                                         (impai_brain.c, THE STORE PAYS TOO)                                   */
