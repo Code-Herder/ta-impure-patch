@@ -68,6 +68,7 @@ typedef struct MENEMY {         /* an enemy row of the seat's column            
                                    (base_threats)                                                          */
     uint8_t  under;             /* 1 under the sea as far as the seat knows: held by its sonar alone, or of a type
                                    the fight content holds submerged (IMPAI_FT_SUBMERGED); THE DRY HUNT        */
+    uint8_t  raid;              /* 1 when it raids an outlying structure (base_threats, THE OUTLYING DEFENCE) */
     int16_t  cnext, next;       /* the next enemy of its 256-px cell; of its contact                        */
 } MENEMY;
 
@@ -80,6 +81,9 @@ typedef struct MCONTACT {
     uint16_t n;
     int16_t  first;
     uint8_t  threat;            /* it threatens the base                                                    */
+    uint8_t  raid;              /* it raids an outlying structure (THE OUTLYING DEFENCE)                    */
+    int32_t  rx, rz;            /* a raid's: its raiding member nearest the anchor, px                      */
+    uint32_t raid_anchor;       /* that member's distance from the anchor                                   */
 } MCONTACT;
 
 typedef struct MSQ {            /* a squad's figures in this decision                                       */
@@ -1825,10 +1829,20 @@ static void base_threats(MDEC* d)
             uint32_t da;
             int base;
             m->threat = (uint8_t)threat_member(d, m, st, nst);
+            m->raid = 0;
             if (press_member(d, m, st, nst, &base)) {
                 const uint32_t pa = dist(m->x, m->z, d->ax, d->az);
                 P += m->value;
                 if (!base) Pout += m->value;
+                if (!base && nearer_anchor(d, m, pa, st, nst)) {
+                    m->raid = 1;
+                    if (!c->raid || pa < c->raid_anchor) {
+                        c->raid_anchor = pa;
+                        c->rx = m->x;
+                        c->rz = m->z;
+                    }
+                    c->raid = 1;
+                }
                 if (!pm || pa < pda) {
                     pm = m;
                     pda = pa;
@@ -4251,7 +4265,7 @@ static void tasks(MDEC* d)
    predictor's own rule (impai_fight.c, hurts: anti-air slots for flyers, waterweapons for the submerged), so a
    ground squad is not pinned by aircraft it cannot shoot. BOUND: at most FOCUS_TYPES types a side; a type past
    the content counts nothing, and with no content no squad can hurt anything. */
-static int squad_hurts(const MDEC* d, int s, int c)
+static int squad_hurts_set(const MDEC* d, int s, int c, int raid)
 {
     uint16_t sa[FOCUS_TYPES], sb[FOCUS_TYPES];
     int na = 0, nb = 0, i, j, k;
@@ -4265,7 +4279,7 @@ static int squad_hurts(const MDEC* d, int s, int c)
     }
     for (e = d->ct[c].first; e >= 0 && nb < FOCUS_TYPES; e = d->en[e].next) {
         const uint16_t t = d->en[e].type != WQ_NONE ? d->en[e].type : d->sub;
-        if (!d->en[e].threat || t == WQ_NONE || !fc_type(d, t)) continue;
+        if (!(raid ? d->en[e].raid : d->en[e].threat) || t == WQ_NONE || !fc_type(d, t)) continue;
         for (j = 0; j < nb && sb[j] != t; j++) {}
         if (j == nb) sb[nb++] = t;
     }
@@ -4277,6 +4291,8 @@ static int squad_hurts(const MDEC* d, int s, int c)
         }
     return sum > 0.0f;
 }
+
+static int squad_hurts(const MDEC* d, int s, int c) { return squad_hurts_set(d, s, c, 0); }
 
 /* THE HOME, once a decision after the defence and the commander's safety, before THE RECALL: what defends the base
    now, the one side THE RECALL predicts and THE PRESSURE weighs.
@@ -4543,32 +4559,55 @@ static void pressure(MDEC* d)
 /* THE BASE'S DEFENCE: a threat to the base (base_threats) that has persisted react_confirm decisions takes each
    layer's FORM squad, and every DEFEND squad, to the threat nearest the anchor that the squad can hurt
    (squad_hurts), at its threatening member nearest the anchor; a DEFEND squad with no such threat left goes back
-   to FORM. */
+   to FORM.
+   THE OUTLYING DEFENCE (the owner's rule: a raider seen at an outlying extractor is answered): with no base threat
+   the squad can hurt, the same squads go to the raid nearest the anchor they can hurt -- a contact with a member
+   that presses an outlying structure (press_member: armed, mobile, within BASE_PAD of an own structure outside THE
+   ANCHOR BOX and nearer it than its own side's base) and stands nearer the anchor than its own side's base
+   (nearer_anchor), so the answer never crosses to the enemy's half. A base threat always comes first. The squad
+   out there is a DEFEND like any other: outside the anchor box THE HOME HOLDS does not apply, so its fight is
+   predicted and a losing one retreats (tasks), and it comes back to FORM when the raid is dead or gone. WHY: the
+   raids of one or two killed the outer extractors beside a home squad that stood at the rally point -- BASE lost
+   10-13 extractors by GameTime 18 000 against the rusher's 0-2 in both side orders (MEASURED 2026-11-24, Painted
+   Desert, runs/engine-r2). BOUND: one more walk of the contacts a squad. */
 static void defence(MDEC* d)
 {
     int k, c;
     for (k = 0; k < IMPAI_SQUADS; k++) {
         IMPAI_SQUAD* q = &d->st->sq[k];
-        int near = -1;
+        int near = -1, raid = 0;
+        int32_t x, z;
         if (q->task != IMPAI_SQ_FORM && q->task != IMPAI_SQ_DEFEND) continue;
         for (c = 0; c < d->nct; c++)
             if (d->ct[c].threat && (near < 0 || d->ct[c].near_anchor < d->ct[near].near_anchor) && squad_hurts(d, k, c))
                 near = c;
+        if (near < 0)
+            for (c = 0; c < d->nct; c++)
+                if (d->ct[c].raid && (near < 0 || d->ct[c].raid_anchor < d->ct[near].raid_anchor) &&
+                    squad_hurts_set(d, k, c, 1)) {
+                    near = c;
+                    raid = 1;
+                }
         if (near < 0) {
             q->seen = 0;
             if (q->task == IMPAI_SQ_DEFEND) back_to_form(d, k);
             continue;
         }
+        x = raid ? d->ct[near].rx : d->ct[near].tx;
+        z = raid ? d->ct[near].rz : d->ct[near].tz;
         if (q->seen < 0xFFFF) q->seen++;
         if (q->seen < d->plan->react_confirm) continue;
         if (q->task == IMPAI_SQ_FORM) {
             const uint16_t seen = q->seen;
-            const int r = become(d, k, IMPAI_SQ_DEFEND, d->ct[near].tx, d->ct[near].tz, (uint16_t)WQ_NONE);
+            const int r = become(d, k, IMPAI_SQ_DEFEND, x, z, (uint16_t)WQ_NONE);
             if (r == k) q->seen = seen;
-            if (r >= 0) d->out->defends++;
+            if (r >= 0) {
+                d->out->defends++;
+                if (raid && d->out->out_defends < 0xFF) d->out->out_defends++;
+            }
         } else {
-            q->tx = (int16_t)(d->ct[near].tx >> 5);
-            q->tz = (int16_t)(d->ct[near].tz >> 5);
+            q->tx = (int16_t)(x >> 5);
+            q->tz = (int16_t)(z >> 5);
         }
     }
 }

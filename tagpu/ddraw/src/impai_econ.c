@@ -1146,7 +1146,17 @@ static int choose_aa(IMPAI_DEC* d, const uint16_t* menu, int n)
    reach (IMPAI_THREAT.hit_range) and value the type's. A tower the enemy outranges takes its damage and returns
    none, so its rate counts only against what it outranges. Ties to the lower type; a water-only type only on a
    wet anchor; only a score above 0 qualifies, so with no picture or no predictor no defence is built. No unit
-   list: a mod's towers are scored by the same rule. OFFLINE, against the opponent's T1 lab and vehicle-plant
+   list: a mod's towers are scored by the same rule.
+   THE TOWER IS NO DEARER THAN THE RAID: the best-scoring type among those whose metal cost the store holds now
+   and whose value is at most the pressing value (IMPAI_MIL.press_v, the stamp's); with none, the cheapest type
+   that scores, ties to the higher score and then the lower type. A defence answers a raid that is there now: a
+   tower the store cannot pay comes up after the raid has done its work and holds the store at 0 until then, and
+   one worth more than the raid costs more than the raid can take. Mobile units are the base's answer to a raid
+   (THE HOME STOCK, impai_brain.c's BASE row); in the stock game only the missile tower pays for itself (the
+   owner, 2026-11-29), which the score takes among the cheap ones. WHY: CORE's commander took the plasma battery (CORPLAS) for the light laser tower in
+   20 of 22 CORE ground defences of twelve games, the BASE seat's metal at 0 from GameTime 6 300 with two of its
+   frames standing and its income at 1.2-2.3 (MEASURED 2026-11-29, runs/engine-4c2 and the simulator's Full Moon
+   twin; the score is per value, which a dear tower's rate carries). OFFLINE, against the opponent's T1 lab and vehicle-plant
    army at equal shares: retail ARM takes ARMRL (7.19 against ARMLLT 6.57), CORE CORRL (7.32 against CORLLT
    4.91), the LLT winning both without the reach term; Total Mayhem ARM ARMRL, CORE CORHLT (6.99 against CORRL
    6.84); ProTA ARM ARMRL, CORE CORPLAS.
@@ -1160,13 +1170,15 @@ static int choose_def(IMPAI_DEC* d, const uint16_t* menu, int n)
     const IMPAI_PICTURE* pic = in->mil ? &in->mil->pic : NULL;
     const uint32_t ne = pic && pic->ne <= IMPAI_PIC_ENEMY ? pic->ne : 0;
     const int wet = anchor_wet(d);
-    float best_s = 0.0f;
-    int k, best = 0;
+    const float press_v = in->mil ? in->mil->press_v : 0.0f;
+    float best_s = 0.0f, low_s = 0.0f, low_m = 0.0f;
+    int k, best = 0, low = 0;
     uint32_t e;
     if (!in->pred || !in->pred->rate || !ne) return 0;
     for (k = 0; k < n; k++) {
         const int t = menu[k];
-        float s = 0.0f;
+        WQ_DEF_ECON ec;
+        float s = 0.0f, cost;
         if (!impai_def_struct(in, (unsigned)t) || !(in->ti[t].value > 0.0f)) continue;
         if ((in->ti[t].flags & IMPAI_TF_WATER) && !wet) continue;
         for (e = 0; e < ne; e++) {
@@ -1176,12 +1188,19 @@ static int choose_def(IMPAI_DEC* d, const uint16_t* menu, int n)
                 s += pic->e[e].share * in->pred->rate(in->pred->ctx, (uint16_t)t, (uint16_t)et);
         }
         s /= in->ti[t].value;
-        if (s > best_s) {
+        if (!(s > 0.0f)) continue;
+        cost = d->q->ops->def_econ(d->q, t, &ec) && ec.cost_m >= 0.0f && ec.cost_m <= FLT_MAX ? ec.cost_m : FLT_MAX;
+        if (cost <= d->e.metal && in->ti[t].value <= press_v && (s > best_s || (s == best_s && t < best))) {
             best_s = s;
             best = t;
         }
+        if (!low || cost < low_m || (cost == low_m && (s > low_s || (s == low_s && t < low)))) {
+            low_m = cost;
+            low_s = s;
+            low = t;
+        }
     }
-    return best;
+    return best ? best : low;
 }
 
 /* THE SENSORS. Past its sight a seat knows only its radar and sonar contacts (tagpu_worldq.c, THE SEAT'S RADAR

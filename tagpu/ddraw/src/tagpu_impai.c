@@ -1947,7 +1947,8 @@ static struct {
     unsigned refused_orders[PLAYER_COUNT], left_out[PLAYER_COUNT];
     unsigned left_squad[PLAYER_COUNT], left_army[PLAYER_COUNT], left_enemy[PLAYER_COUNT], left_contact[PLAYER_COUNT];
     unsigned attacks[PLAYER_COUNT], raids[PLAYER_COUNT], retreats[PLAYER_COUNT], scouts[PLAYER_COUNT];
-    unsigned defends[PLAYER_COUNT], safe[PLAYER_COUNT], dguns[PLAYER_COUNT], leashes[PLAYER_COUNT];
+    unsigned defends[PLAYER_COUNT], out_defends[PLAYER_COUNT], safe[PLAYER_COUNT], dguns[PLAYER_COUNT];
+    unsigned leashes[PLAYER_COUNT];
     unsigned army_max[PLAYER_COUNT], enemies_max[PLAYER_COUNT], contacts_max[PLAYER_COUNT];
     unsigned predict_max[PLAYER_COUNT], roots_max[PLAYER_COUNT];
     unsigned army[PLAYER_COUNT];
@@ -2230,7 +2231,8 @@ static void impai_play_end(const char* ta, unsigned now)
                    "left_contact=%u attacks=%u raids=%u retreats=%u scouts=%u defends=%u "
                    "safe=%u dguns=%u leashes=%u army_max=%u/%u enemies_max=%u/%u contacts_max=%u/%u predict_max=%u/%u "
                    "roots_max=%u/%u naval=%d unreached=%u cross=%u tech_m=%.1f press=%u "
-                   "waves_l=%u waves_s=%u waves_a=%u wave_resets=%u stalled=%u lead_t=%u pass_mean=%.1f base_t=%u",
+                   "waves_l=%u waves_s=%u waves_a=%u wave_resets=%u stalled=%u lead_t=%u pass_mean=%.1f base_t=%u "
+                   "out_defends=%u",
                    i, s_mil[i].level, s_milp.decisions[i], s_milp.refused[i], s_milp.predictions[i],
                    s_milp.refused_predictions[i], s_milp.roots[i], s_milp.refused_orders[i], s_milp.left_out[i],
                    s_milp.left_squad[i], s_milp.left_army[i], s_milp.left_enemy[i], s_milp.left_contact[i],
@@ -2242,7 +2244,7 @@ static void impai_play_end(const char* ta, unsigned now)
                    s_milp.waves[i][TASIM_LAYER_SEA], s_milp.waves[i][TASIM_LAYER_AIR], s_milp.wave_resets[i],
                    s_milp.stalled[i], s_milp.lead_t[i],
                    s_milp.decisions[i] ? (double)s_milp.pass_sum[i] / (double)s_milp.decisions[i] : 0.0,
-                   s_milp.base_t[i]);
+                   s_milp.base_t[i], s_milp.out_defends[i]);
     }
 }
 
@@ -2503,6 +2505,7 @@ static void impai_mil_turn(int seat)
     s_milp.retreats[seat] += out.retreats;
     s_milp.scouts[seat] += out.scouts;
     s_milp.defends[seat] += out.defends;
+    s_milp.out_defends[seat] += out.out_defends;
     s_milp.safe[seat] += out.safe;
     s_milp.dguns[seat] += out.dgun;
     s_milp.leashes[seat] += out.leash;

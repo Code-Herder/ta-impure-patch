@@ -2926,6 +2926,12 @@ int impai_store_full(const IMPAI_DEC* d)
            (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
 }
 
+/* BUILD BEFORE RECLAIM's test (below); a NaN store fails the compare and reads as not paying */
+static int store_pays(const IMPAI_DEC* d)
+{
+    return d->e.metal_max > 0.0f && d->e.metal >= IMPAI_RECLAIM_STORE * d->e.metal_max;
+}
+
 /* THE COMMANDER'S RECLAIM REACH: a feature within comm_r of the anchor and of the commander; or, past comm_r of
    the anchor, one within IMPAI_CMD_RECLAIM_NEAR of the commander, within FAR_PATCH_K x comm_r of the anchor and on
    THE HELD GROUND -- the ground THE COMMANDER WALKS OUT takes its extractors on and the military's leash allows
@@ -3023,7 +3029,7 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
     const int32_t bx = b->pos[0] >> 16, bz = b->pos[2] >> 16;
     SweepBuilder sb;
     int k, tries;
-    if (d->roots >= d->root_cap || !(d->m_room > 0.0f) || impai_store_full(d)) return 0;
+    if (d->roots >= d->root_cap || !(d->m_room > 0.0f) || impai_store_full(d) || store_pays(d)) return 0;
     if (b->slot != d->rslot && d->reclaim_scans >= IMPAI_RECLAIM_SCANS) return 0;
     if (reclaim_act(d, b) <= 0 || !tasim_sweep_builder(d->q, b->slot, &sb)) return 0;
     if (b->slot != d->rslot) {

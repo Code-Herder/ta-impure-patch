@@ -24,7 +24,17 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
      of the bar's seats); one factory keeps the army coming in a long hold.
    THE STYLES' ROWS share every field but the opening's, the plants' and constructors' pacing and the style's own
    (PLAN_SHARED); each row names those once. RUSH and ECO are starting points the coarse simulator's early judge
-   moves (tools/impai/coarse/early.py), BASE the row as the bar measured it. */
+   moves (tools/impai/coarse/early.py), BASE the row as the bar measured it but for THE HOME STOCK.
+   THE HOME STOCK (BASE): its plant's first rush_first 4 products are army, before any constructor, then one
+   constructor for every army_per_cons 4 army units, and while its raiders (impai_econ.c, THE PRODS' STOCK) are
+   worth less than prod_stock 6 of them the plant makes the raider class's type ahead of the table's buy; with no
+   prod_min the stock stays in the home squad, which answers a raid (impai_mil.c, THE BASE'S DEFENCE). WHY: mobile
+   units are the stock game's early defence, not towers (the owner, 2026-11-29), and BASE met a rusher's raids with
+   2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7 -- a constructor first, then one for every two
+   army units, each 2.4 raiders of plant time. TUNED 2026-11-29 in the coarse simulator (.data/impai/early/sw4b.sh,
+   4 maps x 32 games): the rusher's value share at 18 000 fell from 0.54 / 0.57 / 0.53 / 0.53 (Comet Catcher, Full
+   Moon, Painted Desert, Wretched Ridges) to 0.53 / 0.53 / 0.51 / 0.53; rush_first 2 with army_per_cons 3 gave
+   0.55 / 0.52 / 0.53 on the last three. */
 #define PLAN_SHARED                                                                                                  \
     .open_t = 1800, .e_per_m = 8.0f,                                                                                 \
     .cons_max = 12, .press_k = 1.5f, .press_hold = 900,                                                              \
@@ -44,8 +54,8 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
 const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
     [IMPAI_STYLE_BASE] = {
         PLAN_SHARED, .style = IMPAI_STYLE_BASE,
-        .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 2,
-        .back_px = 512, .raid_min = 3,
+        .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
+        .back_px = 512, .raid_min = 3, .rush_first = 4, .prod_stock = 6,
     },
     [IMPAI_STYLE_RUSH] = {
         PLAN_SHARED, .style = IMPAI_STYLE_RUSH,
@@ -1797,6 +1807,13 @@ static void economy(IMPAI_DEC* d)
        steady income of 10.6 to GameTime 9 536, then teched up (MEASURED 2026-11-24, runs/engine-r2 ca-0 seat 1),
        and "it should always be the commander constructing additional plants as soon as the economy prediction
        shows that he can support Flashes/Samsons being built non-stop out of it" (the owner, 2026-11-24).
+       THE STORE PAYS TOO: the forecast's income is pm_in plus the metal store spread over IMPAI_PLANT_STORE_T
+       passes -- what the store adds a pass while it lasts that long. A store the plants standing do not spend is
+       metal for a further plant's army as much as income is: the rusher held 380-700 metal at GameTime 9 000 with
+       its second plant at 9 250-10 900, the income alone short of two plants' draw (MEASURED 2026-11-29, the
+       simulator's twins, runs/sim-4b-tw3). The plant it brings spends the store, which takes its share out of the
+       forecast again, so the store's plants stop with the store: its share is at most metal_max /
+       IMPAI_PLANT_STORE_T.
        BOUND, why it cannot run away: each plant the forecast wants adds its draw to draw_m before the next one is
        weighed, one pending at a time, and it wants none while draw_next_m is 0 (no level-1 plant with a draw on
        the menus), so the forecast's plants stop where pm_in < draw_m + draw_next_m: at most pm_in / the least
@@ -1805,7 +1822,7 @@ static void economy(IMPAI_DEC* d)
     impai_econ_plant_draws(d);
     d->plant_need_m = d->draw_m + d->draw_next_m + d->cons_m;
     d->plant_room = d->count[IMPAI_C_FACTORY] >= 1 && d->count[IMPAI_C_FACTORY] < IMPAI_IDLE_CAP &&
-                    d->draw_next_m > 0.0f && d->pm_in >= d->plant_need_m;
+                    d->draw_next_m > 0.0f && d->pm_in + e->metal / IMPAI_PLANT_STORE_T >= d->plant_need_m;
     d->plant_run = d->pm_in >= d->draw_m + d->cons_m;
     d->plant_lv1 = d->plant_room;
     plant_pace = d->count[IMPAI_C_FACTORY] >= 1 && (d->plant_room || d->plant_m || floating);
