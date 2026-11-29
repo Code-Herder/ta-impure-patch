@@ -3525,6 +3525,9 @@ static void raid(MDEC* d)
     RPACK p;
     const int least = pack ? d->plan->prod_min : d->plan->raid_min;
     const int most = pack && d->plan->prod_max && d->plan->prod_max < RAID_MAX ? d->plan->prod_max : RAID_MAX;
+    /* THE HOME RESERVE: the pack's raiders come from those past the plan's prod_home, which stay in FORM for THE
+       BASE'S DEFENCE */
+    const int home = pack ? d->plan->prod_home : 0;
     uint16_t fast = 0;
     int32_t fast_speed = 0, x = 0, z = 0, ox = 0, oz = 0;
     for (k = 0; k < IMPAI_SQUADS; k++) {
@@ -3544,11 +3547,11 @@ static void raid(MDEC* d)
             n++;
         }
     if (first >= 0) fast = d->army[first].type;
-    if (n < least || !mil_maps(d)) return;
+    if (n - home < least || !mil_maps(d)) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
     memset(&p, 0, sizeof p);
-    for (k = 0; k < d->narmy && p.n < most; k++)
+    for (k = 0; k < d->narmy && p.n < most && p.n < n - home; k++)
         if (raider_of(d, k, form, fast, rush)) pack_add(d, &p, k);
     if ((r = raid_pick(d, s, &p, fast, d->army[first].x, d->army[first].z, d->sq[form].x, d->sq[form].z, &t)) > 0) {
         x = t.x;

@@ -618,9 +618,11 @@ typedef struct IMPAI_PLAN {
     uint8_t  prod_min, prod_max;/* THE PACK and THE PRODS (impai_mil.c, THE RUSH'S RAIDS): a raid under the raid rules
                                    -- the rush's, and past the rush (rush_t; from the start in a style with none)
                                    all game -- takes prod_min..prod_max raiders; prod_min 0: none past the rush,
-                                   the raids are BASE's                                                       */
+                                   the raids are raid_min's, of the fastest type at the target of least threat */
     uint8_t  prod_stock;        /* THE PRODS' STOCK (impai_econ.c, THE RUSH): past the rush an idle factory makes
                                    the rush's raider while the seat's raider class is worth less than this many */
+    uint8_t  prod_home;         /* THE HOME RESERVE (impai_mil.c, raid): raiders of the land FORM squad THE PACK
+                                   leaves at home, so a pack goes only from the raiders past them; 0 none       */
     uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
                                    takes its ring order from (impai_build.c, THE BACK OF THE BASE); 0 none     */
 } IMPAI_PLAN;

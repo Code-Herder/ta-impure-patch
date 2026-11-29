@@ -124,6 +124,18 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_PLANT_STORE_T 120.0f   /* passes (game seconds) THE PLANTS' FORECAST spreads the metal store over
                                         (impai_brain.c, THE STORE PAYS TOO)                                   */
 #endif
+#ifndef IMPAI_STARVE_PM
+#define IMPAI_STARVE_PM 200          /* thousandths of its storage: the metal store under which a seat in a metal
+                                        stall is starved (impai_econ.c, THE STARVED SEAT'S EXTRACTOR COMES FIRST);
+                                        0: never. At the plans' stall_pm, 200, the starved seat is the stalled
+                                        one. SWEPT 2026-11-29 in the coarse simulator (rush against base, 4 maps
+                                        x 64 games): at 20 the base seat's extractors over GameTime 6 000-18 000
+                                        rose by 0.05-0.45, at 200 by 0.67-1.10 and its metal made by 6-15 %    */
+#endif
+#ifndef IMPAI_STARVE_LEAVE
+#define IMPAI_STARVE_LEAVE 1         /* THE STARVED SEAT TAKES ITS BUILDERS (impai_econ.c): 0 none, 1 from a
+                                        build not begun, 2 from a frame too, but for a plant's                */
+#endif
 #define IMPAI_COM_PLANT_T  600       /* ticks THE COMMANDER'S PLANT waits for the commander before any builder
                                         takes the plant (impai_econ.c): two of the commander's usual jobs -- a
                                         solar's buildtime 2 898 at its workertime 300 is 290 ticks (unit data) --

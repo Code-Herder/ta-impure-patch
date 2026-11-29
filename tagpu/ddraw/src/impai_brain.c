@@ -24,17 +24,26 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
      of the bar's seats); one factory keeps the army coming in a long hold.
    THE STYLES' ROWS share every field but the opening's, the plants' and constructors' pacing and the style's own
    (PLAN_SHARED); each row names those once. RUSH and ECO are starting points the coarse simulator's early judge
-   moves (tools/impai/coarse/early.py), BASE the row as the bar measured it but for THE HOME STOCK.
-   THE HOME STOCK (BASE): its plant's first rush_first 4 products are army, before any constructor, then one
+   moves (tools/impai/coarse/early.py), BASE the row as the bar measured it but for THE HOME STOCK and THE COUNTER-RAID.
+   THE HOME STOCK (BASE): its plant's first rush_first 3 products are army, before any constructor, then one
    constructor for every army_per_cons 4 army units, and while its raiders (impai_econ.c, THE PRODS' STOCK) are
-   worth less than prod_stock 6 of them the plant makes the raider class's type ahead of the table's buy; with no
-   prod_min the stock stays in the home squad, which answers a raid (impai_mil.c, THE BASE'S DEFENCE). WHY: mobile
-   units are the stock game's early defence, not towers (the owner, 2026-11-29), and BASE met a rusher's raids with
-   2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7 -- a constructor first, then one for every two
-   army units, each 2.4 raiders of plant time. TUNED 2026-11-29 in the coarse simulator (.data/impai/early/sw4b.sh,
-   4 maps x 32 games): the rusher's value share at 18 000 fell from 0.54 / 0.57 / 0.53 / 0.53 (Comet Catcher, Full
-   Moon, Painted Desert, Wretched Ridges) to 0.53 / 0.53 / 0.51 / 0.53; rush_first 2 with army_per_cons 3 gave
-   0.55 / 0.52 / 0.53 on the last three. */
+   worth less than prod_stock 8 of them the plant makes the raider class's type ahead of the table's buy; the stock
+   stands in the home squad, which answers a raid (impai_mil.c, THE BASE'S DEFENCE). THE COUNTER-RAID (BASE): its
+   raids are pairs under the raid rules (prod_min 2, prod_max 2; impai_mil.c, THE PRODS), taken only from the home
+   squad's raiders past prod_home 3 (THE HOME RESERVE), so the first pair leaves when five raiders stand at home
+   and three always stay. WHY: mobile units are the stock game's early defence, not towers (the owner,
+   2026-11-29). BASE met a rusher's raids with 2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7 -- a
+   constructor first, then one for every two army units, each 2.4 raiders of plant time --, and its own raid of
+   three to six (raid_min's) took every three raiders the plant made: 67 % of its extractors lost before 9 000
+   died with no unit in FORM or DEFEND. A rusher's extractors stand almost undefended while its army raids.
+   TUNED 2026-11-29 in the coarse simulator (.data/impai/early/swt.sh, 4 maps x 64 games: Comet Catcher, Full
+   Moon, Painted Desert, Wretched Ridges), from a constructor-first row with no stock to this one, each with
+   RUSH's row below: the rusher's value share at 18 000 0.54 / 0.57 / 0.53 / 0.53 -> 0.52 / 0.47 / 0.51 / 0.52,
+   BASE's extractors alive 6.5 / 1.0 / 4.9 / 2.6 -> 8.0 / 5.0 / 7.2 / 4.2. rush_first 4 with a stock of 6 and a
+   reserve of 2 left BASE 4.6 / 3.8 / 5.9 / 4.1; rush_first 2 gave 1.5 on Full Moon; no reserve gave the rusher
+   0.543 on Comet Catcher; single raiders did less than pairs; army_per_cons 2 or 3 changed nothing, the second
+   constructor waiting on THE PRESSURE. ENGINE, 12 games (runs/engine-4c2 -> engine-4b4): BASE's extractors at
+   18 000 6.25 / 0.75 / 1.75 -> 7.75 / 5.0 / 4.5, its army built by then 8.25 / 6.25 / 7.25 -> 16 / 14 / 13. */
 #define PLAN_SHARED                                                                                                  \
     .open_t = 1800, .e_per_m = 8.0f,                                                                                 \
     .cons_max = 12, .press_k = 1.5f, .press_hold = 900,                                                              \
@@ -55,12 +64,21 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
     [IMPAI_STYLE_BASE] = {
         PLAN_SHARED, .style = IMPAI_STYLE_BASE,
         .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
-        .back_px = 512, .raid_min = 3, .rush_first = 4, .prod_stock = 6,
+        .back_px = 512, .raid_min = 3, .rush_first = 3, .prod_stock = 8,
+        .prod_min = 2, .prod_max = 2, .prod_home = 3,
     },
+    /* rush_first 8, army_per_cons 4: the rusher's first plant is busy 88-90 % of GameTime 3 000-9 000, so until its
+       second plant stands a constructor is paid in raiders -- 2.4 of them of plant time, more in a stall -- and its
+       extractors return the metal only past 18 000. TUNED 2026-11-29 in the coarse simulator (4 maps x 64 games):
+       against rush_first 6 with army_per_cons 3 the army built by 9 000 is 9.0 against 7.9 and by 18 000 20.8
+       against 19.5, the value share at 18 000 0.540 against 0.526, with the same extractors and income at 18 000
+       (7.4, 10.9); rush_first 3 or 4, or a second free constructor, gave 0.4-1.2 more extractors and 1.3-4.8 fewer
+       army units by 18 000 (32 games a map). THE GOVERNOR counts the army alive, so with raids dying the first constructor comes
+       after 9-11 raiders built. */
     [IMPAI_STYLE_RUSH] = {
         PLAN_SHARED, .style = IMPAI_STYLE_RUSH,
-        .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 3,
-        .back_px = 512, .raid_min = 3, .rush_first = 6, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
+        .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
+        .back_px = 512, .raid_min = 3, .rush_first = 8, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
         .prod_min = 1, .prod_max = 2, .prod_stock = 6,
         .raid_trade = 1,
     },

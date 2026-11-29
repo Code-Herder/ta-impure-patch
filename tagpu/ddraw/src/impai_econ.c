@@ -2010,6 +2010,31 @@ static int rung_sensor(IMPAI_DEC* d, IMPAI_ASK* a)
     return 1;
 }
 
+/* the starved seat: a metal stall (THE STALLS: spending above the steady income) with the store under
+   IMPAI_STARVE_PM thousandths of its storage, so what the seat asks is paid a fraction */
+static int starved(const IMPAI_DEC* d)
+{
+    return IMPAI_STARVE_PM > 0 && d->m_stall && d->e.metal * 1000.0f < (float)IMPAI_STARVE_PM * d->e.metal_max;
+}
+
+/* THE STARVED SEAT'S EXTRACTOR COMES FIRST: the ladder's first row while the seat is starved, the extractor alone
+   on the patch impai_spot_pick gives the builder -- by every test the extractor's own row passes: THE HELD GROUND,
+   the threat at the patch and on the way, the commander's reach and safe distance. A builder with no such patch is
+   passed on to the rows below. WHY: an empty store pays every frame the same fraction of what it asks (THE HOLD), so
+   a seat whose extractors a raid killed crawls on every frame it begins, and the rows above the extractor's -- the
+   stall's energy, the plant, the defence -- took its builders for frames of 3 to 12 times an extractor's metal while
+   its patches stood free: the extractor's 50 metal is the one spend that raises what every other frame is paid.
+   MEASURED 2026-11-29 in the coarse simulator (rush against base, 4 maps x 32 games) and in runs/engine-4b1's 12
+   games alike: the base seat's metal store stood empty 41-59 % of GameTime 6 000-18 000 (engine 42-61 %), and its
+   builders spent 12-27 % of their time on energy, tower and plant frames in an empty store. BOUND: the row gives
+   one build order, on a patch no claim holds, and is asked only in a metal stall (its gate), so it ends with the
+   stall or with the seat's free patches. */
+static int rung_starved_mex(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    IMPAI_MEX mx;
+    return starved(d) && !impai_metal_map(d) && choose_mex(d, d->menu, a->n, &mx) && impai_build_spot(d, a->b, &mx);
+}
+
 /* the extractor, and THE RECLAIM before it: one rung, since the feature is weighed against the extractor this
    builder has a site for */
 static int rung_mex(IMPAI_DEC* d, IMPAI_ASK* a)
@@ -2096,6 +2121,7 @@ static int rung_store_assist(IMPAI_DEC* d, IMPAI_ASK* a)
 #define G_SPEND     (IMPAI_G_HOLD | IMPAI_G_M_STALL | IMPAI_G_E_STALL)
 const IMPAI_RUNG impai_ladder[] = {
     /* name             who                                serves                  waits    near on               veto */
+    { "starved-mex",   IMPAI_ASK_MENU,                    0,                      0,       0, IMPAI_G_M_STALL, 0,       rung_starved_mex },
     { "stall-energy",  ASK_MENUS,                         0,                      0,       0, IMPAI_G_E_STALL, 0,       rung_stall_energy },
     { "open-energy",   IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_open_energy },
     { "sea-frame",     ASK_MENUS,                         0,                      0,       1, 0,               G_SPEND, rung_sea_frame },
@@ -2375,6 +2401,29 @@ void impai_econ_assign(IMPAI_DEC* d)
             d->assigned++;
             if (ordered) d->out->stall_taken++;
         }
+    }
+    /* THE STARVED SEAT TAKES ITS BUILDERS: while the seat is starved (rung_starved_mex), a builder on its way to a
+       BUILD of anything but an extractor -- no building of the job's type stands at its site yet
+       (impai_job_leavable) -- is asked the starved seat's extractor, and its job is replaced only when a patch
+       takes the order, so a builder with no patch keeps its job. WHY: the ladder asks idle builders only, and a
+       builder sent to a solar collector or a tower one decision before the store ran out began a frame the store
+       could not pay. A frame begun is not left at IMPAI_STARVE_LEAVE 1: its metal is spent (THE PLANT'S CALL).
+       A job given in this decision is left as it is. TERMINATION: a builder on an extractor is never asked, each
+       order claims its patch, and the rule ends with the stall. BOUND: the census's jobbed builders, one patch
+       search each, within assign_max and the roots. */
+    for (i = 0; IMPAI_STARVE_LEAVE > 0 && starved(d) && !impai_metal_map(d) && i < d->njobbed &&
+                d->assigned + keep < in->plan->assign_max && d->roots + keep < d->root_cap;
+         i++) {
+        const IMPAI_UNITREF* b = &d->jobbed[i];
+        const IMPAI_JOB* j = &in->job[b->slot];
+        IMPAI_MEX mx;
+        int n;
+        if (d->jobbed_idle[i] || j->kind != IMPAI_JOB_BUILD || j->since == d->now || j->build >= in->nti ||
+            in->ti[j->build].cat == IMPAI_C_MEX || (b->slot == d->commander.slot && d->com_held))
+            continue;
+        if (!impai_job_leavable(d, j) && (IMPAI_STARVE_LEAVE < 2 || in->ti[j->build].cat == IMPAI_C_FACTORY)) continue;
+        n = d->q->ops->build_options(d->q, b->type, d->menu, WQ_TYPES_MAX);
+        if (n > 0 && choose_mex(d, d->menu, n, &mx) && impai_build_spot(d, b, &mx)) d->assigned++;
     }
     /* the busy builders the decision leaves; the helpers' new tasks below change no count */
     d->out->busy = (uint16_t)(d->nbusy + d->busied);
