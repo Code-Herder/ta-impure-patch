@@ -66,6 +66,7 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
         .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
         .back_px = 512, .raid_min = 3, .rush_first = 3, .prod_stock = 8,
         .prod_min = 2, .prod_max = 2, .prod_home = 3, .plants_energy = 1,
+        .raid_graves = 1,
     },
     /* rush_first 8, army_per_cons 4: the rusher's first plant is busy 88-90 % of GameTime 3 000-9 000, so until its
        second plant stands a constructor is paid in raiders -- 2.4 of them of plant time, more in a stall -- and its
@@ -86,7 +87,7 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
         .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
         .back_px = 512, .raid_min = 3, .rush_first = 8, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
         .prod_min = 1, .prod_max = 2, .prod_stock = 6, .prod_home = 3,
-        .raid_trade = 1,
+        .raid_trade = 1, .raid_graves = 1,
     },
     [IMPAI_STYLE_ECO] = {
         PLAN_SHARED, .style = IMPAI_STYLE_ECO,

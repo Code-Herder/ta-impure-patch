@@ -618,6 +618,8 @@ typedef struct IMPAI_PLAN {
                                    first rush_scouts army units are the armed scout; the raider otherwise    */
     uint8_t  rush_scouts;
     uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
+    uint8_t  raid_graves;       /* 1: a raid takes no target near a place the seat lost a raider at lately
+                                   (impai_mil.c, THE RAID'S GRAVES)                                        */
     uint8_t  prod_min, prod_max;/* THE PACK and THE PRODS (impai_mil.c, THE RUSH'S RAIDS): a raid under the raid rules
                                    -- the rush's, and past the rush (rush_t; from the start in a style with none)
                                    all game -- takes prod_min..prod_max raiders; prod_min 0: none past the rush,
@@ -858,6 +860,24 @@ enum { EST_START = 0, EST_STRUCT = 1, EST_KEPT = 2 };
 #define IMPAI_SPOTS_SEEN 64
 #define IMPAI_REBUILD_T  2400
 typedef struct IMPAI_SPOTSEEN { int16_t bx, bz; uint32_t t; } IMPAI_SPOTSEEN;    /* 8 bytes */
+/* THE RAID'S GRAVES (impai_mil.c): the last IMPAI_RAID_GRAVES places where a RAID squad of the seat lost a member,
+   each the squad's 32-px block at the decision before and the GameTime, t 0 an empty entry, the oldest overwritten.
+   Under a plan with raid_graves a raid takes no target within IMPAI_RAID_GRAVE_PX of a grave younger than
+   IMPAI_RAID_GRAVE_T ticks. TUNED 2026-11-29 in the coarse simulator, the brain with the graves against the one
+   without, both seats one style, 4 maps: 768 px for 5 400 ticks won 109 : 52 as BASE and 81 : 70 as RUSH (64 games
+   a map; army alive at 18 000 14.6 against 12.3 and 11.7 against 9.8, raiders lost from 9 000 to 18 000 5.3
+   against 8.4 and 3.0 against 7.0 for the same extractors killed as BASE, 4.7 against 5.3 as RUSH). At 32 games a
+   map and before THE DIVE passed the graves: 768 px 52 : 25 and 46 : 40; 1 100 px 50 : 25 and 37 : 41, the
+   rusher's raids then leaving the other rusher's core alone (its income at 18 000 8.9 against 6.9); 2 700 ticks
+   40 : 37 as RUSH with 4.2 raiders lost from 9 000 to 18 000 against 3.3. */
+#define IMPAI_RAID_GRAVES 8
+#ifndef IMPAI_RAID_GRAVE_PX
+#define IMPAI_RAID_GRAVE_PX 768
+#endif
+#ifndef IMPAI_RAID_GRAVE_T
+#define IMPAI_RAID_GRAVE_T 5400
+#endif
+typedef struct IMPAI_RAIDGRAVE { int16_t bx, bz; uint32_t t; } IMPAI_RAIDGRAVE;  /* 8 bytes */
 #define IMPAI_EYED_REFRESH 2700        /* ticks an area the air scout had in its eyes needs no new look: ninety
                                            seconds (the owner's "about 1-2 game minutes") [hand-written: the bar's
                                            to move]                                                          */
@@ -975,6 +995,11 @@ typedef struct IMPAI_MIL {
        oldest entry. Such a patch holds no assumed extractor for IMPAI_REBUILD_T ticks from its stamp. Recorded data:
        an entry is read only by the patch whose block it names, and a time past now holds nothing */
     IMPAI_SPOTSEEN spot_seen[IMPAI_SPOTS_SEEN];
+    /* THE RAID'S GRAVES (impai_mil.c): where the seat's raids lost members, and each RAID squad's own 32-px block
+       at the last decision, where a member lost by the next is stamped. Recorded data: a time past now holds
+       nothing, and a block is only measured against */
+    IMPAI_RAIDGRAVE grave[IMPAI_RAID_GRAVES];
+    int16_t       raid_bx[IMPAI_SQUADS], raid_bz[IMPAI_SQUADS];
 } IMPAI_MIL;
 /* the plan row the seat plays (THE STYLE): its style's, BASE's for a style past IMPAI_STYLES or no record */
 static inline const IMPAI_PLAN* impai_plan_of(const IMPAI_MIL* m)

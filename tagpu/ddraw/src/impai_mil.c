@@ -732,8 +732,51 @@ static void census(MDEC* d)
     }
 }
 
+/* THE RAID'S GRAVES (the owner's P2: the core's defenders too many, the raids harry the extractors round it): a RAID
+   squad that holds fewer members than at the last decision lost them where it stood then -- only death takes a
+   member from a RAID squad, whose other ends free it whole (merge) -- and that block is a grave, stamped now over
+   the oldest. Under a plan with raid_graves, for IMPAI_RAID_GRAVE_T ticks a place within IMPAI_RAID_GRAVE_PX of a
+   grave is defended as far as the seat knows (raid_closed): no raid takes a target there (raid_pick), one going
+   for such a target short of its push takes the next (raid_step), and THE DIVE passes it while another target is
+   let (raid_dive). After that the place is a target again, so the defence is tested again at the price of one
+   pack.
+   WHY THE SEAT'S OWN LOSSES: the picture holds an armed mobile only while it is seen, and a raid sees its target's
+   defenders only once it stands among them, so THE RAID'S ESTIMATE lets every raid go to the enemy's core, where
+   the home squad stands. MEASURED 2026-11-29 (the coarse simulator, 128 games, and 12 engine games,
+   runs/engine-long3; GameTime 9 000-18 000, a seat a game, .data/impai/early/r1-tools/zones.py): within 700 px of
+   the enemy's start 5.1-6.3 raiders die for 2.0-2.5 extractors (engine 5.0-5.2 for 2.3-3.5), 700-1 400 px from it
+   0.9-1.2 for 2.2-2.4 (0.8-1.4 for 2.2-2.5), farther 0.1-0.2 for 1.4-1.5 (none for 0.8-1.1).
+   BOUND: IMPAI_RAID_GRAVES entries a stamp and a test. */
+static void grave_stamp(MDEC* d, int s)
+{
+    IMPAI_RAIDGRAVE* g = &d->st->grave[0];
+    int k;
+    for (k = 1; k < IMPAI_RAID_GRAVES; k++) {
+        const IMPAI_RAIDGRAVE* e = &d->st->grave[k];
+        if ((e->t > d->now ? 0 : e->t) < (g->t > d->now ? 0 : g->t)) g = &d->st->grave[k];
+    }
+    g->bx = d->st->raid_bx[s];
+    g->bz = d->st->raid_bz[s];
+    g->t = d->now ? d->now : 1;
+}
+
+/* 1 when the plan holds raid_graves and (x, z) lies within IMPAI_RAID_GRAVE_PX of one of THE RAID'S GRAVES younger
+   than IMPAI_RAID_GRAVE_T */
+static int raid_closed(const MDEC* d, int32_t x, int32_t z)
+{
+    int k;
+    if (!d->plan->raid_graves) return 0;
+    for (k = 0; k < IMPAI_RAID_GRAVES; k++) {
+        const IMPAI_RAIDGRAVE* g = &d->st->grave[k];
+        if (g->t && g->t <= d->now && d->now - g->t < IMPAI_RAID_GRAVE_T &&
+            dist(g->bx * 32 + 16, g->bz * 32 + 16, x, z) <= IMPAI_RAID_GRAVE_PX)
+            return 1;
+    }
+    return 0;
+}
+
 /* each squad's members, value, centroid, range and speed; an army unit with no squad joins its layer's FORM
-   squad; a squad with no member is free */
+   squad; a squad with no member is free; a RAID squad that lost a member stamps its grave (THE RAID'S GRAVES) */
 static void squads(MDEC* d)
 {
     int k;
@@ -761,6 +804,7 @@ static void squads(MDEC* d)
         s->contact = -1;
         s->trade = 0;
         if (q->task == IMPAI_SQ_FREE) continue;
+        if (q->task == IMPAI_SQ_RAID && s->n < q->n) grave_stamp(d, k);
         if (!s->n) {
             memset(q, 0, sizeof *q);
             q->target = (uint16_t)WQ_NONE;
@@ -770,6 +814,8 @@ static void squads(MDEC* d)
         s->z = (int32_t)(s->sz / s->n);
         q->n = (uint8_t)(s->n < 255 ? s->n : 255);
         q->value = s->value;
+        d->st->raid_bx[k] = (int16_t)(s->x >> 5);
+        d->st->raid_bz[k] = (int16_t)(s->z >> 5);
     }
 }
 
@@ -2928,6 +2974,9 @@ static int mil_maps(MDEC* d)
      again and raided again (P3, IMPAI_REBUILD_T);
    - a target lies at least RUSH_COM_KEEP_PX from every enemy commander the seat's picture holds -- the raiders kill
      what cannot fight back and leave the commander, whose gun and D-gun end a raid of light units;
+   - a target lies more than IMPAI_RAID_GRAVE_PX from every place the seat lost a raider at within
+     IMPAI_RAID_GRAVE_T ticks (THE RAID'S GRAVES, raid_closed), which counts as refused, so with every target closed
+     the pack waits in FORM as it does with every target refused by the estimate;
    - TWO DIRECTIONS: the second raid squad's target lies at least RUSH_SPLIT_PX from the first's while one such
      target is known, so the defence answers two places at once;
    - THE FLANK: with no target known at all, the raid goes to THE FLANK POINT, the enemy base's estimate moved
@@ -3294,14 +3343,15 @@ static int raid_candidate(const MDEC* d, int i, RTARGET* t, int* cls)
 /* THE RAID'S TARGET for squad s (or the squad it is formed from), pack p whose raiders are of `type`, the first
    standing at (ux, uz), measured from (fx, fz). Under the raid rules (THE RUSH'S RAIDS): by raid_class, then nearest
    the enemy base's estimate (P1; with none, nearest (fx, fz)), then nearest (fx, fz), then the lower candidate,
-   passing the keep and the split (raid_point_ok), reached (unit_reaches), and let by THE RAID'S ESTIMATE -- tested only
+   passing the keep and the split (raid_point_ok), reached (unit_reaches), clear of THE RAID'S GRAVES (raid_closed)
+   and let by THE RAID'S ESTIMATE -- tested only
    on a candidate that would be the best so far, so a decision makes as few estimates as it can. Else (BASE's raid):
    the seen or remembered extractor or energy building of least threat on its cell of the ground threat map (ties to
    the nearer to (fx, fz), then the lower index), and AN ASSUMED EXTRACTOR, by the same order, only when no known
    structure passes: a known target is always the better, since a raid sent to an assumed one found an extractor
    there at 20-32 % of its goals when the two competed on threat alone (MEASURED 2026-11-24, runs/engine-pic1,
    raidgoals.py: an extractor within 96 px of the goal at the goal's tick). Into *t: 1; 0 with no candidate; -1 under
-   the raid rules when candidates were there and the estimate refused every one */
+   the raid rules when candidates were there and the graves or the estimate refused every one */
 static int raid_pick(MDEC* d, int s, const RPACK* p, uint16_t type, int32_t ux, int32_t uz, int32_t fx, int32_t fz,
                      RTARGET* t)
 {
@@ -3324,7 +3374,7 @@ static int raid_pick(MDEC* d, int s, const RPACK* p, uint16_t type, int32_t ux, 
                 from = dist(c.x, c.z, fx, fz);
                 if (cls == best_cls && (core > best_core || (core == best_core && from >= best_from))) continue;
                 if (!raid_point_ok(d, pass, c.x, c.z, ox, oz) || !unit_reaches(d, type, ux, uz, c.x, c.z)) continue;
-                if (!raid_estimate(d, p, c.x, c.z, c.type)) {
+                if (raid_closed(d, c.x, c.z) || !raid_estimate(d, p, c.x, c.z, c.type)) {
                     refused = 1;
                     continue;
                 }
@@ -3354,7 +3404,8 @@ static int raid_pick(MDEC* d, int s, const RPACK* p, uint16_t type, int32_t ux, 
 }
 
 /* THE DIVE's target for pack p of raiders of `type`, the first at (ux, uz): the enemy economy's structure or assumed
-   extractor (raid_candidate) nearest the pack's centroid that the unit reaches and THE RAID'S ESTIMATE lets the pack
+   extractor (raid_candidate) nearest the pack's centroid that the unit reaches, that lies clear of THE RAID'S GRAVES
+   (raid_closed) and that THE RAID'S ESTIMATE lets the pack
    take, else with none such the nearest it reaches; ties to the lower candidate, no keep. Into *t: 1, or 0 with none.
    BOUND: an estimate only on a candidate nearer than the best let so far */
 static int raid_dive(const MDEC* d, const RPACK* p, uint16_t type, int32_t ux, int32_t uz, RTARGET* t)
@@ -3372,7 +3423,7 @@ static int raid_dive(const MDEC* d, const RPACK* p, uint16_t type, int32_t ux, i
             near = y;
             any = c;
         }
-        if (raid_estimate(d, p, c.x, c.z, c.type)) {
+        if (!raid_closed(d, c.x, c.z) && raid_estimate(d, p, c.x, c.z, c.type)) {
             best = y;
             *t = c;
         }
@@ -3459,8 +3510,9 @@ static int contact_economy(const MDEC* d, int c)
    RAID_PUSH_PX of its point, or diving (IMPAI_SQUAD.flags RAID_DIVE), it pushes: nothing is tested. Short of that, a
    raid whose contact holds an armed enemy mobile seen now and is predicted to beat it (below retreat_margin, the
    stay-or-go's test) is caught and dives: THE DIVE's target, held to the end of the target (THE CHAIN). Else THE
-   RAID'S ESTIMATE is made again on its target with what the seat knows now, and a target it turns against is left
-   for the next (raid_next) or, with none, for FORM. A contact that holds the enemy's economy is fought, its focus the
+   RAID'S GRAVES and THE RAID'S ESTIMATE are tested again on its target with what the seat knows now, and a target
+   either turns against is left for the next (raid_next) or, with none, for FORM.
+   A contact that holds the enemy's economy is fought, its focus the
    economy (THE RAID'S TRADE); any other contact is passed. WHY THE PREDICTION: an armed mobile the raid would beat
    does not catch it -- the members' own fire answers it on the way --, and a dive at every passing Flash took the
    raid off a target it could kill (MEASURED 2026-11-24, runs/engine-r1: 26 of the 35 goal stretches where raiders
@@ -3504,7 +3556,8 @@ static void raid_step(MDEC* d, int s, int best, MWEIGH* w)
                     return;
                 q->flags = RAID_DIVE;
             }
-        } else if (!raid_estimate(d, &p, q->tx * 32 + 16, q->tz * 32 + 16, raid_target_type(d, q->target)) &&
+        } else if ((raid_closed(d, q->tx * 32 + 16, q->tz * 32 + 16) ||
+                    !raid_estimate(d, &p, q->tx * 32 + 16, q->tz * 32 + 16, raid_target_type(d, q->target))) &&
                    raid_next(d, s) <= 0) {
             back_to_form(d, s);
             return;
@@ -3597,6 +3650,8 @@ static void raid(MDEC* d)
     d->sq[s].z = (int32_t)(d->sq[s].sz / d->sq[s].n);
     d->sq[s].contact = -1;
     d->st->sq[s].n = (uint8_t)p.n;
+    d->st->raid_bx[s] = (int16_t)(d->sq[s].x >> 5);
+    d->st->raid_bz[s] = (int16_t)(d->sq[s].z >> 5);
     d->out->raids++;
 }
 
