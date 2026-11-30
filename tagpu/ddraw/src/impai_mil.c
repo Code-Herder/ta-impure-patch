@@ -197,6 +197,7 @@ typedef struct MDEC {
     float               own_sv;             /* of it, its structures' (THE BASE'S FLOOR)                      */
     float               raid_held;          /* THE LEAD's raid memory as this decision read it (lead): THE
                                                LEAD'S HOME FLOOR                                               */
+    int                 graves_on;          /* THE RAID'S GRAVES close places this decision (graves_hold)     */
 } MDEC;
 
 #define ALIGN16(n)  (((n) + 15u) & ~(size_t)15u)
@@ -746,7 +747,19 @@ static void census(MDEC* d)
    runs/engine-long3; GameTime 9 000-18 000, a seat a game, .data/impai/early/r1-tools/zones.py): within 700 px of
    the enemy's start 5.1-6.3 raiders die for 2.0-2.5 extractors (engine 5.0-5.2 for 2.3-3.5), 700-1 400 px from it
    0.9-1.2 for 2.2-2.4 (0.8-1.4 for 2.2-2.5), farther 0.1-0.2 for 1.4-1.5 (none for 0.8-1.1).
-   BOUND: IMPAI_RAID_GRAVES entries a stamp and a test. */
+   THE GRAVES' ELSEWHERE (graves_hold): the graves turn the raids from the enemy's core to the extractors round it,
+   so they close a place only while the seat knows of such ground. While the rush is on no grave closes anything
+   (the owner's P1: very early the raids go for the core), and past it the graves close places only while the
+   seat's picture held, within the last IMPAI_RAID_GRAVE_T ticks, an enemy economy structure outside every live
+   grave (IMPAI_MIL.else_t). WHY: an enemy that holds only its core has every extractor inside one grave's circle,
+   and the raids the grave turns away go to ASSUMED EXTRACTORS on patches that enemy never took, while its core
+   rebuilds unraided. MEASURED 2026-11-30 (the coarse simulator; .data/impai/early/f1-tools/where.py, wins.py):
+   on Full Moon, RUSH against RUSH, the brain with the graves alone against the same brain without them, 96
+   games, from GameTime 6 000 to 9 000 the raids stood 4-14 % of their time at a point that held an enemy
+   extractor against 26-44 %, and the games went 31 : 54; with this rule 43 : 42. On four maps this rule against
+   the graves alone plays BASE against BASE 74 : 75 over 256 games, 8 of 128 seed pairs differing at 30 000, and
+   RUSH against BASE wins 57 : 32 where the graves alone win 47 : 33 and no graves 46 : 39.
+   BOUND: IMPAI_RAID_GRAVES entries a stamp and a test; the picture's enemies once a decision (graves_hold). */
 static void grave_stamp(MDEC* d, int s)
 {
     IMPAI_RAIDGRAVE* g = &d->st->grave[0];
@@ -760,12 +773,10 @@ static void grave_stamp(MDEC* d, int s)
     g->t = d->now ? d->now : 1;
 }
 
-/* 1 when the plan holds raid_graves and (x, z) lies within IMPAI_RAID_GRAVE_PX of one of THE RAID'S GRAVES younger
-   than IMPAI_RAID_GRAVE_T */
-static int raid_closed(const MDEC* d, int32_t x, int32_t z)
+/* 1 when (x, z) lies within IMPAI_RAID_GRAVE_PX of one of THE RAID'S GRAVES younger than IMPAI_RAID_GRAVE_T */
+static int grave_near(const MDEC* d, int32_t x, int32_t z)
 {
     int k;
-    if (!d->plan->raid_graves) return 0;
     for (k = 0; k < IMPAI_RAID_GRAVES; k++) {
         const IMPAI_RAIDGRAVE* g = &d->st->grave[k];
         if (g->t && g->t <= d->now && d->now - g->t < IMPAI_RAID_GRAVE_T &&
@@ -773,6 +784,12 @@ static int raid_closed(const MDEC* d, int32_t x, int32_t z)
             return 1;
     }
     return 0;
+}
+
+/* 1 when THE RAID'S GRAVES close places this decision (graves_hold) and (x, z) lies near one (grave_near) */
+static int raid_closed(const MDEC* d, int32_t x, int32_t z)
+{
+    return d->graves_on && grave_near(d, x, z);
 }
 
 /* each squad's members, value, centroid, range and speed; an army unit with no squad joins its layer's FORM
@@ -3012,8 +3029,9 @@ static int mil_maps(MDEC* d)
    - a target lies at least RUSH_COM_KEEP_PX from every enemy commander the seat's picture holds -- the raiders kill
      what cannot fight back and leave the commander, whose gun and D-gun end a raid of light units;
    - a target lies more than IMPAI_RAID_GRAVE_PX from every place the seat lost a raider at within
-     IMPAI_RAID_GRAVE_T ticks (THE RAID'S GRAVES, raid_closed), which counts as refused, so with every target closed
-     the pack waits in FORM as it does with every target refused by the estimate;
+     IMPAI_RAID_GRAVE_T ticks while the graves close places (THE RAID'S GRAVES, THE GRAVES' ELSEWHERE,
+     raid_closed), which counts as refused, so with every target closed the pack waits in FORM as it does with
+     every target refused by the estimate;
    - TWO DIRECTIONS: the second raid squad's target lies at least RUSH_SPLIT_PX from the first's while one such
      target is known, so the defence answers two places at once;
    - THE FLANK: with no target known at all, the raid goes to THE FLANK POINT, the enemy base's estimate moved
@@ -3375,6 +3393,25 @@ static int raid_candidate(const MDEC* d, int i, RTARGET* t, int* cls)
     t->type = assumed_type(d);
     *cls = 0;
     return 1;
+}
+
+/* THE GRAVES' ELSEWHERE (THE RAID'S GRAVES): 1 when the graves close places this decision -- the plan holds
+   raid_graves, the rush is over, and the picture holds an enemy economy structure (raid_candidate) outside every
+   live grave now, which stamps IMPAI_MIL.else_t, or held one within the last IMPAI_RAID_GRAVE_T ticks. The stamp
+   is not made while the rush is on, so the graves hold past it only on what the seat has known since.
+   BOUND: the picture's enemies once */
+static int graves_hold(MDEC* d)
+{
+    IMPAI_MIL* st = d->st;
+    RTARGET c;
+    int k, cls;
+    if (!d->plan->raid_graves || rush_on(d)) return 0;
+    for (k = 0; k < d->nen; k++)
+        if (raid_candidate(d, k, &c, &cls) && !grave_near(d, c.x, c.z)) {
+            st->else_t = d->now ? d->now : 1;
+            return 1;
+        }
+    return st->else_t && st->else_t <= d->now && d->now - st->else_t < IMPAI_RAID_GRAVE_T;
 }
 
 /* THE RAID'S TARGET for squad s (or the squad it is formed from), pack p whose raiders are of `type`, the first
@@ -6187,6 +6224,7 @@ int impai_mil_decide(const IMPAI_MIL_IN* in, IMPAI_MIL_OUT* out)
     out->enemies = (uint16_t)d->nen;
     normalise(d);
     squads(d);
+    d->graves_on = graves_hold(d);
     finish_end(d);
     contacts(d);
     base_threats(d);

@@ -620,8 +620,9 @@ typedef struct IMPAI_PLAN {
                                    first rush_scouts army units are the armed scout; the raider otherwise    */
     uint8_t  rush_scouts;
     uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
-    uint8_t  raid_graves;       /* 1: a raid takes no target near a place the seat lost a raider at lately
-                                   (impai_mil.c, THE RAID'S GRAVES)                                        */
+    uint8_t  raid_graves;       /* 1: a raid takes no target near a place the seat lost a raider at lately,
+                                   past the rush and while the seat knows of enemy economy elsewhere
+                                   (impai_mil.c, THE RAID'S GRAVES, THE GRAVES' ELSEWHERE)                 */
     uint8_t  prod_min, prod_max;/* THE PACK and THE PRODS (impai_mil.c, THE RUSH'S RAIDS): a raid under the raid rules
                                    -- the rush's, and past the rush (rush_t; from the start in a style with none)
                                    all game -- takes prod_min..prod_max raiders; prod_min 0: none past the rush,
@@ -1002,6 +1003,10 @@ typedef struct IMPAI_MIL {
        nothing, and a block is only measured against */
     IMPAI_RAIDGRAVE grave[IMPAI_RAID_GRAVES];
     int16_t       raid_bx[IMPAI_SQUADS], raid_bz[IMPAI_SQUADS];
+    /* THE GRAVES' ELSEWHERE (impai_mil.c, graves_hold): the last GameTime, past the rush, at which the seat's
+       picture held an enemy economy structure outside every live grave, 0 never; the graves close places for
+       IMPAI_RAID_GRAVE_T ticks from it. Recorded data: a time past now holds nothing */
+    uint32_t      else_t;
 } IMPAI_MIL;
 /* the plan row the seat plays (THE STYLE): its style's, BASE's for a style past IMPAI_STYLES or no record */
 static inline const IMPAI_PLAN* impai_plan_of(const IMPAI_MIL* m)
