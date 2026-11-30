@@ -1672,6 +1672,11 @@ const SNAP_PATCH* impai_spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IM
     int64_t walk;
     int opening;
     if (type) *type = 0;
+    if (d->spot_near > 0) {
+        const int r = in->ti[b->type].cat == IMPAI_C_COMMANDER && d->spot_near > in->plan->comm_r ? in->plan->comm_r
+                                                                                                  : d->spot_near;
+        return spot_pick(d, b, mex, r, -1, 1, type);
+    }
     if (in->ti[b->type].cat != IMPAI_C_COMMANDER) return spot_pick(d, b, mex, -1, -1, 1, type);
     if ((best = spot_pick(d, b, mex, in->plan->comm_r, -1, 0, type))) return best;
     if (!d->q->ops->def(d->q, b->type, &def) || def.speed <= 0) return NULL;
@@ -1689,11 +1694,9 @@ const SNAP_PATCH* impai_spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IM
    snap's candidates are centre cells within `radius` cells of the seed's on each axis (tasim_snap.c, THE SNAP
    SCORER) and a footprint's centre lies within a cell of its centre cell's, so the site's centre is at most
    (16 radius + 16) x sqrt 2 px off the patch's centre. */
-int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
+static int spot_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, const SNAP_PATCH* best, int type)
 {
     const IMPAI_BRAIN_IN* in = d->in;
-    int type;
-    const SNAP_PATCH* best = impai_spot_pick(d, b, mex, &type);
     const int32_t apos[3] = { (int32_t)((uint32_t)(in->st->ax * 16 + 8) << 16), 0,
                               (int32_t)((uint32_t)(in->st->az * 16 + 8) << 16) };
     SNAP_CHOICE c;
@@ -1727,6 +1730,26 @@ int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
         return 0;
     }
     return build_at(d, b, type, c.x, c.z, alt, com_reach);
+}
+
+int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
+{
+    int type;
+    const SNAP_PATCH* best = impai_spot_pick(d, b, mex, &type);
+    return spot_build(d, b, best, type);
+}
+
+/* The nearest patch within `walk` px of b, on THE HELD GROUND, by every test of spot_pick's: the commander's within
+   comm_r of the anchor (THE COMMANDER'S REACH), any other builder's wherever it lies. The callers pass the walk
+   their rule replaces, so the order this gives is a shorter walk than the one the builder had. */
+int impai_build_spot_near(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex, int walk)
+{
+    const int commander = d->in->ti[b->type].cat == IMPAI_C_COMMANDER;
+    int type = 0;
+    const SNAP_PATCH* best;
+    if (walk <= 0) return 0;
+    best = spot_pick(d, b, mex, commander ? (int)d->in->plan->comm_r : -1, walk, 1, &type);
+    return spot_build(d, b, best, type);
 }
 
 /* ---- the base ring ---- */
@@ -2076,6 +2099,10 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
         const int cx = d->ring[k].cx + gap / 2, cz = d->ring[k].cz + gap / 2;
         IMPAI_RECT r = impai_rect_at(d, type, cx, cz), wide = r;
         int alt = 0;
+        if (d->ring_within && impai_dist_px(b->pos, (2 * cx + fx) * 8, (2 * cz + fz) * 8) >= d->ring_within) {
+            beyond++;
+            continue;
+        }
         if (cover && key) {
             const int64_t sx = (int64_t)(2 * cx + fx) * 8 - key[0], sz = (int64_t)(2 * cz + fz) * 8 - key[1];
             if (sx * sx + sz * sz > (int64_t)cover * cover) {

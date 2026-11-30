@@ -2759,6 +2759,18 @@ static float wave_members(const MDEC* d, int s, uint8_t* go)
     for (k = 0; k < d->narmy; k++)
         if (d->army[k].sq == s && in_anchor_box(d, d->army[k].x, d->army[k].z)) in_box += d->army[k].value;
     if (d->st->lead) keep = d->raid_held - (d->home_v - in_box);
+    /* THE WAVE'S HOME GUARD: out of the lead a land wave leaves the home worth the plan's prod_home median land
+       units -- THE HOME RESERVE's number, here in value --, by the lead's floor's rule: of the FORM squad's
+       members in the anchor box, what the home (home_v) lacks of it besides them. A style with no reserve keeps
+       nothing. The members that go must still be worth the wave's base size (form_attack), so a wave leaves
+       later by what it leaves behind. WHY: a wave that takes the whole FORM squad takes the reserve with it, and
+       the other seat's raids of one or two meet an empty home until the plant's next unit. MEASURED 2026-11-29,
+       coarse simulator, the guard against none, both seats one style (128 games a style): RUSH's army alive at
+       27 000 11 against 8.7 and its metal income 8.5 against 6.8, wins 34 : 32 (RUSH) and 40 : 36 (BASE); a
+       guard of 5 won 29 : 32 and 34 : 39. With THE HOME RESERVE past the rush and THE OPERATIONS ARE THE EYES
+       (256 games a style): wins 85 : 61 and 78 : 66, RUSH's army alive at 27 000 12 against 8.9. */
+    else if (d->st->sq[s].layer == TASIM_LAYER_LAND)
+        keep = (float)d->plan->prod_home * d->v[TASIM_LAYER_LAND] - (d->home_v - in_box);
     floor_on = keep > 0.0f;
     for (k = 0; k < d->narmy; k++) {
         const MUNIT* u = &d->army[k];
@@ -3526,8 +3538,9 @@ static void raid(MDEC* d)
     const int least = pack ? d->plan->prod_min : d->plan->raid_min;
     const int most = pack && d->plan->prod_max && d->plan->prod_max < RAID_MAX ? d->plan->prod_max : RAID_MAX;
     /* THE HOME RESERVE: the pack's raiders come from those past the plan's prod_home, which stay in FORM for THE
-       BASE'S DEFENCE */
-    const int home = pack ? d->plan->prod_home : 0;
+       BASE'S DEFENCE. Past the rush only: the rush's packs take every raider (THE RUSH'S RAIDS), and a style with
+       no rush_t holds the reserve from the start */
+    const int home = pack && !rush_on(d) ? d->plan->prod_home : 0;
     uint16_t fast = 0;
     int32_t fast_speed = 0, x = 0, z = 0, ox = 0, oz = 0;
     for (k = 0; k < IMPAI_SQUADS; k++) {
@@ -3949,6 +3962,18 @@ static void scouting(MDEC* d)
             air_out = 1;
         }
     if (d->nstarts < 2 || (d->st->scout_t && d->now - d->st->scout_t < d->plan->scout_period && d->est_struct)) return;
+    /* THE OPERATIONS ARE THE EYES: while the estimate rests on an enemy structure and a RAID or an ATTACK the
+       attention counts is out (ops), no scout leaves -- the operation stands in the enemy's ground and sees it,
+       and the scout is a FORM unit the home then keeps. A scout already out ends its legs. In THE LEAD no
+       operation counts (finish_exempt), so the scout goes on looking for what is left. WHY: under the raid
+       rules a raid is out at almost every decision, and a scout every scout_period takes one unit of a FORM
+       squad of two -- 0.8-1.0 army units in a SCOUT squad at every sample from GameTime 6 000 to 36 000,
+       0.5-0.9 of them lost each 9 000 ticks (MEASURED 2026-11-29, coarse simulator, 128 games on four
+       two-seat land maps). With the rule against without it, both seats one style (128 games a style): wins
+       47 : 35 (RUSH) and 46 : 43 (BASE); RUSH's extractors at 18 000 4.7 against 3.9, at 27 000 its army alive 11
+       against 8.5 and its metal income 9.0 against 7.1. RESIDUAL: a third seat's base, or an expansion no raid
+       passes, is found only when no operation is out or by THE SWEEP of an ATTACK. */
+    if (d->est_struct && ops(d) > 0) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
     for (l = 0, pick = -1; l < (int)(sizeof LAYERS / sizeof LAYERS[0]) && k < 0; l++)

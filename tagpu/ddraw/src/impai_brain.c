@@ -65,7 +65,7 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
         PLAN_SHARED, .style = IMPAI_STYLE_BASE,
         .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
         .back_px = 512, .raid_min = 3, .rush_first = 3, .prod_stock = 8,
-        .prod_min = 2, .prod_max = 2, .prod_home = 3,
+        .prod_min = 2, .prod_max = 2, .prod_home = 3, .plants_energy = 1,
     },
     /* rush_first 8, army_per_cons 4: the rusher's first plant is busy 88-90 % of GameTime 3 000-9 000, so until its
        second plant stands a constructor is paid in raiders -- 2.4 of them of plant time, more in a stall -- and its
@@ -74,12 +74,18 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
        against 19.5, the value share at 18 000 0.540 against 0.526, with the same extractors and income at 18 000
        (7.4, 10.9); rush_first 3 or 4, or a second free constructor, gave 0.4-1.2 more extractors and 1.3-4.8 fewer
        army units by 18 000 (32 games a map). THE GOVERNOR counts the army alive, so with raids dying the first constructor comes
-       after 9-11 raiders built. */
+       after 9-11 raiders built.
+       prod_home 3: past rush_t the rusher keeps THE HOME RESERVE too (impai_mil.c, raid); its opening's packs
+       take every raider. WHY: past the opening the other seat raids back, and the rusher's extractors stand
+       beside a FORM squad of 1.3-1.8 units while 2-2.5 of its raiders are out. TUNED 2026-11-29 in the coarse
+       simulator, RUSH with the reserve against RUSH without (4 maps x 32 games): at 27 000 army alive 11
+       against 8.2, its value 1 256 against 982, value lost 2 588 against 2 984, extractors 6.9 against 5.9,
+       wins 39 : 32; a reserve of 5 raided too little (the other seat's extractors 7.6 against 6.0). */
     [IMPAI_STYLE_RUSH] = {
         PLAN_SHARED, .style = IMPAI_STYLE_RUSH,
         .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
         .back_px = 512, .raid_min = 3, .rush_first = 8, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
-        .prod_min = 1, .prod_max = 2, .prod_stock = 6,
+        .prod_min = 1, .prod_max = 2, .prod_stock = 6, .prod_home = 3,
         .raid_trade = 1,
     },
     [IMPAI_STYLE_ECO] = {
@@ -1911,11 +1917,27 @@ static void economy(IMPAI_DEC* d)
        pass, and P5, THE PLANTS RUN FIRST: the forecast income pays every plant standing making its army non-stop
        beside the constructors' spend (plant_run, THE PLANTS' FORECAST), the next factory's build tech is higher
        (impai_econ.c, THE CHOICE). WHY P5: an advanced plant beside level-1 plants the income cannot keep busy
-       starves them all; "flood level 1 first" (the owner, 2026-11-24) */
+       starves them all; "flood level 1 first" (the owner, 2026-11-24).
+       THE TECH-UP'S PRICE: and the cheapest advanced plant on the seat's finished builders' menus (tech_cost_m,
+       impai_econ.c, THE PLANTS' DRAWS) costs at most IMPAI_TECH_PAY_T passes of the steady income; with no such
+       plant on the menus (0) the term holds, and the table's tech_m is the bar. The price is the content's own,
+       so a mod whose advanced plant is cheap techs up sooner. Until then the forecast's level-1 plants take the
+       income (THE PLANTS' FORECAST has no count). WHY: the plant is paid out of the army's metal, and the advanced
+       constructor's economy returns nothing inside a 20-minute game -- stock ARMMOHO extracts 3 times ARMMEX for 30
+       times its metal (1 508 against 50), ARMFUS costs 5 130, and ARMACV's menu holds no other extractor or energy
+       (the unit data). At a steady income of 15 a pass the seat that starts an advanced plant holds 16-27 % less
+       army value 3 000 to 9 000 ticks later and a tenth less metal income from 9 000 on than in the same game
+       without it, and has won 28 of those games 12 000 ticks later against 42 without it (MEASURED 2026-11-29 in
+       the coarse simulator, base against base on four maps: 85 pairs of one seed's two games that are the same
+       game up to the plant's start, stock ARMAVP and CORAVP at 1 984 and 1 947 metal). Rush against base, the
+       frame takes a median 4 800 ticks and 43 of 120 are never finished. With the tech-up as their second plant
+       the base seats win 14 games against 47 (128 games). */
     if (d->in->mil) {
         const IMPAI_MIL* m = d->in->mil;
         const float tech_m = m->table.tech_m;
-        const int tech_need = tech_m > 0 && d->m_steady >= tech_m && d->ftop_n >= plan->tech_plants && d->plant_run;
+        const int tech_paid = !(d->tech_cost_m > 0.0f) || d->m_steady * IMPAI_TECH_PAY_T >= d->tech_cost_m;
+        const int tech_need = tech_m > 0 && d->m_steady >= tech_m && d->ftop_n >= plan->tech_plants && d->plant_run &&
+                              tech_paid;
         int aa_need, def_need, sensor_need;
         tech_metal = tech_need && !(d->gates & impai_veto[IMPAI_W_TECH].gates);
         d->want_tech = !d->pending[IMPAI_C_FACTORY] && tech_metal && d->plant_e;
@@ -1948,7 +1970,8 @@ static void economy(IMPAI_DEC* d)
     /* SHORT OF METAL for what the seat wants next: stalling on it, or making less a pass than its next want
        asks -- the next plant's, THE PLANTS' FORECAST's plant_need_m (before the first plant, the level-1 plant's
        draw and the constructors'), and while the tech-up's own count holds (tech_plants plants of the highest
-       build tech) the tech-up's when it asks less: tech_m, and never less than the plants standing draw (P5). A seat
+       build tech) the tech-up's when it asks less: tech_m, and never less than the plants standing draw (P5) nor
+       than THE TECH-UP'S PRICE's income. A seat
        short of metal takes a feature before the buildings that spend (impai_econ.c, THE LADDER). A SURPLUS IS NEVER
        SHORT: with the store at SURPLUS_FRAC of its maximum or more (hold_read) the store pays the next want
        whatever the income, so the income's test holds only below it. WHY: the test read the income alone, and on
@@ -1960,7 +1983,9 @@ static void economy(IMPAI_DEC* d)
         const float run_m = d->draw_m + d->cons_m;
         float want_m = d->plant_need_m;
         if (mil && d->ftop_n >= plan->tech_plants) {
-            const float tech_want = mil->table.tech_m > run_m ? mil->table.tech_m : run_m;
+            const float price_m = d->tech_cost_m / IMPAI_TECH_PAY_T;
+            float tech_want = mil->table.tech_m > run_m ? mil->table.tech_m : run_m;
+            if (price_m > tech_want) tech_want = price_m;
             if (tech_want < want_m) want_m = tech_want;
         }
         d->m_short = d->m_stall || (!d->surplus && !floating && d->m_steady < want_m);

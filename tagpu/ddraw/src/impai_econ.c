@@ -1495,7 +1495,10 @@ static float draw_of(const IMPAI_DEC* d, DRAWS* w, unsigned p, int* air)
    - draw_next_m, the next level-1 plant's: the largest draw among the plants on its finished builders' menus that
      THE CHOICE could take as a further land plant -- placed on dry ground (or the anchor wet), no air army, a
      constructor of build tech 1 or more (ctech) -- of the least build tech among them, the level-1 plants. The
-     largest, since THE GROUND picks the kind after the want, and the forecast must pay whichever it picks.
+     largest, since THE GROUND picks the kind after the want, and the forecast must pay whichever it picks;
+   - tech_cost_m, for THE TECH-UP'S PRICE (impai_brain.c, economy): the least metal cost among the plants on those
+     menus whose build tech is above the seat's highest (ftop), placed as above; 0 with none. The least, since the
+     price is a bar the tech-up waits at and THE CHOICE picks the plant after it: no candidate costs less.
    BOUND: at most IMPAI_IDLE_CAP x 2 + IMPAI_NANO_MAX plants and IMPAI_SEA_BUILDERS menus of at most WQ_TYPES_MAX
    types, each plant's menu read once while DRAW_MEMO types are kept, each product one def read. */
 void impai_econ_plant_draws(IMPAI_DEC* d)
@@ -1506,7 +1509,7 @@ void impai_econ_plant_draws(IMPAI_DEC* d)
     unsigned lo = 256;
     int i, b, k, air;
     w.n = 0;
-    d->draw_m = d->draw_next_m = 0.0f;
+    d->draw_m = d->draw_next_m = d->tech_cost_m = 0.0f;
     for (i = 0; i < d->nfidle + d->nfbusy; i++)
         d->draw_m += draw_of(d, &w, i < d->nfidle ? d->fidle[i].type : d->fbusy[i - d->nfidle].type, &air);
     for (i = 0; i < d->nnano; i++)
@@ -1518,8 +1521,15 @@ void impai_econ_plant_draws(IMPAI_DEC* d)
             const unsigned p = d->menu[k];
             float m;
             if (p >= in->nti || in->ti[p].cat != IMPAI_C_FACTORY || ((in->ti[p].flags & IMPAI_TF_WATER) && !wet) ||
-                !in->ti[p].ctech || in->ti[p].ctech > lo)
+                !in->ti[p].ctech)
                 continue;
+            if (in->ti[p].ctech > d->ftop) {
+                WQ_DEF_ECON e;
+                if (d->q->ops->def_econ(d->q, (int)p, &e) && e.cost_m > 0.0f && e.cost_m <= FLT_MAX &&
+                    (!(d->tech_cost_m > 0.0f) || e.cost_m < d->tech_cost_m))
+                    d->tech_cost_m = e.cost_m;
+            }
+            if (in->ti[p].ctech > lo) continue;
             m = draw_of(d, &w, p, &air);
             if (air) continue;
             if (in->ti[p].ctech < lo) {
@@ -2011,10 +2021,22 @@ static int rung_sensor(IMPAI_DEC* d, IMPAI_ASK* a)
 }
 
 /* the starved seat: a metal stall (THE STALLS: spending above the steady income) with the store under
-   IMPAI_STARVE_PM thousandths of its storage, so what the seat asks is paid a fraction */
+   IMPAI_STARVE_PM thousandths of its storage, so what the seat asks is paid a fraction.
+   NOT IN AN ENERGY STALL: an extractor pays its metal only in a pass that grants its energy (tasim_econ.c's pass,
+   which the coarse world follows; [INFERRED] for the engine's 0x401360, not read again here), so with the energy
+   store empty the extractors standing pay nothing, the steady income reads the commander's alone and the metal
+   stall is the energy stall's own. A further extractor costs the energy the seat lacks and would stand unpowered
+   beside the others; the stall's energy is what brings the metal back, so it keeps the ladder's top and its builder
+   (THE STARVED SEAT TAKES ITS BUILDERS reads this too). MEASURED 2026-11-29 in the coarse simulator (rush against
+   base, 4 maps x 32 games, each style's seat, GameTime 3 000-18 000): a seat was in both stalls 9-17 % of the time;
+   its metal income with the energy store under 5 % was 4.1-7.9 a pass against 5.8-8.8 above it, lower on seven of
+   the eight seats; the commander began 0.6-3.0 extractors a game in an energy stall against 0.5-3.8 energy
+   buildings; a build job was replaced by another inside 60 ticks 0.7-2.1 times a game; and to GameTime 27 000 the
+   next energy frame began a median 1 100-4 300 ticks after a stall did. */
 static int starved(const IMPAI_DEC* d)
 {
-    return IMPAI_STARVE_PM > 0 && d->m_stall && d->e.metal * 1000.0f < (float)IMPAI_STARVE_PM * d->e.metal_max;
+    return IMPAI_STARVE_PM > 0 && d->m_stall && !d->e_stall &&
+           d->e.metal * 1000.0f < (float)IMPAI_STARVE_PM * d->e.metal_max;
 }
 
 /* THE STARVED SEAT'S EXTRACTOR COMES FIRST: the ladder's first row while the seat is starved, the extractor alone
@@ -2033,6 +2055,62 @@ static int rung_starved_mex(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     IMPAI_MEX mx;
     return starved(d) && !impai_metal_map(d) && choose_mex(d, d->menu, a->n, &mx) && impai_build_spot(d, a->b, &mx);
+}
+
+/* THE BUILDER AFIELD: a constructor standing past IMPAI_AFIELD_PX of the anchor takes the nearest free patch that
+   lies nearer to it than the anchor does, before the rows that place a building at the base -- the stall's
+   energy, the plant, the sensor, the anti-air, the ladder's energy -- while the commander is listed outside the
+   military's window to take those. WHY: a builder takes the first row with an order for it wherever it stands, and
+   those rows place on the base ring, so a constructor out at its patches was called home across the map for a
+   solar collector and sent out again before it had begun one. MEASURED 2026-11-29 in the coarse simulator (rush
+   against base, 4 maps x 8 games, each builder's head order every 30 ticks from GameTime 3 000): constructors
+   walked 56-62 % of their time and built 30 %; an order for a building at the base found its constructor more
+   than 1 536 px from the site 4.6-4.9 times a game, 75-89 % of those orders ended with no frame begun -- the
+   starved seat's extractor, a threat on the way, the job's timeout -- and they took 11-19 % of the constructors'
+   time. With the row and THE STALL'S CALL, head to head against the brain without them (128 games a style), the
+   constructors build 34-35 % of their time against 31-32 %, 24-29 % of their orders end with no frame against
+   33-41 %, and the base style's seat has 1.3 more extractors at 18 000 and 2.4 more at 27 000, the rush style's
+   as many at 18 000 and 1.2 more at 27 000.
+   BOUNDS: the patch is the extractor's own row's by every test (impai_build_spot_near: THE HELD GROUND, the threat
+   at the patch and on the way, the far record), the nearest within the builder's distance from the anchor, so the
+   walk the row gives is shorter than the walk home it replaces; a constructor with no such patch, and every
+   constructor while no commander is listed or the military holds it, is asked the ladder as it is without the
+   row. Not in the opening, on a metal map, nor where the metal producers wait (surplus_waits). What it gives up:
+   the energy an afield constructor would have built at the base; THE STALL'S CALL gives the stall's energy to
+   the commander. */
+static int afield(const IMPAI_DEC* d, const IMPAI_UNITREF* b, uint32_t* home)
+{
+    const IMPAI_BRAIN* st = d->in->st;
+    *home = impai_dist_px(b->pos, st->ax * 16 + 8, st->az * 16 + 8);
+    return IMPAI_AFIELD_PX > 0 && d->in->ti[b->type].cat != IMPAI_C_COMMANDER && *home > IMPAI_AFIELD_PX;
+}
+
+static int rung_afield_mex(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    IMPAI_MEX mx;
+    uint32_t home;
+    return afield(d, a->b, &home) && d->in->st->opened && d->commander.slot && !d->com_held && !impai_metal_map(d) &&
+           !surplus_waits(d) && choose_mex(d, d->menu, a->n, &mx) &&
+           impai_build_spot_near(d, a->b, &mx, home < INT32_MAX ? (int)home : INT32_MAX);
+}
+
+/* THE BASE'S PATCH COMES BACK FIRST: once the seat has a plant, a free patch within IMPAI_NEAR_MEX_R of the anchor
+   -- held, unthreatened, by every test of the extractor's own row -- is the builder's order ahead of the plant,
+   the defence and the store's assist. WHY: the base's extractors are the seat's longest-lived (median life 6 100-
+   7 500 ticks within 750 px of the start against 3 600 past 3 000) and the most often lost (58 % of a rusher's
+   losses and 54 % of a base's lie within 1 024 px of the start), and a patch lost there stood free a median 2 600-
+   2 950 ticks, a quarter of them 6 000 or more, with 85-90 % of the seat's builders on another build 300 ticks
+   after the loss. MEASURED 2026-11-29 in the coarse simulator (rush against base, 4 maps x 32 games to 36 000).
+   BOUND: one build order on a patch no claim holds; the row ends with the base's free patches. */
+static int rung_near_mex(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    IMPAI_MEX mx;
+    int y;
+    if (IMPAI_NEAR_MEX_R <= 0 || !d->in->st->opened || impai_metal_map(d) || !choose_mex(d, d->menu, a->n, &mx)) return 0;
+    d->spot_near = IMPAI_NEAR_MEX_R;
+    y = impai_build_spot(d, a->b, &mx);
+    d->spot_near = 0;
+    return y;
 }
 
 /* the extractor, and THE RECLAIM before it: one rung, since the feature is weighed against the extractor this
@@ -2059,6 +2137,40 @@ static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
     int t;
     if (!(d->pe_in < energy_target(d, a->keep) && (t = choose_energy(d, d->menu, a->n)) &&
           impai_build_ring(d, a->b, t)))
+        return 0;
+    energy_ordered(d, t);
+    return 1;
+}
+
+/* THE PLANTS' ENERGY: ahead of the extractor, an idle builder builds energy while the seat's expected net income --
+   e_expect, each finished unit's gain with the extractors' upkeep taken off and the wind at the map's mean, plus the
+   energy frames and orders standing (pe_extra) -- is below what its plants ask making their army non-stop: THE
+   PLANTS' DRAWS' metal (draw_m, every plant standing or framed) at THE CONTENT'S PRICE OF METAL (e_per_m). It is
+   THE OPENING'S DRAW carried past the first plant: each further plant brings the energy for its draw while its
+   frame is built, and energy a raid killed or extractors' upkeep took is made good before the store shows it.
+   WHY ABOVE THE EXTRACTOR: the ladder's energy rule stands under the extractor's, and a seat whose commander walks
+   out for patches always has one, so past the opening energy was built in a stall only -- outside one the commander
+   began 0.1-0.8 energy buildings a game to GameTime 18 000 on seven of eight seats, against 3.2-7.7 extractors --
+   after the store had emptied, the extractors had stopped paying and the builder had the walk home to make. WHY
+   THE UNIT DATA AND NOT THE FLOWS: the last pass's request swings with the commander's own build (56 a pass, and
+   135 a pass 390 ticks later with the commander at a frame: Full Moon, a diagnostic build), and a target read from
+   it buys energy for the peak: with the energy rule itself asked above the extractor's the store stood at 90 % or
+   more for 26-73 % of GameTime 9 000-18 000 and the second plant came later (plants at GameTime 9 000 2.0 -> 1.6
+   for Comet Catcher's base seat, 1.6 -> 1.0 for Wretched Ridges' rusher; MEASURED 2026-11-29, the coarse
+   simulator, 4 maps x 32 games).
+   BOUND: each order adds its gain to pe_extra before the next builder is asked, so the rule orders energy up to
+   the plants' draw and no further, at most IMPAI_IDLE_CAP x 2 + IMPAI_NANO_MAX plants' worth; with no plant the
+   draw is 0 and it orders nothing. The builders' own draws are left to the store and to the stall's energy.
+   BY THE PLAN (plants_energy): BASE asks the row, RUSH does not. The rusher's metal is its raiders' and its
+   commander's patches': head to head against the brain without the row (the coarse simulator, 4 maps x 64 games a
+   style, 2026-11-29) the base style's seat won 105 games to 49 with the row and 98 to 64 without, the rush
+   style's 82 to 81 with it and 110 to 65 without (1.3 extractors fewer at GameTime 18 000); asking only builders
+   within 1 024 or 1 536 px of the anchor left the rush style's loss as it was (82 : 85, 83 : 81). */
+static int rung_plants_energy(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    int t;
+    if (!(d->in->plan->plants_energy && d->e_expect + d->pe_extra < d->e_per_m * d->draw_m &&
+          (t = choose_energy(d, d->menu, a->n)) && impai_build_ring(d, a->b, t)))
         return 0;
     energy_ordered(d, t);
     return 1;
@@ -2110,8 +2222,11 @@ static int rung_store_assist(IMPAI_DEC* d, IMPAI_ASK* a)
      harvest's.
    - The opening's energy stands above every plant and the extractor (THE OPENING'S ENERGY); a helper keeps its
      assist, as at the energy rung.
+   - A constructor afield is asked its nearer patch under the starved seat's extractor alone (THE BUILDER AFIELD).
    - In the opening the stall's energy is asked under the first plant: its top row passes the builder on and
      the row under the plant asks it (THE STALL YIELDS TO THE FIRST PLANT).
+   - The energy for the plants' draw stands above the extractor (THE PLANTS' ENERGY); the energy rule under the
+     extractor keeps the rest of its target.
    INVARIANT, what the gate columns rest on: IMPAI_DEC.gates is set once, after the last write of hold, e_stall
    and m_stall (impai_brain.c, economy), so a gate's bit and its flag agree throughout the assignment.
    impai_brain_test.c, check_ladder_rows, holds the rows and their order. */
@@ -2122,8 +2237,10 @@ static int rung_store_assist(IMPAI_DEC* d, IMPAI_ASK* a)
 const IMPAI_RUNG impai_ladder[] = {
     /* name             who                                serves                  waits    near on               veto */
     { "starved-mex",   IMPAI_ASK_MENU,                    0,                      0,       0, IMPAI_G_M_STALL, 0,       rung_starved_mex },
+    { "afield-mex",    IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_afield_mex },
     { "stall-energy",  ASK_MENUS,                         0,                      0,       0, IMPAI_G_E_STALL, 0,       rung_stall_energy },
     { "open-energy",   IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_open_energy },
+    { "near-mex",      IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_near_mex },
     { "sea-frame",     ASK_MENUS,                         0,                      0,       1, 0,               G_SPEND, rung_sea_frame },
     { "sea-plant",     ASK_MENUS,                         RQ(SEA),                0,       1, 0,               0,       rung_sea_plant },
     { "plant",         ASK_MENUS,                         RQ(FACTORY) | RQ(TECH), RQ(SEA), 1, 0,               0,       rung_plant },
@@ -2131,6 +2248,7 @@ const IMPAI_RUNG impai_ladder[] = {
     { "defence",       ASK_MENUS,                         RQ(DEF),                0,       0, 0,               0,       rung_def },
     { "anti-air",      ASK_MENUS,                         RQ(AA),                 0,       0, 0,               0,       rung_aa },
     { "sensor",        ASK_MENUS,                         RQ(SENSOR),             0,       0, 0,               0,       rung_sensor },
+    { "plants-energy", IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_plants_energy },
     { "store-assist",  IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_store_assist },
     { "extractor",     IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_mex },
     { "short-reclaim", ASK_MENUS | IMPAI_ASK_HELPER_BARE, 0,                      0,       0, 0,               0,       rung_short_reclaim },
@@ -2352,6 +2470,52 @@ static void plant_call(IMPAI_DEC* d, int keep)
     d->out->plant_calls++;
 }
 
+/* THE STALL'S CALL, after the plant's: in an energy stall with no energy building ordered or begun
+   (pending, which counts every build order at a builder's head), the commander, outside the military's window, on
+   a build it can leave without loss (impai_job_leavable: no frame begun) that is no plant, is asked the stall's
+   energy directly; its job is replaced only when a site takes the energy, so a commander with no site keeps its
+   job. WHY: the stall's energy is the ladder's first row, but the ladder asks idle builders only. The commander
+   has three times a constructor's worker time and is held within comm_r of the anchor, where the energy is
+   placed, and it was on its way to an extractor while the stall waited for its next idle decision or brought a
+   constructor home (THE BUILDER AFIELD). MEASURED 2026-11-29 in the coarse simulator, head to head against the
+   brain without the two rules (128 games a style): the share of GameTime 9 000-18 000 with the energy store under
+   5 % fell from 0.20 / 0.16 / 0.32 / 0.28 on the four maps to 0.17 / 0.11 / 0.20 / 0.22 for the base style and from
+   0.21 / 0.08 / 0.18 / 0.26 to 0.07 / 0.02 / 0.10 / 0.16 for the rush.
+   NOT WHILE THE SEAT IS STARVED: the starved seat's extractor is the ladder's first row, above the stall's energy,
+   and THE STARVED SEAT TAKES ITS BUILDERS would take the commander back. At IMPAI_STALL_CALL 2 the site is one
+   nearer to the commander than its build's (IMPAI_DEC.ring_within), so with IMPAI_STARVE_NEARER each of the two
+   rules only ever shortens the commander's walk and no pair of calls sends it back and forth; at 1 the site is
+   the ring's nearest to where it stands, however far. A job given in this decision is left as it is.
+   BOUND: one commander, one menu read, one ring walk a decision, within assign_max and root_cap; the order
+   counts in pending (build_at), so a stall calls once for each energy building. */
+static void stall_call(IMPAI_DEC* d, int keep)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const IMPAI_JOB* j;
+    IMPAI_ASK a;
+    int i;
+    if (!IMPAI_STALL_CALL || !d->e_stall || starved(d) || !in->st->opened || d->pending[IMPAI_C_ENERGY] ||
+        !d->commander.slot || d->com_held || d->assigned + keep >= in->plan->assign_max ||
+        d->roots + keep >= d->root_cap)
+        return;
+    for (i = 0; i < d->njobbed && d->jobbed[i].slot != d->commander.slot; i++) {}
+    if (i == d->njobbed || d->jobbed_idle[i]) return;
+    j = &in->job[d->jobbed[i].slot];
+    if (j->since == d->now || j->kind != IMPAI_JOB_BUILD || j->build >= in->nti ||
+        in->ti[j->build].cat == IMPAI_C_FACTORY || !impai_job_leavable(d, j))
+        return;
+    memset(&a, 0, sizeof a);
+    a.b = &d->jobbed[i];
+    a.n = d->q->ops->build_options(d->q, a.b->type, d->menu, WQ_TYPES_MAX);
+    if (IMPAI_STALL_CALL > 1) {
+        const IMPAI_TINFO* t = &in->ti[j->build];
+        d->ring_within = impai_dist_px(a.b->pos, (2 * j->cx + t->fx) * 8, (2 * j->cz + t->fz) * 8);
+        if (!d->ring_within) return;
+    }
+    if (a.n > 0 && stall_energy(d, &a)) d->assigned++;
+    d->ring_within = 0;
+}
+
 void impai_econ_assign(IMPAI_DEC* d)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -2370,6 +2534,7 @@ void impai_econ_assign(IMPAI_DEC* d)
         }
     }
     plant_call(d, keep);
+    stall_call(d, keep);
     /* THE STALL TAKES THE RECLAIMERS: in an energy stall (impai_brain.c, THE STALLS) a builder at a reclaim, or on
        its way to one, is given the stall's energy -- the ladder's first rung alone, replacing the job only when
        a site takes it, so a builder with no energy to place keeps its reclaim. A job given in this decision (its
@@ -2408,6 +2573,10 @@ void impai_econ_assign(IMPAI_DEC* d)
        takes the order, so a builder with no patch keeps its job. WHY: the ladder asks idle builders only, and a
        builder sent to a solar collector or a tower one decision before the store ran out began a frame the store
        could not pay. A frame begun is not left at IMPAI_STARVE_LEAVE 1: its metal is spent (THE PLANT'S CALL).
+       At IMPAI_STARVE_NEARER 1 the patch is the nearest one nearer the builder than the site it walks to
+       (impai_build_spot_near), so the replacement shortens its walk: a builder walking straight to the nearer of
+       two points stays nearer to it, so this rule never sends it back to a patch it was taken from, and a
+       builder two thirds of the way to its solar collector finishes that walk.
        A job given in this decision is left as it is. TERMINATION: a builder on an extractor is never asked, each
        order claims its patch, and the rule ends with the stall. BOUND: the census's jobbed builders, one patch
        search each, within assign_max and the roots. */
@@ -2423,7 +2592,33 @@ void impai_econ_assign(IMPAI_DEC* d)
             continue;
         if (!impai_job_leavable(d, j) && (IMPAI_STARVE_LEAVE < 2 || in->ti[j->build].cat == IMPAI_C_FACTORY)) continue;
         n = d->q->ops->build_options(d->q, b->type, d->menu, WQ_TYPES_MAX);
-        if (n > 0 && choose_mex(d, d->menu, n, &mx) && impai_build_spot(d, b, &mx)) d->assigned++;
+        if (n <= 0 || !choose_mex(d, d->menu, n, &mx)) continue;
+        if (IMPAI_STARVE_NEARER) {
+            const IMPAI_TINFO* t = &in->ti[j->build];
+            const uint32_t left = impai_dist_px(b->pos, (2 * j->cx + t->fx) * 8, (2 * j->cz + t->fz) * 8);
+            if (impai_build_spot_near(d, b, &mx, left < INT32_MAX ? (int)left : INT32_MAX)) d->assigned++;
+        } else if (impai_build_spot(d, b, &mx))
+            d->assigned++;
+    }
+    /* THE BASE'S PATCH TAKES A BUILDER: as the starved seat's extractor does, outside a stall, for a patch within
+       IMPAI_NEAR_MEX_R of the anchor alone -- a builder on its way to another build whose frame has not begun
+       (impai_job_leavable). TERMINATION: a builder on an extractor is never asked and each order claims its patch. */
+    for (i = 0; IMPAI_NEAR_MEX_TAKE > 0 && IMPAI_NEAR_MEX_R > 0 && in->st->opened && !impai_metal_map(d) &&
+                i < d->njobbed && d->assigned + keep < in->plan->assign_max && d->roots + keep < d->root_cap;
+         i++) {
+        const IMPAI_UNITREF* b = &d->jobbed[i];
+        const IMPAI_JOB* j = &in->job[b->slot];
+        IMPAI_MEX mx;
+        int n;
+        if (d->jobbed_idle[i] || j->kind != IMPAI_JOB_BUILD || j->since == d->now || j->build >= in->nti ||
+            in->ti[j->build].cat == IMPAI_C_MEX || (b->slot == d->commander.slot && d->com_held) ||
+            !impai_job_leavable(d, j))
+            continue;
+        n = d->q->ops->build_options(d->q, b->type, d->menu, WQ_TYPES_MAX);
+        if (n <= 0 || !choose_mex(d, d->menu, n, &mx)) continue;
+        d->spot_near = IMPAI_NEAR_MEX_R;
+        if (impai_build_spot(d, b, &mx)) d->assigned++;
+        d->spot_near = 0;
     }
     /* the busy builders the decision leaves; the helpers' new tasks below change no count */
     d->out->busy = (uint16_t)(d->nbusy + d->busied);

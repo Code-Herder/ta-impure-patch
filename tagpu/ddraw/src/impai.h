@@ -622,7 +622,11 @@ typedef struct IMPAI_PLAN {
     uint8_t  prod_stock;        /* THE PRODS' STOCK (impai_econ.c, THE RUSH): past the rush an idle factory makes
                                    the rush's raider while the seat's raider class is worth less than this many */
     uint8_t  prod_home;         /* THE HOME RESERVE (impai_mil.c, raid): raiders of the land FORM squad THE PACK
-                                   leaves at home, so a pack goes only from the raiders past them; 0 none       */
+                                   leaves at home past the rush (rush_t), so a pack goes only from the raiders
+                                   past them; and the median land units a land wave leaves the home worth
+                                   (THE WAVE'S HOME GUARD, wave_members); 0 none */
+    uint8_t  plants_energy;     /* THE PLANTS' ENERGY (impai_econ.c): 1 an idle builder builds energy up to the
+                                   plants' non-stop draw ahead of the extractor; 0 the row is not asked      */
     uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
                                    takes its ring order from (impai_build.c, THE BACK OF THE BASE); 0 none     */
 } IMPAI_PLAN;
