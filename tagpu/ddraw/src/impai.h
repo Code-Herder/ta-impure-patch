@@ -570,8 +570,8 @@ typedef struct IMPAI_PLAN {
     uint16_t stall_pm;          /* the store, in thousandths of its storage, below which a stall begins
                                    (m_stall, e_stall) and THE HOLD holds what is not economy (impai_brain.c,
                                    economy); below SURPLUS_FRAC x 1000                                     */
-    uint8_t  hold_fac;          /* the factories busy at most in a hold (impai_econ.c, THE GOVERNOR); at least
-                                   1, at most IMPAI_IDLE_CAP                                               */
+    uint8_t  hold_fac;          /* the factories busy at most in THE FACTORIES' HOLD (impai_brain.c, hold_read;
+                                   impai_econ.c, THE GOVERNOR); at least 1, at most IMPAI_IDLE_CAP          */
     uint16_t comm_r, base_r;    /* px from the anchor: the commander's reach; the base box's               */
     uint8_t  gap;               /* cells between two base buildings                                       */
     uint16_t job_timeout;       /* ticks a build or an exploration may take before it is given up         */

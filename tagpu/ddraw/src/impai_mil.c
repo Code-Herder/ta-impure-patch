@@ -2908,6 +2908,43 @@ static void side_goal(const MDEC* d, MWEIGH* w, SIDEIN* b, int32_t tx, int32_t t
                    dist(e->x, e->z, goal_point(tx), goal_point(tz)) <= GOAL_SIDE_PX)
             side_add(b, t, 65535);
     }
+    /* THE COMMANDER AT THE GOAL: a foe's commander the seat has seen (IMPAI_MIL.foe) and does not see now is taken
+       to stand where it was last seen, and joins the side when that block lies within GOAL_SIDE_PX of the goal, at
+       its row's type while the row still names a commander and at the content's commander of most value
+       otherwise. A commander seen now is an enemy row above and is not added twice. WHY: the goal is the enemy's
+       plant or its commander's last block, and the commander stands within 1 000 px of its start 83-91 % of the
+       time, so a wave weighed against the structures alone meets the commander there: 74-82 % of the ATTACK
+       stints of a seat under 2.5 times the enemy's army value end in a retreat, 57-60 % of those within 800 px
+       of the commander, and 46-49 % of what a wave loses on the enemy's side falls there (MEASURED 2026-11-30,
+       coarse simulator, 128 games; the 12 engine games of runs/engine-long4: 73-88 %, 77-82 %, 49 %). With the
+       commander weighed the wave leaves when it is predicted to beat it too, later and larger. MEASURED
+       2026-11-30, coarse simulator, this rule against none, both seats one style, 256 games a style: a wave of
+       14.5 units against 12.6, what it loses on the enemy's side per value it kills there 0.39 against 0.44;
+       BASE's army value alive at 27 000 1 977 against 1 817 and at 36 000 3 540 against 2 707 in the games
+       still open, its metal income there 30.7 against 25.8, wins 70 : 79; RUSH's wave 13.5 against 12.1, 0.35
+       against 0.45, its army value at 27 000 1 624 against 1 519, incomes level, wins 75 : 65. NO CHEATING: the memory is written
+       from the seat's own line of sight (picture). RESIDUAL: a commander that walked off unseen is weighed at
+       its last block until it is seen elsewhere, so a wave can wait for a commander that is not there; one never
+       seen is not weighed. BOUND: WQ_SEATS foes, each the enemy rows once and at most the content's nti types;
+       the row is read below nrows and its type below nti. */
+    for (k = 0; k < WQ_SEATS; k++) {
+        const IMPAI_VIEW* v = d->in->view;
+        const IMPAI_FOE* f = &d->st->foe[k];
+        unsigned t, i;
+        int j;
+        if (f->slot == WQ_NONE || !f->slot || !v || k == (int)v->seat || ((v->allies >> k) & 1u) ||
+            f->slot >= v->nrows || d->now < f->t ||
+            dist(f->bx * 32 + 16, f->bz * 32 + 16, goal_point(tx), goal_point(tz)) > GOAL_SIDE_PX)
+            continue;
+        for (j = 0; j < d->nen && !(d->en[j].slot == f->slot && d->en[j].now); j++) {}
+        if (j < d->nen) continue;
+        t = v->rows[f->slot].seat[v->seat].type;
+        if (!(t < d->in->nti && d->in->ti[t].cat == IMPAI_C_COMMANDER))
+            for (t = 0, i = 1; i < d->in->nti; i++)
+                if (d->in->ti[i].cat == IMPAI_C_COMMANDER && (!t || value_of(&d->in->ti[i]) > value_of(&d->in->ti[t])))
+                    t = i;
+        if (t && fc_type(d, t) && d->in->fc->t[t].hp) side_add(b, (uint16_t)t, 65535);
+    }
 }
 
 static void form_attack(MDEC* d, int s, MWEIGH* w)

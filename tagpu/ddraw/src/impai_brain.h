@@ -12,6 +12,10 @@
    without an order buys its cheapest army type (impai_econ.c, THE GOVERNOR), the same share as the maker's energy
    rule (impai_econ.c, assign) [hand-written: the bar's to move] */
 #define SURPLUS_FRAC 0.8f
+/* THE FACTORIES' HOLD's line, thousandths of the metal storage (impai_brain.c, hold_read) */
+#ifndef IMPAI_HOLD_FAC_PM
+#define IMPAI_HOLD_FAC_PM 50
+#endif
 #define IMPAI_MAKERS_MAX 64     /* the makers a census lists for THE MAKERS (impai_econ.c)                   */
 
 /* an economy building's category: what THE HOLD still builds and helps (impai_brain.c, economy). A macro, so the
@@ -269,6 +273,8 @@ typedef struct IMPAI_DEC {
                                    decision's surplus orders past their first (impai_econ.c, THE FIVE,
                                    bounded)                                                                  */
     int           surplus, hold;
+    int           fhold;        /* THE FACTORIES' HOLD (impai_brain.c, hold_read): the hold with the store below its
+                                   own line, which THE HOLD'S FLOOR reads (impai_econ.c, THE GOVERNOR)        */
     int           spot_near;    /* THE BASE'S PATCH (impai_econ.c): while above 0, impai_spot_pick offers only patches
                                    within this many px of the anchor                                         */
     IMPAI_POSTURE pos;          /* THE POSTURE, filled before anything reads it (impai_brain.c, posture_read)  */

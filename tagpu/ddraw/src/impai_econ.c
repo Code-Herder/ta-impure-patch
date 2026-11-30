@@ -3250,7 +3250,8 @@ static int gov_cons(const IMPAI_DEC* d)
      the military's 512 rows and reached the game's cap at 81 000 with 677 units against 28, where one an order
      won at 28 542 (MEASURED 2026-11-14). COST: a surplus order commits up to five units' metal over the next
      minutes, which the store held.
-   - THE HOLD'S FLOOR (impai_brain.c, economy). In a hold an idle factory is given no order once the busy ones and
+   - THE HOLD'S FLOOR (impai_brain.c, economy). In THE FACTORIES' HOLD (impai_brain.c, hold_read: the hold with
+     the store below its own, lower line) an idle factory is given no order once the busy ones and
      this walk's orders reach hold_fac, and is counted (IMPAI_BRAIN_OUT.held). The walk's order is unchanged: the
      hold decides how many factories run, not which plant does what, and the floor's factory takes whatever the
      governor gives it, a constructor included; a poor plant left without an order uses up no floor. A unit in
@@ -3313,7 +3314,7 @@ void impai_econ_factories(IMPAI_DEC* d)
         const int at = order[j];
         const IMPAI_UNITREF* f = &d->fidle[at];
         int n;
-        if (d->hold && d->nfbusy + d->queued >= plan->hold_fac) {
+        if (d->fhold && d->nfbusy + d->queued >= plan->hold_fac) {
             d->out->held++;
             continue;
         }

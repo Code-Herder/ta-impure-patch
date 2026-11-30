@@ -1470,6 +1470,33 @@ static void hold_read(IMPAI_DEC* d)
     {
         const int64_t s = metal_whole(e->metal), m = metal_whole(e->metal_max);
         d->hold = m > 0 && s * 1000 < m * (int64_t)plan->stall_pm && !d->surplus && !d->pos.pressed;
+        /* THE FACTORIES' HOLD: THE HOLD'S FLOOR (impai_econ.c, THE GOVERNOR) counts the factories only while the
+           hold stands with the store below IMPAI_HOLD_FAC_PM thousandths of the storage. Between that line and
+           stall_pm every idle factory is given its order as outside a hold, and what else the hold refuses -- the
+           next plant, the assist off the economy's frames, the sensors -- stays refused. So the store pays products
+           down to the factories' line before a plant waits, and only a store that is nearly empty, where a further
+           frame would take its metal from the frames open, feeds the plants one at a time.
+           WHY: the hold's line is a share of the storage, which every plant and extractor raises (1 000 at the
+           start, 1 300 to 2 000 by GameTime 18 000), and the store settles at it: a mean of 260-310 metal from
+           GameTime 9 000 to 27 000 against a line of 260, the price of two Flashes held back for good, and with
+           the floor read at stall_pm a seat's plants stand idle in a hold 14.5 % of their time, 63-65 % of it
+           beside a store of 100 or more (MEASURED 2026-11-30, the coarse simulator, rush against base on four
+           maps, 128 games; the 12 recorded games of runs/engine-long4 show 14.2-16.0 % and 63-64 %). The plants
+           are not short of metal all at once: with the store empty, one product is in frame in 78-82 % of a hold's
+           samples.
+           TUNED 2026-11-30 in the coarse simulator, new brain against old in the same style, 256 games a style:
+           at 50 the base style wins 81 games to 70 and holds the larger share of the live value at 30 000 in 69
+           pairs of 112, with 22.3 army units built by 18 000 against 21.3 and a metal income of 22.0 a pass at
+           27 000 against 18.5; the rush style wins 85 to 67, 66 pairs of 111, 19.3 units against 18.7. A floor
+           read at 350 loses 26 to 44 and 31 to 40 (128 games a style) with 1.3 fewer units by 18 000 and 2.4
+           fewer extractors at 27 000; at 1, a floor that never counts, it wins 41 to 36 and 39 to 35; a floor of
+           two factories read at stall_pm 38 to 36 and 38 to 34.
+           INVARIANT, a bound: the factories' hold is the hold and one more compare of the same whole metal, so it
+           never stands outside a hold, beside a surplus or under THE PRESSURE, whatever the line's value; a line
+           at stall_pm or above is the hold itself. COST: the store is empty in 13-19 % of the samples from 9 000
+           to 27 000 against 7-14 %, and 10 % of the plants' army products take over 1.5 times their non-stop
+           time against 6-7 %. */
+        d->fhold = d->hold && s * 1000 < m * (int64_t)IMPAI_HOLD_FAC_PM;
     }
 }
 
@@ -2026,7 +2053,7 @@ static void economy(IMPAI_DEC* d)
    costs its action as a misclick costs a player one). The orders before the factories' -- the job checks' stops,
    the walk checks' turn backs, the ladder's -- spend at most roots_max less the factories' reserve, so every
    idle factory up to the reserve has a root for its order (impai_econ.c, THE GOVERNOR), however many builders a
-   raid turns back. A decision with no idle factory reserves none, and one in THE HOLD no more than the floor's
+   raid turns back. A decision with no idle factory reserves none, and one in THE FACTORIES' HOLD (hold_read) no more than the floor's
    max(0, hold_fac - nfbusy), the most orders its walk gives (impai_econ.c, THE HOLD'S FLOOR). The factories' own
    loop runs to roots_max.
    THE SPLIT: the reserve is also at most roots_max / 2, so a budget of two or three actions gives the factories
@@ -2056,7 +2083,7 @@ static int root_cap_of(const IMPAI_DEC* d, int* contested)
     const IMPAI_PLAN* plan = d->in->plan;
     const int floor = plan->hold_fac > d->nfbusy ? plan->hold_fac - d->nfbusy : 0;
     int reserve = d->nfidle < plan->queue_max ? d->nfidle : plan->queue_max;
-    if (d->hold && floor < reserve) reserve = floor;
+    if (d->fhold && floor < reserve) reserve = floor;
     *contested = d->roots_max == 1 && reserve > 0;
     if (*contested) reserve = d->in->st->root_turn ? 1 : 0;
     else if (reserve > d->roots_max / 2) reserve = d->roots_max / 2;
