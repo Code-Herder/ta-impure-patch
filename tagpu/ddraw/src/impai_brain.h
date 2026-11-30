@@ -124,6 +124,11 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_PLANT_STORE_T 120.0f   /* passes (game seconds) THE PLANTS' FORECAST spreads the metal store over
                                         (impai_brain.c, THE STORE PAYS TOO)                                   */
 #endif
+#ifndef IMPAI_PLANT_ECO_T
+#define IMPAI_PLANT_ECO_T 1800       /* ticks THE BUILDERS' ASK is smoothed over (impai_brain.c, THE PLANTS'
+                                        FORECAST): 60 passes, two to three of a builder's jobs with their walks
+                                        [hand-written; the one value tried]                                   */
+#endif
 #ifndef IMPAI_TECH_PAY_T
 #define IMPAI_TECH_PAY_T 60.0f       /* passes (game seconds) of the steady metal income the cheapest advanced plant
                                         on the seat's menus may cost at the tech-up (impai_brain.c, THE TECH-UP'S

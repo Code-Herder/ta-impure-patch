@@ -3117,6 +3117,40 @@ static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
     return t > 0 ? t : 0;
 }
 
+/* THE CLASS MUST PAY: the table's shares are of classes, and a menu may offer a class through one type that fights
+   badly for its metal -- the classifier calls a plant's slowest gun its assault type whatever it is worth. Of the
+   gated classes' types this order would take, each with a value per metal (THE VALUES, at the seat's tech) more
+   than IMPAI_CLASS_Q_GAP below the best of them takes no order: its cost is zeroed, which the buy reads as a class
+   with nothing to buy (impai_buy_next), so the order goes to the class furthest below its share among those that
+   pay. A menu with one gated class, and a seat with no values, buy as the table says. BOUND: the gated classes,
+   each type below nti before it indexes the values.
+   WHY: retail CORE's vehicle plant offers the Leveler alone as its assault class, at a value of -0.66 against the
+   Instigator's +0.28, and the table's 0.45 for the class is 0.6 of that plant's army past the raiders' stock;
+   retail ARM's offers no assault type and builds Flashes with the same share. MEASURED 2026-11-29: in twelve
+   20-minute engine games CORE built 37 Levelers, each 292 metal and 2.4 Instigators of plant time, which killed
+   0.36 of their metal from GameTime 18 000; in the coarse simulator (256 games, both seats BASE: the rule on CORE
+   against none on ARM, and the reverse) the seat on CORE built 47.2 army units by 27 000 against 39.0, with 14.7
+   alive against 9.6, a metal income of 17.1 against 14.1 and 11.1 extractors against 9.0.
+   IMPAI_CLASS_Q_GAP 0.5 [hand-written]: the Leveler stands 0.94 below the Instigator. RESIDUAL: the best is of the
+   types this order would take, so a class whose own pick is poor (the type choice's counter to the picture) hides
+   a poorer class behind it. */
+#ifndef IMPAI_CLASS_Q_GAP
+#define IMPAI_CLASS_Q_GAP 0.5f
+#endif
+static void class_pays(const IMPAI_DEC* d, const int32_t* type, float* cost, unsigned T)
+{
+    const IMPAI_TVALUE* tv = d->in->tv;
+    float top = IMPAI_Q_NONE;
+    unsigned k;
+    if (!tv) return;
+    for (k = 0; k < IMPAI_GATE_K; k++)
+        if (type[k] > 0 && (unsigned)type[k] < d->in->nti && cost[k] > 0.0f && tv[type[k]].q[T - 1] > top)
+            top = tv[type[k]].q[T - 1];
+    for (k = 0; k < IMPAI_GATE_K; k++)
+        if (type[k] > 0 && (unsigned)type[k] < d->in->nti && tv[type[k]].q[T - 1] < top - IMPAI_CLASS_Q_GAP)
+            cost[k] = 0.0f;
+}
+
 static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, uint32_t eligible, int cheapest)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -3151,6 +3185,7 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
             if (type[k] < 0) type[k] = impai_class_type(&mil->table, &mil->pic, &m, (unsigned)k, in->pred);
             if (type[k] > 0 && (unsigned)type[k] < in->nti) cost[k] = in->ti[type[k]].value;
         }
+        class_pays(d, type, cost, T);
         if ((k = scout_due(d, share, type, eligible)) >= 0) {
             scout = 1;
         } else {

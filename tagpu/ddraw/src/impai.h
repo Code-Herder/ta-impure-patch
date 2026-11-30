@@ -523,6 +523,9 @@ typedef struct IMPAI_BRAIN {
     float      m_mark;          /* THE FLOAT (impai_brain.c, economy): the metal store at its last read,  */
     uint32_t   m_mark_t;        /* that read's GameTime, 0 before the level's first, and                  */
     uint8_t    m_climb;         /* 1 when that read found the store higher than the read before          */
+    float      eco_m;           /* THE BUILDERS' ASK (impai_brain.c, economy): the metal a pass the seat asks
+                                   beyond its plants' products, smoothed over IMPAI_PLANT_ECO_T, and         */
+    uint32_t   eco_t;           /* its last read's GameTime with bit 0 set, 0 before the level's first      */
     uint32_t   com_plant_t;     /* THE COMMANDER'S PLANT (impai_econ.c): the GameTime another builder first
                                    passed the plant to the commander in the current wait, and           */
     uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */

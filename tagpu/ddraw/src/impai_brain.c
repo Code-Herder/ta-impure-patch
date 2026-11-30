@@ -1817,14 +1817,26 @@ static void economy(IMPAI_DEC* d)
                    e->metal_max > 0.0f && e->metal >= 0.5f * e->metal_max;
     }
     /* THE PLANTS' FORECAST (P4, the owner's rule of 2026-11-24): the next level-1 plant is wanted as soon as the
-       income forecast pays every plant making its army non-stop, the new one included, beside what the constructors
-       spend -- pm_in >= plant_need_m = draw_m + draw_next_m + cons_m (plant_room):
+       income forecast pays every plant making its army non-stop, the new one included, beside what the builders
+       spend -- pm_in >= draw_m + draw_next_m + eco_m (plant_room):
        - THE DRAWS are the unit data's (impai_econ.c, THE PLANTS' DRAWS): each plant's workertime x its land army's
          mean metal cost / buildtime; the new plant's the dearest level-1 plant on the seat's builders' menus;
        - the income is pm_in, the steady income with the extractors ordered and framed counted at the mean
          extractor's (the ladder's own forecast);
-       - the constructors' spend is what their ledgers asked in the last pass (cons_m, the census's), the
-         commander's left out: it builds the plant (impai_econ.c, THE COMMANDER'S PLANT).
+       - the builders' spend is THE BUILDERS' ASK (eco_m): what the seat asked in a pass (+0xA0) less what its busy
+         plants asked (price_m, the census's), so every builder's frame, the commander's among them, smoothed
+         over IMPAI_PLANT_ECO_T. WHY SMOOTHED AND WHY THE COMMANDER'S: one pass's ask is 0 while a builder walks,
+         which is over half its time, and the commander's frames are the larger part of it, so the constructors'
+         last ask (cons_m) read 0 in 17-75 % of the decisions and 1-4 a pass at the mean while the seat's builders
+         spent 6-9 a pass on extractors, energy and plants; the forecast then wanted the next plant while a plant
+         standing left 374 ticks at the mean between two products against 103 non-stop, and the plant's price, 86
+         passes of a seat's income at 7 a pass, came out of its extractors and its army (MEASURED 2026-11-29, the
+         coarse simulator, rush against base on four maps, 128 games, GameTime 18 000-27 000; the 12 recorded games
+         of runs/engine-long2b leave 352 ticks at the mean). With the ask counted, new brain against old in the same style, 256 games a
+         style: the base style won 90 games to 73 and held the larger share of the live value at 30 000 in 68
+         pairs of 108, the rush style 85 to 82 and 59 pairs of 94; rush against base, the seat behind made 25 %
+         more metal a pass at 27 000 with 1.2 more extractors. plant_need_m, which SHORT OF METAL and the tech-up's plant_run read,
+         keeps the constructors' last ask.
        There is no count: the income decides how many plants stand, and the plant is a level-1 one (plant_lv1, THE
        CHOICE's bound) whatever plant the seat already has. P5: the tech-up waits until the income pays the plants
        standing (plant_run, TECH-UP below). WHY: on Comet Catcher the Core rusher held one vehicle plant at a
@@ -1842,11 +1854,23 @@ static void economy(IMPAI_DEC* d)
        weighed, one pending at a time, and it wants none while draw_next_m is 0 (no level-1 plant with a draw on
        the menus), so the forecast's plants stop where pm_in < draw_m + draw_next_m: at most pm_in / the least
        level-1 draw of them -- pm_in is at most metal_in, held to [0, 1e9) by the WORLDQ --, and below the census's
-       IMPAI_IDLE_CAP factories whatever the income. A NaN fails the compares and wants none. */
+       IMPAI_IDLE_CAP factories whatever the income. A NaN fails the compares and wants none. THE BUILDERS' ASK is
+       a bound too: each read moves eco_m towards the pass's ask by the share dt / IMPAI_PLANT_ECO_T, at most 1, so
+       it stays between its last value and an ask in [0, metal_out], and a read IMPAI_PLANT_ECO_T or more after
+       the last, or the level's first, takes the ask itself. */
     impai_econ_plant_draws(d);
     d->plant_need_m = d->draw_m + d->draw_next_m + d->cons_m;
-    d->plant_room = d->count[IMPAI_C_FACTORY] >= 1 && d->count[IMPAI_C_FACTORY] < IMPAI_IDLE_CAP &&
-                    d->draw_next_m > 0.0f && d->pm_in + e->metal / IMPAI_PLANT_STORE_T >= d->plant_need_m;
+    {
+        IMPAI_BRAIN* st = d->in->st;
+        const float ask = e->metal_out > d->price_m ? e->metal_out - d->price_m : 0.0f;
+        const float dt = (float)(d->now - st->eco_t);
+        if (!st->eco_t || !(dt < (float)IMPAI_PLANT_ECO_T)) st->eco_m = ask;
+        else st->eco_m += (ask - st->eco_m) * dt / (float)IMPAI_PLANT_ECO_T;
+        st->eco_t = d->now | 1u;
+        d->plant_room = d->count[IMPAI_C_FACTORY] >= 1 && d->count[IMPAI_C_FACTORY] < IMPAI_IDLE_CAP &&
+                        d->draw_next_m > 0.0f &&
+                        d->pm_in + e->metal / IMPAI_PLANT_STORE_T >= d->draw_m + d->draw_next_m + st->eco_m;
+    }
     d->plant_run = d->pm_in >= d->draw_m + d->cons_m;
     d->plant_lv1 = d->plant_room;
     plant_pace = d->count[IMPAI_C_FACTORY] >= 1 && (d->plant_room || d->plant_m || floating);
