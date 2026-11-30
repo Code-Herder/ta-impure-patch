@@ -3215,18 +3215,33 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
 
 /* THE GOVERNOR: 1 when an idle factory may queue a constructor now. THE RUSH's rush_first army units come before
    every constructor, so the opening's and the share's counts both start past them. THE RUSH HOLDS ONLY A PLANT
-   THAT CAN MAKE THE ARMY (`poor` 0): a poor plant -- its army is not eligible here, as a vehicle plant's is with no
-   land route to the foe -- gets no army order outside a surplus, so held to the rush it would stand with no order
+   THE ARMY WALK GIVES AN ORDER (`no_rush` 1 asks for the plant it left without one): a plant whose army has no
+   order here -- a vehicle plant's with no land route to the foe -- held to the rush would stand with no order
    until the store filled, and where it is the seat's only plant the rush's count would never be reached. Its
    first cons_open constructors need nothing, as before the rush; the share still counts the army past the rush. */
-static int gov_cons(const IMPAI_DEC* d, int poor)
+static int gov_cons(const IMPAI_DEC* d, int no_rush)
 {
     const IMPAI_PLAN* plan = d->in->plan;
     const int64_t c = d->gov_c, a = (int64_t)d->gov_a - plan->rush_first;
     if (!cons_room(d) || d->pos.pressed) return 0;                           /* the caps; THE PRESSURE      */
-    if (a < 0 && !poor) return 0;                                             /* THE RUSH                    */
+    if (a < 0 && !no_rush) return 0;                                          /* THE RUSH                    */
     if (c < plan->cons_open) return 1;                                        /* THE OPENING                 */
     return a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1);    /* THE ARMY'S SHARE            */
+}
+
+/* the governor's constructor `t` queued at factory f, counted; 0 when the governor or the factory refuses it */
+static int cons_order(IMPAI_DEC* d, const IMPAI_UNITREF* f, int t, unsigned* unlock, int no_rush)
+{
+    if (!(t && gov_cons(d, no_rush) && queue_units(d, f, t, 1) == WQ_OK)) return 0;
+    d->gov_c++;
+    d->queued++;
+    d->out->orders++;
+    if (*unlock && t == (int)*unlock) {
+        d->out->unlock = (uint16_t)*unlock;
+        d->out->unlock_plant = d->in->st->unlock_plant;
+        *unlock = 0;
+    }
+    return 1;
 }
 
 /* THE GOVERNOR. Each idle factory, in THE ARMY ORDERS' walk (the plants offering a gated class in ascending A, then
@@ -3325,32 +3340,22 @@ void impai_econ_factories(IMPAI_DEC* d)
         n = d->q->ops->build_options(d->q, f->type, d->menu, WQ_TYPES_MAX);
         t = n <= 0 || (unscored[at] && scored_idle) ? 0
             : !unlock ? choose_cons(d, d->menu, n) : on_menu(d->menu, n, unlock) ? (int)unlock : 0;
-        if (t && gov_cons(d, poor[at]) && queue_units(d, f, t, 1) == WQ_OK) {
-            d->gov_c++;
-            d->queued++;
-            d->out->orders++;
-            if (unlock && t == (int)unlock) {
-                d->out->unlock = (uint16_t)unlock;
-                d->out->unlock_plant = in->st->unlock_plant;
-                unlock = 0;
-            }
-            continue;
-        }
-        if (poor[at] && !d->surplus) {
-            d->out->poor++;
-            continue;
-        }
+        if (cons_order(d, f, t, &unlock, 0)) continue;
         if (poor[at]) {
-            IMPAI_MENU_TYPE mt[IMPAI_MENU_MAX];
-            IMPAI_MENU m;
-            m.t = mt;
-            m.n = army_menu(d, f->type, mt);
-            if (queue_army(d, f, share, impai_menu_classes(&m), 1)) continue;
+            if (d->surplus) {
+                IMPAI_MENU_TYPE mt[IMPAI_MENU_MAX];
+                IMPAI_MENU m;
+                m.t = mt;
+                m.n = army_menu(d, f->type, mt);
+                if (queue_army(d, f, share, impai_menu_classes(&m), 1)) continue;
+            }
+            if (cons_order(d, f, t, &unlock, 1)) continue;
             d->out->poor++;
             continue;
         }
         if (army && (queue_army(d, f, share, elig[at], 0) || (d->surplus && queue_army(d, f, share, elig[at], 1))))
             continue;
+        if (cons_order(d, f, t, &unlock, 1)) continue;
         if (d->surplus && d->queued < plan->queue_max && d->roots < d->roots_max) d->out->fidle++;
     }
 }
