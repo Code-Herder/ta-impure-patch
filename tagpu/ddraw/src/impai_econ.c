@@ -3214,13 +3214,17 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
 }
 
 /* THE GOVERNOR: 1 when an idle factory may queue a constructor now. THE RUSH's rush_first army units come before
-   every constructor, so the opening's and the share's counts both start past them */
-static int gov_cons(const IMPAI_DEC* d)
+   every constructor, so the opening's and the share's counts both start past them. THE RUSH HOLDS ONLY A PLANT
+   THAT CAN MAKE THE ARMY (`poor` 0): a poor plant -- its army is not eligible here, as a vehicle plant's is with no
+   land route to the foe -- gets no army order outside a surplus, so held to the rush it would stand with no order
+   until the store filled, and where it is the seat's only plant the rush's count would never be reached. Its
+   first cons_open constructors need nothing, as before the rush; the share still counts the army past the rush. */
+static int gov_cons(const IMPAI_DEC* d, int poor)
 {
     const IMPAI_PLAN* plan = d->in->plan;
     const int64_t c = d->gov_c, a = (int64_t)d->gov_a - plan->rush_first;
     if (!cons_room(d) || d->pos.pressed) return 0;                           /* the caps; THE PRESSURE      */
-    if (a < 0) return 0;                                                      /* THE RUSH                    */
+    if (a < 0 && !poor) return 0;                                             /* THE RUSH                    */
     if (c < plan->cons_open) return 1;                                        /* THE OPENING                 */
     return a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1);    /* THE ARMY'S SHARE            */
 }
@@ -3321,7 +3325,7 @@ void impai_econ_factories(IMPAI_DEC* d)
         n = d->q->ops->build_options(d->q, f->type, d->menu, WQ_TYPES_MAX);
         t = n <= 0 || (unscored[at] && scored_idle) ? 0
             : !unlock ? choose_cons(d, d->menu, n) : on_menu(d->menu, n, unlock) ? (int)unlock : 0;
-        if (t && gov_cons(d) && queue_units(d, f, t, 1) == WQ_OK) {
+        if (t && gov_cons(d, poor[at]) && queue_units(d, f, t, 1) == WQ_OK) {
             d->gov_c++;
             d->queued++;
             d->out->orders++;
