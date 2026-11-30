@@ -23,8 +23,9 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
      where a metal stall does; 200 leaves a buffer of 230-340 metal at the measured storages (1 150-1 700, p10-p90
      of the bar's seats); one factory keeps the army coming in a long hold.
    THE STYLES' ROWS share every field but the opening's, the plants' and constructors' pacing and the style's own
-   (PLAN_SHARED); each row names those once. RUSH and ECO are starting points the coarse simulator's early judge
-   moves (tools/impai/coarse/early.py), BASE the row as the bar measured it but for THE HOME STOCK and THE COUNTER-RAID.
+   (PLAN_SHARED); each row names those once. RUSH is a starting point the coarse simulator's early judge moves
+   (tools/impai/coarse/early.py), BASE the row as the bar measured it but for THE HOME STOCK and THE COUNTER-RAID,
+   ECO BASE's row but for its constructors (its note below).
    THE HOME STOCK (BASE): its plant's first rush_first 3 products are army, before any constructor, then one
    constructor for every army_per_cons 4 army units, and while its raiders (impai_econ.c, THE PRODS' STOCK) are
    worth less than prod_stock 8 of them the plant makes the raider class's type ahead of the table's buy; the stock
@@ -89,10 +90,37 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
         .prod_min = 1, .prod_max = 2, .prod_stock = 6, .prod_home = 3,
         .raid_trade = 1, .raid_graves = 1,
     },
+    /* ECO plays BASE's row -- THE HOME STOCK, THE COUNTER-RAID's pairs, THE HOME RESERVE, THE PLANTS' ENERGY, THE
+       RAID'S GRAVES -- but for its constructors: cons_open 2, the plant's second constructor straight after its
+       first (both after rush_first 3 army units), then army_per_cons 6, one for every six army units, and a third
+       plant before its tech-up. WHY NO MORE CONSTRUCTORS THAN THAT: past GameTime 9 000 a seat's income follows
+       the ground it holds, not its builders -- it starts 17-19 extractors by 18 000 and loses 7-11 of them --, so
+       a row that buys more constructors pays for them in army, and ends beaten before it ends richer.
+       MEASURED 2026-11-30 in the coarse simulator (Comet Catcher, Full Moon, Painted Desert, Wretched Ridges, both
+       orders, to GameTime 36 000), games won and the metal income a pass at 18 000 / 27 000 / 36 000:
+       - this row, 256 games a pairing: against BASE 77 : 69, 14 / 22 / 28 against BASE's 14 / 20 / 27 in the same
+         games (the gain is Comet Catcher's and Wretched Ridges'); against RUSH 64 : 110, 12 / 20 / 27, where BASE
+         plays RUSH 68 : 95 with 11 / 19 / 27. As strong as BASE, and no richer than the seed noise: BASE is the
+         economy style as much as this row is. Its energy income is BASE's (205 / 283 / 382 against 220 / 287 / 373).
+       - 128 games a pairing, against BASE and against RUSH, by (cons_open, army_per_cons): (2, 4) makes
+         15 / 24 / 29 and wins 40 : 37 and 26 : 56; (3, 4) 24 : 50 and 20 : 65; (1, 2) 19 : 51 and 16 : 59 with
+         BASE's income; (2, 8) 49 : 36 and 38 : 54, with 12 / 17 / 22 against RUSH's 12 / 20 / 27; (1, 6) 45 : 35
+         and 42 : 48, with 11 / 15 / 20 against RUSH's 11 / 19 / 27. Fewer constructors win more and earn less.
+         (1, 4) with rush_first 2 wins 35 : 43 and 20 : 59; (2, 4) with rush_first 5 30 : 51 and 25 : 52, with
+         prod_home 5 29 : 49 and 28 : 60, and never raiding (prod_home 60) 0 : 40 and 2 : 43, leaving the other
+         seat 21 / 38 / 43.
+       - each of BASE's fields carries it: with no stock, no reserve and raid_min's raid of three to six it wins
+         28 : 75 and 17 : 78, without raid_graves 24 : 56 and 24 : 65, without plants_energy 34 : 47 and 30 : 52;
+         prod_stock 12 and tech_plants 2 change nothing (39 : 38 and 29 : 54; 42 : 32 and 27 : 60).
+       - a row with none of them (cons_open 1, army_per_cons 2, raid_min's raid) wins 10 : 79 against BASE and
+         1 : 91 against RUSH, and 8 : 159 against this one, with 14 / 19 / 24 against this row's 18 / 32 / 38:
+         the seat that holds the map is the rich one. */
     [IMPAI_STYLE_ECO] = {
         PLAN_SHARED, .style = IMPAI_STYLE_ECO,
-        .open_mex = 2, .tech_plants = 3, .cons_open = 1, .army_per_cons = 2,
-        .back_px = 512, .raid_min = 3,
+        .open_mex = 2, .tech_plants = 3, .cons_open = 2, .army_per_cons = 6,
+        .back_px = 512, .raid_min = 3, .rush_first = 3, .prod_stock = 8,
+        .prod_min = 2, .prod_max = 2, .prod_home = 3, .plants_energy = 1,
+        .raid_graves = 1,
     },
 };
 #undef PLAN_SHARED

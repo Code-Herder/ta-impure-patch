@@ -543,7 +543,9 @@ _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_t
    - RUSH, the raider: its first plant makes fast raiders before any constructor, and they raid the enemy's
      extractors from the first minutes, spending themselves on them (impai_econ.c, THE RUSH; impai_mil.c, THE
      RUSH'S RAIDS, THE RAID'S TRADE);
-   - ECO, the builder: a third plant before its tech-up, so its economy outgrows the others'.
+   - ECO, the builder: BASE's game with its second constructor straight after the first and fewer after, and a
+     third plant before its tech-up; as strong as BASE and no richer than the seed noise (impai_brain.c, the
+     row's note).
    Every style builds its level-1 plants by THE PLANTS' FORECAST and of the kind THE GROUND gives (impai_brain.c,
    economy; impai_econ.c, THE CHOICE): economy rules, not a style's. */
 enum { IMPAI_LV_EASY, IMPAI_LV_NORMAL, IMPAI_LV_HARD, IMPAI_LVS };
