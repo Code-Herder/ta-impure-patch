@@ -3133,22 +3133,39 @@ static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
    alive against 9.6, a metal income of 17.1 against 14.1 and 11.1 extractors against 9.0.
    IMPAI_CLASS_Q_GAP 0.5 [hand-written]: the Leveler stands 0.94 below the Instigator. RESIDUAL: the best is of the
    types this order would take, so a class whose own pick is poor (the type choice's counter to the picture) hides
-   a poorer class behind it. */
+   a poorer class behind it.
+   THE LONG REACH PAYS: a type whose ground reach passes the best type's by IMPAI_OUTRANGE_PX or more keeps its
+   order whatever its value: the military backs it away from what charges it (impai_mil.c, THE KITE, by the same
+   margin), and THE VALUES read one head-on fight, which a game is not. MEASURED 2026-12-02, twenty-minute engine
+   games, retail ARM against ARM, one seat buying the assault class at the table's share (Samsons, reach 600
+   against the Flash's 180, 40-55 % of its army) and one gating it on the values: in 18 games the first had the
+   larger army at the end in 13, and in 12 of the 13 where the second built Flashes alone. The Leveler's reach is
+   260 and stays gated. RESIDUAL: measured on the missile trucks alone; a slow long gun (a Hammer, 320 at 1.1 px a
+   tick) passes by the same rule unmeasured. */
 #ifndef IMPAI_CLASS_Q_GAP
 #define IMPAI_CLASS_Q_GAP 0.5f
 #endif
 static void class_pays(const IMPAI_DEC* d, const int32_t* type, float* cost, unsigned T)
 {
     const IMPAI_TVALUE* tv = d->in->tv;
+    const IMPAI_VIEW* v = d->in->view;
     float top = IMPAI_Q_NONE;
+    int32_t top_reach = 0;
     unsigned k;
     if (!tv) return;
     for (k = 0; k < IMPAI_GATE_K; k++)
-        if (type[k] > 0 && (unsigned)type[k] < d->in->nti && cost[k] > 0.0f && tv[type[k]].q[T - 1] > top)
+        if (type[k] > 0 && (unsigned)type[k] < d->in->nti && cost[k] > 0.0f && tv[type[k]].q[T - 1] > top) {
             top = tv[type[k]].q[T - 1];
-    for (k = 0; k < IMPAI_GATE_K; k++)
-        if (type[k] > 0 && (unsigned)type[k] < d->in->nti && tv[type[k]].q[T - 1] < top - IMPAI_CLASS_Q_GAP)
-            cost[k] = 0.0f;
+            top_reach = v && v->threat && type[k] < v->ntypes ? (int32_t)v->threat[type[k]].hit_range : 0;
+        }
+    for (k = 0; k < IMPAI_GATE_K; k++) {
+        if (type[k] <= 0 || (unsigned)type[k] >= d->in->nti || !(tv[type[k]].q[T - 1] < top - IMPAI_CLASS_Q_GAP))
+            continue;
+        if (top_reach > 0 && v && v->threat && type[k] < v->ntypes &&
+            (int32_t)v->threat[type[k]].hit_range >= top_reach + IMPAI_OUTRANGE_PX)
+            continue;                           /* THE LONG REACH PAYS */
+        cost[k] = 0.0f;
+    }
 }
 
 static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, uint32_t eligible, int cheapest)

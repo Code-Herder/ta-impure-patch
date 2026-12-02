@@ -4962,6 +4962,7 @@ static int32_t ground_reach(const MDEC* d, unsigned t)
 
 /* 1 when a ground reach of `own` px outranges a defence's reach of r px (THE STAND-OFF) */
 static int outranges(int32_t own, int32_t r) { return r > 0 && r + STAND_PAD + STAND_HYST <= own; }
+_Static_assert(STAND_PAD + STAND_HYST == IMPAI_OUTRANGE_PX, "the economy's long reach is the stand-off's margin");
 
 /* 1 when the fight content gives own type a a rate on enemy type b */
 static int hurts_type(const MDEC* d, unsigned a, unsigned b)
