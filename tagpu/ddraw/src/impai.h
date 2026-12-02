@@ -809,6 +809,10 @@ typedef struct IMPAI_GOALFAIL {       /* 12 bytes                               
    sweep cells with the time an army unit of the seat last stood in each */
 #define IMPAI_OUTRANGE_PX 128   /* a reach outranges another from this far past it (impai_mil.c, outranges; impai_econ.c,
                                    THE LONG REACH PAYS)                                                       */
+#ifndef IMPAI_EDGE_T
+#define IMPAI_EDGE_T 5400       /* ticks an edge cell stays known after a look (impai_mil.c, THE BASE'S EDGE): three
+                                   game minutes [hand-written]                                                 */
+#endif
 #define IMPAI_SWEEP_SIDE 16
 #define IMPAI_SWEEP      (IMPAI_SWEEP_SIDE * IMPAI_SWEEP_SIDE)
 #define IMPAI_DRY_T      5400           /* THE DRY HUNT: ticks with no land enemy known (impai_mil.c)          */

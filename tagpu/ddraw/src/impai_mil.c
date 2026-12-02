@@ -601,6 +601,19 @@ static void sweep_centre(const MDEC* d, int c, int32_t* x, int32_t* z)
     *z = (int32_t)(((int64_t)(c / IMPAI_SWEEP_SIDE) * 2 + 1) * d->mh / (2 * IMPAI_SWEEP_SIDE));
 }
 
+#define SCOUT_EDGE 0x80         /* IMPAI_SQUAD.flags of a land or sea scout on THE BASE'S EDGE                */
+
+static int edge_leg(const IMPAI_SQUAD* q)
+{
+    return q->task == IMPAI_SQ_SCOUT && q->layer != TASIM_LAYER_AIR && q->flags == SCOUT_EDGE;
+}
+
+/* the leg of edge scout squad q ends: its goal's cell is looked at as far as the seat can look (THE BASE'S EDGE) */
+static void edge_stamp(MDEC* d, const IMPAI_SQUAD* q)
+{
+    d->st->swept[sweep_cell(d, q->tx * 32 + 16, q->tz * 32 + 16)] = sweep_stamp(d);
+}
+
 /* a type's maxvelocity: from an army unit of the type already listed, else its def */
 static int32_t type_speed(MDEC* d, unsigned type)
 {
@@ -822,6 +835,7 @@ static void squads(MDEC* d)
         s->trade = 0;
         if (q->task == IMPAI_SQ_FREE) continue;
         if (q->task == IMPAI_SQ_RAID && s->n < q->n) grave_stamp(d, k);
+        if (!s->n && edge_leg(q)) edge_stamp(d, q);     /* THE BASE'S EDGE: the scout died on this leg */
         if (!s->n) {
             memset(q, 0, sizeof *q);
             q->target = (uint16_t)WQ_NONE;
@@ -3422,8 +3436,11 @@ static int graves_hold(MDEC* d)
 }
 
 /* THE RAID'S TARGET for squad s (or the squad it is formed from), pack p whose raiders are of `type`, the first
-   standing at (ux, uz), measured from (fx, fz). Under the raid rules (THE RUSH'S RAIDS): by raid_class, then nearest
-   the enemy base's estimate (P1; with none, nearest (fx, fz)), then nearest (fx, fz), then the lower candidate,
+   standing at (ux, uz), measured from (fx, fz). Under the raid rules (THE RUSH'S RAIDS): by raid_class; within a
+   class THE KNOWN FIRST (the owner's rule, 2026-12-02: the raids take the extractors the base cannot guard) -- a
+   structure the picture holds, by the least ground threat on its cell, then nearest (fx, fz), before an assumed
+   extractor, by nearest the enemy base's estimate (P1; with none, nearest (fx, fz)), then nearest (fx, fz) --,
+   then the lower candidate,
    passing the keep and the split (raid_point_ok), reached (unit_reaches), clear of THE RAID'S GRAVES (raid_closed)
    and let by THE RAID'S ESTIMATE -- tested only
    on a candidate that would be the best so far, so a decision makes as few estimates as it can. Else (BASE's raid):
@@ -3442,25 +3459,32 @@ static int raid_pick(MDEC* d, int s, const RPACK* p, uint16_t type, int32_t ux, 
     if (raid_rules(d)) {
         int32_t ox = 0, oz = 0, cx = fx, cz = fz;
         const int split = other_raid(d, s, &ox, &oz);
-        uint32_t best_core = 0, best_from = 0, core, from;
-        int pass, refused = 0;
+        uint64_t best_key = 0, key;
+        uint32_t best_from = 0, from;
+        int pass, refused = 0, best_guess = 0;
         if (d->st->ebx != IMPAI_NO_ANCHOR) {
             cx = d->st->ebx * 32 + 16;
             cz = d->st->ebz * 32 + 16;
         }
         for (pass = split ? 0 : 1; pass < 2 && best_cls > 2; pass++)
             for (k = 0; k < d->nen + n; k++) {
+                const int guess = k >= d->nen;
                 if (!raid_candidate(d, k, &c, &cls) || cls > best_cls) continue;
-                core = dist(c.x, c.z, cx, cz);
+                /* THE KNOWN FIRST: a known target by the threat on its cell, an assumed one by the core */
+                key = guess ? dist(c.x, c.z, cx, cz) : ground_threat(d, c.x, c.z);
                 from = dist(c.x, c.z, fx, fz);
-                if (cls == best_cls && (core > best_core || (core == best_core && from >= best_from))) continue;
+                if (cls == best_cls &&
+                    (guess > best_guess ||
+                     (guess == best_guess && (key > best_key || (key == best_key && from >= best_from)))))
+                    continue;
                 if (!raid_point_ok(d, pass, c.x, c.z, ox, oz) || !unit_reaches(d, type, ux, uz, c.x, c.z)) continue;
                 if (raid_closed(d, c.x, c.z) || !raid_estimate(d, p, c.x, c.z, c.type)) {
                     refused = 1;
                     continue;
                 }
                 best_cls = cls;
-                best_core = core;
+                best_guess = guess;
+                best_key = key;
                 best_from = from;
                 *t = c;
             }
@@ -3775,6 +3799,95 @@ static int starts_reached(MDEC* d, const MUNIT* u)
     for (k = 0; k < d->nstarts; k++)
         n += start_foe(d, k) && scout_reaches(d, u, d->starts[k].x, d->starts[k].z);
     return n;
+}
+
+/* THE BASE'S EDGE (the owner's rule, 2026-12-02: the scouting defines the shape of the enemy's whole base and
+   knows it). AN ENEMY CELL is a sweep cell holding an identified enemy structure of the picture, seen now or
+   remembered. AN EDGE CELL is a sweep cell that is none and touches one (its eight neighbours); A GUESSED CELL
+   is one that is none and holds an assumed extractor (THE ASSUMED EXTRACTORS), an outpost the ring would not
+   grow to. Either is OPEN until an army unit of the seat stood in it, or a leg to it ended, within IMPAI_EDGE_T
+   ticks (IMPAI_MIL.swept, whose readers take a given-up cell as looked at). While no cell is open every enemy
+   cell is ringed by cells the seat looked at lately and every guess was looked at: the shape is known. A
+   structure found in an open cell makes it an enemy cell and its own neighbours the edge, so the ring grows
+   until it closes round the whole base.
+   THE EDGE SCOUT: while the estimate rests on an enemy structure, a unit of the layer's scout class in a FORM
+   squad (edge_pick; land first, then sea) goes as a SCOUT squad of one to the open cell of least ground threat
+   that it reaches, the nearest of those (edge_goal), whatever operation is out -- the scout class is the seat's
+   one expendable unit (THE SCOUT IS ONE), no army unit --, and from each cell to the next, so it walks the ring
+   where the seat knows no defence before it tries the rest. Its legs are not counted (SCOUT_EDGE in the squad's
+   flags); each has the task's lifetime to itself.
+   INVARIANT, an ordering: every leg ends with its cell stamped -- on arrival (scout_step), when its lifetime
+   ends (tasks) and when the scout dies on it (squads) --, so no cell is a leg's goal twice within IMPAI_EDGE_T
+   and a scout makes at most IMPAI_SWEEP legs in that long. A cell the scout died for is known as far as the
+   seat can know it: something there kills scouts.
+   MEASURED 2026-12-02, engine, six twenty-minute games a row against a static base of 49 missile towers and 31
+   extractors, 22 of them off the straight line between the starts: of those the seat killed 4.5 (RUSH) and 5.7
+   (BASE) before THE BASE'S EDGE, THE KNOWN FIRST (raid_pick) and THE SCOUT WITH THE PACK (impai_econ.c), and 6.8
+   and 11.8 with the three.
+   RESIDUAL: a cell whose centre block the scout's class does not reach stays open and is no leg's goal; standing
+   in a cell is taken for seeing it, which a cell wider than the scout's sight does not give; the way to a cell
+   is not chosen by the threat on it, and a scout in a FORM squad can be taken into a raid's pack first.
+   BOUND: the enemy rows once, IMPAI_SWEEP cells each with eight neighbours and one label read. */
+/* 1 when sweep cell c was looked at within IMPAI_EDGE_T: its stamp set, not past now (recorded data) */
+static int edge_known(const MDEC* d, int c)
+{
+    const uint32_t s = d->st->swept[c], now = sweep_stamp(d);
+    return s && s <= now && now - s <= IMPAI_EDGE_T / 64;
+}
+
+/* the edge scout's next cell (THE BASE'S EDGE): of the open cells -- an edge cell, or one holding an assumed
+   extractor -- that scout u reaches, the one of least ground threat at its centre, ties to the nearest u, then to
+   the lower cell: its centre into (*x, *z), 1; 0 for none */
+static int edge_goal(const MDEC* d, const MUNIT* u, int32_t* x, int32_t* z)
+{
+    uint8_t held[IMPAI_SWEEP], guess[IMPAI_SWEEP];
+    const int n = spots_known(d);
+    uint64_t bt = 0, th;
+    uint32_t bd = 0;
+    int k, c, found = 0;
+    memset(held, 0, sizeof held);
+    memset(guess, 0, sizeof guess);
+    for (k = 0; k < d->nen; k++)
+        if (!d->en[k].mobile && d->en[k].type != WQ_NONE) held[sweep_cell(d, d->en[k].x, d->en[k].z)] = 1;
+    for (k = 0; k < n; k++) {
+        int32_t px, pz;
+        if (spot_assumed(d, &d->in->view->clusters[k], &px, &pz)) guess[sweep_cell(d, px, pz)] = 1;
+    }
+    for (c = 0; c < IMPAI_SWEEP; c++) {
+        const int cx = c % IMPAI_SWEEP_SIDE, cz = c / IMPAI_SWEEP_SIDE;
+        int32_t px, pz;
+        uint32_t y;
+        int i, j, open = guess[c];
+        if (held[c] || edge_known(d, c)) continue;
+        for (j = cz > 0 ? cz - 1 : 0; j <= cz + 1 && j < IMPAI_SWEEP_SIDE; j++)
+            for (i = cx > 0 ? cx - 1 : 0; i <= cx + 1 && i < IMPAI_SWEEP_SIDE; i++)
+                open |= held[j * IMPAI_SWEEP_SIDE + i];
+        if (!open) continue;
+        sweep_centre(d, c, &px, &pz);
+        th = ground_threat(d, px, pz);
+        y = dist(px, pz, u->x, u->z);
+        if ((found && (th > bt || (th == bt && y >= bd))) || !unit_reaches(d, u->type, u->x, u->z, px, pz)) continue;
+        found = 1;
+        bt = th;
+        bd = y;
+        *x = px;
+        *z = pz;
+    }
+    return found;
+}
+
+/* THE EDGE SCOUT of layer L: the dearest unit of L's scout class in a FORM squad; -1 none. BOUND: the army */
+static int edge_pick(const MDEC* d, unsigned L)
+{
+    const unsigned sk = L == TASIM_LAYER_LAND ? IMPAI_K_LSCOUT : IMPAI_K_SSCOUT;
+    int k, pick = -1;
+    for (k = 0; k < d->narmy; k++) {
+        const MUNIT* u = &d->army[k];
+        if (u->layer != L || u->klass != sk || u->sq >= IMPAI_SQUADS || d->st->sq[u->sq].task != IMPAI_SQ_FORM)
+            continue;
+        if (pick < 0 || u->value > d->army[pick].value) pick = k;
+    }
+    return pick;
 }
 
 /* 1 when u is at least half its maximum health (THE LAYER'S LAST HEALTHY UNIT, scout_pick) */
@@ -4097,6 +4210,17 @@ static void scouting(MDEC* d)
             if (d->st->sq[s].layer != TASIM_LAYER_AIR) return;
             air_out = 1;
         }
+    if (d->est_struct) {                        /* THE BASE'S EDGE: the edge scout goes whatever else is out */
+        int32_t x, z;
+        for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
+        for (l = 0; l < 2 && s < IMPAI_SQUADS; l++)
+            if ((pick = edge_pick(d, LAYERS[l])) >= 0 && edge_goal(d, &d->army[pick], &x, &z)) {
+                send_scout(d, s, pick, x, z);
+                d->st->sq[s].flags = SCOUT_EDGE;
+                d->st->scout_t = d->now;
+                return;
+            }
+    }
     if (d->nstarts < 2 || (d->st->scout_t && d->now - d->st->scout_t < d->plan->scout_period && d->est_struct)) return;
     /* THE OPERATIONS ARE THE EYES: while the estimate rests on an enemy structure and a RAID or an ATTACK the
        attention counts is out (ops), no scout leaves -- the operation stands in the enemy's ground and sees it,
@@ -4108,7 +4232,8 @@ static void scouting(MDEC* d)
        two-seat land maps). With the rule against without it, both seats one style (128 games a style): wins
        47 : 35 (RUSH) and 46 : 43 (BASE); RUSH's extractors at 18 000 4.7 against 3.9, at 27 000 its army alive 11
        against 8.5 and its metal income 9.0 against 7.1. RESIDUAL: a third seat's base, or an expansion no raid
-       passes, is found only when no operation is out or by THE SWEEP of an ATTACK. */
+       passes, is found only when no operation is out or by THE SWEEP of an ATTACK; round a base the seat
+       knows, THE BASE'S EDGE sends the scout class all the same. */
     if (d->est_struct && ops(d) > 0) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
@@ -4132,6 +4257,17 @@ static void scout_step(MDEC* d, int s)
     int k, m;
     if (arrived(d, s, x, z, ARRIVE_PX, &at, &total) <= 0) return;
     for (m = 0; m < d->narmy && d->army[m].sq != s; m++) {}
+    if (edge_leg(q)) {                          /* THE BASE'S EDGE: this cell is looked at; on to the next */
+        edge_stamp(d, q);
+        if (m == d->narmy || !d->est_struct || !edge_goal(d, &d->army[m], &x, &z)) {
+            back_to_form(d, s);
+            return;
+        }
+        q->tx = (int16_t)(x >> 5);
+        q->tz = (int16_t)(z >> 5);
+        q->since = d->now;
+        return;
+    }
     if (++q->flags >= SCOUT_LEGS || d->nstarts < 2 || m == d->narmy) {
         back_to_form(d, s);
         return;
@@ -4377,8 +4513,12 @@ static void tasks(MDEC* d)
         }
         if (q->task == IMPAI_SQ_SCOUT) {
             if (ascout_member(d, s) >= 0) continue;     /* THE AIR SCOUT'S TRIP: air_scout, in scouting */
-            if (task_over(d, s)) back_to_form(d, s);
-            else scout_step(d, s);
+            if (task_over(d, s)) {
+                if (edge_leg(q)) edge_stamp(d, q);      /* THE BASE'S EDGE: a leg outlived is a cell looked at */
+                back_to_form(d, s);
+            } else {
+                scout_step(d, s);
+            }
             continue;
         }
         if (q->task == IMPAI_SQ_RETREAT) {

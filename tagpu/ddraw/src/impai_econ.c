@@ -3030,6 +3030,13 @@ static uint32_t island_classes(IMPAI_DEC* d)
    building or queued (kspent, this decision's earlier orders included), the factory's menu offers a type of it and
    the table gives it a share; -1 otherwise. So a layer's plant makes its scout first and a scout that died is
    replaced by the next order: scouts are expendable (impai_mil.c, SCOUTING sends them as deep as their legs go).
+   THE SCOUT WITH THE PACK (queue_army): THE RUSH's type comes before the scout to the rush's end, and THE PRODS'
+   STOCK only while the seat holds fewer army units than one raid pack (the plan's prod_min); from then on the
+   scout is the order whenever the seat holds none, so THE BASE'S EDGE (impai_mil.c) has its scout. WHY: against
+   a base that kills raiders the stock is never full, and the seat's first scout came at GameTime 13 853
+   (MEASURED 2026-12-02, engine, the rush against a static base of 49 missile towers). WHY NOT IN THE RUSH: with
+   the scout due from the first pack on, the rush lost to the rush without it, 12 wins to 24 with a value share
+   of -0.062 at GameTime 30 000 (MEASURED 2026-12-02, coarse simulator, 128 games).
    THE SCOUT IS ONE: no other buy takes a scout class (IMPAI_K_SCOUTMASK) -- not the table's share, which is only
    the switch, nor the surplus's cheapest -- and its order is one unit, never a surplus's five. INVARIANT, a bound:
    the seat orders a layer's scout only while it holds none, so at most one is built, building or queued at a time.
@@ -3191,9 +3198,8 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
                 t = mt[i].type;
         if (t < 0) return 0;
         k = in->ti[t].klass;
-    } else if ((t = rush_type(d, &m, eligible)) > 0) {
-        k = in->ti[t].klass;
     } else {
+        const int rush = rush_type(d, &m, eligible);
         for (k = 0; k < IMPAI_KS; k++) {
             type[k] = -1;
             cost[k] = 0.0f;
@@ -3203,7 +3209,14 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
             if (type[k] > 0 && (unsigned)type[k] < in->nti) cost[k] = in->ti[type[k]].value;
         }
         class_pays(d, type, cost, T);
-        if ((k = scout_due(d, share, type, eligible)) >= 0) {
+        /* THE SCOUT WITH THE PACK: past the rush, the prods' stock holds the order from the scout only until the
+           seat holds one raid pack (prod_min army units) */
+        k = scout_due(d, share, type, eligible);
+        if (rush > 0 && !(k >= 0 && d->gov_a >= in->plan->prod_min &&
+                          !(in->plan->rush_t && d->now < in->plan->rush_t))) {
+            t = rush;
+            k = in->ti[t].klass;
+        } else if (k >= 0) {
             scout = 1;
         } else {
             /* THE AIR SCOUT IS SCOUT ONLY (impai_mil.c): its value is in no army sum, the shares' total included */
@@ -3216,8 +3229,10 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
             spent[IMPAI_K_ASCOUT] = 0.0f;
             if ((k = impai_buy_next(share, spent, cost, eligible & ~IMPAI_K_SCOUTMASK, FLT_MAX)) < 0) return 0;
         }
-        if (type[k] <= 0) return 0;
-        t = type[k];
+        if (t <= 0) {
+            if (type[k] <= 0) return 0;
+            t = type[k];
+        }
     }
     count = d->surplus && in->acts >= 0 && !scout ? surplus_count(d, t, &cost_m) : 1;
     if ((int64_t)d->gov_a + count > army_rows(d, t)) {
