@@ -2,8 +2,8 @@
 """duelgen.py -- the calibration duels and movement courses, generated from the install's roles.
 
     tools/tasim/duelgen.py [--gamedir DIR | --setup NAME] [--out DIR] [--dry-run]
-    tools/tasim/duelgen.py --groups | --defence | --naval [--arena FILE]  [--gamedir DIR | --setup NAME] [--out DIR]
-                           [--dry-run]
+    tools/tasim/duelgen.py --groups | --defence | --naval | --armies [--arena FILE]  [--gamedir DIR | --setup NAME]
+                           [--out DIR] [--dry-run]
 
 The roles come from `tasim_run roles` (tools/tasim/native.py), the one implementation of the role
 rules: nothing here classifies. The scenarios go to <calibration dir>/scenarios/gen/ (calibref.py),
@@ -36,7 +36,11 @@ others are made, and graded for the winner and the margin at GROUP_RUNS runs:
              like a CORINT, is in none).
   --naval    NAVAL fights `naval-NNN`: --groups' rule for the sea roles, on the water arena --arena names
              (default tools/tasim/calib-arena-naval.json); calib.py engine plays them with the same --arena.
-Each side stands in rows of four across the arena's axis, a unit's step 16 x (its footprint + 1) + 16 world
+  --armies   ARMIES fights `army-NNN`: --groups' rule at an army's size -- one or two types a side, side A 16 to
+             ARMY_MAX units, side B the same at the value ratio as near as 16 to ARMY_MAX units come -- in rows of
+             ARMY_ROWS[NNN mod 3] (4, 8, 12), so that the sizes and the depths a reach decides are in the set: a
+             side of 48 in rows of four stands twelve rows deep, in rows of twelve four. At ARMY_RUNS runs.
+Each side stands in rows of four (an army fight: of its ARMY_ROWS) across the arena's axis, a unit's step 16 x (its footprint + 1) + 16 world
 units, side A's front row at the arena's a and side B's at the longer ground range + 160 beyond it (a
 defence's own range + 160). Each unit with a mover attacks every enemy the resolver lets it attack, nearest
 first by the squared distance between the scenario positions (ties to the lower index), as one TA queue: the
@@ -80,6 +84,9 @@ GROUPS, NAVAL, DEFENCES = 150, 40, 30
 GROUP_RUNS = 25
 ROW = 4                         # units a row, across the axis
 GROUP_MAX = 12                  # units a group side holds at most
+ARMIES, ARMY_RUNS = 90, 15
+ARMY_MIN, ARMY_MAX = 16, 56     # units an army side holds: two sides' attack queues stay under the applier's ceiling
+ARMY_ROWS = (4, 8, 12)          # units a row, by the fight's number
 DEFENCE_MAX = 3                 # defence structures a defence fight holds at most
 NAVAL_ARENA = calibref.NAVAL_ARENA
 FIGHT_METRICS = ["winner", "ttk", "survivors", "margin"]
@@ -243,14 +250,14 @@ def step_of(u) -> int:
     return 16 * (max(u["footprint"]) + 1) + 16
 
 
-def rows(arena, units, front: int, toward_b: bool) -> list:
-    """[(along, across)] of each unit of `units` (a list of role rows, one a unit) in rows of ROW across the
+def rows(arena, units, front: int, toward_b: bool, row: int = ROW) -> list:
+    """[(along, across)] of each unit of `units` (a list of role rows, one a unit) in rows of `row` across the
     axis, the first row at `front` and the next ones away from the other side."""
     step = max(step_of(u) for u in units)
     out = []
     for k in range(len(units)):
-        r, c = divmod(k, ROW)
-        out.append((front + (r * step if toward_b else -r * step), round((c - (ROW - 1) / 2) * step)))
+        r, c = divmod(k, row)
+        out.append((front + (r * step if toward_b else -r * step), round((c - (row - 1) / 2) * step)))
     return out
 
 
@@ -266,7 +273,7 @@ def queue_orders(u, upos, them, tpos, other) -> list:
             for i, t in enumerate(near)]
 
 
-def write_fight(name, side_a, side_b, arena, arena_scn, desc, area, gap=None, runs=GROUP_RUNS):
+def write_fight(name, side_a, side_b, arena, arena_scn, desc, area, gap=None, runs=GROUP_RUNS, row=None):
     """The scenario of side_a (owner 0) against side_b (owner 1), each a list of (role row, count): A's front
     row at the arena's a, B's at the longer ground range + REACH beyond (or `gap`). Each unit with a mover
     attacks every enemy the resolver lets it attack (takes_attack), nearest first, as one TA queue
@@ -285,9 +292,10 @@ def write_fight(name, side_a, side_b, arena, arena_scn, desc, area, gap=None, ru
             raise GenError(f"{name}: {n} {u['name']}'s shots over {LIMIT} ticks spend more than half the storage")
     if gap is None:
         gap = max(u["range_ground"] for u in ua + ub) + REACH
-    depth_a = (math.ceil(len(ua) / ROW) - 1) * max(step_of(u) for u in ua)
-    pa = rows(arena, ua, depth_a, False)
-    pb = rows(arena, ub, depth_a + gap, True)
+    row = row or ROW
+    depth_a = (math.ceil(len(ua) / row) - 1) * max(step_of(u) for u in ua)
+    pa = rows(arena, ua, depth_a, False, row)
+    pb = rows(arena, ub, depth_a + gap, True, row)
     fa, fb = calibref.arena_facing(arena)
     at = {}
     for side, us, ps in (("a", ua, pa), ("b", ub, pb)):
@@ -384,6 +392,28 @@ def can_be_ordered(u) -> bool:
     return takes_attack(u, land) or takes_attack(u, sub)
 
 
+def army_fight(name, pools, ratio, arena, arena_scn, t, row):
+    """--groups' draw at an army's size (the docstring, --armies)."""
+    r = rng_of(name)
+    ta = pick_side(r, pools, r.randint(1, 2))
+    tb = pick_side(r, pools, r.randint(1, 2))
+    side_a = list(zip(ta, split(r, r.randint(ARMY_MIN, ARMY_MAX), len(ta))))
+    va = sum(u["value"] * n for u, n in side_a)
+    weights = [r.random() + 0.25 for _ in tb]
+    best = None
+    for nb in range(ARMY_MIN, ARMY_MAX + 1):
+        counts = [max(1, round(nb * w / sum(weights))) for w in weights]
+        vb = sum(u["value"] * n for u, n in zip(tb, counts))
+        miss = abs(math.log(vb / va / ratio))
+        if best is None or miss < best[0]:
+            best = (miss, counts, vb)
+    side_b = list(zip(tb, best[1]))
+    desc = (f"{side_desc(side_a)} against {side_desc(side_b)} in rows of {row}, tech {t}, value ratio "
+            f"{best[2] / va:.2f} (wanted {ratio})")
+    return write_fight(name, side_a, side_b, arena, arena_scn, desc,
+                       f"army/land/t{t}/{roles_of(side_a)}-{roles_of(side_b)}", runs=ARMY_RUNS, row=row)
+
+
 def fight_pools(roles_doc, layer, arena_scn):
     """{tech: {role: [units]}} of the mobile fight roles on `layer`, the techs with any: the types a side of
     GROUP_MAX of them can arm for the whole limit on half the storage (a unit paying for its shots, like a
@@ -397,7 +427,7 @@ def fight_pools(roles_doc, layer, arena_scn):
 
 
 def generate_fights(roles_doc, kind, arena, arena_scn, count=None):
-    """([(name, scenario)], [(name, why) refused]) of one kind: groups, naval or defence."""
+    """([(name, scenario)], [(name, why) refused]) of one kind: groups, naval, defence or armies."""
     layer = "sea" if kind == "naval" else "land"
     pools = fight_pools(roles_doc, layer, arena_scn)
     techs = sorted(pools)
@@ -414,13 +444,16 @@ def generate_fights(roles_doc, kind, arena, arena_scn, count=None):
         techs = [t for t in techs if t in defences]
         if not techs:
             return made, [(kind, "no defence structure of a tech with mobile units")]
-    n = count if count is not None else {"groups": GROUPS, "naval": NAVAL, "defence": DEFENCES}[kind]
-    prefix = {"groups": "group", "naval": "naval", "defence": "defence"}[kind]
+    n = count if count is not None else {"groups": GROUPS, "naval": NAVAL, "defence": DEFENCES, "armies": ARMIES}[kind]
+    prefix = {"groups": "group", "naval": "naval", "defence": "defence", "armies": "army"}[kind]
     for i in range(n):
         name, t = f"{prefix}-{i:03d}", techs[i % len(techs)]
         try:
             if kind == "defence":
                 made.append(defence_fight(name, pools[t], defences[t], arena, arena_scn, t))
+            elif kind == "armies":
+                made.append(army_fight(name, pools[t], RATIOS[i % len(RATIOS)], arena, arena_scn, t,
+                                       ARMY_ROWS[i % len(ARMY_ROWS)]))
             else:
                 made.append(group_fight(name, pools[t], RATIOS[i % len(RATIOS)], arena, arena_scn, layer, t))
         except GenError as e:
@@ -499,6 +532,7 @@ def main(argv=None):
     p.add_argument("--groups", action="store_true", help="the group fights")
     p.add_argument("--defence", action="store_true", help="the defence fights")
     p.add_argument("--naval", action="store_true", help="the naval fights, on --arena")
+    p.add_argument("--armies", action="store_true", help="the army fights")
     p.add_argument("--arena", help=f"the naval fights' water arena (default {NAVAL_ARENA.name})")
     p.add_argument("--setup", help="a compat setup (tools/compat/setups.json): the roles of its folder, the "
                                    "scenarios into its calibration root (TACALIB_DIR exactly "
@@ -535,7 +569,7 @@ def main(argv=None):
         print(f"duelgen: could not run: {e}")
         return 2
     arena_scn = json.loads((TREE / arena["scenario"]).read_text())
-    kinds = [k for k in ("groups", "defence", "naval") if getattr(a, k)]
+    kinds = [k for k in ("groups", "defence", "naval", "armies") if getattr(a, k)]
     if kinds:
         made, refused = [], []
         for kind in kinds:

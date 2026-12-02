@@ -129,8 +129,13 @@ _Static_assert(IMPAI_FSTEP0 * IMPAI_FSTEPS0 + IMPAI_FSTEP1 * IMPAI_FSTEPS1 == IM
                                              (impai_mil.c, side_commander_first), so a side past
                                              IMPAI_FSIDE_TYPES keeps it whatever its other flags          */
 typedef struct IMPAI_FENTRY { uint16_t type, n; uint16_t hp_frac, flags; } IMPAI_FENTRY;
-typedef struct IMPAI_FSIDE { IMPAI_FENTRY e[IMPAI_FSIDE_TYPES]; uint8_t ne, closes; } IMPAI_FSIDE;
-typedef char impai_fside_bytes[sizeof(IMPAI_FSIDE) == 130 ? 1 : -1];
+/* A side: its entries, whether it closes, and its DEPTH in px -- how far behind its front (its unit nearest the
+   other side) its farthest unit stands, along the line between the two sides; 0 for a side all at its front
+   (impai_fight.c, THE DEPTH), which its mobile entries stand spread over; a structure stands where its range was
+   measured from. impai_fight_side leaves it 0 for the caller to set (impai_fight_side_block, or its measure). */
+typedef struct IMPAI_FSIDE { IMPAI_FENTRY e[IMPAI_FSIDE_TYPES]; uint8_t ne, closes; uint16_t depth; } IMPAI_FSIDE;
+typedef char impai_fside_bytes[sizeof(IMPAI_FSIDE) == 132 ? 1 : -1];
+
 
 /* The fitted coefficients (src/impai_fitparams.c, impai_fitparams). The hit probability of a shot of kind k
    on a target standing is sigma(hit[k][BIAS]), on one moving at its maxvelocity sigma(hit[k][BIAS] +
@@ -166,6 +171,7 @@ typedef struct IMPAI_FSTATE {
     int32_t  n[IMPAI_FSIDE_TYPES];
     float    hpe[IMPAI_FSIDE_TYPES], pool[IMPAI_FSIDE_TYPES], spool[IMPAI_FSIDE_TYPES];
     float    travel[IMPAI_FSIDE_TYPES], frac[IMPAI_FSIDE_TYPES], speed[IMPAI_FSIDE_TYPES];
+    float    tail[IMPAI_FSIDE_TYPES];  /* how far behind the entry's front its last unit still stands (THE DEPTH) */
     int32_t  stop[IMPAI_FSIDE_TYPES][IMPAI_FSIDE_TYPES];
     float    hv0;
     uint32_t novalue;                 /* bit e: entry e is flagged IMPAI_FE_NO_VALUE                            */
@@ -196,6 +202,12 @@ int impai_fight_predict(const IMPAI_FCONTENT* c, const IMPAI_FIT* p, const IMPAI
                         const IMPAI_FSIDE* b, int32_t gap_px, IMPAI_FWORK* w, IMPAI_FRESULT* out);
 int impai_fight_run(const IMPAI_FCONTENT* c, const IMPAI_FIT* p, const IMPAI_FSIDE* a, const IMPAI_FSIDE* b,
                     int32_t gap_px, IMPAI_FWORK* w, IMPAI_FRESULT* out, IMPAI_FSTATS* st);
+
+/* THE BLOCK: side s's depth set to that of its mobile units standing in one square block, each on the ground of its
+   spacing -- sqrt(A) - sqrt(A / N), A the ground the N units take, which is (rows - 1) spacings for one type --
+   and 0 for fewer than two. What a caller with no positions gives a side: the values (impai_tinfo.c) and the
+   military's predictions (impai_mil.c, predict). An entry past the content counts no unit. */
+void impai_fight_side_block(const IMPAI_FCONTENT* c, IMPAI_FSIDE* s);
 
 /* P(A wins) for margin m: sigma(m / tau). */
 float impai_fight_pwin(const IMPAI_FIT* p, float m);

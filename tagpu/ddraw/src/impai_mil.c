@@ -2003,8 +2003,15 @@ static int predict(MDEC* d, const SIDEIN* a, const SIDEIN* b, int32_t gap_px, in
         return -1;
     d->predictions++;
     d->out->predictions++;
-    if (impai_fight_side(d->in->fc, a->e, a->n, ca, &sa) < 0 || impai_fight_side(d->in->fc, b->e, b->n, cb, &sb) < 0 ||
-        impai_fight_predict(d->in->fc, d->in->fit, &sa, &sb, gap_px, &d->fw, &r) < 0) {
+    if (impai_fight_side(d->in->fc, a->e, a->n, ca, &sa) < 0 || impai_fight_side(d->in->fc, b->e, b->n, cb, &sb) < 0) {
+        d->out->refused_predictions++;
+        return -1;
+    }
+    /* each side one block (impai_fight.h, THE BLOCK): the sides here are counts with no positions. RESIDUAL: a
+       squad strung out along its route is deeper than its block, and the prediction rates it above what it is */
+    impai_fight_side_block(d->in->fc, &sa);
+    impai_fight_side_block(d->in->fc, &sb);
+    if (impai_fight_predict(d->in->fc, d->in->fit, &sa, &sb, gap_px, &d->fw, &r) < 0) {
         d->out->refused_predictions++;
         return -1;
     }
@@ -5310,6 +5317,51 @@ static int target_of(const MDEC* d, const MUNIT* u, const int16_t* cand, const u
    when some member attacks. An enemy commander among the candidates is the focus before any quickest kill: it is
    the win condition (wave_goal). Only a unit the seat sees now is ever ordered at. Returns the members attacking:
    an attack order given now, or one the unit's head already holds. */
+/* THE KITE (the owner's rule, 2026-12-02: a group that outranges what charges it backs away from the charge and
+   kills it as it comes). Member u, in a fight with contact ct: when an armed mobile enemy of the contact, seen
+   now, that hurts u and that u outranges (outranges: its reach + STAND_PAD + STAND_HYST within u's) is within its
+   reach + KITE_PAD of u, u is moved straight away from the nearest such enemy to u's own reach of it, and fires
+   as it goes (the engine aims a moving unit's slots at what is in range, AutoAim 0x49E1A0). 1 when the move was
+   ordered; 0 otherwise -- no such enemy, no point (point_for), a point inside an enemy commander's reach
+   (com_near) -- and the member takes the fight's attack as before. No commander is kited: THE STAND and the
+   stand-off decide those. The trigger is inside u's reach by construction (outranges), so a kiting member has had
+   the enemy in range since before it moved, and one the enemy does not close on gets its attack order back at the
+   next decision. MEASURED 2026-12-02 (engine, 9 runs each, equal value, the trucks' margin): 24 Samsons that
+   walk away from 27 charging Flashes -0.28 against -0.45 standing to fight, 8 from 9 -0.57 against -0.59.
+   RESIDUAL: the point is tested against no other enemy's reach, so the move can back into a second group.
+   BOUND: the contact's members once a member. */
+#define KITE_PAD (STAND_PAD + STAND_HYST)   /* [hand-written] past the enemy's reach: where the backing off starts */
+static int kite(MDEC* d, const MCONTACT* ct, const MUNIT* u, const int16_t* com, int ncom)
+{
+    const int32_t own = ground_reach(d, u->type);
+    const MENEMY* near = NULL;
+    uint32_t best = 0;
+    int32_t px, pz;
+    int16_t e;
+    if (own <= 0) return 0;
+    for (e = ct->first; e >= 0; e = d->en[e].next) {
+        const MENEMY* m = &d->en[e];
+        int32_t re;
+        uint32_t y;
+        if (!m->now || !m->mobile || !m->armed || m->type == WQ_NONE || m->type >= d->in->nti ||
+            d->in->ti[m->type].cat == IMPAI_C_COMMANDER)
+            continue;
+        re = ground_reach(d, m->type);
+        if (!outranges(own, re)) continue;
+        y = dist(u->x, u->z, m->x, m->z);
+        if (y >= (uint32_t)(re + KITE_PAD) || (near && y >= best) || !hurts_type(d, m->type, u->type)) continue;
+        near = m;
+        best = y;
+    }
+    if (!near || !best) return 0;
+    px = near->x + (int32_t)((int64_t)(u->x - near->x) * own / (int64_t)best);
+    pz = near->z + (int32_t)((int64_t)(u->z - near->z) * own / (int64_t)best);
+    px = px < 0 ? 0 : px >= d->mw ? d->mw - 1 : px;
+    pz = pz < 0 ? 0 : pz >= d->mh ? d->mh - 1 : pz;
+    if (point_for(d, u->type, u->x, u->z, &px, &pz) <= 0 || com_near(d, u, com, ncom, px, pz)) return 0;
+    return order(d, u->slot, WQ_CAN_MOVE, (uint16_t)WQ_NONE, px, pz) > 0;
+}
+
 static int fight(MDEC* d, int s)
 {
     const MCONTACT* ct = &d->ct[d->sq[s].contact];
@@ -5399,6 +5451,10 @@ static int fight(MDEC* d, int s)
         const MUNIT* u = &d->army[k];
         int target;
         if (u->sq != s || u->stand) continue;
+        if (kite(d, ct, u, com, ncom)) {       /* THE KITE: it backs away firing, and counts as fighting */
+            attacking++;
+            continue;
+        }
         if ((target = target_of(d, u, cand, caim, nc, focus, fi, com, ncom)) >= 0 &&
             order(d, u->slot, WQ_CAN_ATTACK, d->en[target].slot, d->en[target].x, d->en[target].z) > 0)
             attacking++;

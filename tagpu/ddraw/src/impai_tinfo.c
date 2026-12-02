@@ -320,7 +320,8 @@ float impai_tinfo_e_per_m(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* roles, 
        q_T(t)  the mean of m(t, e) over e in F_T; 0 with F_T empty; a refused or non-finite run counts 0
    THE FIELD is every side's, with equal weights: it depends neither on a seat's table (a tournament table differs
    per seat) nor on its reach (the values are content, built once a level).
-   THE PAIR is equal value, at least 32 units a side, meeting where the longer weapon first reaches. A mixed fight
+   THE PAIR is equal value, at least 32 units a side, each side one block (impai_fight.h, THE BLOCK), meeting where
+   the longer weapon first reaches. A mixed fight
    against the whole field (one run a type) moved with the fight's scale and gap: CORLAB's best unit from -0.31 to
    +0.44 across V 3 000..12 000 and gaps 300..1 000; the pair mean moved by at most 0.03 across V 2 000..12 000 at a
    gap past both ranges, and with a fixed gap below the longer range it still moved (300 against 600: CORHP -0.51
@@ -413,9 +414,10 @@ static int value_pair(const IMPAI_FCONTENT* c, const IMPAI_FIT* p, unsigned t, u
     /* every weapon fires, CommandFire included: the values are content, the same for every seat, and holding a
        D-gun back is THE STAND's call for a commander at one moment (impai_mil.c), not a type's worth */
     ea.flags = eb.flags = 0;
-    if (impai_fight_side(c, &ea, 1, 1, &a) || impai_fight_side(c, &eb, 1, 1, &b) ||
-        impai_fight_predict(c, p, &a, &b, gap, w, &r) || !(r.m >= -1.0f && r.m <= 1.0f))
-        return -1;
+    if (impai_fight_side(c, &ea, 1, 1, &a) || impai_fight_side(c, &eb, 1, 1, &b)) return -1;
+    impai_fight_side_block(c, &a);       /* each side one block (impai_fight.h, THE BLOCK) */
+    impai_fight_side_block(c, &b);
+    if (impai_fight_predict(c, p, &a, &b, gap, w, &r) || !(r.m >= -1.0f && r.m <= 1.0f)) return -1;
     *m = r.m;
     return 0;
 }
