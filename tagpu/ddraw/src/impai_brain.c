@@ -490,7 +490,10 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
         return;
     }
     h = d->q->ops->head(d->q, u->slot, &o);
-    if (u->finished && t->klass < IMPAI_KS) d->kspent[t->klass] += t->value;  /* a frame: its node's */
+    if (u->finished && t->klass < IMPAI_KS) {                                  /* a frame: its node's */
+        d->kspent[t->klass] += t->value;
+        if (impai_also_aa(t) < IMPAI_KS) d->kalso[impai_also_aa(t)] += t->value;
+    }
     if (cat == IMPAI_C_FACTORY) {           /* a frame too: a plant under construction is what the seat will make */
         if (t->ctech > d->ftop) {
             d->ftop = t->ctech;
@@ -574,6 +577,8 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
                 else if (in->ti[q->type].klass < IMPAI_KS) {
                     d->gov_a += c;
                     d->kspent[in->ti[q->type].klass] += in->ti[q->type].value * (float)c;
+                    if (impai_also_aa(&in->ti[q->type]) < IMPAI_KS)
+                        d->kalso[impai_also_aa(&in->ti[q->type])] += in->ti[q->type].value * (float)c;
                 }
                 if (d->q->ops->def_econ(d->q, q->type, &e) && e.cost_m >= 0.0f && e.cost_m <= FLT_MAX)
                     d->surplus_m += e.cost_m * (float)(c - !made);

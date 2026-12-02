@@ -2714,7 +2714,7 @@ static uint32_t army_menu(IMPAI_DEC* d, unsigned type, IMPAI_MENU_TYPE* mt)
             continue;
         mt[m].type = (uint16_t)t;
         mt[m].klass = in->ti[t].klass;
-        mt[m].pad = 0;
+        mt[m].also1 = (uint8_t)(impai_also_aa(&in->ti[t]) < IMPAI_KS ? impai_also_aa(&in->ti[t]) + 1u : 0u);
         mt[m].value = in->ti[t].value;
         m++;
     }
@@ -3191,7 +3191,11 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
         } else {
             /* THE AIR SCOUT IS SCOUT ONLY (impai_mil.c): its value is in no army sum, the shares' total included */
             float spent[IMPAI_KS];
+            /* an anti-air class holds the ground types that answer aircraft as well (impai_also_aa): they are in
+               their own class's sum too, so the total counts them twice and the anti-air share is met a little
+               past its figure, never short of it */
             memcpy(spent, d->kspent, sizeof spent);
+            for (k = 0; k < IMPAI_KS; k++) spent[k] += d->kalso[k];
             spent[IMPAI_K_ASCOUT] = 0.0f;
             if ((k = impai_buy_next(share, spent, cost, eligible & ~IMPAI_K_SCOUTMASK, FLT_MAX)) < 0) return 0;
         }

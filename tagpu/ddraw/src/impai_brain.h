@@ -204,6 +204,20 @@ typedef struct IMPAI_EXITS {
 #define IMPAI_WAY_PASS_BYTES  WQ_PASS_CAP(IMPAI_WAY_BOX, IMPAI_WAY_BOX)
 #define IMPAI_WAY_BLOCK_CELLS ((size_t)(IMPAI_WAY_BOX + 2) * (size_t)(IMPAI_WAY_BOX + 2))
 
+/* THE ANTI-AIR A GROUND CLASS CARRIES: the anti-air class a surface fighting type of another class serves as well
+   -- IMPAI_K_LAA for a land raider, assault or artillery type with an anti-air slot (IMPAI_TF_HITAIR), IMPAI_K_SAA
+   for the sea's three --, IMPAI_K_NONE for every other type. WHY: a slot that prefers aircraft still fights the
+   ground (tasim_roles.c, AN ANTI-AIR SLOT STILL FIGHTS THE GROUND), so retail's missile trucks, missile kbots and
+   missile ships are ground classes, and they are still what a plant has against aircraft: the anti-air share buys
+   them (IMPAI_MENU_TYPE.also1) and counts the ones the seat holds (IMPAI_DEC.kalso). */
+static inline unsigned impai_also_aa(const IMPAI_TINFO* t)
+{
+    if (!(t->flags & IMPAI_TF_HITAIR)) return IMPAI_K_NONE;
+    if (t->klass <= IMPAI_K_LARTY) return IMPAI_K_LAA;
+    if (t->klass >= IMPAI_K_SRAIDER && t->klass <= IMPAI_K_SARTY) return IMPAI_K_SAA;
+    return IMPAI_K_NONE;
+}
+
 typedef struct IMPAI_DEC {
     const IMPAI_BRAIN_IN* in;
     IMPAI_BRAIN_OUT*      out;
@@ -357,6 +371,7 @@ typedef struct IMPAI_DEC {
        highest build tech (IMPAI_TINFO.ctech) of the seat's factories, frames included, and how many have it; its
        anti-air structures, built, building and ordered, each once (THE HEADS' COUNTS) */
     float         kspent[IMPAI_KS];
+    float         kalso[IMPAI_KS];        /* of kspent, the value in another class that also serves class k (impai_also_aa) */
     uint8_t       ftop;
     uint16_t      ftop_n, aa_n;
     int           want_tech, want_aa;

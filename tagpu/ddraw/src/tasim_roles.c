@@ -102,11 +102,15 @@ static double dps(double damage, const TASIM_ROLE_WEAPON* w)
     return damage * (double)burst / (double)w->reload_ticks;
 }
 
-/* A slot is anti-air when the unit's bad-target category for it is NOTAIR (the slot passes over
-   every target that is not an aircraft) or its weapon is a toairweapon, and the weapon does not
-   carry Impure's `nottoair`, which refuses every flying target; its damage against air is then the
-   weapon's [DAMAGE] against the mod's aircraft. Only slots 0..2 have a bad-target category
-   (+0x231, +0x235, +0x239). */
+/* A slot is anti-air when the unit's bad-target category for it is NOTAIR (the slot prefers
+   aircraft) or its weapon is a toairweapon, and the weapon does not carry Impure's `nottoair`,
+   which refuses every flying target; its damage against air is then the weapon's [DAMAGE] against
+   the mod's aircraft. Only slots 0..2 have a bad-target category (+0x231, +0x235, +0x239).
+   AN ANTI-AIR SLOT STILL FIGHTS THE GROUND unless its weapon is a toairweapon: the bad-target
+   category orders the slot's targets and refuses none (research/notes/extra-weapons.md, the target
+   pick 0x40B7B0), so a NOTAIR missile fires on ground units whenever no aircraft is in reach, and
+   its [DAMAGE] default and range are in the ground figures. A toairweapon is refused every ground
+   target and is in the air figures alone. */
 int tasim_roles_slot_antiair(const TASIM_ROLE_IN* u, int k)
 {
     if (k < 0 || k >= TASIM_ROLE_WEAPONS || (u->w[k].flags & TASIM_WF_NOTTOAIR)) return 0;
@@ -122,17 +126,18 @@ static TASIM_LAYER layer_of(const TASIM_ROLE_IN* u)
 }
 
 /* has_regular: a regular slot, a paralyser included, which arms the type for its role; has_damaging: a regular
-   slot that deals damage; first_regular_aa: the first of those is an anti-air slot. THE PRIMARY WEAPON is the
+   slot that deals damage; first_regular_aa: the first of those is an anti-air slot, and primary_toair: its
+   weapon is a toairweapon; reach: the range of the first slot that damages the ground. THE PRIMARY WEAPON is the
    first regular slot that deals damage: a paralyser deals none (A PARALYSER DEALS NO DAMAGE), so a ground
-   paralyser in front of an anti-air missile leaves the missile primary and the type anti-air, and an anti-air
-   paralyser in front of a ground gun leaves the type its ground role. */
+   paralyser in front of an anti-air missile leaves the missile primary, and an anti-air paralyser in front of a
+   ground gun leaves the type its ground role. */
 typedef struct {
-    int has_regular, has_damaging, has_any, first_regular_aa, ground_arty;
+    int has_regular, has_damaging, has_any, first_regular_aa, primary_toair, ground_arty, reach;
 } Arms;
 
 static Arms derive(const TASIM_ROLE_IN* u, TASIM_ROLE_OUT* o)
 {
-    Arms a = { 0, 0, 0, 0, 0 };
+    Arms a = { 0, 0, 0, 0, 0, 0, 0 };
     int k, n = u->nweapons < TASIM_ROLE_WEAPONS ? u->nweapons : TASIM_ROLE_WEAPONS;
     o->layer = layer_of(u);
     o->value = (double)u->cost_metal + (double)u->cost_energy / TASIM_ROLES_R;
@@ -156,12 +161,16 @@ static Arms derive(const TASIM_ROLE_IN* u, TASIM_ROLE_OUT* o)
         if (!regular(w)) continue;
         a.has_regular = 1;
         if (paralyses(w)) continue;
-        if (!a.has_damaging) a.first_regular_aa = tasim_roles_slot_antiair(u, k);
+        if (!a.has_damaging) {
+            a.first_regular_aa = tasim_roles_slot_antiair(u, k);
+            a.primary_toair = (w->flags & TASIM_WF_TOAIR) != 0;
+        }
         a.has_damaging = 1;
         if (tasim_roles_slot_antiair(u, k)) {
             o->dps_air += dps((double)w->damage_air, w);
-            continue;
+            if (w->flags & TASIM_WF_TOAIR) continue;
         }
+        if (!(o->dps_ground > 0.0)) a.reach = (int)w->range;
         o->dps_ground += dps((double)w->damage_default, w);
         if (w->flags & TASIM_WF_WATER) o->dps_water += dps((double)w->damage_default, w);
         if (w->range > o->range_ground) o->range_ground = w->range;
@@ -207,14 +216,20 @@ static TASIM_ROLE role_of(const TASIM_ROLE_IN* u, TASIM_ROLE_OUT* o, Arms a, con
     if (!mobile || (u->transportcapacity && !a.has_regular) ||
         (u->flags241 & TASIM_F241_KAMIKAZE) || (a.has_any && !a.has_regular))
         return TASIM_ROLE_OTHER;
-    /* anti-air: the primary weapon (Arms) is an anti-air slot and it hurts aircraft; a unit
-       whose first damaging weapon is for the ground and which carries a missile besides stays a
-       ground role */
-    if (a.first_regular_aa && o->dps_air > 0.0) return TASIM_ROLE_ANTIAIR;
+    /* anti-air: the primary weapon (Arms) is an anti-air slot that hurts aircraft, and the type is an
+       aircraft, or the primary can hit nothing else (a toairweapon), or the type deals the ground no
+       damage. A ground type whose primary only prefers aircraft takes its ground role below: it fights
+       the ground with that weapon (AN ANTI-AIR SLOT STILL FIGHTS THE GROUND), and its damage on
+       aircraft stays in dps_air for whoever asks what answers them. */
+    if (a.first_regular_aa && o->dps_air > 0.0 &&
+        (L == TASIM_LAYER_AIR || a.primary_toair || !(o->dps_ground > 0.0)))
+        return TASIM_ROLE_ANTIAIR;
     if (!a.has_regular) return TASIM_ROLE_SCOUT;
     if (a.ground_arty && (double)o->range_ground >= q->range75[L]) return TASIM_ROLE_ARTILLERY;
     if (o->speed >= q->speed75[L] && o->value <= q->value10[L]) return TASIM_ROLE_SCOUT;
-    if (o->speed >= q->speed50[L]) return TASIM_ROLE_RAIDER;
+    /* a raider closes fast to a short reach; a fast type that fights from the layer's long reach
+       (range75) stands in the line instead */
+    if (o->speed >= q->speed50[L] && (double)a.reach < q->range75[L]) return TASIM_ROLE_RAIDER;
     return TASIM_ROLE_ASSAULT;
 }
 
