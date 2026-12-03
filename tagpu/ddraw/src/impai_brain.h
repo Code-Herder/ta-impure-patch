@@ -338,9 +338,11 @@ typedef struct IMPAI_DEC {
     float         e_best_pay, e_best_want;
     float         e_best_wait, e_best_cost;     /* the best's lot: its build, passes, and its cost in metal  */
     uint16_t      e_best_type, e_quick;
-    /* THE NEXT MAKER (impai_econ.c, seat_maker), read once (mk_next_read): the maker the seat plans its energy
-       for; 0 none                                                                                           */
-    uint16_t      mk_next;
+    /* THE NEXT MAKER AND ITS ENERGY (impai_econ.c, seat_maker), read once (mk_next_read): the maker the seat
+       plans its energy for, 0 none; the energy building of its chain, 0 none or none asked; the chain's
+       payback, passes                                                                                       */
+    uint16_t      mk_next, mk_energy;
+    float         mk_pay;
     int           mk_next_read;
     int           e_best_read;
     /* THE PLANTS' FORECAST (impai_brain.c, economy): the metal a pass the seat's plants draw making their army
