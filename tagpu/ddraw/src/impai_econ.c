@@ -36,8 +36,9 @@ static int anchor_wet(IMPAI_DEC* d)
    plus what the lot costs over what it returns a pass, both in metal at THE CONTENT'S PRICE OF METAL (e_per_m
    energy a metal, impai_tinfo_e_per_m),
        n          = the buildings the want takes, ceil(want / egain), 1 with no want, at most PAY_LOT_MAX
-       payback(t) = n x buildtime / workertime
+       payback(t) = n x buildtime / W
                     + n x (cost_m + cost_e / p) / (n x mgain + min(n x egain, want) / p)   passes,
+   W the seat's whole workertime (THE SEAT BUILDS AS ONE),
    for an energy building (impai_tinfo.c, THE CATEGORY: its metal, a Forge's, counts beside its energy). The
    least payback wins, ties to the lower type; a water-only type only on a wet anchor.
    - THE WANT IS THE FIT. Of a lot's energy only what the seat is short of counts, `want` a pass (the rung's
@@ -48,15 +49,23 @@ static int anchor_wet(IMPAI_DEC* d)
      their builder as long as the one: 40 of retail's solar collectors 40 x 2 495 build time against the fusion
      reactor's 93 768 for an 800 want. Ranked a building each, the small one's build would look 40 times shorter
      than the wait it stands for.
-   - THE BUILD IS PART OF THE WAIT. A building returns nothing until it stands, and its builder raises it in
-     buildtime / workertime passes alone -- the engine's step adds workertime / 30 a tick (engine/weapons.md,
-     RepairUnit; the build's step the same [INFERRED]) and a pass is 30 ticks --, assistance aside; a builder of
-     no workertime prices nothing.
+   - THE BUILD IS PART OF THE WAIT. A building returns nothing until it stands, and a builder raises it in
+     buildtime / workertime passes -- the engine's step adds workertime / 30 a tick (engine/weapons.md,
+     RepairUnit; the build's step the same [INFERRED]) and a pass is 30 ticks; a builder of no workertime prices
+     nothing.
+   - THE SEAT BUILDS AS ONE. The lot is timed with the workertime of the seat's finished constructors and
+     commander together (IMPAI_DEC.wt_seat, the census), never less than the offering builder's own: THE ASSIST
+     (impai_build.c) sends every idle builder to the seat's unfinished buildings, and a lot of many is raised by
+     several builders at once. Timed by the one builder that offers it, a type only the slow builder offers
+     lost to a type the fast one offers by the builders' figures and not by its own: retail's reactor by an
+     advanced vehicle constructor (200) 469 passes, its 40 collectors by the commander (300) 333. RESIDUAL: the
+     constructors out at the patches do not help, so the sum is more than the lot gets; it is the same sum for
+     every candidate, and the ranking reads the types' own build times.
    - WHY ONE PRICE FOR THE COST AND THE RETURN: the ratio then reads the same whatever the price, and the price is
      what the seat's army pays for energy, at which the energy a building returns buys metal's worth of army.
-   THE UNIT DATA, retail at its 8.63, an advanced vehicle constructor's 200 workertime against the vehicle
-   constructor's 100 for the collector: at a want of 800 the fusion reactor 469 + 100 = 569 passes, 40 solar
-   collectors 998 + 101 = 1 099; at a want of 100 the reactor 469 + 803, 5 collectors 125 + 101. RESIDUAL: a lot
+   THE UNIT DATA, retail at its 8.63, a seat of a commander, two vehicle constructors and an advanced one
+   (300 + 100 + 100 + 200): at a want of 880 the fusion reactor 134 + 91 = 225 passes, 44 solar collectors
+   157 + 101 = 258; at a want of 100 the reactor 134 + 803, 5 collectors 18 + 101. RESIDUAL: a lot
    of many returns from its first building on, which the lot's whole build time leaves out, so the small type is
    priced a little slow against the large. BOUND: one def read a candidate. */
 #define PAY_LOT_MAX 64          /* the buildings a lot is priced to; a want past them counts what they give     */
@@ -77,7 +86,8 @@ static float payback(const IMPAI_DEC* d, int t, float want, int builder, const W
 {
     const IMPAI_TINFO* ti = &d->in->ti[t];
     const float p = d->e_per_m, g = ti->egain, n = lot_n(want, g);
-    const unsigned wt = builder > 0 && builder < (int)d->in->nti ? d->in->ti[builder].workertime : 0;
+    const unsigned own = builder > 0 && builder < (int)d->in->nti ? d->in->ti[builder].workertime : 0;
+    const unsigned wt = own && d->wt_seat > own ? d->wt_seat : own;        /* THE SEAT BUILDS AS ONE */
     float use, worth, w, c;
     if (!(p > 0.0f) || !wt) return FLT_MAX;
     use = want > 0.0f && n * g > want ? want : n * g;
@@ -277,12 +287,12 @@ static int choose_mex_seat(IMPAI_DEC* d, const uint16_t* menu, int n, IMPAI_MEX*
 }
 
 /* a maker's def: a building that turns energy into metal (impai_tinfo.c, THE CATEGORY: its egain what it costs
-   a pass), a water-only one only on a wet anchor (the ring places it, as energy: anchor_wet); 1 when its
-   costs are finite and not below 0 */
+   a pass, 0 for one that makes its metal for nothing), a water-only one only on a wet anchor (the ring places
+   it, as energy: anchor_wet); 1 when its costs are finite and not below 0 */
 static int maker_def(const IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
 {
     const IMPAI_BRAIN_IN* in = d->in;
-    return t > 0 && t < (int)in->nti && in->ti[t].cat == IMPAI_C_MAKER && in->ti[t].egain > 0.0f &&
+    return t > 0 && t < (int)in->nti && in->ti[t].cat == IMPAI_C_MAKER && in->ti[t].egain >= 0.0f &&
            in->ti[t].mgain > 0.0f && (!(in->ti[t].flags & IMPAI_TF_WATER) || wet) &&
            d->q->ops->def_econ(d->q, t, e) && e->cost_m >= 0.0f && e->cost_e >= 0.0f && e->cost_m <= FLT_MAX &&
            e->cost_e <= FLT_MAX;
@@ -338,11 +348,16 @@ static void seat_maker(IMPAI_DEC* d)
                     if (in->ti[t].mgain > M) M = in->ti[t].mgain;
                     continue;
                 }
+                float ewait = 0.0f, ecost = 0.0f;
                 lots = lot_n(M, in->ti[t].mgain);
-                seat_energy(d, lots * in->ti[t].egain);
-                if (!d->e_best_type) continue;
-                pay = d->e_best_wait + lots * (float)e.buildtime / (float)wt +
-                      (d->e_best_cost + lots * (e.cost_m + e.cost_e / d->e_per_m)) / (lots * in->ti[t].mgain);
+                if (in->ti[t].egain > 0.0f) {       /* a maker of no energy cost has no energy lot */
+                    seat_energy(d, lots * in->ti[t].egain);
+                    if (!d->e_best_type) continue;
+                    ewait = d->e_best_wait;
+                    ecost = d->e_best_cost;
+                }
+                pay = ewait + lots * (float)e.buildtime / (float)wt +
+                      (ecost + lots * (e.cost_m + e.cost_e / d->e_per_m)) / (lots * in->ti[t].mgain);
                 if (pay > (float)d->now / (float)HORIZON_PASS) continue;       /* THE HORIZON */
                 if (pay < best || (pay == best && d->mk_next && t < (int)d->mk_next)) {
                     best = pay;
@@ -386,7 +401,7 @@ static int choose_maker(IMPAI_DEC* d, const uint16_t* menu, int n)
         const int t = menu[k];
         const IMPAI_TINFO* ti;
         float lhs, rhs;
-        if (t >= (int)in->nti || in->ti[t].cat != IMPAI_C_MAKER || in->ti[t].egain <= 0) continue;
+        if (t >= (int)in->nti || in->ti[t].cat != IMPAI_C_MAKER || in->ti[t].egain < 0 || !(in->ti[t].mgain > 0)) continue;
         ti = &in->ti[t];
         if (!best) { best = t; continue; }
         lhs = ti->mgain * in->ti[best].egain;
@@ -2535,10 +2550,12 @@ static int rung_maker(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
     seat_maker(d);
-    return !surplus_waits(d) && !d->mk_off_n && d->e.energy > 0.8f * d->e.energy_max &&
+    return !surplus_waits(d) && !d->mk_off_n &&
            (t = d->mk_next ? (on_menu(d->menu, a->n, d->mk_next) ? (int)d->mk_next : 0)
                            : choose_maker(d, d->menu, a->n)) &&
-           d->e.energy_in - d->e.energy_out - d->mk_lag_e - d->mk_new_e > d->in->ti[t].egain &&
+           (!(d->in->ti[t].egain > 0.0f) ||        /* a maker of no energy cost asks no spare */
+            (d->e.energy > 0.8f * d->e.energy_max &&
+             d->e.energy_in - d->e.energy_out - d->mk_lag_e - d->mk_new_e > d->in->ti[t].egain)) &&
            impai_build_ring(d, a->b, t);
 }
 

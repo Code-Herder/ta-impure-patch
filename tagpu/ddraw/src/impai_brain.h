@@ -289,6 +289,8 @@ typedef struct IMPAI_DEC {
     /* THE ADVANCED BUILDER (impai_econ.c, gov_cons): the highest build tech (IMPAI_TINFO.ctech) among the seat's
        commander and constructors, finished, framed and in its factories' count nodes, and those this decision
        queued; 0 none */
+    uint32_t      wt_seat;      /* THE SEAT BUILDS AS ONE (impai_econ.c): its finished constructors' and
+                                   commander's workertime, summed by the census */
     uint8_t       cons_top;
     float         surplus_m;    /* the metal committed past the unit each factory makes: the busy factories'
                                    queued units at the census (impai_brain.c, THE QUEUED METAL) and this

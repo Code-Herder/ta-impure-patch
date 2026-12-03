@@ -317,6 +317,7 @@ static int wq_def(const WORLDQ* q, int type, WQ_DEF* out)
     if (tags & 0x4u) out->flags |= WQ_DF_ONOFF;
     if (d[0x22F] == 1) out->flags |= WQ_DF_MOVER;
     if (flags & 0x100000u) out->flags |= WQ_DF_UPRIGHT;
+    if (!(flags & 0x40000u)) out->flags |= WQ_DF_BUILT_OFF;
     memcpy(out->name, d + UD_NAME, WQ_NAME - 1);
     out->mclass = (uint8_t)move_class(d);
     return 1;

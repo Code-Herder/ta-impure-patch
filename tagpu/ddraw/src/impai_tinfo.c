@@ -30,10 +30,27 @@ static int unarmed(const TASIM_ROLE_OUT* r)
    energy building, and the sensors' rule (impai_econ.c, THE SENSORS) finds it in category OTHER.
    BY THE NET FLOWS, NOT THE KEYS: a building that makes metal and energy both is the energy building its net
    gain says, its metal counted beside (IMPAI_TINFO.mgain): Escalation's Forge and Vault make 500 energy and 10
-   metal and use none, its underwater Resource Powerplant 100 and 1. Its Resource Generator makes 200 energy,
-   uses 200 and makes 2 metal: a maker whose energy cost is 0 (THE PAYBACK ranks it, impai_econ.c). By the keys
-   alone the first three were OTHER, built by no rule, and the generator a maker of 2 metal for 200 energy. */
-static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT* r, float egain)
+   metal and use none, its underwater Resource Powerplant 100 and 1. A maker whose energy cost is 0 -- TA
+   Twilight's Metal Generator, 2 metal for nothing while on -- is a maker still, ranked by its own cost
+   (impai_econ.c, THE NEXT MAKER).
+   AS THE ENGINE PAYS IT, IN THE STATE THE SEAT KEEPS IT (state_flows): the economy pass 0x401360 pays any
+   finished unit its energymake and metalmake (0x4016C5), and a structure its energyuse, its makesmetal and its
+   wind or tide only while it is switched on (0x4013C5); a negative energyuse is a gain and its makesmetal is
+   then never paid (0x40147E clears the grant the metal waits for). A finished structure is on when its def
+   says activatewhenbuilt (WQ_DF_BUILT_OFF clear); the seat's own switch reaches only a metal maker (impai_econ.c,
+   THE MAKERS: an onoffable building whose makesmetal costs energy and that makes none switched off), so that
+   is the one type built off that is read switched on. Every other building built off is read off, its
+   energymake and metalmake alone. DISASSEMBLED 2026-12-03 on the pristine exe; the mods' images are pristine
+   there or change only the cloak block and the difficulty jumps (the survey of eight contents). WHAT IT
+   CHANGES: Total Mayhem's fusion reactor (energymake 1 050, energyuse -1 050, makesmetal 12, built off, no
+   switch) is 1 050 energy and no metal, not 2 100 and 12; Escalation's underwater fusion reactor 1 200, not
+   1 600; its Resource Generator (energymake 200, energyuse 200, makesmetal 2, built off, a switch) is an
+   energy building of 200, which is what it pays as built -- switched on it would give the 200 for 2 metal, 100
+   energy a metal against the 12.07 the content's army pays, and the seat leaves it as built. Retail's types
+   read as before, every producer of its 279 being built on. RESIDUAL: a unit's own script can switch it
+   (COB SET ACTIVATION, 0x480B49): Escalation's fusion reactors switch on in a cluster [INFERRED], which this
+   does not read; a mobile type keeps the keys' net figure, its energyuse paid only while it moves. */
+static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT* r, float egain, float mmake)
 {
     const uint32_t rf = r ? r->flags : 0;
     if (rf & TASIM_RF_COMMANDER) return IMPAI_C_COMMANDER;
@@ -41,7 +58,7 @@ static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT*
     if (d->kind == WQ_KIND_GEO) return IMPAI_C_GEO;
     if (rf & TASIM_RF_FACTORY) return IMPAI_C_FACTORY;
     if (r && r->role == TASIM_ROLE_BUILDER && (rf & TASIM_RF_MOBILE) && d->workertime > 0) return IMPAI_C_CONS;
-    if (e->building && e->makesmetal > 0 && !(egain > 0)) return IMPAI_C_MAKER;
+    if (e->building && e->makesmetal > 0 && mmake > e->metalmake && !(egain > 0)) return IMPAI_C_MAKER;
     if (e->building && unarmed(r) && egain > 0) return IMPAI_C_ENERGY;
     return IMPAI_C_OTHER;
 }
@@ -96,10 +113,19 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
         IMPAI_TINFO* o = &ti[t];
         WQ_DEF d;
         WQ_DEF_ECON e;
-        float egain;
+        float egain, mmake;
         if (!q->ops->def(q, t, &d) || !q->ops->def_econ(q, t, &e)) continue;
         egain = e.energymake - e.energyuse + e.wind * m.wind_mean + e.tidal * m.tide;
-        o->cat = (uint8_t)category(&d, &e, r, egain);
+        mmake = e.metalmake + (float)e.makesmetal;
+        if (e.building) {
+            const int maker = (d.flags & WQ_DF_ONOFF) && e.makesmetal > 0 && e.energyuse >= 0.0f &&
+                              !(e.energymake > 0.0f) && egain < 0.0f;
+            if ((d.flags & WQ_DF_BUILT_OFF) && !maker) {
+                egain = e.energymake;
+                mmake = e.metalmake;
+            } else if (e.energyuse < 0.0f) mmake = e.metalmake;
+        }
+        o->cat = (uint8_t)category(&d, &e, r, egain, mmake);
         o->tech = (uint8_t)(r && r->tech > 0 ? (r->tech < 255 ? r->tech : 255) : 0);
         o->flags = (uint8_t)(((r ? (r->flags & TASIM_RF_MOBILE) != 0 : (d.flags & WQ_DF_MOVER) != 0) ? IMPAI_TF_MOBILE : 0) |
                              ((d.flags & WQ_DF_VTOL) ? IMPAI_TF_VTOL : 0) |
@@ -110,7 +136,7 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
                              ((d.flags & WQ_DF_RECLAIMER) ? IMPAI_TF_RECLAIM : 0));
         o->mclass = d.mclass;
         o->egain = o->cat == IMPAI_C_MAKER ? (egain < 0.0f ? -egain : 0.0f) : egain;
-        o->mgain = o->cat == IMPAI_C_MEX ? e.extracts : e.metalmake + (float)e.makesmetal;
+        o->mgain = o->cat == IMPAI_C_MEX ? e.extracts : mmake;
         o->value = e.cost_m + e.cost_e / (float)TASIM_ROLES_R;
         o->workertime = d.workertime;
         o->fx = d.fx;
@@ -313,12 +339,39 @@ static float commander_mex(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* roles,
    separates its techs keeps them. Factories are never IMPAI_C_CONS, so the second pass
    reads only the first pass's rows. BOUND: the first pass n x the longest list; the second, for each factory's
    option, one more scan of that constructor's list, n x the longest list squared; an option at or past n, or at
-   or past min(n, nti) for a row the second pass reads, is skipped. */
+   or past min(n, nti) for a row the second pass reads, is skipped.
+   A PLANT MAKES AN ARMY OR A BUILDER, read first because the menus are known here and not in impai_tinfo_build:
+   a standing builder whose menu holds no type of an army class, no constructor and no commander is no factory.
+   It is the energy building its gain says when it gains energy and has no weapon, and nothing the economy
+   builds otherwise. The role classifier makes a factory of every standing type with the builder flag, and the
+   flag is on types that build no army. Escalation's fusion reactors, ARMFUS (energymake 1 000) and ARMSFUS
+   (5 000), carry it for the upgrade they raise on themselves, so no energy rule saw the content's two largest
+   generators. The air repair pad carries it in retail with no menu at all and in Escalation for its upgrade:
+   as a factory on the commander's menu, Escalation's pad set THE OPENING'S DRAW, and the seats raised six
+   solar collectors before their first plant where the plant's own draw asks three (MEASURED 2026-12-03, the
+   coarse simulator's base mirror, 96 games: the first vehicle plant at GameTime 2 218 and 2 787 against 2 600
+   and 4 028 for the first tank; value share against the brain before +0.091 [+0.072, +0.111] at 15 000 and
+   +0.259 [+0.190, +0.329] at 30 000, runs/sim-esc-pay13-base). A plant that gains energy beside its army --
+   every Escalation lab, 10 to 40; its ARMULAB, 1 000 -- has the army on its menu and stays a factory.
+   INVARIANT: the test reads IMPAI_TINFO.klass, so the callers class the army before this call (tagpu_impai.c,
+   coarse_seat.c). */
 void impai_tinfo_ctech(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* roles, int n, IMPAI_TINFO* ti, int nti)
 {
     const int m = n < nti ? n : nti;
     const float step = MEX_STEP * commander_mex(in, roles, ti, m);
     int t, k;
+    for (t = 1; t < m; t++) {
+        int plant = 0;
+        if (ti[t].cat != IMPAI_C_FACTORY) continue;
+        for (k = 0; k < in[t].nbuild && !plant; k++) {
+            const unsigned v = in[t].build[k];
+            plant = v < (unsigned)m && (ti[v].klass != IMPAI_K_NONE || ti[v].cat == IMPAI_C_CONS ||
+                                        ti[v].cat == IMPAI_C_COMMANDER);
+        }
+        if (!plant)
+            ti[t].cat = (uint8_t)(ti[t].egain > 0.0f && roles[t].dps_ground == 0.0 && roles[t].dps_air == 0.0
+                                      ? IMPAI_C_ENERGY : IMPAI_C_OTHER);
+    }
     for (t = 1; t < m; t++) {
         int b = 0;
         for (k = 0; k < in[t].nbuild; k++) {

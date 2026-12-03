@@ -1768,9 +1768,9 @@ static int q_def(const WORLDQ* q, int type, WQ_DEF* out)
     if (d->extractsmetal > 0) {
         out->kind = WQ_KIND_MEX;
         out->strength = isfinite(d->extractsmetal) ? d->extractsmetal : 0;
-    } else if (W_(q)->yard_n[type] && strchr(d->yardmap, 'G') && d->energymake > 0) {
+    } else if (W_(q)->yard_n[type] && strchr(d->yardmap, 'G')) {     /* the DLL's rule: a G cell, whatever the keys */
         out->kind = WQ_KIND_GEO;
-        out->strength = isfinite(d->energymake) ? d->energymake : 0;
+        out->strength = isfinite(d->energymake) && d->energymake > 0 ? d->energymake : 0;
     }
     out->yard = W_(q)->yard_n[type];
     if (d->flags241 & F241_BUILDER) out->flags |= WQ_DF_BUILDER;
@@ -1780,6 +1780,7 @@ static int q_def(const WORLDQ* q, int type, WQ_DEF* out)
     if (d->bmcode == 1) out->flags |= WQ_DF_MOVER;
     if (d->flags245 & F245_ONOFF) out->flags |= WQ_DF_ONOFF;
     if (d->flags241 & F241_UPRIGHT) out->flags |= WQ_DF_UPRIGHT;
+    if (!(d->flags241 & F241_ACTIVATE)) out->flags |= WQ_DF_BUILT_OFF;
     out->workertime = d->workertime;
     out->reach = d->builddistance;
     out->speed = d->maxvelocity;
@@ -1807,7 +1808,7 @@ static int q_def_econ(const WORLDQ* q, int type, WQ_DEF_ECON* out)
     out->estore = fin(d->energystorage);
     out->mstore = fin(d->metalstorage);
     out->makesmetal = d->makesmetal;
-    out->building = d->classidx < 0;
+    out->building = d->bmcode == 0;
     out->minwater = d->minwaterdepth;
     out->radar = (int16_t)(d->radardistance > 0x7FFF ? 0x7FFF : d->radardistance);
     out->sonar = (int16_t)(d->sonardistance > 0x7FFF ? 0x7FFF : d->sonardistance);

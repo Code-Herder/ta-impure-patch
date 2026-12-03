@@ -439,6 +439,7 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
     if (cat == IMPAI_C_FACTORY && impai_econ_air_plant(d, (unsigned)type)) d->air_plants++;
     if (u->finished) d->done[cat]++;
     if (u->finished && cat != IMPAI_C_MAKER) d->e_expect += t->egain;    /* THE OPENING'S DRAW's income */
+    if (u->finished && (cat == IMPAI_C_CONS || cat == IMPAI_C_COMMANDER)) d->wt_seat += t->workertime;
     if (u->finished && cat == IMPAI_C_CONS) {
         d->gov_c++;
         d->cons_m += u->req_m;      /* THE PLANTS' FORECAST: what the constructors spend, the ledger's last ask */
