@@ -748,8 +748,8 @@ function under(x, y) {
 /* ---------- the war room ---------- */
 /*VIEW*/
 /* THE VIEW: the map's window on the map, {k, x, z}: the zoom, 1 the whole map fitted inside the canvas (the
-   canvas is the window, of any shape: the map stands in its middle, the rest of the canvas the map's ground), and
-   the world px at the canvas's centre. One scale serves both axes: k x base canvas px a world px, base the fit's,
+   canvas is the window, of any shape: the fit stands the map in its middle, and the canvas past the map's edge is
+   the map's ground colour), and the world px at the canvas's centre. One scale serves both axes: k x base canvas px a world px, base the fit's,
    min(w / pw, h / ph). THE GAME'S VIEW: a point at (x, z) and height h is drawn at (x, z - h / 2), as the map's
    picture shows the ground (thinkmap.py), so every marker is lifted by half the height it stands at. These are
    pure: test_thinkview.py evaluates this block. */
@@ -759,11 +759,11 @@ const View = {
   /* the most zoom: 3 canvas px a world px, and never under 8 times the fit */
   kmax: (pw, ph, w, h) => Math.max(8, 3 / View.base(pw, ph, w, h)),
   scale: (v, pw, ph, w, h) => v.k * View.base(pw, ph, w, h),
-  /* the map never leaves the canvas: on an axis the window is wider than the map at this zoom, the map stands in
-     its middle; on another the centre stays half a window from each edge */
+  /* the centre stays on the map, at every zoom: a pan stops when a map edge or corner reaches the canvas's
+     centre, so the ground at an edge can be read in the middle of the window rather than pressed against its side */
   clamp(v, pw, ph, w, h) {
-    const k = Math.max(1, Math.min(View.kmax(pw, ph, w, h), v.k)), s = k * View.base(pw, ph, w, h), hx = w / (2 * s), hz = h / (2 * s);
-    return { k, x: 2 * hx >= pw ? pw / 2 : Math.max(hx, Math.min(pw - hx, v.x)), z: 2 * hz >= ph ? ph / 2 : Math.max(hz, Math.min(ph - hz, v.z)) };
+    const k = Math.max(1, Math.min(View.kmax(pw, ph, w, h), v.k));
+    return { k, x: Math.max(0, Math.min(pw, v.x)), z: Math.max(0, Math.min(ph, v.z)) };
   },
   /* world px (z already lifted) to canvas px, and back */
   to: (v, pw, ph, w, h, x, z) => { const s = View.scale(v, pw, ph, w, h); return [(x - v.x) * s + w / 2, (z - v.z) * s + h / 2]; },
@@ -940,11 +940,13 @@ function drawMap() {
     // a light veil of the map's ground over the picture and its features, so the marks read over bright terrain
     if (pic) { g.fillStyle = C.map; g.globalAlpha = C.veil; g.fillRect(0, 0, w, h); g.globalAlpha = 1; }
     if (LAYERS.metal) { const m = metalLayer(); if (m) { g.imageSmoothingEnabled = false; g.drawImage(m, sx(0), syl(0), G.gw * D.units.cell * s, G.gh * D.units.cell * s); g.imageSmoothingEnabled = true; } }
-    // held ground: each 256-px cell laid on the ground
+    // held ground: each 256-px cell laid on the ground, held to the map's rectangle, since the last row and column
+    // of cells reach past a map whose size is not a whole number of cells
     if (LAYERS.held) { const cells = D.helds[f.h] || [], row = D.units.held_row, c = D.units.held; g.fillStyle = C.held; g.globalAlpha = pic ? .18 : .13;
+      g.save(); g.beginPath(); g.rect(sx(0), syl(0), pw * s, ph * s); g.clip();
       for (const i of cells) { const x0 = (i % row) * c, z0 = Math.floor(i / row) * c; if (!seen(x0 + c / 2, z0 + c / 2) && V.k > 1.5) continue;
         g.beginPath(); for (let n = 0; n <= 4; n++) { const x = x0 + c * n / 4; g.lineTo(sx(x), gy(x, z0)); } for (let n = 4; n >= 0; n--) { const x = x0 + c * n / 4; g.lineTo(sx(x), gy(x, z0 + c)); } g.fill(); }
-      g.globalAlpha = 1; }
+      g.restore(); g.globalAlpha = 1; }
   }
   g.drawImage(GC.ground, 0, 0, w, h);
   g.textBaseline = 'middle';
@@ -1107,6 +1109,8 @@ function featEpoch(t) {
 /* what the ground holds under a canvas point: {x, z} in world px on the ground, and a line for the tip */
 function groundAt(cx, cy) {
   const [pw, ph] = D.px, [x, zl] = View.from(V, pw, ph, MAP.w, MAP.h, cx, cy), z = View.ground(x, zl, heightAt), G = D.G;
+  // past the map's edge there is no block, and heightAt would answer with the nearest edge cell's height
+  if (x < 0 || z < 0 || x >= pw || z >= ph) return { x, z, text: 'off the map' };
   let text = `block (${Math.floor(x / D.units.block)},${Math.floor(z / D.units.block)})`;
   if (G) { const hgt = heightAt(x, z), m = cellMetal(x, z); text += `, height ${hgt}${G.sea != null && hgt < G.sea ? ', under the sea' : ''}`; if (m != null && (m > G.metal.base || G.metal.base >= G.metal.max)) text += `, metal ${m}`; }
   return { x, z, text };

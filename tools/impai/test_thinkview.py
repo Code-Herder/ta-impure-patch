@@ -1085,13 +1085,13 @@ class ViewMaths(unittest.TestCase):
         got = self.call("const v = View.fit(pw, ph); return [v, View.to(v, pw, ph, w, h, 0, 0), View.to(v, pw, ph, w, h, pw, ph), View.scale(v, pw, ph, w, h)];")
         self.assertEqual(got, [{"k": 1, "x": 2000, "z": 1500}, [0, 0], [800, 600], 0.2])
 
-    def test_a_window_of_another_shape_holds_the_map_in_its_middle(self):
-        # a window wider than the map: the fit is the height's, the map stands in the middle, and a pan along the
-        # width at the fit does not move it
+    def test_a_window_of_another_shape_fits_the_map_in_its_middle(self):
+        # a window wider than the map: the fit is the height's and the map stands in the middle; a pan moves it
+        # even at the fit, and a corner can be brought to the centre
         got = self.call("""const v = View.fit(pw, ph); return [View.scale(v, pw, ph, w, h), View.to(v, pw, ph, w, h, 0, 0), View.to(v, pw, ph, w, h, pw, ph),
             View.pan(v, 300, 0, pw, ph, w, h), View.clamp({ k: 2, x: 0, z: 0 }, pw, ph, w, h)];""", 1200, 600)
-        self.assertEqual(got[:4], [0.2, [200, 0], [1000, 600], {"k": 1, "x": 2000, "z": 1500}])
-        self.assertEqual(got[4], {"k": 2, "x": 1500, "z": 750})             # zoomed in, an edge stops it again
+        self.assertEqual(got[:4], [0.2, [200, 0], [1000, 600], {"k": 1, "x": 500, "z": 1500}])
+        self.assertEqual(got[4], {"k": 2, "x": 0, "z": 0})
 
     def test_a_zoom_keeps_the_point_under_the_cursor(self):
         got = self.call("""const v = { k: 2, x: 1800, z: 1400 }, at = View.from(v, pw, ph, w, h, 300, 250);
@@ -1102,13 +1102,23 @@ class ViewMaths(unittest.TestCase):
         for a, b in zip(got[3], (300, 250)):
             self.assertAlmostEqual(a, b, places=6)
 
-    def test_the_map_never_leaves_the_canvas(self):
+    def test_the_centre_never_leaves_the_map(self):
         got = self.call("""return [View.zoomAt(View.fit(pw, ph), .5, 10, 10, pw, ph, w, h), View.pan({ k: 2, x: 1000, z: 750 }, 5000, 5000, pw, ph, w, h),
-            View.pan({ k: 2, x: 2000, z: 1500 }, -40, 20, pw, ph, w, h), View.zoomAt(View.fit(pw, ph), 1e6, 400, 300, pw, ph, w, h).k, View.kmax(pw, ph, w, h)];""")
+            View.pan({ k: 2, x: 2000, z: 1500 }, -40, 20, pw, ph, w, h), View.zoomAt(View.fit(pw, ph), 1e6, 400, 300, pw, ph, w, h).k, View.kmax(pw, ph, w, h),
+            View.pan({ k: 2, x: 1000, z: 750 }, -1e6, -1e6, pw, ph, w, h), View.pan(View.fit(pw, ph), 1e6, -1e6, pw, ph, w, h)];""")
         self.assertEqual(got[0], {"k": 1, "x": 2000, "z": 1500})            # no zoom out past the fit
-        self.assertEqual(got[1], {"k": 2, "x": 1000, "z": 750})             # a drag past the edge stops at it
+        self.assertEqual(got[1], {"k": 2, "x": 0, "z": 0})                  # a drag past the top-left corner stops it at the centre
         self.assertEqual(got[2], {"k": 2, "x": 2100, "z": 1450})            # 40 px at 0.4 px a world px: 100 world px
         self.assertEqual((got[3], got[4]), (15, 15))                        # 3 canvas px a world px at the most
+        self.assertEqual(got[5], {"k": 2, "x": 4000, "z": 3000})            # and past the bottom-right one
+        self.assertEqual(got[6], {"k": 1, "x": 0, "z": 3000})               # at the fit as well
+
+    def test_a_zoom_at_an_edge_keeps_the_point_under_the_cursor(self):
+        # the centre on the map's corner: a zoom in about any canvas point over the map holds that point still
+        got = self.call("""const v = { k: 2, x: 0, z: 0 }, at = View.from(v, pw, ph, w, h, 600, 500), z = View.zoomAt(v, 2, 600, 500, pw, ph, w, h);
+            return [at, View.from(z, pw, ph, w, h, 600, 500)];""")
+        for a, b in zip(got[0], got[1]):
+            self.assertAlmostEqual(a, b, places=6)
 
     def test_the_ground_under_a_lifted_point(self):
         got = self.call("""const height = (x, z) => 100 + z / 10;            // a slope: the fixed point of z - height / 2 = zl
