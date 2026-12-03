@@ -715,10 +715,34 @@ one of Vulkan's floor, 4096, holds 120 × 120 = 14,400 and puts it on 5, and 5 i
 takes at the floor (547 rows of 120), under `TAGPU_TERR_MAX_PAGES`' 8. A device under the floor
 is not a conformant Vulkan device and gets no atlas (`terr: a 2D image limit of L is under
 Vulkan's floor of 4096 - no terrain atlas for N tiles`).
-**The CPU atlas is one tall image whatever the device** — the virtual atlas, `cols` wide and every
-row tall — and only the device's copy is paged: the upload sends each page's band of rows into
-its layer (`tagpu_vk_stage_copy_layer`), so the producer, the restore frames and the dump checker
-keep one coordinate system, and a row's page is arithmetic on its `y`. **There is no fallback to
+**The atlas is one tall image in its coordinates whatever the device** — the virtual atlas, `cols`
+wide and every row tall — and only the device's copy is paged, so the producer, the restore frames
+and the dump checker keep one coordinate system, and a row's page is arithmetic on its `y`.
+**The atlas is never whole in RAM: it streams to the device in bands.** A whole copy would be one
+contiguous block of the atlas's size — 75.5 MB for Wild Hunt — after the map's own load, in a
+2 GB process; on a player's TA Zero game that block was refused and the terrain drew black. So
+`ensure_atlas` only lays the atlas out: its columns and pages, a serial (never 0) for every new
+layout, and copies of 16 tiles for the mip chain's oracle (`TAGPU_TERR_SAMPLES`, at the cells
+`c_j = j · cells / 16` the oracle reads back). The Vulkan pass asks for the band it needs next
+(`tagpu_terr_atlas_want(serial, row)`); the producer cuts **16 atlas rows** (`TAGPU_TERR_BAND_ROWS`)
+out of the engine's tile set, guard rings included, into one fixed buffer of
+`16 · 34 · 8704` bytes (4.7 MB, allocated once when the Vulkan lane arms), and publishes it with
+the hand-over; the pass copies it into its pages the same frame (`tagpu_vk_stage_copy_rows`, a band
+that crosses a page boundary being two copies), a band a frame. Both halves run on the render
+thread in one iteration: the cut inside the reclaim fence, on a frame whose gather passed
+`ensure_atlas` for the packet's level, which is what makes its reads of the tile set reads of
+live memory; the upload after the fence, from our buffer only. **The image is sampled by nothing
+until its last band lands** — the draw, the mip chain, the restorer all wait for its `have` — and
+**any loss of it is a fill from row 0**: a resize or swapchain rebuild, a refused pass, a lost
+device, a new layout or level each leave an image with no fill, and the next frame starts one, so
+there is no reload to detect. The wiki's stage serves the same asks out of its own atlas.
+MEASURED 2026-12-02 on the reference setup (Wine, 6P Wild Hunt under the play defaults): 255 rows in
+16 bands over 17 frames, 542 rows in 34 bands at `maxdim=4096` (5 pages); against the whole-copy
+build the low 2 GB 76.6 MB less mapped and its largest free block 75.7 MB larger; five camera views
+from corner to corner pixel-identical in terrain, one page and five; the chain oracle `cpu-differ=0
+gpu-differ=0` after a refused pass, a window resize and a map change. The engine's own copy of the
+tile set (66.6 MB on Wild Hunt) stays: it is what the bands are cut from, every time the image is
+lost. **There is no fallback to
 the engine's terrain on Vulkan**: the Vulkan renderer never presents the engine's 8bpp frame, so a
 terrain pass that draws nothing leaves the viewport black (MEASURED 2026-11-14 on the reference
 setup: 6P Wild Hunt with the atlas refused, 88.5 % of the viewport black), which is why every map
@@ -745,9 +769,9 @@ at `0x483B72`, `0x483B80` and `0x483B9C`/`0x483BA4`, and the map free frees it
 (`0x483E5C`) and nulls it (`0x483ECA`), with no other store [DISASSEMBLED]. But the
 next level's `MEM_Alloc` can hand a set of the same count the same address, so pointer
 and count alone would keep the previous level's atlas; the height grid and the
-restorer's keys are keyed on the level for the same reason. Within a level the pointer
-test still tells a rebuild of the same set (a device limit, a mirror asked for late),
-which keeps the restore, from a new set, which drops it. Measured live (before the
+restorer's keys are keyed on the level for the same reason. The pointer and count tests
+stay beside the level for a new set within one; a new set and a new layout of the same
+set (a device limit) each drop the running restore. Measured live (before the
 pitch changed), switching Two Continents → Anteer Strait **in the same process**
 rebuilt it for 7051 tiles.
 
