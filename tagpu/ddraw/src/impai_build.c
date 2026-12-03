@@ -1834,6 +1834,88 @@ static int spot_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, const SNAP_PATCH* be
     return build_at(d, b, type, c.x, c.z, alt, com_reach);
 }
 
+/* 1 when a builder's job is a build of an extractor whose footprint meets r: THE UPGRADE under way there, or a
+   new extractor. BOUND: the census's jobbed list. */
+int impai_mex_job_at(const IMPAI_DEC* d, const IMPAI_RECT* r)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    int i;
+    for (i = 0; i < d->njobbed; i++) {
+        const IMPAI_JOB* j = &in->job[d->jobbed[i].slot];
+        IMPAI_RECT s;
+        if (j->kind != IMPAI_JOB_BUILD || j->build >= in->nti || in->ti[j->build].cat != IMPAI_C_MEX) continue;
+        s = impai_rect_at(d, j->build, j->cx, j->cz);
+        if (s.x0 <= r->x1 && r->x0 <= s.x1 && s.z0 <= r->z1 && r->z0 <= s.z1) return 1;
+    }
+    return 0;
+}
+
+/* THE UPGRADE's orders (impai_econ.c, THE UPGRADE): builder b replaces the seat's standing extractor s with
+   `type` -- the reclaim of s, then the build of `type` appended to it, on the footprint centred where s
+   stands. The two orders are Quick Build's upgrade (tasim_snap.c, tasim_snap_commit): the new-order root
+   with the unit for target, then the new-order root with Shift, which appends. The job is the build's, so
+   every rule of a build job holds it (the claim on the site, THE WALK CHECK, the timeout); a builder that
+   leaves it between the two orders leaves a free patch, which the extractor's rows take.
+   INVARIANTS: (an ordering) the build is tested before the reclaim is given (order_test), so a reclaim never
+   goes in without its build; (a bound) both orders fit the decision's roots or neither is given; (a lifetime)
+   the reclaim names s by slot and, where the world gives one, incarnation (WQ_INC_TARGET), so an order decided
+   on this census cannot reach a unit that took the slot since. The site is tested with s taken as gone (site_ok's ignore). Not on
+   ground the seat does not hold, nor with a threat at the site or on the way. */
+int impai_build_upgrade(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_STRUCT* s, int type)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const IMPAI_TINFO* t = &in->ti[type];
+    const int px = (s->r.x0 + s->r.x1 + 1) * 8, pz = (s->r.z0 + s->r.z1 + 1) * 8;
+    const int cx = (s->r.x0 + s->r.x1 + 1 - t->fx) / 2, cz = (s->r.z0 + s->r.z1 + 1 - t->fz) / 2;
+    IMPAI_JOB* j = &in->job[b->slot];
+    IMPAI_RECT r;
+    WQ_OBS o;
+    WQ_CMD rc, bc;
+    int alt = 0, ar, ab;
+    if (d->roots + 2 > d->root_cap || t->fx < 1 || t->fz < 1) return 0;
+    if (!patch_held(d, px, pz) || threatened(d, px, pz) || route_threatened(d, b, px, pz) ||
+        cmd_refused(d, b, px, pz) || impai_far_at(d, b, type, cx, cz))
+        return 0;
+    if (!d->q->ops->site_ok(d->q, type, cx, cz, s->slot, &alt)) return 0;
+    if (!d->q->ops->observe(d->q, s->slot, 0, &o)) return 0;
+    memset(&rc, 0, sizeof rc);
+    rc.pos[0] = (int32_t)((uint32_t)(2 * cx + t->fx) << 19);
+    rc.pos[1] = (int32_t)((uint32_t)(alt & 255) << 16);
+    rc.pos[2] = (int32_t)((uint32_t)(2 * cz + t->fz) << 19);
+    if ((ar = d->q->ops->can(d->q, b->slot, WQ_CAN_RECLAIM, s->slot, rc.pos)) <= 0 ||
+        (ab = d->q->ops->can(d->q, b->slot, 14, (int)WQ_NONE, rc.pos)) <= 0)
+        return 0;
+    rc.verb = WQ_CMD_NEW;
+    rc.unit = b->slot;
+    bc = rc;
+    rc.action = (uint8_t)ar;
+    rc.target = s->slot;
+    if (o.birth_known) {
+        rc.inc = WQ_INC_TARGET;
+        rc.tbirth = o.birth;
+    }
+    bc.action = (uint8_t)ab;
+    bc.shift = 1;
+    bc.target = (uint16_t)WQ_NONE;
+    bc.type = (uint16_t)type;
+    if (d->q->ops->order_test(d->q, &bc) != WQ_OK || impai_give(d, &rc) != WQ_OK) return 0;
+    d->out->orders++;
+    impai_job_end(j);
+    if (impai_give(d, &bc) != WQ_OK) return 1;      /* the reclaim stands alone: its builder is busy, with no job */
+    d->out->orders++;
+    r = impai_rect_at(d, type, cx, cz);
+    j->type = b->type;
+    j->build = (uint16_t)type;
+    j->target = (uint16_t)WQ_NONE;
+    j->cx = (int16_t)cx;
+    j->cz = (int16_t)cz;
+    j->kind = IMPAI_JOB_BUILD;
+    j->since = d->now;
+    impai_claim_add(d, type, &r);
+    d->pending[IMPAI_C_MEX]++;
+    return 1;
+}
+
 int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
 {
     int type;

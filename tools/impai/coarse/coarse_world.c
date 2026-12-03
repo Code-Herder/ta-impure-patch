@@ -629,11 +629,42 @@ static int feature_anchor(const CWORLD* w, const int32_t p[3])
    in progress -- the pass where the champion's recording shows the seat's metal income rise by the feature's metal
    (Red Triangle, GameTime 2 340, 4.123 to 54.123) -- and the feature destroyed by the shared FEATURES_Destroy
    (ts_map_destroy), with no successor spawned. A feature gone before the payout ends the order. */
+static void kill_unit(CWORLD* w, int s, int by);
+
+/* COARSE RECLAIM OF A UNIT, the seat's own (engine/weapons.md, ReclaimUnit 0x404730 and the step 0x438650,
+   DISASSEMBLED): in range, a hit every 16 ticks of workertime x the target's maxdamage x 15 over
+   max(its metal cost, 10) x 300 lowers the target's health (the reclaimer's veterancy factor left at 1), and
+   the death by that hit credits the whole metal cost of a finished unit to the reclaimer's ledger
+   (0x486C9E..0x486D1E; the difficulty's scale left out). The count is the order's hit counter, 2 a pair of
+   ticks to 16. A target gone ends the order. */
+static void work_reclaim_unit(CWORLD* w, CUNIT* u)
+{
+    CORDER* o = &u->ord[0];
+    CUNIT* t = live(w, o->target);
+    const TASIM_UNITDEF *d = def_of(w, u->type), *td = t ? def_of(w, t->type) : NULL;
+    if (!t || !d || !td || t->owner != u->owner) { pop(u); return; }
+    if (!near_unit(w, u, t)) {
+        walk_to(w, u, t->pos, o->serial);
+        return;
+    }
+    u->speed = 0;
+    u->built_end = w->gametime;
+    if (++o->count < 16) return;
+    o->count = 0;
+    t->hp -= (double)d->workertime * (double)td->maxdamage * 15.0 /
+             ((td->buildcostmetal > 10.0 ? (double)td->buildcostmetal : 10.0) * 300.0);
+    if (t->hp > 0.0) return;
+    if (t->built >= 1) u->mP += td->buildcostmetal;
+    kill_unit(w, o->target, -1);
+    pop(u);
+}
+
 static void work_reclaim(CWORLD* w, CUNIT* u)
 {
     CORDER* o = &u->ord[0];
     const int a = feature_anchor(w, o->pos);
     const TASIM_FEATUREDEF* f;
+    if (o->target != WQ_NONE) { work_reclaim_unit(w, u); return; }
     if (a < 0 || !((f = &w->map->fd[w->map->fdef[a]])->flags & 0x80u)) { pop(u); return; }
     if (!o->started) {
         const int fx = f->footx < 1 ? 1 : f->footx > 16 ? 16 : f->footx, fz = f->footz < 1 ? 1 : f->footz > 16 ? 16 : f->footz;
@@ -1992,8 +2023,15 @@ static int q_can(const WORLDQ* q, int slot, int mode, int target_slot, const int
     case 14:                /* build at a site: MOBILEBUILD, or VTOL_MOBILEBUILD for a builder that flies */
         if (!mover(d) || !(d->flags241 & F241_BUILDER)) return -1;
         return d->flags241 & F241_CANFLY ? CA_VTOL_MOBILEBUILD : CA_MOBILEBUILD;
-    case WQ_CAN_RECLAIM: {  /* a reclaimable feature at the point; a unit's reclaim is OFF */
+    case WQ_CAN_RECLAIM: {  /* a reclaimable feature at the point, or a standing unit of the seat's own; an
+                               enemy's reclaim is OFF */
         const int a = target_slot == (int)WQ_NONE && pos ? feature_anchor(W_(q), pos) : -1;
+        if (target_slot != (int)WQ_NONE) {
+            const CUNIT* t = live(W_(q), target_slot);
+            const TASIM_UNITDEF* td = t ? def_of(W_(q), t->type) : NULL;
+            return (d->flags245 & F245_RECLAIM) && t != u && td && !mover(td) && t->owner == u->owner
+                       ? (d->flags241 & F241_CANFLY ? CA_VTOL_RECLAIM : CA_RECLAIM) : -1;
+        }
         return (d->flags245 & F245_RECLAIM) && a >= 0 && (W_(q)->map->fd[W_(q)->map->fdef[a]].flags & 0x80u)
                    ? (d->flags241 & F241_CANFLY ? CA_VTOL_RECLAIM : CA_RECLAIM) : -1;
     }
@@ -2048,6 +2086,11 @@ static int check(const WORLDQ* q, const WQ_CMD* c)
             return 0;
         if (c->action == CA_RECLAIM || c->action == CA_VTOL_RECLAIM) {
             const int a = c->target == WQ_NONE ? feature_anchor(w, c->pos) : -1;
+            if (c->target != WQ_NONE) {
+                const CUNIT* t = live(w, c->target);
+                const TASIM_UNITDEF* td = t ? def_of(w, t->type) : NULL;
+                return (d->flags245 & F245_RECLAIM) && t != u && td && !mover(td) && t->owner == u->owner;
+            }
             return (d->flags245 & F245_RECLAIM) && a >= 0 && (w->map->fd[w->map->fdef[a]].flags & 0x80u);
         }
         if (c->action == CA_RESURRECT) return 0;

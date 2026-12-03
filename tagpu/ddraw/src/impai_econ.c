@@ -2536,6 +2536,76 @@ static int rung_mex(IMPAI_DEC* d, IMPAI_ASK* a)
 
 static int rung_short_reclaim(IMPAI_DEC* d, IMPAI_ASK* a) { return d->m_short && impai_build_reclaim(d, a->b, 0.0); }
 
+/* THE UPGRADE: a builder replaces one of the seat's standing extractors with a larger one of its menu when
+   that pays back sooner than the seat's other buy:
+       pay = reclaim + build + (cost_new - metal_old + made x (reclaim + build))
+                               / (made x (mgain_new / mgain_old - 1) - (use_new - use_old) / p)
+   passes, costs and the energy the new one uses more a pass in metal at THE CONTENT'S PRICE OF METAL;
+   - made: the metal a pass the standing extractor makes, measured (THE PATCH'S RECORD, impai.h), so a rich
+     patch is upgraded and a poor one is not, and the new one's gain is the old one's by the two extraction
+     rates;
+   - reclaim: metal_old x 320 / the builder's workertime ticks -- the engine's unit reclaim hits every 16 ticks
+     for workertime x maxdamage x 15 / (metal cost x 300) and credits the whole metal cost at the death
+     (engine/weapons.md, ReclaimUnit 0x404730, the step 0x438650; engine/memory.md, the kind-5 credit) --, a
+     retail extractor 160 ticks by a vehicle constructor; build: buildtime / W (THE SEAT BUILDS AS ONE);
+   - made x (reclaim + build): what the patch does not make meanwhile.
+   Taken when pay is within THE HORIZON, no longer than the makers' chain's (IMPAI_DEC.mk_pay, with a chain),
+   and the new extractor fits (THE FIT); the least pay first, ties to the lower slot; never an extractor
+   another builder is on (impai_mex_job_at), nor one of another ground (water for land). THE UNIT DATA, a
+   patch of 2 metal a pass, W 1 400: retail's moho mine (1 508 metal, 8 700 energy, 3 x the rate, 15 energy a
+   pass against the extractor's 3) gains 4 less 1.39 and pays in 31 + 969 = 1 000 passes against its chain's
+   628 to 672, so retail's seat goes to the chain; without the energy it uses the mine read 663 and took the
+   chain's place, 43 mines against 3 and 17 reactors against 24 in 128 games (MEASURED 2026-12-03, the coarse
+   simulator, runs/sim-ret-pay17-base). Escalation's (754 and 8 700 at 12.07, the same rates and energy) 18 +
+   486 = 504 against its chain's 780, so Escalation's seat upgrades its good patches first. By the data, with no rule of ours (the owner's rule, 2026-12-03: in retail the moho mine is
+   seldom worth it; other contents differ). Not before the opening is
+   done, under THE PRESSURE, nor where the metal producers wait (surplus_waits).
+   BOUND: the builder's menu x the seat's buildings x IMPAI_PATCH_MEM rows; one order pair a decision. */
+static int rung_upgrade(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const IMPAI_BRAIN* st = in->st;
+    const unsigned own = in->ti[a->b->type].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
+    const float horizon = (float)d->now / (float)HORIZON_PASS;
+    float best = FLT_MAX;
+    int bs = -1, bt = 0, i, k, m;
+    if (!st->opened || (d->gates & IMPAI_G_PRESSED) || surplus_waits(d) || !W || !(d->e_per_m > 0.0f)) return 0;
+    seat_maker(d);
+    for (k = 0; k < a->n; k++) {
+        const int t = d->menu[k];
+        WQ_DEF_ECON e, eo;
+        if (t >= (int)in->nti || in->ti[t].cat != IMPAI_C_MEX || !(in->ti[t].mgain > 0.0f) ||
+            !d->q->ops->def_econ(d->q, t, &e) || !(e.cost_m >= 0.0f) || !(e.cost_e >= 0.0f) ||
+            !(e.cost_m <= FLT_MAX) || !(e.cost_e <= FLT_MAX) || !fits(d, &e, a->b->type))
+            continue;
+        for (i = 0; i < d->nstructs; i++) {
+            const IMPAI_STRUCT* s = &d->structs[i];
+            const IMPAI_TINFO* o = &in->ti[s->type];
+            float made = 0.0f, gain, tr, tb, pay;
+            if (s->cat != IMPAI_C_MEX || !s->finished || !(o->mgain > 0.0f) || !(in->ti[t].mgain > o->mgain) ||
+                ((in->ti[t].flags ^ o->flags) & IMPAI_TF_WATER) || impai_mex_job_at(d, &s->r))
+                continue;
+            for (m = 0; m < IMPAI_PATCH_MEM; m++) {
+                const IMPAI_PATCHMEM* r = &st->patch_mem[m];
+                if (r->type == s->type && r->up && r->x0 == s->r.x0 && r->z0 == s->r.z0) made = r->made;
+            }
+            if (!(made > 0.0f) || !d->q->ops->def_econ(d->q, s->type, &eo) || !(eo.cost_m >= 0.0f)) continue;
+            gain = made * (in->ti[t].mgain / o->mgain - 1.0f) - (o->egain - in->ti[t].egain) / d->e_per_m;
+            if (!(gain > 0.0f)) continue;
+            tr = eo.cost_m * 320.0f / (float)own / (float)HORIZON_PASS;
+            tb = (float)e.buildtime / (float)W;
+            pay = tr + tb + (e.cost_m + e.cost_e / d->e_per_m - eo.cost_m + made * (tr + tb)) / gain;
+            if (pay > horizon || (d->mk_pay > 0.0f && pay > d->mk_pay)) continue;
+            if (pay < best || (pay == best && s->slot < d->structs[bs].slot)) {
+                best = pay;
+                bs = i;
+                bt = t;
+            }
+        }
+    }
+    return bs >= 0 && impai_build_upgrade(d, a->b, &d->structs[bs], bt);
+}
+
 static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     const float now = energy_want(d, a->keep), feed = maker_feed(d);
@@ -2668,6 +2738,7 @@ const IMPAI_RUNG impai_ladder[] = {
     { "store-assist",  IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_store_assist },
     { "extractor",     IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_mex },
     { "short-reclaim", ASK_MENUS | IMPAI_ASK_HELPER_BARE, 0,                      0,       0, 0,               0,       rung_short_reclaim },
+    { "upgrade",       IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_upgrade },
     { "energy",        IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_energy },
     { "maker",         IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_maker },
     { "harvest",       ASK_IDLE,                          0,                      0,       0, 0,               0,       rung_harvest },

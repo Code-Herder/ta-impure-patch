@@ -642,6 +642,10 @@ typedef struct IMPAI_MEX { uint16_t dry, wet; int16_t wet_min; } IMPAI_MEX;
 /* impai_build.c: each 1 when the builder was given its order. impai_build_spot: the extractor of `mex` for the
    ground at the patch impai_spot_pick gives */
 int  impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex);
+/* THE UPGRADE (impai_econ.c): its two orders for builder b, extractor s and the new type; a build job of an
+   extractor on r (impai_build.c) */
+int  impai_build_upgrade(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_STRUCT* s, int type);
+int  impai_mex_job_at(const IMPAI_DEC* d, const IMPAI_RECT* r);
 /* the extractor on the nearest patch within `walk` px of the builder, by impai_build_spot's tests */
 int  impai_build_spot_near(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex, int walk);
 /* impai_build.c: the published patches that are open -- free of claims, failures and other players' buildings, on

@@ -267,11 +267,16 @@ static void patch_close(IMPAI_DEC* d)
     int k;
     for (k = 0; k < IMPAI_PATCH_MEM; k++) {
         IMPAI_PATCHMEM* m = &st->patch_mem[k];
+        IMPAI_RECT r;
+        uint32_t up;
         if (!m->type || !m->up || m->seen == d->now) continue;
-        m->life += (float)(m->seen - m->up);
+        r.x0 = m->x0; r.z0 = m->z0; r.x1 = m->x1; r.z1 = m->z1;
+        up = m->up;
+        m->up = 0;
+        if (impai_mex_job_at(d, &r)) continue;      /* THE UPGRADE took it: no loss */
+        m->life += (float)(m->seen - up);
         if (m->n < 0xFFFF) m->n++;
         m->lost = d->now;
-        m->up = 0;
     }
 }
 
