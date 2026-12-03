@@ -690,7 +690,8 @@ that the slot holds `Maps\<name>.TNT` is MEASURED from the spool's log line (`Ma
 Hunt.TNT`), and what writes it is not mapped. A NULL path fails the open like any other. It opens the file with `0x4BB5B0`
 (a NULL goes to the fatal report `0x4B6290` with the path, `0x429676`), sizes it with
 `0x4BBD00`, takes `MEM_Alloc 0x4D83B0(path, size)` (`0x42969E`, no NULL test), reads it in ten
-sequential reads `0x4BB7C0` of `size/10` and one for the remainder, **writing the loading byte
+sequential reads `0x4BB7C0` of `size/10` and one of the remainder (`0x4296DB..0x4296E2`, skipped
+when the ten reads reached the size, `0x4296D9`), **writing the loading byte
 `main+0x38D70` = 9, 18, …, 90 after each** (`0x4296C5`), closes it with `0x4BB5D0` and returns
 the block. No seek. LoadMap frees the block at `0x483BA6`. The loading byte's other writers are
 LoadMap's 100 (`0x483DB8`) and the in-play entry's bulk zero; its readers are the loading screen
