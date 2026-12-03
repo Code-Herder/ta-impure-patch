@@ -486,9 +486,15 @@ and interior cells to the unclipped `0x4C6E70` (called at `0x484370`; its copy i
 `main+0x14223`/`+0x14227` (`[ebp+0x28]`/`[ebp+0x2C]`, written as the cell counts shifted left by
 4 at `0x48388C..0x483898`). It stores the pointer at `0x483969` and copies the TNT's map data in
 (`rep movs` at `0x48397D`/`0x483984`).
-The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`), laid out as
-`{count, pixels = base + 8}` (`0x483B72`, `0x483B80`), its pixels copied in at
-`0x483B9C`/`0x483BA4`. So the stride equals the allocation's width,
+The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`: `shl edx,0xa` at `0x483B57`,
+`add edx,8` at `0x483B5A`, `MEM_Alloc 0x4D83B0` at `0x483B63`), laid out as
+`{count, pixels = base + 8}` (`0x483B72`; `lea edx,[eax+8]` at `0x483B7D`, stored at `0x483B80`),
+its pixels copied in at `0x483B9C`/`0x483BA4`. **The block's pointer is published first**:
+`main+0x14283` is written at `0x483B68`, before the count and the pixel pointer, so a reader on
+another thread that sees the new pointer can see the block's earlier contents in both words —
+which is why the terrain's band cut bounds the count by the block's own size rather than trusting
+it (`tagpu_terr.c` `ensure_atlas`; [cross-thread engine reads](../cross-thread-engine-reads.html)
+§2). So the stride equals the allocation's width,
 and nothing in the pass compares a row with `pxH/32`: it never reads `main+0x14237` at all.
 Those copies are the only writes either block gets: both are immutable until the map free
 `0x483DD0` releases them in the level teardown ([engine/memory](memory.md), the per-map field
