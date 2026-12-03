@@ -457,7 +457,16 @@ nothing calls it (no `call`, no stored pointer to it).
 `0x4089A0` is the final call on both branches of `0x408C40`: at `0x408C9A`
 with argument 1 for AI (`push 1` at `0x408C96`, the AI object in ECX at `0x408C98`), and at `0x408CA7`
 with 0 otherwise; it is `thiscall` and pops its one argument (`ret 4` at `0x408BDF`; DISASSEMBLED
-2026-11-12). These are its only
+2026-11-12). **A weapon keeps a live target** (`0x408A9C..0x408B2F`, DISASSEMBLED 2026-12-03): for
+a weapon slot whose state byte `+0x1F` has bits 1 and 4 and whose weapon's flags `+0x111` lack bit
+8 (`0x408A57..0x408A82`) -- and, called with 0, lack bit 26 (`0x408A88..0x408A96`) -- the scan
+resolves the slot's target (`0x48A190`, `0x408A9E`) and looks for another only when that returns
+none or the kept-target test drops it: the target owner's byte in the caller's table `[obj]+0x108`
+is not 0 (`0x408ABC`), the target's type `+0xA6` is set in the shooter's def's bit set for that
+slot (`+0x231[slot]`, `0x408AE6..0x408AF5`), or the weapon is a `paralyzer` (flags bit 7) and the
+target's `+0x10E` bit 4 is set (`0x408AFF..0x408B0F`) [what the table and the bit set hold, and
+what `+0x10E` bit 4 is, not read]; a target that passes skips the search (`jne 0x408B8F` at
+`0x408B2F`). These are its only
 direct callers in the image; Impure's ImpAI wrapper calls it by address, with 1, for a seat ImpAI
 plays, in place of `0x408C40` ([ImpAI in the engine](../modules/impai.html), *The seam and the
 wrapper*). It scans weapon targets and invokes target setters/resetters

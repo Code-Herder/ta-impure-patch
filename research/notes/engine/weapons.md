@@ -212,7 +212,10 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
     `0x4013C5`; inactive, it goes straight to the finished-unit terms below): its EnergyUse `+0x1C6`
     when positive to the energy requested `+0xC0` and, with no energy debt, to the granted `+0xC4`
     (`0x4013ED..0x401421`), and when negative its negation to the produced `+0xBC`
-    (`0x401429..0x401478`); then an extractor (ExtractsMetal `+0x1CE` above 0, `0x401480..0x401497`)
+    (`0x401429..0x401478`) with the grant cleared (`xor edx,edx` at `0x40147E`; `edx` is 1 only
+    from the grant at `0x40141A`), so a structure whose EnergyUse is negative is paid neither of
+    the two terms that test the grant, its extraction (`0x401499`) and its MakesMetal (`0x4014D4`)
+    [DISASSEMBLED 2026-12-03]; then an extractor (ExtractsMetal `+0x1CE` above 0, `0x401480..0x401497`)
     whose energy was just granted adds its `+0x58` -- ExtractsMetal × its SetSpeed ([cob.md](cob.md))
     -- to the metal produced `+0xD4` (`0x4014A1..0x4014C8`, `0x401504..0x401545`); a MakesMetal unit
     (the byte `+0x22D`) whose energy was granted adds that to `+0xD4` (`0x4014CA..0x4014F7`); any
@@ -241,7 +244,13 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
   `tidalgenerator` `+0x1D6` (`0x503D44`, `0x42C31D`)**, `energystorage` `+0x1E2`, `metalstorage`
   `+0x1E6` (`0x42C27F..0x42C348`) -- so `main+0x37EDE` is the wind's strength and `main+0x14267` the
   tide's [INFERRED from the keys]. The walk also pays a cloaked unit's cost (def `+0x1DA`, or
-  `+0x1DE` when `+0x110 & 0xC`) from storage into `+0xC0` (`0x401806..0x40185E`). A type-2
+  `+0x1DE` when `+0x110 & 0xC`) from storage into `+0xC0` (`0x401806..0x40185E`): for a unit with
+  `+0x110` bit 11 set and bit 12 clear whose `+0xB0` is not above GameTime `main+0x38A47`
+  (`0x4017D9..0x401804`), the cost truncated to an integer (`0x4E43A0`, `0x401824`) is taken from
+  the owner's stored energy `+0x8C` when that holds it and added to the unit's `+0xC0`, and
+  `0x48B090(4, 1)` follows; with the store short, or any of the three tests failing, `0x48B090(4,
+  0)` (`0x401866..0x401872`) [DISASSEMBLED 2026-12-03; what bit 12 and `+0xB0` are, not read]. ImpAI
+  reads the cost of a type that starts cloaked as an upkeep (`WQ_DEF_ECON.cloak`). A type-2
   player's production is scaled by the difficulty in each of these. Nothing else in the exe stores to these unit offsets (every
   float and dword store to `+0xC0`, `+0xC4`, `+0xD8`, `+0xDC` searched: the rest are weapon defs
   `0x42E56D..0x42E5AE`, the player loader `0x4661BD` and other records).
@@ -745,7 +754,10 @@ lasers hit gone from the host alone.
 
 **The function.** Area damage `0x49A120(proj, at)` is `__stdcall`, `ret 8`, with an 8-aligned frame
 (`and esp,0xfffffff8` at `0x49A123`). It has exactly two callers: `0x49A0A9` in `0x499EB0` (a
-projectile's detonation, itself called from ten sites: `0x49A764`, `0x49AFEB`, `0x49B074`,
+projectile's detonation, which calls it only for a weapon whose area `+0xD6` is above 16 or with
+no struck unit: at 16 or less with a struck unit (`0x49A049..0x49A059`) it deals that unit alone
+the weapon's damage, `0x499CD0(proj, unit, 1.0)` at `0x49A062`, and reports it to the projectile
+owner's AI object, `0x406F50` at `0x49A09B` [DISASSEMBLED 2026-12-03]; itself called from ten sites: `0x49A764`, `0x49AFEB`, `0x49B074`,
 `0x49B1A9`, `0x49B213`, `0x49B275`, `0x49B3CD`, `0x49BA6F`, `0x49BACC`, `0x49BC70`), and `0x49A109` in
 `0x49A0C0`, whose one caller is the fire spread `0x423BE0`. No literal reference to `0x49A120`
 exists anywhere in the image [call and literal scan]. Its radius is the weapon's `+0xD6` halved
