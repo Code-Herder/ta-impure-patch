@@ -421,6 +421,10 @@ static void cs_seat_turn(void* seat_, const WORLDQ* qp, unsigned now)
             in.spots = S->clusters;
             in.nspots = v.nclusters;
             in.scanned = S->sst.scanned;
+#ifdef IMPAI_VENTS  /* versus serves two brains' impai.h with this file; one from before THE VENTS has no such field */
+            in.vents = S->sst.vents;
+            in.nvents = S->sst.nvents < IMPAI_VENTS ? S->sst.nvents : IMPAI_VENTS;
+#endif
             in.reach = &B->reach;
             in.view = &v;
             in.plan = SEAT_PLAN(S);

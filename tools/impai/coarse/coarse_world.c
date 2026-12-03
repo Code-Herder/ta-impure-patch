@@ -16,6 +16,7 @@
 #define F245_RECLAIM  (1u << 10)
 #define F245_COMMANDER (1u << 18)
 #define F241_ACTIVATE (1u << 18)
+#define F241_INIT_CLOAKED (1u << 4)
 #define YARD_LAND     0x08u
 #define YARD_WATER    0x10u
 #define YARD_G        0x80u
@@ -1843,6 +1844,7 @@ static int q_def_econ(const WORLDQ* q, int type, WQ_DEF_ECON* out)
     out->minwater = d->minwaterdepth;
     out->radar = (int16_t)(d->radardistance > 0x7FFF ? 0x7FFF : d->radardistance);
     out->sonar = (int16_t)(d->sonardistance > 0x7FFF ? 0x7FFF : d->sonardistance);
+    out->cloak = (d->flags241 & F241_INIT_CLOAKED) && fin(d->cloakcost) > 0 ? fin(d->cloakcost) : 0;
     return 1;
 }
 

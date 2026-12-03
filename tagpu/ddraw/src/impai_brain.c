@@ -499,18 +499,19 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
     if (u->finished && t->klass < IMPAI_KS) d->gov_a++;
     if (!d->lowest.slot) unit_ref(&d->lowest, u);
     if (cat == IMPAI_C_COMMANDER && !d->commander.slot) unit_ref(&d->commander, u);
-    /* THE MAKERS' census (impai_econ.c): every finished onoffable maker with an energy cost counts, and the first
-       IMPAI_MAKERS_MAX in slot order are listed to be switched; THE FLOWS' LAG, each maker whose activation bit
-       disagrees with its ledger's last-pass energy ask */
-    if (cat == IMPAI_C_MAKER && u->finished && (t->flags & IMPAI_TF_ONOFF) && t->egain > 0.0f) {
-        if (u->active) d->mk_on_e += t->egain;
+    /* THE MAKERS' census (impai_econ.c): every finished building with a switch (impai_tinfo.c, THE SWITCH: a
+       metal maker, or an energy building that carries one) counts, and the first IMPAI_MAKERS_MAX in slot
+       order are listed to be switched; THE FLOWS' LAG, each whose activation bit disagrees with its ledger's
+       last-pass energy ask */
+    if (u->finished && t->sw_e > 0.0f) {
+        if (u->active) d->mk_on_e += t->sw_e;
         else d->mk_off_n++;
         if (u->active && !(u->req_e > 0.0f)) {
-            d->mk_lag_e += t->egain;
-            d->mk_lag_m += t->mgain;
+            d->mk_lag_e += t->sw_e;
+            d->mk_lag_m += t->sw_m;
         } else if (!u->active && u->req_e > 0.0f) {
-            d->mk_lag_e -= t->egain;
-            d->mk_lag_m -= t->mgain;
+            d->mk_lag_e -= t->sw_e;
+            d->mk_lag_m -= t->sw_m;
         }
         if (d->nmk < IMPAI_MAKERS_MAX) {
             unit_ref(&d->mk[d->nmk], u);
@@ -654,7 +655,7 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
         sens_add(d, (unsigned)type, &r);
         if (!u->finished) {
             if (d->nnano < IMPAI_NANO_MAX) unit_ref(&d->nano[d->nnano++], u);
-            if (cat == IMPAI_C_ENERGY) d->pe_extra += t->egain;
+            if (cat != IMPAI_C_MAKER && t->egain > 0.0f) d->pe_extra += t->egain;
         }
     } else if (!u->finished && d->nframes < IMPAI_NANO_MAX)
         unit_ref(&d->frames[d->nframes++], u);
@@ -745,7 +746,7 @@ static void head_counts(IMPAI_DEC* d)
         if (impai_aa_struct(in, c->type)) d->aa_n++;
         if (impai_def_struct(in, c->type)) d->def_n++;
         sens_add(d, c->type, &c->r);
-        if (in->ti[c->type].cat == IMPAI_C_ENERGY) {
+        if (in->ti[c->type].cat != IMPAI_C_MAKER && in->ti[c->type].egain > 0.0f) {
             d->pe_extra += in->ti[c->type].egain;
             d->pe_claims += in->ti[c->type].egain;
         }
@@ -2089,8 +2090,9 @@ static void economy(IMPAI_DEC* d)
         const float tech_m = m->table.tech_m;
         const int tech_store = floating || d->surplus;
         const int tech_paid = tech_store || !(d->tech_cost_m > 0.0f) || d->m_steady * IMPAI_TECH_PAY_T >= d->tech_cost_m;
-        const int tech_need = tech_m > 0 && d->m_steady >= tech_m && d->ftop_n >= plan->tech_plants &&
-                              (d->plant_run || tech_store) && tech_paid;
+        const int tech_need = (tech_m > 0 && d->m_steady >= tech_m && d->ftop_n >= plan->tech_plants &&
+                               (d->plant_run || tech_store) && tech_paid) ||
+                              (!d->pending[IMPAI_C_FACTORY] && impai_econ_tech_pays(d));
         int aa_need, def_need, sensor_need;
         tech_metal = tech_need && !(d->gates & impai_veto[IMPAI_W_TECH].gates);
         d->want_tech = !d->pending[IMPAI_C_FACTORY] && tech_metal && d->plant_e;

@@ -70,6 +70,10 @@ typedef struct IMPAI_ROW { IMPAI_SEEN seat[WQ_SEATS]; } IMPAI_ROW;     /* keyed 
 #define IMPAI_CLUSTERS      (2 * IMPAI_CLUSTERS_HALF)
 
 /* One seat's progress through its observation, plain values. */
+/* A geothermal vent the patch scan found: its feature's anchor cell and footprint (impai_know.c, THE VENTS) */
+#define IMPAI_VENTS 32
+typedef struct IMPAI_VENT { int16_t ax, az; uint8_t fx, fz, pad[2]; } IMPAI_VENT;
+
 typedef struct IMPAI_SEAT {
     uint16_t obs_cursor;        /* the next slot the line-of-sight slice looks at                         */
     uint16_t clu_row;           /* the patch scan's next row                                              */
@@ -80,7 +84,11 @@ typedef struct IMPAI_SEAT {
     uint32_t radar_done;        /* the gametime the last pass was published                               */
     uint8_t  scanned;           /* 1 once the patch scan has read the whole map this level: nclusters is a
                                    whole scan's count from then on (impai_know.c, the patch scan)          */
-    uint8_t  pad[3];
+    uint8_t  nvents;            /* the published vents, at most IMPAI_VENTS                                */
+    uint8_t  nvpending;         /* the scan's vents so far                                                 */
+    uint8_t  pad;
+    IMPAI_VENT vents[IMPAI_VENTS];      /* published with the patches, at the scan's last row              */
+    IMPAI_VENT vpending[IMPAI_VENTS];
 } IMPAI_SEAT;
 
 /* Every seat's radar record of one slot (worldq.h, WQ_RADAR_HIT), 160 bytes: a table keyed by slot, as the
@@ -226,7 +234,7 @@ enum { IMPAI_C_NONE, IMPAI_C_MEX, IMPAI_C_GEO, IMPAI_C_ENERGY, IMPAI_C_MAKER, IM
 #define IMPAI_TF_HITWET 0x40u           /* ... that is a waterweapon                                            */
 #define IMPAI_TF_HITAIR 0x80u           /* ... in an anti-air slot (tasim_roles_slot_antiair)                   */
 
-/* One type, 40 bytes. The gains are per 30-tick economy pass on this map. */
+/* One type, 48 bytes. The gains are per 30-tick economy pass on this map. */
 /* IMPAI_TINFO.attack: the def's facts the order resolver's attack case (0x43F0E0 mode 3) tests of the unit
    ordered (DISASSEMBLED, engine/orders.md, *What each resolver mode answers*; impai_mil.c, can_attack) */
 #define IMPAI_TA_CANATTACK 0x01u    /* +0x245 bit 4 (0x43F154)                                             */
@@ -243,6 +251,8 @@ typedef struct IMPAI_TINFO {
     float    egain;     /* energymake - energyuse + windgenerator x the wind's mean + tidalgenerator x the tide
                            (impai_tinfo.c, THE GAIN); for a maker, the gain negated: what it costs, 0 or more */
     float    mgain;     /* metalmake + makesmetal; for an extractor, extractsmetal                              */
+    float    sw_e, sw_m; /* THE SWITCH (impai_tinfo.c): the energy a pass its on state costs and the metal it
+                           then makes, both 0 for a type the seat does not switch                             */
     float    value;     /* metal + energy / TASIM_ROLES_R                                                       */
     uint16_t workertime;
     int16_t  fx, fz;
@@ -269,7 +279,7 @@ typedef struct IMPAI_TINFO {
     uint16_t gstr;              /* THE GROUND STRENGTH (impai_tinfo_fight): sqrt(dps_ground x maxdamage) / value x
                                    1000, held to 65535; 0 for a type that deals the ground nothing              */
 } IMPAI_TINFO;
-_Static_assert(sizeof(IMPAI_TINFO) == 40, "IMPAI_TINFO is 40 bytes, as its comment says");
+_Static_assert(sizeof(IMPAI_TINFO) == 48, "IMPAI_TINFO is 48 bytes, as its comment says");
 
 /* THE TARGET CLASSES: where an enemy stands, as the can-engage test 0x49ABB0 sorts it for a weapon (DISASSEMBLED,
    engine/weapons.md, *The can-engage test*), bit g of a mask for class g:
@@ -470,6 +480,17 @@ typedef struct IMPAI_FMEM {
     uint32_t lit;                /* the last GameTime the seat's own sight covered its anchor's block; 0 never */
 } IMPAI_FMEM;
 
+/* THE STORE'S RECORD (impai_econ.c, THE STORE THAT PAYS), metal [0] and energy [1], since GameTime `since`:
+   `over` what the seat made past what it asked while the store stood full, `under` what it asked past what
+   it made while the store stood empty, `cycles` the times the store went from full to empty, `full` 1 since
+   it last stood full; `at` the GameTime of the last reading. 28 bytes. */
+typedef struct IMPAI_STOREMEM {
+    float    over[2], under[2];
+    uint16_t cycles[2];
+    uint8_t  full[2], pad[2];
+    uint32_t since, at;
+} IMPAI_STOREMEM;
+
 /* One seat's standing state between decisions. */
 /* the commander's extractors past comm_r lie within FAR_PATCH_K x comm_r of the anchor (impai_build.c, THE
    OPENING'S FAR PATCH and THE COMMANDER WALKS OUT), and the military's leash allows it as far (impai_mil.c, THE
@@ -558,6 +579,7 @@ typedef struct IMPAI_BRAIN {
     uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */
     IMPAI_RINGCUR ring_cur[IMPAI_RING_CURS];    /* THE RING'S CURSORS, all free at every write of ring_grow  */
     IMPAI_PATCHMEM patch_mem[IMPAI_PATCH_MEM];  /* THE PATCH'S RECORD                                        */
+    IMPAI_STOREMEM store_mem;                   /* THE STORE'S RECORD                                        */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&
@@ -773,6 +795,8 @@ typedef struct IMPAI_BRAIN_IN {
     IMPAI_JOB*         job;  unsigned njob;     /* slot-indexed, njob >= nslots                              */
     const IMPAI_TINFO* ti;   unsigned nti;      /* type-indexed, nti == ndefs                                */
     const SNAP_PATCH*  spots; unsigned nspots;  /* the seat's published metal patches                       */
+    const IMPAI_VENT*  vents; unsigned nvents;  /* the seat's published vents (IMPAI_SEAT.vents), at most
+                                                   IMPAI_VENTS; NULL or 0 for none                          */
     unsigned           scanned;         /* IMPAI_SEAT.scanned: nspots is a whole scan's count; 0, it may not be
                                            (NO PATCH ON THE MAP, impai_brain.c)                              */
     const IMPAI_REACH* reach;           /* NULL: no reach test                                                */

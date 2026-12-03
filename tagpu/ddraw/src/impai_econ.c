@@ -100,13 +100,20 @@ static float payback(const IMPAI_DEC* d, int t, float want, int builder, const W
     return w + c / worth;
 }
 
-/* an energy building's def, 1 when its costs are finite and not below 0 */
-static int energy_def(const IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
+/* an energy building's def, 1 when its costs are finite and not below 0. THE VENT'S ENERGY: a geothermal
+   plant (IMPAI_C_GEO) that makes energy is an energy building while a vent is open to the seat
+   (impai_build.c, THE VENT), priced and ranked like any other; its site is the vent, not the ring
+   (impai_build_ring). By the unit data it is retail's cheapest energy -- 520 metal and 9 568 energy for 250
+   a pass, 6.5 metal an energy a pass at 8.63 against the solar collector's 11.7 and the fusion reactor's
+   9.0 -- and no content's rule of ours says so. */
+static int energy_def(IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
 {
     const IMPAI_BRAIN_IN* in = d->in;
-    return t > 0 && t < (int)in->nti && in->ti[t].cat == IMPAI_C_ENERGY && in->ti[t].value > 0 &&
-           (!(in->ti[t].flags & IMPAI_TF_WATER) || wet) && d->q->ops->def_econ(d->q, t, e) && e->cost_m >= 0.0f &&
-           e->cost_e >= 0.0f && e->cost_m <= FLT_MAX && e->cost_e <= FLT_MAX;
+    return t > 0 && t < (int)in->nti &&
+           (in->ti[t].cat == IMPAI_C_ENERGY ||
+            (in->ti[t].cat == IMPAI_C_GEO && in->ti[t].egain > 0.0f && impai_vent_open(d))) &&
+           in->ti[t].value > 0 && (!(in->ti[t].flags & IMPAI_TF_WATER) || wet) && d->q->ops->def_econ(d->q, t, e) &&
+           e->cost_m >= 0.0f && e->cost_e >= 0.0f && e->cost_m <= FLT_MAX && e->cost_e <= FLT_MAX;
 }
 
 /* THE FIT: a building fits the seat's economy when, over its own build (buildtime / workertime passes), the
@@ -137,7 +144,7 @@ static int fits(const IMPAI_DEC* d, const WQ_DEF_ECON* e, int builder)
     float se = d->e.energy_in - d->e.energy_out;
     int k;
     for (k = 0; k < d->nmk; k++)        /* THE MAKERS YIELD */
-        if (d->mk_active[k]) se += d->in->ti[d->mk[k].type].egain;
+        if (d->mk_active[k]) se += d->in->ti[d->mk[k].type].sw_e;
     return d->e.energy + (se > 0.0f ? se : 0.0f) * T >= e->cost_e &&
            d->e.metal + (d->pm_in > 0.0f ? d->pm_in : 0.0f) * T >= e->cost_m;
 }
@@ -198,9 +205,9 @@ static void seat_energy(IMPAI_DEC* d, float want)
    own menu alone, began a fusion reactor in an energy stall -- 18 against 8 in the coarse simulator's base
    mirror, most past GameTime 55 000 -- and the seat's value share at 45 000 fell by 0.103 (MEASURED 2026-12-02,
    runs/sim-ret-pay4-base, 128 games). 0 for none. */
-static int energy_pick(IMPAI_DEC* d, const uint16_t* menu, int n, int builder, float want)
+static int energy_pick(IMPAI_DEC* d, const uint16_t* menu, int n, const IMPAI_UNITREF* b, float want)
 {
-    const int wet = anchor_wet(d);
+    const int wet = anchor_wet(d), builder = b->type;
     float best_p = FLT_MAX;
     WQ_DEF_ECON e;
     int k, best = 0;
@@ -209,6 +216,7 @@ static int energy_pick(IMPAI_DEC* d, const uint16_t* menu, int n, int builder, f
         const int t = menu[k];
         float pay;
         if (!energy_def(d, t, wet, &e)) continue;
+        if (d->in->ti[t].cat == IMPAI_C_GEO && !impai_vent_for(d, b)) continue;     /* no vent this builder reaches */
         if (!(t == (int)d->e_quick || fits(d, &e, builder))) continue;
         pay = payback(d, t, want, builder, &e, NULL, NULL);
         if (!best || pay < best_p || (pay == best_p && t < best)) {
@@ -344,38 +352,51 @@ static int maker_def(const IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
    maker one pass over them. */
 #define HORIZON_PASS 30         /* ticks a pass (engine/weapons.md, The settle: the 30-tick pass)               */
 #define CHAIN_ES 16
-static void seat_maker(IMPAI_DEC* d)
+typedef struct CHAIN { uint16_t mk, en; float pay; } CHAIN;
+
+static void chain_take(CHAIN* c, int mk, int en, float pay, float limit)
+{
+    if (pay > limit) return;                                                /* THE HORIZON */
+    if (pay < c->pay || (pay == c->pay && (mk < (int)c->mk || (mk == (int)c->mk && en < (int)c->en)))) {
+        c->mk = (uint16_t)mk;
+        c->en = (uint16_t)en;
+        c->pay = pay;
+    }
+}
+
+/* THE NEXT MAKER AND ITS ENERGY over the menus of the builder types bt[0..nbt), no chain past `limit` passes;
+   out->mk 0 for none. A BUILDING WITH ITS OWN SWITCH (impai_tinfo.c, THE SWITCH) is a chain by itself, the
+   switch's energy at the building's own cost an energy a pass and no maker to build: mk and en both it. */
+static void chain_over(IMPAI_DEC* d, const uint16_t* bt, int nbt, float limit, CHAIN* out)
 {
     const IMPAI_BRAIN_IN* in = d->in;
     const int wet = anchor_wet(d);
     struct { uint16_t type; float per_e, wait; } es[CHAIN_ES];
-    float best = FLT_MAX;
     WQ_DEF_ECON e;
     int b, k, i, nes = 0;
-    if (d->mk_next_read) return;
-    d->mk_next_read = 1;
-    d->mk_next = d->mk_energy = 0;
-    d->mk_pay = 0.0f;
-    if (!(d->e_per_m > 0.0f)) return;
-    seat_energy(d, 0.0f);       /* e_quick */
-    for (b = 0; b < d->nbtype; b++) {
-        const unsigned own = in->ti[d->btype[b]].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
-        const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu3, WQ_TYPES_MAX);
+    out->mk = out->en = 0;
+    out->pay = FLT_MAX;
+    for (b = 0; b < nbt; b++) {
+        const unsigned own = in->ti[bt[b]].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
+        const int n = d->q->ops->build_options(d->q, bt[b], d->menu3, WQ_TYPES_MAX);
         for (k = 0; W && k < n && nes < CHAIN_ES; k++) {
             const int t = d->menu3[k];
             if (!energy_def(d, t, wet, &e) || !(in->ti[t].egain > 0.0f) ||
-                !(t == (int)d->e_quick || fits(d, &e, d->btype[b])))
+                !(t == (int)d->e_quick || fits(d, &e, bt[b])))
                 continue;
             for (i = 0; i < nes && es[i].type != t; i++) {}
             if (i < nes) continue;
             es[nes].type = (uint16_t)t;
             es[nes].per_e = (e.cost_m + e.cost_e / d->e_per_m) / in->ti[t].egain;
-            es[nes++].wait = (float)e.buildtime / (float)W;
+            es[nes].wait = (float)e.buildtime / (float)W;
+            if (in->ti[t].sw_e > 0.0f && in->ti[t].sw_m > 0.0f)
+                chain_take(out, t, t, es[nes].wait + in->ti[t].sw_e / in->ti[t].sw_m * es[nes].per_e, limit);
+            nes++;
         }
     }
-    for (b = 0; b < d->nbtype; b++) {
-        const unsigned own = in->ti[d->btype[b]].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
-        const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu3, WQ_TYPES_MAX);
+    for (b = 0; b < nbt; b++) {
+        const unsigned own = in->ti[bt[b]].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
+        const int n = d->q->ops->build_options(d->q, bt[b], d->menu3, WQ_TYPES_MAX);
         for (k = 0; W && k < n; k++) {
             const int t = d->menu3[k];
             float base, per_m;
@@ -384,21 +405,31 @@ static void seat_maker(IMPAI_DEC* d)
                 continue;
             base = (float)e.buildtime / (float)W + (e.cost_m + e.cost_e / d->e_per_m) / in->ti[t].mgain;
             per_m = in->ti[t].egain / in->ti[t].mgain;
-            for (i = per_m > 0.0f ? 0 : -1; i < nes; i++) {
-                const float pay = i < 0 ? base : base + es[i].wait + per_m * es[i].per_e;
-                const int x = i < 0 ? 0 : (int)es[i].type;
-                if (pay > (float)d->now / (float)HORIZON_PASS) continue;       /* THE HORIZON */
-                if (pay < best || (pay == best && (t < (int)d->mk_next || (t == (int)d->mk_next && x < (int)d->mk_energy)))) {
-                    best = pay;
-                    d->mk_next = (uint16_t)t;
-                    d->mk_energy = (uint16_t)x;
-                    d->mk_pay = pay;
-                }
-                if (i < 0) break;
-            }
+            if (!(per_m > 0.0f)) chain_take(out, t, 0, base, limit);
+            else
+                for (i = 0; i < nes; i++) chain_take(out, t, es[i].type, base + es[i].wait + per_m * es[i].per_e, limit);
         }
     }
 }
+
+static void seat_maker(IMPAI_DEC* d)
+{
+    CHAIN c;
+    if (d->mk_next_read) return;
+    d->mk_next_read = 1;
+    d->mk_next = d->mk_energy = 0;
+    d->mk_pay = 0.0f;
+    if (!(d->e_per_m > 0.0f)) return;
+    seat_energy(d, 0.0f);       /* e_quick */
+    chain_over(d, d->btype, d->nbtype, (float)d->now / (float)HORIZON_PASS, &c);
+    if (!c.mk) return;
+    d->mk_next = c.mk;
+    d->mk_energy = c.en;
+    d->mk_pay = c.pay;
+}
+
+/* the energy a pass the chain's maker draws: a maker's cost, or a switch's (chain_over) */
+static float maker_draw(const IMPAI_TINFO* t) { return t->cat == IMPAI_C_MAKER ? t->egain : t->sw_e; }
 
 /* THE MAKER'S FEED, a pass: the energy the seat plans past what it asks now -- that of its makers standing
    switched off, or with none off that of THE NEXT MAKER -- which the energy rung adds to its target
@@ -423,10 +454,10 @@ static float maker_feed(IMPAI_DEC* d)
     int k;
     if (!in->st->opened || (d->gates & IMPAI_G_PRESSED)) return 0.0f;
     for (k = 0; k < d->nmk; k++)
-        if (!d->mk_active[k]) off += in->ti[d->mk[k].type].egain;
+        if (!d->mk_active[k]) off += in->ti[d->mk[k].type].sw_e;
     if (off > 0.0f) return off;
     seat_maker(d);
-    return d->mk_next ? in->ti[d->mk_next].egain : 0.0f;
+    return d->mk_next ? maker_draw(&in->ti[d->mk_next]) : 0.0f;
 }
 
 /* a maker: the most mgain per egain (its energy cost), then the least value */
@@ -1996,8 +2027,10 @@ static int surplus_waits(const IMPAI_DEC* d)
      decision switched on (THE LADDER); the plants' energy term reads the lag too (impai_brain.c, economy).
    WHY, MEASURED 2026-11-14 from the recordings, GameTime 9 000 to the end: the owner's game on Comet Catcher, its
    ImpAI seat 3 with 5 makers, held its metal store at 95 % or more 76 % of the time while in an energy stall 30 %
-   of it, and wasted 26 % of the metal it made. RESIDUAL: a maker past the census's IMPAI_MAKERS_MAX is counted in
-   the costs but never switched; a maker that is not onoffable, or costs no energy, is left as it stands. */
+   of it, and wasted 26 % of the metal it made. A MAKER HERE IS ANY BUILDING WITH A SWITCH (impai_tinfo.c, THE
+   SWITCH: sw_e energy a pass for sw_m metal): a metal maker, and an energy building that carries one, which
+   stands off as built and is switched on by this rule. RESIDUAL: a maker past the census's IMPAI_MAKERS_MAX is
+   counted in the costs but never switched; a building with no switch is left as it stands. */
 #define MK_E_LOW      300       /* thousandths of the energy storage: below it, with energy falling, OFF          */
 #define MK_E_HIGH     600       /* at or above it, with energy rising and metal room, ON                          */
 #define MK_M_FULL     950       /* thousandths of the metal storage: at or above it, with metal overflowing, OFF */
@@ -2018,9 +2051,11 @@ static int mk_worse(const IMPAI_DEC* d, const IMPAI_UNITREF* a, const IMPAI_UNIT
 {
     const IMPAI_TINFO* ta = &d->in->ti[a->type];
     const IMPAI_TINFO* tb = &d->in->ti[b->type];
-    const double l = (double)ta->mgain * tb->egain, r = (double)tb->mgain * ta->egain;
+    const double l = (double)ta->sw_m * tb->sw_e, r = (double)tb->sw_m * ta->sw_e;
     return l < r || (l == r && a->slot > b->slot);
 }
+
+static void store_read(IMPAI_DEC* d);
 
 void impai_econ_makers(IMPAI_DEC* d)
 {
@@ -2035,6 +2070,7 @@ void impai_econ_makers(IMPAI_DEC* d)
     uint8_t tried[IMPAI_MAKERS_MAX];
     int k;
     seat_maker(d);      /* the chain's payback, before any builder asks for a patch (THE PATCH THAT PAYS) */
+    store_read(d);
     if (d->act_on < 0 || d->act_off < 0 || !d->nmk) return;
     memset(tried, 0, sizeof tried);
     for (k = 0; k < MK_SWITCH_MAX && d->roots + keep < d->root_cap; k++) {
@@ -2048,7 +2084,7 @@ void impai_econ_makers(IMPAI_DEC* d)
             const IMPAI_JOB* ji = &d->in->job[d->mk[i].slot];
             if (tried[i] || d->mk_active[i] != off) continue;
             if (ji->kind == IMPAI_JOB_SWITCH && d->now - ji->since < MK_DWELL) continue;
-            if (!off && d->in->ti[d->mk[i].type].egain > spare) continue;
+            if (!off && d->in->ti[d->mk[i].type].sw_e > spare) continue;
             if (best < 0 || (off ? mk_worse(d, &d->mk[i], &d->mk[best]) : mk_worse(d, &d->mk[best], &d->mk[i])))
                 best = i;
         }
@@ -2071,13 +2107,13 @@ void impai_econ_makers(IMPAI_DEC* d)
         d->mk_active[best] = (uint8_t)!off;
         if (off) {
             const IMPAI_TINFO* t = &d->in->ti[m->type];
-            need_e -= t->egain;
-            need_m -= t->mgain;
-            d->mk_on_e -= t->egain;
+            need_e -= t->sw_e;
+            need_m -= t->sw_m;
+            d->mk_on_e -= t->sw_e;
             d->mk_off_n++;
             d->out->makers_off++;
         } else {
-            const float eg = d->in->ti[m->type].egain;
+            const float eg = d->in->ti[m->type].sw_e;
             spare -= eg;
             d->mk_on_e += eg;
             d->mk_new_e += eg;
@@ -2154,7 +2190,7 @@ static void energy_ordered(IMPAI_DEC* d, int t)
 static int stall_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
-    if (!((t = energy_pick(d, d->menu, a->n, a->b->type, energy_want(d, a->keep))) && impai_build_ring(d, a->b, t)))
+    if (!((t = energy_pick(d, d->menu, a->n, a->b, energy_want(d, a->keep))) && impai_build_ring(d, a->b, t)))
         return 0;
     energy_ordered(d, t);
     return 1;
@@ -2277,7 +2313,7 @@ static int open_energy_owed(const IMPAI_DEC* d)
 static int rung_open_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
-    if (!(open_energy_owed(d) && (t = energy_pick(d, d->menu, a->n, a->b->type, energy_want(d, a->keep))))) return 0;
+    if (!(open_energy_owed(d) && (t = energy_pick(d, d->menu, a->n, a->b, energy_want(d, a->keep))))) return 0;
     if (!impai_build_ring(d, a->b, t)) {
         d->in->st->open_e_refused = 1;
         return 0;
@@ -2561,22 +2597,22 @@ static int rung_short_reclaim(IMPAI_DEC* d, IMPAI_ASK* a) { return d->m_short &&
    seldom worth it; other contents differ). Not before the opening is
    done, under THE PRESSURE, nor where the metal producers wait (surplus_waits).
    BOUND: the builder's menu x the seat's buildings x IMPAI_PATCH_MEM rows; one order pair a decision. */
-static int rung_upgrade(IMPAI_DEC* d, IMPAI_ASK* a)
+/* THE UPGRADE's best over a menu, for a builder of type `builder`: the least payback within `limit` passes,
+   FLT_MAX for none; the extractor's index in the census's buildings into *slot and the new type into *type */
+static float upgrade_best(IMPAI_DEC* d, const uint16_t* menu, int n, int builder, float limit, int* slot, int* type)
 {
     const IMPAI_BRAIN_IN* in = d->in;
     const IMPAI_BRAIN* st = in->st;
-    const unsigned own = in->ti[a->b->type].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
-    const float horizon = (float)d->now / (float)HORIZON_PASS;
+    const unsigned own = in->ti[builder].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
     float best = FLT_MAX;
     int bs = -1, bt = 0, i, k, m;
-    if (!st->opened || (d->gates & IMPAI_G_PRESSED) || surplus_waits(d) || !W || !(d->e_per_m > 0.0f)) return 0;
-    seat_maker(d);
-    for (k = 0; k < a->n; k++) {
-        const int t = d->menu[k];
+    if (!W || !(d->e_per_m > 0.0f)) return FLT_MAX;
+    for (k = 0; k < n; k++) {
+        const int t = menu[k];
         WQ_DEF_ECON e, eo;
         if (t >= (int)in->nti || in->ti[t].cat != IMPAI_C_MEX || !(in->ti[t].mgain > 0.0f) ||
             !d->q->ops->def_econ(d->q, t, &e) || !(e.cost_m >= 0.0f) || !(e.cost_e >= 0.0f) ||
-            !(e.cost_m <= FLT_MAX) || !(e.cost_e <= FLT_MAX) || !fits(d, &e, a->b->type))
+            !(e.cost_m <= FLT_MAX) || !(e.cost_e <= FLT_MAX) || !fits(d, &e, builder))
             continue;
         for (i = 0; i < d->nstructs; i++) {
             const IMPAI_STRUCT* s = &d->structs[i];
@@ -2595,7 +2631,7 @@ static int rung_upgrade(IMPAI_DEC* d, IMPAI_ASK* a)
             tr = eo.cost_m * 320.0f / (float)own / (float)HORIZON_PASS;
             tb = (float)e.buildtime / (float)W;
             pay = tr + tb + (e.cost_m + e.cost_e / d->e_per_m - eo.cost_m + made * (tr + tb)) / gain;
-            if (pay > horizon || (d->mk_pay > 0.0f && pay > d->mk_pay)) continue;
+            if (pay > limit) continue;
             if (pay < best || (pay == best && s->slot < d->structs[bs].slot)) {
                 best = pay;
                 bs = i;
@@ -2603,14 +2639,210 @@ static int rung_upgrade(IMPAI_DEC* d, IMPAI_ASK* a)
             }
         }
     }
+    if (slot) *slot = bs;
+    if (type) *type = bt;
+    return best;
+}
+
+static int rung_upgrade(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    const float horizon = (float)d->now / (float)HORIZON_PASS;
+    int bs = -1, bt = 0;
+    if (!d->in->st->opened || (d->gates & IMPAI_G_PRESSED) || surplus_waits(d)) return 0;
+    seat_maker(d);
+    upgrade_best(d, d->menu, a->n, a->b->type, d->mk_pay > 0.0f && d->mk_pay < horizon ? d->mk_pay : horizon, &bs, &bt);
     return bs >= 0 && impai_build_upgrade(d, a->b, &d->structs[bs], bt);
+}
+
+/* THE TECH-UP PAYS: the seat wants its next build tech for the economy when the best buy an advanced
+   builder would bring -- THE NEXT MAKER AND ITS ENERGY over the seat's menus and that builder's together, or
+   THE UPGRADE of a standing extractor by it -- pays back, the way there included, within THE HORIZON and
+   sooner than the best the seat can buy now (IMPAI_DEC.mk_pay; with no chain now, the horizon alone):
+       pay = (cost_plant + cost_builder) / income + buildtime_plant / W + buildtime_builder / W_plant + buy
+   passes: the entry at what the seat makes a pass in all, metal and energy at THE CONTENT'S PRICE OF METAL --
+   the passes of its whole income the plant and its builder cost --, the two builds, and the buy's own payback.
+   The way there is every plant on the finished builders' menus whose build tech is above the seat's plants'
+   and builders' (IMPAI_TINFO.ctech against ftop and cons_top) and every constructor of that tech on its
+   menu; THE CHOICE picks the plant after the want, as for the military's tech-up, and THE ADVANCED BUILDER
+   orders the constructor. WHY THE WHOLE INCOME: the seat buys the chain's buildings one after another out of
+   what it makes, so over the buy's own payback the entry is shared among all of them; priced against the
+   first building alone it would wait for a game twice as long.
+   THE BORDER (the owner's rule, 2026-12-03): not while free patches that pay stand on the seat's held ground
+   for more builders than it has (impai_patch_safe_open against its constructors): a plain extractor there
+   returns sooner than any of this, and builders are what take them. A patch the seat keeps losing is closed
+   by THE PATCH THAT PAYS and does not hold the tech-up back.
+   THE UNIT DATA, retail's Arm at an income of 25 metal and 400 energy a pass (71 in metal) and W 1 400: the
+   advanced vehicle plant and its constructor about 2 900 in metal, 41 passes, the builds 22, the reactor's
+   chain 628: 691 against the collectors' chain of 782, due from GameTime 20 700. Escalation's: a moho
+   extractor on a patch of 2 metal a pass 504 and the entry about 60, against its chain's 780.
+   Not before the opening is done, nor with no income. BOUND: IMPAI_SEA_BUILDERS menus for the plants, TECH_WAYS
+   plants' menus for the constructors, and for each of TECH_WAYS constructors one chain_over and one
+   upgrade_best. */
+#define TECH_WAYS 12
+int impai_econ_tech_pays(IMPAI_DEC* d)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const int wet = anchor_wet(d);
+    const float horizon = (float)d->now / (float)HORIZON_PASS;
+    const float income = (d->pm_in > 0.0f ? d->pm_in : 0.0f) +
+                         (d->e_per_m > 0.0f && d->pe_in > 0.0f ? d->pe_in / d->e_per_m : 0.0f);
+    uint16_t fs[TECH_WAYS], cs[TECH_WAYS], bt[IMPAI_SEA_BUILDERS + 1];
+    uint8_t cf[TECH_WAYS];
+    float now;
+    int nfs = 0, ncs = 0, b, k, i, j, nbt;
+    if (!in->st->opened || !(d->e_per_m > 0.0f) || !(income > 0.0f) || !d->wt_seat) return 0;
+    seat_maker(d);          /* before the patches are counted: THE PATCH THAT PAYS reads the chain's payback */
+    if (impai_patch_safe_open(d) > (int)d->count[IMPAI_C_CONS]) return 0;      /* THE BORDER */
+    now = d->mk_pay > 0.0f ? d->mk_pay : FLT_MAX;
+    for (b = 0; b < d->nbtype; b++) {
+        const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu3, WQ_TYPES_MAX);
+        for (k = 0; k < n && nfs < TECH_WAYS; k++) {
+            const unsigned p = d->menu3[k];
+            if (p >= in->nti || in->ti[p].cat != IMPAI_C_FACTORY || ((in->ti[p].flags & IMPAI_TF_WATER) && !wet) ||
+                in->ti[p].ctech <= d->ftop || in->ti[p].ctech <= d->cons_top || !in->ti[p].workertime)
+                continue;
+            for (i = 0; i < nfs && fs[i] != p; i++) {}
+            if (i == nfs) fs[nfs++] = (uint16_t)p;
+        }
+    }
+    for (i = 0; i < nfs; i++) {
+        const int n = d->q->ops->build_options(d->q, fs[i], d->menu3, WQ_TYPES_MAX);
+        for (k = 0; k < n && ncs < TECH_WAYS; k++) {
+            const unsigned c = d->menu3[k];
+            if (c >= in->nti || in->ti[c].cat != IMPAI_C_CONS || in->ti[c].ctech <= d->cons_top || !in->ti[c].workertime)
+                continue;
+            for (j = 0; j < ncs && cs[j] != c; j++) {}
+            if (j < ncs) continue;
+            cs[ncs] = (uint16_t)c;
+            cf[ncs++] = (uint8_t)i;
+        }
+    }
+    nbt = d->nbtype < IMPAI_SEA_BUILDERS ? d->nbtype : IMPAI_SEA_BUILDERS;
+    memcpy(bt, d->btype, (size_t)nbt * sizeof bt[0]);
+    for (j = 0; j < ncs; j++) {
+        const unsigned f = fs[cf[j]];
+        WQ_DEF_ECON ef, ec;
+        CHAIN c;
+        float way, buy;
+        int n;
+        if (!d->q->ops->def_econ(d->q, (int)f, &ef) || !d->q->ops->def_econ(d->q, cs[j], &ec) ||
+            !(ef.cost_m >= 0.0f) || !(ef.cost_e >= 0.0f) || !(ec.cost_m >= 0.0f) || !(ec.cost_e >= 0.0f) ||
+            !(ef.cost_m <= FLT_MAX) || !(ef.cost_e <= FLT_MAX) || !(ec.cost_m <= FLT_MAX) || !(ec.cost_e <= FLT_MAX))
+            continue;
+        way = (ef.cost_m + ec.cost_m + (ef.cost_e + ec.cost_e) / d->e_per_m) / income +
+              (float)ef.buildtime / (float)d->wt_seat + (float)ec.buildtime / (float)in->ti[f].workertime;
+        if (!(way < horizon) || !(way < now)) continue;
+        bt[nbt] = cs[j];
+        chain_over(d, bt, nbt + 1, horizon - way, &c);
+        buy = c.mk ? c.pay : FLT_MAX;
+        n = d->q->ops->build_options(d->q, cs[j], d->menu3, WQ_TYPES_MAX);
+        {
+            const float up = upgrade_best(d, d->menu3, n, cs[j], horizon - way, NULL, NULL);
+            if (up < buy) buy = up;
+        }
+        if (buy < FLT_MAX && way + buy <= horizon && way + buy < now) return 1;
+    }
+    return 0;
+}
+
+/* THE STORE THAT PAYS: a storage building is bought for what a larger store would have kept, measured.
+   THE STORE'S RECORD (impai.h; store_read, once a decision): for each resource, what the seat made past what
+   it asked while its store stood full (IMPAI_STORE_FULL of its storage: lost to the pass's cap,
+   0x401AFE..0x401B27, engine/weapons.md, The settle), what it asked past what it made while the store stood
+   empty (below IMPAI_E_EMPTY), and the times the store went from full to empty. A store larger by S carries
+   at most S from each full spell into the empty one after it, and never more than was lost nor more than
+   was missed, so over the record's time a storage building of metalstorage Sm and energystorage Se returns
+       kept = min(over, under, cycles x S)    of each resource,
+       pay  = buildtime / W + cost / ((kept_m + kept_e / p) / passes recorded)
+   passes, costs and energy in metal at THE CONTENT'S PRICE OF METAL. Bought, the least payback on the
+   builder's menu, when that is within THE HORIZON and no longer than the makers' chain's, and the building
+   fits (THE FIT); the record then starts again, so the next one is bought on what the larger store still
+   loses. A seat whose store never both fills and empties buys none: its storage returns nothing, whatever
+   it costs -- which is retail's and Escalation's seat with THE MAKERS switching on the spare (by the rule,
+   with no figure of ours). The candidates: a building of no category and no weapon whose def stores
+   either resource. Not before the opening is done, nor under THE PRESSURE. BOUND: the builder's menu, one def
+   read a candidate. */
+static void store_read(IMPAI_DEC* d)
+{
+    IMPAI_STOREMEM* m = &d->in->st->store_mem;
+    const WQ_ECON* e = &d->e;
+    const float store[2] = { e->metal, e->energy }, max[2] = { e->metal_max, e->energy_max };
+    const float flow[2] = { e->metal_in - e->metal_out, e->energy_in - e->energy_out };
+    float dt;
+    int r;
+    if (!m->at || m->at > d->now || m->since > d->now) {
+        memset(m, 0, sizeof *m);
+        m->since = m->at = d->now ? d->now : 1;
+        return;
+    }
+    dt = (float)(d->now - m->at) / (float)HORIZON_PASS;
+    if (dt > 1.0f) dt = 1.0f;       /* the flows are one pass's: a longer gap counts one */
+    m->at = d->now;
+    for (r = 0; r < 2; r++) {
+        if (!(max[r] > 0.0f)) continue;
+        if (store[r] >= IMPAI_STORE_FULL * max[r]) {
+            m->full[r] = 1;
+            if (flow[r] > 0.0f) m->over[r] += flow[r] * dt;
+        } else if (store[r] < IMPAI_E_EMPTY * max[r]) {
+            if (m->full[r] && m->cycles[r] < 0xFFFF) m->cycles[r]++;
+            m->full[r] = 0;
+            if (flow[r] < 0.0f) m->under[r] -= flow[r] * dt;
+        }
+    }
+}
+
+static int rung_store(IMPAI_DEC* d, IMPAI_ASK* a)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    IMPAI_STOREMEM* m = &in->st->store_mem;
+    const unsigned own = in->ti[a->b->type].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
+    const float horizon = (float)d->now / (float)HORIZON_PASS;
+    const float passes = d->now > m->since ? (float)(d->now - m->since) / (float)HORIZON_PASS : 0.0f;
+    float best = FLT_MAX, limit;
+    int k, r, bt = 0;
+    if (!in->st->opened || (d->gates & IMPAI_G_PRESSED) || !W || !(d->e_per_m > 0.0f) || !(passes >= 1.0f)) return 0;
+    if (!m->cycles[0] && !m->cycles[1]) return 0;
+    seat_maker(d);
+    limit = d->mk_pay > 0.0f && d->mk_pay < horizon ? d->mk_pay : horizon;
+    for (k = 0; k < a->n; k++) {
+        const int t = d->menu[k];
+        const IMPAI_TINFO* ti;
+        WQ_DEF_ECON e;
+        float cap[2], kept = 0.0f, pay;
+        if (t >= (int)in->nti) continue;
+        ti = &in->ti[t];
+        if (ti->cat != IMPAI_C_OTHER || (ti->flags & (IMPAI_TF_MOBILE | IMPAI_TF_HITDRY | IMPAI_TF_HITWET | IMPAI_TF_HITAIR)) ||
+            !d->q->ops->def_econ(d->q, t, &e) || !e.building || !(e.mstore > 0.0f || e.estore > 0.0f) ||
+            !(e.cost_m >= 0.0f) || !(e.cost_e >= 0.0f) || !(e.cost_m <= FLT_MAX) || !(e.cost_e <= FLT_MAX) ||
+            !fits(d, &e, a->b->type))
+            continue;
+        cap[0] = e.mstore;
+        cap[1] = e.estore;
+        for (r = 0; r < 2; r++) {
+            float v = m->over[r] < m->under[r] ? m->over[r] : m->under[r];
+            if (!(cap[r] > 0.0f)) continue;
+            if ((float)m->cycles[r] * cap[r] < v) v = (float)m->cycles[r] * cap[r];
+            kept += r ? v / d->e_per_m : v;
+        }
+        if (!(kept > 0.0f)) continue;
+        pay = (float)e.buildtime / (float)W + (e.cost_m + e.cost_e / d->e_per_m) * passes / kept;
+        if (pay > limit) continue;
+        if (pay < best || (pay == best && t < bt)) {
+            best = pay;
+            bt = t;
+        }
+    }
+    if (!(bt && impai_build_ring(d, a->b, bt))) return 0;
+    memset(m, 0, sizeof *m);
+    m->since = m->at = d->now ? d->now : 1;
+    return 1;
 }
 
 static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     const float now = energy_want(d, a->keep), feed = maker_feed(d);
     int t = 0;
-    if (now > 0.0f) t = energy_pick(d, d->menu, a->n, a->b->type, now);
+    if (now > 0.0f) t = energy_pick(d, d->menu, a->n, a->b, now);
     else if (now + 1.1f * feed > 0.0f) {       /* THE FEED'S BUILDING */
         seat_maker(d);
         t = d->mk_energy && on_menu(d->menu, a->n, d->mk_energy) ? (int)d->mk_energy : 0;
@@ -2648,7 +2880,7 @@ static int rung_plants_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
     if (!(d->in->plan->plants_energy && d->e_expect + d->pe_extra < d->e_per_m * d->draw_m &&
-          (t = energy_pick(d, d->menu, a->n, a->b->type, energy_want(d, a->keep))) && impai_build_ring(d, a->b, t)))
+          (t = energy_pick(d, d->menu, a->n, a->b, energy_want(d, a->keep))) && impai_build_ring(d, a->b, t)))
         return 0;
     energy_ordered(d, t);
     return 1;
@@ -2662,6 +2894,7 @@ static int rung_maker(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
     seat_maker(d);
+    if (d->mk_next && d->in->ti[d->mk_next].cat != IMPAI_C_MAKER) return 0;    /* a switch: THE FEED'S BUILDING's */
     return !surplus_waits(d) && !d->mk_off_n &&
            (t = d->mk_next ? (on_menu(d->menu, a->n, d->mk_next) ? (int)d->mk_next : 0)
                            : choose_maker(d, d->menu, a->n)) &&
@@ -2739,6 +2972,7 @@ const IMPAI_RUNG impai_ladder[] = {
     { "extractor",     IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_mex },
     { "short-reclaim", ASK_MENUS | IMPAI_ASK_HELPER_BARE, 0,                      0,       0, 0,               0,       rung_short_reclaim },
     { "upgrade",       IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_upgrade },
+    { "store",         IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_store },
     { "energy",        IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_energy },
     { "maker",         IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_maker },
     { "harvest",       ASK_IDLE,                          0,                      0,       0, 0,               0,       rung_harvest },

@@ -49,7 +49,25 @@ static int unarmed(const TASIM_ROLE_OUT* r)
    energy a metal against the 12.07 the content's army pays, and the seat leaves it as built. Retail's types
    read as before, every producer of its 279 being built on. RESIDUAL: a unit's own script can switch it
    (COB SET ACTIVATION, 0x480B49): Escalation's fusion reactors switch on in a cluster [INFERRED], which this
-   does not read; a mobile type keeps the keys' net figure, its energyuse paid only while it moves. */
+   does not read.
+   A MOBILE TYPE AT REST: the pass pays a unit that is no structure its energyuse only while it is active or
+   moves (0x401617..0x4016B5) and no makesmetal, wind or tide at all (the structure's branch, 0x4013BA), so a
+   mobile type is its energymake and metalmake: Escalation's metal maker ship (metalmake 30, energyuse 3 000)
+   is 30 metal where it lies, not an energy cost of 3 000; retail's carriers 370 and 380 energy, not 330 and
+   340.
+   THE CLOAK'S UPKEEP: a type that starts cloaked (WQ_DEF_ECON.cloak) pays its cloakcost from the store every
+   pass (0x4017D9..0x40185E), so its gain is less by it: Total Mayhem's cloakable fusion reactors 280 and 300
+   of their 1 500, ProTA's 250 and 300 of 1 250, TA Twilight's cloaked moho mine 150 (the survey of eight
+   contents, 2026-12-03). Retail's cloakable reactors start uncloaked and pay none.
+   THE SWITCH (IMPAI_TINFO.sw_e, sw_m): an onoffable building whose makesmetal costs energy (energyuse above
+   0) trades sw_e = energyuse energy a pass for sw_m = makesmetal metal while it is on and gives neither off,
+   whatever else it makes. For a metal maker that is all it does. An energy building can carry one: Total
+   Mayhem's X-fusion reactors (energymake 10 000 and 12 000, energyuse 5 000 and 6 000, makesmetal 90 and
+   107, built off) are 10 000 energy as built and 5 000 for 90 metal on top once switched on, 56 energy a
+   metal; Escalation's Resource Generator 200 as built and 200 for 2. THE MAKERS (impai_econ.c) switches every
+   such building as it switches a maker, and THE NEXT MAKER prices the building with its own switch as one
+   chain. A switch that costs nothing (Escalation's Forge, energyuse 0) is none: it is never worth turning
+   off. */
 static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT* r, float egain, float mmake)
 {
     const uint32_t rf = r ? r->flags : 0;
@@ -124,7 +142,15 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
                 egain = e.energymake;
                 mmake = e.metalmake;
             } else if (e.energyuse < 0.0f) mmake = e.metalmake;
+            if ((d.flags & WQ_DF_ONOFF) && e.makesmetal > 0 && e.energyuse > 0.0f) {    /* THE SWITCH */
+                o->sw_e = e.energyuse;
+                o->sw_m = (float)e.makesmetal;
+            }
+        } else {                                    /* A MOBILE TYPE AT REST */
+            egain = e.energymake;
+            mmake = e.metalmake;
         }
+        egain -= e.cloak;                           /* THE CLOAK'S UPKEEP */
         o->cat = (uint8_t)category(&d, &e, r, egain, mmake);
         o->tech = (uint8_t)(r && r->tech > 0 ? (r->tech < 255 ? r->tech : 255) : 0);
         o->flags = (uint8_t)(((r ? (r->flags & TASIM_RF_MOBILE) != 0 : (d.flags & WQ_DF_MOVER) != 0) ? IMPAI_TF_MOBILE : 0) |

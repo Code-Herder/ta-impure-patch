@@ -232,6 +232,10 @@ typedef struct WQ_DEF_ECON {
     uint8_t  building;                /* a type with no move class: one that stands where it is built    */
     int16_t  minwater;                /* minwaterdepth                                                   */
     int16_t  radar, sonar;            /* radardistance and sonardistance, world px; 0 for none or below 0 */
+    float    cloak;                   /* the energy a pass a type that starts cloaked pays where it stands:
+                                         cloakcost (+0x1DA) with init_cloaked (+0x241 bit 4), which the
+                                         economy pass takes from the store of a cloaked unit every pass
+                                         (0x4017D9..0x40185E); 0 for a type that starts uncloaked            */
 } WQ_DEF_ECON;
 
 /* ---- what a seat sees (ImpAI: research/notes/modules/impai.md, What a seat knows) ---- */

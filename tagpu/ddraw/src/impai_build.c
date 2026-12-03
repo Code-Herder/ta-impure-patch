@@ -1834,6 +1834,104 @@ static int spot_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, const SNAP_PATCH* be
     return build_at(d, b, type, c.x, c.z, alt, com_reach);
 }
 
+/* THE VENT: a geothermal plant stands on a vent of the map (IMPAI_BRAIN_IN.vents, the scan's; impai_know.c,
+   THE VENTS), and a vent is open to the seat as a free patch is: no claim on its ground -- the census claims
+   a standing geothermal plant's footprint and a build head's --, no failure remembered there, on THE HELD
+   GROUND, no known ground threat at it. vent_px is its centre. */
+static void vent_px(const IMPAI_VENT* v, int* px, int* pz)
+{
+    *px = (2 * v->ax + v->fx) * 8;
+    *pz = (2 * v->az + v->fz) * 8;
+}
+
+static int vent_free(IMPAI_DEC* d, const IMPAI_VENT* v)
+{
+    IMPAI_RECT r;
+    int px, pz;
+    r.x0 = (int16_t)(v->ax - 1); r.z0 = (int16_t)(v->az - 1);
+    r.x1 = (int16_t)(v->ax + v->fx); r.z1 = (int16_t)(v->az + v->fz);
+    vent_px(v, &px, &pz);
+    return !impai_claimed(d, &r) && !impai_failed_in(d, &r) && patch_held(d, px, pz) && !threatened(d, px, pz);
+}
+
+/* the vent open to builder b nearest it: one its class reaches from where it stands, with no threat on the
+   way, within the commander's reach and safe distance for the commander; NULL for none. BOUND: IMPAI_VENTS. */
+static const IMPAI_VENT* vent_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const int32_t apos[3] = { (int32_t)((uint32_t)(in->st->ax * 16 + 8) << 16), 0,
+                              (int32_t)((uint32_t)(in->st->az * 16 + 8) << 16) };
+    const int commander = in->ti[b->type].cat == IMPAI_C_COMMANDER;
+    const IMPAI_VENT* best = NULL;
+    uint32_t best_d = 0;
+    unsigned i;
+    for (i = 0; in->vents && i < in->nvents && i < IMPAI_VENTS; i++) {
+        const IMPAI_VENT* v = &in->vents[i];
+        uint32_t dist;
+        int px, pz;
+        vent_px(v, &px, &pz);
+        if (!vent_free(d, v) || !reachable_block(d, b, px >> 5, pz >> 5)) continue;
+        if (commander && (impai_dist_px(apos, px, pz) > in->plan->comm_r || cmd_refused(d, b, px, pz))) continue;
+        dist = impai_dist_px(b->pos, px, pz);
+        if (best && dist >= best_d) continue;
+        if (route_threatened(d, b, px, pz)) continue;
+        best = v;
+        best_d = dist;
+    }
+    return best;
+}
+
+int impai_vent_for(IMPAI_DEC* d, const IMPAI_UNITREF* b) { return vent_pick(d, b) != NULL; }
+
+/* 1 when a vent is open to one of the seat's finished builders (the census's idle, helping and jobbed lists),
+   judged once a decision: the seat's energy ranking counts a geothermal plant only then (impai_econ.c, THE
+   VENT'S ENERGY), so a seat with no vent it can reach ranks its other energy as if it had no such plant.
+   BOUND: IMPAI_VENTS x 4 IMPAI_IDLE_CAP builders. */
+int impai_vent_open(IMPAI_DEC* d)
+{
+    int i;
+    if (d->vent_open) return d->vent_open > 0;
+    d->vent_open = -1;
+    for (i = 0; i < d->nidle && d->vent_open < 0; i++)
+        if (vent_pick(d, &d->idle[i])) d->vent_open = 1;
+    for (i = 0; i < d->nhelpers && d->vent_open < 0; i++)
+        if (vent_pick(d, &d->helpers[i])) d->vent_open = 1;
+    for (i = 0; i < d->njobbed && d->vent_open < 0; i++)
+        if (vent_pick(d, &d->jobbed[i])) d->vent_open = 1;
+    return d->vent_open > 0;
+}
+
+/* the geothermal plant `type` on b's nearest open vent: the snap places it over the vent (tasim_snap_site: the
+   nearest footprint whose G cells lie on the vent and whose site fits), the site test decides, and a vent
+   either refuses fails for fail_t, as a patch does (spot_build) */
+static int vent_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const IMPAI_VENT* v = vent_pick(d, b);
+    SNAP_CHOICE c;
+    int32_t seed[3];
+    int px, pz, alt = 0;
+    if (!v || d->snaps >= in->plan->snaps) return 0;
+    d->snaps++;
+    vent_px(v, &px, &pz);
+    seed[0] = (int32_t)((uint32_t)px << 16);
+    seed[1] = 0;
+    seed[2] = (int32_t)((uint32_t)pz << 16);
+    memset(&c, 0, sizeof c);
+    if (!tasim_snap_site(d->q, NULL, type, seed, seed, 4, 0, 0, &c, in->snap)) {
+        impai_fail_add(d, v->ax, v->az);
+        return 0;
+    }
+    if (impai_far_at(d, b, type, c.x, c.z)) return 0;
+    if (d->sites >= in->plan->site_tests) return 0;
+    d->sites++;
+    if (!d->q->ops->site_ok(d->q, type, c.x, c.z, 0, &alt)) {
+        impai_fail_add(d, v->ax, v->az);
+        return 0;
+    }
+    return build_at(d, b, type, c.x, c.z, alt, in->plan->comm_r + 128u);
+}
+
 /* 1 when a builder's job is a build of an extractor whose footprint meets r: THE UPGRADE under way there, or a
    new extractor. BOUND: the census's jobbed list. */
 int impai_mex_job_at(const IMPAI_DEC* d, const IMPAI_RECT* r)
@@ -2426,8 +2524,10 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
     return 0;
 }
 
+/* A building of the base ring; a geothermal plant goes to a vent instead (THE VENT) */
 int impai_build_ring(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type)
 {
+    if (type > 0 && type < (int)d->in->nti && d->in->ti[type].cat == IMPAI_C_GEO) return vent_build(d, b, type);
     return ring_build(d, b, type, NULL, NULL, 0, -1);
 }
 

@@ -1837,6 +1837,8 @@ static void impai_decide(int seat)
         in.spots = s_cluster[seat];
         in.nspots = s_seatst[seat].nclusters < IMPAI_CLUSTERS_HALF ? s_seatst[seat].nclusters : IMPAI_CLUSTERS_HALF;
         in.scanned = s_seatst[seat].scanned;
+        in.vents = s_seatst[seat].vents;
+        in.nvents = s_seatst[seat].nvents < IMPAI_VENTS ? s_seatst[seat].nvents : IMPAI_VENTS;
         in.reach = reach_view(&r) ? &r : NULL;
         impai_view_of(c.ta, (unsigned)seat, &v);
         in.view = &v;
