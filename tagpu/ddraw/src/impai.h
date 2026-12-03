@@ -1257,7 +1257,7 @@ int    impai_brain_due(unsigned gametime, unsigned seat, unsigned look);
 /* the scratch one decision takes: its census and lists, three build menus, the threat map's arrays, the way-out
    search's content map and blocker raster. At most IMPAI_BRAIN_SCRATCH_MAX, which impai_brain.c asserts at compile
    time, so a caller may hold it statically. */
-#define IMPAI_BRAIN_SCRATCH_MAX (768u * 1024u)
+#define IMPAI_BRAIN_SCRATCH_MAX (1024u * 1024u)
 size_t impai_brain_scratch_bytes(void);
 /* the decision's state at a level's start: no anchor, no failure, every job none */
 void   impai_brain_reset(IMPAI_BRAIN* st, IMPAI_JOB* job, unsigned njob);

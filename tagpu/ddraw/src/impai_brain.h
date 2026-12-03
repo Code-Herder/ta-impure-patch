@@ -461,6 +461,9 @@ typedef struct IMPAI_DEC {
     /* THE HELD GROUND (impai_build.c): each 256-px cell's steps from the seat's strength and from the enemy's,
        the walk's queue, IMPAI_GRID_MAX^2 each; held_built 1 judged at the decision's start, -1 no maps or no rows */
     uint8_t      *held_own, *held_foe;
+    /* THE REAR FIRST (impai_build.c, rear_band): each cell's steps from the anchor and from the enemies' bases
+       alone, the armies left out; judged with the held ground */
+    uint8_t      *rear_home, *rear_foe;
     uint16_t*     held_q;
     int           held_built;
     /* THE PATCH ANOTHER PLAYER BUILT ON (impai_build.c): bit k set when a building of another player's the seat's

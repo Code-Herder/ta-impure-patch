@@ -1582,6 +1582,15 @@ void impai_held_judge(IMPAI_DEC* d)
     n = held_sources(d, d->held_foe, 0, HELD_ARMY);
     n = held_bases(d, d->held_foe, n);
     held_walk(d, d->held_foe, n);
+    /* THE REAR FIRST's two walks, the armies left out */
+    memset(d->rear_home, HELD_FAR, (size_t)gw * gh);
+    n = 0;
+    if (st->ax != IMPAI_NO_ANCHOR)
+        held_source(d, d->rear_home, impai_cell_of_px((int64_t)st->ax * 16 + 8),
+                    impai_cell_of_px((int64_t)st->az * 16 + 8), &n);
+    held_walk(d, d->rear_home, n);
+    memset(d->rear_foe, HELD_FAR, (size_t)gw * gh);
+    held_walk(d, d->rear_foe, held_bases(d, d->rear_foe, 0));
     for (gz = 0; gz < gh; gz++)
         for (gx = 0; gx < gw; gx++) {
             const int own = d->held_own[gz * gw + gx], foe = d->held_foe[gz * gw + gx];
@@ -1615,6 +1624,29 @@ int impai_patch_open_to(IMPAI_DEC* d, unsigned mclass, int label, const IMPAI_ME
     return n;
 }
 
+/* THE REAR FIRST (the owner's word, 2026-12-02: "con units build the safest spots first, those away from the enemy
+   known location"): the band of the cell of (px, pz) -- 0, the rear: at least twice as many steps from the
+   enemies' bases (held_bases: their known structures, else the starts that can hold one) as from the anchor; 1, the
+   seat's half: at least as many; 2, past it -- the steps counted with the armies left out, so ground held only by
+   the seat's army standing forward is past the half, not the rear. 0 unjudged, off the grid, or with no anchor.
+   spot_pick takes the best patch of the lowest band that has one: a builder fills the rear before the half, and
+   the half before what lies past it, which it still takes once the safer ground is built. WHY: the held ground
+   counts the army as the seat's strength, so with the army pushed forward the builders took the patches nearest
+   them up to the enemy's base; in 12 rush v base games the seats built 0-28 extractors nearer the enemy's start
+   than their own, 211 of 922, 140 of them lost; with the bands 129 of 840, 95 lost (MEASURED 2026-12-02,
+   runs/engine-r10, runs/engine-rear1). THE COST, within the runs' noise: BASE's extractors alive at GameTime 27 000
+   were 16.3 against 20.4 (17.7 in an earlier run without the bands, runs/engine-r9); two bands (past the half only)
+   and a soft form (a patch past the half counted 1 536 px farther) measured the same, 15.5 and 16.7. */
+static int rear_band(const IMPAI_DEC* d, int px, int pz)
+{
+    const int64_t gx = impai_cell_of_px(px), gz = impai_cell_of_px(pz);
+    int h, f;
+    if (d->held_built <= 0 || gx < 0 || gz < 0 || gx >= d->maps.gw || gz >= d->maps.gh) return 0;
+    h = d->rear_home[gz * d->maps.gw + gx];
+    f = d->rear_foe[gz * d->maps.gw + gx];
+    return h == HELD_FAR || f >= 2 * h ? 0 : f >= h ? 1 : 2;
+}
+
 /* range: px from the anchor, -1 none; walk: the far patch's px from b, -1 for the best patch within range; held:
    THE HELD GROUND only; the best patch's extractor into *type when type is not NULL (-1 with mex NULL, 0 with no
    patch) */
@@ -1627,13 +1659,13 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
     const int commander = in->ti[b->type].cat == IMPAI_C_COMMANDER;
     const SNAP_PATCH* best = NULL;
     uint32_t best_d = 0;
-    int best_t = 0;
+    int best_t = 0, best_band = 0;
     unsigned i;
     for (i = 0; i < in->nspots; i++) {
         const SNAP_PATCH* p = &in->spots[i];
         const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
         uint32_t dist;
-        int t;
+        int t, band = 0;
         if (!p->cells || !patch_free(d, p)) continue;
         if (range >= 0 && impai_dist_px(apos, px, pz) > (uint32_t)range) continue;
         if (held && !patch_held(d, px, pz)) continue;
@@ -1649,16 +1681,20 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
             if (best && (dist > best_d || (dist == best_d && (p->az > best->az ||
                                                               (p->az == best->az && p->ax >= best->ax)))))
                 continue;
-        } else if (best) {
+        } else if (best && (band = rear_band(d, px, pz)) >= best_band) {
             const uint64_t mine = (uint64_t)p->cells * (4096u + (uint64_t)best_d);
             const uint64_t theirs = (uint64_t)best->cells * (4096u + (uint64_t)dist);
-            if (mine < theirs || (mine == theirs && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
+            if (band > best_band ||
+                mine < theirs || (mine == theirs && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
                 continue;
+        } else if (!best) {
+            band = rear_band(d, px, pz);
         }
         if (route_threatened(d, b, px, pz) || (commander && cmd_refused(d, b, px, pz))) continue;
         best = p;
         best_d = dist;
         best_t = t;
+        best_band = band;
     }
     if (type) *type = best_t;
     return best;
