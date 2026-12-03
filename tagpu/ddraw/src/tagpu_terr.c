@@ -55,6 +55,7 @@
 #include "tagpu_classicpp.h"
 #include "tagpu_glsl.h"
 #include "tagpu_terrown.h"
+#include "tagpu_tilespool.h"
 #include "tagpu_native.h"
 #include "tagpu_vk.h"       /* tagpu_vk_armed(): whether to pay for the mirrors */
 #include "tagpu_log.h"
@@ -125,6 +126,10 @@ static int s_mirrorWant;               /* the Vulkan lane asked for mirrors   */
    asks again, and no band is cut meanwhile. */
 static unsigned char* s_band;
 static int s_bandSaid;                 /* the refusal is said once            */
+/* ONE ATLAS ROW OF THE SPOOL'S TILES, TAGPU_TERR_ATLAS_COLS of them: the tail of
+   the band buffer's allocation, so it exists exactly when the band buffer does */
+static unsigned char* s_spoolRow;
+#define SPOOL_ROW_BYTES ((size_t)TAGPU_TERR_ATLAS_COLS * 1024u)
 /* THE CONSUMER'S ASK (tagpu_terr_atlas_want): the atlas serial and the first
    row of the next band; `s_wantRow` < 0 for none */
 static unsigned s_wantSerial;
@@ -259,7 +264,8 @@ int tagpu_terr_armed(unsigned frame_counter)
        fixed buffer is taken while a gap for it certainly exists. A refusal is
        said once with the address space beside it and asked again here. */
     if (s_mirrorWant && !s_band) {
-        s_band = (unsigned char*)malloc(TAGPU_TERR_BAND_BYTES);
+        s_band = (unsigned char*)malloc(TAGPU_TERR_BAND_BYTES + SPOOL_ROW_BYTES);
+        if (s_band) s_spoolRow = s_band + TAGPU_TERR_BAND_BYTES;
         if (!s_band && !s_bandSaid) {
             char b[160];
             s_bandSaid = 1;
@@ -327,6 +333,12 @@ static int    s_maxTex;
    fragment shader's alpha test is the per-cell flag. */
 static int    s_rgbState = 0;      /* 0 none, 1 request published, -1 failed  */
 static const unsigned char* s_setPix;   /* the current set's tile pixels     */
+/* OR THE MAP'S TILES ARE THE SPOOL'S (tagpu_tilespool.h): the engine's set holds
+   none, and this is the reference the atlas was laid out from, with its serial.
+   RENDER THREAD. Exactly one of s_setPix and s_spool is non-NULL once an atlas
+   is laid out. */
+static TAGPU_TILESPOOL* s_spool;
+static unsigned s_spoolSerial;
 /* the last gathered rect, in 32-px cells: the GLSL job restores the tiles
    under it first (renderers.md 4c Q6), so it starts one frame after the atlas */
 static int    s_rectTx0, s_rectTy0, s_rectCols, s_rectRows, s_rectValid;
@@ -859,18 +871,38 @@ static unsigned set_block_bytes(const void* set)
     return n;
 }
 
+/* The spool's tiles [first, first + n) into `dst`, n <= TAGPU_TERR_ATLAS_COLS; a
+   read that fails leaves zeros, which the atlas then shows, and is said once a
+   spool. RENDER THREAD. */
+static void spool_tiles(int first, int n, unsigned char* dst)
+{
+    static unsigned s_badSaid;
+    if (tagpu_tilespool_read(s_spool, first, n, dst) || s_badSaid == s_spoolSerial) return;
+    s_badSaid = s_spoolSerial;
+    flog("terr: a read of the tile spool failed - those tiles show as index 0");
+}
+
+/* The spool LoadTNTFile filled for this map, when the engine's set holds no tiles:
+   1 with `*sp` a reference the caller keeps or drops, 0 for none. */
+static int spool_current(TAGPU_TILESPOOL** sp, unsigned* serial)
+{
+    *sp = tagpu_tilespool_take(serial);
+    return *sp != NULL;
+}
+
 static int ensure_atlas(const char* ta, unsigned level)
 {
     const int* set = *(const int* const*)(ta + OFF_TILESET);
     const unsigned char* pix;
-    unsigned bytes;
+    TAGPU_TILESPOOL* sp = NULL;
+    unsigned bytes, spSerial = 0, laidSerial;
     int count, cols, pageRows, pages, w, rows, h, cells, j;
     char b[192];
 
     if (!ptr_ok(set) || IsBadReadPtr((void*)set, 8)) return 0;
     count = set[0];
     pix = (const unsigned char*)(size_t)(unsigned)set[1];
-    if (count <= 0 || count > MAX_TILES) return 0;
+    if (count < 0 || count > MAX_TILES) return 0;
     /* THE BOUND EVERY PIXEL READ RESTS ON, asked every frame before the
        identity test: the pixels start 8 bytes into the set's own block
        (below) and `count` tiles of them end inside it. So `terr_band`, which
@@ -881,6 +913,17 @@ static int ensure_atlas(const char* ta, unsigned level)
        whatever the block held before. */
     bytes = set_block_bytes(set);
     if (bytes < 8 || (unsigned)count > (bytes - 8) / TILE_BYTES) return 0;
+    /* A SET OF NO TILES IS A MAP WHOSE TILES ARE THE SPOOL'S: LoadTNTFile was
+       replaced (tagpu_terrown.c, THE TILE SPOOL) and published this map's spool
+       before LoadMap made the set, or published none -- a map whose tiles stay
+       the engine's never has a set of no tiles unless its file counts none, and
+       then no spool stands. Every tile index this atlas reads is then under the
+       spool's own count, and every read is of the spool's own section. */
+    if (count == 0) {
+        if (!s_spoolRow || !spool_current(&sp, &spSerial)) return 0;
+        count = tagpu_tilespool_count(sp);
+        if (count <= 0 || count > MAX_TILES) { tagpu_tilespool_drop(sp); return 0; }
+    }
     /* THE LAYOUT IS THE DEVICE'S, decided before any tile is read: as many
        columns as `s_maxTex` allows, at most 256, and pages of as many rows
        (tagpu_terr.h). It refuses only a limit under Vulkan's floor, which no
@@ -889,6 +932,7 @@ static int ensure_atlas(const char* ta, unsigned level)
        reaches the screen. The refusal is arithmetic, so it costs nothing a
        frame. */
     if (!tagpu_terr_atlas_layout(count, s_maxTex, &cols, &pageRows, &pages)) {
+        tagpu_tilespool_drop(sp);
         if (s_fitBadN != count || s_fitBadDim != s_maxTex) {
             s_fitBadN = count; s_fitBadDim = s_maxTex;
             _snprintf(b, sizeof b, "terr: a 2D image limit of %d is under Vulkan's floor of %d - "
@@ -903,14 +947,28 @@ static int ensure_atlas(const char* ta, unsigned level)
        (0x483B7D/0x483B80), DISASSEMBLED. A set whose second word is anything
        else is one LoadMap has stored the pointer of (0x483B68) and not yet
        filled in (0x483B80): refused until it is. */
-    if (pix != (const unsigned char*)set + 8) return 0;
+    if (pix != (const unsigned char*)set + 8) { tagpu_tilespool_drop(sp); return 0; }
+    /* in the spool's case the pixels are not the set's */
+    if (sp) pix = NULL;
     /* the identity test before the probe, which walks megabytes of tile art;
        the probe is a sanity filter, the bound above is the argument */
     if (s_atlasBuilt && s_atlasLevel == level && s_setPtr == (const void*)set &&
-        s_setCount == count && s_setPix == pix && s_atlasCols == cols &&
-        s_atlasPageH == pageRows * CELL_PITCH)
+        s_setCount == count && s_setPix == pix && s_spoolSerial == spSerial &&
+        s_atlasCols == cols && s_atlasPageH == pageRows * CELL_PITCH) {
+        tagpu_tilespool_drop(sp);
         return 1;
-    if (!ptr_ok(pix) || IsBadReadPtr((void*)pix, (SIZE_T)count * TILE_BYTES)) return 0;
+    }
+    if (!sp && (!ptr_ok(pix) || IsBadReadPtr((void*)pix, (SIZE_T)count * TILE_BYTES))) return 0;
+    /* THE SPOOL THE ATLAS IS CUT FROM is held from here until another layout:
+       the reference keeps its section alive whatever the loader publishes */
+    if (s_spool != sp) {
+        tagpu_tilespool_drop(s_spool);
+        s_spool = sp;
+    } else {
+        tagpu_tilespool_drop(sp);
+    }
+    laidSerial = s_spoolSerial;
+    s_spoolSerial = spSerial;
 
     /* EVERY TILE FITS: `w` and a page's height are both at most `s_maxTex`,
        and the tall atlas is at most `pages` of them (tagpu_terr.h) */
@@ -925,8 +983,9 @@ static int ensure_atlas(const char* ta, unsigned level)
     for (j = 0; j < TAGPU_TERR_SAMPLES; j++) {
         const int c = (int)((long long)j * cells / TAGPU_TERR_SAMPLES);
         unsigned char* d = s_samples + (size_t)j * TILE_BYTES;
-        if (c < count) memcpy(d, pix + (size_t)c * TILE_BYTES, TILE_BYTES);
-        else memset(d, 0, TILE_BYTES);
+        if (c >= count) memset(d, 0, TILE_BYTES);
+        else if (s_spool) spool_tiles(c, 1, d);
+        else memcpy(d, pix + (size_t)c * TILE_BYTES, TILE_BYTES);
     }
     s_sampleCells = cells;
 
@@ -936,7 +995,8 @@ static int ensure_atlas(const char* ta, unsigned level)
        the same map, and the restore's frames and neighbourhoods are
        rectangles in the old one, so it is dropped too. */
     if (s_atlasLevel != level || s_setPtr != (const void*)set || s_setCount != count ||
-        s_setPix != pix || s_atlasCols != cols || s_atlasPageH != pageRows * CELL_PITCH) {
+        s_setPix != pix || laidSerial != spSerial || s_atlasCols != cols ||
+        s_atlasPageH != pageRows * CELL_PITCH) {
         s_rgbState = 0;
         rlist_drop();
     }
@@ -951,9 +1011,10 @@ static int ensure_atlas(const char* ta, unsigned level)
        serial it was filled for, and a band is cut only for the serial asked */
     if (++s_atlasSerial == 0) s_atlasSerial = 1;
     _snprintf(b, sizeof b, "terr: atlas laid out %dx%d for %d tiles, %d page(s) of %d rows, "
-                           "%d band(s) of %d rows (set=%p pix=%p, %d KB)", w, h, count, pages,
+                           "%d band(s) of %d rows (set=%p pix=%p%s, %d KB)", w, h, count, pages,
               pageRows, (rows + TAGPU_TERR_BAND_ROWS - 1) / TAGPU_TERR_BAND_ROWS,
-              TAGPU_TERR_BAND_ROWS, (void*)set, (void*)pix, (count * TILE_BYTES) >> 10);
+              TAGPU_TERR_BAND_ROWS, (void*)set, (void*)pix, s_spool ? " spool" : "",
+              (count * TILE_BYTES) >> 10);
     flog(b);
     return 1;
 }
@@ -967,16 +1028,21 @@ static int terr_band(int row, int n)
 {
     const int rows = s_atlasCols > 0 ? s_atlasH / CELL_PITCH : 0;
     int r, c;
-    if (!s_band || !s_setPix || row < 0 || row >= rows) return 0;
+    if (!s_band || (!s_setPix && !s_spool) || row < 0 || row >= rows) return 0;
     if (n > TAGPU_TERR_BAND_ROWS) n = TAGPU_TERR_BAND_ROWS;
     if (n > rows - row) n = rows - row;
     for (r = 0; r < n; r++) {
         unsigned char* line = s_band + (size_t)r * CELL_PITCH * s_atlasW;
+        const int t0 = (row + r) * s_atlasCols;
+        /* a row's tiles are consecutive in the spool: one read a row */
+        if (s_spool && t0 < s_atlasN)
+            spool_tiles(t0, s_atlasN - t0 < s_atlasCols ? s_atlasN - t0 : s_atlasCols, s_spoolRow);
         for (c = 0; c < s_atlasCols; c++) {
-            const int t = (row + r) * s_atlasCols + c;
+            const int t = t0 + c;
             unsigned char* cell = line + (size_t)c * CELL_PITCH;
             if (t < s_atlasN) {
-                cut_tile(cell, s_atlasW, s_setPix + (size_t)t * TILE_BYTES);
+                cut_tile(cell, s_atlasW, s_spool ? s_spoolRow + (size_t)c * TILE_BYTES
+                                                 : s_setPix + (size_t)t * TILE_BYTES);
             } else {
                 int y;
                 for (y = 0; y < CELL_PITCH; y++)
@@ -1233,6 +1299,7 @@ static int restore_publish(const char* ta)
     const unsigned char* art = tagpu_pal_engine();
     int n = s_atlasN, i;
     int* order;
+    int* wrap;
     TAGPU_RGLSL_FRAME* frames;
     /* A REQUEST FOR NOTHING IS NOT A REQUEST. `malloc(0)` may hand back a
        non-NULL pointer, and `restored` below is keyed on `s_rFrames` being
@@ -1244,7 +1311,23 @@ static int restore_publish(const char* ta)
     if (n < 1) return 0;
     order = restore_order(ta, n);
     frames = (TAGPU_RGLSL_FRAME*)malloc((size_t)n * sizeof *frames);
-    if (!order || !frames) { free(order); free(frames); flog("terr: restore order alloc failed"); return 0; }
+    wrap = (int*)calloc((size_t)n, sizeof *wrap);
+    if (!order || !frames || !wrap) {
+        free(order); free(frames); free(wrap);
+        flog("terr: restore order alloc failed");
+        return 0;
+    }
+    /* EVERY TILE'S TILEABILITY, in tile order: the spool is read a row of tiles
+       at a time, the engine's set in place */
+    for (i = 0; art && i < n; i += TAGPU_TERR_ATLAS_COLS) {
+        const int k = n - i < TAGPU_TERR_ATLAS_COLS ? n - i : TAGPU_TERR_ATLAS_COLS;
+        const unsigned char* px = s_setPix ? s_setPix + (size_t)i * TILE_BYTES : s_spoolRow;
+        int j;
+        if (!s_setPix) spool_tiles(i, k, s_spoolRow);
+        for (j = 0; j < k; j++)
+            wrap[i + j] = tagpu_rglsl_tileable(px + (size_t)j * TILE_BYTES, TILE_PX, TILE_PX,
+                                               art, -1);
+    }
     for (i = 0; i < n; i++) {
         int t = order[i];
         TAGPU_RGLSL_FRAME* f = &frames[i];
@@ -1252,9 +1335,10 @@ static int restore_publish(const char* ta)
         f->ay = f->dy = (t / s_atlasCols) * CELL_PITCH + CELL_BORDER;
         f->w = f->h = TILE_PX; f->border = CELL_BORDER; f->key = -1;   /* tiles are opaque */
         f->padR = f->padB = 0;                                          /* no alignment slack */
-        f->wrap = art ? tagpu_rglsl_tileable(s_setPix + (size_t)t * TILE_BYTES, TILE_PX, TILE_PX, art, -1) : 0;
+        f->wrap = wrap[t];
     }
     free(order);
+    free(wrap);
     /* THE LIST IS THE HAND-OVER, so it is retained rather than freed and the
        serial is bumped by the drop -- a DROP IS NEWS, it is how a consumer
        learns the atlas it was painting is not this map's. Ownership stays
@@ -1287,7 +1371,7 @@ static void restore_step(const char* ta)
        the arm above takes there is no painter on this lane and the terrain
        draws its base atlas */
     if (!s_rvkWant) return;
-    if (!tagpu_classicpp_assets() || !s_atlasBuilt || !s_setPix) return;
+    if (!tagpu_classicpp_assets() || !s_atlasBuilt || (!s_setPix && !s_spool)) return;
     if (s_rgbState != 0) return;
     if (!s_rectValid) return;              /* the order wants a viewport: next frame */
     if (!tagpu_pal_engine()) return;       /* ...and the engine's table: next frame  */

@@ -667,9 +667,20 @@ static void terrain_window_draw(const char* ta, const unsigned int* regs, const 
 /* 1: stock is right for this window (see above) and the stock pass runs. 0: it was
    drawn here and the pass returns. The tile map's own dimensions come from the
    words LoadMap sized it with, and the stock path is taken only where the pass's
-   stride agrees with them, so the bound does not rest on main+0x14233 alone. */
+   stride agrees with them, so the bound does not rest on main+0x14233 alone.
+   A TILE SET OF NO TILES NEVER REACHES THE STOCK BODY. On Vulkan the map's tiles
+   can be ours and not the engine's: LoadMap is then handed a file whose header
+   counts none, and makes a set of 8 bytes, count 0 (tagpu_terrown.c, the tile
+   spool). The stock body reads `pix + id*1024` for every cell with no compare
+   against the count, so a set without its pixels is drawn here, where every id
+   is under the count and none is -- the viewport's fill and nothing else. Every
+   path to the body's five reads (0x4840E7, 0x484127, 0x4841FF, 0x48423F,
+   0x484355) passes this stub: no branch from outside 0x483FA0..0x4843B6 lands
+   past 0x484057, and the only ones before it are 0x484048 and 0x484050, which
+   land on 0x48404E and here [rel8/rel32 scan of .text, DISASSEMBLED]. */
 static int __cdecl terrain_window_on_map(const unsigned int* regs)
 {
+    const unsigned int* tset;
     const int* f = (const int*)(regs + 8);
     const char* ta = (const char*)(size_t)regs[TPR_ECX];
     int stride = *(const int*)(ta + TP_PLOT_C) / 2;
@@ -679,9 +690,10 @@ static int __cdecl terrain_window_on_map(const unsigned int* regs)
     int col0 = f[TPF_COL0], row0 = f[TPF_ROW0];
     int ncols = f[TPF_NCOLS], nrows = f[TPF_NROWS];
 
+    tset = *(const unsigned int* const*)(ta + TP_TILE_SET);
     if (tilesW <= 0 || tilesH <= 0) {
         tilesW = tilesH = 0;             /* no map to read: the fill alone */
-    } else if (stride == tilesW && sx >= 0 && sy >= 0 &&
+    } else if (ptr_sane(tset) && tset[0] != 0 && stride == tilesW && sx >= 0 && sy >= 0 &&
                col0 >= 0 && ncols > 0 && ncols <= tilesW - col0 &&
                row0 >= 0 && nrows > 0 && nrows <= tilesH - row0) {
         return 1;
@@ -689,6 +701,13 @@ static int __cdecl terrain_window_on_map(const unsigned int* regs)
     terrain_window_draw(ta, regs, f, tilesW, tilesH);
     return 0;
 }
+
+/* 1 once the 0x484057 stub is landed: the precondition of a tile set with no tiles
+   (tagpu_patches_terrain_window_armed) */
+static int s_terrWindow;
+SIM_VAR(s_terrWindow, SIM_INSTALL);
+
+int tagpu_patches_terrain_window_armed(void) { return s_terrWindow; }
 
 /* CLASS: local. A draw, and a fault where stock reads off the tile map. */
 static int fix_terrain_window(void)
@@ -718,6 +737,7 @@ static int fix_terrain_window(void)
         tagpu_detour_stub_free(s);
         return FIX_PROTECT;
     }
+    s_terrWindow = 1;
     return FIX_ARMED;
 }
 

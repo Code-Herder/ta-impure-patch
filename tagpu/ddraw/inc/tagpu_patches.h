@@ -90,6 +90,10 @@ unsigned tagpu_pevt_copy(struct TAGPU_PEVT* dst, unsigned max, int l, int t, int
    *base on, the newest `max`: answers how many, *need how many they reach (tagpu_pevt.h
    TAGPU_PEVT_WIND) */
 unsigned tagpu_pevt_wind(int* dst, unsigned max, unsigned* base, unsigned* need);
+/* 1 once the terrain window bound at 0x484057 is landed, decided at attach: every path into the
+   stock terrain body then passes it, and it never hands that body a tile set of no tiles -- the
+   precondition of LoadMap being given a map whose tiles are ours (tagpu_terrown.h) */
+int tagpu_patches_terrain_window_armed(void);
 void tagpu_patches_restore_begin(void);
 unsigned int tagpu_patches_restored(void);
 

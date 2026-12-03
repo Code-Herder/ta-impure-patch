@@ -24,6 +24,10 @@
    then; the skip follows tagpu_terr.on live, so an engine-vs-ours A/B is a
    file flip with no relaunch. */
 void tagpu_terrown_init(void);
+/* On a Vulkan launch whose terrain window bound 0x484057 is installed, LoadTNTFile 0x429660 is
+   replaced: a map's tiles go to the tile spool (tagpu_tilespool.h) and the engine's tile set
+   holds none (tagpu_terrown.c, THE TILE SPOOL). Once, at attach, after tagpu_apply_patches. */
+void tagpu_terrown_tiles_init(void);
 void tagpu_terrown_flush(unsigned int frame_counter);
 void tagpu_terrown_set_skip(int on);
 void tagpu_terrown_beat(unsigned int frame_counter);   /* "we drew this frame" */
