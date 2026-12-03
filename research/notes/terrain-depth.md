@@ -757,7 +757,12 @@ MEASURED 2026-12-02 on the reference setup (Wine, 6P Wild Hunt under the play de
 build the low 2 GB 76.6 MB less mapped and its largest free block 75.7 MB larger; five camera views
 from corner to corner pixel-identical in terrain, one page and five; three window resizes, three
 swapchain rebuilds and no fill; a refused pass one fill; the chain oracle `cpu-differ=0
-gpu-differ=0` after each and after a map change. The engine's own copy of the
+gpu-differ=0` after each and after a map change. Native Windows (MEASURED 2026-12-03, the AMD R9
+200 test card, the compat row `tazero-wildhunt` and a window-event run): the same 255 rows in 16
+bands over 17 frames; minimize/restore, deactivation, a windowed toggle, resizes and a drag with
+no fill (that driver rebuilds no swapchain for them, so the kept-atlas path is Wine's evidence
+alone); the lane restarted by an acquire timeout filled again from row 0, and the chain oracle
+read 0 throughout. The engine's own copy of the
 tile set (66.6 MB on Wild Hunt) stays: it is what the bands are cut from, every time the image is
 lost. **There is no fallback to
 the engine's terrain on Vulkan**: the Vulkan renderer never presents the engine's 8bpp frame, so a
