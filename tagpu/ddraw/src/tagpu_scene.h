@@ -157,6 +157,7 @@
 
 /* ---- 2. the hand-over sources: the wiki's producer, not the game's gathers ---------------- */
 #define tagpu_terr_handover             tagpu_wikiworld_terr_handover
+#define tagpu_terr_atlas_want           tagpu_wikiworld_terr_atlas_want
 #define tagpu_feat_handover             tagpu_wikiworld_feat_handover
 #define tagpu_feat_atlas_hand           tagpu_wikiworld_feat_atlas_hand
 #define tagpu_feat_atlas_owed           tagpu_wikiworld_feat_atlas_owed

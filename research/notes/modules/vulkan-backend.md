@@ -727,9 +727,9 @@ atlas.
 
 **What a refusal logs.** The unit pass names the request that was refused — `vk: unit: the refused
 request: <call> of N KB answered R`, or that it was no buffer's — and the lane logs the address
-space as `VirtualQuery` tells it, at bring-up and at each refusal (`va_map_log`): `vk: VA map
+space as `VirtualQuery` tells it, at bring-up and at each refusal (`tagpu_vk_va_map_log`): `vk: VA map
 <when>: of … MB, free … MB in N block(s), reserved and uncommitted …, committed … private + …
-mapped + … of images`, then the largest free blocks and the largest reserved runs by base. Read
+mapped + … of loaded modules`, then the largest free blocks and the largest reserved runs by base. Read
 the request first: a refusal with free space left is a different fault from one with none. The
 first refusal met in a ten-seat battle was one staging buffer of 1.04 GB, a request no 32-bit
 process grants, not a full address space ([units](units.html), *Vertex streams*). **On Wine the

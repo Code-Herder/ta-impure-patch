@@ -1109,8 +1109,10 @@ static void va_log(const char* when)
 /* The address space as VirtualQuery tells it, when a pass is refused: how much is free and in
    what pieces, how much is reserved with nothing committed in it, and the largest reserved
    runs by where they start. A refusal with free space left is a different fault from one with
-   none, and "reserved" is where the space of a process that commits little has gone. */
-static void va_map_log(const char* when)
+   none, and "reserved" is where the space of a process that commits little has gone. MEM_IMAGE
+   is the exe and every DLL mapped into the process -- the driver's above all -- not a GPU
+   image: device memory takes no address space until it is mapped. */
+void tagpu_vk_va_map_log(const char* when)
 {
     enum { TOP = 6 };
     MEMORY_BASIC_INFORMATION mbi;
@@ -1156,7 +1158,7 @@ static void va_map_log(const char* when)
         n += _snprintf(rb + n, sizeof rb - n, " %.1f@%08X", (double)rsz[i] / 1048576.0, (unsigned)rat[i]);
     rb[n < (int)sizeof rb ? n : (int)sizeof rb - 1] = 0;
     vklog("VA map %s: of %.0f MB, free %.1f MB in %u block(s), reserved and uncommitted %.1f MB, "
-          "committed %.1f MB private + %.1f MB mapped + %.1f MB of images",
+          "committed %.1f MB private + %.1f MB mapped + %.1f MB of loaded modules",
           when, (double)(SIZE_T)si.lpMaximumApplicationAddress / 1048576.0,
           (double)freetotal / 1048576.0, nfree, (double)reserved / 1048576.0,
           (double)priv / 1048576.0, (double)mapped / 1048576.0, (double)image / 1048576.0);
@@ -2643,7 +2645,7 @@ static DWORD WINAPI up_worker(LPVOID arg)
     s_pass.log = passlog;
 
     va_log("with Vulkan up");
-    va_map_log("with Vulkan up");
+    tagpu_vk_va_map_log("with Vulkan up");
     /* ONE HANDLE: there is one window and it is the game's. */
     vklog("up in %lu ms on \"%s\" (row %d), the game window %p, %ux%u, vsync %d "
           "- the surface is on the game window",
@@ -2824,7 +2826,7 @@ static int vk_present(void)
         tagpu_vk_feat_down_owed()) {
         vklog("a pass the picture cannot do without was refused its resources - "
               "the lane comes down and back");
-        va_map_log("at the refusal");
+        tagpu_vk_va_map_log("at the refusal");
         s_lostLike = LL_ASK;
         return -2;
     }

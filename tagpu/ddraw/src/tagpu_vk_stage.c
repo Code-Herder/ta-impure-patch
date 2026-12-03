@@ -766,6 +766,16 @@ int tagpu_vk_stage_copy_layer(const TAGPU_VKPASS* d, VkCommandBuffer cb,
     return upload(d, cb, st, img, layer, had, 0, 0, w, h, bpp, fill_copy, &c, 0);
 }
 
+int tagpu_vk_stage_copy_rows(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                             TAGPU_VKSTAGE* st, VkImage img, int layer, int had,
+                             const unsigned char* src, int pitch, int y, int w, int h, int bpp)
+{
+    COPY c;
+    if (!src || layer < 0 || y < 0) return 0;
+    c.src = src; c.pitch = pitch; c.rowBytes = w * bpp;
+    return upload(d, cb, st, img, layer, had, 0, y, w, h, bpp, fill_copy, &c, 0);
+}
+
 int tagpu_vk_stage_copy(const TAGPU_VKPASS* d, VkCommandBuffer cb,
                         TAGPU_VKSTAGE* st, VkImage img, int had,
                         const unsigned char* src, int pitch, int w, int h, int bpp)
