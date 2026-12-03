@@ -3066,14 +3066,17 @@ static int scout_due(const IMPAI_DEC* d, const float* share, const int32_t* type
 /* THE RUSH (the RUSH style, impai.h THE PLAN): until the plan's rush_t an idle factory makes the RUSH'S TYPE ahead of
    the table's buy, in the classes it may take -- so the first plant's products are the raids' (impai_mil.c, THE
    RUSH'S RAIDS) --, and the governor queues its first constructor only after rush_first army units (gov_cons).
-   THE RUSH'S TYPE: the raider class (IMPAI_K_LRAIDER: a Flash, an Instigator), whose health outlasts the first
-   towers; on a large map -- the nearest foe start past rush_scout_px of the anchor -- the seat's first rush_scouts
-   army units are the armed scout class (IMPAI_K_LSCOUT: a Jeffy, a Weasel), which crosses it first and finds the
-   extractors before the raiders arrive. Of the class, the fastest armed type on the factory's menu, ties to the
-   lower value, then the lower type; with no type of the scout class the raider's. With no start known the map
-   counts as small. 0 for none, and 0 for every style but RUSH or past rush_t, so the buy is the table's as before.
+   THE RUSH'S TYPE: THE RAIDER'S PICK (impai_tinfo.c) of the factory's menu types of the raider, scout and assault
+   classes it may take that hit the dry ground -- faster than THE LINE'S SPEED, then the strongest on the ground for
+   its cost -- whatever class the classifier gave it: a Flash, an Instigator on retail, a Peewee on Escalation's
+   kbot lab, whose health outlasts the first towers; on a large map -- the nearest foe start past rush_scout_px of
+   the anchor -- the seat's first rush_scouts army units are the armed scout class (IMPAI_K_LSCOUT: a Jeffy, a
+   Weasel), the fastest on the menu, ties to the lower value, then the lower type, which crosses it first and
+   finds the extractors before the raiders arrive; with no type of the scout class the raider's pick. With no
+   start known the map counts as small. 0 for none, and 0 for every style but RUSH or past rush_t, so the buy is
+   the table's as before.
    THE PRODS' STOCK: past the rush -- or from the start in a style with no rush_t -- a row with prod_stock makes the
-   raider class's type while the seat's raiders, finished, building and queued (kspent), are worth less than
+   raider's pick while the seat's units of its class, finished, building and queued (kspent), are worth less than
    prod_stock of it, so THE PRODS (impai_mil.c) always have raiders to send; no scout class then.
    WHY THE RAIDER FIRST: MEASURED 2026-11-23 in the coarse simulator's early judge (Comet Catcher, Painted Desert,
    Wretched Ridges, Full Moon; 8 seeds, both orders), the Flash rush beat base ImpAI by +0.172 of value share at
@@ -3103,24 +3106,35 @@ static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
     const int rush = plan->rush_t && d->now < plan->rush_t;
     const int64_t d2 = rush && d->gov_a < plan->rush_scouts ? foe_start_d2(d) : -1;
     const int scout = d2 > (int64_t)plan->rush_scout_px * plan->rush_scout_px;
-    int pass, t = -1;
+    const uint32_t raiders = ((1u << IMPAI_K_LRAIDER) | (1u << IMPAI_K_LSCOUT) | (1u << IMPAI_K_LASSAULT)) & eligible;
+    uint16_t cand[IMPAI_MENU_MAX];
+    int t = -1, n = 0;
     uint32_t i;
     if (!rush && !plan->prod_stock) return 0;
-    for (pass = scout ? 0 : 1; pass < 2 && t < 0; pass++) {
-        const unsigned k = pass ? IMPAI_K_LRAIDER : IMPAI_K_LSCOUT;
-        if (!(eligible >> k & 1u)) continue;
+    if (scout && (eligible >> IMPAI_K_LSCOUT & 1u))
         for (i = 0; i < m->n; i++) {
             const unsigned u = m->t[i].type;
             WQ_DEF a, b;
-            if (m->t[i].klass != k || u >= d->in->nti || !impai_type_hits(&d->in->ti[u]) || !d->q->ops->def(d->q, (int)u, &a))
+            if (m->t[i].klass != IMPAI_K_LSCOUT || u >= d->in->nti || !impai_type_hits(&d->in->ti[u]) ||
+                !d->q->ops->def(d->q, (int)u, &a))
                 continue;
             if (t < 0 || !d->q->ops->def(d->q, t, &b) || a.speed > b.speed ||
                 (a.speed == b.speed && (m->t[i].value < d->in->ti[t].value ||
                                         (m->t[i].value == d->in->ti[t].value && (int)u < t))))
                 t = (int)u;
         }
+    if (t < 0) {
+        for (i = 0; i < m->n && n < IMPAI_MENU_MAX; i++)
+            if ((raiders >> m->t[i].klass & 1u) && m->t[i].type < d->in->nti &&
+                (impai_type_hits(&d->in->ti[m->t[i].type]) & (1u << IMPAI_TG_DRY)))
+                cand[n++] = m->t[i].type;
+        if (!d->line_read) {
+            d->line_speed = impai_line_speed(d->q, d->in->ti, d->in->nti);
+            d->line_read = 1;
+        }
+        t = impai_raider_pick(d->q, d->in->ti, d->in->nti, cand, n, d->line_speed);
     }
-    if (!rush && t > 0 && !(d->kspent[IMPAI_K_LRAIDER] < (float)plan->prod_stock * d->in->ti[t].value)) return 0;
+    if (!rush && t > 0 && !(d->kspent[d->in->ti[t].klass] < (float)plan->prod_stock * d->in->ti[t].value)) return 0;
     return t > 0 ? t : 0;
 }
 

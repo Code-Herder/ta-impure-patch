@@ -4,6 +4,7 @@
    operation rounded once on SSE2 (the Makefile's rule for impai_*.c). The build tech and the army types' values
    (THE VALUES, from the fight predictor). And the lookups of the build menus' table (impai.h, IMPAI_BMENU): the
    seat's menu and the classifier's build options, its union over the sides. */
+#include <math.h>
 #include <string.h>
 #include "impai.h"
 #include "tagpu_simreg.h"
@@ -179,6 +180,69 @@ void impai_tinfo_attack(const TASIM_ROLE_IN* in, IMPAI_TINFO* t)
     }
     if (r > 255u) t->dgun_range = t->dgun_e = 0;
     else t->dgun_r = (uint8_t)r;
+}
+
+/* THE GROUND STRENGTH, what a type is worth in a ground fight for its cost: sqrt(dps_ground x maxdamage) / value
+   -- the square law's fighting strength of a unit (its damage times what it takes to kill it), per metal and
+   energy (value, TASIM_ROLES_R) -- read from what the type does, the classifier's damage on the ground and the
+   def's health, never from its role. WHY: Escalation's classifier output calls the Jethro, a missile kbot that
+   hits aircraft for 83 and the ground for 31, a raider, and the Peewee, its fastest kbot and the most damage
+   per metal of its lab, a scout, so the rush built Jethros and Warriors. MEASURED 2026-12-02 over `tasim_run
+   roles`: x 1000, retail ARMPW 346, ARMFLASH 293, CORAK 264, CORGATOR 248, ARMJETH 96; Escalation ARMPW 386,
+   ARMWAR 320, ARMFLASH 295, ARMJETH 99. */
+void impai_tinfo_fight(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* out, IMPAI_TINFO* t)
+{
+    const double s = out->dps_ground > 0.0 && out->value > 0.0
+                         ? sqrt(out->dps_ground * (double)in->maxdamage) / out->value * 1000.0 : 0.0;
+    t->gstr = (uint16_t)(s >= 65535.0 ? 65535u : s > 0.0 ? (unsigned)s : 0u);
+}
+
+int32_t impai_line_speed(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti)
+{
+    const unsigned line = (1u << IMPAI_K_LRAIDER) | (1u << IMPAI_K_LASSAULT) | (1u << IMPAI_K_LARTY);
+    int64_t sum = 0;
+    int n = 0, t;
+    const int m = q->ops->ndefs(q) < (int)nti ? q->ops->ndefs(q) : (int)nti;
+    for (t = 1; t < m; t++) {
+        WQ_DEF a;
+        if (ti[t].klass >= IMPAI_KS || !(line >> ti[t].klass & 1u) || !ti[t].gstr || !q->ops->def(q, t, &a) ||
+            a.speed <= 0)
+            continue;
+        sum += a.speed;
+        n++;
+    }
+    return n ? (int32_t)(sum / n) : 0;
+}
+
+/* THE RAIDER'S PICK (impai.h). The raids go round the enemy's line and its towers to the economy behind them
+   (impai_mil.c, THE RAID'S WAY), so a raider has to be faster than the line that would catch it, and then the
+   strongest for its cost; with nothing faster the fastest is what the seat has. Retail picks as the classes did
+   (the Flash on ARM's vehicle plant, the Instigator on CORE's, the AK on CORE's kbot lab); on Escalation's kbot
+   lab the Peewee, not the Jethro. MEASURED 2026-12-02, Escalation, Painted Desert, rush ARM against base CORE to
+   GameTime 36 000 (runs/engine-esc1 -> engine-esc2): ARM built 42 Peewees and no Jethro against 16 Jethros, and
+   killed 24 of CORE's extractors, the first at 5 905, against 11, the first at 8 120; on retail, 12 rush v base
+   games, the armies' types and the economies as before within the games' spread (runs/engine-raid1). */
+int impai_raider_pick(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti, const uint16_t* types, int n, int32_t line)
+{
+    int i, best = -1, fast = 0;
+    int32_t best_speed = 0;
+    for (i = 0; i < n; i++) {
+        const unsigned u = types[i];
+        WQ_DEF a;
+        int quick, better;
+        if (u >= nti || !ti[u].gstr || !q->ops->def(q, (int)u, &a) || a.speed <= 0) continue;
+        quick = a.speed > line;
+        if (best < 0) better = 1;
+        else if (quick != fast) better = quick;
+        else if (quick && ti[u].gstr != ti[best].gstr) better = ti[u].gstr > ti[best].gstr;
+        else if (!quick && a.speed != best_speed) better = a.speed > best_speed;
+        else better = ti[u].value < ti[best].value || (ti[u].value == ti[best].value && (int)u < best);
+        if (!better) continue;
+        best = (int)u;
+        best_speed = a.speed;
+        fast = quick;
+    }
+    return best;
 }
 
 void impai_tinfo_count(const IMPAI_TINFO* ti, int n, unsigned count[IMPAI_CATS])

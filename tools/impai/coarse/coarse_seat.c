@@ -175,6 +175,7 @@ static int content_build(const TASIM_INSTALL* L, const WORLDQ* q, CONTENT* c)
     for (i = 1; i < c->n; i++) {
         c->ti[i].klass = (uint8_t)impai_class_of(&c->in[i], &c->out[i]);
         impai_tinfo_attack(&c->in[i], &c->ti[i]);
+        impai_tinfo_fight(&c->in[i], &c->out[i], &c->ti[i]);
         c->ti[i].blast_r = (uint16_t)(c->in[i].explode_aoe / 2u);
         c->ti[i].sight = c->in[i].sight;
     }

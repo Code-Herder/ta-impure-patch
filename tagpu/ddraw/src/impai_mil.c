@@ -3811,6 +3811,7 @@ static int contact_economy(const MDEC* d, int c)
    raid off a target it could kill (MEASURED 2026-11-24, runs/engine-r1: 26 of the 35 goal stretches where raiders
    died and nothing of the enemy's economy did were dives). BOUND: one prediction, the dive's estimates, one
    estimate, at most one raid_pick. */
+#define RAID_TYPES 32           /* the distinct types of the FORM squad THE RAIDER'S PICK reads, the rest unread */
 #define RAID_PUSH_PX 512        /* [hand-written] R2: within its range plus this of its target a raid pushes   */
 #define RAID_DIVE    1          /* IMPAI_SQUAD.flags of a RAID that dives                                      */
 
@@ -3863,16 +3864,18 @@ static void raid_step(MDEC* d, int s, int best, MWEIGH* w)
 }
 
 /* 1 when army unit k of FORM squad `form` raids: of the type `fast`, or under THE RUSH'S RAIDS (`rush`) of the
-   raider or the scout class */
+   raider or the scout class as well (the rush's type, THE RAIDER'S PICK, may be of the assault class) */
 static int raider_of(const MDEC* d, int k, int form, uint16_t fast, int rush)
 {
     const MUNIT* u = &d->army[k];
     if (u->sq != form) return 0;
-    return rush ? u->klass == IMPAI_K_LRAIDER || u->klass == IMPAI_K_LSCOUT : u->type == fast;
+    return u->type == fast || (rush && (u->klass == IMPAI_K_LRAIDER || u->klass == IMPAI_K_LSCOUT));
 }
 
-/* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of the fastest type of a land FORM
-   squad but its scouts, at least the plan's raid_min, go for THE RAID'S TARGET (raid_pick) from the FORM squad's
+/* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of one type of a land FORM squad --
+   THE RAIDER'S PICK (impai_tinfo.c) of its types, faster than THE LINE'S SPEED and then the strongest on the ground
+   for its cost, never the fastest whatever it deals: Escalation's Jethro outran its Warriors and hits the ground
+   for 31 --, at least the plan's raid_min, go for THE RAID'S TARGET (raid_pick) from the FORM squad's
    centroid; under the raid rules (THE RUSH'S RAIDS) prod_min..prod_max of the raider and scout classes (THE PACK),
    for THE FLANK POINT with no target known, and none while THE RAID'S ESTIMATE refuses every target */
 static void raid(MDEC* d)
@@ -3888,18 +3891,25 @@ static void raid(MDEC* d)
        no rush_t holds the reserve from the start */
     const int home = pack && !rush_on(d) ? d->plan->prod_home : 0;
     uint16_t fast = 0;
-    int32_t fast_speed = 0, x = 0, z = 0, ox = 0, oz = 0;
+    int32_t x = 0, z = 0, ox = 0, oz = 0;
     for (k = 0; k < IMPAI_SQUADS; k++) {
         raids += d->st->sq[k].task == IMPAI_SQ_RAID;
         if (d->st->sq[k].task == IMPAI_SQ_FORM && d->st->sq[k].layer == TASIM_LAYER_LAND) form = k;
     }
     if (raids >= IMPAI_RAIDS_MAX || op_full(d) || form < 0 || !d->in->view || !d->in->view->threat)
         return;
-    for (k = 0; k < d->narmy; k++)
-        if (d->army[k].sq == form && d->army[k].klass != IMPAI_K_LSCOUT && d->army[k].speed > fast_speed) {
-            fast_speed = d->army[k].speed;
-            fast = d->army[k].type;
+    {
+        uint16_t types[RAID_TYPES];
+        int nt = 0, i;
+        for (k = 0; k < d->narmy; k++) {
+            if (d->army[k].sq != form || d->army[k].type >= d->in->nti) continue;
+            for (i = 0; i < nt && types[i] != d->army[k].type; i++) {}
+            if (i == nt && nt < RAID_TYPES) types[nt++] = d->army[k].type;
         }
+        if ((k = impai_raider_pick(d->q, d->in->ti, d->in->nti, types, nt,
+                                   impai_line_speed(d->q, d->in->ti, d->in->nti))) > 0)
+            fast = (uint16_t)k;
+    }
     for (k = 0; k < d->narmy; k++)
         if (raider_of(d, k, form, fast, rush)) {
             if (first < 0 || d->army[k].speed < d->army[first].speed) first = k;

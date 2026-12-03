@@ -266,7 +266,8 @@ typedef struct IMPAI_TINFO {
                                    (impai_econ.c, THE SENSORS)                                                  */
     uint16_t sight;             /* its sightdistance +0x202, px (TASIM_ROLE_IN.sight): THE BLIND SPOT's reach of
                                    a land or sea unit's eyes (impai_mil.c)                                      */
-    uint16_t pad;
+    uint16_t gstr;              /* THE GROUND STRENGTH (impai_tinfo_fight): sqrt(dps_ground x maxdamage) / value x
+                                   1000, held to 65535; 0 for a type that deals the ground nothing              */
 } IMPAI_TINFO;
 _Static_assert(sizeof(IMPAI_TINFO) == 40, "IMPAI_TINFO is 40 bytes, as its comment says");
 
@@ -300,6 +301,15 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
 /* a type's IMPAI_TA_* facts (attack) and its D-gun (dgun_range, dgun_e) from its role input, the bits the role
    fillers copy (tasim_roles.h, TASIM_ROLE_F245) and its weapon slots: impai_tinfo.c, the comment over it */
 void impai_tinfo_attack(const TASIM_ROLE_IN* in, IMPAI_TINFO* t);
+/* t->gstr from the type's role input and output (THE GROUND STRENGTH) */
+void impai_tinfo_fight(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* out, IMPAI_TINFO* t);
+/* THE LINE'S SPEED: the mean maxvelocity, 16.16 px a tick, of the types of the land line classes (IMPAI_K_LRAIDER,
+   IMPAI_K_LASSAULT, IMPAI_K_LARTY) that deal the ground damage; 0 for none. BOUND: one def read a type below nti */
+int32_t impai_line_speed(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti);
+/* THE RAIDER'S PICK: of the types offered (types[0..n), each below nti) that deal the ground damage, the
+   strongest by gstr among those faster than `line`, ties to the lower value, then the lower type; with none
+   faster, the fastest, ties as before; -1 for none. BOUND: one def read an offered type */
+int impai_raider_pick(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti, const uint16_t* types, int n, int32_t line);
 /* how many types of each category ti[0..n) holds */
 void impai_tinfo_count(const IMPAI_TINFO* ti, int n, unsigned count[IMPAI_CATS]);
 /* Every type's build tech (IMPAI_TINFO.ctech) into ti[1 .. min(n, nti)) from the classifier's input and answer for

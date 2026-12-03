@@ -374,6 +374,8 @@ typedef struct IMPAI_DEC {
     float         kalso[IMPAI_KS];        /* of kspent, the value in another class that also serves class k (impai_also_aa) */
     uint8_t       ftop;
     uint16_t      ftop_n, aa_n;
+    int32_t       line_speed;     /* THE LINE'S SPEED (impai_line_speed), read once a decision when line_read  */
+    int           line_read;
     int           want_tech, want_aa;
     float         pe_in, pm_in;
     /* the sea plant (impai_econ.c, impai_build.c): the seat's water factories, frames and head orders included;
