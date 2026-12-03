@@ -2016,13 +2016,22 @@ static void economy(IMPAI_DEC* d)
        the coarse simulator, base against base on four maps: 85 pairs of one seed's two games that are the same
        game up to the plant's start, stock ARMAVP and CORAVP at 1 984 and 1 947 metal). Rush against base, the
        frame takes a median 4 800 ticks and 43 of 120 are never finished. With the tech-up as their second plant
-       the base seats win 14 games against 47 (128 games). */
+       the base seats win 14 games against 47 (128 games).
+       THE STORE PAYS THE TECH-UP: with the metal store floating (THE FLOAT) or at a surplus, P5 and the price
+       hold whatever the income, and THE TECH-UP FIRST then puts the advanced plant ahead of the further level-1
+       plant the same store would buy. The store is metal the plants standing did not spend, so the plant is not
+       paid out of the army's metal, which is what the income terms guard. WHY: Escalation's cheapest advanced
+       plants cost 3 045-3 135 metal, a steady income of 51-52 at IMPAI_TECH_PAY_T, and its base seats held 35-42
+       at GameTime 33 000-39 000 with the store at 1 263-1 656 of 1 600-1 775 (MEASURED 2026-12-02, the coarse
+       simulator on Painted Desert); in a played game the three seats reached 12, 8 and 7 level-1 plants by
+       GameTime 119 000 and none an advanced one, its tech-up never needed (the owner's game, 2026-12-02). */
     if (d->in->mil) {
         const IMPAI_MIL* m = d->in->mil;
         const float tech_m = m->table.tech_m;
-        const int tech_paid = !(d->tech_cost_m > 0.0f) || d->m_steady * IMPAI_TECH_PAY_T >= d->tech_cost_m;
-        const int tech_need = tech_m > 0 && d->m_steady >= tech_m && d->ftop_n >= plan->tech_plants && d->plant_run &&
-                              tech_paid;
+        const int tech_store = floating || d->surplus;
+        const int tech_paid = tech_store || !(d->tech_cost_m > 0.0f) || d->m_steady * IMPAI_TECH_PAY_T >= d->tech_cost_m;
+        const int tech_need = tech_m > 0 && d->m_steady >= tech_m && d->ftop_n >= plan->tech_plants &&
+                              (d->plant_run || tech_store) && tech_paid;
         int aa_need, def_need, sensor_need;
         tech_metal = tech_need && !(d->gates & impai_veto[IMPAI_W_TECH].gates);
         d->want_tech = !d->pending[IMPAI_C_FACTORY] && tech_metal && d->plant_e;
