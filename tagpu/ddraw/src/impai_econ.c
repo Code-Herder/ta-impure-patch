@@ -2,6 +2,7 @@
    task, the type it builds within a category, the plant the seat builds next (THE CHOICE), and the factories'
    orders (THE GOVERNOR, THE ARMY ORDERS). The sites and the orders are impai_build.c's. Engine-free, no statics. */
 #include <float.h>
+#include <math.h>
 #include <string.h>
 #include "impai_brain.h"
 #include "impai_mil.h"
@@ -513,11 +514,15 @@ static float plant_score(const IMPAI_DEC* d, const uint16_t* menu, int n, unsign
      2x2 rise passes the class's badslope is bad, past its maxslope blocked (tasim_class.c, ts_class_ground) -- and
      a unit's climbing limit is its class's: a named class replaces the unit's own maxslope (DISASSEMBLED,
      engine/keys.md, *Movement*). Read at first use, once a class a decision (IMPAI_DEC.ground_good).
-   - THE STEEP SHARE: 1 less the vehicles' good share, the mean over the vehicle plant's land army of its types'
-     classes' good shares (the best vehicle plant of the pass). The way is ROUGH when it is above
-     IMPAI_GROUND_ROUGH.
+   - THE STEEP SHARE: 1 less the vehicles' good share, the mean over THE PLANT'S ARMY -- the types the vehicle plant
+     would build, not every type it offers -- of its types' classes' good shares (the best vehicle plant of the
+     pass). The way is ROUGH when it is above IMPAI_GROUND_ROUGH.
    - THE GROUND'S PLANTS: in a pass that has candidates of both kinds, a rough way keeps the K-bot plants alone and
-     a flat one the vehicle plants alone; THE BEST orders what is left, plants of no kind with them.
+     a flat one the vehicle plants alone; THE BEST orders what is left, plants of no kind with them. THE BORDER
+     (option 2 of the owner's word, 2026-12-02): a steep share within IMPAI_GROUND_BAND of IMPAI_GROUND_ROUGH keeps
+     both kinds, so THE BEST -- the plants' units' values -- decides: a share 1 % past the line is no verdict on
+     the ground. WHY: Painted Desert read 0.53 for retail's vehicles and 0.61-0.63 for Escalation's, and every one
+     of Escalation's plants was a K-bot lab (MEASURED 2026-12-02, runs/engine-esc2).
    With no estimate, no anchor or no military there is no way, and the ground judges nothing. BOUND: at most
    (GROUND_ROWS + 1) x (2 GROUND_HALF + 1) passable reads of one cell a class, for the classes of the vehicle
    candidates' armies, at most WQ_MCLASSES a decision; a def read a type for its kind. */
@@ -568,9 +573,52 @@ static float ground_good(IMPAI_DEC* d, unsigned c)
     return d->ground_good[c] = n ? (float)good / (float)n : 0.0f;
 }
 
-/* THE KIND of the plant whose menu is menu[0..n) (GK_*); *good its land army's mean good share, read for a vehicle
-   plant only (-1 otherwise) */
-static int ground_kind(IMPAI_DEC* d, const uint16_t* menu, int n, uint32_t mask, unsigned want, float* good)
+/* THE PLANT'S ARMY (option 1 of the owner's word, 2026-12-02): the land types the plant would build of menu[0..n),
+   into out (at most GATE_BUILT), each once -- THE RAIDER'S PICK of its raider, scout and assault types that hit the
+   dry ground (the rush's type and the prods' stock, rush_type), and, of each land line class (raider, assault,
+   artillery), the type its buy takes before contact: the most value per metal at tech T with values (class_best),
+   else the cheapest. Of the types plant_score reads: gated, reaching by `mask`, hitting a class `want` names.
+   BOUND: two walks of the menu, one def read a type for the pick */
+#define GATE_BUILT 4
+static int plant_army(IMPAI_DEC* d, const uint16_t* menu, int n, uint32_t mask, unsigned want, unsigned T,
+                      uint16_t* out)
+{
+    static const uint8_t LINE[] = { IMPAI_K_LRAIDER, IMPAI_K_LASSAULT, IMPAI_K_LARTY };
+    const IMPAI_BRAIN_IN* in = d->in;
+    uint16_t cand[PLANT_MENU];
+    int k, j, nc = 0, no = 0, t;
+    for (k = 0; k < n && nc < PLANT_MENU; k++) {
+        const unsigned u = menu[k], kl = u < in->nti ? in->ti[u].klass : IMPAI_K_NONE;
+        if (!gated_reaching(d, mask, u) || !(impai_type_hits(&in->ti[u]) & want) ||
+            !(impai_type_hits(&in->ti[u]) & (1u << IMPAI_TG_DRY)))
+            continue;
+        if (kl == IMPAI_K_LRAIDER || kl == IMPAI_K_LSCOUT || kl == IMPAI_K_LASSAULT) cand[nc++] = (uint16_t)u;
+    }
+    if (!d->line_read) {
+        d->line_speed = impai_line_speed(d->q, in->ti, in->nti);
+        d->line_read = 1;
+    }
+    if ((t = impai_raider_pick(d->q, in->ti, in->nti, cand, nc, d->line_speed)) > 0) out[no++] = (uint16_t)t;
+    for (j = 0; j < (int)sizeof LINE; j++) {
+        t = -1;
+        for (k = 0; k < n; k++) {
+            const unsigned u = menu[k];
+            if (!gated_reaching(d, mask, u) || in->ti[u].klass != LINE[j] || !(impai_type_hits(&in->ti[u]) & want))
+                continue;
+            if (t < 0 || (in->tv ? in->tv[u].q[T - 1] > in->tv[t].q[T - 1] : in->ti[u].value < in->ti[t].value))
+                t = (int)u;
+        }
+        for (k = 0; t > 0 && k < no; k++)
+            if (out[k] == t) t = -1;
+        if (t > 0 && no < GATE_BUILT) out[no++] = (uint16_t)t;
+    }
+    return no;
+}
+
+/* THE KIND of the plant whose menu is menu[0..n) (GK_*); *good, read for a vehicle plant only (-1 otherwise), the
+   mean good share of THE PLANT'S ARMY's classes, else of its whole land army as plant_score reads it */
+static int ground_kind(IMPAI_DEC* d, const uint16_t* menu, int n, uint32_t mask, unsigned want, unsigned T,
+                       float* good)
 {
     int32_t ax, az, ex, ez;
     int k, na = 0, up = 0, kind;
@@ -587,11 +635,18 @@ static int ground_kind(IMPAI_DEC* d, const uint16_t* menu, int n, uint32_t mask,
     }
     kind = !na || 2 * up == na ? GK_NONE : 2 * up > na ? GK_KBOT : GK_VEH;
     if (kind == GK_VEH && ground_way(d, &ax, &az, &ex, &ez)) {
+        uint16_t built[GATE_BUILT];
+        const int nb = plant_army(d, menu, n, mask, want, T, built);
         float sum = 0.0f;
-        for (k = 0; k < n; k++)
-            if (gated_reaching(d, mask, menu[k]) && (impai_type_hits(&d->in->ti[menu[k]]) & want))
-                sum += ground_good(d, d->in->ti[menu[k]].mclass);
-        *good = sum / (float)na;
+        if (nb > 0) {
+            for (k = 0; k < nb; k++) sum += ground_good(d, d->in->ti[built[k]].mclass);
+            *good = sum / (float)nb;
+        } else {
+            for (k = 0; k < n; k++)
+                if (gated_reaching(d, mask, menu[k]) && (impai_type_hits(&d->in->ti[menu[k]]) & want))
+                    sum += ground_good(d, d->in->ti[menu[k]].mclass);
+            *good = sum / (float)na;
+        }
     }
     return kind;
 }
@@ -931,7 +986,7 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
             c[nc].via = (uint16_t)(b < nown ? 0 : src[b]);
             c[nc].ctech = in->ti[t].ctech;
             c[nc].s = plant_score(d, plant, np, T, mask, want, &c[nc].army);
-            c[nc].gk = (uint8_t)ground_kind(d, plant, np, mask, want, &c[nc].g);
+            c[nc].gk = (uint8_t)ground_kind(d, plant, np, mask, want, T, &c[nc].g);
             c[nc].air = (uint8_t)(!(in->ti[t].flags & IMPAI_TF_WATER) && menu_air(d, plant, np));
             c[nc].isle = (uint8_t)(island && island_plant(d, t, plant, np));
             if (c[nc].ctech < lo) lo = c[nc].ctech;
@@ -987,7 +1042,8 @@ static int plant_pick(IMPAI_DEC* d, int waived, int up, uint16_t* via, uint16_t*
         kinds |= 1u << c[k].gk;
         if (c[k].gk == GK_VEH && c[k].g >= 0.0f && (veh_good < 0.0f || c[k].g > veh_good)) veh_good = c[k].g;
     }
-    if (kinds == (1u << GK_VEH | 1u << GK_KBOT) && veh_good >= 0.0f)
+    if (kinds == (1u << GK_VEH | 1u << GK_KBOT) && veh_good >= 0.0f &&
+        fabsf(1.0f - veh_good - IMPAI_GROUND_ROUGH) > IMPAI_GROUND_BAND)
         keep = 1.0f - veh_good > IMPAI_GROUND_ROUGH ? GK_KBOT : GK_VEH;
     d->ground_steep = veh_good >= 0.0f ? 1.0f - veh_good : -1.0f;
     d->ground_keep = (uint8_t)keep;
