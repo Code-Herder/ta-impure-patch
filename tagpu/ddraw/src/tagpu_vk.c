@@ -3541,7 +3541,9 @@ static int vk_present(void)
    dropping them safe. (Their PIPELINES could have survived -- the render pass
    does -- but a pass that rebuilds everything has one path instead of two, and
    a resize is a window drag, not a frame.) */
-static void passes_down(void)
+/* `idle`: the device was waited idle for this rebuild, so what a pass keeps across it is named
+   by no command buffer -- the terrain's base atlas is kept then, and only then. */
+static void passes_down(int idle)
 {
     tagpu_vk_mark_down(&s_pass);
     tagpu_vk_range_down(&s_pass);
@@ -3549,7 +3551,7 @@ static void passes_down(void)
     tagpu_vk_hud_down(&s_pass);
     tagpu_vk_scaffold_down(&s_pass);
     tagpu_vk_feat_down(&s_pass);
-    tagpu_vk_terr_down(&s_pass);
+    if (idle) tagpu_vk_terr_down_keep_atlas(&s_pass); else tagpu_vk_terr_down(&s_pass);
     tagpu_vk_fx_down(&s_pass);
     tagpu_vk_shadow_down(&s_pass);
     tagpu_vk_unit_down(&s_pass);
@@ -3559,7 +3561,7 @@ static void passes_down(void)
     tagpu_vk_fog_down(&s_pass);
     tagpu_vkw_unit_down(&s_pass);
     tagpu_vkw_feat_down(&s_pass);
-    tagpu_vkw_terr_down(&s_pass);
+    if (idle) tagpu_vkw_terr_down_keep_atlas(&s_pass); else tagpu_vkw_terr_down(&s_pass);
     tagpu_vkw_world_down(&s_pass);
     tagpu_vkw_fog_down(&s_pass);
     tagpu_vk_wikiview_down(&s_pass);
@@ -3608,7 +3610,7 @@ static int vk_resize(int w, int h)
         vklog("swapchain rebuilt in place (%u images %ux%u) - the passes kept",
               s_vk.nimg, s_vk.ext.width, s_vk.ext.height);
     else
-        passes_down();
+        passes_down(idle);
     if (r <= 0) return r;
     if (!vk_perimage()) return 0;
     s_pass.slots = s_vk.nimg;

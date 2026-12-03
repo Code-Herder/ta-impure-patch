@@ -67,8 +67,11 @@ void tagpu_terr_render(const TAGPU_FXVIEW* v);
 #define TAGPU_TERR_MIN_DIM    4096                  /* Vulkan's floor        */
 /* THE BAND: how many 34-texel atlas rows cross the hand-over at once
    (TAGPU_TERRHAND `band`), and the buffer that holds the widest. 16 rows of
-   8704 texels is 4.7 MB, and 65536 tiles are 256 rows, so the largest map
-   streams in 16 frames. */
+   8704 texels is 4.7 MB. 65536 tiles are at most 256 rows of 256, 16 bands,
+   on a device whose limit is 8704 or more, and at most 547 rows of 120, 35
+   bands, at Vulkan's floor: a band a frame, so at most 35 frames. A band of
+   8704 texels is past TAGPU_VK_STAGE_CAP, so a fill frame takes the staging's
+   banded path (tagpu_vk_stage.h), a few waited submits. */
 #define TAGPU_TERR_BAND_ROWS  16
 #define TAGPU_TERR_BAND_BYTES \
     ((size_t)TAGPU_TERR_BAND_ROWS * TAGPU_TERR_CELL_PITCH * TAGPU_TERR_ATLAS_W)
@@ -352,10 +355,11 @@ int tagpu_terr_handover(TAGPU_TERRHAND* out, unsigned now);
 
 /* THE CONSUMER'S ASK, for the next band: atlas rows from `row` of the atlas
    whose serial is `serial`; `row` < 0 asks for none. Render thread, from the
-   Vulkan pass, so the answer comes in the next frame's hand-over. The ask
-   stands until replaced, and a band whose serial is no longer the atlas's is
-   never cut -- so an ask left over from an earlier map costs nothing. Asking
-   again from row 0 is how the consumer gets the whole atlas back after its
-   image was lost (a swapchain rebuild, a lost device, a refused pass). */
+   Vulkan pass, so the answer comes in the next frame's hand-over. An ask is
+   served once, by the next publish, and an ask whose serial is no longer the
+   atlas's is not served -- so the tile set is read only for a consumer still
+   asking. Asking again from row 0 is how the consumer gets the whole atlas
+   back after its image was lost (a lost device, a refused pass, a swapchain
+   rebuild the device could not be waited idle for). */
 void tagpu_terr_atlas_want(unsigned serial, int row);
 #endif

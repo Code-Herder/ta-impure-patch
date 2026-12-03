@@ -77,6 +77,7 @@
 
 #define tagpu_vk_terr_ab_frame          tagpu_vkw_terr_ab_frame
 #define tagpu_vk_terr_down              tagpu_vkw_terr_down
+#define tagpu_vk_terr_down_keep_atlas   tagpu_vkw_terr_down_keep_atlas
 #define tagpu_vk_terr_down_owed         tagpu_vkw_terr_down_owed
 #define tagpu_vk_terr_down_refused      tagpu_vkw_terr_down_refused
 #define tagpu_vk_terr_height            tagpu_vkw_terr_height

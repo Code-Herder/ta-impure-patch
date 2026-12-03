@@ -545,8 +545,10 @@ five ways not to be: its own lever `tagpu_reclaim.off`, a byte mismatch at the p
 a land failure, and an exe this project has not seen. In any of those,
 `tagpu_reclaim_teardown_active()` is 0 for the life of the process, nothing sits a frame out, and
 the game thread runs the whole cascade while the render thread is inside a pass. The reads at
-stake are the three above: a model template through `MODEL_PTRS`, a FeatureDef record, a wreck
-record.
+stake are the three above — a model template through `MODEL_PTRS`, a FeatureDef record, a wreck
+record — and the tile set's pixels, which the terrain's band cut reads on every frame of an atlas
+fill (a new map, a lost device, a refused pass), bounded by the set's own block size
+(`tagpu_terr.c` `ensure_atlas`), so like the three it is one freed block at worst.
 
 What landing 3's review changed is the **second** line of defence, not the first. Each of those
 three bases is read live at every use and the teardown NULLS it after freeing it

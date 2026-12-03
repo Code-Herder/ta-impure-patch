@@ -242,8 +242,9 @@ int tagpu_terr_armed(unsigned frame_counter)
        every frame would make them on every frame of ordinary play, where the
        answer is no and stays no.
        ASKED FOR HERE, AND THIS RUNS BEFORE THE GATHER, so the rebuild the flag
-       forces happens in the same frame's ensure_atlas / ensure_height and the
-       first hand-over that carries a mirror carries a COMPLETE one. Once asked
+       forces happens in the same frame's ensure_height and the first hand-over
+       that carries the height mirror carries a COMPLETE one; the band buffer
+       is had on the same beat. Once asked
        it stays asked for the process's life: the flag is what keeps the buffers
        off an ordinary play session, and un-asking it mid-session would only buy
        back memory a re-arm would immediately spend again. */
@@ -785,8 +786,8 @@ static void ensure_height(const char* ta, unsigned frame, unsigned level)
     const char* grid = *(const char* const*)(ta + OFF_FEATMAP);
     int w = *(const int*)(ta + OFF_MAPW16), h = *(const int*)(ta + OFF_MAPH16);
     int same = s_hGrid == (const void*)grid && s_hSet == s_setPtr && s_hLevel == level;
-    /* the mirror term is `ensure_atlas`'s, for the same reason: the only way to
-       obtain one for a grid that is already uploaded is to build it again, once */
+    /* the mirror term: the only way to obtain one for a grid that is already
+       uploaded is to build it again, once */
     if (s_hW > 0 && same && s_hW == w && s_hH == h &&
         (!s_mirrorWant || s_hMirror)) return;
     if (s_hW == 0 && same && s_hFrame != 0 && frame - s_hFrame < 60) return;
@@ -814,9 +815,11 @@ static void ensure_height(const char* ta, unsigned frame, unsigned level)
    pixels once a layout; `terr_band` reads the pixels a band at a time. Both
    run inside the render thread's pass, which tagpu_reclaim's fence keeps the
    level teardown out of, and both on a frame whose gather passed this
-   function for the packet's level -- the lifetime above, not the probes, is
-   why those reads are of live memory (cross-thread-engine-reads.md §2, §4,
-   with the fence's one timing hole stated there). */
+   function for the packet's level. Why those reads are of live memory is a
+   bound and the lifetime above, not the probes: every index read is under a
+   count this frame held to the set's own block (`set_block_bytes`, below), and
+   the block's free is inside the fenced teardown (cross-thread-engine-reads.md
+   §2, §4, with the fence's residuals stated there). */
 
 /* One tile into its 34-texel cell, the guard ring copied from its edge.
    `cell` is the cell's top-left texel in rows `pitch` texels apart. */
@@ -835,10 +838,30 @@ static void cut_tile(unsigned char* cell, int pitch, const unsigned char* src)
            dst + (size_t)(TILE_PX - 1) * pitch - CELL_BORDER, CELL_PITCH);
 }
 
+/* THE SET'S BLOCK SIZE, the allocator's own answer: `MEM_Size 0x4D8360(p)`
+   (cdecl) under the allocator's section `0x528A28` (`0x4DA780`), the locks and
+   the order `0x4D85B0` takes around its own call at `0x4D85E7` -- the shape of
+   tagpu_gui_hook.c's `mem_block_size`, DISASSEMBLED there. Called on a live
+   block only: the set pointer is the engine's, and its free (`0x483E5C`) is
+   inside the teardown the reclaim fence keeps out of this pass. Nothing that
+   holds that section waits on this thread. */
+typedef CRITICAL_SECTION* (__cdecl *terr_mem_lock_fn)(void);
+typedef unsigned (__cdecl *terr_mem_size_fn)(unsigned block);
+static unsigned set_block_bytes(const void* set)
+{
+    CRITICAL_SECTION* cs = ((terr_mem_lock_fn)(size_t)0x004DA780u)();
+    unsigned n;
+    EnterCriticalSection(cs);
+    n = ((terr_mem_size_fn)(size_t)0x004D8360u)((unsigned)(size_t)set);
+    LeaveCriticalSection(cs);
+    return n;
+}
+
 static int ensure_atlas(const char* ta, unsigned level)
 {
     const int* set = *(const int* const*)(ta + OFF_TILESET);
     const unsigned char* pix;
+    unsigned bytes;
     int count, cols, pageRows, pages, w, rows, h, cells, j;
     char b[192];
 
@@ -846,6 +869,16 @@ static int ensure_atlas(const char* ta, unsigned level)
     count = set[0];
     pix = (const unsigned char*)(size_t)(unsigned)set[1];
     if (count <= 0 || count > MAX_TILES) return 0;
+    /* THE BOUND EVERY PIXEL READ RESTS ON, asked every frame before the
+       identity test: the pixels start 8 bytes into the set's own block
+       (below) and `count` tiles of them end inside it. So `terr_band`, which
+       reads only tiles under the count this frame's test passed, reads inside
+       the allocation the live pointer names -- whatever the count says,
+       including in the instructions between LoadMap's store of a new block's
+       pointer (0x483B68) and of its count (0x483B72), when the count is
+       whatever the block held before. */
+    bytes = set_block_bytes(set);
+    if (bytes < 8 || (unsigned)count > (bytes - 8) / TILE_BYTES) return 0;
     /* THE LAYOUT IS THE DEVICE'S, decided before any tile is read: as many
        columns as `s_maxTex` allows, at most 256, and pages of as many rows
        (tagpu_terr.h). It refuses only a limit under Vulkan's floor, which no
@@ -863,10 +896,17 @@ static int ensure_atlas(const char* ta, unsigned level)
         return 0;
     }
     s_fitBadN = s_fitBadDim = 0;
-    /* the identity test FIRST: the probe below walks megabytes of tile art and
-       this runs every frame */
+    /* THE PIXELS ARE INSIDE THE SET'S OWN BLOCK: LoadMap makes one MEM_Alloc of
+       count * 1024 + 8 (0x483B5A/0x483B63) and writes set[1] = set + 8
+       (0x483B7D/0x483B80), DISASSEMBLED. A set whose second word is anything
+       else is one LoadMap has stored the pointer of (0x483B68) and not yet
+       filled in (0x483B80): refused until it is. */
+    if (pix != (const unsigned char*)set + 8) return 0;
+    /* the identity test before the probe, which walks megabytes of tile art;
+       the probe is a sanity filter, the bound above is the argument */
     if (s_atlasBuilt && s_atlasLevel == level && s_setPtr == (const void*)set &&
-        s_setCount == count && s_atlasCols == cols && s_atlasPageH == pageRows * CELL_PITCH)
+        s_setCount == count && s_setPix == pix && s_atlasCols == cols &&
+        s_atlasPageH == pageRows * CELL_PITCH)
         return 1;
     if (!ptr_ok(pix) || IsBadReadPtr((void*)pix, (SIZE_T)count * TILE_BYTES)) return 0;
 
@@ -1558,7 +1598,11 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
     /* THE BAND ASKED FOR, cut here because this is still inside the pass the
        fence covers and on a frame the gather laid this atlas out for (see
        `ensure_atlas`); the consumer copies it out later in this iteration.
-       An ask for another serial is an earlier atlas's, and is not served. */
+       An ask for another serial is an earlier atlas's, and is not served.
+       AN ASK IS SERVED ONCE: the consumer asks again on every frame it reaches
+       its fill, so one that stops reaching it -- a refused pass, a lane down,
+       an early return -- stops the cutting too, and the engine's tile set is
+       read only on frames whose band someone takes. */
     if (s_wantRow >= 0 && s_wantSerial == s_atlasSerial) {
         const int n = terr_band(s_wantRow, TAGPU_TERR_BAND_ROWS);
         if (n > 0) {
@@ -1566,6 +1610,7 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
             s_pub.bandRow = s_wantRow; s_pub.bandRows = n;
         }
     }
+    s_wantRow = -1;
     s_pub.samples = s_samples; s_pub.sampleCells = s_sampleCells;
     /* THE REQUEST, AND NOTHING ELSE: the restored atlas is never read back.
        The serial goes out even with no list, because a DROP is news: it is how

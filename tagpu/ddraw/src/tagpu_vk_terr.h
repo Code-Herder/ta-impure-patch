@@ -57,6 +57,10 @@ VkImageView tagpu_vk_terr_height(uint32_t slot, int* w, int* h, unsigned* serial
    vkDeviceWaitIdle and before the device is destroyed. Safe when nothing was
    ever built. */
 void tagpu_vk_terr_down(const TAGPU_VKPASS* d);
+/* The same, but the base atlas's image and its fill are kept: for a swapchain rebuild the seam
+   has waited the device idle for, and only then -- a lost device or a refused pass gives
+   everything back. */
+void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d);
 
 /* 1 while the pass has stopped drawing mid-frame because the device would not
    give it this frame's resources. The game's picture has a hole without this pass, so

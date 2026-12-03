@@ -317,8 +317,10 @@ static int banded_one(const TAGPU_VKPASS* d, const TAGPU_VKSTAGE* st, VkDeviceSi
     return 1;
 }
 
-/* A whole page: in the frame's command buffer when it fits and `banded` is 0,
-   banded otherwise. Only the whole-page callers reach it (tagpu_vk_stage.h). */
+/* Rows [y, y + h) of one layer, `w` wide from `x`: in the frame's command buffer when they fit
+   and `banded` is 0, banded otherwise. The whole-page callers and `copy_rows` reach it
+   (tagpu_vk_stage.h); `had` 0 discards the rest of the layer, so a partial caller passes 1 for a
+   layer it has written before. */
 static int upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, TAGPU_VKSTAGE* st,
                   VkImage img, int layer, int had, int x, int y, int w, int h, int bpp,
                   FILL fill, void* ctx, int banded)

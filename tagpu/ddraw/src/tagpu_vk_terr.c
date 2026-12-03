@@ -7,10 +7,10 @@
 
    IT IS NOT A SECOND IMPLEMENTATION OF THE PASS. Everything arrives through
    `tagpu_terr_handover` (tagpu_terr.h): the grid and the uniforms are the
-   numbers the gather computed, the texels are tagpu_terr.c's CPU mirrors of
-   the tile atlas, the height grid, the level's tile map and the neighbourhood
-   keys -- the atlas's palette indices expanded here into the RGBA8 base atlas
-   the shader samples -- and the shader is tagpu_terr.c's GLSL through
+   numbers the gather computed, the texels are tagpu_terr.c's: the tile atlas
+   a band at a time, and the height grid, the level's tile map and the
+   neighbourhood keys whole -- the atlas's palette indices, which the shader
+   expands through the palette -- and the shader is tagpu_terr.c's GLSL through
    tools/spirv-gen.py.
 
    ---- THE DESIGN, ITEM BY ITEM ----
@@ -24,11 +24,12 @@
       9), which it texelFetches. So what crosses the seam a frame is the
       grid's numbers, whatever the zoom.
 
-   2. THE TEXELS, AND WHY THIS PASS NEEDS NO MIRROR MECHANISM. Terrain's
-      textures are built WHOLE, once per map or level, so the mirror is simply
-      the build buffer kept rather than freed (tagpu_terr.c `s_mirrorWant`) --
-      unlike §2.29's GAF atlas, which is painted incrementally and needs a
-      mirror that is correct from the instant it exists.
+   2. THE TEXELS. The height grid, the tile map and the keys are built WHOLE,
+      once per map or level, and their mirror is the build buffer kept rather
+      than freed (tagpu_terr.c `s_mirrorWant`). The tile atlas is never whole
+      in RAM: this pass fills its image a band of atlas rows a frame, asking
+      the producer for each (tagpu_terr.h `band`, `tagpu_terr_atlas_want`), and
+      samples it only once the last band has landed.
 
    3. SHARED IMAGES, AND SO A LIFETIME QUESTION §2.28 NAMED AND §2.29 DID
       NOT HAVE TO ANSWER. The base atlas is ~24 MB and the height grid up to a few;
@@ -231,7 +232,7 @@ typedef struct {
        2D view. */
     int            layers, array;
     VkImageView    lview[TAGPU_TERR_MAX_PAGES];
-    unsigned       serial;                 /* the mirror serial it holds       */
+    unsigned       serial;                 /* the producer's serial it holds   */
     int            have;                   /* a copy has been recorded into it */
     /* THE BASE ATLAS'S FILL, a band at a time (tagpu_terr.h `band`): the atlas
        serial being filled and the next atlas row it needs. `have` is 0 from
@@ -279,9 +280,9 @@ static SHARED s_keys;
    is that entry exactly. It is what the terrain is drawn from, the restored
    atlas over it where that has been painted, the restorer's source (its R8
    form, `srcBase` 0) and the base chain's (the chain's table form 2).
-   Binding 46. `serial` is the tile atlas's serial it was copied from, and a
-   move of it re-sends the whole image -- the tile atlas is rebuilt whole or
-   not at all, so there is no smaller rect to send. */
+   Binding 46. `serial` is the tile atlas's serial it was filled for, and a
+   move of it fills the whole image again, a band a frame from row 0 -- a new
+   serial is a new layout, so no row of the old one stands. */
 static SHARED   s_base;
 /* THE HAND-OVER'S PAGES (tagpu_terr.h): `s_pageRows` rows of 34-texel cells a
    page, `s_atlasRows` rows in all, so `s_pages` layers; page p holds rows
@@ -2588,8 +2589,8 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
        (tagpu_vk_stage.h), allocated on the frame one of them is due and GIVEN
        BACK at this slot's next prepare on which none is -- the same fence,
        one turn of the slots later -- so a settled map holds none of it. The
-       base atlas is a whole map's tiles, far past the cap on a large map, so it
-       goes out in bands, complete before this frame draws.
+       base atlas comes a band of atlas rows a frame, each past the cap on a wide
+       atlas, so each goes through the staging's banded path.
        A FRAME WITH NO STAGING IS SKIPPED, NOT REFUSED: the serials are not
        advanced, and the next frame sends what this one could not. */
     doHeight = t.height ? (!s_height.have || s_height.serial != t.heightSerial)
@@ -2600,6 +2601,16 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
        zeroed has no fill, so a lost image is filled again from row 0 with
        nothing to detect but that. `have` drops for the whole fill. */
     if (!(s_base.have && s_base.serial == t.atlasSerial) && s_base.filling != t.atlasSerial) {
+        /* A RESTORE JOB STILL RUNNING samples the image the bands are about
+           to overwrite, and `tagpu_vk_restore_step` steps it every frame
+           whatever this returns: it goes back here, as `rjob_release_for`
+           sends one back for a resized image, and the next request after
+           the fill starts a new one on the whole atlas. */
+        if (s_rjN) {
+            rjobs_free(d);
+            s_rjSerial = 0; s_rjPainted = 0;
+            s_rgbAtlas.have = 0;
+        }
         s_base.filling = t.atlasSerial;
         s_base.next = 0;
         s_base.have = 0; s_base.serial = 0;
@@ -2742,8 +2753,8 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     }
 
     /* A FILL STILL IN PROGRESS DRAWS NOTHING: rows not yet sent are another
-       map's or nothing, and the frames it takes are few (the largest map is
-       16 bands, one a frame). */
+       map's or nothing, and the frames it takes are few (at most 35 bands, one a
+       frame: tagpu_terr.h `TAGPU_TERR_BAND_ROWS`). */
     if (!s_base.have || s_base.serial != t.atlasSerial) return 0;
 
     /* AND THE REQUEST, if the producer published one --
@@ -3090,6 +3101,28 @@ void tagpu_vk_terr_down(const TAGPU_VKPASS* d)
     /* ST_UNBUILT, always: this runs behind the device's drain, and a pass refused its
        resources comes back with the lane that replaces this one (tagpu_vk.c, the seam). */
     s_state = ST_UNBUILT;
+}
+
+/* EVERYTHING BUT THE BASE ATLAS, for a swapchain rebuild the seam has waited the device idle
+   for. The base atlas is a device image of the map's, with no part sized by the swapchain or
+   the slot count; re-sending it would cost a fill of up to 35 frames of no terrain on every
+   resize, a drag's every frame. It is kept whole: the image, its views and its fill
+   (`have`, `serial`, `filling`, `next`, `laid`), so a fill in progress goes on from its row.
+   Nothing names it any more once `down` has run -- every descriptor set that did went back
+   with the pool, the restore jobs and the chains with their own `down` -- and nothing reads it
+   in the meantime, by the drain. A retired image still pending (`oldImg`) is destroyed with
+   the rest: the drain is what its pending mask was waiting for. */
+void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d)
+{
+    SHARED keep = s_base;
+    memset(s_base.lview, 0, sizeof s_base.lview);
+    s_base.img = VK_NULL_HANDLE; s_base.mem = VK_NULL_HANDLE; s_base.view = VK_NULL_HANDLE;
+    tagpu_vk_terr_down(d);
+    if (!keep.img) return;
+    s_base = keep;
+    s_base.oldImg = VK_NULL_HANDLE; s_base.oldMem = VK_NULL_HANDLE; s_base.oldView = VK_NULL_HANDLE;
+    memset(s_base.oldLview, 0, sizeof s_base.oldLview);
+    s_base.pending = 0;
 }
 
 #ifdef TAGPU_SCENE_WIKI

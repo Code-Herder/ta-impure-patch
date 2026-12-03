@@ -1067,6 +1067,8 @@ the allocator uses — `call 0x4D80D0; test al,al` — to `0x4DBAE0(p)` (the pri
 `0x4E8FB0(p)` (the CRT `_msize`), the size in `eax`. `MEM_Alloc`'s dispatch at `0x4D83D5` tests the
 same predicate, so the two agree by construction about which heap a block came from. `0x4D85B0`
 calls it on the free path at `0x4D85E7` and feeds the result to `0x4DA840`, the accounting.
+Ours: the GUI lane's destructor, and the terrain producer on the render thread every frame
+(`tagpu_terr.c` `set_block_bytes`, the tile set's bound), both under the allocator's section.
 **It takes no lock of its own, but both of its callees do**: `0x4DBAE0` enters the allocator's
 critical section `0x528A28` first (`0x4DA780`, then `EnterCriticalSection`), and `_msize` takes CRT
 heap lock 9 (`0x4EAC60(9)`). So it is safe to call from an observer at `MEM_Free`'s entry, and the
