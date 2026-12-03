@@ -60,20 +60,34 @@ static int anchor_wet(IMPAI_DEC* d)
    of many returns from its first building on, which the lot's whole build time leaves out, so the small type is
    priced a little slow against the large. BOUND: one def read a candidate. */
 #define PAY_LOT_MAX 64          /* the buildings a lot is priced to; a want past them counts what they give     */
-static float payback(const IMPAI_DEC* d, int t, float want, int builder, const WQ_DEF_ECON* e)
+/* the buildings of gain `g` a want takes: ceil(want / g), 1 with no want or no gain, at most PAY_LOT_MAX */
+static float lot_n(float want, float g)
 {
-    const IMPAI_TINFO* ti = &d->in->ti[t];
-    const float p = d->e_per_m, g = ti->egain;
-    const unsigned wt = builder > 0 && builder < (int)d->in->nti ? d->in->ti[builder].workertime : 0;
-    float n = 1.0f, use, worth;
-    if (!(p > 0.0f) || !wt) return FLT_MAX;
+    float n = 1.0f;
     if (want > 0.0f && g > 0.0f && g < want) {
         n = (float)ceil((double)(want / g));
         if (!(n <= (float)PAY_LOT_MAX)) n = (float)PAY_LOT_MAX;
     }
+    return n;
+}
+
+/* THE PAYBACK; the lot's build, passes, into *wait and its cost in metal into *cost when it has one */
+static float payback(const IMPAI_DEC* d, int t, float want, int builder, const WQ_DEF_ECON* e, float* wait,
+                     float* cost)
+{
+    const IMPAI_TINFO* ti = &d->in->ti[t];
+    const float p = d->e_per_m, g = ti->egain, n = lot_n(want, g);
+    const unsigned wt = builder > 0 && builder < (int)d->in->nti ? d->in->ti[builder].workertime : 0;
+    float use, worth, w, c;
+    if (!(p > 0.0f) || !wt) return FLT_MAX;
     use = want > 0.0f && n * g > want ? want : n * g;
     worth = n * ti->mgain + (use > 0.0f ? use : 0.0f) / p;
-    return worth > 0.0f ? n * (float)e->buildtime / (float)wt + n * (e->cost_m + e->cost_e / p) / worth : FLT_MAX;
+    if (!(worth > 0.0f)) return FLT_MAX;
+    w = n * (float)e->buildtime / (float)wt;
+    c = n * (e->cost_m + e->cost_e / p);
+    if (wait) *wait = w;
+    if (cost) *cost = c;
+    return w + c / worth;
 }
 
 /* an energy building's def, 1 when its costs are finite and not below 0 */
@@ -85,11 +99,12 @@ static int energy_def(const IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
            e->cost_e >= 0.0f && e->cost_m <= FLT_MAX && e->cost_e <= FLT_MAX;
 }
 
-/* THE FIT: a building fits the seat's economy when its store, with what its income leaves over the building's
-   own build (buildtime / workertime passes of the energy made less the energy asked, and of the projected metal
-   less the plants' and the constructors' draws, each when above 0), pays its energy and its metal. A building
-   that does not fit would be built from an empty store, at the rate the store allows, and hold every other
-   spend of the seat's to that rate with it. THE SEAT'S QUICKEST ENERGY ALWAYS FITS (seat_energy, e_quick): the
+/* THE FIT: a building fits the seat's economy when, over its own build (buildtime / workertime passes), the
+   energy store with what the energy income leaves (the energy made less the energy asked, when above 0) pays
+   its energy, and the metal store with the whole projected metal income pays its metal. A building that does
+   not fit would be built from an empty store, at the rate the store allows, and hold every other spend of the
+   seat's to that rate with it. THE METAL IS THE WHOLE INCOME'S, NOT THE SPARE'S: a seat's plants ask all the
+   metal it makes, so no metal is ever left over, and a building takes its share of the income beside them. THE SEAT'S QUICKEST ENERGY ALWAYS FITS (seat_energy, e_quick): the
    building on the seat's builders' menus that pays for itself soonest built alone and used whole (THE PAYBACK
    with no want). A seat short of energy has neither store nor spare, and that building is how it gets them. So
    a seat raises the quick energy until its spare pays a reactor's build, and the reactor then -- the owner's
@@ -104,9 +119,9 @@ static int fits(const IMPAI_DEC* d, const WQ_DEF_ECON* e, int builder)
 {
     const unsigned wt = builder > 0 && builder < (int)d->in->nti ? d->in->ti[builder].workertime : 0;
     const float T = wt ? (float)e->buildtime / (float)wt : 0.0f;
-    const float se = d->e.energy_in - d->e.energy_out, sm = d->pm_in - d->draw_m - d->cons_m;
+    const float se = d->e.energy_in - d->e.energy_out;
     return d->e.energy + (se > 0.0f ? se : 0.0f) * T >= e->cost_e &&
-           d->e.metal + (sm > 0.0f ? sm : 0.0f) * T >= e->cost_m;
+           d->e.metal + (d->pm_in > 0.0f ? d->pm_in : 0.0f) * T >= e->cost_m;
 }
 
 /* THE SEAT'S BEST ENERGY for a want: over the seat's finished builders' menus (the census's btype), the quickest
@@ -132,10 +147,10 @@ static void seat_energy(IMPAI_DEC* d, float want)
             const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu2, WQ_TYPES_MAX);
             for (k = 0; k < n; k++) {
                 const int t = d->menu2[k];
-                float pay;
+                float pay, w = 0.0f, c = 0.0f;
                 if (!energy_def(d, t, wet, &e)) continue;
                 if (!pass) {
-                    pay = payback(d, t, 0.0f, d->btype[b], &e);
+                    pay = payback(d, t, 0.0f, d->btype[b], &e, NULL, NULL);
                     if (pay < quick || (pay == quick && d->e_quick && t < (int)d->e_quick)) {
                         quick = pay;
                         d->e_quick = (uint16_t)t;
@@ -143,10 +158,12 @@ static void seat_energy(IMPAI_DEC* d, float want)
                     continue;
                 }
                 if (!(t == (int)d->e_quick || fits(d, &e, d->btype[b]))) continue;
-                pay = payback(d, t, want, d->btype[b], &e);
+                pay = payback(d, t, want, d->btype[b], &e, &w, &c);
                 if (pay < d->e_best_pay || (pay == d->e_best_pay && d->e_best_type && t < (int)d->e_best_type)) {
                     d->e_best_pay = pay;
                     d->e_best_type = (uint16_t)t;
+                    d->e_best_wait = w;
+                    d->e_best_cost = c;
                 }
             }
         }
@@ -175,7 +192,7 @@ static int energy_pick(IMPAI_DEC* d, const uint16_t* menu, int n, int builder, f
         float pay;
         if (!energy_def(d, t, wet, &e)) continue;
         if (!(t == (int)d->e_quick || fits(d, &e, builder))) continue;
-        pay = payback(d, t, want, builder, &e);
+        pay = payback(d, t, want, builder, &e, NULL, NULL);
         if (!best || pay < best_p || (pay == best_p && t < best)) {
             best = t;
             best_p = pay;
@@ -257,6 +274,107 @@ static int choose_mex_seat(IMPAI_DEC* d, const uint16_t* menu, int n, IMPAI_MEX*
     if (out->dry && mex_pay(d, out->dry) > best_dry) out->dry = 0;
     if (out->wet && mex_pay(d, out->wet) > best_wet) out->wet = 0;
     return out->dry || out->wet;
+}
+
+/* a maker's def: a building that turns energy into metal (impai_tinfo.c, THE CATEGORY: its egain what it costs
+   a pass), a water-only one only on a wet anchor (the ring places it, as energy: anchor_wet); 1 when its
+   costs are finite and not below 0 */
+static int maker_def(const IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    return t > 0 && t < (int)in->nti && in->ti[t].cat == IMPAI_C_MAKER && in->ti[t].egain > 0.0f &&
+           in->ti[t].mgain > 0.0f && (!(in->ti[t].flags & IMPAI_TF_WATER) || wet) &&
+           d->q->ops->def_econ(d->q, t, e) && e->cost_m >= 0.0f && e->cost_e >= 0.0f && e->cost_m <= FLT_MAX &&
+           e->cost_e <= FLT_MAX;
+}
+
+/* THE NEXT MAKER: the maker the seat plans its energy for (THE MAKER'S FEED), the least payback of the chain --
+   the maker and the energy that runs it, new -- among the makers on its finished builders' menus whose metal
+   the seat's income pays over their build (THE FIT's metal; the chain's own energy lot, standing first, pays a
+   maker's energy, so the seat's spare today is not asked for it: retail's moho metal maker costs 9 350 energy,
+   which a seat one basic maker ahead never has spare):
+       k          = the makers the common lot takes, ceil(M / mgain), M the most metal a pass any of them makes
+       chain(t)   = the energy lot's build for k x its energy (THE SEAT'S BEST ENERGY) + k x buildtime / workertime
+                    + (that lot's cost + k x (cost_m + cost_e / p)) / (k x mgain)   passes.
+   THE COMMON LOT, as THE PAYBACK's: sixteen of retail's metal makers and the 48 solar collectors that run them
+   stand for one moho metal maker and its reactor. THE UNIT DATA, the costs alone a metal a pass: retail (8.63)
+   a reactor and 1.25 moho metal makers 537, three collectors and a metal maker 779; Escalation (12.07) a
+   reactor and 1.5 moho metal makers 951, 3.2 collectors and a metal maker 784 -- so retail's seat goes to the
+   reactor's chain when its income carries one and Escalation's stays with the collectors', by the data and
+   not by a rule. 0 for none. BOUND: the seat's menus twice, and THE SEAT'S BEST ENERGY read once a maker.
+   THE HORIZON: a chain is planned only when its payback is no longer than the game has run, GameTime / 30
+   passes. A seat cannot know how long the game lasts; a game that has run a time t is taken to run as long
+   again, so what pays back within t is worth its metal and what does not is the army's. Cheap returns so come
+   early and the long ones late, whatever the content's figures, with no figure of ours. WHY: planned from the
+   opening on, the chain's 780 to 950 passes of cost alone (26 to 32 minutes of GameTime with the builds) took
+   the metal of armies in games that ended at GameTime 39 000 on average: the coarse simulator's base mirror
+   against the brain without the plan, to 60 000, Escalation's value share at 45 000 -0.039 [-0.083, +0.005]
+   (16 pairs worse, 6 better) and retail's -0.037 [-0.091, +0.014], with 727 metal makers against 529 and 1 827
+   solar collectors against 1 250 in retail's 128 games (MEASURED 2026-12-03, runs/sim-esc-pay10-base,
+   runs/sim-ret-pay10-base). */
+#define HORIZON_PASS 30         /* ticks a pass (engine/weapons.md, The settle: the 30-tick pass)               */
+static void seat_maker(IMPAI_DEC* d)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const int wet = anchor_wet(d);
+    float M = 0.0f, best = FLT_MAX;
+    WQ_DEF_ECON e;
+    int b, k, pass;
+    if (d->mk_next_read) return;
+    d->mk_next_read = 1;
+    d->mk_next = 0;
+    if (!(d->e_per_m > 0.0f)) return;
+    for (pass = 0; pass < 2; pass++)
+        for (b = 0; b < d->nbtype; b++) {
+            const unsigned wt = in->ti[d->btype[b]].workertime;
+            const int n = d->q->ops->build_options(d->q, d->btype[b], d->menu3, WQ_TYPES_MAX);
+            for (k = 0; wt && k < n; k++) {
+                const int t = d->menu3[k];
+                float lots, pay;
+                if (!maker_def(d, t, wet, &e) ||
+                    !(d->e.metal + (d->pm_in > 0.0f ? d->pm_in : 0.0f) * (float)e.buildtime / (float)wt >= e.cost_m))
+                    continue;
+                if (!pass) {
+                    if (in->ti[t].mgain > M) M = in->ti[t].mgain;
+                    continue;
+                }
+                lots = lot_n(M, in->ti[t].mgain);
+                seat_energy(d, lots * in->ti[t].egain);
+                if (!d->e_best_type) continue;
+                pay = d->e_best_wait + lots * (float)e.buildtime / (float)wt +
+                      (d->e_best_cost + lots * (e.cost_m + e.cost_e / d->e_per_m)) / (lots * in->ti[t].mgain);
+                if (pay > (float)d->now / (float)HORIZON_PASS) continue;       /* THE HORIZON */
+                if (pay < best || (pay == best && d->mk_next && t < (int)d->mk_next)) {
+                    best = pay;
+                    d->mk_next = (uint16_t)t;
+                }
+            }
+        }
+}
+
+/* THE MAKER'S FEED, a pass: the energy the seat plans past what it asks now -- that of its makers standing
+   switched off, or with none off that of THE NEXT MAKER -- which the energy rung adds to its target
+   (rung_energy), so the seat raises energy it does not need yet and the maker rung finds the spare a maker
+   asks (rung_maker). The owner's rule, 2026-12-03: the energy for an advanced metal maker is planned ahead of
+   it. ONE MAKER AHEAD: the feed is one maker's, whatever the seat asks, so the target stands one maker above
+   the seat's use and rises by one when a maker begins to draw. None before the opening is done, nor under THE
+   PRESSURE, when the army is what the seat needs. It stands in THE HOLD and in a metal stall: the hold keeps
+   the economy's own buildings going (impai_brain.c, THE HOLD), and a seat that spends all it makes is in one
+   or the other for most of a long game -- held to neither, the feed stood at 0 from GameTime 43 000 on in a
+   retail seat with three builder types and its metal store empty (MEASURED 2026-12-03, the coarse simulator,
+   a diagnostic build, Comet Catcher). Only a builder the ladder has no patch for reaches the energy rung, so
+   free metal on held ground comes first. */
+static float maker_feed(IMPAI_DEC* d)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    float off = 0.0f;
+    int k;
+    if (!in->st->opened || (d->gates & IMPAI_G_PRESSED)) return 0.0f;
+    for (k = 0; k < d->nmk; k++)
+        if (!d->mk_active[k]) off += in->ti[d->mk[k].type].egain;
+    if (off > 0.0f) return off;
+    seat_maker(d);
+    return d->mk_next ? in->ti[d->mk_next].egain : 0.0f;
 }
 
 /* a maker: the most mgain per egain (its energy cost), then the least value */
@@ -2367,7 +2485,7 @@ static int rung_short_reclaim(IMPAI_DEC* d, IMPAI_ASK* a) { return d->m_short &&
 
 static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
 {
-    const float want = energy_want(d, a->keep);
+    const float want = energy_want(d, a->keep) + 1.1f * maker_feed(d);
     int t;
     if (!(want > 0.0f && (t = energy_pick(d, d->menu, a->n, a->b->type, want)) && impai_build_ring(d, a->b, t)))
         return 0;
@@ -2409,11 +2527,17 @@ static int rung_plants_energy(IMPAI_DEC* d, IMPAI_ASK* a)
     return 1;
 }
 
+/* THE MAKER: with no maker switched off and the energy store at 0.8 of its storage or more, a builder builds
+   the seat's next maker (THE NEXT MAKER; with none, its menu's own best) while the energy the seat makes past
+   what it asks runs one more. THE SEAT'S NEXT MAKER ONLY: a builder whose menu does not hold it builds none, so
+   the spare planned for a moho metal maker is not taken by a constructor's sixteen metal makers first. */
 static int rung_maker(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     int t;
+    seat_maker(d);
     return !surplus_waits(d) && !d->mk_off_n && d->e.energy > 0.8f * d->e.energy_max &&
-           (t = choose_maker(d, d->menu, a->n)) &&
+           (t = d->mk_next ? (on_menu(d->menu, a->n, d->mk_next) ? (int)d->mk_next : 0)
+                           : choose_maker(d, d->menu, a->n)) &&
            d->e.energy_in - d->e.energy_out - d->mk_lag_e - d->mk_new_e > d->in->ti[t].egain &&
            impai_build_ring(d, a->b, t);
 }

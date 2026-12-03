@@ -1946,6 +1946,19 @@ static void ring_order(const IMPAI_DEC* d, PlaceCell* r, unsigned n, int fx, int
    decision, so without the rule a ring whose nearest sites the site test refuses, more of them than the tests
    the decision has left, is tested at the same sites for good: it never reaches its end, never grows, and takes
    the decision's site tests from every builder asked after it (decisions.md, *The ring the budget cut*).
+   THE CUT RING GOES ON: a constructor's such walk of a type that is no plant is not exhausted at the cut. It
+   records where it was cut (IMPAI_BRAIN.ring_cur, a row a type), the type's next walk of the ring begins there,
+   and the ring is exhausted when a walk reaches its end; the commander's walk, ordered from where it stands, and
+   a type with no free row are exhausted at the cut. Every write of ring_grow frees the rows, so a cursor is
+   never read on another ring. WHY: growth at the cut leaves the sites past it untested on every ring, and where
+   the nearest of each ring are refused the type is never placed. MEASURED 2026-12-03, the coarse simulator,
+   retail on Comet Catcher, a diagnostic build: a seat asked a solar collector at every decision from GameTime
+   39 000 to 60 000, each walk cut at 31 or 32 tests of a ring of 86 to 130 sites with none passed, and built
+   none (and above, bar-hota-metalheck-aa-2: 46 to 50 of a ring's 126 to 134 sites pass the site test past the
+   cut). BOUND: a ring of n sites is exhausted within ceil(n / site_tests) cut walks of one type, the cursor
+   rising by the tests of each; IMPAI_RING_CURS rows. RESIDUAL: the base box moves the ring's sites under a
+   cursor when a building is finished, so a walk can begin a few sites off where the last one was cut; a build
+   puts the growth back to 0, and the walks after it take the rings from the base again, cut by cut.
    INVARIANT, an ordering:
    a base ring's walk that tests a site ends in an order, in a site that passed the site test (its way refused
    and recorded, its route or the resolver refusing it), in a site left for a cause that is no lack of room, or
@@ -2108,6 +2121,13 @@ static int ring_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int3
 }
 
 /* one ring of THE RING: 1 ordered, 0 the walk is over, below 0 a plant's ring exhausted and grown with tests left */
+/* a growth written; the base ring's frees THE RING'S CURSORS, which are that ring's */
+static void ring_set(IMPAI_BRAIN* st, uint8_t* grown, uint8_t v)
+{
+    *grown = v;
+    if (grown == &st->ring_grow) memset(st->ring_cur, 0, sizeof st->ring_cur);
+}
+
 static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32_t* key, const IMPAI_RECT* at,
                      uint32_t cover, int out)
 {
@@ -2131,6 +2151,9 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
                                                whether the budget ended it (THE CUT RING GROWS) */
     IMPAI_PLANTWALK unread = { 0 }, *const w = d->walk ? d->walk : &unread;     /* THE PLANT WALK'S TRACE: counts
                                                and the return taken, read by nothing here */
+    /* THE CUT RING GOES ON: the walk whose cut is kept, and its type's row or a free one */
+    const int goes_on = grown == &st->ring_grow && !key && !at && out < 0 && !commander;
+    IMPAI_RINGCUR* cur = NULL;
     if (at) box = *at;
     else if (d->has_bbox) box = d->bbox;
     else {
@@ -2149,7 +2172,17 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
         ring_back(d, t, &ox, &oz);
         ring_order(d, d->ring, n, fx, fz, gap, ox, oz);
     }
-    for (k = 0; k < n; k++) {
+    k = 0;
+    if (goes_on) {
+        int i;
+        for (i = 0; i < IMPAI_RING_CURS && st->ring_cur[i].type != type; i++) {}
+        if (i == IMPAI_RING_CURS) for (i = 0; i < IMPAI_RING_CURS && st->ring_cur[i].type; i++) {}
+        if (i < IMPAI_RING_CURS) {
+            cur = &st->ring_cur[i];
+            if (cur->type == type && cur->from < n) k = cur->from;
+        }
+    }
+    for (; k < n; k++) {
         const int cx = d->ring[k].cx + gap / 2, cz = d->ring[k].cz + gap / 2;
         IMPAI_RECT r = impai_rect_at(d, type, cx, cz), wide = r;
         int alt = 0;
@@ -2231,7 +2264,7 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
             }
         }
         if (build_at(d, b, type, cx, cz, alt, in->plan->comm_r)) {
-            if (!at && out < 0) *grown = 0;
+            if (!at && out < 0) ring_set(st, grown, 0);
             return 1;
         }
         w->unbuilt++;
@@ -2247,13 +2280,18 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
     }
     w->exit = IMPAI_PW_CUT;
     if (cut && (key || !tested || passed)) return 0;
+    if (cut && cur) {       /* THE CUT RING GOES ON */
+        cur->type = (uint16_t)type;
+        cur->from = (uint16_t)k;
+        return 0;
+    }
     w->exit = *grown < IMPAI_RING_WIDEST ? IMPAI_PW_GREW : IMPAI_PW_WIDEST;
     if (*grown < IMPAI_RING_WIDEST) {
-        (*grown)++;
+        ring_set(st, grown, (uint8_t)(*grown + 1));
         if (plant && !d->way_waive && (!commander || lone_plant)) plants_keep_off(d);
         return plant && !cut ? -1 : 0;
     }
-    *grown = 0;     /* THE WIDEST RING STARTS OVER */
+    ring_set(st, grown, 0);     /* THE WIDEST RING STARTS OVER */
     if (plant && !d->way_waive) plant_pass_over(d, type);
     return 0;
 }

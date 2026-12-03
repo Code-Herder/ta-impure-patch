@@ -334,7 +334,12 @@ typedef struct IMPAI_DEC {
        payback among the energy buildings the seat's finished builders' menus offer and its type, and the
        quickest of them (THE FIT)                                                                            */
     float         e_best_pay, e_best_want;
+    float         e_best_wait, e_best_cost;     /* the best's lot: its build, passes, and its cost in metal  */
     uint16_t      e_best_type, e_quick;
+    /* THE NEXT MAKER (impai_econ.c, seat_maker), read once (mk_next_read): the maker the seat plans its energy
+       for; 0 none                                                                                           */
+    uint16_t      mk_next;
+    int           mk_next_read;
     int           e_best_read;
     /* THE PLANTS' FORECAST (impai_brain.c, economy): the metal a pass the seat's plants draw making their army
        non-stop, all of them (frames included); the next level-1 plant's draw (impai_econ.c, impai_econ_plant_draws);

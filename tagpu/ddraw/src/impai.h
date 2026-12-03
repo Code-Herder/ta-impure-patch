@@ -476,6 +476,11 @@ typedef struct IMPAI_FMEM {
    LEASH) */
 #define FAR_PATCH_K 2
 
+/* THE RING'S CURSORS (impai_build.c, THE CUT RING GOES ON): where in THE RING'S ORDER a constructor's next walk
+   of the base ring begins for `type`; type 0 a free row */
+#define IMPAI_RING_CURS 8
+typedef struct IMPAI_RINGCUR { uint16_t type, from; } IMPAI_RINGCUR;
+
 typedef struct IMPAI_BRAIN {
     int16_t    ax, az;          /* the base anchor's cell; IMPAI_NO_ANCHOR before the first decision      */
     uint8_t    ring_grow;       /* how far the base ring has been pushed out, 0..8, for every type but a
@@ -539,6 +544,7 @@ typedef struct IMPAI_BRAIN {
     uint32_t   com_plant_t;     /* THE COMMANDER'S PLANT (impai_econ.c): the GameTime another builder first
                                    passed the plant to the commander in the current wait, and           */
     uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */
+    IMPAI_RINGCUR ring_cur[IMPAI_RING_CURS];    /* THE RING'S CURSORS, all free at every write of ring_grow  */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&
