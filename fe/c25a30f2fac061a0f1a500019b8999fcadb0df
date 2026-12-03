@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 effort=high range=main..fec25a30 findings=10 acted=10 rejected=0 date=2026-12-03 (two ta-reviewer agents: correctness + synchronisation; no HIGH/MEDIUM; fixes in 6c2e7f42; reviewer 2 asks the landing on main to add a Vulkan-host/GDI-peer game on a spooled map)
