@@ -1558,8 +1558,11 @@ static void check_ladder_rows(void)
 #define RQ(k) (1u << IMPAI_W_##k)
     enum { M = IMPAI_ASK_MENU, B = IMPAI_ASK_BARE, H = IMPAI_ASK_HELPER, HB = IMPAI_ASK_HELPER_BARE };
     static const struct { const char* name; unsigned who, serves, waits, near, on, veto; } ROW[] = {
+        { "starved-mex",   M,          0,                      0,       0, IMPAI_G_M_STALL, 0 },
+        { "afield-mex",    M,          0,                      0,       0, 0, 0 },
         { "stall-energy",  M | H,      0,                      0,       0, IMPAI_G_E_STALL, 0 },
         { "open-energy",   M,          0,                      0,       0, 0, 0 },
+        { "near-mex",      M,          0,                      0,       0, 0, 0 },
         { "sea-frame",     M | H,      0,                      0,       1, 0, IMPAI_G_HOLD | IMPAI_G_M_STALL | IMPAI_G_E_STALL },
         { "sea-plant",     M | H,      RQ(SEA),                0,       1, 0, 0 },
         { "plant",         M | H,      RQ(FACTORY) | RQ(TECH), RQ(SEA), 1, 0, 0 },
@@ -1567,8 +1570,11 @@ static void check_ladder_rows(void)
         { "defence",       M | H,      RQ(DEF),                0,       0, 0, 0 },
         { "anti-air",      M | H,      RQ(AA),                 0,       0, 0, 0 },
         { "sensor",        M | H,      RQ(SENSOR),             0,       0, 0, 0 },
+        { "plants-energy", M,          0,                      0,       0, 0, 0 },
+        { "store-assist",  M,          0,                      0,       0, 0, 0 },
         { "extractor",     M,          0,                      0,       0, 0, 0 },
         { "short-reclaim", M | H | HB, 0,                      0,       0, 0, 0 },
+        { "upgrade",       M,          0,                      0,       0, 0, 0 },
         { "energy",        M,          0,                      0,       0, 0, 0 },
         { "maker",         M,          0,                      0,       0, 0, 0 },
         { "harvest",       M | B,      0,                      0,       0, 0, 0 },
@@ -3195,6 +3201,8 @@ static void check_hold_release_budget(void)
         if (k == 0) {
             s_w.defs[T_MAKER].d.flags |= WQ_DF_ONOFF;
             s_ti[T_MAKER].flags |= IMPAI_TF_ONOFF;
+            s_ti[T_MAKER].sw_e = s_ti[T_MAKER].egain;      /* THE SWITCH, as impai_tinfo_build reads an onoffable maker */
+            s_ti[T_MAKER].sw_m = s_ti[T_MAKER].mgain;
             unit_add(&s_w, 6, T_MAKER, 40, 40, 1);
             s_w.unit[6].active = 1;
             s_w.unit[6].req_e = s_ti[T_MAKER].egain;
@@ -13758,6 +13766,8 @@ static void check_surplus_energy(void)
         if (c == 3) {
             s_w.defs[T_MAKER].d.flags |= WQ_DF_ONOFF;
             s_ti[T_MAKER].flags |= IMPAI_TF_ONOFF;
+            s_ti[T_MAKER].sw_e = s_ti[T_MAKER].egain;      /* THE SWITCH, as impai_tinfo_build reads an onoffable maker */
+            s_ti[T_MAKER].sw_m = s_ti[T_MAKER].mgain;
             unit_add(&s_w, 13, T_MAKER, 60, 30, 1);
             s_w.unit[13].active = 1;
         }
@@ -13839,6 +13849,8 @@ static void makers_world(int active)
     reach_world(0);
     s_w.defs[T_MAKER].d.flags |= WQ_DF_ONOFF;
     s_ti[T_MAKER].flags |= IMPAI_TF_ONOFF;
+    s_ti[T_MAKER].sw_e = s_ti[T_MAKER].egain;      /* THE SWITCH, as impai_tinfo_build reads an onoffable maker */
+    s_ti[T_MAKER].sw_m = s_ti[T_MAKER].mgain;
     for (k = 0; k < 4; k++) {
         unit_add(&s_w, 20 + k, T_MAKER, 30 + 4 * k, 40, 1);
         s_w.unit[20 + k].active = (uint8_t)active;

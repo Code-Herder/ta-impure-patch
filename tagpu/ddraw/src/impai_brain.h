@@ -341,7 +341,6 @@ typedef struct IMPAI_DEC {
     /* THE NEXT MAKER AND ITS ENERGY (impai_econ.c, seat_maker), read once (mk_next_read): the maker the seat
        plans its energy for, 0 none; the energy building of its chain, 0 none or none asked; the chain's
        payback, passes                                                                                       */
-    int8_t        vent_open;                    /* impai_vent_open's answer: 0 not judged, 1, -1 none  */
     uint16_t      mk_next, mk_energy;
     float         mk_pay;
     int           mk_next_read;
@@ -647,8 +646,7 @@ int  impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex
    extractor on r (impai_build.c) */
 int  impai_build_upgrade(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_STRUCT* s, int type);
 int  impai_mex_job_at(const IMPAI_DEC* d, const IMPAI_RECT* r);
-/* THE VENT (impai_build.c): 1 when a vent is open to the seat, and when one is open to builder b */
-int  impai_vent_open(IMPAI_DEC* d);
+/* THE VENT (impai_build.c): 1 when a vent is open to builder b */
 int  impai_vent_for(IMPAI_DEC* d, const IMPAI_UNITREF* b);
 /* THE TECH-UP PAYS (impai_econ.c): 1 when the economy's own buys call for the seat's next build tech */
 int  impai_econ_tech_pays(IMPAI_DEC* d);

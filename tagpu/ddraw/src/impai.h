@@ -480,17 +480,6 @@ typedef struct IMPAI_FMEM {
     uint32_t lit;                /* the last GameTime the seat's own sight covered its anchor's block; 0 never */
 } IMPAI_FMEM;
 
-/* THE STORE'S RECORD (impai_econ.c, THE STORE THAT PAYS), metal [0] and energy [1], since GameTime `since`:
-   `over` what the seat made past what it asked while the store stood full, `under` what it asked past what
-   it made while the store stood empty, `cycles` the times the store went from full to empty, `full` 1 since
-   it last stood full; `at` the GameTime of the last reading. 28 bytes. */
-typedef struct IMPAI_STOREMEM {
-    float    over[2], under[2];
-    uint16_t cycles[2];
-    uint8_t  full[2], pad[2];
-    uint32_t since, at;
-} IMPAI_STOREMEM;
-
 /* One seat's standing state between decisions. */
 /* the commander's extractors past comm_r lie within FAR_PATCH_K x comm_r of the anchor (impai_build.c, THE
    OPENING'S FAR PATCH and THE COMMANDER WALKS OUT), and the military's leash allows it as far (impai_mil.c, THE
@@ -579,7 +568,6 @@ typedef struct IMPAI_BRAIN {
     uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */
     IMPAI_RINGCUR ring_cur[IMPAI_RING_CURS];    /* THE RING'S CURSORS, all free at every write of ring_grow  */
     IMPAI_PATCHMEM patch_mem[IMPAI_PATCH_MEM];  /* THE PATCH'S RECORD                                        */
-    IMPAI_STOREMEM store_mem;                   /* THE STORE'S RECORD                                        */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&

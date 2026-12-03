@@ -100,20 +100,36 @@ static float payback(const IMPAI_DEC* d, int t, float want, int builder, const W
     return w + c / worth;
 }
 
-/* an energy building's def, 1 when its costs are finite and not below 0. THE VENT'S ENERGY: a geothermal
-   plant (IMPAI_C_GEO) that makes energy is an energy building while a vent is open to the seat
-   (impai_build.c, THE VENT), priced and ranked like any other; its site is the vent, not the ring
-   (impai_build_ring). By the unit data it is retail's cheapest energy -- 520 metal and 9 568 energy for 250
-   a pass, 6.5 metal an energy a pass at 8.63 against the solar collector's 11.7 and the fusion reactor's
-   9.0 -- and no content's rule of ours says so. */
-static int energy_def(IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
+/* an energy building's def, 1 when its costs are finite and not below 0 */
+static int energy_def(const IMPAI_DEC* d, int t, int wet, WQ_DEF_ECON* e)
 {
     const IMPAI_BRAIN_IN* in = d->in;
-    return t > 0 && t < (int)in->nti &&
-           (in->ti[t].cat == IMPAI_C_ENERGY ||
-            (in->ti[t].cat == IMPAI_C_GEO && in->ti[t].egain > 0.0f && impai_vent_open(d))) &&
-           in->ti[t].value > 0 && (!(in->ti[t].flags & IMPAI_TF_WATER) || wet) && d->q->ops->def_econ(d->q, t, e) &&
-           e->cost_m >= 0.0f && e->cost_e >= 0.0f && e->cost_m <= FLT_MAX && e->cost_e <= FLT_MAX;
+    return t > 0 && t < (int)in->nti && in->ti[t].cat == IMPAI_C_ENERGY && in->ti[t].value > 0 &&
+           (!(in->ti[t].flags & IMPAI_TF_WATER) || wet) && d->q->ops->def_econ(d->q, t, e) && e->cost_m >= 0.0f &&
+           e->cost_e >= 0.0f && e->cost_m <= FLT_MAX && e->cost_e <= FLT_MAX;
+}
+
+static int fits(const IMPAI_DEC* d, const WQ_DEF_ECON* e, int builder);
+
+/* THE VENT'S ENERGY: a geothermal plant (IMPAI_C_GEO) that makes energy is energy for the one builder asked,
+   while a vent is open to that builder (impai_build.c, THE VENT) and the plant fits (THE FIT), ranked on its
+   menu by THE PAYBACK like any other; its site is the vent, not the ring (impai_build_ring). By the unit data
+   it is retail's cheapest energy -- 520 metal and 9 568 energy for 250 a pass, 6.5 metal an energy a pass at
+   8.63 against the solar collector's 11.7 and the fusion reactor's 9.0 -- and no content's rule of ours says
+   so. NEVER THE SEAT'S: the seat's quickest and best energy (seat_energy) and the makers' chain (chain_over)
+   leave it out. Both speak for every builder and for as much energy as is asked, and a vent is one site that
+   one builder reaches: ranked there, an open vent was the seat's best energy while no builder that could
+   build on it asked, and every other builder's pick was passed over for it -- on the two vent maps of the
+   coarse simulator's retail mirror the seats raised 34 wind generators a game against 51 (Painted Desert) and
+   35 against 42 (Wretched Ridges) and won 19 games to 30 (MEASURED 2026-12-03, runs/sim-ret-pay19-base). NEVER
+   THE QUICKEST: it must fit, since its energy cost is 9 to 19 times a store's 1 000. */
+static int vent_def(IMPAI_DEC* d, const IMPAI_UNITREF* b, int t, WQ_DEF_ECON* e)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    return t > 0 && t < (int)in->nti && in->ti[t].cat == IMPAI_C_GEO && in->ti[t].egain > 0.0f &&
+           in->ti[t].value > 0 && !(in->ti[t].flags & IMPAI_TF_WATER) && d->q->ops->def_econ(d->q, t, e) &&
+           e->cost_m >= 0.0f && e->cost_e >= 0.0f && e->cost_m <= FLT_MAX && e->cost_e <= FLT_MAX &&
+           fits(d, e, b->type) && impai_vent_for(d, b);
 }
 
 /* THE FIT: a building fits the seat's economy when, over its own build (buildtime / workertime passes), the
@@ -215,9 +231,9 @@ static int energy_pick(IMPAI_DEC* d, const uint16_t* menu, int n, const IMPAI_UN
     for (k = 0; k < n; k++) {
         const int t = menu[k];
         float pay;
-        if (!energy_def(d, t, wet, &e)) continue;
-        if (d->in->ti[t].cat == IMPAI_C_GEO && !impai_vent_for(d, b)) continue;     /* no vent this builder reaches */
-        if (!(t == (int)d->e_quick || fits(d, &e, builder))) continue;
+        if (!vent_def(d, b, t, &e) &&                                   /* THE VENT'S ENERGY */
+            !(energy_def(d, t, wet, &e) && (t == (int)d->e_quick || fits(d, &e, builder))))
+            continue;
         pay = payback(d, t, want, builder, &e, NULL, NULL);
         if (!best || pay < best_p || (pay == best_p && t < best)) {
             best = t;
@@ -1058,6 +1074,19 @@ static int cons_room(const IMPAI_DEC* d)
     return c < (int64_t)d->in->plan->cons_max && !(att && c + d->done[IMPAI_C_COMMANDER] >= att);
 }
 
+/* THE ADVANCED BUILDER's room (THE GOVERNOR): outside THE PRESSURE and within a persona's attention, whatever
+   cons_max says. BOUND, by construction: the governor raises cons_top with each one it orders (cons_order),
+   so a seat goes past cons_max by one constructor a build tech of its content at most. WHY PAST THE COUNT: a
+   seat holds cons_max constructors for most of a long game, and the count then kept out the one builder of
+   what none of them builds -- in the coarse simulator's Escalation games the advanced plant asked for a
+   constructor with the count full 25 times of 27 (MEASURED 2026-12-03, a diagnostic build, Comet Catcher,
+   8 games). */
+static int adv_room(const IMPAI_DEC* d)
+{
+    const int64_t att = d->in->persona->att_eco;
+    return !d->pos.pressed && !(att && (int64_t)d->gov_c + d->done[IMPAI_C_COMMANDER] >= att);
+}
+
 /* THE UNLOCKS: the constructor types on the menus of the seat's factory types (fidle, fbusy) of which it has no
    finished unit (IMPAI_DEC.cons_done), into via[], at most PLANT_VIA; their count */
 static int plant_unlocks(IMPAI_DEC* d, uint16_t* via)
@@ -1690,7 +1719,13 @@ static int choose_sensor(IMPAI_DEC* d, const uint16_t* menu, int n)
 
 /* a factory's constructor: the most workertime per value among those whose own menu holds an extractor; while more
    patches lie open than the seat has extractors and no finished constructor of the seat's reaches one, a
-   constructor that reaches the metal before one that does not (THE METAL'S REACH) */
+   constructor that reaches the metal before one that does not (THE METAL'S REACH); and among those that reach
+   alike, THE ADVANCED BUILDER first: one of a build tech above every builder's the seat has (cons_top) before
+   one that is not, until the seat has it. WHY: a plant can offer both -- Escalation's advanced vehicle plant
+   its advanced constructor (workertime 300, value 709) beside the level-1 one (240, 517) -- and by workertime
+   per value the level-1 one won every ask, so the seat that had paid for the plant never had the builder the
+   plant was for: 27 asks of 27 in 8 games (MEASURED 2026-12-03, the coarse simulator, a diagnostic build,
+   Comet Catcher). */
 static int choose_cons(IMPAI_DEC* d, const uint16_t* menu, int n)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -1704,7 +1739,7 @@ static int choose_cons(IMPAI_DEC* d, const uint16_t* menu, int n)
         int r;
         if (t >= (int)in->nti || in->ti[t].cat != IMPAI_C_CONS || in->ti[t].value <= 0) continue;
         ti = &in->ti[t];
-        r = pref && cons_reaches_metal(d, (unsigned)t);
+        r = 2 * (pref && cons_reaches_metal(d, (unsigned)t)) + (ti->ctech > d->cons_top);
         if (best && r != best_r) {
             if (r < best_r) continue;
         } else if (best) {
@@ -2055,8 +2090,6 @@ static int mk_worse(const IMPAI_DEC* d, const IMPAI_UNITREF* a, const IMPAI_UNIT
     return l < r || (l == r && a->slot > b->slot);
 }
 
-static void store_read(IMPAI_DEC* d);
-
 void impai_econ_makers(IMPAI_DEC* d)
 {
     const WQ_ECON* e = &d->e;
@@ -2070,7 +2103,6 @@ void impai_econ_makers(IMPAI_DEC* d)
     uint8_t tried[IMPAI_MAKERS_MAX];
     int k;
     seat_maker(d);      /* the chain's payback, before any builder asks for a patch (THE PATCH THAT PAYS) */
-    store_read(d);
     if (d->act_on < 0 || d->act_off < 0 || !d->nmk) return;
     memset(tried, 0, sizeof tried);
     for (k = 0; k < MK_SWITCH_MAX && d->roots + keep < d->root_cap; k++) {
@@ -2675,6 +2707,8 @@ static int rung_upgrade(IMPAI_DEC* d, IMPAI_ASK* a)
    advanced vehicle plant and its constructor about 2 900 in metal, 41 passes, the builds 22, the reactor's
    chain 628: 691 against the collectors' chain of 782, due from GameTime 20 700. Escalation's: a moho
    extractor on a patch of 2 metal a pass 504 and the entry about 60, against its chain's 780.
+   THE BUILDER MUST COME: not while the governor would refuse the advanced builder (adv_room: THE PRESSURE, a
+   persona's attention), since the plant without its builder is the cost with none of the return.
    Not before the opening is done, nor with no income. BOUND: IMPAI_SEA_BUILDERS menus for the plants, TECH_WAYS
    plants' menus for the constructors, and for each of TECH_WAYS constructors one chain_over and one
    upgrade_best. */
@@ -2691,6 +2725,7 @@ int impai_econ_tech_pays(IMPAI_DEC* d)
     float now;
     int nfs = 0, ncs = 0, b, k, i, j, nbt;
     if (!in->st->opened || !(d->e_per_m > 0.0f) || !(income > 0.0f) || !d->wt_seat) return 0;
+    if (!adv_room(d)) return 0;     /* THE BUILDER MUST COME */
     seat_maker(d);          /* before the patches are counted: THE PATCH THAT PAYS reads the chain's payback */
     if (impai_patch_safe_open(d) > (int)d->count[IMPAI_C_CONS]) return 0;      /* THE BORDER */
     now = d->mk_pay > 0.0f ? d->mk_pay : FLT_MAX;
@@ -2743,99 +2778,6 @@ int impai_econ_tech_pays(IMPAI_DEC* d)
         if (buy < FLT_MAX && way + buy <= horizon && way + buy < now) return 1;
     }
     return 0;
-}
-
-/* THE STORE THAT PAYS: a storage building is bought for what a larger store would have kept, measured.
-   THE STORE'S RECORD (impai.h; store_read, once a decision): for each resource, what the seat made past what
-   it asked while its store stood full (IMPAI_STORE_FULL of its storage: lost to the pass's cap,
-   0x401AFE..0x401B27, engine/weapons.md, The settle), what it asked past what it made while the store stood
-   empty (below IMPAI_E_EMPTY), and the times the store went from full to empty. A store larger by S carries
-   at most S from each full spell into the empty one after it, and never more than was lost nor more than
-   was missed, so over the record's time a storage building of metalstorage Sm and energystorage Se returns
-       kept = min(over, under, cycles x S)    of each resource,
-       pay  = buildtime / W + cost / ((kept_m + kept_e / p) / passes recorded)
-   passes, costs and energy in metal at THE CONTENT'S PRICE OF METAL. Bought, the least payback on the
-   builder's menu, when that is within THE HORIZON and no longer than the makers' chain's, and the building
-   fits (THE FIT); the record then starts again, so the next one is bought on what the larger store still
-   loses. A seat whose store never both fills and empties buys none: its storage returns nothing, whatever
-   it costs -- which is retail's and Escalation's seat with THE MAKERS switching on the spare (by the rule,
-   with no figure of ours). The candidates: a building of no category and no weapon whose def stores
-   either resource. Not before the opening is done, nor under THE PRESSURE. BOUND: the builder's menu, one def
-   read a candidate. */
-static void store_read(IMPAI_DEC* d)
-{
-    IMPAI_STOREMEM* m = &d->in->st->store_mem;
-    const WQ_ECON* e = &d->e;
-    const float store[2] = { e->metal, e->energy }, max[2] = { e->metal_max, e->energy_max };
-    const float flow[2] = { e->metal_in - e->metal_out, e->energy_in - e->energy_out };
-    float dt;
-    int r;
-    if (!m->at || m->at > d->now || m->since > d->now) {
-        memset(m, 0, sizeof *m);
-        m->since = m->at = d->now ? d->now : 1;
-        return;
-    }
-    dt = (float)(d->now - m->at) / (float)HORIZON_PASS;
-    if (dt > 1.0f) dt = 1.0f;       /* the flows are one pass's: a longer gap counts one */
-    m->at = d->now;
-    for (r = 0; r < 2; r++) {
-        if (!(max[r] > 0.0f)) continue;
-        if (store[r] >= IMPAI_STORE_FULL * max[r]) {
-            m->full[r] = 1;
-            if (flow[r] > 0.0f) m->over[r] += flow[r] * dt;
-        } else if (store[r] < IMPAI_E_EMPTY * max[r]) {
-            if (m->full[r] && m->cycles[r] < 0xFFFF) m->cycles[r]++;
-            m->full[r] = 0;
-            if (flow[r] < 0.0f) m->under[r] -= flow[r] * dt;
-        }
-    }
-}
-
-static int rung_store(IMPAI_DEC* d, IMPAI_ASK* a)
-{
-    const IMPAI_BRAIN_IN* in = d->in;
-    IMPAI_STOREMEM* m = &in->st->store_mem;
-    const unsigned own = in->ti[a->b->type].workertime, W = own && d->wt_seat > own ? d->wt_seat : own;
-    const float horizon = (float)d->now / (float)HORIZON_PASS;
-    const float passes = d->now > m->since ? (float)(d->now - m->since) / (float)HORIZON_PASS : 0.0f;
-    float best = FLT_MAX, limit;
-    int k, r, bt = 0;
-    if (!in->st->opened || (d->gates & IMPAI_G_PRESSED) || !W || !(d->e_per_m > 0.0f) || !(passes >= 1.0f)) return 0;
-    if (!m->cycles[0] && !m->cycles[1]) return 0;
-    seat_maker(d);
-    limit = d->mk_pay > 0.0f && d->mk_pay < horizon ? d->mk_pay : horizon;
-    for (k = 0; k < a->n; k++) {
-        const int t = d->menu[k];
-        const IMPAI_TINFO* ti;
-        WQ_DEF_ECON e;
-        float cap[2], kept = 0.0f, pay;
-        if (t >= (int)in->nti) continue;
-        ti = &in->ti[t];
-        if (ti->cat != IMPAI_C_OTHER || (ti->flags & (IMPAI_TF_MOBILE | IMPAI_TF_HITDRY | IMPAI_TF_HITWET | IMPAI_TF_HITAIR)) ||
-            !d->q->ops->def_econ(d->q, t, &e) || !e.building || !(e.mstore > 0.0f || e.estore > 0.0f) ||
-            !(e.cost_m >= 0.0f) || !(e.cost_e >= 0.0f) || !(e.cost_m <= FLT_MAX) || !(e.cost_e <= FLT_MAX) ||
-            !fits(d, &e, a->b->type))
-            continue;
-        cap[0] = e.mstore;
-        cap[1] = e.estore;
-        for (r = 0; r < 2; r++) {
-            float v = m->over[r] < m->under[r] ? m->over[r] : m->under[r];
-            if (!(cap[r] > 0.0f)) continue;
-            if ((float)m->cycles[r] * cap[r] < v) v = (float)m->cycles[r] * cap[r];
-            kept += r ? v / d->e_per_m : v;
-        }
-        if (!(kept > 0.0f)) continue;
-        pay = (float)e.buildtime / (float)W + (e.cost_m + e.cost_e / d->e_per_m) * passes / kept;
-        if (pay > limit) continue;
-        if (pay < best || (pay == best && t < bt)) {
-            best = pay;
-            bt = t;
-        }
-    }
-    if (!(bt && impai_build_ring(d, a->b, bt))) return 0;
-    memset(m, 0, sizeof *m);
-    m->since = m->at = d->now ? d->now : 1;
-    return 1;
 }
 
 static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
@@ -2972,7 +2914,6 @@ const IMPAI_RUNG impai_ladder[] = {
     { "extractor",     IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_mex },
     { "short-reclaim", ASK_MENUS | IMPAI_ASK_HELPER_BARE, 0,                      0,       0, 0,               0,       rung_short_reclaim },
     { "upgrade",       IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_upgrade },
-    { "store",         IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_store },
     { "energy",        IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_energy },
     { "maker",         IMPAI_ASK_MENU,                    0,                      0,       0, 0,               0,       rung_maker },
     { "harvest",       ASK_IDLE,                          0,                      0,       0, 0,               0,       rung_harvest },
@@ -3995,8 +3936,8 @@ static int gov_cons(IMPAI_DEC* d, int t, int no_rush)
 {
     const IMPAI_PLAN* plan = d->in->plan;
     const int64_t c = d->gov_c, a = (int64_t)d->gov_a - plan->rush_first;
+    if (d->in->ti[t].ctech > d->cons_top) return adv_room(d);                /* THE ADVANCED BUILDER        */
     if (!cons_room(d) || d->pos.pressed) return 0;                           /* the caps; THE PRESSURE      */
-    if (d->in->ti[t].ctech > d->cons_top) return 1;                          /* THE ADVANCED BUILDER        */
     if (a < 0 && !no_rush) return 0;                                          /* THE RUSH                    */
     if (c < plan->cons_open) return 1;                                        /* THE OPENING                 */
     if (a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1)) return 1;    /* THE ARMY'S SHARE     */
@@ -4045,8 +3986,9 @@ static int cons_order(IMPAI_DEC* d, const IMPAI_UNITREF* f, int t, unsigned* unl
      took every constructor it allowed; the advanced plant made army, and its constructor -- the only builder of
      the advanced economy (Escalation's moho extractor, fusion reactor and moho maker) -- came once in 2 of 24
      seats by GameTime 45 000, at 30 353 and with 2 moho extractors (MEASURED 2026-12-02, runs/engine-store1, two
-     games traced: CORAVP begun at 14 343, ARMAVP at 13 119 and never a constructor). The caps and the pressure
-     still hold it.
+     games traced: CORAVP begun at 14 343, ARMAVP at 13 119 and never a constructor). The pressure and a
+     persona's attention still hold it; cons_max does not (adv_room), and a plant that offers it asks for it
+     first (choose_cons).
    - THE PRESSURE. No constructor while the military's stamp lasts (impai_mil.c, THE PRESSURE).
    - A SURPLUS. With the store at SURPLUS_FRAC of its maximum or more, income outruns spending: a factory whose
      table buy finds nothing buys its cheapest army type of a class it may take, and a poor plant its cheapest army

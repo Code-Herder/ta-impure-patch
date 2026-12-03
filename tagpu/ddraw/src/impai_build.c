@@ -1883,24 +1883,6 @@ static const IMPAI_VENT* vent_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b)
 
 int impai_vent_for(IMPAI_DEC* d, const IMPAI_UNITREF* b) { return vent_pick(d, b) != NULL; }
 
-/* 1 when a vent is open to one of the seat's finished builders (the census's idle, helping and jobbed lists),
-   judged once a decision: the seat's energy ranking counts a geothermal plant only then (impai_econ.c, THE
-   VENT'S ENERGY), so a seat with no vent it can reach ranks its other energy as if it had no such plant.
-   BOUND: IMPAI_VENTS x 4 IMPAI_IDLE_CAP builders. */
-int impai_vent_open(IMPAI_DEC* d)
-{
-    int i;
-    if (d->vent_open) return d->vent_open > 0;
-    d->vent_open = -1;
-    for (i = 0; i < d->nidle && d->vent_open < 0; i++)
-        if (vent_pick(d, &d->idle[i])) d->vent_open = 1;
-    for (i = 0; i < d->nhelpers && d->vent_open < 0; i++)
-        if (vent_pick(d, &d->helpers[i])) d->vent_open = 1;
-    for (i = 0; i < d->njobbed && d->vent_open < 0; i++)
-        if (vent_pick(d, &d->jobbed[i])) d->vent_open = 1;
-    return d->vent_open > 0;
-}
-
 /* the geothermal plant `type` on b's nearest open vent: the snap places it over the vent (tasim_snap_site: the
    nearest footprint whose G cells lie on the vent and whose site fits), the site test decides, and a vent
    either refuses fails for fail_t, as a patch does (spot_build) */
