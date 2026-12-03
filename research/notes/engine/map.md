@@ -682,8 +682,8 @@ is drawn.
 ### The map file — `LoadTNTFile 0x429660`, and on Vulkan the tiles it no longer hands over [DISASSEMBLED 2026-12-03]
 
 `0x429660(path)`, `stdcall`, `ret 4` at `0x4296F4`; prologue `51 53 55 56 8B 74 24 14` (`push
-ecx; push ebx; push ebp; push esi; mov esi,[esp+0x14]`), 8 position-independent bytes, no branch
-into `0x429661..0x429667`. **One caller**, `0x483633` in LoadMap `0x483610`, on the LOADER thread;
+ecx; push ebx; push ebp; push esi; mov esi,[esp+0x14]`), 8 position-independent bytes ending on the
+instruction boundary `0x429668`, no branch into `0x429661..0x429667`. **One caller**, `0x483633` in LoadMap `0x483610`, on the LOADER thread;
 no dword in the image is `0x429660`. The path is the string `0x4356C0(1)` returns,
 `Maps\<name>.TNT` with the language folder's precedence. It opens the file with `0x4BB5B0`
 (a NULL goes to the fatal report `0x4B6290` with the path, `0x429676`), sizes it with
