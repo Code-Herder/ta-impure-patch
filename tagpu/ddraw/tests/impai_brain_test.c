@@ -23,7 +23,7 @@
 #include "impai_mil.h"
 #include "impai_react.h"
 
-/* THE CHECKS' ROW: the plan a check plays unless it moves a field of a copy. It is BASE's row with the rules a
+/* THE CHECKS' ROW: the plan a check plays unless it moves a field of a copy. It is ECONOMY's row with the rules a
    style switches by a field of its own switched off (row_init), so a check plays the one rule it is about and the
    styles' tuning moves no expected value; a check of such a rule switches it on in a copy, or plays the shipped
    row (the rush's raids). The shipped rows' own bounds are check_plan's, which also plays each of them whole
@@ -32,7 +32,7 @@
 static IMPAI_PLAN s_row;
 static void row_init(void)
 {
-    s_row = IMPAI_PLANS[IMPAI_STYLE_BASE];
+    s_row = IMPAI_PLANS[IMPAI_STYLE_ECONOMY];
     s_row.army_per_cons = 2;            /* THE ARMY'S SHARE as the governor's checks count it */
     s_row.rush_first = 0;               /* THE HOME STOCK */
     s_row.prod_stock = 0;
@@ -4353,7 +4353,7 @@ static void check_harvest(void)
     for (k = 0; k < 2; k++) {
         const IMPAI_PLAN* lv0 = s_plan;
         IMPAI_PLAN lv = *s_plan;
-        lv.reclaim_store = IMPAI_PLANS[IMPAI_STYLE_BASE].reclaim_store;
+        lv.reclaim_store = IMPAI_PLANS[IMPAI_STYLE_ECONOMY].reclaim_store;
         harvest_world(0);
         s_w.econ[0].metal = lv.reclaim_store * s_w.econ[0].metal_max + (k ? 0.0f : -10.0f);
         s_plan = &lv;
@@ -6341,19 +6341,19 @@ static void check_mex_ground(void)
 static void check_plan(void)
 {
     static IMPAI_MIL mil;
-    const IMPAI_PLAN* p = &IMPAI_PLANS[IMPAI_STYLE_BASE];
+    const IMPAI_PLAN* p = &IMPAI_PLANS[IMPAI_STYLE_ECONOMY];
     EGAME_END ref, e;
     int t;
     s_quiet = 1;
-    /* THE STYLES: each row plays its own style; BASE's style rules are off; the seat's style is read bounded */
+    /* THE STYLES: each row plays its own style; ECONOMY's style rules are off; the seat's style is read bounded */
     for (t = 0; t < IMPAI_STYLES; t++) {
         const IMPAI_PLAN* r = &IMPAI_PLANS[t];
         CHECK(r->style == t && r->raid_min >= 1 && r->cons_open <= r->cons_max && r->army_per_cons >= 1,
               "style row %d: its own style, raid_min >= 1, the governor's bounds", t);
     }
-    CHECK(!p->rush_t && !p->rush_scouts && p->raid_min == 3, "BASE plays no rush, raids of 3");
+    CHECK(!p->rush_t && !p->rush_scouts && p->raid_min == 3, "ECONOMY plays no rush, raids of 3");
     mil.style = 0xFF;
-    CHECK(impai_plan_of(&mil) == p && impai_plan_of(NULL) == p, "a style past IMPAI_STYLES plays BASE's row");
+    CHECK(impai_plan_of(&mil) == p && impai_plan_of(NULL) == p, "a style past IMPAI_STYLES plays ECONOMY's row");
     mil.style = IMPAI_STYLE_RUSH;
     CHECK(impai_plan_of(&mil) == &IMPAI_PLANS[IMPAI_STYLE_RUSH], "the seat's style picks its row");
     ref = economy_game("Comet Catcher, no military", 0, 324 - EGAME_DX, 35);
@@ -7197,13 +7197,13 @@ static void check_mil_starts_looked(void)
 }
 
 /* THE ASSUMED EXTRACTORS (impai_mil.c; the owner's M1, M2): the seat's start at (328, 328), the enemy's seated at
-   (1900, 1900), three patches and four raiders at the base -- the scouting may take one --, the BASE row, no enemy
+   (1900, 1900), three patches and four raiders at the base -- the scouting may take one --, the ECONOMY row, no enemy
    structure known.
    - THE ENEMY'S GROUND: the patches at (1296, 1200) and (1696, 1808) lie nearer the enemy's start than the anchor,
      the one at (800, 496) does not; all three dark. The raid goes for the nearer assumed extractor, (1296,
      1200), with no target slot.
    - THE SPOT FOUND: the raiders at the patch see an enemy extractor on it: the raid takes it as its target.
-   - KILLED: its row gone and the patch lit, the patch is stamped seen free at now; the raid, the BASE row's, goes
+   - KILLED: its row gone and the patch lit, the patch is stamped seen free at now; the raid, the ECONOMY row's, goes
      home after its one target, and in the same decision the next raid takes the other assumed extractor, (1696,
      1808). The raiders leave the first patch dark behind them.
    - SEEN EMPTY: the raiders at that patch, lit, nothing on it: stamped; the raid has no target left and goes back
@@ -9045,7 +9045,7 @@ static void check_hold_floor(void)
     for (k = 0; k < 2; k++) {
         gov_world(2);
         gov_units(T_CONS, 1, 10);
-        s_glv.hold_fac_pm = IMPAI_PLANS[IMPAI_STYLE_BASE].hold_fac_pm;
+        s_glv.hold_fac_pm = IMPAI_PLANS[IMPAI_STYLE_ECONOMY].hold_fac_pm;
         s_w.econ[0].metal = (float)(s_w.econ[0].metal_max * s_glv.hold_fac_pm / 1000.0f) + (k ? -1.0f : 0.0f);
         CHECK(gov_decide(&bo, &c, &a) == 0, "decide");
         printf("the factories' hold, the store %s the row's share (%.0f): queued %d, hold %u held %u\n",
@@ -14612,7 +14612,7 @@ static void check_plants_forecast(void)
     for (c = 0; c < 2; c++) {
         const IMPAI_PLAN* lv0 = s_plan;
         IMPAI_PLAN lv = *s_plan;
-        lv.plant_store_t = IMPAI_PLANS[IMPAI_STYLE_BASE].plant_store_t;
+        lv.plant_store_t = IMPAI_PLANS[IMPAI_STYLE_ECONOMY].plant_store_t;
         techup_world();
         s_w.econ[0].metal_in = 5.0f;
         s_w.econ[0].metal_out = 0.0f;
@@ -14633,7 +14633,7 @@ static void check_plants_forecast(void)
         const IMPAI_PLAN* lv0 = s_plan;
         IMPAI_PLAN lv = *s_plan;
         int mex_com = 0, mex_cons = 0;
-        if (c) lv.near_mex_r = IMPAI_PLANS[IMPAI_STYLE_BASE].near_mex_r;
+        if (c) lv.near_mex_r = IMPAI_PLANS[IMPAI_STYLE_ECONOMY].near_mex_r;
         techup_world();
         s_w.econ[0].metal_in = 8.0f;
         s_w.econ[0].metal_out = 0.0f;

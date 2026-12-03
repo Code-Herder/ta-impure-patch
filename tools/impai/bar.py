@@ -1274,7 +1274,7 @@ class Lane:
         self.lever(LEVER_LEVEL, levels)
         self.lever(LEVER_TABLE, tables)
         self.lever(level_lever.PERSONA_LEVER, persona)
-        # a seat's style (impai.h, THE PLAN), for the styles' games: the style lever, `<seat>=base|rush|eco`
+        # a seat's style (impai.h, THE PLAN), for the styles' games: the style lever, `<seat>=economy|rush`
         self.lever(LEVER_STYLE, [f"{seat[s]}={game['seats'][s]['style']}" for s in ("A", "B")
                                  if game["seats"][s]["ai"] == "impai" and game["seats"][s].get("style")])
         income = {s: game["seats"][s]["income"] for s in ("A", "B") if game["seats"][s].get("income")}

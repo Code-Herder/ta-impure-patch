@@ -178,7 +178,8 @@ no group, and the Start refuses when every enabled seat shares one group; an emp
 that key alone, a scenario's omitted `ally_group` writes 5), `--los`, `--mapping`,
 `--unit-limit` (20–1500). Metal and energy are the starting resources **and set storage** — the only way
 to set them. All sticky per instance. Not sticky: `--seatai 1,3` names the computer seats ImpAI
-plays for this launch (`impure.cfg`); every launch without it writes `none`. No `TotalA.exe` switch sets a game rule; raw switches go
+plays for this launch (`impure.cfg`); every launch without it writes `none`, and every launch writes
+`seatrush=none`, so those seats play ImpAI:Economy (`tagpu_impai_style.on` gives another style). No `TotalA.exe` switch sets a game rule; raw switches go
 through `--arg=-t --arg=120`, and `-r`/`-d` are refused. **`Mapping` and `LineOfSight` are
 decided by the SKIRMISH gadgets** (the registry only saves the last choice), so `scenario load`
 sets them itself and starts every game **Mapped** (`--mapping 0` opts out) — a scenario places

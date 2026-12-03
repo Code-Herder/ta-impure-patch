@@ -147,8 +147,8 @@ labels from `+0x00` (`0x47A1DF..0x47A23F`), the Computer one by the call at **`0
 02 00`, the branch `0x47A1DD..0x47A201` alone), each seat's name from its loop index `esi`.
 
 **Impure's change**: with ImpAI available, both calls are redirected (`tagpu_skirmish.c`) so a Computer
-seat takes two steps, `OTA AI` then `ImpAI`, the engine's value staying 2 and `impure.cfg`'s `seatai`
-bit saying which ([ImpAI in the engine](../modules/impai.html), *The seat choice*).
+seat takes three steps, `ImpAI:Economy`, `ImpAI:Rush` then `OTA AI`, the engine's value staying 2 and
+`impure.cfg`'s `seatai` and `seatrush` bits saying which ([ImpAI in the engine](../modules/impai.html), *The seat choice*).
 
 **The other per-seat buttons** step the entry's other fields: `Side<N>` `+0x04` modulo the side
 count `main+0x37F39` (`0x47B1D3..0x47B1F6`); `Allies<N>` `+0x08` modulo 6 (`0x47B24E..0x47B271`;

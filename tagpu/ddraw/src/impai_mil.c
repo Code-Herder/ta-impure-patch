@@ -783,8 +783,8 @@ static void census(MDEC* d)
    on Full Moon, RUSH against RUSH, the brain with the graves alone against the same brain without them, 96
    games, from GameTime 6 000 to 9 000 the raids stood 4-14 % of their time at a point that held an enemy
    extractor against 26-44 %, and the games went 31 : 54; with this rule 43 : 42. On four maps this rule against
-   the graves alone plays BASE against BASE 74 : 75 over 256 games, 8 of 128 seed pairs differing at 30 000, and
-   RUSH against BASE wins 57 : 32 where the graves alone win 47 : 33 and no graves 46 : 39.
+   the graves alone plays ECONOMY against ECONOMY 74 : 75 over 256 games, 8 of 128 seed pairs differing at 30 000, and
+   RUSH against ECONOMY wins 57 : 32 where the graves alone win 47 : 33 and no graves 46 : 39.
    BOUND: IMPAI_RAID_GRAVES entries a stamp and a test; the picture's enemies once a decision (graves_hold). */
 static void grave_stamp(MDEC* d, int s)
 {
@@ -2863,7 +2863,7 @@ static float wave_members(const MDEC* d, int s, uint8_t* go)
        later by what it leaves behind. WHY: a wave that takes the whole FORM squad takes the reserve with it, and
        the other seat's raids of one or two meet an empty home until the plant's next unit. MEASURED 2026-11-29,
        coarse simulator, the guard against none, both seats one style (128 games a style): RUSH's army alive at
-       27 000 11 against 8.7 and its metal income 8.5 against 6.8, wins 34 : 32 (RUSH) and 40 : 36 (BASE); a
+       27 000 11 against 8.7 and its metal income 8.5 against 6.8, wins 34 : 32 (RUSH) and 40 : 36 (ECONOMY); a
        guard of 5 won 29 : 32 and 34 : 39. With THE HOME RESERVE past the rush and THE OPERATIONS ARE THE EYES
        (256 games a style): wins 85 : 61 and 78 : 66, RUSH's army alive at 27 000 12 against 8.9. */
     else if (d->st->sq[s].layer == TASIM_LAYER_LAND)
@@ -2971,7 +2971,7 @@ static void side_goal(const MDEC* d, MWEIGH* w, SIDEIN* b, int32_t tx, int32_t t
        commander weighed the wave leaves when it is predicted to beat it too, later and larger. MEASURED
        2026-11-30, coarse simulator, this rule against none, both seats one style, 256 games a style: a wave of
        14.5 units against 12.6, what it loses on the enemy's side per value it kills there 0.39 against 0.44;
-       BASE's army value alive at 27 000 1 977 against 1 817 and at 36 000 3 540 against 2 707 in the games
+       ECONOMY's army value alive at 27 000 1 977 against 1 817 and at 36 000 3 540 against 2 707 in the games
        still open, its metal income there 30.7 against 25.8, wins 70 : 79; RUSH's wave 13.5 against 12.1, 0.35
        against 0.45, its army value at 27 000 1 624 against 1 519, incomes level, wins 75 : 65. NO CHEATING: the memory is written
        from the seat's own line of sight (picture). RESIDUAL: a commander that walked off unseen is weighed at
@@ -3082,7 +3082,7 @@ static int mil_maps(MDEC* d)
    - THE CHAIN: a raid whose target is gone or whose point is reached with none takes the next target from where it
      stands (raid_next). Each target is one become, which starts the task's lifetime again, so a chain ends at its
      lifetime or with nothing left to take.
-   Past rush_t the raid is THE PRODS' when the plan has them (prod_min), else BASE's: no scouts, no keep, one target
+   Past rush_t the raid is THE PRODS' when the plan has them (prod_min), else ECONOMY's: no scouts, no keep, one target
    of least threat, home after it, predicted against what it meets.
    THE PRODS (the plan's prod_min, prod_max; RUSH's row): past the rush -- from the start in a style with no rush_t
    -- raids keep going all game under the rules above, so the enemy's defences are tested again as they grow. THE
@@ -3315,7 +3315,7 @@ static uint32_t inside_px(int32_t ax, int32_t az, int32_t bx, int32_t bz, int32_
    WHY: the estimate walked the straight line from the pack to its target, so an extractor behind the tower line
    was refused or the pack was sent through the towers. Against the owner's base (own-tools/ownerbase.py: 22
    extractors off the line between the starts), the extractors off it killed by 20 min, six games each, went from
-   6.8 to 12.3 under RUSH and from 11.8 to 12.8 under BASE with the way for raids and scouts (MEASURED 2026-12-02,
+   6.8 to 12.3 under RUSH and from 11.8 to 12.8 under ECONOMY with the way for raids and scouts (MEASURED 2026-12-02,
    runs/ownerbase-edge4-*, runs/ownerbase-way2-*). COARSE: a 256-px cell is threatened when its centre lies in a
    reach, so a way can graze a reach; the engine paths between the points. BOUND: one field a source and type,
    gw x gh cells each popped once from an indexed heap, eight relaxations a cell; a path walk at most gw x gh
@@ -3631,7 +3631,7 @@ static int graves_hold(MDEC* d)
    then the lower candidate,
    passing the keep and the split (raid_point_ok), reached (unit_reaches), clear of THE RAID'S GRAVES (raid_closed)
    and let by THE RAID'S ESTIMATE -- tested only
-   on a candidate that would be the best so far, so a decision makes as few estimates as it can. Else (BASE's raid):
+   on a candidate that would be the best so far, so a decision makes as few estimates as it can. Else (ECONOMY's raid):
    the seen or remembered extractor or energy building of least threat on its cell of the ground threat map (ties to
    the nearer to (fx, fz), then the lower index), and AN ASSUMED EXTRACTOR, by the same order, only when no known
    structure passes: a known target is always the better, since a raid sent to an assumed one found an extractor
@@ -4020,7 +4020,7 @@ static int starts_reached(MDEC* d, const MUNIT* u)
    seat can know it: something there kills scouts.
    MEASURED 2026-12-02, engine, six twenty-minute games a row against a static base of 49 missile towers and 31
    extractors, 22 of them off the straight line between the starts: of those the seat killed 4.5 (RUSH) and 5.7
-   (BASE) before THE BASE'S EDGE, THE KNOWN FIRST (raid_pick) and THE SCOUT WITH THE PACK (impai_econ.c), and 6.8
+   (ECONOMY) before THE BASE'S EDGE, THE KNOWN FIRST (raid_pick) and THE SCOUT WITH THE PACK (impai_econ.c), and 6.8
    and 11.8 with the three.
    RESIDUAL: a cell whose centre block the scout's class does not reach stays open and is no leg's goal; standing
    in a cell is taken for seeing it, which a cell wider than the scout's sight does not give; the way to a cell
@@ -4429,7 +4429,7 @@ static void scouting(MDEC* d)
        squad of two -- 0.8-1.0 army units in a SCOUT squad at every sample from GameTime 6 000 to 36 000,
        0.5-0.9 of them lost each 9 000 ticks (MEASURED 2026-11-29, coarse simulator, 128 games on four
        two-seat land maps). With the rule against without it, both seats one style (128 games a style): wins
-       47 : 35 (RUSH) and 46 : 43 (BASE); RUSH's extractors at 18 000 4.7 against 3.9, at 27 000 its army alive 11
+       47 : 35 (RUSH) and 46 : 43 (ECONOMY); RUSH's extractors at 18 000 4.7 against 3.9, at 27 000 its army alive 11
        against 8.5 and its metal income 9.0 against 7.1. RESIDUAL: a third seat's base, or an expansion no raid
        passes, is found only when no operation is out or by THE SWEEP of an ATTACK; round a base the seat
        knows, THE BASE'S EDGE sends the scout class all the same. */
@@ -5070,7 +5070,7 @@ static void pressure(MDEC* d)
    (nearer_anchor), so the answer never crosses to the enemy's half. A base threat always comes first. The squad
    out there is a DEFEND like any other: outside the anchor box THE HOME HOLDS does not apply, so its fight is
    predicted and a losing one retreats (tasks), and it comes back to FORM when the raid is dead or gone. WHY: the
-   raids of one or two killed the outer extractors beside a home squad that stood at the rally point -- BASE lost
+   raids of one or two killed the outer extractors beside a home squad that stood at the rally point -- ECONOMY lost
    10-13 extractors by GameTime 18 000 against the rusher's 0-2 in both side orders (MEASURED 2026-11-24, Painted
    Desert, runs/engine-r2). BOUND: one more walk of the contacts a squad. */
 static void defence(MDEC* d)

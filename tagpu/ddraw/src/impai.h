@@ -578,20 +578,18 @@ _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_t
    (impai_brain.c), the seat's style choosing it (IMPAI_MIL.style, impai_plan_of); every level plays its style's
    row: a level changes how the decisions are carried out, its persona (IMPAI_PERSONA below), never what they
    decide. A style is the game a seat sets out to play (research/notes/impai/brain.md, The styles):
-   - BASE, the plan every other rule was tuned on;
+   - ECONOMY, the plan every other rule was tuned on: it builds before it raids;
    - RUSH, the raider: its first plant makes fast raiders before any constructor, and they raid the enemy's
      extractors from the first minutes, spending themselves on them (impai_econ.c, THE RUSH; impai_mil.c, THE
-     RUSH'S RAIDS, THE RAID'S TRADE);
-   - ECO, the builder: BASE's game with its second constructor straight after the first and fewer after, and a
-     third plant before its tech-up; as strong as BASE and no richer than the seed noise (impai_brain.c, the
-     row's note).
+     RUSH'S RAIDS, THE RAID'S TRADE).
+   The player picks a seat's style on its seat button (tagpu_skirmish.c, ImpAI:Economy and ImpAI:Rush).
    Every style builds its level-1 plants by THE PLANTS' FORECAST and of the kind THE GROUND gives (impai_brain.c,
    economy; impai_econ.c, THE CHOICE): economy rules, not a style's. */
 enum { IMPAI_LV_EASY, IMPAI_LV_NORMAL, IMPAI_LV_HARD, IMPAI_LVS };
-enum { IMPAI_STYLE_BASE, IMPAI_STYLE_RUSH, IMPAI_STYLE_ECO, IMPAI_STYLES };
+enum { IMPAI_STYLE_ECONOMY, IMPAI_STYLE_RUSH, IMPAI_STYLES };
 /* the style a seat takes at its reset (impai_mil_reset) */
 #ifndef IMPAI_STYLE_DEFAULT
-#define IMPAI_STYLE_DEFAULT IMPAI_STYLE_BASE
+#define IMPAI_STYLE_DEFAULT IMPAI_STYLE_ECONOMY
 #endif
 typedef struct IMPAI_PLAN {
     uint8_t  open_mex;          /* the first factory once this many extractors and the energy for its draw
@@ -648,7 +646,7 @@ typedef struct IMPAI_PLAN {
     float    def_v;             /* the pressing value for each ground defence past the first              */
     uint8_t  sensor_max;        /* sensor structures the seat stands at most, built, framed or ordered
                                    (impai_econ.c, THE SENSORS)                                             */
-    /* the style's (THE PLAN); BASE's row holds each at the value that leaves its rule as it was */
+    /* the style's (THE PLAN); ECONOMY's row holds each at the value that leaves its rule as it was */
     uint8_t  style;             /* the IMPAI_STYLE_* this row plays                                        */
     uint8_t  raid_min;          /* a raid's least members (impai_mil.c, raid)                              */
     uint8_t  rush_first;        /* army units the factories make before their first constructor (impai_econ.c,
@@ -691,7 +689,7 @@ typedef struct IMPAI_PLAN {
 } IMPAI_PLAN;
 #define IMPAI_SENSORS 16        /* the buildings with a sensor a decision places for its coverage test     */
 extern const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES];
-#define IMPAI_PLAN_ROW (IMPAI_PLANS[IMPAI_STYLE_BASE])
+#define IMPAI_PLAN_ROW (IMPAI_PLANS[IMPAI_STYLE_ECONOMY])
 #define IMPAI_MIL_ROOTS_MAX 48          /* the plan's mil_roots at most: impai_mil_decide refuses a plan past it */
 
 /* THE PERSONA: how a level carries out the plan's decisions (impai_react.c), one row a level in IMPAI_PERSONAS,
@@ -917,7 +915,7 @@ enum { EST_START = 0, EST_STRUCT = 1, EST_KEPT = 2 };
 /* THE ASSUMED EXTRACTORS (impai_mil.c): IMPAI_SPOTS_SEEN patches the seat remembers seeing free, and the ticks one
    stays free before an extractor is assumed rebuilt on it: the median time from an extractor's death to its
    owner's next frame on the same patch, 2 469 ticks over the 37 rebuilt in item 1's early judge (runs/engine-eco3,
-   12 games to 18 000; 2 416 over the 34 a BASE seat rebuilt), 3 087 over 82 in runs/engine-rush-prod1 (to
+   12 games to 18 000; 2 416 over the 34 an ECONOMY seat rebuilt), 3 087 over 82 in runs/engine-rush-prod1 (to
    27 000) -- MEASURED 2026-11-24, .data/impai/early/rebuild.py */
 #define IMPAI_SPOTS_SEEN 64
 #define IMPAI_REBUILD_T  2400
@@ -926,9 +924,9 @@ typedef struct IMPAI_SPOTSEEN { int16_t bx, bz; uint32_t t; } IMPAI_SPOTSEEN;   
    each the squad's 32-px block at the decision before and the GameTime, t 0 an empty entry, the oldest overwritten.
    Under a plan with raid_graves a raid takes no target within IMPAI_RAID_GRAVE_PX of a grave younger than
    IMPAI_RAID_GRAVE_T ticks. TUNED 2026-11-29 in the coarse simulator, the brain with the graves against the one
-   without, both seats one style, 4 maps: 768 px for 5 400 ticks won 109 : 52 as BASE and 81 : 70 as RUSH (64 games
+   without, both seats one style, 4 maps: 768 px for 5 400 ticks won 109 : 52 as ECONOMY and 81 : 70 as RUSH (64 games
    a map; army alive at 18 000 14.6 against 12.3 and 11.7 against 9.8, raiders lost from 9 000 to 18 000 5.3
-   against 8.4 and 3.0 against 7.0 for the same extractors killed as BASE, 4.7 against 5.3 as RUSH). At 32 games a
+   against 8.4 and 3.0 against 7.0 for the same extractors killed as ECONOMY, 4.7 against 5.3 as RUSH). At 32 games a
    map and before THE DIVE passed the graves: 768 px 52 : 25 and 46 : 40; 1 100 px 50 : 25 and 37 : 41, the
    rusher's raids then leaving the other rusher's core alone (its income at 18 000 8.9 against 6.9); 2 700 ticks
    40 : 37 as RUSH with 4.2 raiders lost from 9 000 to 18 000 against 3.3. */
@@ -1067,10 +1065,10 @@ typedef struct IMPAI_MIL {
        IMPAI_RAID_GRAVE_T ticks from it. Recorded data: a time past now holds nothing */
     uint32_t      else_t;
 } IMPAI_MIL;
-/* the plan row the seat plays (THE STYLE): its style's, BASE's for a style past IMPAI_STYLES or no record */
+/* the plan row the seat plays (THE STYLE): its style's, ECONOMY's for a style past IMPAI_STYLES or no record */
 static inline const IMPAI_PLAN* impai_plan_of(const IMPAI_MIL* m)
 {
-    return &IMPAI_PLANS[m && m->style < IMPAI_STYLES ? m->style : IMPAI_STYLE_BASE];
+    return &IMPAI_PLANS[m && m->style < IMPAI_STYLES ? m->style : IMPAI_STYLE_ECONOMY];
 }
 /* THE ISLAND's byte is the one unreached[] was aligned past, so the record's size and every later field's offset
    are the ones recordings made before it hold */

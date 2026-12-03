@@ -1638,7 +1638,7 @@ int impai_patch_open_to(IMPAI_DEC* d, unsigned mclass, int label, const IMPAI_ME
    to 40 patches on their own side of Painted Desert stood free (MEASURED 2026-12-02, runs/engine-rear1). WHY: the held ground
    counts the army as the seat's strength, so with the army pushed forward the builders took the patches nearest
    them up to the enemy's base; in 12 rush v base games the seats built 0-28 extractors nearer the enemy's start
-   than their own, 211 of 922, 140 of them lost; with the bands on both picks 90 of 891, 49 lost, BASE's
+   than their own, 211 of 922, 140 of them lost; with the bands on both picks 90 of 891, 49 lost, ECONOMY's
    extractors alive at GameTime 18 000 and 27 000 14.3 and 19.3 against 13.2 and 20.4, RUSH's 8.8 and 12.0 against
    9.3 and 15.0, rush v base 8 : 4 ahead against 5 : 7 (MEASURED 2026-12-02, runs/engine-r10, runs/engine-rear4).
    RESIDUAL: the forward extractors left are mostly far from the enemy's known base, on the far flank. */

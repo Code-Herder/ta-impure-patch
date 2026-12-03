@@ -37,7 +37,7 @@ What exists, engine-free in `impai_maps.c` over a seat's knowledge ([ImpAI in th
   CORAH are assault types, the ships ARMAAS and CORARCH raiders, and CORGOL an assault type. **Why**: the engine's target finder takes NOTAIR as a preference only (`0x40B7B0`, above), so a missile
   truck fights the ground, and a table that calls it anti-air buys none of it until an aircraft is known. MEASURED
   2026-12-02 (the coarse simulator, these classes against the classes that keep NOTAIR out of the ground figures,
-  128 games a style): BASE 38 : 31, RUSH 35 : 33. **Gap**: the predictor's reference fights hold no missile truck
+  128 games a style): ECONOMY 38 : 31, RUSH 35 : 33. **Gap**: the predictor's reference fights hold no missile truck
   fights of their own; the anti-air share such a type also serves is *The anti-air a ground class carries*.
 
 Not built yet: the decay of a remembered threat (a ghost row keeps its type's threat until its block is seen again), threat-weighted routes (a builder's walk is tested as one straight segment, *Task allocation*), and a stored copy of the maps (A1 decides whether a decision tick derives them or keeps them).
@@ -54,7 +54,7 @@ Not built yet: the decay of a remembered threat (a ghost row keeps its type's th
 - **The commander walks out** (`impai_build.c`, THE COMMANDER WALKS OUT; every style). Past the opening the commander with no patch within `comm_r` takes the nearest free one past it the same way -- within twice `comm_r` of the anchor and its build job's walk of where it stands -- on held ground only (*Builders keep out of known ground threat*, THE HELD GROUND), so it expands the base outward on the seat's side. It is the seat's fastest early builder, and the first constructor waits for the plan's `rush_first` army units (3; RUSH 8). The leash (*The military*) is twice `comm_r` + 512 px to match.
 - **The map's layout is known in every game** (`tagpu_worldq_open_layout`; [ImpAI in the engine](../modules/impai.html), *What a seat knows*). `explored` answers every cell of the map, in an unmapped level as in a mapped one, so no patch, ring site or feature lies on ground the brain has not seen, and the units it knows are still only those its sight and radar give it. The brain has no explore job and no walk to look at ground: a builder with nothing to build takes the harvest or the assist.
 - **The opening's order** (`impai_econ.c`, THE OPENING'S TERMS, THE OPENING'S DRAW, THE OPENING'S ENERGY, THE OPENING WAITS FOR ITS STORE, THE STALL YIELDS TO THE FIRST PLANT). The plan's terms for the first factory are `open_mex` (2) extractors finished and the energy for the first plant's draw, and the opening's builder meets them in this order: one extractor, the energy the draw asks, the second extractor, the plant -- on Painted Desert's wind three wind generators, on Comet Catcher and Full Moon two solar collectors. The rules below hold it, each reading a term through the function that is its one reader (`impai_econ_open_mex`, `impai_econ_open_energy`), which the first factory's want, the surplus's wait and the reclaim weighed before an extractor use too. The opening's far patch holds `open_mex` against another count, the extractors counted and ordered, which is no term of these.
-  - **The opening's draw** (`impai_econ.c`, THE OPENING'S DRAW): the energy term is no fixed count. The draw is the largest, over the land plants on a finished builder's menu, of the plant's own build (its energy x the builder's workertime / its buildtime) and its products' (the plant's workertime x the mean energy / buildtime of its mobile products); the term holds when the expected net income -- each finished unit's egain, the wind at the map's mean (Painted Desert 0.41: 12.3 a wind generator; Comet Catcher 0.002 and Full Moon 0, where solar's 20 is the most a value) -- plus the energy frames (and with the orders, the claims) is at least it, or `IMPAI_OPEN_E_MAX` (6) energy buildings are counted or ordered. Measured 2026-11-24 (runs/engine-e4e, as runs/engine-e4c, against engine-pic2, `e4meas.py`): the least stored energy during the first plant's build rose from 0.12 / 0.30 / 0.04-0.08 of the storage (Comet Catcher, Full Moon, Painted Desert) to 0.83 / 0.91 / 0.57-0.66, worst seat 0.32; the plant starts 7 s and 2 s sooner on the first two and 8-10 s later on Painted Desert (three wind generators for two). Extractors alive at 5 400 held or rose on every map (`engearly.py`); at 9 000 Full Moon BASE held 4.8 for 5.5, built 7.6 for 8.7, with 3.2 energy buildings for 2.2 -- built between 5 400 and 9 000, after the opening, so not its order (4 games a map). GAP: Painted Desert's plant starts later, unread.
+  - **The opening's draw** (`impai_econ.c`, THE OPENING'S DRAW): the energy term is no fixed count. The draw is the largest, over the land plants on a finished builder's menu, of the plant's own build (its energy x the builder's workertime / its buildtime) and its products' (the plant's workertime x the mean energy / buildtime of its mobile products); the term holds when the expected net income -- each finished unit's egain, the wind at the map's mean (Painted Desert 0.41: 12.3 a wind generator; Comet Catcher 0.002 and Full Moon 0, where solar's 20 is the most a value) -- plus the energy frames (and with the orders, the claims) is at least it, or `IMPAI_OPEN_E_MAX` (6) energy buildings are counted or ordered. Measured 2026-11-24 (runs/engine-e4e, as runs/engine-e4c, against engine-pic2, `e4meas.py`): the least stored energy during the first plant's build rose from 0.12 / 0.30 / 0.04-0.08 of the storage (Comet Catcher, Full Moon, Painted Desert) to 0.83 / 0.91 / 0.57-0.66, worst seat 0.32; the plant starts 7 s and 2 s sooner on the first two and 8-10 s later on Painted Desert (three wind generators for two). Extractors alive at 5 400 held or rose on every map (`engearly.py`); at 9 000 Full Moon ECONOMY held 4.8 for 5.5, built 7.6 for 8.7, with 3.2 energy buildings for 2.2 -- built between 5 400 and 9 000, after the opening, so not its order (4 games a map). GAP: Painted Desert's plant starts later, unread.
   - **The opening waits for its store** (THE OPENING WAITS FOR ITS STORE, THE OPENING'S STALL WAITS): the first plant's rung gives its builder nothing (`IMPAI_ASK.held`: no rung under it is asked) while the store is under 12 % of the storage plus the dearest first plant's energy less the last pass's net income over its build -- the line held to 90 % of the storage, a full store, since a plant the store cannot carry gains nothing by a longer wait. In the opening's stall, with the draw met and the plant not yet wanted (one extractor, before `open_t`), the builder waits for the store rather than build more energy: on Full Moon a commander without it built four solar collectors after one extractor and no second extractor before its plant (MEASURED 2026-11-24, runs/engine-e4b, ac-1 seat 1). Both hold only while the expected net income is above 0 and before `open_t` + 900. **An energy building ordered counts at once** (`energy_ordered`): its gain goes into the decision's income and into the opening's term for the builders asked after it in the same decision.
   - **The opening's energy** (the rung `open-energy`, second in the ladder, above every plant and the extractor): while the seat has never had a factory and none is ordered, once one extractor is finished and until the energy term is met counting the orders, a builder's next building is the stall rung's energy type on the base ring. After one extractor and not `open_mex`: the energy pays from the tick it stands and the plant's metal is in the start's store, while the second extractor's 514 energy before the generators left Painted Desert's stores under 10 % at some tick of the first plant's build in 6 of 8 seats (MEASURED 2026-11-24, e4meas.py on runs/engine-pic2). Without the rule a commander with more than `open_mex` patches within `comm_r` walks patch to patch, the energy term is met by `open_t` alone and the plant is ordered with no energy standing. It ends for the level with the first factory counted, so it holds for `IMPAI_OPEN_E_MAX` (6) buildings at most. **A seat no site takes energy for** is held by an ordering: the first walk of the rung that orders nothing ends the rule for the level (`IMPAI_BRAIN.open_e_refused`), so it costs such a seat one decision's site tests at most, once.
   - **The stall yields to the first plant** (the rows `stall-energy` and `stall-yielded`): the opening's energy buildings cost energy, so they bring the first stall forward, and the stall's rung, the ladder's top, would take the commander for one more energy building at each idle decision of it before the plant is asked. So while the seat has never had a factory and none is ordered, once the opening's draw is met counting the orders the top row passes a builder on, the plant's rows are asked, and the row under them asks it the stall's energy in the same decision when they gave it no order. **A seat with no plant site is not left stalled**: the first time the plant's rung is asked of a builder passed on and gives it no order the yield is over for the level (`IMPAI_BRAIN.open_stall_over`) -- one decision's site tests at most, once -- and the stall's rung is the top rung again, as it is past the opening. A plant's row that is not asked (no request standing, the builder held by its far record) is no walk and ends nothing. **The yield is the ladder's alone**: a builder at a reclaim that the stall takes (`impai_econ_assign`, THE STALL TAKES THE RECLAIMERS) is asked the stall's energy itself, whether the yield stands or not. It is asked no row under the stall's, so passed on it would be asked neither the plant nor the energy and would keep its reclaim through the stall. A seat whose builder is at a reclaim when the opening's stall begins therefore takes one energy building before its first plant, and is passed on to the plant at its next idle decision.
@@ -92,7 +92,7 @@ Not built yet: the decay of a remembered threat (a ghost row keeps its type's th
 - **A claim is never dropped**: the claim table holds its bound -- one claim a census unit (an extractor's site or the build order at a builder's head), the kept ways' rectangles and one a command -- and the census walks at most the engine's units a player, so the table is never full; were it ever, the decision would answer every site claimed and place nothing, rather than place over a site or a way out it could not hold.
 - **The ladder's order is a table** (`impai_econ.c`, THE LADDER'S ORDER, `impai_ladder`). The rungs are twenty-one rows, asked top to bottom, and a builder takes the first that gives it an order: the starved seat's extractor, the extractor of a builder afield, the stall's energy, the opening's energy, the base's free patch, the sea plant's frame resumed, the sea plant, the plant, the stall's energy for a builder the opening passed on to the plant, the ground defence, the anti-air structure, the sensor, the energy for the plants' draw, the assist that spends a store, the extractor (with the reclaim weighed against it), the reclaim of a seat short of metal, the upgrade of a standing extractor, the energy target, the maker, the harvest, the assist. Each row says who is asked it -- an idle builder with a menu, one with none, a helper --, which requests it serves and which it waits for (the plant waits for the sea plant), whether a builder held by its far record is asked, and its gates; what else a rung asks is its function. **A want is a request**: each of the six wants ends a decision in one state (`impai.h`, `IMPAI_RQ_*`; `IMPAI_BRAIN_OUT.req`) -- not needed, vetoed, held by the term its rule reads last, open, answered, yielded to another plant's order, or refused with no order (the sea plant's search with no site at all, a sensor its builder placed nowhere) --, so an order and a search with no site are told apart. Three things stay apart from the table: the air plant for the blind, which asks the builders for one request before the idle builders are walked (`air_take`); the stall's reclaimers, asked the first rung alone; and the test that asks a helper at all. **Gaps**: no rule and no log line reads a request's state.
 - **A helper answers the wants.** A builder at its assist -- helping a building's frame or a factory's product -- is given the ladder's rules of a want the seat has now: the energy of a stall, the plant (the sea plant, the next factory, the tech-up), a ground defence, an anti-air structure and a sensor, and while the seat is short of metal the reclaim; for anything else it keeps its assist, whose build power goes to work under way. A seat whose constructors all help -- the factories' products, frame after frame -- otherwise answers none of its wants until a build ends.
-- **Reclaim when it pays.** A feature's reclaim pays its whole metal at the end of a countdown of about half a tick a metal, whoever reclaims it -- far faster than any extractor makes metal -- but only what the store has room for: the economy pass holds the store to its maximum and the rest is lost. So a feature is worth its metal held to the store's room, less what the seat's reclaims under way will pay, and a full store reclaims nothing. **No reclaim on a full store** (`impai_build.c`, NO RECLAIM ON A FULL STORE; the owner's rule): with the metal or the energy store at 90 % of its maximum or more no builder reclaims at all, and the ladder's lower rungs or the commander's walk out take it -- a tree's energy or a rock's metal would go to a store that already pays every want, and the builder's time is the scarce thing. The ladder asks for a feature twice, never before the plants or the first `open_mex` extractors: **before an extractor**, once those are up, when the feature pays the builder more metal a tick than an extractor makes (the seat's steady income a pass over its extractors, over the pass's 30 ticks); and **before the buildings that spend** -- energy, makers, the assist -- while the seat is **short of metal** for what it wants next: stalling on it, or -- below a surplus, the store under 0.8 of its maximum -- making less a pass than the plants' forecast asks for its next plant, `draw_m + draw_next_m + cons_m` (unless the store floats: *The float*), or, while the tech-up's own count holds (`tech_plants` plants of its highest build tech), the tech-up's `tech_m` when that is less, never less than the plants standing draw (*The military*, *The plants' forecast*). **A surplus is never short**: the store pays the next want whatever the income, and the income's test alone sent Escalation's commander to reclaim beside a full metal store, ahead of the energy its seat was stalling on (MEASURED 2026-11-15, the economy diagnosis at d665a00a). **And it harvests** (`impai_econ.c`, THE HARVEST): a builder the ladder has nothing else for reclaims before it assists, whenever the store is below 0.8 of its maximum -- the metal it brings is what the seat spends next --, and not in a surplus, where the assist spends faster what the store already holds. A helper at its assist reclaims too while the seat is short (*A helper answers the wants*). A wreck is a feature like any other. **The nearest worthwhile** (`impai_build.c`, THE RECLAIM; the owner's rule, distance first, value second): of the remembered features in the builder's reach that pay it more than the rung's rate -- worth x confidence / (walk + countdown), a walk past `job_timeout` paying nothing -- it takes the nearest, ties to the higher score. The best score took a richer or a lit feature across the base over the ones round the builder: the score's confidence halves a feature out of sight for a game minute. **The commander's reclaim reach** (THE COMMANDER'S RECLAIM REACH): a feature within `comm_r` of the anchor and of the commander, or, past `comm_r` of the anchor, within 512 px of the commander on held ground within twice `comm_r` -- the ground the commander walks out on. Without the second the commander at its far extractors walked back inside `comm_r` past the features round it (Painted Desert ca-1 seat 4 at GameTime 10 618: 859 px for a 100-metal rock, the seven nearest past `comm_r`); without the walk's bound of `comm_r` a commander out at a far extractor with nothing round it walked back across the base (Full Moon ac-1 seat 3 at 15 922: 1 573 px from 1 754 px out, for an 88-metal wreck). MEASURED 2026-11-24 (`e5meas.py`, the commander's straight distance to the feature when a reclaim job begins, RUSH against BASE, 12 games to 18 000): the mean walk on Comet Catcher BASE 553 -> 385 px, Full Moon BASE 493 -> 327, Painted Desert BASE 339 -> 308 and RUSH 355 -> 330 (runs/engine-pic2, the best score, against runs/engine-e4e); Full Moon RUSH 231 -> 384 px over 5 -> 14 reclaims, the longest 809 px, where the reach without the walk's bound took 676 px with four walks of 1 509-1 736 px (runs/engine-e4c). On a metal-poor start the opening still goes to the first extractors, however far, and then to the rocks and wrecks near the base while the store has room for them. No reclaim starts at all while the metal store holds `reclaim_store` of its storage (*Build before reclaim*, below).
+- **Reclaim when it pays.** A feature's reclaim pays its whole metal at the end of a countdown of about half a tick a metal, whoever reclaims it -- far faster than any extractor makes metal -- but only what the store has room for: the economy pass holds the store to its maximum and the rest is lost. So a feature is worth its metal held to the store's room, less what the seat's reclaims under way will pay, and a full store reclaims nothing. **No reclaim on a full store** (`impai_build.c`, NO RECLAIM ON A FULL STORE; the owner's rule): with the metal or the energy store at 90 % of its maximum or more no builder reclaims at all, and the ladder's lower rungs or the commander's walk out take it -- a tree's energy or a rock's metal would go to a store that already pays every want, and the builder's time is the scarce thing. The ladder asks for a feature twice, never before the plants or the first `open_mex` extractors: **before an extractor**, once those are up, when the feature pays the builder more metal a tick than an extractor makes (the seat's steady income a pass over its extractors, over the pass's 30 ticks); and **before the buildings that spend** -- energy, makers, the assist -- while the seat is **short of metal** for what it wants next: stalling on it, or -- below a surplus, the store under 0.8 of its maximum -- making less a pass than the plants' forecast asks for its next plant, `draw_m + draw_next_m + cons_m` (unless the store floats: *The float*), or, while the tech-up's own count holds (`tech_plants` plants of its highest build tech), the tech-up's `tech_m` when that is less, never less than the plants standing draw (*The military*, *The plants' forecast*). **A surplus is never short**: the store pays the next want whatever the income, and the income's test alone sent Escalation's commander to reclaim beside a full metal store, ahead of the energy its seat was stalling on (MEASURED 2026-11-15, the economy diagnosis at d665a00a). **And it harvests** (`impai_econ.c`, THE HARVEST): a builder the ladder has nothing else for reclaims before it assists, whenever the store is below 0.8 of its maximum -- the metal it brings is what the seat spends next --, and not in a surplus, where the assist spends faster what the store already holds. A helper at its assist reclaims too while the seat is short (*A helper answers the wants*). A wreck is a feature like any other. **The nearest worthwhile** (`impai_build.c`, THE RECLAIM; the owner's rule, distance first, value second): of the remembered features in the builder's reach that pay it more than the rung's rate -- worth x confidence / (walk + countdown), a walk past `job_timeout` paying nothing -- it takes the nearest, ties to the higher score. The best score took a richer or a lit feature across the base over the ones round the builder: the score's confidence halves a feature out of sight for a game minute. **The commander's reclaim reach** (THE COMMANDER'S RECLAIM REACH): a feature within `comm_r` of the anchor and of the commander, or, past `comm_r` of the anchor, within 512 px of the commander on held ground within twice `comm_r` -- the ground the commander walks out on. Without the second the commander at its far extractors walked back inside `comm_r` past the features round it (Painted Desert ca-1 seat 4 at GameTime 10 618: 859 px for a 100-metal rock, the seven nearest past `comm_r`); without the walk's bound of `comm_r` a commander out at a far extractor with nothing round it walked back across the base (Full Moon ac-1 seat 3 at 15 922: 1 573 px from 1 754 px out, for an 88-metal wreck). MEASURED 2026-11-24 (`e5meas.py`, the commander's straight distance to the feature when a reclaim job begins, RUSH against ECONOMY, 12 games to 18 000): the mean walk on Comet Catcher ECONOMY 553 -> 385 px, Full Moon ECONOMY 493 -> 327, Painted Desert ECONOMY 339 -> 308 and RUSH 355 -> 330 (runs/engine-pic2, the best score, against runs/engine-e4e); Full Moon RUSH 231 -> 384 px over 5 -> 14 reclaims, the longest 809 px, where the reach without the walk's bound took 676 px with four walks of 1 509-1 736 px (runs/engine-e4c). On a metal-poor start the opening still goes to the first extractors, however far, and then to the rocks and wrecks near the base while the store has room for them. No reclaim starts at all while the metal store holds `reclaim_store` of its storage (*Build before reclaim*, below).
 - **The steady income.** Every income gate -- the plants' forecast (the next plant's and the sea plant's), the tech-up's `tech_m`, the stall, the projection `pm_in`, short of metal, and the reclaim's extractor rate -- reads the seat's metal a pass less the one-off metal the last pass settled: each unit's metal produced in the pass's period (its ledger's `+0xE4`) above its own make rate, metalmake plus makesmetal, for every unit but an extractor that can take a payout -- a frame, a factory, a builder (workertime above 0) or a reclaimer: the reclaim completion credits the reclaimer, a torn-down product's refund the factory, the unbuild the frame, a reclaimed unit's credit its reclaimer, so the metal credited to a finished structure that is none of them recurs and stays income (TA Twilight's ARMADVSOL, whose def makes no metal, made 1.34-4.03 a pass at every sample, 18.8 of the seat's 27.1 from six of them, MEASURED 2026-11-14). The economy pass writes a unit's produced metal only with an extractor's extraction, a maker's output and a finished unit's metalmake; between passes the reclaim completion, a factory's refund for a product torn down unfinished, the unbuild and a reclaimed unit's credit add to it ([weapons](../engine/weapons.html), *The ledger*), and the pass sums it all into the player's income `+0x9C`. A 75-metal rock or a cancelled product carried a plant want for one pass: 17 of 65 plant wants on the mods1 run rode on one, 13 of TA Twilight's 14, each below its gate without it, and the plants they ordered starved at the commander's 1 a pass (MEASURED 2026-11-14). The steady income lies in [0, the income]. Its residuals: a payout to a unit that died since the pass counts once as income, and so does an extractor's own reclaim; an extractsmetal structure with no yard map, which the WORLDQ does not class an extractor, has its extraction subtracted; and the energy twin -- tree payouts in the energy income, read by the energy stall and `pe_in` -- is not subtracted.
 - **The content's price of metal** (`impai_tinfo.c`, THE CONTENT'S PRICE OF METAL): the ladder keeps an energy
   income of `e_per_m` times the projected metal income `pm_in` (with 1.1 times the energy spent, and a held plant's
@@ -190,8 +190,8 @@ Not built yet: the decay of a remembered threat (a ghost row keeps its type's th
   there stood free a median 2 600-2 950 ticks, a quarter of them 6 000 or more, with 85-90 % of the seat's builders
   on another build 300 ticks after the loss. **Bound**: one build order on a patch no claim holds; the row ends
   with the base's free patches. **Gap**: no head-to-head figure for this row alone.
-- **The plants' energy** (`impai_econ.c`, THE PLANTS' ENERGY; `rung_plants_energy`, plan `plants_energy`: BASE and
-  ECO 1, RUSH 0). Ahead of the extractor row, a builder builds the energy rule's pick on the base ring while the
+- **The plants' energy** (`impai_econ.c`, THE PLANTS' ENERGY; `rung_plants_energy`, plan `plants_energy`: ECONOMY 1,
+  RUSH 0). Ahead of the extractor row, a builder builds the energy rule's pick on the base ring while the
   energy the seat expects, with what this decision has ordered (`e_expect + pe_extra`), is below `e_per_m` times
   the plants' draw (`draw_m`, *The plants' forecast*): the energy the standing plants need to make their army
   non-stop, from the unit data and not from the last pass's request. **Why the unit data**: the request swings
@@ -238,7 +238,7 @@ Not built yet: the decay of a remembered threat (a ghost row keeps its type's th
   --, so no extractor goes towards the enemy while a patch stands free behind. MEASURED 2026-12-02 (the engine,
   12 rush against base games, `runs/engine-r10` against `runs/engine-rear4`): extractors begun nearer the enemy's
   start than the seat's own 90 of 891 (49 lost) with the bands in both picks against 211 of 922 (140 lost) without;
-  BASE's extractors alive at GameTime 18 000 and 27 000 14.3 and 19.3 against 13.2 and 20.4, RUSH's 8.8 and 12.0
+  ECONOMY's extractors alive at GameTime 18 000 and 27 000 14.3 and 19.3 against 13.2 and 20.4, RUSH's 8.8 and 12.0
   against 9.3 and 15.0; rush against base 8 : 4 against 5 : 7. With the bands in the size-and-distance pick alone
   the nearest pick still went forward, 129 of 840 (95 lost), while 20 to 40 patches on the seat's side of Painted
   Desert stood free (`runs/engine-rear1`). **Bound**: two flood walks a decision in the brain's scratch
@@ -302,7 +302,7 @@ pay = (cost_plant + cost_builder) / income + buildtime_plant / W + buildtime_bui
   - **The builder must come**: not while the governor would refuse the advanced builder (the pressure, a persona's attention), since the plant without its builder is the cost with none of the return. Not before the opening is done, nor with no income.
   - The unit data: retail's Arm at 25 metal and 400 energy a pass and `W` 1 400, the advanced vehicle plant and its constructor 41 passes of income, the builds 22, the reactor's chain 628: 691 against the collectors' chain of 782, due from GameTime 20 700. Escalation's moho extractor on a patch of 2 a pass 504 and the entry about 60, against its chain's 780.
 - **A vent's energy is the asked builder's** (`vent_def`, THE VENT'S ENERGY). A geothermal plant that makes energy is ranked by its payback on the menu of the one builder asked, while a vent is open to that builder (`impai_build.c`, THE VENT) and the plant fits; its site is the vent, not the ring. It is no part of the seat's quickest or best energy nor of the makers' chain: those speak for every builder and for as much energy as is asked, and a vent is one site one builder reaches. Ranked there, an open vent was the seat's best energy while no builder that could build on it asked, and every other builder's pick was passed over for it: on the two vent maps of the coarse simulator's retail mirror the seats raised 34 wind generators a game against 51 (Painted Desert) and 35 against 42 (Wretched Ridges) and won 19 games to 30 (MEASURED 2026-12-03, `runs/sim-ret-pay19-base`). By the unit data it is retail's cheapest energy, 6.5 metal an energy a pass at 8.63 against the solar collector's 11.7 and the reactor's 9.0.
-- **What the rules measure against the brain without them.** The coarse simulator's mirror, 128 games a row to GameTime 60 000, the brain as it is against the brain without the tech-up that pays, the vent's energy, the switch, the cloak's and the mobile types' upkeep, and the advanced builder asked for first and past the count (MEASURED 2026-12-03, `runs/sim-esc-pay21-base`, `runs/sim-esc-pay21-eco`, `runs/sim-ret-pay21-base`): Escalation BASE 44 wins to 42, the value share at 30 000 -0.006 [-0.026, +0.015]; Escalation ECO 46 to 44, +0.011 [-0.015, +0.038]; retail BASE 38 to 48, the value share +0.001 [-0.002, +0.003] at 30 000 and -0.010 [-0.040, +0.015] at 45 000, the seats alike through GameTime 27 000. What the seats built over the 128 games, the new brain's against the other's: Escalation BASE 24 moho extractors against 6, 71 advanced plants against 49, 26 advanced constructors against 5; retail 34 fusion reactors against 28, 74 advanced constructors against 52, 25 geothermal plants against none, 3 moho mines against 2. So the rules build the advanced economy more often and no measured strength follows from it within these games. **Gap**: on retail the advanced economy still comes late: on Comet Catcher the first advanced plant at GameTime 28 291 against 29 728, the advanced constructor in 27 of 32 games against 21, a fusion reactor in 24 against 19. **In the engine** (MEASURED 2026-12-03, 12 games a content, base against base on GDI to GameTime 54 000, `runs/engine-pay22-ret` and `runs/engine-pay22-esc` against `runs/engine-pay16-ret` and `runs/engine-pay16-esc` of the brain before these rules; the counts are both seats' over the 12 games): retail 12 advanced constructors in 11 games against 7 in 6, the first at 34 948 against 36 548; 8 fusion reactors in 7 games against 4 in 4; 4 geothermal plants against none; 15 advanced plants against 20, the first at 30 944 against 30 821. Escalation 27 advanced constructors in 11 games against 6 in 4; 22 moho extractors in 8 games against none, the first at 37 099; 32 advanced plants against 26. **Gap**: 12 games a content say what is built, not who wins.
+- **What the rules measure against the brain without them.** The coarse simulator's mirror, 128 games a row to GameTime 60 000, the brain as it is against the brain without the tech-up that pays, the vent's energy, the switch, the cloak's and the mobile types' upkeep, and the advanced builder asked for first and past the count (MEASURED 2026-12-03, `runs/sim-esc-pay21-base`, `runs/sim-ret-pay21-base`): Escalation ECONOMY 44 wins to 42, the value share at 30 000 -0.006 [-0.026, +0.015]; retail ECONOMY 38 to 48, the value share +0.001 [-0.002, +0.003] at 30 000 and -0.010 [-0.040, +0.015] at 45 000, the seats alike through GameTime 27 000. What the seats built over the 128 games, the new brain's against the other's: Escalation ECONOMY 24 moho extractors against 6, 71 advanced plants against 49, 26 advanced constructors against 5; retail 34 fusion reactors against 28, 74 advanced constructors against 52, 25 geothermal plants against none, 3 moho mines against 2. So the rules build the advanced economy more often and no measured strength follows from it within these games. **Gap**: on retail the advanced economy still comes late: on Comet Catcher the first advanced plant at GameTime 28 291 against 29 728, the advanced constructor in 27 of 32 games against 21, a fusion reactor in 24 against 19. **In the engine** (MEASURED 2026-12-03, 12 games a content, base against base on GDI to GameTime 54 000, `runs/engine-pay22-ret` and `runs/engine-pay22-esc` against `runs/engine-pay16-ret` and `runs/engine-pay16-esc` of the brain before these rules; the counts are both seats' over the 12 games): retail 12 advanced constructors in 11 games against 7 in 6, the first at 34 948 against 36 548; 8 fusion reactors in 7 games against 4 in 4; 4 geothermal plants against none; 15 advanced plants against 20, the first at 30 944 against 30 821. Escalation 27 advanced constructors in 11 games against 6 in 4; 22 moho extractors in 8 games against none, the first at 37 099; 32 advanced plants against 26. **Gap**: 12 games a content say what is built, not who wins.
 
 - **Features are known as the game draws them for the seat** (`impai_build.c`, THE FEATURE MEMORY; `tasim_sweep.c`, `tasim_feature_drawn`). The seat knows a feature exactly when `DrawGameScreen` would draw it for the seat's player: on explored ground every feature, live, greyed outside sight, except a `nodrawundergray` def -- six wall defs --, which is drawn only to the player its owner bits name or where a sheared corner of it is in sight ([map](../engine/map.html), *What the feature draw shows a player*). So the seat knows what a human in its seat is shown and no more, by construction, and the explored test is the draw rule's own (`tasim_feature_drawn`): the brain asks `explored` of nothing itself, and its view answers every cell of the map explored (*The map's layout is known in every game*). It remembers what it was shown (at most 128); where the draw does not show a feature now -- a gated def out of sight -- the entry is a belief, which anything may have reclaimed, burnt or crushed since. Each decision looks within 768 px round one builder and **round one army unit**, each in turn in slot order: the wrecks lie where the army fought, which the builders, kept out of known threat, rarely reach -- in the owner's four-seat game on Comet Catcher the three ImpAI seats reclaimed 1 548, 1 731 and 4 149 metal in 47 minutes (MEASURED 2026-11-14). A full memory gives the place of the belief shown longest ago, and with every entry shown now, of the entry of least metal when the new feature has more -- never an entry a reclaim job claims, so a job keeps its claim, its footprint and its metal in flight. What the seat knows comes from the draw, what it risks from its own sight: each feature is scored with a confidence of `1800 / (1800 + age)`, the age the ticks since the seat's own sight last covered its anchor's block (the whole GameTime for one it never covered), a half one game minute after -- the draw shows every wreck on explored ground as now, but the threat round it is known only within sight, so a wreck on a battlefield the army left scores below one the seat sees: with every feature scored as seen now, the broad check's reclaims ordered doubled and the builders lost on them rose from 7 to 20 in 24 games (MEASURED 2026-11-15). The choice is the most metal times confidence a tick by the reclaim sweep's own model -- the walk past the builder's builddistance plus the reclaim countdown, which has no worker-time term -- among those within 2 048 px of the builder -- a walk inside the job's 2 700 ticks at a builder's speed; the score itself prices the walk --, unclaimed, not its own failure, under no ground threat, on ground the seat holds, and for the commander within `comm_r` of the anchor. The danger tests are the same whatever told the seat of the feature. A feature shown now is reclaimed; a belief is walked to, and reclaimed when the draw shows it there. Shown gone -- its place drawn without it, or playing the sequence a paid reclaim or a death begins, which no reclaim can take -- it is dropped from the memory for every builder, and its builder moves on in the same decision; a builder another hand gave an order ends its reclaim with no failure; a builder that gave up with its feature unknown or still there avoids it alone for `fail_t`, as an unreachable site. A burning tree is left to that rule: the seat's view of a feature carries no burn state. `harvest_lost=` on the `eco` line counts the builders lost on a reclaim or the walk to one, beside `reclaim_gained=`. On a metal-poor start the map's rocks and wrecks are the metal nearest at hand. **What bounds the harvest** is the store and the ground, not the search (MEASURED 2026-11-14 with diagnostic counters on the bar's games): the Hard seat of troutfarm-ac-1 passed the harvest rung for a store at 80 % or more 1 444 times, the assist spending instead, against 161 reclaim searches in the whole game, and the one of troutfarm-ca-1 had no room left, after the reclaims under way, at 1 101 of 1 269 asks; with room, 42 of 87 searches in troutfarm-ac-1 and 87 of 146 in the Easy troutfarm-cc-1 found every scored feature within 2 048 px past a land builder's reach (wrecks in the lake, [INFERRED]). No walk timed out, and the route refused no feature.
 
@@ -475,12 +475,12 @@ decision a seat every `look_mil` ticks of its persona, on a tick the economy nev
    seat's eyes (the knowledge drops a structure's row when it sees it gone), so a kill and an empty look are one
    stamp --, and `IMPAI_REBUILD_T` (2 400) ticks after its last stamp the patch holds an assumed extractor again,
    rebuilt. That time is the median from an extractor's death to its owner's next frame on the same patch: 2 469
-   ticks over the 37 rebuilt in the early judge's games of item 1 (`runs/engine-eco3`, 2 416 over the 34 a BASE
+   ticks over the 37 rebuilt in the early judge's games of item 1 (`runs/engine-eco3`, 2 416 over the 34 an ECONOMY
    seat rebuilt, quartiles 1 945 and 4 205), 3 087 over 82 in `runs/engine-rush-prod1` to 27 000; 55 of the 92
    killed before 18 000 in the first set were never rebuilt (MEASURED 2026-11-24, `.data/impai/early/rebuild.py`).
    **How the raid reads it** (THE RAID'S TARGET, `raid_pick`): under the rush's raid rules an assumed extractor is an
    extractor like a known one, at its patch's centre with no target slot, ranked and estimated with them (*The
-   styles*, the raid rules); BASE's raid takes one by the same tests and order as a known target -- the reach, the
+   styles*, the raid rules); ECONOMY's raid takes one by the same tests and order as a known target -- the reach, the
    least ground threat, ties to the nearer -- only when no known extractor or energy building passes them, so it
    takes the flank point's place while nothing is known. **The
    spot found**: a raid going for an assumed extractor whose patch the picture then holds an enemy extractor on
@@ -488,15 +488,15 @@ decision a seat every `look_mil` ticks of its persona, on a tick the economy nev
    instead of reading the patch as a point reached; a patch found empty is stamped seen free as the raid arrives,
    and the point reached sends it on. Item 3's rules (P1-P3) read the same picture: `spot_assumed` says whether a
    patch holds one, `spot_free` whether a kill or a look is fresh, and a raid's goal with target `WQ_NONE` at a
-   patch's centre block is one. MEASURED 2026-11-24, RUSH against BASE in the engine (the early
+   patch's centre block is one. MEASURED 2026-11-24, RUSH against ECONOMY in the engine (the early
    judge's 12 games, cap 18 000, `runs/engine-pic2` against item 1's `runs/engine-eco3`), Comet Catcher / Full Moon
-   / Painted Desert: BASE's extractors the rusher killed by ten minutes 6.8 / 9.0 / 4.8 to 8.2 / 10.0 / 5.2 and its
+   / Painted Desert: ECONOMY's extractors the rusher killed by ten minutes 6.8 / 9.0 / 4.8 to 8.2 / 10.0 / 5.2 and its
    energy buildings 1.5 / 3.8 / 3.0 to 1.8 / 4.2 / 3.8; by five minutes 1.2 / 4.2 / 0.8 to 0.8 / 3.2 / 1.0 (the
    rush's first raids go to the nearest assumed patches, which are often still empty); the rusher's raid goals with
    an enemy extractor within 96 px at the goal's tick 37 / 55 / 39 to 69 / 52 / 52 (`.data/impai/early/
    raidgoals.py`); the rusher's own extractors and energy buildings lost by ten minutes 1.0 / 1.0 / 0.5 to
    0.2 / 2.0 / 1.2. A raid sent to an assumed extractor found one there at 16-37 % of those goals. Tried and not
-   kept: an assumed extractor competing with known targets on threat alone (BASE's extractors lost 7.0 / 11.2 /
+   kept: an assumed extractor competing with known targets on threat alone (ECONOMY's extractors lost 7.0 / 11.2 /
    5.0, the raids leaving known targets for empty patches), and assumed extractors taken nearest the enemy's base
    first (4.5 / 8.2 / 3.5: the raids went into the core and died there).
    **Contacts**: the enemies seen now, joined across 256-px cells within 768 px, seeded nearest the anchor first,
@@ -512,7 +512,7 @@ decision a seat every `look_mil` ticks of its persona, on a tick the economy nev
    aircraft it cannot shoot; a DEFEND squad with no such threat left goes back to FORM. Why the half-map bound:
    `base_r` + 512 is 2 048 px, which reaches into the enemy base on a small map (the enemy commander stood
    2 674..4 767 px from ImpAI's anchor in the 16 Pincushion cap games of b7 r1, 2 629..3 380 px in the five Lava
-   Mania ones), and the economy's outlying extractors stand beside the enemy's. **The outlying defence** (`defence`, THE OUTLYING DEFENCE; the owner's rule: a raider seen at an outlying extractor is answered): with no base threat it can hurt, a FORM or DEFEND squad goes to the raid nearest the anchor that it can hurt -- a contact with an armed mobile member within `BASE_PAD` of an own structure outside the anchor box, nearer the anchor than its own side's base, so the answer never crosses to the enemy's half. A base threat comes first; out there the squad's fight is predicted and a losing one retreats, and it comes back to FORM when the raid is dead or gone. BASE lost 10-13 extractors by GameTime 18 000 against the rusher's 0-2 while its home squad stood at the rally point (MEASURED 2026-11-24, Painted Desert, `runs/engine-r2`). **Gap**: an armed enemy nearer one of its own side's structures than the anchor -- one the enemy built inside the anchor box among them -- is no base threat; only a squad already within reach of the contact answers it.
+   Mania ones), and the economy's outlying extractors stand beside the enemy's. **The outlying defence** (`defence`, THE OUTLYING DEFENCE; the owner's rule: a raider seen at an outlying extractor is answered): with no base threat it can hurt, a FORM or DEFEND squad goes to the raid nearest the anchor that it can hurt -- a contact with an armed mobile member within `BASE_PAD` of an own structure outside the anchor box, nearer the anchor than its own side's base, so the answer never crosses to the enemy's half. A base threat comes first; out there the squad's fight is predicted and a losing one retreats, and it comes back to FORM when the raid is dead or gone. ECONOMY lost 10-13 extractors by GameTime 18 000 against the rusher's 0-2 while its home squad stood at the rally point (MEASURED 2026-11-24, Painted Desert, `runs/engine-r2`). **Gap**: an armed enemy nearer one of its own side's structures than the anchor -- one the enemy built inside the anchor box among them -- is no base threat; only a squad already within reach of the contact answers it.
    **The home** (`home_side`), after the defence and the commander's safety: what defends the base now, the one
    side the recall predicts and the pressure weighs -- every member of a FORM, DEFEND or RETREAT squad of any layer
    standing in the anchor box, each at its own point (a home squad outside the box, a field retreat 4 000 px out
@@ -950,7 +950,7 @@ The rules the steps name:
   periodic scout trip starts: the operation's units see what a scout would, and the edge's scout above still goes.
   In the lead the rule does not hold. **Why**: MEASURED 2026-11-29 (the coarse simulator, 128 games): 0.8-1.0
   army units stood in a SCOUT squad at every sample of GameTime 6 000-36 000 and 0.5-0.9 died each 9 000 ticks;
-  with the rule the wins are 47 : 35 (RUSH) and 46 : 43 (BASE), RUSH's extractors at GameTime 18 000 4.7 against
+  with the rule the wins are 47 : 35 (RUSH) and 46 : 43 (ECONOMY), RUSH's extractors at GameTime 18 000 4.7 against
   3.9, at 27 000 its army alive 11 against 8.5 and its metal income 9.0 against 7.1. **Residual**: a third seat's base, or an
   expansion no raid passes, is found only when no operation is out or by an ATTACK's sweep.
 - **The commander at the goal** (`impai_mil.c`, THE COMMANDER AT THE GOAL; `side_goal`, `IMPAI_MIL.foe`). A foe's
@@ -960,7 +960,7 @@ The rules the steps name:
   met the commander at the base and fell back. MEASURED 2026-11-30 (the coarse simulator, 128 games; the 12 games
   of `runs/engine-long4` read 73-88 %, 77-82 % and 49 %): 74-82 % of the ATTACK stints of a seat with less than
   2.5 times the enemy's army value end in a retreat, 57-60 % of those within 800 px of the enemy commander. With
-  the rule (256 games a style, head to head): BASE's wave 14.5 units against 12.6, value lost per value killed
+  the rule (256 games a style, head to head): ECONOMY's wave 14.5 units against 12.6, value lost per value killed
   0.39 against 0.44, army value at GameTime 27 000 1 977 against 1 817 and at 36 000 3 540 against 2 707, metal
   income 30.7 against 25.8, wins 70 : 79; RUSH's wave 13.5 against 12.1, 0.35 against 0.45, 1 624 against 1 519,
   wins 75 : 65. **Residual**: a commander that walked off unseen is weighed at its last block; one never seen is
@@ -973,7 +973,7 @@ The rules the steps name:
   inside an enemy commander's reach. **Why**: a long gun that stands is closed
   on. MEASURED 2026-12-02 (the engine, 9 runs a row, equal value a side, the long reach's margin): 24 Samsons
   walking away from 27 Flashes -0.28 against -0.45 standing, 8 from 9 -0.57 against -0.59. In the coarse
-  simulator, the kite against none, 128 games a style: BASE 29 : 17 and RUSH 31 : 27, the value share at GameTime
+  simulator, the kite against none, 128 games a style: ECONOMY 29 : 17 and RUSH 31 : 27, the value share at GameTime
   30 000 +0.056 and +0.050. **Residual**: the point is not tested against another enemy's reach; the style
   figures are the simulator's, with no engine games of whole matches.
 
@@ -991,10 +991,10 @@ seats held 2 / 3 / 4 constructors at 15 000 / 21 000 / 27 000 against 6 / 9 / 11
   `cons_open`, `army_per_cons`, `cons_max`). An idle factory makes a constructor when the rules below let it,
   otherwise one army unit. **The pressure and the caps** come first: none under the military's stamp, none past
   `cons_max` (12). **The rush** (THE RUSH, every style): none while the army counts fewer than `rush_first` units
-  -- 3 for BASE and ECO, 8 for RUSH --, and the two counts below start past those units. **The opening**: the
-  first `cons_open` constructors (1; ECO 2) then need nothing. **The army's share**: past them a constructor needs
-  army - `rush_first` >= `army_per_cons` x (constructors - `cons_open` + 1), `army_per_cons` 4 for BASE and RUSH
-  and 6 for ECO. **The open metal** lets one through short of the share (next bullet). **The rush holds only a
+  -- 3 for ECONOMY, 8 for RUSH --, and the two counts below start past those units. **The opening**: the
+  first `cons_open` constructors (1) then need nothing. **The army's share**: past them a constructor needs
+  army - `rush_first` >= `army_per_cons` x (constructors - `cons_open` + 1), `army_per_cons` 4 in both
+  styles. **The open metal** lets one through short of the share (next bullet). **The rush holds only a
   plant the army walk gives an order** (THE RUSH HOLDS ONLY A PLANT THE ARMY WALK GIVES AN ORDER): a factory whose
   army order finds nothing here -- a vehicle plant with no land route to the foe, a poor plant outside a surplus --
   is offered the constructor again with the rush's count left out, so it does not stand with no order until the
@@ -1012,9 +1012,9 @@ seats held 2 / 3 / 4 constructors at 15 000 / 21 000 / 27 000 against 6 / 9 / 11
   builders, the plant makes them. **Why**: with the share alone a seat kept one or two constructors past GameTime
   18 000 on Painted Desert while 20 to 40 patches on its side stood free. MEASURED 2026-12-02 (the engine, 12 rush
   against base games, `runs/engine-open2` against `runs/engine-rear4`): RUSH's extractors alive at GameTime 27 000
-  20.9 against 12.0 and its metal income 27.0 against 18.9, BASE's extractors 17.5 against 19.3, rush ahead 8 : 4
+  20.9 against 12.0 and its metal income 27.0 against 18.9, ECONOMY's extractors 17.5 against 19.3, rush ahead 8 : 4
   in both sets; extractors begun on the enemy's side 147 of 976 (106 lost) against 90 of 891 (49), the builders
-  running out of safe patches sooner. **Cost**: in the coarse simulator BASE against BASE without the rule lost the
+  running out of safe patches sooner. **Cost**: in the coarse simulator ECONOMY against ECONOMY without the rule lost the
   value share at GameTime 30 000 18 : 46 (p 0.001), RUSH against RUSH even. **Gap**: `OPEN_PER_CONS` is hand-written.
 - **The factories' hold** (`impai_brain.c`, THE FACTORIES' HOLD, `hold_read`, `IMPAI_DEC.fhold`; `impai_econ.c`,
   THE HOLD'S FLOOR; plan `hold_fac_pm`, `hold_fac`). The hold's floor of `hold_fac` (1) busy factories counts only
@@ -1038,7 +1038,7 @@ seats held 2 / 3 / 4 constructors at 15 000 / 21 000 / 27 000 against 6 / 9 / 11
   whatever the army a seat's first scout came at GameTime 13 853 (MEASURED 2026-12-02, the engine, RUSH against a
   static base of 49 missile towers), while *The base's edge* needs a scout to walk it. **Why not in the rush**: with
   the scout due from the rush's first pack on, the rush style lost to the rush without it 12 : 24, its value share
-  0.062 lower at GameTime 30 000 (MEASURED 2026-12-02, the coarse simulator, 128 games). **Gap**: BASE and ECO make two raiders before their scout
+  0.062 lower at GameTime 30 000 (MEASURED 2026-12-02, the coarse simulator, 128 games). **Gap**: ECONOMY makes two raiders before its scout
   (`prod_min` 2), RUSH one past GameTime 13 500.
 
 **The hold** (`impai_brain.c`, economy, THE HOLD): while the stored metal is below `stall_pm` (200) thousandths of
@@ -1151,7 +1151,7 @@ game against a human, 95 % of the factory-ticks went to constructors.
   fights at one gap does not show. A Samson (reach 600 against the Flash's 180) and a Slasher keep their share; the
   Leveler (260) stays gated. MEASURED 2026-11-29: in twelve 20-minute engine games (`runs/engine-long2b`) CORE
   built 37 Levelers -- 292 metal each, 2.4 Instigators of plant time -- that killed 0.36 of their metal from
-  GameTime 18 000, and none in `runs/engine-long3`; in the coarse simulator (256 games, both seats BASE) the seat
+  GameTime 18 000, and none in `runs/engine-long3`; in the coarse simulator (256 games, both seats ECONOMY) the seat
   on CORE built 47.2 army units by GameTime 27 000 against 39.0, held 14.7 alive against 9.6, a metal income of
   17.1 against 14.1 and 11.1 extractors against 9.0. The long reach, MEASURED 2026-12-02 (the engine, twenty-minute
   games, retail ARM against ARM, the Samson 40-55 % of the buying seat's army): in 18 games the seat that buys the
@@ -1983,8 +1983,8 @@ up to 16 x `fail_t`.
 Every level plays its seat's **style**'s plan row (`IMPAI_PLANS`, `impai_brain.c`; *The styles* below), which
 decides the same way at Easy as at Hard; a level changes only how its decisions are carried out, its **persona** (`IMPAI_PERSONAS`, `impai_react.c`) -- the
 owner's decision of 2026-11-14, after Nanolathe's Modern AI, MIT-licensed, whose persona, host and executor the
-model follows (`internal/aikit/persona.go`, `host.go`, `cmd.go`; no code taken). BASE's row, `IMPAI_PLAN_ROW`, is A1b's economy with the governor's fields, and the military's Hard row; the fields every row shares are `PLAN_SHARED`'s; nothing in it is noised, and the predictor's margins and
-the economy's ratios are the plan's own numbers. The table below is BASE's; the other styles differ only in the
+model follows (`internal/aikit/persona.go`, `host.go`, `cmd.go`; no code taken). ECONOMY's row, `IMPAI_PLAN_ROW`, is A1b's economy with the governor's fields, and the military's Hard row; the fields every row shares are `PLAN_SHARED`'s; nothing in it is noised, and the predictor's margins and
+the economy's ratios are the plan's own numbers. The table below is ECONOMY's; the other styles differ only in the
 fields *The styles* names.
 
 | plan field | value | plan field | value |
@@ -2005,47 +2005,48 @@ tech-up's threshold is the table's `tech_m` (A3's, tuned with the rest of the ta
 
 ### The styles
 
-A style is the game a seat sets out to play: one plan row each, `IMPAI_STYLE_BASE`, `_RUSH` and `_ECO`, the
+A style is the game a seat sets out to play: one plan row each, `IMPAI_STYLE_ECONOMY` and `_RUSH`, the
 seat's in `IMPAI_MIL.style` (a byte of the record that was padding, so the record's size and every later offset
-are unchanged), set at its reset to `IMPAI_STYLE_DEFAULT` (BASE unless the build defines it) or by the test lever
-`tagpu_impai_style.on` (`<seat>=base|rush|eco`), and read only through `impai_plan_of`, which plays BASE for a
-byte past the styles. The rows share every field but these:
+are unchanged), set at the seat's init from the seat choice -- the SKIRMISH seat button's `ImpAI:Economy` or
+`ImpAI:Rush`, which `impure.cfg`'s `seatrush` keeps, or a network seat's name ([ImpAI in the engine](../modules/impai.html),
+*The seat choice*) -- or by the test lever `tagpu_impai_style.on` (`<seat>=economy|rush`), and read only through
+`impai_plan_of`, which plays ECONOMY for a byte past the styles. The rows share every field but these:
 
-| field | BASE | RUSH | ECO | what it moves |
-|---|---|---|---|---|
-| `open_mex` | 2 | 2 | 2 | the opening before the first plant; its energy is THE OPENING'S DRAW's, not a count |
-| `tech_plants` | 2 | 2 | 3 | the plants of the top build tech before the tech-up and the sensors; level 1 has no count (*The plants' forecast*) |
-| `cons_open`, `army_per_cons` | 1, 4 | 1, 4 | 2, 6 | the governor's opening constructors, and army units past `rush_first` for each further one |
-| `raid_min` | 3 | 3 | 3 | a raid's least members in a row with no `prod_min`; no row plays it |
-| `rush_first` | 3 | 8 | 3 | army units before the first constructor (`gov_cons`, THE RUSH) |
-| `rush_t` | 0 | 13 500 | 0 | GameTime THE RUSH'S RAIDS take every raider to; 0: the home reserve holds from the start |
-| `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | 0, 0 | armed scouts first where the foe start lies past the distance |
-| `raid_trade` | 0 | 1 | 0 | a raid spends its units on the enemy's economy (*The raid's trade*) |
-| `prod_min`, `prod_max` | 2, 2 | 1, 2 | 2, 2 | the raid's pack (*The raid rules*) |
-| `prod_stock` | 8 | 6 | 8 | raiders made ahead of the table's buy while the seat's are worth less than this many (*The prods' stock*) |
-| `prod_home` | 3 | 3 | 3 | raiders that stay in FORM past the rush; a land wave's home guard in median units (*The pack and the home reserve*) |
-| `plants_energy` | 1 | 0 | 1 | the energy for the plants' draw ahead of the extractor (*The plants' energy*) |
-| `raid_graves` | 1 | 1 | 1 | a raid keeps away from where raiders died (*The raid's graves*) |
-| `back_px` | 512 | 512 | 512 | an energy building's or maker's ring origin moved this far from the enemy (*The back of the base*) |
+| field | ECONOMY | RUSH | what it moves |
+|---|---|---|---|
+| `open_mex` | 2 | 2 | the opening before the first plant; its energy is THE OPENING'S DRAW's, not a count |
+| `tech_plants` | 2 | 2 | the plants of the top build tech before the tech-up and the sensors; level 1 has no count (*The plants' forecast*) |
+| `cons_open`, `army_per_cons` | 1, 4 | 1, 4 | the governor's opening constructors, and army units past `rush_first` for each further one |
+| `raid_min` | 3 | 3 | a raid's least members in a row with no `prod_min`; no row plays it |
+| `rush_first` | 3 | 8 | army units before the first constructor (`gov_cons`, THE RUSH) |
+| `rush_t` | 0 | 13 500 | GameTime THE RUSH'S RAIDS take every raider to; 0: the home reserve holds from the start |
+| `rush_scouts`, `rush_scout_px` | 0, 0 | 0, 7 000 | armed scouts first where the foe start lies past the distance |
+| `raid_trade` | 0 | 1 | a raid spends its units on the enemy's economy (*The raid's trade*) |
+| `prod_min`, `prod_max` | 2, 2 | 1, 2 | the raid's pack (*The raid rules*) |
+| `prod_stock` | 8 | 6 | raiders made ahead of the table's buy while the seat's are worth less than this many (*The prods' stock*) |
+| `prod_home` | 3 | 3 | raiders that stay in FORM past the rush; a land wave's home guard in median units (*The pack and the home reserve*) |
+| `plants_energy` | 1 | 0 | the energy for the plants' draw ahead of the extractor (*The plants' energy*) |
+| `raid_graves` | 1 | 1 | a raid keeps away from where raiders died (*The raid's graves*) |
+| `back_px` | 512 | 512 | an energy building's or maker's ring origin moved this far from the enemy (*The back of the base*) |
 
 
 
-- **BASE: the home stock and the counter-raid** (`impai_brain.c`, THE HOME STOCK, THE COUNTER-RAID; plan
+- **ECONOMY: the home stock and the counter-raid** (`impai_brain.c`, THE HOME STOCK, THE COUNTER-RAID; plan
   `rush_first` 3, `army_per_cons` 4, `prod_stock` 8, `prod_min` 2, `prod_max` 2, `prod_home` 3; the owner's rule
-  of 2026-11-29: mobile units are the early defence, not towers). BASE's plant makes three army units before any
+  of 2026-11-29: mobile units are the early defence, not towers). ECONOMY's plant makes three army units before any
   constructor and then one constructor for each four army units; while the seat's raiders are worth less than
   eight of them the plant makes the raider's pick ahead of the table's buy, and the stock stands in the home
   squad, which answers a raid. Its raids are pairs under the raid rules, taken from the raiders past three, so
   the first pair leaves when five stand at home and three always stay. **Why**: with a constructor first and no
-  stock BASE met a rusher's raids with 2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7, a raid of
+  stock ECONOMY met a rusher's raids with 2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7, a raid of
   three to six took every raider it had, and 67 % of the extractors it lost before 9 000 died with no unit in FORM
   or DEFEND. TUNED 2026-11-29 (the coarse simulator, Comet Catcher, Full Moon, Painted Desert and Wretched Ridges,
   64 games a map, against a constructor-first row with no stock): the rusher's value share at GameTime 18 000
-  0.52 / 0.47 / 0.51 / 0.52 against 0.54 / 0.57 / 0.53 / 0.53, BASE's extractors alive 8.0 / 5.0 / 7.2 / 4.2
+  0.52 / 0.47 / 0.51 / 0.52 against 0.54 / 0.57 / 0.53 / 0.53, ECONOMY's extractors alive 8.0 / 5.0 / 7.2 / 4.2
   against 6.5 / 1.0 / 4.9 / 2.6. `rush_first` 4 with a stock of 6 and a reserve of 2 left 4.6 / 3.8 / 5.9 / 4.1;
   `rush_first` 2 gave 1.5 on Full Moon; no reserve gave the rusher 0.543 on Comet Catcher; single raiders did less
   than pairs; `army_per_cons` 2 or 3 changed nothing. In the engine (12 games, `runs/engine-4b4` against
-  `runs/engine-4c2`): BASE's extractors at 18 000 7.75 / 5.0 / 4.5 against 6.25 / 0.75 / 1.75, its army built
+  `runs/engine-4c2`): ECONOMY's extractors at 18 000 7.75 / 5.0 / 4.5 against 6.25 / 0.75 / 1.75, its army built
   16 / 14 / 13 against 8.25 / 6.25 / 7.25. **Gap**: tuned against RUSH on four land maps of two seats.
 - **RUSH, the raider** (`impai_econ.c`, THE RUSH, THE RUSH'S TYPE; `impai_mil.c`, THE RUSH'S RAIDS; `rush_type`;
   plan `rush_first` 8, `army_per_cons` 4, `rush_t` 13 500, `prod_min` 1, `prod_max` 2, `prod_stock` 6,
@@ -2068,7 +2069,7 @@ byte past the styles. The rows share every field but these:
   (`rush_type`, over the menu's raider, scout and assault types that hit dry ground), the pack's type in the FORM
   squad (`raid`, over at most 32 of its types), and the raider of *The plant's army*. MEASURED 2026-12-02 (the
   unit data): retail ARMPW 346, ARMFLASH 293, CORAK 264, CORGATOR 248, ARMJETH 96; Escalation ARMPW 386, ARMWAR
-  320, ARMFLASH 295, ARMJETH 99. In the engine (Escalation, Painted Desert, RUSH on ARM against BASE on CORE, to
+  320, ARMFLASH 295, ARMJETH 99. In the engine (Escalation, Painted Desert, RUSH on ARM against ECONOMY on CORE, to
   GameTime 36 000, `runs/engine-esc2` against `runs/engine-esc1`): 42 Peewees and no Jethro against 16 Jethros without the pick, 24 CORE extractors killed against 11, the first at GameTime 5 905
   against 8 120; retail's picks are unchanged by it (Flash, Instigator, AK; `runs/engine-raid1`). **Gap**: the
   strength is against a mean target, not against extractors; a content whose every raider is slower than its line
@@ -2078,15 +2079,15 @@ byte past the styles. The rows share every field but these:
   - **The pack and the home reserve** (R1; `impai_mil.c`, THE HOME RESERVE, THE WAVE'S HOME GUARD; `raid`,
     `wave_members`; plan `prod_min`, `prod_max`, `prod_home`). A raid takes `prod_min` to `prod_max` of the land
     FORM squad's raiders -- units of the raider's pick's type, or any unit of the land raider or scout class -- at
-    its slowest member's pace: one or two for RUSH, pairs for BASE and ECO. Past the rush, and from the start in a
+    its slowest member's pace: one or two for RUSH, pairs for ECONOMY. Past the rush, and from the start in a
     row with no `rush_t`, the pack comes only from the raiders past `prod_home` (3), which stay in FORM for the
-    base's defence: BASE's first pair leaves when five raiders stand at home. The rush's own packs take every
+    base's defence: ECONOMY's first pair leaves when five raiders stand at home. The rush's own packs take every
     raider. **The wave's home guard**: out of the lead, a land wave leaves in the anchor box the value of
     `prod_home` median land army units, less what the home holds besides the FORM squad's members there, and the
     members that go must still be worth the wave's size. **Why**: a pack or a wave that takes the whole FORM squad
     leaves the other seat's raids of one or two an empty home until the plant's next unit. MEASURED 2026-11-29
     (the coarse simulator, the guard against none, both seats one style, 128 games a style): RUSH's army alive at
-    GameTime 27 000 11 against 8.7, its metal income 8.5 against 6.8, wins 34 : 32 (RUSH) and 40 : 36 (BASE); a
+    GameTime 27 000 11 against 8.7, its metal income 8.5 against 6.8, wins 34 : 32 (RUSH) and 40 : 36 (ECONOMY); a
     guard of 5 won 29 : 32 and 34 : 39. RUSH with the reserve past `rush_t` against RUSH without (4 maps x 32
     games): at 27 000 army alive 11 against 8.2, value 1 256 against 982, value lost 2 588 against 2 984,
     extractors 6.9 against 5.9, wins 39 : 32; a reserve of 5 raided too little (the other seat's extractors 7.6
@@ -2104,8 +2105,8 @@ byte past the styles. The rows share every field but these:
     first** (the owner's rule of 2026-12-02): the raids take the extractors the base cannot guard. MEASURED 2026-12-02 with *The base's edge* and *The scout with the pack*
     (the engine, six twenty-minute games a row against a static base placed from a recorded game: 49 missile
     towers, 31 extractors, 22 of them off the straight line between the starts): extractors off the line killed by
-    20 minutes 6.8 (RUSH) and 11.8 (BASE) against 4.5 and 5.7 without the three; in the coarse simulator the three
-    against none, 128 games a style, BASE 16 : 7 and RUSH 21 : 20.
+    20 minutes 6.8 (RUSH) and 11.8 (ECONOMY) against 4.5 and 5.7 without the three; in the coarse simulator the three
+    against none, 128 games a style, ECONOMY 16 : 7 and RUSH 21 : 20.
   - **The raid's graves** (`impai_mil.c`, THE RAID'S GRAVES; `grave_stamp`, `grave_near`, `raid_closed`;
     `IMPAI_MIL.grave[]`; `IMPAI_RAID_GRAVES` 8, `IMPAI_RAID_GRAVE_PX` 768, `IMPAI_RAID_GRAVE_T` 5 400; plan
     `raid_graves`, 1 in all three rows). A RAID squad that holds fewer members than at its last decision stamps a
@@ -2115,7 +2116,7 @@ byte past the styles. The rows share every field but these:
     `runs/engine-long3`; GameTime 9 000-18 000): within 700 px of the enemy's start 5.1-6.3 raiders die for
     2.0-2.5 extractors (engine 5.0-5.2 for 2.3-3.5), at 700-1 400 px 0.9-1.2 for 2.2-2.4 (0.8-1.4 for 2.2-2.5),
     farther out 0.1-0.2 for 1.4-1.5. TUNED 2026-11-29 (64 games a map, against the brain without graves): 768 px
-    and 5 400 ticks won 109 : 52 as BASE and 81 : 70 as RUSH, the army alive at GameTime 18 000 14.6 against 12.3
+    and 5 400 ticks won 109 : 52 as ECONOMY and 81 : 70 as RUSH, the army alive at GameTime 18 000 14.6 against 12.3
     and 11.7 against 9.8, the raiders lost over 9 000-18 000 5.3 against 8.4 and 3.0 against 7.0; 1 100 px and
     2 700 ticks did less. **Gap**: a grave is a place and an age, not a reading of the defence that stands there.
   - **The graves' elsewhere** (`impai_mil.c`, THE GRAVES' ELSEWHERE; `graves_hold`, `IMPAI_MIL.else_t`). The graves
@@ -2123,8 +2124,8 @@ byte past the styles. The rows share every field but these:
     ticks, an enemy economy structure outside every live grave: a seat with nowhere else to raid raids the graves'
     ground rather than none. MEASURED 2026-11-30 (the coarse simulator): on Full Moon, RUSH against RUSH, the
     graves alone against none over 96 games raided a live extractor 4-14 % of GameTime 6 000-9 000 against 26-44 %
-    and lost 31 : 54; with this rule 43 : 42. Four maps, BASE against BASE, 74 : 75 over 256 games (8 of 128 seed
-    pairs differ at GameTime 30 000); RUSH against BASE 57 : 32, against 47 : 33 with the graves alone and 46 : 39
+    and lost 31 : 54; with this rule 43 : 42. Four maps, ECONOMY against ECONOMY, 74 : 75 over 256 games (8 of 128 seed
+    pairs differ at GameTime 30 000); RUSH against ECONOMY 57 : 32, against 47 : 33 with the graves alone and 46 : 39
     with none.
   - **The raid's way** (`impai_mil.c`, THE RAID'S WAY; `way_field`, `way_approach`, `way_point`, `way_travel`;
     `WAY_THREAT_K` 8, `WAY_OFF_K` 3). A raid does not walk the straight line. A least-cost walk over the 256-px map
@@ -2136,7 +2137,7 @@ byte past the styles. The rows share every field but these:
     travel by it. The ground threat is the threat map's, every identified enemy row's reach, towers and mobiles
     alike. MEASURED 2026-12-02 (the engine, six twenty-minute games a row against the static base of the bullet
     above, `runs/ownerbase-way2-*` against `runs/ownerbase-edge4-*`): extractors off the line killed by 20 minutes
-    12.3 against 6.8 (RUSH) and 12.8 against 11.8 (BASE); on the straight line a scout trip lost 5 to 8 of 6 to 9
+    12.3 against 6.8 (RUSH) and 12.8 against 11.8 (ECONOMY); on the straight line a scout trip lost 5 to 8 of 6 to 9
     scouts a game (`runs/ownerbase-way1-*`). In the coarse simulator the routed raids against straight ones, rush
     18 : 17 and base 4 : 10, inside the noise. **Bound**: one walk a squad a decision over at most the map's cells,
     in the military's scratch (`IMPAI_MIL_SCRATCH_MAX`, 1 024 KB). **Coarse**: a cell is 256 px, so a way can graze
@@ -2165,14 +2166,14 @@ byte past the styles. The rows share every field but these:
   - **The chain**: a raid whose target is gone or whose point is reached takes the next target from where it
     stands; each target restarts the task's lifetime.
   - **The prods' stock** (`prod_stock`, `impai_econ.c`, THE PRODS' STOCK; `rush_type`): past `rush_t` -- from the
-    start in BASE's and ECO's rows -- an idle factory makes the raider's pick of its menu ahead of the table's buy
+    start in ECONOMY's row -- an idle factory makes the raider's pick of its menu ahead of the table's buy
     while the seat's units of that type's class, finished, building and queued, are worth less than `prod_stock`
     of it, so the packs keep coming all game and the home reserve refills. The scout due is placed among these
     orders by *The scout with the pack*.
-  MEASURED 2026-11-24, RUSH against BASE in the engine (the early judge's 12 games, cap 18 000, `runs/engine-r2`
+  MEASURED 2026-11-24, RUSH against ECONOMY in the engine (the early judge's 12 games, cap 18 000, `runs/engine-r2`
   against item 1b's `runs/engine-e4e`; `.data/impai/early/raidmeas.py`), Comet Catcher / Full Moon / Painted
-  Desert, means a game: BASE's extractors killed by five minutes 0.75 / 2.75 / 1.25 to 4.00 / 5.50 / 4.25, by ten
-  12.75 / 10.00 / 10.25 from 9.75 / 9.75 / 6.75; the rusher's army lost per BASE extractor killed 0.74 / 0.97 / 0.59 to
+  Desert, means a game: ECONOMY's extractors killed by five minutes 0.75 / 2.75 / 1.25 to 4.00 / 5.50 / 4.25, by ten
+  12.75 / 10.00 / 10.25 from 9.75 / 9.75 / 6.75; the rusher's army lost per ECONOMY extractor killed 0.74 / 0.97 / 0.59 to
   0.63 / 0.75 / 0.83 (the rusher's army lost 7.3 / 9.5 / 4.0 to 8.0 / 7.5 / 8.5, nearly all raiders); a raid's goal
   changes a thousand ticks 1.87 / 1.67 / 1.46 to 0.97 / 1.05 / 0.90, and those within four decisions of the last
   -- the flipping -- 8.0 / 9.5 / 3.2 a game to 1.2 / 2.8 / 2.5; goal stretches where raiders died and nothing of the
@@ -2185,9 +2186,9 @@ byte past the styles. The rows share every field but these:
 - **The back of the base** (`back_px`, every style; `impai_build.c` THE BACK OF THE BASE): an energy building or a
   metal maker -- solar, wind, fusion, a maker: unarmed, fragile, the raiders' second target -- takes the ring's
   order from its origin (the anchor, or where the commander stands) moved 512 px away from the military's estimate
-  of the enemy base, so it is built on the base's far side. MEASURED 2026-11-23, RUSH against BASE in the engine
-  (the 12 games below): BASE's energy buildings lost by ten minutes 3.5 on Comet Catcher, 1.8 on Full Moon and 2.5
-  on Painted Desert, against 4.0, 3.5 and 6.0 without it, its extractors' losses unchanged; BASE against itself
+  of the enemy base, so it is built on the base's far side. MEASURED 2026-11-23, RUSH against ECONOMY in the engine
+  (the 12 games below): ECONOMY's energy buildings lost by ten minutes 3.5 on Comet Catcher, 1.8 on Full Moon and 2.5
+  on Painted Desert, against 4.0, 3.5 and 6.0 without it, its extractors' losses unchanged; ECONOMY against itself
   without it in the coarse simulator, no change of value share (37 pairs better, 27 worse).
 - **The economy's three rules** (every style; the owner's rules of 2026-11-24): **no reclaim on a full store** --
   either store at 90 % or more, no builder starts a reclaim and one under way ends (*Reclaim when it pays*);
@@ -2195,27 +2196,25 @@ byte past the styles. The rows share every field but these:
   within `comm_r` (*The commander walks out*); and **the float** -- a further plant whenever the metal store
   stands above half and climbs, or stands at 0.9 of its maximum or more, its energy paid by an energy store at 90 % or more as well
   as by the flows (*In a surplus the factories are paced by what they spend*). MEASURED 2026-11-24, RUSH against
-  BASE in the engine (the 12 games of the early judge, cap 18 000), before and after, Comet Catcher / Full Moon
+  ECONOMY in the engine (the 12 games of the early judge, cap 18 000), before and after, Comet Catcher / Full Moon
   / Painted Desert: the commander's ticks on a reclaim job with a store at 90 % or more (sampled every 150) fell
-  from 750 / 2 662 / 2 888 (BASE) and 188 / 938 / 3 300 (RUSH) to 0 on every map; extractors alive at 5 400
-  BASE 3.8 / 4.2 / 2.5 to 5.0 / 5.2 / 3.2 and RUSH 3.5 / 4.0 / 2.2 to 4.0 / 5.2 / 2.8, at 9 000 BASE 5.0 / 2.0
-  / 4.2 to 5.5 / 3.8 / 5.2 and RUSH 4.8 / 4.0 / 3.8 to 6.0 / 6.2 / 5.2; plants started by ten minutes BASE 2.5
+  from 750 / 2 662 / 2 888 (ECONOMY) and 188 / 938 / 3 300 (RUSH) to 0 on every map; extractors alive at 5 400
+  ECONOMY 3.8 / 4.2 / 2.5 to 5.0 / 5.2 / 3.2 and RUSH 3.5 / 4.0 / 2.2 to 4.0 / 5.2 / 2.8, at 9 000 ECONOMY 5.0 / 2.0
+  / 4.2 to 5.5 / 3.8 / 5.2 and RUSH 4.8 / 4.0 / 3.8 to 6.0 / 6.2 / 5.2; plants started by ten minutes ECONOMY 2.5
   / 1.5 / 2.25 to 3.0 / 2.5 / 2.5 and RUSH 2.5 / 1.75 / 1.75 to 3.25 / 2.25 / 2.5; no commander lost in either
-  set. OPEN: by ten minutes BASE lost more of its economy on two maps -- extractors and energy buildings 7.5 /
+  set. OPEN: by ten minutes ECONOMY lost more of its economy on two maps -- extractors and energy buildings 7.5 /
   11.3 / 8.8 before, 8.3 / 12.8 / 7.8 after -- and RUSH 1.0 / 0.5 / 1.0 before, 1.0 / 1.0 / 0.5 after, while
-  both hold more extractors alive at ten minutes (BASE 7.0 / 3.5 / 5.5 to 8.0 / 4.5 / 5.8).
-- **ECO, the builder** (`impai_brain.c`, `IMPAI_PLANS`; plan `cons_open` 2, `army_per_cons` 6, `tech_plants` 3).
-  ECO plays BASE's row -- the home stock, the pairs, the home reserve, the plants' energy, the graves -- with three
-  differences: its second constructor comes straight after the first, both after the three army units of
-  `rush_first`; each further constructor needs six army units; and a third plant stands before the tech-up.
-  MEASURED 2026-11-30 (the coarse simulator, 4 maps, both seat orders, to GameTime 36 000, 256 games a pairing):
-  against BASE 77 : 69, its metal income 14 / 22 / 28 at 18 000 / 27 000 / 36 000 against BASE's 14 / 20 / 27 and
-  its energy income 205 / 283 / 382 against 220 / 287 / 373; against RUSH 64 : 110, where BASE plays RUSH
-  68 : 95. A row without BASE's fields loses: with no stock, reserve or pack 28 : 75 against BASE and 17 : 78
-  against RUSH, without `raid_graves` 24 : 56 and 24 : 65, without `plants_energy` 34 : 47 and 30 : 52; a row with
-  none of them (`cons_open` 1, `army_per_cons` 2, raids of `raid_min`) 10 : 79 against BASE, 1 : 91 against RUSH
-  and 8 : 159 against this row. **Why so little of its own**: income follows the ground a seat holds, not the
-  builders it has. **Gap**: ECO does not beat RUSH.
+  both hold more extractors alive at ten minutes (ECONOMY 7.0 / 3.5 / 5.5 to 8.0 / 4.5 / 5.8).
+- **ECONOMY's one early constructor** (plan `cons_open` 1, `army_per_cons` 4). A seat's income follows the
+  ground it holds, not the builders it has -- it starts 17-19 extractors by GameTime 18 000 and loses 7-11 of them
+  --, so a row that buys more constructors pays for them in army. MEASURED 2026-11-30 (the coarse simulator, 4
+  maps, both seat orders, to GameTime 36 000, 256 games a pairing): ECONOMY's row with a second constructor straight
+  after the first, six army units for each further one and a third plant before the tech-up (`cons_open` 2,
+  `army_per_cons` 6, `tech_plants` 3) played ECONOMY 77 : 69, its metal income 14 / 22 / 28 at 18 000 / 27 000 /
+  36 000 against 14 / 20 / 27, and RUSH 64 : 110, where ECONOMY plays RUSH 68 : 95. A row without ECONOMY's fields
+  loses: with no stock, reserve or pack 28 : 75 against ECONOMY and 17 : 78 against RUSH, without `raid_graves`
+  24 : 56 and 24 : 65, without `plants_energy` 34 : 47 and 30 : 52; a row with none of them (`cons_open` 1,
+  `army_per_cons` 2, raids of `raid_min`) 10 : 79 against ECONOMY and 1 : 91 against RUSH (128 games a pairing).
 
 **How they were judged** (MEASURED 2026-11-23, the coarse simulator at d5382c09 -- before its target scan and
 dead frames matched the engine's, `tools/impai/coarse/coarse_world.c`, so its army kills are high --, `versus` with both seat orders, on Comet
@@ -2224,18 +2223,15 @@ early judge's figures at GameTime 9 000, five minutes):
 
 | a against b | wins a / b | value share at 15 000 (pairs a better / b better) | at 30 000 |
 |---|---|---|---|
-| RUSH against BASE | 50 / 0 | +0.172 (56 / 8) | -- |
-| RUSH with 2 Jeffies first against BASE | 36 / 0 | +0.137 (51 / 13) | -- |
-| RUSH with 3 Jeffies first against BASE | 37 / 0 | +0.139 (55 / 9) | -- |
-| ECO against BASE | 16 / 5 | 0.000 (29 / 35) | +0.032 (49 / 14) |
-| ECO against RUSH | 3 / 43 | −0.143 (15 / 49) | −0.294 (26 / 37) |
+| RUSH against ECONOMY | 50 / 0 | +0.172 (56 / 8) | -- |
+| RUSH with 2 Jeffies first against ECONOMY | 36 / 0 | +0.137 (51 / 13) | -- |
+| RUSH with 3 Jeffies first against ECONOMY | 37 / 0 | +0.139 (55 / 9) | -- |
 
-At five minutes the rush has killed 3.3 of BASE's extractors on Full Moon and 1.1 on Comet Catcher for none of
-its own; ECO stands 5.3 extractors against BASE's 4.9 at five minutes, 14.0 against 12.5 at ten and 18.7 against
-16.9 at fifteen. The Jeffies-first rush is weaker than the Flash rush on every map, Comet Catcher's 7 800 px
+At five minutes the rush has killed 3.3 of ECONOMY's extractors on Full Moon and 1.1 on Comet Catcher for none of
+its own. The Jeffies-first rush is weaker than the Flash rush on every map, Comet Catcher's 7 800 px
 included, so RUSH's row holds `rush_scouts` 0. Rows tried and not kept: a raid of two, the first constructor after
-three units, a rush to 18 000, a commander keep of 1 100 px, four extractors before ECO's first plant (its
-commander walked to a far fourth patch and its plant came at 4 723), ECO's army held home to 9 000, and ECO's base
+three units, a rush to 18 000, a commander keep of 1 100 px, four extractors before a builder row's first plant
+(its commander walked to a far fourth patch and its plant came at 4 723), its army held home to 9 000, and its base
 threats widened to 3 072 and 4 096 px (no game changed).
 
 **In the engine** (MEASURED 2026-11-23, ImpAI against ImpAI in a skirmish, each seat on its style lever, 12 games a
@@ -2246,14 +2242,13 @@ from the recordings' unit births and deaths):
 
 | | Comet Catcher | Full Moon | Painted Desert |
 |---|---|---|---|
-| BASE's extractors lost to RUSH by 5 min, by 10 min | 1.0, 3.5 | 3.8, 6.8 | 1.0, 2.2 |
+| ECONOMY's extractors lost to RUSH by 5 min, by 10 min | 1.0, 3.5 | 3.8, 6.8 | 1.0, 2.2 |
 | RUSH's extractors lost by 10 min | 0.5 | 0.5 | 0.5 |
-| ECO's extractors at 10 min against BASE's | 13.5 against 11.6 (all three maps) | | |
 
 The value share at ten minutes is decided by the side (ARM about 0.55 whichever style plays it), and moves less
 than 0.01 for either style: an extractor's value is small beside a commander's.
 
-**What the styles do not yet do.** ECO loses to RUSH as BASE does (64 : 110 and 68 : 95), with the home stock and the outlying defence answering the raids. A raid with no target and no assumed extractor parks at its flank
+**What the styles do not yet do.** ECONOMY loses to RUSH, AI against AI (68 : 95), with the home stock and the outlying defence answering the raids. A raid with no target and no assumed extractor parks at its flank
 point while it fights there -- in the engine 3 200 ticks on Comet Catcher, killing what stands about it -- and moves
 on only once it arrives. A raid's way prices the reach of every enemy row the seat has identified, towers and mobiles alike, and none it has not seen; its estimate counts only the mobiles seen now: a Flash blob out of sight is no defence until it is seen again. Painted
 Desert's raids cost more army an extractor than before the raid rules (0.83 against 0.59), unread.
@@ -2321,8 +2316,8 @@ is the game the plan plays with every order given at once.
   the map (`wq_cmd_formed`), and every entry is bound to its actor's incarnation and, when it names one, its
   target's -- a radar-only target's included, whose birth the entry keeps and no decision reads.
 
-The style lever `tagpu_impai_style.on` gives a seat a style (*The styles*), and its init logs `impai: style seat=
-style=base|rush|eco from=default|lever`. The persona lever `tagpu_impai_persona.on` gives a seat a persona in place
+The style lever `tagpu_impai_style.on` gives a seat a style in place of its seat choice's (*The styles*), and its
+init logs `impai: style seat= style=economy|rush from=choice|lever`. The persona lever `tagpu_impai_persona.on` gives a seat a persona in place
 of its level's row, for the calibration; `tools/impai/level_lever.py --persona` writes it. Each seat's init logs `impai: persona seat= level=
 look= react= apm= att= from=level|lever`, and a limited seat's pulse an `impai: react` line ([ImpAI in the
 engine](../modules/impai.html), *The persona*).

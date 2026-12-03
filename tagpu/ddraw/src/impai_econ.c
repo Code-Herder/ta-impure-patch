@@ -1611,9 +1611,9 @@ static int choose_aa(IMPAI_DEC* d, const uint16_t* menu, int n)
    that scores, ties to the higher score and then the lower type. A defence answers a raid that is there now: a
    tower the store cannot pay comes up after the raid has done its work and holds the store at 0 until then, and
    one worth more than the raid costs more than the raid can take. Mobile units are the base's answer to a raid
-   (THE HOME STOCK, impai_brain.c's BASE row); in the stock game only the missile tower pays for itself (the
+   (THE HOME STOCK, impai_brain.c's ECONOMY row); in the stock game only the missile tower pays for itself (the
    owner, 2026-11-29), which the score takes among the cheap ones. WHY: CORE's commander took the plasma battery (CORPLAS) for the light laser tower in
-   20 of 22 CORE ground defences of twelve games, the BASE seat's metal at 0 from GameTime 6 300 with two of its
+   20 of 22 CORE ground defences of twelve games, the ECONOMY seat's metal at 0 from GameTime 6 300 with two of its
    frames standing and its income at 1.2-2.3 (MEASURED 2026-11-29, runs/engine-4c2 and the simulator's Full Moon
    twin; the score is per value, which a dear tower's rate carries). OFFLINE, against the opponent's T1 lab and vehicle-plant
    army at equal shares: retail ARM takes ARMRL (7.19 against ARMLLT 6.57), CORE CORRL (7.32 against CORLLT
@@ -2813,7 +2813,7 @@ static int rung_energy(IMPAI_DEC* d, IMPAI_ASK* a)
    BOUND: each order adds its gain to pe_extra before the next builder is asked, so the rule orders energy up to
    the plants' draw and no further, at most IMPAI_IDLE_CAP x 2 + IMPAI_NANO_MAX plants' worth; with no plant the
    draw is 0 and it orders nothing. The builders' own draws are left to the store and to the stall's energy.
-   BY THE PLAN (plants_energy): BASE asks the row, RUSH does not. The rusher's metal is its raiders' and its
+   BY THE PLAN (plants_energy): ECONOMY asks the row, RUSH does not. The rusher's metal is its raiders' and its
    commander's patches': head to head against the brain without the row (the coarse simulator, 4 maps x 64 games a
    style, 2026-11-29) the base style's seat won 105 games to 49 with the row and 98 to 64 without, the rush
    style's 82 to 81 with it and 110 to 65 without (1.3 extractors fewer at GameTime 18 000); asking only builders
@@ -3811,7 +3811,7 @@ static int rush_type(IMPAI_DEC* d, const IMPAI_MENU* m, uint32_t eligible)
    Instigator's +0.28, and the table's 0.45 for the class is 0.6 of that plant's army past the raiders' stock;
    retail ARM's offers no assault type and builds Flashes with the same share. MEASURED 2026-11-29: in twelve
    20-minute engine games CORE built 37 Levelers, each 292 metal and 2.4 Instigators of plant time, which killed
-   0.36 of their metal from GameTime 18 000; in the coarse simulator (256 games, both seats BASE: the rule on CORE
+   0.36 of their metal from GameTime 18 000; in the coarse simulator (256 games, both seats ECONOMY: the rule on CORE
    against none on ARM, and the reverse) the seat on CORE built 47.2 army units by 27 000 against 39.0, with 14.7
    alive against 9.6, a metal income of 17.1 against 14.1 and 11.1 extractors against 9.0.
    IMPAI_CLASS_Q_GAP 0.5 [hand-written]: the Leveler stands 0.94 below the Instigator. RESIDUAL: the best is of the
@@ -3974,9 +3974,9 @@ static int cons_order(IMPAI_DEC* d, const IMPAI_UNITREF* f, int t, unsigned* unl
      with the share alone a seat kept one or two constructors past GameTime 18 000 on Painted Desert while 20 to 40
      patches on its side stood free. MEASURED 2026-12-02, 12 rush v base engine games (runs/engine-rear4 ->
      runs/engine-open2): RUSH's extractors alive at 27 000 20.9 against 12.0 and its metal income 27.0 against
-     18.9, BASE's 17.5 against 19.3, rush ahead 8 : 4 in both; extractors started on the enemy's side 147 of 976
+     18.9, ECONOMY's 17.5 against 19.3, rush ahead 8 : 4 in both; extractors started on the enemy's side 147 of 976
      (106 lost) against 90 of 891 (49), the builders running out of safe patches sooner. COST: the coarse
-     simulator's BASE mirror lost the value share at 30 000 to the brain without it 18 : 46 (p 0.001), the RUSH
+     simulator's ECONOMY mirror lost the value share at 30 000 to the brain without it 18 : 46 (p 0.001), the RUSH
      mirror even (with THE REAR FIRST's first pick).
    - THE ADVANCED BUILDER. A constructor of a build tech (IMPAI_TINFO.ctech) above the commander's and every
      constructor's the seat has, finished, framed or queued (cons_top), needs none of the three: one, which the

@@ -854,7 +854,8 @@ With ten slots declared it seats ten (the seating rule under the schema's notes)
 is a computer seat to the engine, written to the registry as `ai` is (controller 2); what makes
 ImpAI play it is the store: `load` writes `seatai=<the impai slots>` into the instance's
 `impure.cfg` before every launch, and `seatai=none` for a scenario with no `impai` seat; every
-other tacli launch writes `seatai=none`, so a line an earlier launch left never seats ImpAI. The
+other tacli launch writes `seatai=none`, so a line an earlier launch left never seats ImpAI. Every launch
+writes `seatrush=none` too, so an `impai` seat plays the ECONOMY style unless the style lever names another. The
 DLL reads the key at each level's init under every launch, `--defaults` included ([ImpAI in the
 engine](modules/impai.html)). A network game's computer seats are ImpAI's by their names, which the
 battle room's button sets; the store's `netai` is the button's first step, which every tacli launch

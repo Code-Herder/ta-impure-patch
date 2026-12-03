@@ -24,26 +24,33 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
      of the bar's seats); one factory keeps the army coming in a long hold.
    THE STYLES' ROWS share every field but the opening's, the plants' and constructors' pacing and the style's own
    (PLAN_SHARED); each row names those once. RUSH is a starting point the coarse simulator's early judge moves
-   (tools/impai/coarse/early.py), BASE the row as the bar measured it but for THE HOME STOCK and THE COUNTER-RAID,
-   ECO BASE's row but for its constructors (its note below).
-   THE HOME STOCK (BASE): its plant's first rush_first 3 products are army, before any constructor, then one
+   (tools/impai/coarse/early.py), ECONOMY the row as the bar measured it but for THE HOME STOCK and THE COUNTER-RAID.
+   ECONOMY'S ONE EARLY CONSTRUCTOR: past GameTime 9 000 a seat's income follows the ground it holds, not its
+   builders -- it starts 17-19 extractors by 18 000 and loses 7-11 of them --, so a row that buys more
+   constructors pays for them in army. MEASURED 2026-11-30 in the coarse simulator (Comet Catcher, Full Moon,
+   Painted Desert, Wretched Ridges, both orders, to GameTime 36 000, 256 games a pairing): this row with
+   cons_open 2, army_per_cons 6 and tech_plants 3 played this row 77 : 69 with the same metal income a pass at
+   18 000 / 27 000 / 36 000 (14 / 22 / 28 against 14 / 20 / 27) and RUSH 64 : 110 where this row plays RUSH 68 : 95;
+   cons_open 3 won 24 : 50, and a row with none of THE HOME STOCK, THE COUNTER-RAID, THE HOME RESERVE, THE PLANTS'
+   ENERGY and THE RAID'S GRAVES (cons_open 1, army_per_cons 2, raid_min's raid) 10 : 79 (128 games a pairing).
+   THE HOME STOCK (ECONOMY): its plant's first rush_first 3 products are army, before any constructor, then one
    constructor for every army_per_cons 4 army units, and while its raiders (impai_econ.c, THE PRODS' STOCK) are
    worth less than prod_stock 8 of them the plant makes the raider class's type ahead of the table's buy; the stock
-   stands in the home squad, which answers a raid (impai_mil.c, THE BASE'S DEFENCE). THE COUNTER-RAID (BASE): its
+   stands in the home squad, which answers a raid (impai_mil.c, THE BASE'S DEFENCE). THE COUNTER-RAID (ECONOMY): its
    raids are pairs under the raid rules (prod_min 2, prod_max 2; impai_mil.c, THE PRODS), taken only from the home
    squad's raiders past prod_home 3 (THE HOME RESERVE), so the first pair leaves when five raiders stand at home
    and three always stay. WHY: mobile units are the stock game's early defence, not towers (the owner,
-   2026-11-29). BASE met a rusher's raids with 2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7 -- a
+   2026-11-29). ECONOMY met a rusher's raids with 2 army units at GameTime 6 000 and 4 at 9 000 against 5 and 7 -- a
    constructor first, then one for every two army units, each 2.4 raiders of plant time --, and its own raid of
    three to six (raid_min's) took every three raiders the plant made: 67 % of its extractors lost before 9 000
    died with no unit in FORM or DEFEND. A rusher's extractors stand almost undefended while its army raids.
    TUNED 2026-11-29 in the coarse simulator (.data/impai/early/swt.sh, 4 maps x 64 games: Comet Catcher, Full
    Moon, Painted Desert, Wretched Ridges), from a constructor-first row with no stock to this one, each with
    RUSH's row below: the rusher's value share at 18 000 0.54 / 0.57 / 0.53 / 0.53 -> 0.52 / 0.47 / 0.51 / 0.52,
-   BASE's extractors alive 6.5 / 1.0 / 4.9 / 2.6 -> 8.0 / 5.0 / 7.2 / 4.2. rush_first 4 with a stock of 6 and a
-   reserve of 2 left BASE 4.6 / 3.8 / 5.9 / 4.1; rush_first 2 gave 1.5 on Full Moon; no reserve gave the rusher
+   ECONOMY's extractors alive 6.5 / 1.0 / 4.9 / 2.6 -> 8.0 / 5.0 / 7.2 / 4.2. rush_first 4 with a stock of 6 and a
+   reserve of 2 left ECONOMY 4.6 / 3.8 / 5.9 / 4.1; rush_first 2 gave 1.5 on Full Moon; no reserve gave the rusher
    0.543 on Comet Catcher; single raiders did less than pairs; army_per_cons 2 or 3 changed nothing, the second
-   constructor waiting on THE PRESSURE. ENGINE, 12 games (runs/engine-4c2 -> engine-4b4): BASE's extractors at
+   constructor waiting on THE PRESSURE. ENGINE, 12 games (runs/engine-4c2 -> engine-4b4): ECONOMY's extractors at
    18 000 6.25 / 0.75 / 1.75 -> 7.75 / 5.0 / 4.5, its army built by then 8.25 / 6.25 / 7.25 -> 16 / 14 / 13. */
 #define PLAN_SHARED                                                                                                  \
     .open_t = 1800, .e_per_m = 8.0f,                                                                                 \
@@ -62,8 +69,8 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
     .def_max = 4, .def_v = 600.0f,                                                                                   \
     .sensor_max = 4
 const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
-    [IMPAI_STYLE_BASE] = {
-        PLAN_SHARED, .style = IMPAI_STYLE_BASE,
+    [IMPAI_STYLE_ECONOMY] = {
+        PLAN_SHARED, .style = IMPAI_STYLE_ECONOMY,
         .open_mex = 2, .tech_plants = 2, .cons_open = 1, .army_per_cons = 4,
         .back_px = 512, .raid_min = 3, .rush_first = 3, .prod_stock = 8,
         .prod_min = 2, .prod_max = 2, .prod_home = 3, .plants_energy = 1,
@@ -89,38 +96,6 @@ const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES] = {
         .back_px = 512, .raid_min = 3, .rush_first = 8, .rush_t = 13500, .rush_scout_px = 7000, .rush_scouts = 0,
         .prod_min = 1, .prod_max = 2, .prod_stock = 6, .prod_home = 3,
         .raid_trade = 1, .raid_graves = 1,
-    },
-    /* ECO plays BASE's row -- THE HOME STOCK, THE COUNTER-RAID's pairs, THE HOME RESERVE, THE PLANTS' ENERGY, THE
-       RAID'S GRAVES -- but for its constructors: cons_open 2, the plant's second constructor straight after its
-       first (both after rush_first 3 army units), then army_per_cons 6, one for every six army units, and a third
-       plant before its tech-up. WHY NO MORE CONSTRUCTORS THAN THAT: past GameTime 9 000 a seat's income follows
-       the ground it holds, not its builders -- it starts 17-19 extractors by 18 000 and loses 7-11 of them --, so
-       a row that buys more constructors pays for them in army, and ends beaten before it ends richer.
-       MEASURED 2026-11-30 in the coarse simulator (Comet Catcher, Full Moon, Painted Desert, Wretched Ridges, both
-       orders, to GameTime 36 000), games won and the metal income a pass at 18 000 / 27 000 / 36 000:
-       - this row, 256 games a pairing: against BASE 77 : 69, 14 / 22 / 28 against BASE's 14 / 20 / 27 in the same
-         games (the gain is Comet Catcher's and Wretched Ridges'); against RUSH 64 : 110, 12 / 20 / 27, where BASE
-         plays RUSH 68 : 95 with 11 / 19 / 27. As strong as BASE, and no richer than the seed noise: BASE is the
-         economy style as much as this row is. Its energy income is BASE's (205 / 283 / 382 against 220 / 287 / 373).
-       - 128 games a pairing, against BASE and against RUSH, by (cons_open, army_per_cons): (2, 4) makes
-         15 / 24 / 29 and wins 40 : 37 and 26 : 56; (3, 4) 24 : 50 and 20 : 65; (1, 2) 19 : 51 and 16 : 59 with
-         BASE's income; (2, 8) 49 : 36 and 38 : 54, with 12 / 17 / 22 against RUSH's 12 / 20 / 27; (1, 6) 45 : 35
-         and 42 : 48, with 11 / 15 / 20 against RUSH's 11 / 19 / 27. Fewer constructors win more and earn less.
-         (1, 4) with rush_first 2 wins 35 : 43 and 20 : 59; (2, 4) with rush_first 5 30 : 51 and 25 : 52, with
-         prod_home 5 29 : 49 and 28 : 60, and never raiding (prod_home 60) 0 : 40 and 2 : 43, leaving the other
-         seat 21 / 38 / 43.
-       - each of BASE's fields carries it: with no stock, no reserve and raid_min's raid of three to six it wins
-         28 : 75 and 17 : 78, without raid_graves 24 : 56 and 24 : 65, without plants_energy 34 : 47 and 30 : 52;
-         prod_stock 12 and tech_plants 2 change nothing (39 : 38 and 29 : 54; 42 : 32 and 27 : 60).
-       - a row with none of them (cons_open 1, army_per_cons 2, raid_min's raid) wins 10 : 79 against BASE and
-         1 : 91 against RUSH, and 8 : 159 against this one, with 14 / 19 / 24 against this row's 18 / 32 / 38:
-         the seat that holds the map is the rich one. */
-    [IMPAI_STYLE_ECO] = {
-        PLAN_SHARED, .style = IMPAI_STYLE_ECO,
-        .open_mex = 2, .tech_plants = 3, .cons_open = 2, .army_per_cons = 6,
-        .back_px = 512, .raid_min = 3, .rush_first = 3, .prod_stock = 8,
-        .prod_min = 2, .prod_max = 2, .prod_home = 3, .plants_energy = 1,
-        .raid_graves = 1,
     },
 };
 #undef PLAN_SHARED

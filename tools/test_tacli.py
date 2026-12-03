@@ -2213,19 +2213,21 @@ class SettingsStore(unittest.TestCase):
         self.assertIn("vsync", tacli.HARNESS_KEYS)
 
     def test_seatai_is_written_whole_and_none_for_no_seat(self):
-        # a scenario launch writes it every time, so a stale line never seats ImpAI
+        # a scenario launch writes it every time, so a stale line never seats ImpAI, and `seatrush`
+        # none, so a style a player's seat button left never plays in a test game
         self.assertIn("seatai", tacli.HARNESS_KEYS)
+        self.assertIn("seatrush", tacli.HARNESS_KEYS)
         with tempfile.TemporaryDirectory() as tmp:
             inst = self._inst(tmp)
             inst.gamedir.mkdir()
             cfg = inst.gamedir / "impure.cfg"
-            cfg.write_text("gamma=12\nseatai=3\n")
+            cfg.write_text("gamma=12\nseatai=3\nseatrush=1,3\n")
             tacli.write_seatai(inst, [2, 1])
-            self.assertEqual(cfg.read_text().splitlines(), ["gamma=12", "seatai=1,2"])
+            self.assertEqual(cfg.read_text().splitlines(), ["gamma=12", "seatai=1,2", "seatrush=none"])
             tacli.write_seatai(inst, [])
-            self.assertEqual(cfg.read_text().splitlines(), ["gamma=12", "seatai=none"])
+            self.assertEqual(cfg.read_text().splitlines(), ["gamma=12", "seatai=none", "seatrush=none"])
             tacli.write_seatai(inst, None)
-            self.assertEqual(cfg.read_text().splitlines(), ["gamma=12", "seatai=none"])
+            self.assertEqual(cfg.read_text().splitlines(), ["gamma=12", "seatai=none", "seatrush=none"])
 
     def test_every_harness_launch_writes_seatai(self):
         # a launch that names no seat replaces a stale choice with none; one that names seats

@@ -1519,8 +1519,8 @@ SIM_ROWS(s_mil, SIM_STATE, SIM_ID_PLAYER, s_mil_layout);
    `<seat>=<look_eco>,<look_mil>,<react>,<apm_eco>,<burst_eco>,<apm_mil>,<burst_mil>,<att_eco>,<att_mil>`, gives
    a seat that persona in place of its level's row, for the levels' calibration; tagpu_impai_table.on,
    `<seat>=<file>` comma-separated, the file a table with its FNV-1a 64 trailer (impai_table.h, THE FILE) in the
-   game's folder, for the tuning's tournaments; tagpu_impai_style.on, `<seat>=base|rush|eco` comma-separated, gives
-   a seat that style's plan row (impai.h, THE PLAN) in place of IMPAI_STYLE_DEFAULT, for the styles' games. Never
+   game's folder, for the tuning's tournaments; tagpu_impai_style.on, `<seat>=economy|rush` comma-separated, gives
+   a seat that style's plan row (impai.h, THE PLAN) in place of the seat choice's, for the styles' games. Never
    player settings. Each file's bytes are read here, at attach, so a level reads no file. */
 #define TABLE_PATH 128
 static struct {
@@ -2542,7 +2542,7 @@ static void impai_mil_turn(int seat)
 }
 
 static const char* const LEVEL_NAME[IMPAI_LVS] = { "easy", "normal", "hard" };
-static const char* const STYLE_NAME[IMPAI_STYLES] = { "base", "rush", "eco" };
+static const char* const STYLE_NAME[IMPAI_STYLES] = { "economy", "rush" };
 
 /* One persona lever line, `<seat>=` and nine unsigned integers comma-separated, into *out: 0, or -1 when the line
    is not of that form or a value passes 65535; a byte field past 255 is held at 255, which impai_persona_ok
@@ -2598,7 +2598,7 @@ static void impai_mil_levers(void)
             unsigned k;
             for (k = 0; k < IMPAI_STYLES && !(p[0] >= '0' && p[0] <= '9' && p[1] == '=' && !lstrcmpiA(p + 2, STYLE_NAME[k])); k++) {}
             if (k == IMPAI_STYLES) {
-                tagpu_logf("impai: tagpu_impai_style.on: `%s` not understood (<seat>=base|rush|eco)", p);
+                tagpu_logf("impai: tagpu_impai_style.on: `%s` not understood (<seat>=economy|rush)", p);
                 continue;
             }
             s_milvr.style[p[0] - '0'] = (uint8_t)(k + 1);
@@ -2640,14 +2640,14 @@ static void impai_mil_levers(void)
 /* A live seat's military at the level init (tagpu_impai_level_init) or a takeover's fresh seat
    (tagpu_impai_takeover): its level from the level lever, else impai_seats_level -- Hard in a network game,
    else Difficulty main+0x37EEE (any other value plays Normal, and says so); its style from the style lever, else
-   IMPAI_STYLE_DEFAULT; its persona from the persona lever,
+   `style`, the seat choice's (impai_seats_pick: RUSH or ECONOMY); its persona from the persona lever,
    else its level's row of IMPAI_PERSONAS; its table from the table lever's file when it loads (impai_table_load
    bounds it, and refuses it whole), else IMPAI_TABLE_DEFAULT. Each says what it chose in one line, the persona's
    as `impai: persona seat= level= look= react= apm= att= from=` and the table's as `impai: table seat= hash=
    from=`, the hash the file's trailer or the default's own. */
 typedef char impai_seats_levels_are_the_rows[IMPAI_LEVEL_HARD == IMPAI_LV_HARD && IMPAI_LV_EASY == 0 &&
                                              IMPAI_LV_NORMAL == 1 ? 1 : -1];
-static void impai_mil_init(const char* ta, unsigned seat)
+static void impai_mil_init(const char* ta, unsigned seat, int style)
 {
     const uint32_t difficulty = *(const uint32_t*)(ta + OFF_DIFFICULTY);
     const int network = (*(const unsigned char*)(ta + OFF_NETFLAGS) & 1) != 0;
@@ -2676,11 +2676,11 @@ static void impai_mil_init(const char* ta, unsigned seat)
         }
     }
     impai_mil_reset(&s_mil[seat], (unsigned)level, persona, &table, lever);
-    if (s_milvr.style[seat]) s_mil[seat].style = (uint8_t)(s_milvr.style[seat] - 1);
+    s_mil[seat].style = (uint8_t)(s_milvr.style[seat] ? s_milvr.style[seat] - 1 : style);
     tagpu_logf("impai: level seat=%u level=%s from=%s", seat, LEVEL_NAME[s_mil[seat].level],
                s_milvr.level[seat] ? "lever" : "difficulty");
     tagpu_logf("impai: style seat=%u style=%s from=%s", seat, STYLE_NAME[impai_plan_of(&s_mil[seat])->style],
-               s_milvr.style[seat] ? "lever" : "default");
+               s_milvr.style[seat] ? "lever" : "choice");
     p = seat_persona((int)seat);
     tagpu_logf("impai: persona seat=%u level=%s look=%u,%u react=%u apm=%u/%u,%u/%u att=%u,%u from=%s", seat,
                LEVEL_NAME[s_mil[seat].level], p->look_eco, p->look_mil, p->react, p->apm_eco, p->burst_eco,
@@ -2699,7 +2699,7 @@ SIM_FEATURE(impai_seats, SIM_PUPPET_OWNER, "impai-handicap impai-observe impai-o
 typedef char impai_seat_recs_are_the_players[IMPAI_SEAT_RECS == PLAYER_COUNT ? 1 : -1];
 
 /* The ten records as the seat rule reads them (impai_seats.h): seated, controller, AI object, PlayerInfo's
-   type and whether the long name begins ImpAI:. PlayerInfo objects live for the process (record_side), so
+   type, whether the long name begins ImpAI: and whether it is ImpAI:Rush. PlayerInfo objects live for the process (record_side), so
    +0x94 is read as a value; the name is read within its 30-byte field. */
 static void seat_recs(const char* ta, IMPAI_SEAT_REC rec[IMPAI_SEAT_RECS])
 {
@@ -2712,6 +2712,7 @@ static void seat_recs(const char* ta, IMPAI_SEAT_REC rec[IMPAI_SEAT_RECS])
         rec[i].ai_object = *(void* const*)(r + PL_AIOBJ) != NULL;
         rec[i].info_ai = info && info[PI_TYPE] == CTRL_AI;
         rec[i].named = (uint8_t)impai_seats_named(r + PL_NAME, IMPAI_NAME_FIELD);
+        rec[i].rush = impai_seats_choice_of_name(r + PL_NAME, IMPAI_NAME_FIELD) == IMPAI_CHOICE_RUSH;
     }
 }
 
@@ -2726,7 +2727,7 @@ static void seats_set(unsigned marks)
    slot-keyed table and its own rows zero, its brain reset, the jobs of its unit block cleared, a new military.
    BOUND: `seat` below PLAYER_COUNT (= WQ_SEATS, the columns), the radar records below their count, the jobs
    within the block seat_units gives and the job table. Game thread (tagpu_impai_takeover). */
-static void seat_fresh(const char* ta, unsigned seat)
+static void seat_fresh(const char* ta, unsigned seat, int style)
 {
     WQ_ENGINE c;
     WORLDQ q;
@@ -2750,7 +2751,7 @@ static void seat_fresh(const char* ta, unsigned seat)
     } else {
         tagpu_logf("impai: seat %u's unit block unread at the takeover: its jobs stand to the census", seat);
     }
-    impai_mil_init(ta, seat);
+    impai_mil_init(ta, seat, style);
 }
 
 /* The level's start positions as the `starts` op answers them, once at a live level's init with an ImpAI
@@ -2800,8 +2801,12 @@ static int game_mode(const char* ta)
    only on the peer that added it and type 3 without one on every other (engine/network.md, A
    computer seat in a network game), and the seam 0x465031 runs only where +0x74 is set, so ImpAI
    plays a seat on its own peer alone, by the engine's structure: which of this peer's AI seats is
-   the record's own name, ImpAI:<human> as the battle room's add or button named it (tagpu_skirmish.c,
-   THE BATTLE ROOM), which moves with the record when the room compacts its rows. The mark is this
+   the record's own name, ImpAI:Economy or ImpAI:Rush as the battle room's add or button named it
+   (tagpu_skirmish.c, THE BATTLE ROOM), which moves with the record when the room compacts its rows.
+   THE STYLE of a marked seat is the same choice's (impai_seats_pick): RUSH for a skirmish seat whose
+   `seatrush` bit is set or a network seat named ImpAI:Rush, ECONOMY for every other, unless the style lever
+   names one (impai_mil_init). It is chosen here once and kept in the seat's IMPAI_MIL, recorded state, so a
+   replay plays the style the game played whatever the replaying process's store says. The mark is this
    peer's record index and ImpAI sends nothing to another peer, so a row index that differs there is
    never used. A type-3 record outside a network game marks none, and the line says which.
    THE CONTENT -- the reach labels, the threat table and type information, the menus of every side loaded --
@@ -2836,7 +2841,8 @@ void tagpu_impai_level_init(void)
     seat_recs(ta, rec);
     network = (*(const unsigned char*)(ta + OFF_NETFLAGS) & 1) != 0;
     mode = game_mode(ta);
-    impai_seats_pick(rec, network, mode == MODE_SKIRMISH, (unsigned)tagpu_settings_seatai(), &pick);
+    impai_seats_pick(rec, network, mode == MODE_SKIRMISH, (unsigned)tagpu_settings_seatai(),
+                     (unsigned)tagpu_settings_seatrush(), &pick);
     if (pick.refused >= 0) {
         tagpu_logf("impai: seats none: record %d is remote outside a network game", pick.refused);
         return;
@@ -2848,7 +2854,7 @@ void tagpu_impai_level_init(void)
     if (pick.marks && !impai_content_build()) pick.marks = 0;   /* the menus' line says why */
     seats_set(pick.marks);
     for (i = 0; i < PLAYER_COUNT; i++)
-        if (s_seat[i] & IMPAI_ON) impai_mil_init(ta, i);
+        if (s_seat[i] & IMPAI_ON) impai_mil_init(ta, i, pick.rush >> i & 1u ? IMPAI_STYLE_RUSH : IMPAI_STYLE_ECONOMY);
     if (pick.marks) impai_starts_line();
     impai_seats_list(pick.marks, list);
     if (network) {
@@ -2875,7 +2881,8 @@ void tagpu_impai_level_init(void)
    A seat ImpAI played in the recording and still plays KEEPS what R13 restored -- its knowledge, its brain, its jobs, its military with the recorded level, persona and
    table -- so the fork goes on from the recorded state as a rewind's does, and its first capture states the
    parent's tables at the fork for every kept seat (tarec compare-fork compares every declared table). A seat
-   ImpAI did not play there starts fresh, as at a level's start (seat_fresh), so its mark, brain, jobs and
+   ImpAI did not play there starts fresh, as at a level's start (seat_fresh), in the style the store's
+   `seatrush` gives it, so its mark, brain, jobs and
    military differ from the parent's by design: compare-fork leaves those four tables' rows of such a seat out
    at the fork's first capture only, the seat named by the fork's header and not by its parent's (tarec.py,
    fork_view's (e)), and compares every later capture in full. A seat ImpAI no longer plays keeps its rows, which no turn
@@ -2909,7 +2916,7 @@ void tagpu_impai_takeover(void)
     }
     seat_recs(ta, rec);
     impai_seats_pick(rec, (*(const unsigned char*)(ta + OFF_NETFLAGS) & 1) != 0, 1,
-                     before | (unsigned)tagpu_settings_seatai(), &pick);
+                     before | (unsigned)tagpu_settings_seatai(), (unsigned)tagpu_settings_seatrush(), &pick);
     if (pick.refused >= 0) {
         seats_set(0);
         tagpu_logf("impai: seats none: record %d is remote after a takeover", pick.refused);
@@ -2930,7 +2937,7 @@ void tagpu_impai_takeover(void)
         if ((before & ~pick.marks) >> i & 1u) s_seatst[i].known_gen = 0;
     for (i = 0; i < PLAYER_COUNT; i++) {
         if (fresh >> i & 1u) {
-            seat_fresh(ta, i);
+            seat_fresh(ta, i, pick.rush >> i & 1u ? IMPAI_STYLE_RUSH : IMPAI_STYLE_ECONOMY);
         } else if ((pick.marks >> i & 1u) && s_mil[i].exec.npend) {
             /* a kept seat's pending orders, restored with its state, are given by its next turns as the
                recording's would have been: each still bound to the incarnations it was decided for */
