@@ -2,6 +2,7 @@
    extractor, the base ring for everything else, a building to help. Every site is tested
    through the seat's own site test (WQ_SITE_SEAT) and every unit named by slot, the adapter re-deriving it
    before each command. Engine-free, no statics. */
+#include <float.h>
 #include <string.h>
 #include "impai_brain.h"
 #include "impai_mil.h"
@@ -1651,8 +1652,55 @@ static int rear_band(const IMPAI_DEC* d, int px, int pz)
     return h == HELD_FAR || f >= 2 * h ? 0 : f >= h ? 1 : 2;
 }
 
+/* THE PATCH THAT PAYS: a free patch the seat has lost extractors on is open to a builder only while an
+   extractor there returns its cost as many times as the seat's other buy does:
+       lived / pay  >=  max(1, horizon / chain)
+   - lived: the life the seat expects of an extractor there, the larger of the mean life of those it lost on
+     the patch and the time since the last loss (THE PATCH'S RECORD, impai.h);
+   - pay: the lost extractor's cost in metal at THE CONTENT'S PRICE OF METAL over the metal a pass it made
+     there, measured (WQ_UNIT.made_m);
+   - horizon / chain: the times THE NEXT MAKER AND ITS ENERGY returns its cost over the time the game has run
+     (impai_econ.c, THE HORIZON; IMPAI_DEC.mk_pay), 1 with no chain -- an extractor must at least pay for itself.
+   A patch never lost is open: the seat expects of it what it expects of the game. WHY (the owner's rule,
+   2026-12-03): plain extractors are the best buy while patches can be taken, and a seat goes to the makers'
+   chain when they cannot; ground that is fought over keeps its patches free, so a rule that waits for the last
+   free patch never leaves them, and each extractor raised there is lost before it has paid. The test sends
+   the builder on down its ladder, to the energy and the makers, and the patch opens again when it has stood
+   quiet for as long as the test asks. THE UNIT DATA: retail's extractor costs 110 metal and makes about 2 a
+   pass, 55 passes; with a chain of 670 passes at GameTime 36 000 the patch needs 99 passes of life, at 54 000
+   148. RESIDUAL: the quiet time says nothing of who holds the ground, THE HELD GROUND and the threat tests
+   do; the builder's own risk on the walk is theirs too. BOUND: IMPAI_PATCH_MEM rows and one def read. */
+static int patch_pays(IMPAI_DEC* d, const SNAP_PATCH* p)
+{
+    const IMPAI_BRAIN* st = d->in->st;
+    const IMPAI_RECT box = patch_box(p);
+    const float horizon = (float)d->now / 30.0f;
+    WQ_DEF_ECON e;
+    float life = 0.0f, made = 0.0f, quiet = FLT_MAX, lived, pay;
+    unsigned n = 0, type = 0;
+    int k;
+    for (k = 0; k < IMPAI_PATCH_MEM; k++) {
+        const IMPAI_PATCHMEM* m = &st->patch_mem[k];
+        if (!m->type || !m->n || m->up || m->x0 > box.x1 || box.x0 > m->x1 || m->z0 > box.z1 || box.z0 > m->z1)
+            continue;
+        life += m->life;
+        n += m->n;
+        if (m->made > made) {
+            made = m->made;
+            type = m->type;
+        }
+        if ((float)(d->now - m->lost) < quiet) quiet = (float)(d->now - m->lost);
+    }
+    if (!n || !(made > 0.0f) || !(d->e_per_m > 0.0f) || !d->q->ops->def_econ(d->q, (int)type, &e) ||
+        !(e.cost_m >= 0.0f) || !(e.cost_e >= 0.0f))
+        return 1;
+    pay = (e.cost_m + e.cost_e / d->e_per_m) / made;
+    lived = (life / (float)n > quiet ? life / (float)n : quiet) / 30.0f;
+    return lived >= (d->mk_pay > 0.0f && horizon > d->mk_pay ? horizon / d->mk_pay : 1.0f) * pay;
+}
+
 /* THE OPEN METAL (impai_econ.c, gov_cons): the free patches on THE HELD GROUND in the rear or the seat's half
-   (rear_band 0 or 1). BOUND: the spots once. */
+   (rear_band 0 or 1) that pay (THE PATCH THAT PAYS). BOUND: the spots once, the record a free patch. */
 int impai_patch_safe_open(IMPAI_DEC* d)
 {
     unsigned i;
@@ -1660,7 +1708,7 @@ int impai_patch_safe_open(IMPAI_DEC* d)
     for (i = 0; i < d->in->nspots; i++) {
         const SNAP_PATCH* p = &d->in->spots[i];
         const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
-        if (p->cells && patch_free(d, p) && patch_held(d, px, pz) && rear_band(d, px, pz) <= 1) n++;
+        if (p->cells && patch_free(d, p) && patch_held(d, px, pz) && rear_band(d, px, pz) <= 1 && patch_pays(d, p)) n++;
     }
     return n;
 }
@@ -1684,7 +1732,7 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
         const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
         uint32_t dist;
         int t, band;
-        if (!p->cells || !patch_free(d, p)) continue;
+        if (!p->cells || !patch_free(d, p) || !patch_pays(d, p)) continue;
         if (range >= 0 && impai_dist_px(apos, px, pz) > (uint32_t)range) continue;
         if (held && !patch_held(d, px, pz)) continue;
         if (!(t = mex ? impai_mex_at(d, mex, px, pz) : -1)) continue;

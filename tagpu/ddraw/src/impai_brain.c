@@ -228,6 +228,53 @@ static int origin_of(int32_t p, int f)
     return ((p >> 19) - f) >> 1;
 }
 
+/* THE PATCH'S RECORD, the census's half (impai.h, IMPAI_PATCHMEM; impai_build.c, THE PATCH THAT PAYS reads it).
+   patch_seen: a finished extractor of the seat's on footprint r -- its site's row, the one whose footprint
+   meets r, takes this sight, and a site with none takes a free row, else the row of the oldest loss with no
+   extractor standing; with neither the site goes unrecorded. patch_close, after the census's last unit: a row
+   whose extractor this census did not see has lost it, having lived from its first sight to its last. BOUND:
+   IMPAI_PATCH_MEM rows an extractor. An extractor past the census's cap (IMPAI_CENSUS_MAX) reads as lost; the
+   record then closes a patch the seat holds, which no rule asks about while it is held. */
+static void patch_seen(IMPAI_DEC* d, int type, const IMPAI_RECT* r, float made)
+{
+    IMPAI_BRAIN* st = d->in->st;
+    IMPAI_PATCHMEM* row = NULL;
+    int k;
+    for (k = 0; k < IMPAI_PATCH_MEM; k++) {
+        IMPAI_PATCHMEM* m = &st->patch_mem[k];
+        if (m->type && m->x0 <= r->x1 && r->x0 <= m->x1 && m->z0 <= r->z1 && r->z0 <= m->z1) {
+            row = m;
+            break;
+        }
+        if (m->up) continue;
+        if (!row || (row->type && (!m->type || m->lost < row->lost))) row = m;
+    }
+    if (!row) return;
+    if (k == IMPAI_PATCH_MEM) memset(row, 0, sizeof *row);
+    if (!row->up) {
+        row->up = d->now ? d->now : 1;
+        row->made = 0.0f;
+    }
+    row->x0 = r->x0; row->z0 = r->z0; row->x1 = r->x1; row->z1 = r->z1;
+    row->type = (uint16_t)type;
+    row->seen = d->now;
+    if (made > row->made) row->made = made;
+}
+
+static void patch_close(IMPAI_DEC* d)
+{
+    IMPAI_BRAIN* st = d->in->st;
+    int k;
+    for (k = 0; k < IMPAI_PATCH_MEM; k++) {
+        IMPAI_PATCHMEM* m = &st->patch_mem[k];
+        if (!m->type || !m->up || m->seen == d->now) continue;
+        m->life += (float)(m->seen - m->up);
+        if (m->n < 0xFFFF) m->n++;
+        m->lost = d->now;
+        m->up = 0;
+    }
+}
+
 static IMPAI_RECT rect_of(const IMPAI_DEC* d, int type, const int32_t pos[3])
 {
     const IMPAI_TINFO* t = &d->in->ti[type];
@@ -594,6 +641,7 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
     if (building) {
         const IMPAI_RECT r = rect_of(d, type, u->pos);
         if (cat == IMPAI_C_MEX || cat == IMPAI_C_GEO) impai_claim_add(d, type, &r);
+        if (cat == IMPAI_C_MEX && u->finished) patch_seen(d, type, &r, u->made_m);
         if (d->nstructs < IMPAI_CENSUS_MAX) {
             IMPAI_STRUCT* s = &d->structs[d->nstructs++];
             s->slot = u->slot; s->type = (uint16_t)type; s->r = r; s->cat = (uint8_t)cat; s->finished = u->finished;
@@ -629,6 +677,7 @@ static int census(IMPAI_DEC* d)
         n++;
         census_unit(d, &u);
     }
+    patch_close(d);
     return n;
 }
 

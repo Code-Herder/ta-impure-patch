@@ -2034,6 +2034,7 @@ void impai_econ_makers(IMPAI_DEC* d)
     const int keep = impai_release_keep(d);
     uint8_t tried[IMPAI_MAKERS_MAX];
     int k;
+    seat_maker(d);      /* the chain's payback, before any builder asks for a patch (THE PATCH THAT PAYS) */
     if (d->act_on < 0 || d->act_off < 0 || !d->nmk) return;
     memset(tried, 0, sizeof tried);
     for (k = 0; k < MK_SWITCH_MAX && d->roots + keep < d->root_cap; k++) {

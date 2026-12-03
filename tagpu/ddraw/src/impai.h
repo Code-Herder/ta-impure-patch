@@ -478,6 +478,18 @@ typedef struct IMPAI_FMEM {
 
 /* THE RING'S CURSORS (impai_build.c, THE CUT RING GOES ON): where in THE RING'S ORDER a constructor's next walk
    of the base ring begins for `type`; type 0 a free row */
+/* THE PATCH'S RECORD (impai_brain.c, the census; impai_build.c, THE PATCH THAT PAYS): a row for a site one of
+   the seat's finished extractors stands or stood on -- its footprint, cells, inclusive; its type, 0 a free row;
+   the extractors the seat has lost there and the ticks they lived, summed; the GameTime the standing one was
+   first seen finished (0: none stands), of its last census sight and of the last loss; and the most metal a
+   pass one made there (WQ_UNIT.made_m). A site with no free row is not recorded and reads as never lost. */
+#define IMPAI_PATCH_MEM 64
+typedef struct IMPAI_PATCHMEM {
+    int16_t  x0, z0, x1, z1;
+    uint16_t type, n;
+    uint32_t up, seen, lost;
+    float    life, made;
+} IMPAI_PATCHMEM;   /* 32 bytes */
 #define IMPAI_RING_CURS 8
 typedef struct IMPAI_RINGCUR { uint16_t type, from; } IMPAI_RINGCUR;
 
@@ -545,6 +557,7 @@ typedef struct IMPAI_BRAIN {
                                    passed the plant to the commander in the current wait, and           */
     uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */
     IMPAI_RINGCUR ring_cur[IMPAI_RING_CURS];    /* THE RING'S CURSORS, all free at every write of ring_grow  */
+    IMPAI_PATCHMEM patch_mem[IMPAI_PATCH_MEM];  /* THE PATCH'S RECORD                                        */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&
