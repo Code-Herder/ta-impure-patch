@@ -1651,6 +1651,20 @@ static int rear_band(const IMPAI_DEC* d, int px, int pz)
     return h == HELD_FAR || f >= 2 * h ? 0 : f >= h ? 1 : 2;
 }
 
+/* THE OPEN METAL (impai_econ.c, gov_cons): the free patches on THE HELD GROUND in the rear or the seat's half
+   (rear_band 0 or 1). BOUND: the spots once. */
+int impai_patch_safe_open(IMPAI_DEC* d)
+{
+    unsigned i;
+    int n = 0;
+    for (i = 0; i < d->in->nspots; i++) {
+        const SNAP_PATCH* p = &d->in->spots[i];
+        const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
+        if (p->cells && patch_free(d, p) && patch_held(d, px, pz) && rear_band(d, px, pz) <= 1) n++;
+    }
+    return n;
+}
+
 /* range: px from the anchor, -1 none; walk: the far patch's px from b, -1 for the best patch within range; held:
    THE HELD GROUND only; the best patch's extractor into *type when type is not NULL (-1 with mex NULL, 0 with no
    patch) */

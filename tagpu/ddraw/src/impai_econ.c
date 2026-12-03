@@ -3255,14 +3255,16 @@ static int queue_army(IMPAI_DEC* d, const IMPAI_UNITREF* f, const float* share, 
    order here -- a vehicle plant's with no land route to the foe -- held to the rush would stand with no order
    until the store filled, and where it is the seat's only plant the rush's count would never be reached. Its
    first cons_open constructors need nothing, as before the rush; the share still counts the army past the rush. */
-static int gov_cons(const IMPAI_DEC* d, int no_rush)
+#define OPEN_PER_CONS 3          /* [hand-written] THE OPEN METAL's free safe patches a constructor            */
+static int gov_cons(IMPAI_DEC* d, int no_rush)
 {
     const IMPAI_PLAN* plan = d->in->plan;
     const int64_t c = d->gov_c, a = (int64_t)d->gov_a - plan->rush_first;
     if (!cons_room(d) || d->pos.pressed) return 0;                           /* the caps; THE PRESSURE      */
     if (a < 0 && !no_rush) return 0;                                          /* THE RUSH                    */
     if (c < plan->cons_open) return 1;                                        /* THE OPENING                 */
-    return a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1);    /* THE ARMY'S SHARE            */
+    if (a >= (int64_t)plan->army_per_cons * (c - plan->cons_open + 1)) return 1;    /* THE ARMY'S SHARE     */
+    return impai_patch_safe_open(d) >= (int64_t)OPEN_PER_CONS * (c + 1);     /* THE OPEN METAL              */
 }
 
 /* the governor's constructor `t` queued at factory f, counted; 0 when the governor or the factory refuses it */
@@ -3288,6 +3290,16 @@ static int cons_order(IMPAI_DEC* d, const IMPAI_UNITREF* f, int t, unsigned* unl
    A constructor order the factory refuses leaves it for the army in the same decision.
    - THE OPENING. The first cons_open constructors need nothing.
    - THE ARMY'S SHARE. Past them, a constructor needs army >= army_per_cons x (constructors - cons_open + 1).
+   - THE OPEN METAL (the owner's decision, 2026-12-02, every style). Or, short of the share, the free patches on
+     THE HELD GROUND in the rear or the seat's half (impai_build.c, THE REAR FIRST; impai_patch_safe_open) number
+     at least OPEN_PER_CONS x (constructors + 1): while safe metal waits for builders, the plant makes them. WHY:
+     with the share alone a seat kept one or two constructors past GameTime 18 000 on Painted Desert while 20 to 40
+     patches on its side stood free. MEASURED 2026-12-02, 12 rush v base engine games (runs/engine-rear4 ->
+     runs/engine-open2): RUSH's extractors alive at 27 000 20.9 against 12.0 and its metal income 27.0 against
+     18.9, BASE's 17.5 against 19.3, rush ahead 8 : 4 in both; extractors started on the enemy's side 147 of 976
+     (106 lost) against 90 of 891 (49), the builders running out of safe patches sooner. COST: the coarse
+     simulator's BASE mirror lost the value share at 30 000 to the brain without it 18 : 46 (p 0.001), the RUSH
+     mirror even (with THE REAR FIRST's first pick).
    - THE PRESSURE. No constructor while the military's stamp lasts (impai_mil.c, THE PRESSURE).
    - A SURPLUS. With the store at SURPLUS_FRAC of its maximum or more, income outruns spending: a factory whose
      table buy finds nothing buys its cheapest army type of a class it may take, and a poor plant its cheapest army

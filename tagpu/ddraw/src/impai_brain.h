@@ -623,6 +623,7 @@ int  impai_build_spot_near(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX
    held ground -- with their anchor's block on reach label `label` of class `mclass` (label -1: any) and, with mex,
    an extractor of mex for their ground (THE METAL'S REACH). BOUND: nspots patches */
 int  impai_patch_open_to(IMPAI_DEC* d, unsigned mclass, int label, const IMPAI_MEX* mex);
+int  impai_patch_safe_open(IMPAI_DEC* d);
 int  impai_build_ring(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type);
 /* `type` at the ring site nearest the defence's point (d->def_x, d->def_z; impai_econ.c, THE GROUND DEFENCES) */
 int  impai_build_def(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type);
