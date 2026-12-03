@@ -558,6 +558,23 @@ line and a new sim file could not pass at all. The landing note's `features=` na
 region `<file>:prelude` or `<file>:headers`, with no space, since the note is read by splitting on
 spaces.
 
+A header **selects nothing when only its comments or whitespace changed**: the landing reads a
+header's change through the same comment filter as every changed line (`changed_lines`), and
+the same objects compile from it. A changed `#define`, string or character literal is a change.
+
+**The builds a function is asked to run on** are the builds that compile its changed line, and,
+for a file `thread-split.allow` classes `engine-free`, only the builds whose simulation names it
+(`tafeat.sim_builds`): the union, over every line of another instrumented source that names one
+of the file's external functions, of the builds that compile that line. That holds only for an
+engine-free file. It names no engine memory, so the engine enters it through no detour or
+redirect, and every way in is a name in another file, which the scan reads, preprocessor lines
+included. A file with no such name elsewhere, or any other class, is asked on every build that
+compiles the line. The one file it narrows is `tagpu_cobvm.c`. The simulation names it only from
+`tagpu_patches.c`'s interpreter swap, which is `#ifndef TAGPU_LIMITS_STOCK`. The stock-limits
+build links the VM for the in-game wiki (`tagpu_wikicob.c`) and the coarse simulator
+(`tasim_cobfire.c`), which no test group plays. So the VM is asked of the raised build alone, and
+the tier says so among its reasons.
+
 A feature that holds **no function** -- `impai_fitparams.c`, the fight predictor's coefficients, a
 table alone -- selects its test groups when a line of it changes and asks no reach, as a changed
 prelude line or included header of a file that holds none does, and the tier says so among its
@@ -1126,13 +1143,21 @@ cannot see an address recorded as a value; the scan looks for one instead.
   ran on a build that compiles one ([Terms](#terms)); the broad tier fails it for a feature none
   of its fixtures reached, a root or sink site no run counted, and a recorded table no recording
   changed between T1 and Tlast. The owner decides each landing that cannot reach a change (OQ7).
+  A function marked `SIM_UNTESTED(function, "reason")` below its definition (`tagpu_simreg.h`) is
+  asked no reach: the landing tier names it and its reason at each landing that changes it. The
+  mark is for a function no game can be made to reach — one only the moment reaches, or only a
+  fault — and each is the owner's decision.
   The landing tier's reach includes **the two-player game**, on each build, whenever the recorder
   or its multiplayer half changed: two humans, allied both ways (`--allies`, so the allies' ribbon
   reads each one's economy from the contribution channel), and two AIs, each human's opponent,
   with chat, a selection and a click and a drawing-board line and pin from each human, `tarec
   check` on its recording, and the recording played to its end with one seek back, from GameTime
   600 to 200 (`tareplay.py`'s `multiplayer_group`, on `recmp_create_begin_test.py` and `recmp_play_test.py`),
-  both builds at once beside the test groups' lanes. A change to ImpAI's files or to the battle
+  both builds at once beside the test groups' lanes. When the game fails on a build, a function
+  missing on that build alone is not called `UNCOVERED`. It is listed on one line,
+  `UNREACHED BEHIND THE FAILED TWO-PLAYER GAME <build>`, beside the game's own failure, which
+  already fails the landing: the reach of a game that did not finish is unknown, and a function
+  only a network game reaches would otherwise read as a gap of its own. A change to ImpAI's files or to the battle
   room's ImpAI step (`impai_*`, `tagpu_impai.*`, `tagpu_skirmish.c`) plays it too, in its **ImpAI
   form**: both hosted AIs ImpAI's by the battle room's first step (`--impai`: both peers launched
   with `netai=impai`, both AI rows named `ImpAI:` on both peers before the start, each peer's level
@@ -1233,8 +1258,10 @@ function, and records a `replay-roundtrip:` note; a changed line no declaration 
 changed function no fixture reached, fails by name, and landing it anyway is the owner's decision.
 The broad tier is a command, not a schedule. The landing command enforces it as **Step 4b**, the
 replay gate, between the documentation pass and the review: when the diff touches a gated file it
-passes on `tareplay.py landing --check` (a passing note on a commit R, nothing gated changed in
-`R..HEAD`), and otherwise runs `tareplay.py landing` on HEAD, three attempts at a failure, a game
+passes on `tareplay.py landing --check` (a note on a commit R whose result is `pass`, or
+`uncovered-accepted-by-owner` -- every lane passed and the owner landed its named `UNCOVERED`, the
+note written by hand with the run and the names -- and nothing gated changed in `R..HEAD`), and
+otherwise runs `tareplay.py landing` on HEAD, three attempts at a failure, a game
 that cannot start at all being escalation reason 3. Its Step 3 build runs the state and feature
 checks, and its Step 5 brief asks for each new class checked against the code, new direct sink
 calls and new engine writes on puppets, every loosening, and each new or moved `SIM_FEATURE`
@@ -1266,6 +1293,7 @@ region with whether its fixtures reach it.
 | 2026-10-01 | **The declared tables have one writer on a puppet host** (O13, closed with S3c-1): the recording writes every table it carries at every capture point and every frame visit after a step, so a host's own write between two tick boundaries is overwritten at the next. |
 | 2026-10-01 | **A seek makes the viewed seat's temporary sight records again** (O9 reversed for the seek, before S3c-3 landed): from the recorded deaths before T through the engine's add `0x482910`, then the engine's expiry, so a round trip and a fresh seek compare the viewed record's sight counters and contact bits strictly and `compare-dumps` folds nothing. The cap of 20 (a refusal counted and logged) and the engine's once-a-frame expiry are accepted residuals. A recorded LosType change still drops them on a playing. Rejected: naming O9 in the fresh seek's check too, which would mask contact bits 8–10 whenever the viewed seat lost a unit under true LOS in the 62 steps before T. |
 | 2026-10-01 | **A landing no fixture can reach goes to the owner each time** (OQ7): a changed function in a region no skirmish fixture reaches — network-only code, error paths, the saved game — fails `UNCOVERED`, and landing it is the owner's call for that landing. Rejected: a standing exemption list. |
+| 2026-11-20 | **A function no game can be made to reach is marked in the code and asked no reach** (the owner; amends the 2026-10-01 row): `SIM_UNTESTED(function, "reason")` below the function's definition. Not the list that row rejected: the mark stands beside the code it excuses, names its function so that it cannot outlive it, states its reason, and is printed by every landing that changes the function. Each mark is the owner's decision. The first: the pathfinder's `job_carry`, reached only where a search is still running at its tick's join. |
 | 2026-11-06 | **The landing tier plays a two-player game on every recorder change**, so multiplayer code stops going to the owner just because the skirmish games never run it. No selection by "multiplayer-only" functions, which would need a list; no round trips in its first version. Failure code stays under OQ7: a test that causes the failure when that is cheap, otherwise the owner's call. |
 | 2026-10-01 | **The replay gate's wording is adopted as written** (OQ9): the CLAUDE.md bullet and the landing command's Step 4b, as built with S3c-3. |
 | 2026-10-02 | **A takeover starts every order node from the constructor's state** (S4's D1, the s2-orders decision 8): `+5`, `+6`, `+0xA`, `+0x4E` and `+0x52` as the node's constructor leaves them, except the measured adoption of in-progress builds (BuildingBuild and MobileBuild at state 3 when their target is set). Every handler starts from that state, so it is the one safe by construction; keeping the recorded `+5` would resume handlers mid-state with `+0x52` NULL, and the destructor's event-2 dispatch for `+6` bit 1 is a named crash path. Orders restart: a patrol leg, an attack's acquisition, a reclaim. |

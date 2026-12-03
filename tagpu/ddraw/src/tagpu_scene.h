@@ -77,6 +77,7 @@
 
 #define tagpu_vk_terr_ab_frame          tagpu_vkw_terr_ab_frame
 #define tagpu_vk_terr_down              tagpu_vkw_terr_down
+#define tagpu_vk_terr_down_keep_atlas   tagpu_vkw_terr_down_keep_atlas
 #define tagpu_vk_terr_down_owed         tagpu_vkw_terr_down_owed
 #define tagpu_vk_terr_down_refused      tagpu_vkw_terr_down_refused
 #define tagpu_vk_terr_height            tagpu_vkw_terr_height
@@ -115,10 +116,7 @@
 #define tagpu_posedraw_mirrors          tagpu_pdw_mirrors
 #define tagpu_posedraw_other_forecast   tagpu_pdw_other_forecast
 #define tagpu_posedraw_ready            tagpu_pdw_ready
-#define tagpu_posedraw_refused          tagpu_pdw_refused
 #define tagpu_posedraw_shadow_on        tagpu_pdw_shadow_on
-#define tagpu_posedraw_slant_drew       tagpu_pdw_slant_drew
-#define tagpu_posedraw_slant_take       tagpu_pdw_slant_take
 #define tagpu_posedraw_uncarried        tagpu_pdw_uncarried
 #define tagpu_posedraw_unit             tagpu_pdw_unit
 
@@ -160,6 +158,7 @@
 
 /* ---- 2. the hand-over sources: the wiki's producer, not the game's gathers ---------------- */
 #define tagpu_terr_handover             tagpu_wikiworld_terr_handover
+#define tagpu_terr_atlas_want           tagpu_wikiworld_terr_atlas_want
 #define tagpu_feat_handover             tagpu_wikiworld_feat_handover
 #define tagpu_feat_atlas_hand           tagpu_wikiworld_feat_atlas_hand
 #define tagpu_feat_atlas_owed           tagpu_wikiworld_feat_atlas_owed

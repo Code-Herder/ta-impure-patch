@@ -109,8 +109,9 @@ the explosions and the players phase, in this order:
    zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
    otherwise it falls by the gravity `main+0x14263` (`0x424253..0x4242B0`). One without a velocity
    moves to the settled list (`0x4242B8..0x4242C0`). A GAF record, while burning (`+0x2F` bit 0) and
-   on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, which draws the
-   CRT's `rand` (`0x4E4870`, `0x424345`, `0x424379`) and calls the emitter `0x472810`
+   on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, whose point's two
+   draws (`0x424345`, `0x424379`; the CRT's `rand` `0x4E4870` in stock) come from Impure's keyed
+   particle rule ([effects](../effects.html) §7.7), and calls the emitter `0x472810`
    (`0x4243CF`) — presentation; its sequences step (`0x4B8B90`: `0x4243DC`, `0x4243EB`,
    `0x42446E`, `0x42447D`); a burn ends with the destroy `0x42442F` and the burnt feature's spawn
    `0x424443`, the spread `0x4239C0` runs when the countdown `+0x2E` runs out (`0x424463`), and the
@@ -214,11 +215,12 @@ caller `0x4164BD`), kill-all `0x486F10` (`0x486FB4`) and the reaper).
   anchor cell's flag bits 3–6 (`and al,0xF; shl al,3` at `0x423EFB`). The spawn's smoke
   `0x472C50` (called at `0x423FE3`) builds an emitter of class `0x4FD638` through `0x4750B0`
   (`0x472C8E`) and calls its slot `+0x18`, `0x475150`, which copies the 12-byte point into the
-  emitter's `+0x28` (`0x47515D..0x475178`). The helper's flare `0x472630` (`0x48644B`, with
+  emitter's `+0x28` (`0x47515D..0x475178`). The helper's smoke `0x472630` (`0x48644B`, with
   `(pos, 0xF, 0x384, 9)` when `smoke` is set, skipped after an underwater spawn that made a
-  record, `0x486420`) builds class `0x4FD618`
+  record, `0x486420`) builds a Smoke2 object, class `0x4FD618`,
   through `0x474CD0` and calls its slot `+0x18`, `0x474D50`, which copies the point into
-  `+0x2C` (`0x474D5D..0x474D7C`). So a playing can pass the helper a record on its stack.
+  `+0x2C` (`0x474D5D..0x474D7C`): a puff of "smoke 1" every 15 ticks for 900, 61 in all. The
+  feature's Smoke1 puffs every 5 ticks for the rest of the level ([effects](../effects.html) §7.2). So a playing can pass the helper a record on its stack.
 - **The two lookups bound themselves.** The cell lookup `0x481550(x, z)`, `ret 8`, returns NULL
   unless `0 ≤ x < W` and `0 ≤ z < H`, signed (`0x481551..0x481593`). The height `0x485070(pos)`,
   `ret 4`, takes the cell of the position's integer halves `>> 4` and returns −1 (`0x485136`)
@@ -227,12 +229,24 @@ caller `0x4164BD`), kill-all `0x486F10` (`0x486FB4`) and the reaper).
   with each division by 16 truncating toward zero, the `cdq; and edx,0xF; add; sar 4` idiom
   (`0x4850F8..0x48512A`; the body `0x485070..0x48513D`): `top = h00 + (h10 − h00)·fx/16`, `bot = h01 + (h11 − h01)·fx/16`, the
   answer `top + (bot − top)·fz/16`, `fx`/`fz` the integer halves' low four bits [DISASSEMBLED;
-  `tasim_map.c` `ts_map_ground`, whose test holds it to hand-computed cases].
+  `tasim_map.c` `ts_map_ground`, whose test holds it to hand-computed cases]. It stores nothing (its only
+  writes are its own pushes), and 48 `call 0x485070` sites read it; one is the wake's death
+  `0x474720` (`0x47472F`, [weapons](weapons.md), *The wake and the bubbles*). **The heights it reads
+  are static in play** [DISASSEMBLED 2026-11-22]: a cell's `+4` is written by LoadMap's two height
+  loops (`0x483A19` v1, `0x483AC1` v2) and by no other code that addresses the grid — every function
+  that reads `main+0x14287` or calls a cell lookup (`0x481550`, `0x4815A0`, `0x4815F0`, `0x485330`)
+  was scanned for a store at a cell's `+4`, `+0x11` or `+0x5/+0x6`: the stamp and the clear rewrite
+  the extremes `+5`/`+6` through `0x483210`, nothing the height. The sea level `main+0x1427F` is
+  written by LoadMap (`0x483877`, the header's `+0x24`) and by the console's `SeaLevel` command
+  `0x416A90` (`.data` row `0x5020E4` = {`"SeaLevel"`, `0x416A90`, mask 4}; its store `0x416AA3`),
+  a cheat (where its dispatch runs relative to the particle walk was not traced). Impure's wake events
+  march `0x485070` itself at emission and find every live dot's death again, and dot 1's existence
+  for a dot emitted that tick, when that byte changes ([effects](../effects.md) §7.8).
 - **The destructor's arguments.** It passes `level` as the death record's `+0xA` low nibble, so
   1..15, and `smoke` as 1 unless the high nibble is 7 (`0x486D55..0x486D6E`: `test al,0xF` at
   `0x486D58`, `jbe` past the call when 0, the low nibble taken at `0x486D69`). Its other four
   reads of `+0xA` take the high nibble alone (`0x4867DA`, `0x486880`, `0x486CA2`, `0x486D42`), so
-  a playing that clears the low nibble removes the corpse and its flare and nothing else.
+  a playing that clears the low nibble removes the corpse and its smoke and nothing else.
 - **The unit's model `+0x9E`** is freed only by the destructor, after the corpse (`0x486D9E`), and
   written otherwise only by the create
   ([`FreeObjectState`'s callers](memory.md#0x45aaa0-freeobjectstate-the-object3do-destructor)).
@@ -472,9 +486,15 @@ and interior cells to the unclipped `0x4C6E70` (called at `0x484370`; its copy i
 `main+0x14223`/`+0x14227` (`[ebp+0x28]`/`[ebp+0x2C]`, written as the cell counts shifted left by
 4 at `0x48388C..0x483898`). It stores the pointer at `0x483969` and copies the TNT's map data in
 (`rep movs` at `0x48397D`/`0x483984`).
-The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`), laid out as
-`{count, pixels = base + 8}` (`0x483B72`, `0x483B80`), its pixels copied in at
-`0x483B9C`/`0x483BA4`. So the stride equals the allocation's width,
+The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`: `shl edx,0xa` at `0x483B57`,
+`add edx,8` at `0x483B5A`, `MEM_Alloc 0x4D83B0` at `0x483B63`), laid out as
+`{count, pixels = base + 8}` (`0x483B72`; `lea edx,[eax+8]` at `0x483B7D`, stored at `0x483B80`),
+its pixels copied in at `0x483B9C`/`0x483BA4`. **The block's pointer is published first**:
+`main+0x14283` is written at `0x483B68`, before the count and the pixel pointer, so a reader on
+another thread that sees the new pointer can see the block's earlier contents in both words —
+which is why the terrain's band cut bounds the count by the block's own size rather than trusting
+it (`tagpu_terr.c` `ensure_atlas`; [cross-thread engine reads](../cross-thread-engine-reads.html)
+§2). So the stride equals the allocation's width,
 and nothing in the pass compares a row with `pxH/32`: it never reads `main+0x14237` at all.
 Those copies are the only writes either block gets: both are immutable until the map free
 `0x483DD0` releases them in the level teardown ([engine/memory](memory.md), the per-map field
@@ -775,7 +795,12 @@ So the mask closes the border to building, to movement and to feature spawns, an
 `maxslope`, `badslope`, `maxwaterslope`, `badwaterslope` (bytes) — the parser `0x440340`'s, in
 [the key inventory](keys.md) — `+0x10`/`+0x14` the map's W and H,
 `+0x18` the map — two bits a cell, `((H + 15) / 16) · W` dwords — and `+0x1C` the class tick, the
-search's watermark.
+search's watermark. The 32 watermarks, class 0 to 31, are the recorded globals `mcwatermark00` to
+`mcwatermark31`: `0x512374`, `0x512394`, `0x5123B4`, `0x5123D4`, `0x5123F4`, `0x512414`, `0x512434`,
+`0x512454`, `0x512474`, `0x512494`, `0x5124B4`, `0x5124D4`, `0x5124F4`, `0x512514`, `0x512534`,
+`0x512554`, `0x512574`, `0x512594`, `0x5125B4`, `0x5125D4`, `0x5125F4`, `0x512614`, `0x512634`,
+`0x512654`, `0x512674`, `0x512694`, `0x5126B4`, `0x5126D4`, `0x5126F4`, `0x512714`, `0x512734`,
+`0x512754`.
 `0x440940` builds them: for each present class it frees the old map, allocates the new one and
 fills it (`0x440500`), and it runs once a load, at `0x4918E3` in `LoadGameData_Main`, after LoadMap
 (`0x4918C0`): after the mask and before any saved feature is back. It gives every present class
@@ -859,11 +884,22 @@ them over a rectangle, each entry through `0x47E1F0`, and it has two kinds of ca
   32 records with no present test, relies on it.
 - **The claim `0x440A70(unit)`** (`0x440A70..0x440AE0`, [its entry](units.md)), **the watermark `0x440AF0(class, unit)`**
   and **the cleanup `0x440BE0(class, unit)`**: the watermark becomes
-  `max(GameTime, 30) − 30` (unsigned), the searcher's stamp is GameTime for the walk (re-marking its
+  `max(GameTime, 30) − 30` (unsigned, `0x440B03..0x440B18`), the searcher's stamp is GameTime for the walk (re-marking its
   rectangle when its old stamp was below the old watermark), and when the watermark moved every
   slot from 1 to the last whose unit is alive (`+0x110` bit 28) with a mover and a stamp in
-  `[old, new)` is re-marked; then the searcher's stamp is put back (`0x440AF0..0x440BCE`). The
-  cleanup re-marks a searcher whose stamp is below the watermark (`0x440BE0..0x440BFF`).
+  `[old, new)` is re-marked (`0x440B4E..0x440BB8`); then the searcher's stamp is put back (`0x440AF0..0x440BCE`). The
+  cleanup re-marks a searcher whose stamp is below the watermark (`0x440BE0..0x440BFF`). So while a
+  search reads the map, its searcher's rectangle holds no obstacle of the searcher's own: recomputed
+  just now when the searcher was one (its stamp below the old watermark, `0x440B33..0x440B45`), and
+  otherwise as the last re-mark left it. **The map is a cache, and it is read stale in places**
+  [MEASURED 2026-11-20, a battle of 13 500 units]: every searcher's rectangle recomputed by the rule
+  with the searcher left out, at its search's start, differed from the map in 3 of 2 916 671 entries
+  in one game and 5 of 2 701 358 in another. One was the cells of a unit standing in a plant's yard,
+  where the rule answers 0 for the plant in slot A and the map held 1, and the engine's search left
+  the yard by them; the other a neighbour whose stamp was below the watermark and whose rectangle
+  the map held unmarked (a search dropped by `0x40E9C0` runs no cleanup). Where the engine itself
+  has just recomputed (the searcher an obstacle), the rule and the map agree entry for entry
+  (`tagpu_pathfind.c`, the patch, under `tagpu_pathverify.on`).
 
 **The restore.** `0x424C00(tdf)` (stdcall, `ret 4`) has one caller, `0x43265A`, in the game-load
 routine `0x432610`, which has one caller, `0x497B29` in the loader body (the condition is in
@@ -1887,9 +1923,9 @@ from a position along a heading it draws; and `0x49BF2F` in the projectile draw 
 the local player's view of a projectile. Each of the two has an inline copy of the True-mode read
 beside the call, with the same shear: `0x407F74..0x407F9B` (esi the point, ecx the player; read
 `0x407F9C`, not visible `0x407FB7`) and `0x49BEE8..0x49BF0F` (ebp the point, eax the player; read
-`0x49BF10`, not visible `0x49BF29`). The projectile pass still runs in play: `fxown`, which would
-stop it, is not a play default, because the engine's frame is the golden source (`tagpu_opt.c`); it
-also poses each model projectile it lets through (`0x49C127`).
+`0x49BF10`, not visible `0x49BF29`). The projectile pass runs under the `tagpu_gdi.on` oracle and
+not on a Vulkan launch, which removes its call (`tagpu_fxown.c`); where it runs it also poses each
+model projectile it lets through (`0x49C127`).
 
 **The defect.** The row is the box's north edge less half the box's absolute top, so a unit whose
 top is more than twice its distance from the north edge — an aircraft at cruise altitude a few

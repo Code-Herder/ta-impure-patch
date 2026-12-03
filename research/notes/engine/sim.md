@@ -106,8 +106,8 @@ the measured runs and what they mean for the design are in the
   (`0x497581`), a new skirmish (`0x435100` = 2 and no saved game at `main+0x38D6B`,
   `0x4978DA..0x497902`) calls the seat setup `0x496EE0(seat, start)` for each active record with
   `+0x73` 1–3 and `+0x146` ≠ 10: at start position = seat when `[main+0x29A0]+0x118` is set
-  (`0x497918..0x497972`), otherwise at a position from a list shuffled with `0x4E4870`
-  [INFERRED: the CRT `rand`] (`0x497979..0x497ADC`). `0x465E30` follows (`0x497ADE`).
+  (`0x497918..0x497972`), otherwise at a position from a list shuffled with the CRT `rand` `0x4E4870`
+  (`0x497979..0x497ADC`; the draws `0x4979E7`, `0x497A32`, *The two random streams*). `0x465E30` follows (`0x497ADE`).
 - **The seat setup `0x496EE0(seat, start)`** (stdcall, `ret 8`; its only calls `0x497963` and
   `0x497ACD`) copies the entry's side and colour into PlayerInfo `+0x95`/`+0x96`
   (`0x496F08..0x496F3C`), sets `+0x149` bit 0 (`0x496F5D`) and the base storage `+0xDC`/`+0xE0` to
@@ -365,6 +365,28 @@ between two steps; this is the step those boundaries sit in. Read from `pristine
   counters change at the call's tail, `0x482130` after the last iteration. So the positions, owners, types
   and cloak a turn of the players phase reads hold for the rest of the step, under the same proviso (ImpAI's turns,
   [ImpAI in the engine](../modules/impai.html)).
+- **Between the scheduler's call `0x464F92` and the step's call of `0x466580` (`0x4955E5`), the
+  engine's direct calls touch no ground course's path** [DISASSEMBLED 2026-11-20 for the direct
+  calls, the indirect ones listed and not followed]: the closure over the rest of the players
+  phase from `0x464F97` and the step's `0x424050`, `0x415B30` (the animated faces), `0x490C40`,
+  `0x437DE0` (the meteor shower), `0x41CA10` and `0x471EB0` is 723 functions, and reaches none of
+  set goal `0x44F2A0`, set path `0x44F080`, the goal flag `0x44CED0`, wants search `0x44F260`, the
+  claim, watermark and cleanup `0x440A70`/`0x440AF0`/`0x440BE0`, the order-list rewriter `0x43ADC0`
+  or the unit destructor `0x4866D0`; no function in it loads a mover's course and touches its
+  `+0x0C`, `+0x5C`, `+0x60` or `+0x64`, and none tests an order's `+0x4E` for 0x20, 0x40, 0x100 or
+  0x200. What it does reach: the pathing maps' re-mark, `0x440A40` then `0x440830`, from the
+  feature tick's `FEATURES_Destroy` (`0x424822`) and from the Deathmatch respawn `0x485F50`
+  (`0x4653D9`), which also makes a course (`0x43DC00`, `0x44F010`); the explored map's writers
+  `0x4816A0` (`0x4654EF`, the respawn) and `0x481930` (the sight emitter, `0x465053` → `0x4827B0`
+  → `0x4825B0`); and the order's destructor `0x43A1F0`, from the burn spread's hit (`0x489DA2` →
+  the on-damage `0x406F80` → the order purge `0x439EB0`, for a unit whose def `+0x245` bit 12 is
+  set and whose owner is of type 2), which calls a course's set goal and frees its goal
+  ([units](units.md), *the ground class object*). The 58 indirect calls into game code: the stock
+  AI's planner (`0x408C8E`, whose slot 0 `0x407E90` reaches `0x43ADC0`), the order handlers' event
+  2 (`0x43A21A`), the script host's 24, the GUI pump's 13, the particle layers, the radar visitor
+  and the unit listener. `0x466580` itself is the radar's blink countdown (`main+0x142EF`, bit 0 of
+  `main+0x142F1`) and makes no call. From the players phase's return `0x495564` to that call the
+  step has no branch (`0x495564..0x4955E5`): an iteration that runs the players phase reaches it.
 - **B2's stub at `0x4954ED`** (`tagpu_patches.c`, the stacked-aircraft installer's `tick` block):
   `pushfd; pushad; call tagpu_replay_capture; call tagpu_rec_capture; call air_rebuild; popad; popfd;
   call 0x48AD30; pushfd; pushad; call tagpu_replay_step; popad; popfd; ret`. The unit tick takes no
@@ -417,6 +439,42 @@ between two steps; this is the step those boundaries sit in. Read from `pristine
   k+1's images in step k, which is why a rebuild at the frame visit is in place there and would not
   be on the recording machine.
 
+**The engine's phase stamps: the thunk `0x4B6560` and its 23 callers** [DISASSEMBLED 2026-11-20,
+every `call 0x4B6560` in `.text`]. `0x4B6560` is `FF 25 DC C0 4F 00`, `jmp [0x4FC0DC]`, the
+GetTickCount import, and nothing jumps to it. The frame function `0x496790`, the step `0x495490`
+and DrawGameScreen `0x468CF0` call it after each of their phases and add the difference to a
+counter of the profile block `main+0x38D85`. The calls, and the phase that has just ended at each:
+
+| in | call | what ended |
+|---|---|---|
+| the frame function | `0x4967DB` | nothing: its first, at the entry |
+| | `0x49681C` | what precedes a network game's pump |
+| | `0x496881`, `0x496903` | the pump, on its two ways out |
+| | `0x49694F` | a skirmish's step |
+| | `0x4969DD` | the draw (the call at `0x4969CD`): its last |
+| the step | `0x4954D8` | what precedes the unit tick |
+| | `0x4954FE` | the unit tick (`0x4954ED`) |
+| | `0x495524` | projectiles (`0x495513`) |
+| | `0x49554A` | explosions and flying pieces (`0x495539`) |
+| | `0x495570` | the players phase `0x464F80` |
+| | `0x4955AA` | features, wind, meteors, the camera |
+| | `0x4955D0` | particles (`0x4955BF`) |
+| | `0x4955F6` | `0x466580` (`0x4955E5`) |
+| | `0x495657` | the block `0x49560D` and `0x495616` skip: `0x457D30` and `0x4618A0` |
+| | `0x495699` | the step's tail after its loop: `0x428BD0`, `0x428BE0`, `0x428BF0`, `0x463EF0`, `0x482130` |
+| the draw | `0x468D96` | the frame function up to the draw, and the draw's first lines |
+| | `0x469660` | the terrain, the bars and the minimap |
+| | `0x469D43` | the sort, the sweep and the markers |
+| | `0x469D9F` | the fog |
+| the draw's accumulate | `0x46A404` | the HUD: the stamp inside the accumulate `0x46A400` ([ui](ui.md)), which the draw calls at `0x46A3EE`, after the flip |
+| the popup dialog | `0x4689D5`, `0x4689E6` | the 15 ms throttle of `0x4689C0` ([ui](ui.md)), not a phase |
+
+Impure's frame profiler takes the thunk when `tagpu_prof.on` is present at attach and reads the
+phase from the return address ([the profiler](../modules/profiler.md)). MEASURED 2026-11-20 with
+it, the same battle: at 13 500 units the step ran 45 ms a tick against its 33 ms slot (the unit
+tick 21, the players phase 17, particles 5), so the scheduler ran its cap of five ticks a frame.
+
+
 ### The demo recorder's counts and the step's phases: sinks, impacts, emitters and the images gate's map [DISASSEMBLED + MEASURED 2026-10-01]
 
 S3c-2 of the [skirmish slice](../tadr-port/demo-recorder-skirmish-slice.md#s3c-2-counted-on-puppets-and-the-images-gate)
@@ -461,7 +519,7 @@ root at the replay step, after the unit tick and so before the host's projectile
 recording machine made later in its step — a tree an impact felled, the feature tick's burn — took
 the tree away before the host's projectiles met it. `0x499EB0` from `0x49B3D2` counted 134 on the
 live game and 111 on the playing, and the explosion `0x420A30` from `0x49A01B`, the sound `0x47F300`
-from `0x499FF7` and the flare `0x472630` from `0x420AE6` were short by the same 23; every impact the
+from `0x499FF7` and the smoke `0x472630` from `0x420AE6` were short by the same 23; every impact the
 playing missed had the tree in the recording machine's cell and its successor in the host's, at a
 projectile record equal on both entering `0x49B090` but for its unit pointers `+0x4E` and `+0x52` (`tagpu_replay.c`, *THE PHASES*). With
 the phases (the stubs on `0x495513` and `0x495539`, [*tick boundaries*](#the-demo-recorders-tick-boundaries-the-sim-step-0x495490-and-its-callers-disassembled-2026-10-01))
@@ -514,10 +572,10 @@ not `0x470EB0`. Their callers, classified:
   the two points swapped for 4 and 5; grey and black smoke `0x472810(&p, 9)` and `0x4728F0(&p, 9)`;
   bubbles `0x472530(p, q, 8, 7)`, q the same point at sea level, its altitude the byte
   `main+0x1427F` << 16 (`0x4810D4..0x481102`). A smoke emitter initialises
-  its Smoke2 object with life 0 (`0x472867..0x472874`, the fifth argument; init `0x474D50`) and
-  makes one puff a call [INFERRED from `edi = 1` at `0x474ECE` in its spawn; the loop not traced].
-  The fire (vtable `0x4FD5D8`), wake (`0x4FD5F8`) and bubble emitters' particle counts, lifetimes
-  and velocities are not established.
+  its Smoke2 object with life 0 and interval 1 (`0x472867..0x472874`; init `0x474D50`), so its
+  spawn-again never passes its end and it makes one puff a call. The fire, wake and bubble
+  emitters' particle counts, lifetimes and steps are in [effects](../effects.html) §7.3–§7.4
+  [DISASSEMBLED 2026-11-22].
 - **The explosion draw.** `0x421550` is called from the explosion draw `0x420B00` (`0x420B18`; the
   draw from DrawGameScreen at `0x469B2C`) and from `0x4211A0` (`0x4211B3`), which has no caller; it
   emits a flying piece's smoke `0x472810` at `0x421583` and its fire `0x472AB0` at `0x4215AA`
@@ -526,10 +584,10 @@ not `0x470EB0`. Their callers, classified:
   did at 1997 draw rates -- and none in a paused or menu frame, which still draws (below)
   ([engine patches](../modules/engine-patches.html), the flying pieces' emission). No other emitter call is
   reached from DrawGameScreen: a direct-call sweep from DrawGameScreen `0x468CF0` over the emitter set of [effects](../modules/effects.html) finds only these two.
-- **The simulation.** `0x472630` (a flare) from the explosion add `0x420A30` (`0x420AE1`) and the
+- **The simulation.** `0x472630` (a Smoke2 object, "smoke 1", three puffs: [effects](../effects.html) §7.4) from the explosion add `0x420A30` (`0x420AE1`) and the
   corpse `0x486360` (`0x48644B`). The add emits it when its 4th argument is 0 and the point's y
   word `+6` is above the sea level byte `main+0x1427F` (`0x420ABE..0x420AD8`); the recorder keys it
-  by the add's caller, read at `[esp+0x20]` of the flare's entry, because the add's frame there is
+  by the add's caller, read at `[esp+0x20]` of the smoke's entry, because the add's frame there is
   fixed (push edi `0x420A35`, esi `0x420A55`, ebx `0x420A58`, the four arguments
   `0x420ADA..0x420AE0`, and between them only `0x4B8B30`, `ret 0xC` on both exits `0x4B8B6B` and
   `0x4B8B7E`) — DISASSEMBLED. Debris decides the argument: the flying-piece tick `0x4213B0`'s water
@@ -759,6 +817,71 @@ the draw path, so where a shower falls follows the frames drawn, and a takeover 
 ([*The scheduler, the clock and the test pacing*](#the-scheduler-the-clock-and-the-test-pacing-disassembled-measured-2026-10-08)).
 Under the harness's switch the ten draw a stream of their own instead (`fix_meteor_stream`),
 recorded and seeded with the wind's.
+
+**The 61 call sites of `0x4E4870`, by function** [DISASSEMBLED 2026-11-22: every `call`/`jmp rel32` in
+`.text` and a byte scan of the file for the absolute dword; 61 direct calls, no jump, no stored
+pointer; `srand` `0x4E4860` has two calls, `0x4EB0F0` no stored pointer]. `rand` is `call 0x4EB0F0`
+(`_getptd`), then `holdrand = holdrand·214013 + 2531011` at `[ptd+0x14]`, answering `(holdrand >> 16)
+& 0x7FFF` (`0x4E4875..0x4E4897`). `_getptd` is `TlsGetValue([0x50E238])` (`0x4EB100`); a thread
+without its block gets a `calloc`ed one of `0x74` bytes (`0x4EB110`), whose seed `0x4EB0D0` sets to 1
+(`0x4EB0DB`). **The seed is the thread's `_tiddata+0x14`**; nothing in `.data` holds it.
+
+| Sites | Function | Thread | Class |
+|---|---|---|---|
+| `0x418688` | `0x418310`, the map debug overlay (one caller, DrawGameScreen `0x468DBA`) | game | presentation |
+| `0x41C737`, `0x41C757` | `0x41C6F0`, the camera shake (`0x41CC11`, `0x41CC32`, `0x41CC4D`) | game | presentation (the viewer's camera) |
+| `0x420D99` | `0x420D20`, the explosion-art generator, once a pixel (from the level init `0x420620` ← `0x4919D2`; `0x420CB0` has no caller) | loader | presentation (generated sprites) |
+| `0x424345`, `0x424379` | the feature tick `0x424050` (`0x495585`): a burning feature's smoke point, fed only to `0x472810` (`0x4243CF`) | game | particles, inside simulation code; Impure: the particles' rule |
+| `0x425C78`, `…C9C`, `…CBF`, `…CCF`, `…D00`, `…D0A` | `0x425B60` | — | dead: no call, jump or pointer |
+| `0x437E37`, `…E57`, `…E88`, `…EAA`, `…F98`, `…FB5` | the meteor tick `0x437DE0` (`0x495594`) | game | **simulation** (the strike points `0x512334`, `0x512320`, the stones) |
+| `0x4380AD`, `…0CE`, `…100`, `…124` | the forced shower `0x438070` (the `+meteor` handler, `0x41778A`) | game | **simulation** (console) |
+| `0x44FCC9` | the network send `0x44FC10`, only while `main+0x37F35` is set: `rand·101/0x8000` decides a simulated drop | game | network (debug) |
+| `0x450493` | `0x450380`, a network elimination's text (`rand & 7`, table `0x5061B8`) | game | presentation |
+| `0x456A58`, `0x456AA3` | `0x4568C0`, a network load's completion (`0x496853`, `0x498547`): a coin flip for two players, then a shuffle of the player records into `main+0x29FC`, `main+0x2A28` = 1 | game | network game start; what the order decides is not established |
+| `0x472ACF`, `…AF4`, `…B17`, `…B3A` | the fire emitter `0x472AB0` (from the explosion draw) | game | particles; Impure: the particles' rule |
+| `0x47395F` | the flare's spawn `0x4737C0` | game | particles; Impure: the particles' rule |
+| `0x473DAD`, `…DCA`, `…DE7`, `…E04`, `…E21`, `…E3E` | the nano spawn `0x473D50` | game | particles; Impure: the particles' rule |
+| `0x4749D9`, `0x474A00`, `0x474A27` | the wake's spawn `0x474880` | game | particles; Impure: the particles' rule |
+| `0x474B62`, `0x475022` | `0x474B00`, `0x474FC0`, stand-alone smoke puff updates | — | dead |
+| `0x474F1C` | Smoke2's spawn `0x474DF0` | game | particles; Impure: the particles' rule |
+| `0x4752D4` | Smoke1's spawn `0x4751C0` | game **and loader** | particles; Impure: the particles' rule |
+| `0x4753B9`, `0x475679` | the smoke updates `0x475340`, `0x475600` | game | particles; Impure: the particles' rule |
+| `0x4787CD`, `0x4787FD`; `0x479030`, `0x479049` | `0x478790` (a GUI callback, stored at `0x4793F6`) and `0x478E80` (`0x427646`), animating `0x51E654` | game | front end |
+| `0x47BD96` | `0x47BD70`, a skirmish elimination's text (`0x486E54`) | game | presentation |
+| `0x47FDC6` | `0x47FD70`, a unit reply's variant | game | presentation (sound) |
+| `0x490385` | the objective `0x490360` (`0x4650E1`, `0x46516D`) | game | never reached in this exe |
+| `0x490C60` | the wind's updater `0x490C40` | loader, game | simulation in stock; Impure's `fix_wind` replaces the draw |
+| `0x4979E7`, `0x497A32` | the loader `0x497180`: the skirmish's random starts (the shuffle `0x497979..0x497ADC`, only with `[main+0x29A0]+0x118` clear) | **loader** | **simulation** |
+| `0x49C619`, `0x49C648`, `0x49C677` | the projectile draw `0x49BE60`, the lightning's jitter | game | presentation |
+| `0x4CDDE3`, `0x4CDE96` | `0x4CDB40`, the CD audio's random track | game | presentation (music) |
+
+**In stock the particle draws share both streams with the simulation.** The twenty particle sites
+(effects.md §7.3–§7.4, and the feature tick's two) draw the game thread's stream, which the meteor
+shower and the network start shuffle `0x4568C0` read later, and Smoke1's spawn draws the loader
+thread's. On the loader thread the order is: the loader seeds at `0x4971AE`, calls `LoadGameData_Main
+0x4917D0` at `0x497581`, which allocates the particle layers (`0x471D90` at `0x4918B1`) and loads the
+map (`0x483610` at `0x4918C0`), which spawns its features (`0x423C50` at `0x483A7E`, `0x483ADE`,
+`0x483B38`); a smoking feature calls `SmokeInfinite 0x472C50` (`0x423FE3`, layer 4), whose init
+`0x475150` spawns at once and draws once (`0x4752D4`). The explosion-art generator's draws follow
+(`0x4919D2`), and back in the loader the random starts draw the same stream (`0x4979E7`, `0x497A32`).
+**MEASURED 2026-11-22** (`tagpu_seeds.on`, so the loader's stream starts from one seed; four seats,
+random starts, the commanders' points read at the level's start): on Two Continents, whose load
+spawns six `SmokeInfinite` objects (six emissions counted before the first tick), the base build and
+a build whose particle code draws no CRT value start the commanders at the same four points but
+permuted (seat 0 at (5569, 12535) in the base build, at (9283, 5088) in the other); on Anteer Strait, whose load spawns none,
+both builds start every seat at the same point. So the load's smoke draws come before the shuffle in
+time, and in stock a map's smoking features decide where the commanders start. The 13 500-unit battle
+on Zombie Kingdom holds 55 such Smoke1 objects in layer 4 from its load (MEASURED 2026-11-22, the
+`sfx:` log line).
+**Impure draws no particle value from either stream**: all twenty sites answer from the particles' own
+keyed rule ([effects](../effects.html) §7.7; `tagpu_patches.c`, *The particles' own random rule*), on
+both renderers. So the random starts are a function of the loader's seed and the explosion-art
+generator's draws alone, and a player's meteor shower no longer follows the particles. It still
+follows the frames drawn: the lightning's jitter `0x49C619` (the projectile draw), the camera shake
+`0x41C6F0`, the debug overlay, the unit replies and the music draw the game thread's stream too (the
+table above), and under the harness's switch the shower draws its own stream instead (above). What
+the network start shuffle's order decides is still not established; its stream no longer carries
+particle draws.
 
 **Values in the records that look like addresses** (MEASURED on the first run's last live dumps of
 four fixtures; the DLL loaded at `0x76CF0000`, `SizeOfImage` `0x4949000`): 261 of 169,140 plain

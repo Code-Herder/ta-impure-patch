@@ -78,8 +78,9 @@ and every check fails by name: the recording's end block, `tarec check` and `tar
 a seek precedes (q, rt<T>c, w); each round trip's line has residue 0 and `tarec compare-dumps
 --seek rt<T>-a rt<T>-b` is EQUAL; W's steps each hold what they
 claim; L's counts against P's `tarec compare-counts`, with --cob-exact where fixtures.json gives
-the fixture `"cob": "exact"` (counts_options). Passing dumps are deleted unless --keep. A fixture with `"decline": true` launches every
-process with DECLINE_LEVER in its game folder, so its recording holds blocks the writer's codec
+the fixture `"cob": "exact"` (counts_options). Passing dumps are deleted unless --keep, and so is each
+worker's tareplay-<k> instance once its lanes end, unless one of them failed or could not run
+(Worker.close). A fixture with `"decline": true` launches every process with DECLINE_LEVER in its game folder, so its recording holds blocks the writer's codec
 declined on a schedule, each read back like any other, and the stream codec's check fails when it
 holds none.
 
@@ -238,9 +239,11 @@ DECLINE_LEVER = "tagpu_rec.decline"
 EXACT_LEVER = "tagpu_rec.exact"
 # A Worker with `gdi` set launches with this lever in its game folder: the GDI backend, the engine's
 # own stock draw path, and no Vulkan device (tagpu_cfg.c, dd.c). The AI tools' games render so by
-# default, take no GPU tokens and are compared only with other GDI games: the Vulkan lane makes the
-# game thread skip engine draws that GDI runs (tagpu_owndraw.c, tagpu_fxown.c), and that those skips
-# write no simulation state is argued per site, not checked (research/notes/modules/impai.md)
+# default, take no GPU tokens and are compared only with other GDI games: on a Vulkan launch the game
+# thread does not run engine draws that GDI runs (the unit composite, removed at attach by
+# tagpu_owndraw.c; the features and effects, removed by tagpu_featown.c and tagpu_fxown.c), and that those
+# draws write no simulation
+# state is argued per site, not checked (research/notes/modules/impai.md)
 GDI_LEVER = "tagpu_gdi.on"
 # A Worker with `nodraw` set launches with this lever too: NO DRAW (tagpu_nodraw.c), a test's GDI pacing,
 # accepted only beside GDI_LEVER and a turbo k. While the turbo runs, a frame whose batch was the turbo's and
@@ -605,6 +608,7 @@ class Worker:
     cap_failure once its games have ended. A Log's waits fail a game at the line itself."""
 
     caps = None
+    keep = False                        # close() leaves the instance for diagnosis (THE INSTANCE'S END)
     nodraw = False                      # the next launch skips its undrawn frames' draw (NODRAW_LEVER)
     shadow = False                      # ... checks its drawn frames' repose selection (SHADOW_LEVER)
     posecheck = False                   # ... logs its pose checks (POSE_LEVER)
@@ -673,15 +677,25 @@ class Worker:
         return self.caps.failure() if self.caps is not None else None
 
     def close(self):
-        """The instance stopped and left unheld, and no test lever left in its folder: a launch by hand between
-        runs plays as usual, whatever the run's games armed (ImpAI's levels and the income lever among them)."""
+        """The instance stopped and left unheld. THE INSTANCE'S END: it is removed unless `keep` -- a lane on it
+        failed or could not run, or the run is --keep -- since the results already hold what a passing lane
+        leaves (collect); a kept one has no test lever left in its folder, so a launch by hand between runs
+        plays as usual, whatever the run's games armed (ImpAI's levels and the income lever among them). The
+        cap's refusals are read first: cap_failure() is asked after close(), and reads the folder's log."""
         tacli("stop", self.name, "--hard", timeout=120)
         self.hold_lever(False)
         for lever in (GDI_LEVER, NODRAW_LEVER, SHADOW_LEVER, POSE_LEVER, SIGHTCAP_LEVER, SEEDS_LEVER):
             (self.gamedir / lever).unlink(missing_ok=True)
         clear_impai_levers(self.gamedir)
         self.stop_display()
-        self.lock.close()
+        try:
+            if not self.keep:
+                self.sweep_caps()
+                rc, o = tacli("rm", self.name, "--force", timeout=300)
+                if rc:
+                    say(f"{self.name}: the instance stays: {last(o)}")
+        finally:
+            self.lock.close()
 
     def halt(self):
         """THE STOP's halt, from the signal's thread while this worker's own thread may sit in a call:
@@ -4525,17 +4539,30 @@ def build_dll(stock, cover):
 
 
 def chosen_dll(name, args, stock, cover):
-    """The DLL `name` runs: the one the command gave, else the build's, present and current."""
+    """The DLL `name` runs: the one the command gave, present and current; else the build's,
+    built from the tree first when it is missing or older than its sources -- through the run
+    lock (tools/runlock.py make), before any game of the run starts, so no game plays a DLL the
+    build is replacing."""
     dll, make = build_dll(stock, cover)
     given = args.stock_dll if stock else args.dll
+    make = make.split()[1:]
+    line = "tools/runlock.py make -- " + " ".join(make)
     if given:
-        dll = Path(given)
-    dll = dll.resolve()
-    if not dll.exists():
-        raise CouldNotRun(f"{name}: no DLL at {dll} ({make})")
-    if dll.stat().st_mtime < sources_mtime():
-        raise CouldNotRun(f"{name}: {dll} is older than its sources ({make})")
-    return dll
+        dll = Path(given).resolve()
+        if not dll.exists():
+            raise CouldNotRun(f"{name}: no DLL at {dll}")
+        if dll.stat().st_mtime < sources_mtime():
+            raise CouldNotRun(f"{name}: the DLL given, {dll}, is older than the tree's sources")
+        return dll
+    if not dll.exists() or dll.stat().st_mtime < sources_mtime():
+        say(f"{name}: {dll.name} is {'missing' if not dll.exists() else 'older than its sources'}: "
+            f"building it ({line})")
+        r = subprocess.run([sys.executable, str(TREE / "tools" / "runlock.py"), "make", "--", *make],
+                           cwd=TREE, capture_output=True, text=True)
+        if r.returncode != 0 or not dll.exists() or dll.stat().st_mtime < sources_mtime():
+            tail = (r.stdout + r.stderr).strip().splitlines()[-5:]
+            raise CouldNotRun(f"{name}: {line} failed ({r.returncode}): " + " | ".join(tail))
+    return dll.resolve()
 
 
 # The order a free worker takes queued lanes in: the long ones first -- X, U and K start the
@@ -4773,6 +4800,8 @@ class Run:
         self.out = out
         self.measure = measure
         self.keep = bool(getattr(args, "keep", False))
+        # the passing lanes' instances kept too: --keep, which the broad tier's kept dumps do not imply
+        self.keep_instances = bool(getattr(args, "keep_instances", self.keep))
         self.game_speed = getattr(args, "game_speed", TEST_GAME_SPEED)
         self.turbo = getattr(args, "turbo", 0)
         self.kind = getattr(args, "cmd", "run")
@@ -5007,6 +5036,7 @@ class Run:
             # memory cap anywhere in them fails the lane by name, and its checks still run
             refused = w.cap_failure()
             if refused:
+                w.keep = True
                 fx["problems"].append((proc, "FAILED", refused))
                 say(f"{name} {proc}: FAILED: {refused}")
             fx["procs"][proc] = "ran"
@@ -5021,6 +5051,7 @@ class Run:
             fx["problems"].append((proc, kind, why))
             say(f"{name} {proc}: {kind}: {why}")
             w.lane = None
+            w.keep = True
             J.finish(name, proc, "fail" if kind == "FAILED" else "unrun", why.splitlines()[0])
             # the lanes this one queues on success never start: L queues all the others, K its F
             J.never(name, fx["want"][1:] if proc == "L" else ["F"] if proc == "K" else [],
@@ -5062,6 +5093,7 @@ class Run:
         except Exception as e:
             say(f"a worker did not start: {e}")
             return
+        w.keep = self.keep_instances
         with LIVE_LOCK:
             LIVE[id(w)] = w
         try:
@@ -5691,7 +5723,12 @@ def gated(paths, base):
         elif content_users(p):
             fx |= content_users(p)
             why.append(f"{p}: the content of {' '.join(sorted(content_users(p)))}")
-        else:
+        elif any(p in hs for hs in headers.values()):
+            # a header whose change is in comments or whitespace alone compiles to the same objects:
+            # it selects nothing (changed_lines, which every other path's lines go through too)
+            if (TREE / p).exists() and not changed_lines(p, base):
+                why.append(f"{p}: only its comments or whitespace changed, so it selects nothing")
+                continue
             for sim, hs in headers.items():
                 if p in hs:
                     whole.add(sim)
@@ -5748,6 +5785,18 @@ def landing_plan(base):
     fx, by_region, by_function, whole, why = gated(paths, base)
     feats, problems = tafeat.all_features()
     funcs, regions, data_only = {}, {}, set()
+    texts = {p[len(DD):]: (TREE / p).read_text()
+             for p in sim_paths() | {DD + r for r in RECORDER_COVERED} if (TREE / p).exists()}
+
+    def simulated(rel):
+        """the builds whose simulation can run `rel` (tafeat.sim_builds), said in `why` when that
+        is fewer than both"""
+        bs = tafeat.sim_builds(rel, texts) if rel in texts else tafeat.BOTH
+        said = (f"{DD}{rel}: an engine-free file the simulation names only on the "
+                f"{'+'.join(sorted(bs))} build, so no other build is asked to reach it")
+        if bs != tafeat.BOTH and said not in why:
+            why.append(said)
+        return bs
 
     def whole_file(rel, text, key, bs, what):
         """Every feature of `rel`, and a function of it reached on each build of `bs` that
@@ -5757,6 +5806,7 @@ def landing_plan(base):
                 fx.update(f["fixtures"])
         fns = tafeat.functions(text)
         bl = tafeat.builds(text)
+        bs = bs & simulated(rel)
         if fns:
             bs = bs & frozenset().union(*(bl[f[1]] for f in fns))
         if not bs:
@@ -5779,7 +5829,9 @@ def landing_plan(base):
         text = (TREE / path).read_text()
         fns = tafeat.functions(text)
         bl = tafeat.builds(text)
+        marks = tafeat.untested(text)
         quiet = tafeat.comment_or_directive_lines(text)
+        sim_bs = simulated(rel)
         prelude = frozenset()
         src = text.split("\n")
         new_file = subprocess.run(["git", "-C", str(TREE), "cat-file", "-e",
@@ -5789,8 +5841,14 @@ def landing_plan(base):
             if skip_include(src[ln - 1] if ln <= len(src) else "", new_file):
                 continue
             fn = next((f for f in fns if f[1] <= ln <= f[2]), None)
-            b = bl[ln] if ln < len(bl) else tafeat.BOTH
-            if not b:                   # a test program's line (tafeat.TEST_ONLY): no game runs it
+            marked = fn is not None and fn[0] in marks
+            if marked:
+                said = f"{path}: {fn[0]} is SIM_UNTESTED ({marks[fn[0]]}): asked no reach"
+                if said not in why:
+                    why.append(said)
+            b = (bl[ln] if ln < len(bl) else tafeat.BOTH) & sim_bs
+            if not b:                   # a test program's line (tafeat.TEST_ONLY), or a build whose
+                                        # simulation never runs the file: no game runs it there
                 continue
             if "stock" in b:
                 fx.add(STOCK_FIXTURE)
@@ -5805,6 +5863,8 @@ def landing_plan(base):
                                         f"or a blank may stand")
                     continue
                 fx |= set(feat["fixtures"])
+                if marked:
+                    continue
                 if fn:
                     old = funcs.get((rel, fn[0]), (feat["name"], frozenset()))
                     funcs[(rel, fn[0])] = (feat["name"], old[1] | b)
@@ -5822,7 +5882,7 @@ def landing_plan(base):
                     old = regions.get(feat["name"], (held, frozenset(), "a changed file-scope "
                                                      "line, and no function of its region"))
                     regions[feat["name"]] = (old[0], old[1] | b, old[2])
-            elif fn:
+            elif fn and not marked:
                 old = funcs.get((rel, fn[0]), ("the recorder's own", frozenset()))
                 funcs[(rel, fn[0])] = (old[0], old[1] | b)
         if prelude:
@@ -5845,21 +5905,40 @@ def reached_by_build(per, fixes):
             for b in ("raised", "stock")}
 
 
-def uncovered(funcs, regions, got, fx, multiplayer):
+def uncovered(funcs, regions, got, fx, multiplayer, mp_failed=frozenset()):
     """(problems, reached, total): each changed function and each region of landing_plan not
-    reached on every build it names, by name, against `got` (reached_by_build)."""
+    reached on every build it names, by name, against `got` (reached_by_build).
+
+    A two-player game that failed on a build (`mp_failed`) left that build's reach incomplete, so
+    a function missing only on such builds is not UNCOVERED: it is listed under the failed game,
+    one line a build, beside the game's own failure, which already fails the landing."""
+    def missing(keys, bs):
+        return {b for b in bs if not any(k in got[b] for k in keys)}
+
     def reached(keys, bs):
-        return all(any(k in got[b] for k in keys) for b in bs)
-    problems = []
+        return not missing(keys, bs)
+    problems, unknown = [], {}
     for (src, fn), (feat, bs) in sorted(funcs.items()):
-        if not reached([(src, fn)], bs):
+        gone = missing([(src, fn)], bs)
+        if gone and gone <= mp_failed:
+            for b in gone:
+                unknown.setdefault(b, []).append(f"{src}:{fn}")
+        elif gone:
             problems.append(f"UNCOVERED {src}:{fn} (feature {feat}; builds {'+'.join(sorted(bs))}; "
                             f"fixtures {' '.join(sorted(fx)) or 'none'}"
                             f"{'; and the two-player game' if multiplayer else ''})")
     for key, (fns, bs, what) in sorted(regions.items()):
-        if not reached(fns, bs):
+        gone = missing(fns, bs)
+        if gone and gone <= mp_failed:
+            for b in gone:
+                unknown.setdefault(b, []).append(key)
+        elif gone:
             problems.append(f"UNCOVERED {key}: {what} ran in the build{'s' if len(bs) > 1 else ''} "
                             f"{'+'.join(sorted(bs))}")
+    for b, names in sorted(unknown.items()):
+        problems.append(f"UNREACHED BEHIND THE FAILED TWO-PLAYER GAME {b}: {len(names)} reached by no "
+                        f"test group, and the game that might have reached them did not finish: "
+                        f"{' '.join(names)}")
     k = sum(1 for key, (_, bs) in funcs.items() if reached([key], bs)) + sum(
         1 for fns, bs, _ in regions.values() if reached(fns, bs))
     return problems, k, len(funcs) + len(regions)
@@ -6029,6 +6108,10 @@ def cmd_landing(args):
         say(w_)
     changed = git("diff", "--name-only", f"{base}...HEAD").split()
     multiplayer, mp_impai = wants_multiplayer(changed), wants_impai_multiplayer(changed)
+    if tafeat.MULTIPLAYER in fx:            # a changed feature that only a network game runs
+        fx.discard(tafeat.MULTIPLAYER)
+        multiplayer = True
+        say("tareplay landing: a changed feature names the two-player game")
     if not (gated_any or multiplayer):
         print("tareplay landing: nothing gated changed")
         return 0
@@ -6059,12 +6142,15 @@ def cmd_landing(args):
     problems += unread
     got = reached_by_build(per, {n: run.fx[n]["fix"] for n in per})
     # the two-player groups played beside the test groups (Run.multiplayer_lane), or kept
+    mp_failed = set()
     for b in (mp_dlls if run else ()):
         reach, trouble = mp_kept.get(b) or run.mp_results[b]
         got[b] |= reach
         problems += trouble
+        if trouble:
+            mp_failed.add(b)
 
-    missed, k, total = uncovered(funcs, regions, got, fx, multiplayer)
+    missed, k, total = uncovered(funcs, regions, got, fx, multiplayer, frozenset(mp_failed))
     problems += missed
     for p in problems:
         print(f"tareplay landing: {p}")
@@ -6086,6 +6172,12 @@ def cmd_landing(args):
     return status or 1
 
 
+# the note results that meet the gate: the harness's pass, and the owner's acceptance of a run whose
+# every lane passed but whose named UNCOVERED they chose to land (CLAUDE.md, "landing it anyway is the
+# owner's decision"), which the landing writes by hand with the run and the names in the note
+NOTE_MET = {"pass", "uncovered-accepted-by-owner"}
+
+
 def landing_check(base):
     """0 when a passing note sits on a commit R of base..HEAD and R..HEAD changes no gated
     file; 1 otherwise, saying why."""
@@ -6096,14 +6188,17 @@ def landing_check(base):
         return 0
     for c in git("rev-list", f"{base}..HEAD").split():
         note = git("notes", "show", c, check=False)
-        if any(ln.startswith(NOTE) and " result=pass " in ln for ln in note.splitlines()):
+        results = {m.group(1) for ln in note.splitlines() if ln.startswith(NOTE)
+                   for m in [re.search(r" result=(\S+)", ln)] if m}
+        if results & NOTE_MET:
             later = [p for p in git("diff", "--name-only", c, "HEAD").split() if p]
             hit = [p for p in later if any(gated([p], c)[:4]) or wants_multiplayer([p])]
             if hit:
                 print(f"tareplay landing --check: the note on {c[:8]} predates gated changes: "
                       f"{' '.join(sorted(hit))}")
                 return 1
-            print(f"tareplay landing --check: pass ({c[:8]})")
+            verdict = "pass" if "pass" in results else "met on the owner's word"
+            print(f"tareplay landing --check: {verdict} ({c[:8]})")
             return 0
     print("tareplay landing --check: no passing replay-roundtrip note in "
           f"{base}..HEAD; run tools/replay/tareplay.py landing")
@@ -6122,6 +6217,7 @@ def cmd_broad(args):
         args.dll = args.release
     out = out_dir(args)
     args.keep = True
+    args.keep_instances = False
     try:
         run = Run(names, args, out, fixes=fixes)
     except CouldNotRun as e:
@@ -6144,7 +6240,9 @@ def cmd_broad(args):
                    if f["line"] <= fn[1] <= f["end"]]
             if fns and not any(k in reached_fns for k in fns):
                 lines.append(f"UNCOVERED feature {f['name']} ({f['file']}:{f['line']}): none of "
-                             f"{' '.join(f['fixtures'])} reached it")
+                             f"{' '.join(f['fixtures'])} reached it"
+                             + (" (the two-player game is the landing's; this tier does not play it)"
+                                if tafeat.MULTIPLAYER in f["fixtures"] else ""))
     sites, changed, tables = set(), set(), None
     for name, fx in run.fx.items():
         Ts = fx["Ts"]
@@ -6269,6 +6367,7 @@ def cmd_forks(args):
     except (CouldNotRun, Failed) as e:
         say("forks:", str(e))
         status, why = 1 if isinstance(e, Failed) else 2, str(e)
+        w.keep = True
     finally:
         w.close()
     return ended_by_cap(w, "forks", status, why)
@@ -6319,6 +6418,7 @@ def cmd_rewind(args):
     except (CouldNotRun, Failed) as e:
         say("rewind:", str(e))
         status, why = 1 if isinstance(e, Failed) else 2, str(e)
+        w.keep = True
         w.collect(out / "failure", recordings=True)
         w.stop()
     finally:
@@ -6348,7 +6448,7 @@ def main(argv=None):
     r.add_argument("--stock-dll", help="the stock-limits build, for a fixture that names it")
     r.add_argument("--cover", action="store_true",
                    help="the coverage builds; each process writes its cover-<proc>.bin")
-    r.add_argument("--keep", action="store_true", help="keep the passing dumps")
+    r.add_argument("--keep", action="store_true", help="keep the passing dumps and every lane's instance")
     r.add_argument("--out", help="the run's folder")
     r.add_argument("--gdi", action="store_true",
                    help="every lane renders with GDI and the run takes no GPU token: the AI's test "
@@ -6370,7 +6470,7 @@ def main(argv=None):
     la.add_argument("--check", action="store_true",
                     help="exit 0 when a passing replay-roundtrip note covers HEAD")
     la.add_argument("-j", type=int, default=12, help="games at once (default 12)")
-    la.add_argument("--keep", action="store_true", help="keep the passing dumps")
+    la.add_argument("--keep", action="store_true", help="keep the passing dumps and every lane's instance")
     la.add_argument("--out", help="the run's folder")
     la.set_defaults(func=cmd_landing, dll=None, stock_dll=None)
     br = sub.add_parser("broad", help="the broad tier: every fixture, and what none exercised")
@@ -6386,7 +6486,7 @@ def main(argv=None):
                     help="the GameTime to take over at (default the entry's `at`, else T2)")
     tk.add_argument("-j", type=int, default=2, help="games at once (default 2)")
     tk.add_argument("--cover", action="store_true", help="the coverage builds")
-    tk.add_argument("--keep", action="store_true", help="keep the passing dumps")
+    tk.add_argument("--keep", action="store_true", help="keep the passing dumps and every lane's instance")
     tk.add_argument("--out", help="the run's folder")
     tk.set_defaults(func=cmd_takeover, dll=None, stock_dll=None)
     fk = sub.add_parser("forks", help="fork limit, LRU, shared prefixes, compaction and export")

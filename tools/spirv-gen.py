@@ -92,10 +92,13 @@ THE TRANSFORM, in full. Each item is mechanical and applies to every shader:
   6. FRAGMENT OUTPUTS take locations in declaration order, unless the source
      already gives one a `layout(location=)`.
   7. `gl_VertexID` / `gl_InstanceID` become `gl_VertexIndex` /
-     `gl_InstanceIndex`. `firstVertex` is 0 in every draw that reads
-     `gl_VertexID`, and `firstInstance` is 0 in the one draw whose shader reads
-     `gl_InstanceID` (the terrain, tagpu_vk_terr.c), so the two names mean the
-     same value there. The line draws (tagpu_vk_mark.c, tagpu_vk_fx.c) pass a
+     `gl_InstanceIndex`. `gl_VertexIndex` counts from the draw's `firstVertex`
+     as GL's `gl_VertexID` counts from `first`, so the two mean the same value
+     in every draw: the effects pass's event draws (tagpu_vk_fx.c) pass a
+     nonzero `firstVertex` and read the index as a place in the whole event
+     buffer. `firstInstance` is 0 in the one draw whose shader reads
+     `gl_InstanceID` (the terrain, tagpu_vk_terr.c), where GL's does not count
+     from it and Vulkan's does, so the two names mean the same value there. The line draws (tagpu_vk_mark.c, tagpu_vk_fx.c) pass a
      nonzero `firstInstance`, which only moves the fetch of their per-instance
      attributes; their shaders do not read `gl_InstanceID`, and one that did
      would be offset by it under Vulkan.
@@ -218,6 +221,13 @@ PROGRAMS = [
     ("fx",           "tagpu_fx::VS",            "tagpu_fx::FS"),
     # ...and the effects lines (lasers, lightning) the same way
     ("fx_line",      "tagpu_fx::LVS",           "tagpu_fx::LFS"),
+    # ...and the nano spray, computed from its emitter events (inc/tagpu_pevt.h)
+    ("fx_evt",       "tagpu_fx::NVS",           "tagpu_fx::NFS"),
+    # ...and their ordered editions, which read and write the pixel underneath inside the pixel
+    # interlock (tagpu_vk_fx.c, *The ALP blend*)
+    ("fx_o",         "tagpu_fx::VS",            "tagpu_fx::FSO"),
+    ("fx_line_o",    "tagpu_fx::LVS",           "tagpu_fx::LFSO"),
+    ("fx_evt_o",     "tagpu_fx::NVS",           "tagpu_fx::NFSO"),
     ("feat",         "tagpu_feat::VS",          "tagpu_feat::FS"),
     # tagpu_range.c (paired in tagpu_vk_range.c) -- the weapon range rings: the
     # union's discs and the rings' bands share one fragment stage; the sensor

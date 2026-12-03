@@ -85,7 +85,7 @@ something that does not touch the code it is named for.
 | `selbox-facings`, `selbox-slope` | frozen frames without pausing: still tanks, a 0-px floor within seconds, the same md5 across relaunches | the cursor sprite and, at zoom < 1, a stray animating feature |
 | `static-terrain` | terrain and the cast-shadow map: its two towers sit in opposite corners, so one caster is in view from either | the default sun elevation makes ground self-shadowing nearly invisible; `shadowsun=225,8` is the fixture for the map |
 | `feat-forest` | features; `tacli eye <i> 1400 1600` puts the map's one 3D wreck off screen with features still in view | a walking commander gives it a ~4 000 px cross-launch floor |
-| `nanoframe-ladder` | every build-state stage at once: solars at 5/25/50/75/95 %, a lab at 40 %, a Stumpy at 60 % | the units are created finished and then have `+0x104` written, so a mobile one never gets the engine's depth-plane bake and the golden source draws it textured; watch a real build (a commander placing a solar, a lab building a kbot) for the engine's mobile nanoframe |
+| `nanoframe-ladder` | every build-state stage at once: solars at 5/25/50/75/95 %, a lab at 40 %, a Stumpy at 60 % | the units are created finished and then have `+0x104` written, so a mobile one never gets the engine's depth-plane bake and GDI (`tagpu_gdi.on`) draws it textured; watch a real build (a commander placing a solar, a lab building a kbot) for the engine's mobile nanoframe |
 | `exit-sort` | the one scene that reproduces across **boots**: 0–1 px below y = 130 | the message band above it differs by ~5 200 px of random wording |
 | `fx-rockets` | effects that stay alive for minutes | `fx-lasers` burns out in tens of seconds: `fx: proj=0 … lines=0` means nothing to capture |
 | `pose-inventory`, `pose-inventory-sea` | 69 units in four clusters covering every pose class, all owned by player 0 so nothing fires; camera stops `tacli eye <i> 1716 806` (ground), `2716 806` (structures), `3616 806` (the extremes), `2216 1606` (air) | — |
@@ -255,6 +255,30 @@ capture time out; it never returns a stale file.
   **`terrown` is a play default**, so a defaults run already carries its hole and its saving; the
   A/B is `terrown.off`, and that costs the zoomed-out fog rather than the picture
   (`references/levers.md`, the play defaults).
+
+## Where a frame's time goes: the frame profiler
+
+`tagpu_prof.on`, **present at launch**, times every frame of the game thread and of the render
+thread, cut into spans (the tick's phases, the draw's sections, the render loop's stages), and
+writes one row a frame to `tagpu_prof_game.csv` and `tagpu_prof_render.csv` in the instance's
+`log\`. The lever is polled: removing it closes the files and re-creating it **overwrites** them, so copy
+a window's files out before starting the next;
+the game thread's phase marks need it at attach, and `scenario load --restart` relaunches, so it
+must be there before the load. `tools/profsum.py <csv>` prints the table: ms a frame, share,
+median, p99 and, for the game thread, ms a tick. **Read ms a tick** for the simulation: a frame
+runs up to five ticks.
+
+`tagpu_prof_sample.on` beside it adds samples of the game thread (`tagpu_prof_samples.bin`):
+`tools/profsample.py <samples> --csv <game csv>` says which call of the unit tick, the players
+phase or the particle walk the thread was inside, and in which function. `--dll <ddraw.dll>` names
+our own functions, from a DLL linked with symbols (`tools/runlock.py make -- -C tagpu/ddraw
+LDFLAGS='-Wl,--enable-stdcall-fixup -static -shared -Wl,--file-alignment,4096'`); keep the DLL
+that ran beside its samples.
+
+**Comparing two builds' tick times needs a quiet machine or one game.** Two runs see different
+battles and different loads. Alternate the two code paths every 64 ticks inside one game with a
+test-only switch and compare neighbouring blocks by the rows' GameTime tag, then remove the
+switch ([the profiler](../../../../research/notes/modules/profiler.md), *Measuring a change*).
 
 ## Movies
 
