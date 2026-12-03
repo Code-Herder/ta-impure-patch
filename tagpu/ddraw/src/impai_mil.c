@@ -4024,7 +4024,8 @@ static int starts_reached(MDEC* d, const MUNIT* u)
    and 11.8 with the three.
    RESIDUAL: a cell whose centre block the scout's class does not reach stays open and is no leg's goal; standing
    in a cell is taken for seeing it, which a cell wider than the scout's sight does not give; the way to a cell
-   is not chosen by the threat on it, and a scout in a FORM squad can be taken into a raid's pack first.
+   goes round the ground threat the seat knows (way_travel) and none it has not seen, and a scout in a FORM squad
+   can be taken into a raid's pack first.
    BOUND: the enemy rows once, IMPAI_SWEEP cells each with eight neighbours and one label read. */
 /* 1 when sweep cell c was looked at within IMPAI_EDGE_T: its stamp set, not past now (recorded data) */
 static int edge_known(const MDEC* d, int c)

@@ -118,7 +118,11 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
   never set it.
 - **What the destructor does instead.** BuildingBuild's event-2 cleanup (`0x402653..0x402723`)
   credits `unit+0xD4`, calls `0x41B8D0(builder, nanoframe)` and deals the unfinished nanoframe
-  `0x489BB0(builder, nanoframe, 30000, 9, 0)` (`0x402701`), then `0x48B090` and `0x41C150`; the
+  `0x489BB0(builder, nanoframe, 30000, 9, 0)` (`0x402701`), then `0x48B090` and `0x41C150`; its
+  event 8, a frame that died (`0x402726`), shows "Construction stopped" (`0x47F780(unit, 7, …)`,
+  `0x402736`), takes one from the order's count (`dec` of node `+0x3A` at `0x402740`), relabels the
+  build menu (`0x41C150`, `0x402743`) and returns 0 with the node kept, nothing credited
+  [DISASSEMBLED 2026-12-03]; the
   other four build handlers call `0x41C110`. The destructor itself starts COB `StopBuilding` on
   the owner when `order+0x42` has bit `0x400000` (`0x43A21E..0x43A25D`; `0x438590` sets the bit
   after starting `StartBuilding`, `0x4385F0` clears it) and broadcasts it (`0x43A258`). All of

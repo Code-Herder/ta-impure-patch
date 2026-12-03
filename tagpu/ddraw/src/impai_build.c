@@ -3257,7 +3257,9 @@ int impai_store_full(const IMPAI_DEC* d)
            (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
 }
 
-/* BUILD BEFORE RECLAIM's test (below); a NaN store fails the compare and reads as not paying */
+/* BUILD BEFORE RECLAIM (the plan's reclaim_store, impai.h): no reclaim starts while the metal store holds that
+   share of its storage or more -- a store that pays the next build is spent by building. A store with no maximum,
+   and a NaN store, which fails the compare, read as not paying */
 static int store_pays(const IMPAI_DEC* d)
 {
     return d->e.metal_max > 0.0f && d->e.metal >= d->in->plan->reclaim_store * d->e.metal_max;
