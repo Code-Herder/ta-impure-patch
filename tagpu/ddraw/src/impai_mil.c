@@ -198,19 +198,27 @@ typedef struct MDEC {
     float               raid_held;          /* THE LEAD's raid memory as this decision read it (lead): THE
                                                LEAD'S HOME FLOOR                                               */
     int                 graves_on;          /* THE RAID'S GRAVES close places this decision (graves_hold)     */
+    /* THE RAID'S WAY (way_field): the decision's one field, from cell way_src for type way_type, -1 none */
+    uint32_t*           way_cost;
+    int16_t*            way_from;
+    int16_t*            way_heap;
+    int16_t*            way_pos;
+    int                 way_src;
+    unsigned            way_type;
 } MDEC;
 
 #define ALIGN16(n)  (((n) + 15u) & ~(size_t)15u)
 #define GRID_CELLS  ((size_t)IMPAI_GRID_MAX * IMPAI_GRID_MAX)
 #define GRID_BYTES  (2 * ALIGN16(GRID_CELLS * sizeof(int16_t)) + 2 * ALIGN16(GRID_CELLS) + \
                      ALIGN16(IMPAI_ENEMY_MAX * sizeof(int16_t)))
+#define WAY_BYTES   (ALIGN16(GRID_CELLS * sizeof(uint32_t)) + 3 * ALIGN16(GRID_CELLS * sizeof(int16_t)))
 #define MAPS_BYTES  (IMPAI_THREATS * ALIGN16(GRID_CELLS * sizeof(uint32_t)) + ALIGN16(GRID_CELLS * sizeof(int32_t)) + \
                      ALIGN16(GRID_CELLS * sizeof(uint16_t)) + \
                      ALIGN16((IMPAI_GRID_MAX + 1) * (size_t)IMPAI_GRID_MAX * sizeof(int32_t)))
-_Static_assert(ALIGN16(sizeof(MDEC)) + GRID_BYTES + MAPS_BYTES <= IMPAI_MIL_SCRATCH_MAX,
+_Static_assert(ALIGN16(sizeof(MDEC)) + GRID_BYTES + WAY_BYTES + MAPS_BYTES <= IMPAI_MIL_SCRATCH_MAX,
                "a military decision's scratch fits IMPAI_MIL_SCRATCH_MAX");
 
-size_t impai_mil_scratch_bytes(void) { return ALIGN16(sizeof(MDEC)) + GRID_BYTES + MAPS_BYTES; }
+size_t impai_mil_scratch_bytes(void) { return ALIGN16(sizeof(MDEC)) + GRID_BYTES + WAY_BYTES + MAPS_BYTES; }
 
 int impai_mil_due(unsigned gametime, unsigned seat, unsigned look)
 {
@@ -235,6 +243,11 @@ static MDEC* carve(const IMPAI_MIL_IN* in)
     d->ownnear = p; p += ALIGN16(GRID_CELLS);
     d->ownidx = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
     d->cells = (int16_t*)p; p += ALIGN16(IMPAI_ENEMY_MAX * sizeof(int16_t));
+    d->way_cost = (uint32_t*)p; p += ALIGN16(GRID_CELLS * sizeof(uint32_t));
+    d->way_from = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
+    d->way_heap = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
+    d->way_pos = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
+    d->way_src = -1;
     for (k = 0; k < IMPAI_THREATS; k++) {
         d->maps.threat[k] = (uint32_t*)p;
         p += ALIGN16(GRID_CELLS * sizeof(uint32_t));
@@ -3288,6 +3301,179 @@ static uint32_t inside_px(int32_t ax, int32_t az, int32_t bx, int32_t bz, int32_
     return hi > lo ? (uint32_t)(hi - lo) : 0;
 }
 
+/* THE RAID'S WAY (the owner's O2, 2026-12-02: "it raided only in a straight line"): a raid goes round the enemy's
+   defence, not through it. The way is a least-cost path on the maps' 256-px cells (way_field, Dijkstra from the
+   pack's cell, 8 neighbours, a step 256 px straight and 362 px diagonal), a step into a cell holding ground threat
+   (the military's one threat map, mil_maps) costing WAY_THREAT_K times its length and a step into a cell whose
+   centre the unit's class does not reach (unit_reaches) WAY_OFF_K times, so a cell is never closed and every
+   target keeps a way. Of that path the raid reads two points:
+   - THE APPROACH (way_approach): the last cell clear of threat before the target, walking back from it -- where
+     the pack stands when it turns in, so THE RAID'S ESTIMATE counts the defence's fire on the walk from there;
+   - THE WAY POINT (way_point): the farthest cell of the path's clear start whose straight line from the pack
+     crosses no threat (impai_route_threat), where the pack is sent; with the next cell already in threat, the
+     target itself (the turn in).
+   WHY: the estimate walked the straight line from the pack to its target, so an extractor behind the tower line
+   was refused or the pack was sent through the towers. Against the owner's base (own-tools/ownerbase.py: 22
+   extractors off the line between the starts), the extractors off it killed by 20 min, six games each, went from
+   6.8 to 12.3 under RUSH and from 11.8 to 12.8 under BASE with the way for raids and scouts (MEASURED 2026-12-02,
+   runs/ownerbase-edge4-*, runs/ownerbase-way2-*). COARSE: a 256-px cell is threatened when its centre lies in a
+   reach, so a way can graze a reach; the engine paths between the points. BOUND: one field a source and type,
+   gw x gh cells each popped once from an indexed heap, eight relaxations a cell; a path walk at most gw x gh
+   steps. */
+#define WAY_THREAT_K 8          /* [hand-written] a step into threat costs this many times its length          */
+#define WAY_OFF_K    3          /* [hand-written] a step to a cell whose centre the class does not reach       */
+
+static int way_less(const MDEC* d, int a, int b)
+{
+    const uint32_t ca = d->way_cost[a], cb = d->way_cost[b];
+    return ca < cb || (ca == cb && a < b);
+}
+
+static void way_up(MDEC* d, int i)
+{
+    while (i > 0) {
+        const int p = (i - 1) / 2;
+        const int16_t c = d->way_heap[i];
+        if (!way_less(d, c, d->way_heap[p])) break;
+        d->way_heap[i] = d->way_heap[p];
+        d->way_pos[d->way_heap[i]] = (int16_t)i;
+        d->way_heap[p] = c;
+        d->way_pos[c] = (int16_t)p;
+        i = p;
+    }
+}
+
+static void way_down(MDEC* d, int i, int n)
+{
+    for (;;) {
+        const int l = 2 * i + 1, r = l + 1;
+        int m = i;
+        int16_t c;
+        if (l < n && way_less(d, d->way_heap[l], d->way_heap[m])) m = l;
+        if (r < n && way_less(d, d->way_heap[r], d->way_heap[m])) m = r;
+        if (m == i) return;
+        c = d->way_heap[i];
+        d->way_heap[i] = d->way_heap[m];
+        d->way_pos[d->way_heap[i]] = (int16_t)i;
+        d->way_heap[m] = c;
+        d->way_pos[c] = (int16_t)m;
+        i = m;
+    }
+}
+
+/* the maps' cell of (x, z) px, held to the grid */
+static int way_cell(const MDEC* d, int32_t x, int32_t z)
+{
+    int cx = x < 0 ? 0 : x / IMPAI_CELL_PX, cz = z < 0 ? 0 : z / IMPAI_CELL_PX;
+    if (cx >= d->maps.gw) cx = d->maps.gw - 1;
+    if (cz >= d->maps.gh) cz = d->maps.gh - 1;
+    return cz * d->maps.gw + cx;
+}
+
+static int32_t way_cx(const MDEC* d, int c) { return (c % d->maps.gw) * IMPAI_CELL_PX + IMPAI_CELL_PX / 2; }
+static int32_t way_cz(const MDEC* d, int c) { return (c / d->maps.gw) * IMPAI_CELL_PX + IMPAI_CELL_PX / 2; }
+static int way_hot(const MDEC* d, int c) { return d->maps.threat[IMPAI_THREAT_GROUND][c] > 0; }
+
+/* THE RAID'S WAY's field from (x, z) for a unit of `type`: 1 built or already the decision's, 0 with no maps */
+static int way_field(MDEC* d, unsigned type, int32_t x, int32_t z)
+{
+    static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, DZ[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+    int n, c, k, src, heap = 0;
+    if (!mil_maps(d) || d->maps.gw < 1 || d->maps.gh < 1) return 0;
+    src = way_cell(d, x, z);
+    if (d->way_src == src && d->way_type == type) return 1;
+    n = d->maps.gw * d->maps.gh;
+    for (c = 0; c < n; c++) {
+        d->way_cost[c] = UINT32_MAX;
+        d->way_from[c] = -1;
+        d->way_pos[c] = -1;
+    }
+    d->way_cost[src] = 0;
+    d->way_heap[heap] = (int16_t)src;
+    d->way_pos[src] = (int16_t)heap++;
+    while (heap) {
+        const int u = d->way_heap[0];
+        const int ux = u % d->maps.gw, uz = u / d->maps.gw;
+        d->way_pos[u] = -2;                                     /* settled */
+        if (--heap) {
+            d->way_heap[0] = d->way_heap[heap];
+            d->way_pos[d->way_heap[0]] = 0;
+            way_down(d, 0, heap);
+        }
+        for (k = 0; k < 8; k++) {
+            const int vx = ux + DX[k], vz = uz + DZ[k];
+            int v;
+            uint32_t step, cost;
+            if (vx < 0 || vz < 0 || vx >= d->maps.gw || vz >= d->maps.gh) continue;
+            v = vz * d->maps.gw + vx;
+            if (d->way_pos[v] == -2) continue;
+            step = k < 4 ? 256u : 362u;
+            if (way_hot(d, v)) step *= WAY_THREAT_K;
+            if (!unit_reaches(d, type, x, z, way_cx(d, v), way_cz(d, v))) step *= WAY_OFF_K;
+            cost = d->way_cost[u] + step;
+            if (cost >= d->way_cost[v]) continue;
+            d->way_cost[v] = cost;
+            d->way_from[v] = (int16_t)u;
+            if (d->way_pos[v] < 0) {
+                d->way_heap[heap] = (int16_t)v;
+                d->way_pos[v] = (int16_t)heap++;
+            }
+            way_up(d, d->way_pos[v]);
+        }
+    }
+    d->way_src = src;
+    d->way_type = type;
+    return 1;
+}
+
+/* THE APPROACH to (tx, tz) on the decision's field (way_field first): the centre of the last cell clear of threat on
+   the path before the target's cell, the target's own cell when it is clear, into (*ax, *az): 1; 0 when every cell
+   back to the source's is in threat, which leaves the point unchanged */
+static int way_approach(const MDEC* d, int32_t tx, int32_t tz, int32_t* ax, int32_t* az)
+{
+    int c = way_cell(d, tx, tz), steps = d->maps.gw * d->maps.gh;
+    for (; c >= 0 && steps-- > 0; c = d->way_from[c])
+        if (!way_hot(d, c)) {
+            *ax = way_cx(d, c);
+            *az = way_cz(d, c);
+            if (c == way_cell(d, tx, tz)) {
+                *ax = tx;
+                *az = tz;
+            }
+            return 1;
+        }
+    return 0;
+}
+
+/* THE WAY POINT for a pack of `type` at (x, z) going to (tx, tz): into (*wx, *wz) the farthest cell of the path's
+   clear start the pack sees a clear straight line to, the target itself when that is the target's own cell or when
+   the path's first step is in threat; with no field, the target */
+static void way_point(MDEC* d, unsigned type, int32_t x, int32_t z, int32_t tx, int32_t tz, int32_t* wx, int32_t* wz)
+{
+    const int src = way_cell(d, x, z), dst = way_cell(d, tx, tz);
+    int c, first_hot = -1, steps;
+    *wx = tx;
+    *wz = tz;
+    if (src == dst || !way_field(d, type, x, z) || d->way_cost[dst] == UINT32_MAX) return;
+    /* the hot cell nearest the source on the path: the clear start ends before it */
+    for (c = dst, steps = d->maps.gw * d->maps.gh; c != src && c >= 0 && steps-- > 0; c = d->way_from[c])
+        if (way_hot(d, c)) first_hot = c;
+    for (c = first_hot >= 0 ? d->way_from[first_hot] : dst, steps = d->maps.gw * d->maps.gh;
+         c != src && c >= 0 && steps-- > 0; c = d->way_from[c]) {
+        const int32_t px = c == dst ? tx : way_cx(d, c), pz = c == dst ? tz : way_cz(d, c);
+        if (!impai_route_threat(&d->maps, x, z, px, pz)) {
+            *wx = px;
+            *wz = pz;
+            return;
+        }
+        if (d->way_from[c] == src) {            /* the first step: no straight line clear, go to it all the same */
+            *wx = px;
+            *wz = pz;
+            return;
+        }
+    }
+}
+
 /* THE RAID'S ESTIMATE (the owner's R6, with R3 and R5, 2026-11-24): can pack p kill the target at (tx, tz), of type
    tt, before the target's defence kills the pack? From the fight content (impai_fight_rate: damage a tick, its hit
    chance included; IMPAI_FTYPE.hp), in ticks:
@@ -3298,15 +3484,16 @@ static uint32_t inside_px(int32_t ax, int32_t az, int32_t bx, int32_t bz, int32_
      GONE), which is the owner's R5 -- whose reach on the members covers the target, and each armed enemy mobile seen
      now within RAID_NEAR_PX of it; each deals its mean rate over the members' types;
    - the exposure: a mobile fires through the kill; a structure through the walk inside its reach on the straight
-     line from the pack's centroid to its firing point (the target less the pack's longest range) at the slowest
+     line from THE APPROACH (THE RAID'S WAY: where the pack's way turns in; the pack's centroid with no clear cell)
+     to its firing point (the target less the pack's longest range) at the slowest
      member's speed, and through the kill when that point lies in its reach.
    GO when the defence's damage over its exposure stays below the members' summed health: one extractor killed is
    worth the whole pack, raids being sacrificial. COARSE: every defender fires from the walk's first tick, no member's
-   death lowers the pack's rate, and the engine's path bends where the line does not. No fight content: go. BOUND:
+   death lowers the pack's rate, and the walk in is a straight line. No fight content: go. BOUND:
    the picture's enemies once, a rate call a member each. */
 #define RAID_NEAR_PX 640        /* [hand-written] an armed mobile within this of a target defends it              */
 
-static int raid_estimate(const MDEC* d, const RPACK* p, int32_t tx, int32_t tz, uint16_t tt)
+static int raid_estimate(MDEC* d, const RPACK* p, int32_t tx, int32_t tz, uint16_t tt)
 {
     const IMPAI_FCONTENT* fc = d->in->fc;
     float kill = 0.0f, dmg = 0.0f, rate;
@@ -3316,6 +3503,7 @@ static int raid_estimate(const MDEC* d, const RPACK* p, int32_t tx, int32_t tz, 
     if (!fc || !p->n) return 1;
     px = (int32_t)(p->sx / p->n);
     pz = (int32_t)(p->sz / p->n);
+    if (way_field(d, d->army[p->k[0]].type, px, pz)) way_approach(d, tx, tz, &px, &pz);    /* THE RAID'S WAY */
     if (tt != WQ_NONE && fc_type(d, tt) && fc->t[tt].hp) {
         float sum = 0.0f;
         for (j = 0; j < p->n; j++)
@@ -3513,7 +3701,7 @@ static int raid_pick(MDEC* d, int s, const RPACK* p, uint16_t type, int32_t ux, 
    (raid_closed) and that THE RAID'S ESTIMATE lets the pack
    take, else with none such the nearest it reaches; ties to the lower candidate, no keep. Into *t: 1, or 0 with none.
    BOUND: an estimate only on a candidate nearer than the best let so far */
-static int raid_dive(const MDEC* d, const RPACK* p, uint16_t type, int32_t ux, int32_t uz, RTARGET* t)
+static int raid_dive(MDEC* d, const RPACK* p, uint16_t type, int32_t ux, int32_t uz, RTARGET* t)
 {
     const int n = spots_known(d);
     const int32_t px = p->n ? (int32_t)(p->sx / p->n) : ux, pz = p->n ? (int32_t)(p->sz / p->n) : uz;
@@ -5626,6 +5814,24 @@ static void travel(MDEC* d, int s, int32_t x, int32_t z)
     }
 }
 
+/* A RAID or a land SCOUT squad's members on THE RAID'S WAY to its point (way_point); a RAID goes to the point
+   itself once it pushes or dives (THE HELD TARGET and THE DIVE: the turn in is made). WHY THE SCOUT: its goals lie
+   on the enemy base's edge (THE BASE'S EDGE), and the straight line there crossed the towers -- 5 to 8 of 6 to 9
+   FAVs lost a game against the owner's base (MEASURED 2026-12-02, runs/ownerbase-way1-*). */
+static void way_travel(MDEC* d, int s)
+{
+    const IMPAI_SQUAD* q = &d->st->sq[s];
+    const int32_t tx = q->tx * 32 + 16, tz = q->tz * 32 + 16;
+    int32_t wx = tx, wz = tz;
+    int k;
+    for (k = 0; k < d->narmy && d->army[k].sq != s; k++) {}
+    if (k < d->narmy &&
+        (q->task == IMPAI_SQ_SCOUT ||
+         (!(q->flags & RAID_DIVE) && dist(d->sq[s].x, d->sq[s].z, tx, tz) > (uint32_t)d->sq[s].range + RAID_PUSH_PX)))
+        way_point(d, d->army[k].type, d->sq[s].x, d->sq[s].z, tx, tz, &wx, &wz);
+    travel(d, s, wx, wz);
+}
+
 /* A STOP of army unit `slot`, standing at (x, z) px: the engine's Stop replaces its list and ends at once, leaving
    one Standby and the unit where it stands (engine/ui.md, Stop's handler 0x401C20: MEASURED 2026-10-27, an ARMCK
    held to 0.1 world units for 15 s). None for a unit that holds no task -- no order, a head the engine drops
@@ -5815,6 +6021,8 @@ static void orders(MDEC* d)
                 }
             }
             if (q->task == IMPAI_SQ_FORM || q->task == IMPAI_SQ_RETREAT || d->sq[s].held) travel_home(d, s);
+            else if (q->task == IMPAI_SQ_RAID || (q->task == IMPAI_SQ_SCOUT && q->layer == TASIM_LAYER_LAND))
+                way_travel(d, s);
             else if (q->task != IMPAI_SQ_FREE) travel(d, s, q->tx * 32 + 16, q->tz * 32 + 16);
         }
         if (d->roots > roots) d->acts--;

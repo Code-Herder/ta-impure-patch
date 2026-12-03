@@ -68,7 +68,7 @@ typedef struct IMPAI_MIL_OUT {
    the economy's 7 seat (mod 15) whatever the two looks: THE TWO NEVER SHARE A TICK, so a turn's cost is the
    larger of the two, not their sum, and ten seats spread over the fifteen phases as the economy's do. */
 int    impai_mil_due(unsigned gametime, unsigned seat, unsigned look);
-#define IMPAI_MIL_SCRATCH_MAX (768u * 1024u)
+#define IMPAI_MIL_SCRATCH_MAX (1024u * 1024u)
 size_t impai_mil_scratch_bytes(void);
 /* One military decision (impai_mil.c, the comment over it): 0, or -1 when the input is refused (a table short
    of the world, the scratch short), with nothing written. */
