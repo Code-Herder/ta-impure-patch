@@ -22,12 +22,17 @@ static int unarmed(const TASIM_ROLE_OUT* r)
 
 /* THE CATEGORY, the first that holds: a commander (the def's commander tag); an extractor or a geothermal
    plant (WQ_DEF.kind, the snap's own rule); a factory (a standing builder); a constructor (a mobile builder
-   that works); a metal maker (a building with makesmetal that uses energy); an energy building (a building
-   with no weapon and no makesmetal whose gain is above 0); anything else. THE GAIN is net of the type's own
-   upkeep, energymake less energyuse (a negative energyuse, a solar collector's, is a gain), plus its wind and
-   tide: a sensor's make only offsets its use -- retail's ARMRAD makes 5 and uses 5, ARMSONAR 9 and 9 (MEASURED
-   2026-11-15, `native.py defs`, def +0x1C2 and +0x1C6) --, so it is no energy building, and the sensors' rule
-   (impai_econ.c, THE SENSORS) finds it in category OTHER. */
+   that works); a metal maker (a building with makesmetal whose gain is not above 0: it costs energy, or none);
+   an energy building (a building with no weapon whose gain is above 0, makesmetal or not); anything else.
+   THE GAIN is net of the type's own upkeep, energymake less energyuse (a negative energyuse, a solar
+   collector's, is a gain), plus its wind and tide: a sensor's make only offsets its use -- retail's ARMRAD makes
+   5 and uses 5, ARMSONAR 9 and 9 (MEASURED 2026-11-15, `native.py defs`, def +0x1C2 and +0x1C6) --, so it is no
+   energy building, and the sensors' rule (impai_econ.c, THE SENSORS) finds it in category OTHER.
+   BY THE NET FLOWS, NOT THE KEYS: a building that makes metal and energy both is the energy building its net
+   gain says, its metal counted beside (IMPAI_TINFO.mgain): Escalation's Forge and Vault make 500 energy and 10
+   metal and use none, its underwater Resource Powerplant 100 and 1. Its Resource Generator makes 200 energy,
+   uses 200 and makes 2 metal: a maker whose energy cost is 0 (THE PAYBACK ranks it, impai_econ.c). By the keys
+   alone the first three were OTHER, built by no rule, and the generator a maker of 2 metal for 200 energy. */
 static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT* r, float egain)
 {
     const uint32_t rf = r ? r->flags : 0;
@@ -36,8 +41,8 @@ static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT*
     if (d->kind == WQ_KIND_GEO) return IMPAI_C_GEO;
     if (rf & TASIM_RF_FACTORY) return IMPAI_C_FACTORY;
     if (r && r->role == TASIM_ROLE_BUILDER && (rf & TASIM_RF_MOBILE) && d->workertime > 0) return IMPAI_C_CONS;
-    if (e->building && e->makesmetal > 0 && e->energyuse > 0) return IMPAI_C_MAKER;
-    if (e->building && unarmed(r) && e->makesmetal == 0 && egain > 0) return IMPAI_C_ENERGY;
+    if (e->building && e->makesmetal > 0 && !(egain > 0)) return IMPAI_C_MAKER;
+    if (e->building && unarmed(r) && egain > 0) return IMPAI_C_ENERGY;
     return IMPAI_C_OTHER;
 }
 
@@ -104,7 +109,7 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
                              ((d.flags & WQ_DF_ONOFF) ? IMPAI_TF_ONOFF : 0) |
                              ((d.flags & WQ_DF_RECLAIMER) ? IMPAI_TF_RECLAIM : 0));
         o->mclass = d.mclass;
-        o->egain = o->cat == IMPAI_C_MAKER ? e.energyuse : egain;
+        o->egain = o->cat == IMPAI_C_MAKER ? (egain < 0.0f ? -egain : 0.0f) : egain;
         o->mgain = o->cat == IMPAI_C_MEX ? e.extracts : e.metalmake + (float)e.makesmetal;
         o->value = e.cost_m + e.cost_e / (float)TASIM_ROLES_R;
         o->workertime = d.workertime;

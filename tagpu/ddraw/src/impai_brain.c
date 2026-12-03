@@ -471,6 +471,7 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
     }
     if (cat == IMPAI_C_CONS && (unsigned)type < WQ_TYPES_MAX)
         (u->finished ? d->cons_done : d->cons_frame)[type >> 5] |= 1u << (type & 31);
+    if ((cat == IMPAI_C_CONS || cat == IMPAI_C_COMMANDER) && t->ctech > d->cons_top) d->cons_top = t->ctech;
     /* THE COMMANDER'S WINDOW. While safe_until holds (impai_com_safe: after now, and no later than the window's
        length past it) the military has moved the commander out of a fight it would lose (impai_mil.c, THE
        FLIGHT), and while com_until marks it (impai_com_marked) an
@@ -573,7 +574,10 @@ static void census_unit(IMPAI_DEC* d, const WQ_UNIT* u)
                 int32_t c;
                 if (q->action != d->act_queue || q->type >= in->nti || q->count <= 0) continue;
                 c = q->count > IMPAI_QCOUNT_HELD ? IMPAI_QCOUNT_HELD : q->count;
-                if (in->ti[q->type].cat == IMPAI_C_CONS) d->gov_c += c;
+                if (in->ti[q->type].cat == IMPAI_C_CONS) {
+                    d->gov_c += c;
+                    if (in->ti[q->type].ctech > d->cons_top) d->cons_top = in->ti[q->type].ctech;
+                }
                 else if (in->ti[q->type].klass < IMPAI_KS) {
                     d->gov_a += c;
                     d->kspent[in->ti[q->type].klass] += in->ti[q->type].value * (float)c;

@@ -286,6 +286,10 @@ typedef struct IMPAI_DEC {
        factory's walk at most 8 nodes of at most IMPAI_QCOUNT_HELD units each, so gov_c and gov_a stay below
        1 500 x 2 041 < 2^31. surplus and hold (THE HOLD): impai_brain.c, hold_read. */
     int32_t       gov_c, gov_a;
+    /* THE ADVANCED BUILDER (impai_econ.c, gov_cons): the highest build tech (IMPAI_TINFO.ctech) among the seat's
+       commander and constructors, finished, framed and in its factories' count nodes, and those this decision
+       queued; 0 none */
+    uint8_t       cons_top;
     float         surplus_m;    /* the metal committed past the unit each factory makes: the busy factories'
                                    queued units at the census (impai_brain.c, THE QUEUED METAL) and this
                                    decision's surplus orders past their first (impai_econ.c, THE FIVE,
@@ -326,6 +330,12 @@ typedef struct IMPAI_DEC {
     IMPAI_RECT    bbox;
     /* the economy: the plan's ratio (impai_brain_decide)                                               */
     float         e_per_m;
+    /* THE SEAT'S BEST ENERGY (impai_econ.c, seat_energy), read for the want e_best_want (e_best_read): the least
+       payback among the energy buildings the seat's finished builders' menus offer and its type, and the
+       quickest of them (THE FIT)                                                                            */
+    float         e_best_pay, e_best_want;
+    uint16_t      e_best_type, e_quick;
+    int           e_best_read;
     /* THE PLANTS' FORECAST (impai_brain.c, economy): the metal a pass the seat's plants draw making their army
        non-stop, all of them (frames included); the next level-1 plant's draw (impai_econ.c, impai_econ_plant_draws);
        what its finished constructors asked in the last pass; the income the next plant needs (all three); 1 while

@@ -241,7 +241,7 @@ enum { IMPAI_C_NONE, IMPAI_C_MEX, IMPAI_C_GEO, IMPAI_C_ENERGY, IMPAI_C_MAKER, IM
 typedef struct IMPAI_TINFO {
     uint8_t  cat, tech, flags, mclass;  /* IMPAI_C_*, the classifier's tech level, IMPAI_TF_*, WQ_DEF.mclass  */
     float    egain;     /* energymake - energyuse + windgenerator x the wind's mean + tidalgenerator x the tide
-                           (impai_tinfo.c, THE GAIN); for a maker, its energyuse: what it costs                 */
+                           (impai_tinfo.c, THE GAIN); for a maker, the gain negated: what it costs, 0 or more */
     float    mgain;     /* metalmake + makesmetal; for an extractor, extractsmetal                              */
     float    value;     /* metal + energy / TASIM_ROLES_R                                                       */
     uint16_t workertime;
