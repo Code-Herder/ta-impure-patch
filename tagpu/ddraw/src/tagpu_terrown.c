@@ -323,8 +323,8 @@ void tagpu_terrown_flush(unsigned int frame_counter)
 
    LoadTNTFile 0x429660(path), stdcall `ret 4`, one caller (0x483633 in LoadMap 0x483610, on the
    LOADER thread), reads the whole .tnt into one MEM_Alloc block (0x42969E, tagged with the path)
-   in ten sequential reads 0x4BB7C0, writing the loading byte main+0x38D70 = 9, 18, ..., 90
-   after each (0x4296C5), and returns it; LoadMap frees it at 0x483BA6 [DISASSEMBLED]. LoadMap
+   in ten sequential reads 0x4BB7C0 of size/10, writing the loading byte main+0x38D70 = 9, 18,
+   ..., 90 after each (0x4296C5), then one of the remainder (0x4296DB), and returns it; LoadMap frees it at 0x483BA6 [DISASSEMBLED]. LoadMap
    then allocates the tile set, count * 1024 + 8 (0x483B5A/0x483B63), and copies every tile into
    it (0x483B9C/0x483BA4) -- a map's tiles, up to 64 MB, held twice during the load and once
    for the level, in a 2 GB process whose own draw of them reaches no screen on this backend.
@@ -357,7 +357,9 @@ void tagpu_terrown_flush(unsigned int frame_counter)
    - our own readers, which take the pixels from the spool (tagpu_terr.c).
 
    A FALLBACK PUBLISHES NO SPOOL, so the spool the terrain pass sees is this map's or none:
-   tnt_load publishes on every call, NULL when the map's tiles stay the engine's. */
+   tnt_load publishes on every call, NULL when the map's tiles stay the engine's. A fallback
+   after some tiles were read has moved the loading bar, and the stock function starts it again
+   from 9: the bar steps back once, here and on the peers the load-progress packet tells. */
 
 #define LOADTNT_VA    0x00429660u      /* stdcall(path), ret 4 */
 #define TNT_HDR       0x40u            /* v1's header ends at +0x40, v2's at +0x30 */
@@ -367,6 +369,24 @@ static const unsigned char LOADTNT_STOLEN[8] = {
     0x51, 0x53, 0x55, 0x56,             /* push ecx; push ebx; push ebp; push esi */
     0x8B, 0x74, 0x24, 0x14,             /* mov esi,[esp+0x14]                     */
 };
+/* THE READERS THE BLOCK IS SHAPED FOR. What tnt_load hands back is safe only for the code that
+   reads it as retail 3.1 does: LoadMap's call and header reads (0x483633..0x483784), its tile-set
+   build (0x483B5A..0x483BA6, after the map-feature join tagpu_packet_pub.c lands at 0x483B53),
+   and the minimap build's early-out on the picture (0x46684F..0x466859), which is what keeps it
+   off the set's missing pixels. An image that differs in any of them -- a patched exe, a mod's
+   own image -- keeps its tiles in the engine. Each range's FNV-1a over the pristine exe's bytes,
+   DISASSEMBLED and hashed 2026-12-03. */
+static const struct { unsigned va, len, fnv; } TNT_READERS[] = {
+    { 0x00483633u, 0x151u, 0x629F80DAu },
+    { 0x00483B5Au, 0x04Cu, 0x98CE7A72u },
+    { 0x0046684Fu, 0x00Au, 0xADF62CEAu },
+};
+static unsigned fnv1a(const unsigned char* p, unsigned n)
+{
+    unsigned h = 0x811C9DC5u;
+    while (n--) h = (h ^ *p++) * 0x01000193u;
+    return h;
+}
 typedef void* (__stdcall *tnt_load_fn)(const char*);
 /* the file layer as 0x429660 calls it (stdcall; tagpu_resource.c names the `ret` sizes) */
 typedef void* (__stdcall *eng_open_fn)(const char*);          /* 0x4BB5B0: handle or NULL */
@@ -488,6 +508,7 @@ static void* __stdcall tnt_load(const char* path)
     tagpu_tilespool_publish(spool);
     _snprintf(b, sizeof b, "terrown: %u tiles (%u KB) held outside the process; LoadMap reads "
                            "%u KB of %s", count, tiles >> 10, (size - tiles) >> 10, path);
+    b[sizeof b - 1] = 0;                /* msvcrt's _snprintf leaves a cut line unterminated */
     flog(b);
     return buf;
 
@@ -502,6 +523,7 @@ stock:
 void tagpu_terrown_tiles_init(void)
 {
     unsigned char* tr;
+    int i;
     if (g_config.gdi) return;
     if (!tagpu_patches_terrain_window_armed()) {
         flog("terrown: the map's tiles stay in the engine -- the terrain window bound 0x484057 "
@@ -511,6 +533,18 @@ void tagpu_terrown_tiles_init(void)
     if (memcmp((const void*)(size_t)LOADTNT_VA, LOADTNT_STOLEN, sizeof LOADTNT_STOLEN) != 0) {
         flog("terrown: the map's tiles stay in the engine -- engine bytes differ at 0x429660");
         return;
+    }
+    for (i = 0; i < (int)(sizeof TNT_READERS / sizeof TNT_READERS[0]); i++) {
+        if (fnv1a((const unsigned char*)(size_t)TNT_READERS[i].va, TNT_READERS[i].len) !=
+            TNT_READERS[i].fnv) {
+            char b[160];
+            _snprintf(b, sizeof b, "terrown: the map's tiles stay in the engine -- engine bytes "
+                      "differ in 0x%06X..0x%06X", TNT_READERS[i].va,
+                      TNT_READERS[i].va + TNT_READERS[i].len);
+            b[sizeof b - 1] = 0;
+            flog(b);
+            return;
+        }
     }
     tr = tagpu_detour_stub();
     if (!tr) {

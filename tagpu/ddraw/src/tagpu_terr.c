@@ -913,12 +913,19 @@ static int ensure_atlas(const char* ta, unsigned level)
        whatever the block held before. */
     bytes = set_block_bytes(set);
     if (bytes < 8 || (unsigned)count > (bytes - 8) / TILE_BYTES) return 0;
-    /* A SET OF NO TILES IS A MAP WHOSE TILES ARE THE SPOOL'S: LoadTNTFile was
-       replaced (tagpu_terrown.c, THE TILE SPOOL) and published this map's spool
-       before LoadMap made the set, or published none -- a map whose tiles stay
-       the engine's never has a set of no tiles unless its file counts none, and
-       then no spool stands. Every tile index this atlas reads is then under the
-       spool's own count, and every read is of the spool's own section. */
+    /* A SET OF NO TILES IS A MAP WHOSE TILES ARE THE SPOOL'S, and the spool is
+       that map's or none, by two orderings. LoadTNTFile was replaced
+       (tagpu_terrown.c, THE TILE SPOOL): it publishes this map's spool, or none,
+       on the loader thread before LoadMap stores the set's pointer (0x483B68),
+       and this thread reads the pointer before it takes the spool. And the
+       previous map's set is freed (0x483E5C) and its pointer cleared (0x483ECA)
+       by the level teardown, which the reclaim fence keeps out of this pass, so
+       no pass sees an old set while a new spool stands. The residual is the
+       fence's own: a pass past its timeout can pair an old set with the next
+       map's spool for one layout (cross-thread-engine-reads.md §2 Hole 1); its
+       reads are still of the spool it holds. Every tile index this atlas reads is
+       under the spool's own count, and every read is of the spool's own section,
+       whatever the pairing. */
     if (count == 0) {
         if (!s_spoolRow || !spool_current(&sp, &spSerial)) return 0;
         count = tagpu_tilespool_count(sp);

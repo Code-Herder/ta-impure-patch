@@ -10,8 +10,9 @@
 
    THE STORE is an unnamed section backed by the paging file (CreateFileMapping on
    INVALID_HANDLE_VALUE): committed memory the system holds, mapped into this process only
-   through the short-lived views `tagpu_tilespool_write` and `tagpu_tilespool_read` open and
-   close inside one call. No file on disk carries it, and the system frees it with its last handle.
+   through short-lived views -- the write views `tagpu_tilespool_map_write` opens and the loader
+   closes with `tagpu_tilespool_unmap` a megabyte later, and the read views
+   `tagpu_tilespool_read` opens and closes inside one call. No file on disk carries it, and the system frees it with its last handle.
 
    THE LIFETIME IS A COUNT under one lock. The loader thread makes a spool and publishes it; the
    render thread takes a reference to the published one and reads it for as long as it holds

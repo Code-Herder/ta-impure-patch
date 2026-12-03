@@ -769,8 +769,12 @@ SPOOL*; [engine/map](engine/map.html), *The map file*): the file is read through
 layer in stock's order, its tiles go to a section backed by the paging file
 (`tagpu_tilespool.c`), and LoadMap is handed the rest with a count of 0, so its tile set is 8
 bytes and the file's block 1.2 MB where stock's were 66.6 MB and 67.8 MB on Wild Hunt. The
-section is mapped into the process only as a view of the tiles being read, inside one call, so the
-map's tiles cost the 2 GB address space nothing between reads. `ensure_atlas` takes a set of no
+section is mapped into the process only as a view of the tiles being read, so the map's tiles
+cost the 2 GB address space nothing between reads. MEASURED 2026-12-03 on the reference setup,
+6P Wild Hunt in the TA Zero setup, 20 s after the atlas filled, two runs each: on Windows the
+game's virtual size is 1,339 MB against 1,402 MB with the engine holding its tiles, and its
+private bytes 899 MB against 962 MB -- the tile set's 63 MB. On Wine the low 2 GB is no measure
+of it: one build's two runs mapped 1,311 MB and 1,803 MB. `ensure_atlas` takes a set of no
 tiles as the spool's map: it lays the atlas out for the spool's own count, copies the oracle's
 16 samples out of it, and holds a reference to it until another layout; `terr_band` reads each
 atlas row's tiles, consecutive in the spool, in one read into a 256 KB row buffer carved from the
@@ -780,9 +784,16 @@ read is under the spool's count, and every read is of a view of the spool's own 
 against its size before it is opened. The lifetime: the spool is reference-counted under one SRW
 lock — the loader's publish holds one reference, the render thread's atlas another, and a newer
 publish frees an old spool only when nobody holds it, so a band cut mid-load of the next map reads
-the old one to the end. **The spool is always this map's or none**: the replacement publishes on
-every call, NULL when a map's tiles stay the engine's, and a set of no tiles with no spool draws
-nothing. The engine's own readers of a set of no tiles are closed by construction: the stock
+the old one to the end. **The spool is this map's or none, by two orderings**: the replacement
+publishes on every call (NULL when a map's tiles stay the engine's), on the loader thread, before
+LoadMap stores the set's pointer (`0x483B68`), and the render thread reads that pointer before it
+takes the spool; and the level teardown frees the previous set (`0x483E5C`) and clears its pointer
+(`0x483ECA`) inside the reclaim fence, so no pass sees an old set while a new spool stands. The
+residual is the fence's own: a pass past its timeout can pair an old set with the next map's spool
+for one layout ([cross-thread engine reads](cross-thread-engine-reads.html) §2, Hole 1), its reads
+still bounded by the spool it holds. A set of no tiles with no spool draws nothing. The engine also
+reads only the code it was shaped for: the replacement installs only when LoadMap's header reads,
+its tile-set build and the minimap build's early-out hash to their retail bytes. The engine's own readers of a set of no tiles are closed by construction: the stock
 terrain body is reached only through the `0x484057` stub, which draws a set of no tiles itself
 (the replacement is installed only when that stub is, decided at attach), and the minimap build
 `0x466780` reads tiles only for a map without its picture, which the replacement refuses. A map

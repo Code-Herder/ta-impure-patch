@@ -684,8 +684,10 @@ is drawn.
 `0x429660(path)`, `stdcall`, `ret 4` at `0x4296F4`; prologue `51 53 55 56 8B 74 24 14` (`push
 ecx; push ebx; push ebp; push esi; mov esi,[esp+0x14]`), 8 position-independent bytes ending on the
 instruction boundary `0x429668`, no branch into `0x429661..0x429667`. **One caller**, `0x483633` in LoadMap `0x483610`, on the LOADER thread;
-no dword in the image is `0x429660`. The path is the string `0x4356C0(1)` returns,
-`Maps\<name>.TNT` with the language folder's precedence. It opens the file with `0x4BB5B0`
+no dword in the image is `0x429660`. The path is the string `0x4356C0(1)` returns: slot 1 of a table of `0x100`-byte strings at
+`ecx+0x104` (`0x4356C8`), or NULL when that slot is empty (`0x4356DC..0x4356E0`) [DISASSEMBLED];
+that the slot holds `Maps\<name>.TNT` is MEASURED from the spool's log line (`Maps\6P Wild
+Hunt.TNT`), and what writes it is not mapped. A NULL path fails the open like any other. It opens the file with `0x4BB5B0`
 (a NULL goes to the fatal report `0x4B6290` with the path, `0x429676`), sizes it with
 `0x4BBD00`, takes `MEM_Alloc 0x4D83B0(path, size)` (`0x42969E`, no NULL test), reads it in ten
 sequential reads `0x4BB7C0` of `size/10` and one for the remainder, **writing the loading byte
@@ -718,8 +720,9 @@ a NULL picture faults there. Without the flag `0x483936` stores 0. The only othe
 teardown `0x483DD0` (`0x483E0B`).
 
 **On a Vulkan launch Impure replaces the function** (`tagpu_terrown.c`, *THE TILE SPOOL*; the
-[hook map](../modules/hook-map.html)), when the terrain window bound at `0x484057` is installed,
-decided at attach. It reads the file through the same file layer in the same order, but the tile
+[hook map](../modules/hook-map.html)), when the terrain window bound at `0x484057` is installed
+and the code that reads its block hashes to its retail bytes (FNV-1a of `0x483633..0x483784`,
+`0x483B5A..0x483BA6` and `0x46684F..0x466859`), decided at attach. It reads the file through the same file layer in the same order, but the tile
 range `[+0x14, +0x14 + count·1024)` goes to a paging-file section of ours (`tagpu_tilespool.c`)
 and the block holds the rest of the file, its header rewritten: every offset past the tiles moved
 down by their size and the count `+0x18` set to 0. LoadMap then allocates a set of 8 bytes with
@@ -731,7 +734,8 @@ tiles:** the stock terrain body, never (the bound above); the minimap build `0x4
 it reads tiles only when `main+0x1426B` is NULL (`0x46684F..0x466857`), and with the flag set the
 level either has a picture or has faulted at `0x4B8A8B` before the build runs ([ui](ui.html)). MEASURED 2026-12-03 on the reference setup (Wine): 6P Wild Hunt
 65,029 tiles spooled and a 1,212 KB block where stock's was 66,241 KB; Canal Crossing 3,466
-tiles and 1,316 KB.
+tiles and 1,316 KB. The same on Windows (native, the TA Zero setup): Wild Hunt's 65,029 tiles
+spooled and the atlas filled from the spool.
 
 ### The wreck pool, and a feature paid for and left standing
 
