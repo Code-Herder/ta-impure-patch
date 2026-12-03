@@ -1629,14 +1629,18 @@ int impai_patch_open_to(IMPAI_DEC* d, unsigned mclass, int label, const IMPAI_ME
    enemies' bases (held_bases: their known structures, else the starts that can hold one) as from the anchor; 1, the
    seat's half: at least as many; 2, past it -- the steps counted with the armies left out, so ground held only by
    the seat's army standing forward is past the half, not the rear. 0 unjudged, off the grid, or with no anchor.
-   spot_pick takes the best patch of the lowest band that has one: a builder fills the rear before the half, and
-   the half before what lies past it, which it still takes once the safer ground is built. WHY: the held ground
+   spot_pick takes the patch of the lowest band that has one -- by its size and distance, or with a walk the nearest
+   within it (THE BUILDER AFIELD's, THE STARVED SEAT's) --: a builder fills the rear before the half, and the half
+   before what lies past it, which it still takes once the safer ground is built. WHY THE WALK TOO: a constructor
+   afield took the nearest patch nearer it than the anchor, so one that had built forward went on to the next patch
+   forward; with the bands on the size and distance pick alone the seats still started forward extractors while 20
+   to 40 patches on their own side of Painted Desert stood free (MEASURED 2026-12-02, runs/engine-rear1). WHY: the held ground
    counts the army as the seat's strength, so with the army pushed forward the builders took the patches nearest
    them up to the enemy's base; in 12 rush v base games the seats built 0-28 extractors nearer the enemy's start
-   than their own, 211 of 922, 140 of them lost; with the bands 129 of 840, 95 lost (MEASURED 2026-12-02,
-   runs/engine-r10, runs/engine-rear1). THE COST, within the runs' noise: BASE's extractors alive at GameTime 27 000
-   were 16.3 against 20.4 (17.7 in an earlier run without the bands, runs/engine-r9); two bands (past the half only)
-   and a soft form (a patch past the half counted 1 536 px farther) measured the same, 15.5 and 16.7. */
+   than their own, 211 of 922, 140 of them lost; with the bands on both picks 90 of 891, 49 lost, BASE's
+   extractors alive at GameTime 18 000 and 27 000 14.3 and 19.3 against 13.2 and 20.4, RUSH's 8.8 and 12.0 against
+   9.3 and 15.0, rush v base 8 : 4 ahead against 5 : 7 (MEASURED 2026-12-02, runs/engine-r10, runs/engine-rear4).
+   RESIDUAL: the forward extractors left are mostly far from the enemy's known base, on the far flank. */
 static int rear_band(const IMPAI_DEC* d, int px, int pz)
 {
     const int64_t gx = impai_cell_of_px(px), gz = impai_cell_of_px(pz);
@@ -1665,7 +1669,7 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
         const SNAP_PATCH* p = &in->spots[i];
         const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
         uint32_t dist;
-        int t, band = 0;
+        int t, band;
         if (!p->cells || !patch_free(d, p)) continue;
         if (range >= 0 && impai_dist_px(apos, px, pz) > (uint32_t)range) continue;
         if (held && !patch_held(d, px, pz)) continue;
@@ -1676,19 +1680,19 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
         }
         if (!reachable(d, b, p) || threatened(d, px, pz)) continue;
         dist = impai_dist_px(b->pos, px, pz);
-        if (walk >= 0) {
-            if (dist > (uint32_t)walk) continue;
-            if (best && (dist > best_d || (dist == best_d && (p->az > best->az ||
-                                                              (p->az == best->az && p->ax >= best->ax)))))
-                continue;
-        } else if (best && (band = rear_band(d, px, pz)) >= best_band) {
-            const uint64_t mine = (uint64_t)p->cells * (4096u + (uint64_t)best_d);
-            const uint64_t theirs = (uint64_t)best->cells * (4096u + (uint64_t)dist);
-            if (band > best_band ||
-                mine < theirs || (mine == theirs && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
-                continue;
-        } else if (!best) {
-            band = rear_band(d, px, pz);
+        if (walk >= 0 && dist > (uint32_t)walk) continue;
+        band = rear_band(d, px, pz);
+        if (best && band > best_band) continue;
+        if (best && band == best_band) {
+            if (walk >= 0) {
+                if (dist > best_d || (dist == best_d && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
+                    continue;
+            } else {
+                const uint64_t mine = (uint64_t)p->cells * (4096u + (uint64_t)best_d);
+                const uint64_t theirs = (uint64_t)best->cells * (4096u + (uint64_t)dist);
+                if (mine < theirs || (mine == theirs && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
+                    continue;
+            }
         }
         if (route_threatened(d, b, px, pz) || (commander && cmd_refused(d, b, px, pz))) continue;
         best = p;
