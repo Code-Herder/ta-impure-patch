@@ -3260,7 +3260,7 @@ int impai_store_full(const IMPAI_DEC* d)
 /* BUILD BEFORE RECLAIM's test (below); a NaN store fails the compare and reads as not paying */
 static int store_pays(const IMPAI_DEC* d)
 {
-    return d->e.metal_max > 0.0f && d->e.metal >= IMPAI_RECLAIM_STORE * d->e.metal_max;
+    return d->e.metal_max > 0.0f && d->e.metal >= d->in->plan->reclaim_store * d->e.metal_max;
 }
 
 /* THE COMMANDER'S RECLAIM REACH: a feature within comm_r of the anchor and of the commander; or, past comm_r of

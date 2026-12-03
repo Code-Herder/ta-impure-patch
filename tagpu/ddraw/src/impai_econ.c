@@ -2529,7 +2529,7 @@ static int rung_starved_mex(IMPAI_DEC* d, IMPAI_ASK* a)
     return starved(d) && !impai_metal_map(d) && choose_mex_seat(d, d->menu, a->n, &mx) && impai_build_spot(d, a->b, &mx);
 }
 
-/* THE BUILDER AFIELD: a constructor standing past IMPAI_AFIELD_PX of the anchor takes the nearest free patch that
+/* THE BUILDER AFIELD: a constructor standing past the plan's afield_px of the anchor takes the nearest free patch that
    lies nearer to it than the anchor does, before the rows that place a building at the base -- the stall's
    energy, the plant, the sensor, the anti-air, the ladder's energy -- while the commander is listed outside the
    military's window to take those. WHY: a builder takes the first row with an order for it wherever it stands, and
@@ -2554,7 +2554,7 @@ static int afield(const IMPAI_DEC* d, const IMPAI_UNITREF* b, uint32_t* home)
 {
     const IMPAI_BRAIN* st = d->in->st;
     *home = impai_dist_px(b->pos, st->ax * 16 + 8, st->az * 16 + 8);
-    return IMPAI_AFIELD_PX > 0 && d->in->ti[b->type].cat != IMPAI_C_COMMANDER && *home > IMPAI_AFIELD_PX;
+    return d->in->plan->afield_px > 0 && d->in->ti[b->type].cat != IMPAI_C_COMMANDER && *home > d->in->plan->afield_px;
 }
 
 static int rung_afield_mex(IMPAI_DEC* d, IMPAI_ASK* a)
@@ -2566,7 +2566,7 @@ static int rung_afield_mex(IMPAI_DEC* d, IMPAI_ASK* a)
            impai_build_spot_near(d, a->b, &mx, home < INT32_MAX ? (int)home : INT32_MAX);
 }
 
-/* THE BASE'S PATCH COMES BACK FIRST: once the seat has a plant, a free patch within IMPAI_NEAR_MEX_R of the anchor
+/* THE BASE'S PATCH COMES BACK FIRST: once the seat has a plant, a free patch within the plan's near_mex_r of the anchor
    -- held, unthreatened, by every test of the extractor's own row -- is the builder's order ahead of the plant,
    the defence and the store's assist. WHY: the base's extractors are the seat's longest-lived (median life 6 100-
    7 500 ticks within 750 px of the start against 3 600 past 3 000) and the most often lost (58 % of a rusher's
@@ -2578,8 +2578,8 @@ static int rung_near_mex(IMPAI_DEC* d, IMPAI_ASK* a)
 {
     IMPAI_MEX mx;
     int y;
-    if (IMPAI_NEAR_MEX_R <= 0 || !d->in->st->opened || impai_metal_map(d) || !choose_mex_seat(d, d->menu, a->n, &mx)) return 0;
-    d->spot_near = IMPAI_NEAR_MEX_R;
+    if (!d->in->plan->near_mex_r || !d->in->st->opened || impai_metal_map(d) || !choose_mex_seat(d, d->menu, a->n, &mx)) return 0;
+    d->spot_near = d->in->plan->near_mex_r;
     y = impai_build_spot(d, a->b, &mx);
     d->spot_near = 0;
     return y;
@@ -3263,9 +3263,9 @@ void impai_econ_assign(IMPAI_DEC* d)
             d->assigned++;
     }
     /* THE BASE'S PATCH TAKES A BUILDER: as the starved seat's extractor does, outside a stall, for a patch within
-       IMPAI_NEAR_MEX_R of the anchor alone -- a builder on its way to another build whose frame has not begun
+       near_mex_r of the anchor alone -- a builder on its way to another build whose frame has not begun
        (impai_job_leavable). TERMINATION: a builder on an extractor is never asked and each order claims its patch. */
-    for (i = 0; IMPAI_NEAR_MEX_TAKE > 0 && IMPAI_NEAR_MEX_R > 0 && in->st->opened && !impai_metal_map(d) &&
+    for (i = 0; IMPAI_NEAR_MEX_TAKE > 0 && in->plan->near_mex_r > 0 && in->st->opened && !impai_metal_map(d) &&
                 i < d->njobbed && d->assigned + keep < in->plan->assign_max && d->roots + keep < d->root_cap;
          i++) {
         const IMPAI_UNITREF* b = &d->jobbed[i];
@@ -3278,7 +3278,7 @@ void impai_econ_assign(IMPAI_DEC* d)
             continue;
         n = d->q->ops->build_options(d->q, b->type, d->menu, WQ_TYPES_MAX);
         if (n <= 0 || !choose_mex(d, d->menu, n, &mx)) continue;
-        d->spot_near = IMPAI_NEAR_MEX_R;
+        d->spot_near = d->in->plan->near_mex_r;
         if (impai_build_spot(d, b, &mx)) d->assigned++;
         d->spot_near = 0;
     }

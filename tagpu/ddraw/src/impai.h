@@ -676,6 +676,18 @@ typedef struct IMPAI_PLAN {
                                    plants' non-stop draw ahead of the extractor; 0 the row is not asked      */
     uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
                                    takes its ring order from (impai_build.c, THE BACK OF THE BASE); 0 none     */
+    uint16_t hold_fac_pm;       /* THE FACTORIES' HOLD's line, thousandths of the metal storage (impai_brain.c,
+                                   hold_read); at stall_pm or above the factories' hold is the hold itself   */
+    float    reclaim_store;     /* BUILD BEFORE RECLAIM (impai_build.c, THE RECLAIM): the share of its storage
+                                   the metal store holds at which no reclaim starts [the owner's rule; the
+                                   line hand-written]; above 1 the rule never holds                          */
+    float    plant_store_t;     /* passes (game seconds) THE PLANTS' FORECAST spreads the metal store over
+                                   (impai_brain.c, THE STORE PAYS TOO); 0 the store is not counted           */
+    uint16_t near_mex_r;        /* THE BASE'S PATCH COMES BACK FIRST (impai_econ.c): px from the anchor within
+                                   which a free patch is a builder's first order; 0 no rule                  */
+    uint16_t afield_px;         /* px from the anchor past which a constructor is afield (impai_econ.c, THE
+                                   BUILDER AFIELD); 0 never. The plans' base_r, the base box's reach
+                                   [hand-written]                                                            */
 } IMPAI_PLAN;
 #define IMPAI_SENSORS 16        /* the buildings with a sensor a decision places for its coverage test     */
 extern const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES];

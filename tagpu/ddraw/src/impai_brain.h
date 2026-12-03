@@ -12,10 +12,6 @@
    without an order buys its cheapest army type (impai_econ.c, THE GOVERNOR), the same share as the maker's energy
    rule (impai_econ.c, assign) [hand-written: the bar's to move] */
 #define SURPLUS_FRAC 0.8f
-/* THE FACTORIES' HOLD's line, thousandths of the metal storage (impai_brain.c, hold_read) */
-#ifndef IMPAI_HOLD_FAC_PM
-#define IMPAI_HOLD_FAC_PM 50
-#endif
 #define IMPAI_MAKERS_MAX 64     /* the makers a census lists for THE MAKERS (impai_econ.c)                   */
 
 /* an economy building's category: what THE HOLD still builds and helps (impai_brain.c, economy). A macro, so the
@@ -97,11 +93,6 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_STORE_FULL 0.9f        /* a full store: NO RECLAIM ON A FULL STORE (impai_build.c, THE RECLAIM)
                                         at either store this full [the owner's rule], and THE ENERGY TERM
                                         held by an energy store this full (impai_brain.c, economy)           */
-#ifndef IMPAI_RECLAIM_STORE
-#define IMPAI_RECLAIM_STORE 0.35f    /* BUILD BEFORE RECLAIM (impai_build.c, THE RECLAIM): the share of its storage
-                                        the metal store holds at which no reclaim starts [the owner's rule; the
-                                        line hand-written]                                                    */
-#endif
 #define IMPAI_OPEN_E_MAX   6         /* energy buildings, counted and ordered, that meet THE OPENING'S DRAW
                                         whatever the income (impai_econ.c): its bound [hand-written]          */
 #define IMPAI_OPEN_WAIT_T  900       /* ticks past open_t THE OPENING WAITS FOR ITS STORE at most
@@ -128,10 +119,6 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_ASSIST_STORE 0.35f     /* the share of its storage the metal store holds at which THE COMMANDER
                                         SPENDS THE STORE (impai_econ.c) [hand-written]                        */
 #endif
-#ifndef IMPAI_PLANT_STORE_T
-#define IMPAI_PLANT_STORE_T 120.0f   /* passes (game seconds) THE PLANTS' FORECAST spreads the metal store over
-                                        (impai_brain.c, THE STORE PAYS TOO)                                   */
-#endif
 #ifndef IMPAI_PLANT_ECO_T
 #define IMPAI_PLANT_ECO_T 1800       /* ticks THE BUILDERS' ASK is smoothed over (impai_brain.c, THE PLANTS'
                                         FORECAST): 60 passes, two to three of a builder's jobs with their walks
@@ -150,10 +137,6 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
                                         x 64 games): at 20 the base seat's extractors over GameTime 6 000-18 000
                                         rose by 0.05-0.45, at 200 by 0.67-1.10 and its metal made by 6-15 %    */
 #endif
-#ifndef IMPAI_NEAR_MEX_R
-#define IMPAI_NEAR_MEX_R 1024        /* THE BASE'S PATCH COMES BACK FIRST (impai_econ.c): px from the anchor within
-                                        which a free patch is a builder's first order; 0 no rule */
-#endif
 #ifndef IMPAI_NEAR_MEX_TAKE
 #define IMPAI_NEAR_MEX_TAKE 1        /* THE BASE'S PATCH TAKES A BUILDER (impai_econ.c): 1 from a build whose frame
                                         has not begun, 0 idle builders only */
@@ -161,11 +144,6 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #ifndef IMPAI_STARVE_LEAVE
 #define IMPAI_STARVE_LEAVE 1         /* THE STARVED SEAT TAKES ITS BUILDERS (impai_econ.c): 0 none, 1 from a
                                         build not begun, 2 from a frame too, but for a plant's                */
-#endif
-#ifndef IMPAI_AFIELD_PX
-#define IMPAI_AFIELD_PX 1536         /* px from the anchor past which a constructor is afield (impai_econ.c, THE
-                                        BUILDER AFIELD); 0: never. The plans' base_r, the base box's reach
-                                        [hand-written] */
 #endif
 #ifndef IMPAI_STALL_CALL
 #define IMPAI_STALL_CALL 1           /* THE STALL'S CALL (impai_econ.c): 0 never, 1 the commander leaves a build

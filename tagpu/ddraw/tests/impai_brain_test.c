@@ -23,6 +23,30 @@
 #include "impai_mil.h"
 #include "impai_react.h"
 
+/* THE CHECKS' ROW: the plan a check plays unless it moves a field of a copy. It is BASE's row with the rules a
+   style switches by a field of its own switched off (row_init), so a check plays the one rule it is about and the
+   styles' tuning moves no expected value; a check of such a rule switches it on in a copy, or plays the shipped
+   row (the rush's raids). The shipped rows' own bounds are check_plan's, which also plays each of them whole
+   through an economy game. GAP: THE BUILDER AFIELD, THE HOME STOCK, THE HOME RESERVE, THE RAID'S GRAVES and THE
+   PLANTS' ENERGY have no check of their own here; they run in check_plan's games and in the simulator's. */
+static IMPAI_PLAN s_row;
+static void row_init(void)
+{
+    s_row = IMPAI_PLANS[IMPAI_STYLE_BASE];
+    s_row.army_per_cons = 2;            /* THE ARMY'S SHARE as the governor's checks count it */
+    s_row.rush_first = 0;               /* THE HOME STOCK */
+    s_row.prod_stock = 0;
+    s_row.prod_min = s_row.prod_max = 0;    /* THE PACK: the raids are raid_min's */
+    s_row.prod_home = 0;                /* THE HOME RESERVE, THE WAVE'S HOME GUARD */
+    s_row.raid_graves = 0;
+    s_row.plants_energy = 0;            /* THE PLANTS' ENERGY */
+    s_row.near_mex_r = 0;               /* THE BASE'S PATCH COMES BACK FIRST */
+    s_row.afield_px = 0;                /* THE BUILDER AFIELD */
+    s_row.hold_fac_pm = s_row.stall_pm; /* THE FACTORIES' HOLD is the hold */
+    s_row.reclaim_store = 2.0f;         /* BUILD BEFORE RECLAIM never holds */
+    s_row.plant_store_t = 0.0f;         /* THE STORE PAYS TOO: the forecast reads the income alone */
+}
+
 #define FW_W     128                    /* cells of 16 px                                                      */
 #define FW_H     128
 #define FW_SLOTS 2560                  /* past the military's army and enemy lists, so a case can fill both  */
@@ -888,7 +912,7 @@ static uint16_t s_labels[(FW_W / 2) * (FW_H / 2)];
 static IMPAI_REACH s_reach;
 /* the plan the decisions play, the one row unless a check moves a field of a copy, the persona they carry it out
    by, Hard's unless a check says otherwise, and the military the economy reads (NULL: none, as at A1) */
-static const IMPAI_PLAN* s_plan = &IMPAI_PLAN_ROW;
+static const IMPAI_PLAN* s_plan = &s_row;
 static const IMPAI_PERSONA* s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
 static const IMPAI_MIL* s_milp;
 static const IMPAI_VIEW* s_viewp;       /* the seat's knowledge the decisions read, NULL none */
@@ -1353,8 +1377,8 @@ static void check_tinfo_hits(void)
 
 /* THE GROUND REACH (impai_maps.c, impai_threat_from_roles): a Samson's missile -- slot 0 NOTAIR, no toairweapon,
    range 600, reload 75 ticks, burst 1, 40 by default and 90 on aircraft -- hits the ground at 40 / 75 x 480 = 256
-   over 600 px while its role figures give it no ground damage or range and 90 / 75 x 480 = 576 in the air; the
-   same weapon a toairweapon hits nothing on the ground; a commandfire slot adds nothing; a 180-px laser beside the
+   over 600 px, which its role figures carry too (the bad-target category orders a slot's targets and refuses
+   none), and 90 / 75 x 480 = 576 in the air; the same weapon a toairweapon hits nothing on the ground; a commandfire slot adds nothing; a 180-px laser beside the
    missile leaves the reach the missile's 600. For three types with no anti-air slot -- a laser, a ballistic cannon
    of burst 3, both -- the reach is the role's ground figures, exactly. A Samson row's ground layer reaches a cell
    centre 496 px off and not one 701 px off. */
@@ -1412,7 +1436,7 @@ static void check_threat_reach(void)
             CHECK(t[1].hit_range == 600 && t[1].hit_ground == 256 + 160, "the laser beside the missile: %u over %u",
                   t[1].hit_ground, t[1].hit_range);
         else
-            CHECK(t[1].hit_ground == 256 && t[1].hit_range == 600 && t[1].dps_ground == 0 && t[1].range == 0 &&
+            CHECK(t[1].hit_ground == 256 && t[1].hit_range == 600 && t[1].dps_ground == 256 && t[1].range == 600 &&
                       t[1].dps_air == 576,
                   "the NOTAIR missile hits the ground, case %d", c);
     }
@@ -2354,21 +2378,23 @@ static void check_ring_cut(void)
     s_plan = lv0;
 }
 
-/* THE WIDEST RING STARTS OVER (impai_build.c): reach_world's commander and constructor in an energy stall, the
-   commander's reach 64 px so that it leaves every ring site and tests none. (a) The shared ring at its widest and
-   the constructor under its far record, which every site of ring 8 lies past: the stall rung's walk exhausts the
-   widest ring with no site tested and the growth goes back to 0, so the energy rung's walk after it in the same
-   decision is ring 0's, where a site lies within the constructor's reach and takes the wind generator at the
-   first site test. (b) No record, four site tests a decision and the wind generator refused everywhere: the cut
-   walk exhausts the widest ring and orders nothing; with the refusal lifted the next decision's walk builds at
-   ring 0. (c) Refused everywhere from the base, nine exhausted walks visit each ring once and end where they
-   began. */
+/* THE WIDEST RING STARTS OVER and THE CUT RING GOES ON (impai_build.c): reach_world's commander and constructor in
+   an energy stall, the commander's reach 64 px so that it leaves every ring site and tests none. (a) The shared
+   ring at its widest and the constructor under its far record, which every site of ring 8 lies past: the stall
+   rung's walk exhausts the widest ring with no site tested and the growth goes back to 0, so the energy rung's
+   walk after it in the same decision is ring 0's, where a site lies within the constructor's reach and takes the
+   wind generator at the first site test. (b) No record, four site tests a decision and the wind generator refused
+   everywhere: the cut walk leaves the widest ring as it is and keeps the wind generator's cursor at its four
+   tests; each walk after it goes on from the cursor, and the walk that reaches the ring's end puts the growth
+   back to 0 and frees the cursor, within ceil(sites / 4) walks; with the refusal lifted the next decision's walk
+   builds at ring 0. (c) Refused everywhere from the base, the cut walks visit the nine rings in their order,
+   each until its end, and end where they began. */
 static void check_ring_widest(void)
 {
     const IMPAI_PLAN* lv0 = s_plan;
     IMPAI_PLAN lv = *s_plan;
     IMPAI_BRAIN_OUT out;
-    int k, all, n, c;
+    int k, all, n, c, rings, walks;
     lv.comm_r = 64;
     s_plan = &lv;
     for (c = 0; c < 2; c++) {
@@ -2386,11 +2412,29 @@ static void check_ring_widest(void)
         }
         CHECK(decide(&out) == 0, "decide");
         n = builds_within(0, 2, 0xFFFFFFFFu, &all);
-        printf("widest ring, %s: ring_grow=%u builds=%d site tests=%u\n", what, s_st.ring_grow, n, out.sites);
-        CHECK(s_st.ring_grow == 0 && n == !c && out.sites == (c ? 4u : 1u),
-              "the widest ring exhausted puts the shared growth back to 0: %u, %d builds, %u tests", s_st.ring_grow, n,
-              out.sites);
-        if (c) {
+        printf("widest ring, %s: ring_grow=%u builds=%d site tests=%u cursor %u at %u\n", what, s_st.ring_grow, n,
+               out.sites, s_st.ring_cur[0].type, s_st.ring_cur[0].from);
+        if (!c)
+            CHECK(s_st.ring_grow == 0 && n == 1 && out.sites == 1u,
+                  "the widest ring exhausted puts the shared growth back to 0: %u, %d builds, %u tests",
+                  s_st.ring_grow, n, out.sites);
+        else {
+            CHECK(s_st.ring_grow == 8 && n == 0 && out.sites == 4u && s_st.ring_cur[0].type == T_WIND &&
+                      s_st.ring_cur[0].from == 4,
+                  "a cut walk leaves the widest ring and keeps its cursor: %u, %d builds, %u tests, %u at %u",
+                  s_st.ring_grow, n, out.sites, s_st.ring_cur[0].type, s_st.ring_cur[0].from);
+            for (walks = 1; s_st.ring_grow == 8 && walks < PLACE_MAX_SITES / 4 + 1; walks++) {
+                const unsigned at = s_st.ring_cur[0].from;
+                s_w.gametime += 15;
+                CHECK(decide(&out) == 0, "decide");
+                CHECK(s_st.ring_grow == 0 || s_st.ring_cur[0].from == at + 4u,
+                      "the walk goes on from the cursor: %u after %u", s_st.ring_cur[0].from, at);
+            }
+            printf("widest ring, %s: the ring's end at walk %d, ring_grow=%u cursor %u\n", what, walks,
+                   s_st.ring_grow, s_st.ring_cur[0].type);
+            CHECK(s_st.ring_grow == 0 && !s_st.ring_cur[0].type && !builds_within(0, 2, 0xFFFFFFFFu, &all),
+                  "the walk at the ring's end puts the growth back to 0 and frees the cursor: %u, %u, walk %d",
+                  s_st.ring_grow, s_st.ring_cur[0].type, walks);
             s_w.refuse_type = 0;
             s_w.gametime += 15;
             from = s_w.nlog;
@@ -2411,13 +2455,18 @@ static void check_ring_widest(void)
     lv.site_tests = 4;
     reach_world(1);
     s_w.refuse_type = T_WIND;
-    for (k = 0; k < 9; k++) {
+    for (k = rings = 0; rings < 9 && k < 9 * (PLACE_MAX_SITES / 4 + 1); k++) {
+        const unsigned was = s_st.ring_grow;
         CHECK(decide(&out) == 0, "decide");
         s_w.gametime += 15;
+        if (s_st.ring_grow == was) continue;
+        rings++;
         printf("widest ring, every site refused from the base: decision %d ring_grow=%u\n", k, s_st.ring_grow);
-        CHECK(s_st.ring_grow == (k + 1) % 9, "nine exhausted walks visit each ring once: %u at decision %d",
-              s_st.ring_grow, k);
+        CHECK(s_st.ring_grow == (was + 1) % 9, "the cut walks take the rings in their order: %u after %u at decision %d",
+              s_st.ring_grow, was, k);
     }
+    CHECK(rings == 9 && s_st.ring_grow == 0, "the walks visit each ring once and end where they began: %d rings, %u",
+          rings, s_st.ring_grow);
     s_w.refuse_type = 0;
     s_plan = lv0;
 }
@@ -3027,7 +3076,7 @@ static void helps_world(int fcx, int fcz, int building)
 {
     FUNIT* f;
     int x, z;
-    s_hplan = IMPAI_PLAN_ROW;
+    s_hplan = s_row;
     s_hplan.comm_r = 64;
     s_plan = &s_hplan;
     reach_world(1);
@@ -3072,7 +3121,7 @@ static void helps_case(const char* name, int fcx, int fcz, int building, float m
     IMPAI_BRAIN_OUT out;
     helps_world(fcx, fcz, building);
     helps_decide(name, metal, &out, action, target, chelps);
-    s_plan = &IMPAI_PLAN_ROW;
+    s_plan = &s_row;
 }
 
 /* The commander helps the factory's frame within comm_r with mode 8, and the constructor helps it too; a
@@ -3145,7 +3194,7 @@ static void check_hold_release(void)
            s_job[2].target == WQ_NONE ? -1 : (int)s_job[2].target);
     CHECK(out.released == 0 && s_job[1].kind == IMPAI_JOB_ASSIST && s_job[1].target == 5,
           "the hold releases a helper on the solar's frame");
-    s_plan = &IMPAI_PLAN_ROW;
+    s_plan = &s_row;
 }
 
 /* THE RELEASE UNDER A BUDGET (impai_econ.c): the release's world, both helpers on the factory's work at 500 stored;
@@ -3186,7 +3235,7 @@ static void check_hold_release_budget(void)
     }
     s_xp = NULL;
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
-    s_plan = &IMPAI_PLAN_ROW;
+    s_plan = &s_row;
     CHECK(roots_ok && released == 2 && s_job[1].kind != IMPAI_JOB_ASSIST && s_job[2].kind != IMPAI_JOB_ASSIST,
           "one command a decision releases both helpers in two decisions: released %d", released);
 
@@ -3234,7 +3283,7 @@ static void check_hold_release_budget(void)
         }
         s_xp = NULL;
         s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
-        s_plan = &IMPAI_PLAN_ROW;
+        s_plan = &s_row;
         printf("the release before the %s: released %d, switched %d, yard %d\n", k ? "yard" : "makers", released,
                switched, yarded);
         CHECK(roots_ok && released == 2 && !switched && !yarded,
@@ -3265,7 +3314,7 @@ static void check_hold_release_budget(void)
     helps_decide("the release before an economy helper, at 100", 100.0f, &out, &action, &target, &chelps);
     s_xp = NULL;
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
-    s_plan = &IMPAI_PLAN_ROW;
+    s_plan = &s_row;
     printf("the release before an economy helper: roots %u released %u, jobs %u %u %u\n", out.roots, out.released,
            s_job[1].kind, s_job[2].kind, s_job[7].kind);
     CHECK(s_job[2].kind == IMPAI_JOB_ASSIST && s_job[2].target == 5, "the first constructor helps the solar's frame");
@@ -4022,7 +4071,7 @@ static void check_cmd_safe_orders(void)
         s_w.econ[0].metal = 500.0f;
         CHECK(decide(&out) == 0, "decide");
         s_viewp = NULL;
-        s_plan = &IMPAI_PLAN_ROW;
+        s_plan = &s_row;
         for (k = 0, target = -1; k < s_w.nlog; k++)
             if (s_w.log[k].c.unit == 1 && s_w.log[k].c.action == A_HELPBUILD) target = s_w.log[k].c.target;
         printf("commander's safe distance, the assist, %s: helps %d\n", seen ? "the turret seen" : "none seen",
@@ -4102,9 +4151,20 @@ static void check_reclaim_economy(void)
     s_nspots = NPATCH;
     unit_add(&s_w, 4, T_MEX, 10, 45, 1);
     unit_add(&s_w, 5, T_MEX, 52, 10, 1);
+    s_w.econ[0].metal = 250.0f;             /* short by its income, above the stall's line: not starved */
     a = feat_add(22, 22, 2, 2, 100);
     CHECK(decide(&out) == 0, "decide");
     CHECK(reclaimed_by(1) == a && !unit_mex_orders(1), "a rich rock beside the commander waits for an extractor: "
+          "feature %d, %d extractors", reclaimed_by(1), unit_mex_orders(1));
+    /* THE STARVED SEAT'S EXTRACTOR COMES FIRST (impai_econ.c): the same with the store at 50 of 1 000 */
+    reclaim_world(1);
+    s_spots = PATCHES;
+    s_nspots = NPATCH;
+    unit_add(&s_w, 4, T_MEX, 10, 45, 1);
+    unit_add(&s_w, 5, T_MEX, 52, 10, 1);
+    feat_add(22, 22, 2, 2, 100);
+    CHECK(decide(&out) == 0, "decide");
+    CHECK(reclaimed_by(1) < 0 && unit_mex_orders(1) == 1, "starved, the extractor comes before the rich rock: "
           "feature %d, %d extractors", reclaimed_by(1), unit_mex_orders(1));
 
     reclaim_world(1);
@@ -4287,6 +4347,22 @@ static void check_harvest(void)
                           "%s: the constructor goes for it", NAME[k]);
         if (k == 3) CHECK(reclaim_orders(0) == 0 && s_job[2].kind != IMPAI_JOB_RECLAIM_GO && s_st.nfmem == 0,
                           "%s: no reclaim", NAME[k]);
+    }
+    /* BUILD BEFORE RECLAIM (impai_build.c, store_pays) at the shipped rows' share of the store: the first case's
+       world, the store just under the share and at it */
+    for (k = 0; k < 2; k++) {
+        const IMPAI_PLAN* lv0 = s_plan;
+        IMPAI_PLAN lv = *s_plan;
+        lv.reclaim_store = IMPAI_PLANS[IMPAI_STYLE_BASE].reclaim_store;
+        harvest_world(0);
+        s_w.econ[0].metal = lv.reclaim_store * s_w.econ[0].metal_max + (k ? 0.0f : -10.0f);
+        s_plan = &lv;
+        CHECK(decide(&out) == 0, "decide");
+        s_plan = lv0;
+        printf("harvest, the store %s the row's share (%.0f of %.0f): reclaims %d\n", k ? "at" : "under",
+               s_w.econ[0].metal, s_w.econ[0].metal_max, reclaim_orders(0));
+        CHECK(k ? reclaim_orders(0) == 0 : reclaim_orders(0) == 1,
+              "build before reclaim, the store %s the share: %d reclaims", k ? "at" : "under", reclaim_orders(0));
     }
 }
 
@@ -6193,7 +6269,7 @@ static void check_mex_ground(void)
     CHECK(e.mex_first == E_MEX && !e.wet, "the land extractor first and no water type on the dry map: %d, %d",
           e.mex_first, e.wet);
     CHECK(!e.failed, "no site or snap refused: %d", e.failed);
-    CHECK(e.n[E_MEX] >= IMPAI_PLAN_ROW.open_mex, "the extractors reach open_mex: %d", e.n[E_MEX]);
+    CHECK(e.n[E_MEX] >= s_row.open_mex, "the extractors reach open_mex: %d", e.n[E_MEX]);
     /* B. A wet patch 30 deep: the water type there, the land type at the dry patch beside the constructor */
     mex_ground_world(30, NULL, 0);
     CHECK(decide(&out) == 0, "decide");
@@ -6258,14 +6334,14 @@ static void check_mex_ground(void)
     CHECK(t == E_MEX, "the most metal per value: type %d", t);
 }
 
-/* THE PLAN (impai_brain.c, IMPAI_PLAN_ROW): the economy game with a military, at Hard's persona, must be A1b's
+/* THE PLAN (impai_brain.c, IMPAI_PLANS; s_row, THE CHECKS' ROW): the economy game with a military, at Hard's persona, must be A1b's
    game exactly -- the plan's economy is A1b's row -- and A1b's bar is judged there; and the row's own rules: the
    governor's, the pressure outliving the longest gap between two military decisions any persona may have (150
    ticks), the ground defences', and the factories' reserve within half the decision's commands (THE SPLIT). */
 static void check_plan(void)
 {
     static IMPAI_MIL mil;
-    const IMPAI_PLAN* p = &IMPAI_PLAN_ROW;
+    const IMPAI_PLAN* p = &IMPAI_PLANS[IMPAI_STYLE_BASE];
     EGAME_END ref, e;
     int t;
     s_quiet = 1;
@@ -6275,7 +6351,7 @@ static void check_plan(void)
         CHECK(r->style == t && r->raid_min >= 1 && r->cons_open <= r->cons_max && r->army_per_cons >= 1,
               "style row %d: its own style, raid_min >= 1, the governor's bounds", t);
     }
-    CHECK(!p->rush_t && !p->rush_first && !p->rush_scouts && p->raid_min == 3, "BASE plays no rush, raids of 3");
+    CHECK(!p->rush_t && !p->rush_scouts && p->raid_min == 3, "BASE plays no rush, raids of 3");
     mil.style = 0xFF;
     CHECK(impai_plan_of(&mil) == p && impai_plan_of(NULL) == p, "a style past IMPAI_STYLES plays BASE's row");
     mil.style = IMPAI_STYLE_RUSH;
@@ -6288,6 +6364,15 @@ static void check_plan(void)
     for (t = 1; t < E_N; t++)
         CHECK(e.n[t] == ref.n[t], "Hard's economy is A1b's: type %d %d against %d", t, e.n[t], ref.n[t]);
     CHECK(e.queues == ref.queues, "Hard's queues are A1b's: %d against %d", e.queues, ref.queues);
+    /* THE SHIPPED ROWS, each played whole: the economy game under a style's own row holds A1b's bar */
+    for (t = 0; t < IMPAI_STYLES; t++) {
+        char name[64];
+        snprintf(name, sizeof name, "Comet Catcher, the shipped row of style %d", t);
+        s_plan = &IMPAI_PLANS[t];
+        e = economy_game(name, 0, 324 - EGAME_DX, 35);
+        CHECK(egame_bar_holds(e.queues), "%s holds the bar: %d extractors, %d queues", name, e.n[E_MEX], e.queues);
+    }
+    s_plan = &s_row;
     CHECK(p->cons_open <= p->cons_max && p->army_per_cons >= 1,
           "the plan's governor: cons_open <= cons_max, army_per_cons >= 1");
     CHECK(p->stall_pm > 0 && p->stall_pm < (unsigned)(SURPLUS_FRAC * 1000.0f) && p->hold_fac >= 1 &&
@@ -6369,6 +6454,10 @@ static void mil_world(void)
     mil_def(M_AA, "AAKBOT", 150, 600, 70000, 600, 40);
     s_w.defs[M_AA].attack |= IMPAI_TA_TOAIR1;
     s_fwp[M_AA].flags = TASIM_WF_TOAIR;
+    /* a toairweapon hits nothing on the ground (impai_threat_from_roles): its threat row is the air's alone */
+    s_threat[M_AA].dps_air = s_threat[M_AA].dps_ground;
+    s_threat[M_AA].dps_ground = s_threat[M_AA].hit_ground = 0;
+    s_threat[M_AA].range = s_threat[M_AA].hit_range = 0;
     mil_def(M_SUB, "SUB", 400, 1200, 60000, 400, 120);
     s_w.defs[M_SUB].attack |= IMPAI_TA_WATER1;
     s_fwp[M_SUB].flags = TASIM_WF_WATER;
@@ -6390,6 +6479,12 @@ static void mil_world(void)
     s_ti[M_RAIDER].klass = IMPAI_K_LRAIDER;
     s_ti[M_TANK].klass = IMPAI_K_LASSAULT;
     s_ti[M_SCOUT].klass = IMPAI_K_LSCOUT;
+    /* THE GROUND STRENGTH (impai_tinfo_fight: sqrt(damage a second x health) / value x 1000): the raider 913, the
+       tank 1 000, the scout 790. THE RAIDER'S PICK is the raider: it and the scout are faster than the line's mean
+       speed (the raider's and the tank's, 115 000), and it is the stronger of the two for its cost. */
+    s_ti[M_RAIDER].gstr = 913;
+    s_ti[M_TANK].gstr = 1000;
+    s_ti[M_SCOUT].gstr = 790;
     s_ti[M_AA].klass = IMPAI_K_LAA;
     s_ti[M_DEST].klass = IMPAI_K_LASSAULT;
     for (t = T_COM; t < M_N; t++) s_ti[t].attack = s_w.defs[t].attack;
@@ -6552,7 +6647,7 @@ static void check_mil_defence(void)
     enemy(1306, M_TANK, 20, 40, IMPAI_GHOST, 1);
     enemy(1307, T_MEX, 400, 24, IMPAI_GHOST, 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the defence decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the defence decision runs");
     mil_print("defence", &o, from);
     CHECK(o.army == 8 && o.enemies == 7 && o.contacts == 1 && o.threats == 1, "the picture: %u army, %u enemies",
           o.army, o.enemies);
@@ -6563,7 +6658,7 @@ static void check_mil_defence(void)
           "the damaged tank fights: an attack order, no move");
     from = s_w.nlog;
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the second decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the second decision runs");
     CHECK(count_action(from, A_ATTACK, -1) == 0, "an order the unit's head already says is not given again");
     CHECK(count_action(from, A_MOVE, 8) == 0, "the damaged tank is given nothing else");
     mil_print("defence again", &o, from);
@@ -6605,7 +6700,7 @@ static void check_mil_base_threat(void)
     for (extra = 0; extra < 3; extra++) {
         int defend = -1;
         threat_world(extra);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the base threat decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the base threat decision runs");
         mil_print(NAME[extra], &o, s_w.nlog);
         for (k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_DEFEND) defend = k;
         if (extra == 0)
@@ -6635,7 +6730,7 @@ static void check_mil_gone_target(void)
     for (k = 0; k < 6; k++) enemy(1300 + k, M_TANK, 24 + 2 * k, 40 - (k < 2 ? 4 : 0), IMPAI_LOS, k >= 2);
     s_w.unit[1302].seen = 0;
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the decision runs");
     mil_print("gone targets", &o, from);
     CHECK(o.enemies == 6 && o.contacts == 1, "the rows still hold all six");
     CHECK(o.refused == 0, "no order is refused: %u", o.refused);
@@ -6700,7 +6795,7 @@ static void check_mil_aa_in_ground_fight(void)
         own(8, M_AA, 30, far ? 8 : 22);
         for (k = 0; k < 5; k++) enemy(1300 + k, M_TANK, 24 + 2 * k, 40, IMPAI_LOS, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the decision runs");
         mil_print(far ? "anti-air behind a ground fight" : "anti-air in a ground fight", &o, from);
         CHECK(o.refused == 0, "no order is refused: %u", o.refused);
         CHECK(count_action(from, A_ATTACK, -1) == 6 && attacks_answered(from), "the six tanks attack");
@@ -6718,7 +6813,7 @@ static void check_mil_aa_in_ground_fight(void)
    it they wait for what the attacks leave, and here the six tanks take all six. */
 static void check_mil_budget(void)
 {
-    IMPAI_PLAN lv = IMPAI_PLAN_ROW;
+    IMPAI_PLAN lv = s_row;
     IMPAI_MIL_OUT o;
     int k, from, far;
     lv.mil_roots = 6;
@@ -6761,7 +6856,7 @@ static void check_mil_sub_mixed_weapons(void)
             enemy(1302, M_TANK, 34, 42, IMPAI_LOS, 1);
         }
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the decision runs");
         mil_print(gone ? "a submarine alone" : "a submarine and two tanks", &o, from);
         CHECK(o.refused == 0, "no order is refused: %u", o.refused);
         CHECK(attacks_answered(from), "every attack is one the resolver answers");
@@ -6796,7 +6891,7 @@ static void check_mil_slot_taken(void)
     radar_found(1303);
     s_w.birth[1302]++;
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the decision runs");
     mil_print("slots taken since their rows", &o, from);
     CHECK(o.enemies == 5 && o.refused == 0, "five enemy rows, %u, and no order refused, %u", o.enemies, o.refused);
     CHECK(count_action(from, A_ATTACK, -1) == 6, "six attack orders");
@@ -6824,7 +6919,7 @@ static void check_mil_radar_aim(void)
         radar_found(1300 + k);
     }
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the decision runs");
     mil_print("anti-air against radar contacts", &o, from);
     CHECK(count_action(from, A_ATTACK, -1) == 6 && attacks_answered(from), "the six tanks attack");
     CHECK(o.refused == 2 && o.roots == 6 && s_w.nlog - from == 6,
@@ -6844,7 +6939,7 @@ static void check_mil_retreat(void)
         own(2, M_RAIDER, 202, 100);
         for (k = 0; k < 10; k++) enemy(1300 + k, M_TANK, 196 + 2 * k, 116, IMPAI_LOS, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, content, &o) == 0, "the retreat decision runs");
+        CHECK(mil_decide(&s_row, content, &o) == 0, "the retreat decision runs");
         mil_print(content ? "retreat" : "retreat, no content", &o, from);
         if (content)
             CHECK(o.retreats == 1 && count_action(from, A_MOVE, -1) == 2 && !count_action(from, A_ATTACK, -1) &&
@@ -6870,7 +6965,7 @@ static void check_mil_home_holds(void)
     own(2, M_RAIDER, 102, 100);
     for (k = 0; k < 10; k++) enemy(1300 + k, M_TANK, 96 + 2 * k, 116, IMPAI_LOS, 1);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the home holds decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the home holds decision runs");
     mil_print("the home holds", &o, from);
     CHECK(o.threats == 1 && o.defends == 1 && !o.retreats && !o.predictions && count_action(from, A_ATTACK, 1) == 1 &&
               count_action(from, A_ATTACK, 2) == 1,
@@ -6880,7 +6975,7 @@ static void check_mil_home_holds(void)
     own(1, M_RAIDER, 130, 120);
     own(2, M_RAIDER, 132, 120);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the defence past the box decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the defence past the box decision runs");
     mil_print("a defence past the anchor box", &o, from);
     CHECK(o.threats == 1 && o.retreats == 1 && !count_action(from, A_ATTACK, -1),
           "a DEFEND squad past the anchor box retreats: %u retreats", o.retreats);
@@ -6897,7 +6992,7 @@ static void check_mil_attack(void)
     for (k = 0; k < 12; k++) own(1 + k, M_TANK, 24 + 2 * (k % 6), 24 + 2 * (k / 6));
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the attack decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the attack decision runs");
     mil_print("attack", &o, from);
     CHECK(o.attacks == 1 && s_mil.waves[TASIM_LAYER_LAND] == 1 && s_mil.ebx == 200 && s_mil.ebz == 100,
           "one wave to the estimate (%d, %d)", s_mil.ebx, s_mil.ebz);
@@ -6943,7 +7038,7 @@ static void check_mil_goal_side(void)
         for (k = 0; c != 1 && k < 20; k++)
             enemy(1310 + k, T_SOLAR, (c ? 340 : 160) + 6 * (k % 5), (c ? 186 : 86) + 6 * (k / 5), IMPAI_GHOST, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the goal's side decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the goal's side decision runs");
         mil_print(NAME[c], &o, from);
         printf("the goal's side, %s: goal (%d, %d)\n", NAME[c], s_mil.ebx, s_mil.ebz);
         if (!c)
@@ -6984,7 +7079,7 @@ static void check_mil_estimate(void)
             s_rows[1301].seat[0].how = 0;
             s_mil.est_seen = 7;
         }
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the estimate's decision runs: %s", NAME[c]);
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the estimate's decision runs: %s", NAME[c]);
         printf("estimate %s: (%d, %d) est_seen %u lead %u (was %u)\n", NAME[c], s_mil.ebx, s_mil.ebz, s_mil.est_seen,
                o.lead, o.lead_was);
         CHECK(o.lead == LEAD[c], "%s: %s", NAME[c], LEAD[c] ? "the lead" : "no lead");
@@ -7032,9 +7127,9 @@ static void check_mil_starts_looked(void)
         for (k = 0; k < 30; k++) own(1 + k, M_TANK, 24 + 2 * (k % 8), 24 + 2 * (k / 8));
         if (c == 1 || c == 2) own(40, M_TANK, 3216 / 16, 1616 / 16);
         if (c == 2) own(41, M_TANK, 7216 / 16, 3216 / 16);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the starts' decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the starts' decision runs");
         s_w.gametime += 15;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the starts' second decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the starts' second decision runs");
         printf("the starts looked at, case %d: the estimate (%d, %d) est_seen %u\n", c, s_mil.ebx * 32 + 16,
                s_mil.ebz * 32 + 16, s_mil.est_seen);
         CHECK(s_mil.est_seen == EST_START &&
@@ -7062,7 +7157,7 @@ static void check_mil_starts_looked(void)
         /* the ghost's block (200, 100), px (6 416, 3 216), is sweep cell (12, 12) of the 8 192 x 4 096 px map */
         if (c == 4)
             for (k = 0; k < 9; k++) s_mil.swept[(11 + k / 3) * IMPAI_SWEEP_SIDE + 11 + k % 3] = (uint16_t)(s_w.gametime >> 6);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the floor's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the floor's decision runs");
         printf("the base's floor, %s: own %.0f enemy %.0f lead %u\n", FLOOR[c], (double)o.own_v, (double)o.enemy_v,
                o.lead);
         if (c == 0) {
@@ -7087,7 +7182,7 @@ static void check_mil_starts_looked(void)
     enemy(1450, T_MEX, 400, 60, IMPAI_GHOST, 0);
     s_rows[1450].seat[0].owner = 2;
     s_w.unit[1450].owner = 2;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the two foes' decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the two foes' decision runs");
     {
         int looked = 0;
         float vmex, want;
@@ -7155,7 +7250,7 @@ static void check_mil_assumed_extractors(void)
     s_mil_spots = SPOTS;
     s_mil_nspots = 3;
     for (k = 0; k < 4; k++) own(4 + k, M_RAIDER, 24 + 2 * k, 28);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the assumed extractors' decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the assumed extractors' decision runs");
     s = raid_squad();
     printf("assumed extractors: raids %u, the raid's point (%d, %d) target %u\n", o.raids,
            s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1,
@@ -7167,7 +7262,7 @@ static void check_mil_assumed_extractors(void)
     spot_lit(&SPOTS[1], 1);
     enemy(1300, T_MEX, 81, 75, IMPAI_LOS, 1);
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the spot found's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the spot found's decision runs");
     s = raid_squad();
     CHECK(s >= 0 && s_mil.sq[s].target == 1300, "the raid takes the extractor seen on its patch: target %u",
           s >= 0 ? s_mil.sq[s].target : 0);
@@ -7176,7 +7271,7 @@ static void check_mil_assumed_extractors(void)
     s_w.unit[1300].type = 0;
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
     stamp = s_w.gametime;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the kill's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the kill's decision runs");
     for (k = 0; k < IMPAI_SPOTS_SEEN; k++)
         if (s_mil.spot_seen[k].t && s_mil.spot_seen[k].bx == 1296 / 32 && s_mil.spot_seen[k].bz == 1200 / 32) break;
     CHECK(k < IMPAI_SPOTS_SEEN && s_mil.spot_seen[k].t == stamp, "the killed extractor's patch is stamped seen free");
@@ -7189,17 +7284,17 @@ static void check_mil_assumed_extractors(void)
     raiders_to(1650, 1780);
     spot_lit(&SPOTS[2], 1);
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the empty patch's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the empty patch's decision runs");
     CHECK(raid_squad() < 0, "both patches free: the raid is over");
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && raid_squad() < 0, "and no new raid starts");
+    CHECK(mil_decide(&s_row, 1, &o) == 0 && raid_squad() < 0, "and no new raid starts");
     /* REBUILT */
     raiders_to(400, 450);
     spot_lit(&SPOTS[1], 0);
     spot_lit(&SPOTS[2], 0);
     for (step = 0; step < 2; step++) {
         s_w.gametime = stamp + IMPAI_REBUILD_T - (step ? 0 : 15);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the rebuild's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the rebuild's decision runs");
         s = raid_squad();
         printf("assumed extractors, %d ticks after the kill: raid %d\n", (int)(s_w.gametime - (int)stamp), s);
         if (!step) CHECK(s < 0, "within the rebuild time no raid goes");
@@ -7213,11 +7308,12 @@ static void check_mil_assumed_extractors(void)
    enemy's base round (1 900, 1 900) -- its factory and a core extractor A there, an outlying extractor B at
    (1 296, 1 552). Extractors given 600 hp, so a kill takes the pack ~300 ticks.
    - THE PACK (R1): the raid takes two of the four;
-   - P1: with nothing defending, the raid goes for A, the nearer the base's estimate;
+   - THE KNOWN FIRST: both extractors known and no ground threat on either cell, the raid goes for B, the nearer
+     the pack;
    - R5 + R6: a tower seat 0 saw once beside A -- a ghost row, not seen now -- that would kill the pack on its walk
      in: A is refused, the raid goes for B (P2);
    - with enemy tanks seen far from both (R3: not the targets' defence) the raid still goes for B;
-   - THE HELD TARGET: the tower seen gone, A ranks first again, and the raid keeps B;
+   - the tower seen gone, the raid keeps B;
    - R6 on the way: the tanks come within RAID_NEAR_PX of B: the estimate turns, the raid takes A; the tower seen
      again (R5), no target is left -- the raid goes back to FORM, no new one goes;
    - R2: a raid that stands within its push of B keeps it with the tanks there;
@@ -7248,16 +7344,18 @@ static void check_mil_rush_raids(void)
                s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1,
                s >= 0 ? s_mil.sq[s].target : 0);
         CHECK(s >= 0 && s_mil.sq[s].n == 2, "THE PACK: two raiders of four go");
-        CHECK(s >= 0 && s_mil.sq[s].target == (k ? 1301 : 1300),
-              k ? "R5 + R6: the remembered tower refuses A, the raid goes for B" : "P1: the core's extractor first");
+        CHECK(s >= 0 && s_mil.sq[s].target == 1301,
+              k ? "R5 + R6: the remembered tower refuses A, the raid goes for B"
+                : "THE KNOWN FIRST: of two known extractors with no threat on either, the nearer the pack");
     }
-    /* THE HELD TARGET: the tower seen gone (its row emptied), A ranks first again, and the raid going for B keeps B */
+    /* the tower seen gone (its row emptied): the raid going for B keeps B. THE KNOWN FIRST ranks B first here too,
+       so this holds the raid to its target and does not tell THE HELD TARGET from a new pick */
     memset(&s_rows[1310], 0, sizeof s_rows[1310]);
     s_w.unit[1310].type = 0;
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
     CHECK(mil_decide(rush, 1, &o) == 0, "the held target's decision runs");
     s = raid_squad();
-    CHECK(s >= 0 && s_mil.sq[s].target == 1301, "THE HELD TARGET: A open again, the raid keeps B");
+    CHECK(s >= 0 && s_mil.sq[s].target == 1301, "A open again, the raid keeps B");
     /* R6 on the way: the tanks come to B -- on its far side from A, out of the raid's reach --: the estimate turns,
        the raid takes A */
     for (n = 0; n < 3; n++) enemy(1320 + n, M_TANK, 1296 / 16 + 2 * n, 1552 / 16 - 20, IMPAI_LOS, 1);
@@ -7296,14 +7394,16 @@ static void check_mil_rush_raids(void)
 }
 
 /* RAIDS AND SCOUTING: a tank, three raiders and a scout, too few for a wave; the remembered extractor is raided by
-   the three raiders (the fastest type), and scouting sends the scout over the start positions, three legs, then
-   back to FORM. Every start seated, start 2 by an ally (THE FOE'S STARTS): the legs pass it -- start 3 first, then
-   start 1, then the sweep's cell, two starts reached. */
+   the three raiders (the fastest type), and the scout walks THE BASE'S EDGE (impai_mil.c): the estimate rests on
+   that extractor, at (6 400, 3 200), so its legs are the eight sweep cells (512 x 256 px) that touch the
+   extractor's, each once -- a leg's arrival stamps its cell --, then back to FORM. With no structure known, every
+   start seated, start 2 by an ally (THE FOE'S STARTS): the legs pass it -- start 3 first, then start 1, then the
+   sweep's cell, two starts reached. */
 static void check_mil_raid_scout(void)
 {
     static const WQ_START STARTS[] = { { 328, 328, 0, 0 }, { 6000, 328, 1, 0 }, { 328, 3000, 2, 0 }, { 6000, 3000, 3, 0 } };
     IMPAI_MIL_OUT o;
-    int k, from, leg, s = -1;
+    int k, from, leg, s = -1, legs[9][2];
     mil_world();
     memcpy(s_w.starts, STARTS, sizeof STARTS);
     s_w.nstarts = 4;
@@ -7313,7 +7413,7 @@ static void check_mil_raid_scout(void)
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
     s_mil.scout_next = 250;                  /* a recorded byte past the list: taken modulo its count */
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the raid decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the raid decision runs");
     mil_print("raid and scout", &o, from);
     CHECK(o.raids == 1 && o.scouts == 1 && !o.attacks, "one raid and one scout");
     for (k = 0; k < IMPAI_SQUADS; k++) {
@@ -7321,16 +7421,23 @@ static void check_mil_raid_scout(void)
         if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     }
     CHECK(s >= 0 && s_job[7].kind == IMPAI_JOB_SQUAD && s_job[7].squad == s, "the scout is a squad of one");
-    for (leg = 0; leg < 3 && s >= 0; leg++) {
+    for (leg = 0; leg < 9 && s >= 0 && s_mil.sq[s].task == IMPAI_SQ_SCOUT; leg++) {
         const int32_t x = s_mil.sq[s].tx * 32 + 16, z = s_mil.sq[s].tz * 32 + 16;
+        const int cx = x / 512, cz = z / 256;
         printf("scout leg %d: (%d, %d)\n", leg, x, z);
         CHECK(!(x < 1000 && z < 1000), "a leg never goes to the seat's own start");
+        CHECK(abs(cx - 6400 / 512) <= 1 && abs(cz - 3200 / 256) <= 1 && !(cx == 6400 / 512 && cz == 3200 / 256),
+              "leg %d is a cell that touches the extractor's: (%d, %d)", leg, cx, cz);
+        for (k = 0; k < leg; k++) CHECK(legs[k][0] != cx || legs[k][1] != cz, "leg %d is no cell walked before", leg);
+        legs[leg][0] = cx;
+        legs[leg][1] = cz;
         s_w.unit[7].pos[0] = x << 16;
         s_w.unit[7].pos[2] = z << 16;
         s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "a scout leg's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "a scout leg's decision runs");
     }
-    CHECK(s >= 0 && s_mil.sq[s].task != IMPAI_SQ_SCOUT, "the scout is back after three legs");
+    CHECK(s >= 0 && s_mil.sq[s].task != IMPAI_SQ_SCOUT && leg == 8,
+          "the scout is back after the edge's eight legs: %d", leg);
     /* the scout's first leg past a start already looked at: scout_next 2, a tank standing at start 2 */
     mil_world();
     memcpy(s_w.starts, STARTS, sizeof STARTS);
@@ -7339,7 +7446,7 @@ static void check_mil_raid_scout(void)
     own(2, M_TANK, 328 / 16, 3000 / 16);
     own(7, M_SCOUT, 30, 30);
     s_mil.scout_next = 2;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the unseen start's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the unseen start's decision runs");
     for (s = -1, k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     printf("scout, start 2 looked at: the first leg (%d, %d)\n", s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1,
            s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1);
@@ -7354,7 +7461,7 @@ static void check_mil_raid_scout(void)
     own(1, M_TANK, 24, 24);
     own(7, M_SCOUT, 30, 30);
     s_mil.scout_next = 2;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the allied start's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the allied start's decision runs");
     for (s = -1, k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     CHECK(s >= 0, "a scout goes with an ally's start");
     for (leg = 0; leg < 3 && s >= 0; leg++) {
@@ -7367,7 +7474,7 @@ static void check_mil_raid_scout(void)
         s_w.unit[7].pos[0] = x << 16;
         s_w.unit[7].pos[2] = z << 16;
         s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "a scout leg's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "a scout leg's decision runs");
     }
 }
 
@@ -7398,7 +7505,7 @@ static int com_case(const char* name, IMPAI_MIL_OUT* o, int32_t* x, int32_t* z)
 {
     const int from = s_w.nlog;
     int moved;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, o) == 0, "the commander decision runs: %s", name);
+    CHECK(mil_decide(&s_row, 1, o) == 0, "the commander decision runs: %s", name);
     mil_print(name, o, from);
     moved = last_move(from, 1, x, z);
     printf("commander %s: safe=%u leash=%u move=%d", name, o->safe, o->leash, moved);
@@ -7443,7 +7550,7 @@ static void check_mil_commander(void)
     own(1, T_COM, 30, 20);
     for (k = 0; k < 12; k++) enemy(1300 + k, M_TANK, 48 + 2 * (k / 6), 16 + 2 * (k % 6), IMPAI_LOS, 1);
     moved = com_case("twelve tanks, no army", &o, &x, &z);
-    CHECK(o.safe == 1 && moved && count_action(0, A_MOVE, 1) == 1 && from_anchor(x, z) <= IMPAI_PLAN_ROW.comm_r &&
+    CHECK(o.safe == 1 && moved && count_action(0, A_MOVE, 1) == 1 && from_anchor(x, z) <= s_row.comm_r &&
               s_mil.safe_until == (uint32_t)s_w.gametime + 300,
           "the commander flees twelve tanks within comm_r and is the military's until %u", s_mil.safe_until);
     from = s_w.nlog;
@@ -7741,7 +7848,7 @@ static int table_ok(void)
    predict_max of 4 and more orders than its mil_roots of 6, and recorded bytes past their tables. */
 static void check_mil_bounds(void)
 {
-    IMPAI_PLAN small = IMPAI_PLAN_ROW;
+    IMPAI_PLAN small = s_row;
     IMPAI_MIL_OUT o;
     int k, from;
     small.predict_max = 4;
@@ -7749,7 +7856,7 @@ static void check_mil_bounds(void)
     mil_world();
     for (k = 0; k < 600; k++) own(1 + k, M_TANK, 4 + 2 * (k % 40), 4 + 2 * (k / 40));
     for (k = 0; k < 2100; k++) enemy(k < 1279 ? 1279 - k : 1280 + (k - 1279), T_MEX, 480, 240, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the bounds decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the bounds decision runs");
     mil_print("army and enemy bounds", &o, s_w.nlog);
     CHECK(o.army == IMPAI_ARMY_MAX && o.enemies == IMPAI_ENEMY_MAX && o.left_army == 600 - IMPAI_ARMY_MAX &&
               o.left_enemy == 2100 - IMPAI_ENEMY_MAX && o.left_out == o.left_army + o.left_enemy,
@@ -7760,7 +7867,7 @@ static void check_mil_bounds(void)
     own(1, M_TANK, 4, 4);
     s_w.mh = 320;
     for (k = 0; k < 40; k++) enemy(1300 + k, M_TANK, 16 + 64 * (k % 8), 16 + 64 * (k / 8), IMPAI_LOS, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the contacts decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the contacts decision runs");
     mil_print("contact bound", &o, s_w.nlog);
     CHECK(o.contacts == IMPAI_CONTACTS && o.left_contact == 40 - IMPAI_CONTACTS && o.left_out == o.left_contact,
           "contacts %u, left out %u", o.contacts, o.left_out);
@@ -7859,7 +7966,7 @@ static void check_production(void)
         in.spots = s_spots; in.nspots = s_nspots;
         in.scanned = s_scanned;
         in.reach = &s_reach;
-        in.plan = &IMPAI_PLAN_ROW;
+        in.plan = &s_row;
         in.persona = s_persona;
         in.acts = -1;
         in.scratch = s_scratch; in.scratch_bytes = impai_brain_scratch_bytes();
@@ -7917,7 +8024,7 @@ static void check_mil_scout_deep(void)
     s_w.nstarts = 4;
     own(1, M_TANK, 24, 24);
     own(7, M_SCOUT, 30, 30);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the deep scout's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the deep scout's decision runs");
     for (k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     CHECK(s >= 0, "a scout goes");
     if (s < 0) return;
@@ -7927,7 +8034,7 @@ static void check_mil_scout_deep(void)
     s_w.unit[7].pos[2] = (int32_t)(tz * 32 + 16) << 16;
     enemy(1300, M_TANK, (tx * 32 + 16 - 1100) / 16, (tz * 32 + 16) / 16, IMPAI_LOS, 1);
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the deep scout's contact decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the deep scout's contact decision runs");
     printf("the deep scout: task %d, leg (%d, %d) -> (%d, %d)\n", s_mil.sq[s].task, tx, tz, s_mil.sq[s].tx,
            s_mil.sq[s].tz);
     CHECK(s_mil.sq[s].task == IMPAI_SQ_SCOUT && s_mil.sq[s].tx == tx && s_mil.sq[s].tz == tz,
@@ -7948,7 +8055,7 @@ static void gov_world(int factories)
     unit_add(&s_w, 2, T_FACTORY, 30, 30, 1);
     if (factories > 1) unit_add(&s_w, 3, T_FACTORY, 40, 30, 1);
     s_w.econ[0].metal_in = 30.0f;
-    s_glv = IMPAI_PLAN_ROW;
+    s_glv = s_row;
     s_milp = &s_mil;
 }
 
@@ -8577,7 +8684,7 @@ static void check_targets_known(void)
     enemy(1300, M_TANK, 200, 100, IMPAI_LOS, 1);
     enemy(1301, M_DEST, 210, 100, IMPAI_LOS, 1);
     t1 = (uint32_t)s_w.gametime;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the targets known: the first decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the targets known: the first decision runs");
     printf("the targets known, a tank and a ship at %u: %u %u %u %u\n", t1, s_mil.tg_t[IMPAI_TG_DRY],
            s_mil.tg_t[IMPAI_TG_FLOAT], s_mil.tg_t[IMPAI_TG_UNDER], s_mil.tg_t[IMPAI_TG_AIR]);
     CHECK(s_mil.tg_t[IMPAI_TG_DRY] == t1 && s_mil.tg_t[IMPAI_TG_FLOAT] == t1 && !s_mil.tg_t[IMPAI_TG_UNDER] &&
@@ -8590,7 +8697,7 @@ static void check_targets_known(void)
     enemy(1303, M_SCOUT, 180, 100, IMPAI_LOS, 1);
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
     t2 = (uint32_t)s_w.gametime;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the targets known: the second decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the targets known: the second decision runs");
     printf("the targets known, a submarine and an aircraft at %u: %u %u %u %u\n", t2, s_mil.tg_t[IMPAI_TG_DRY],
            s_mil.tg_t[IMPAI_TG_FLOAT], s_mil.tg_t[IMPAI_TG_UNDER], s_mil.tg_t[IMPAI_TG_AIR]);
     CHECK(s_mil.tg_t[IMPAI_TG_DRY] == t1 && s_mil.tg_t[IMPAI_TG_FLOAT] == t1 && s_mil.tg_t[IMPAI_TG_UNDER] == t2 &&
@@ -8600,7 +8707,7 @@ static void check_targets_known(void)
     enemy(1304, M_TANK, 200, 100, IMPAI_RADAR, 1);
     s_rows[1304].seat[0].type = (uint16_t)WQ_NONE;
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the targets known: the third decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the targets known: the third decision runs");
     printf("the targets known, a radar contact at %d: %u %u %u %u\n", s_w.gametime, s_mil.tg_t[IMPAI_TG_DRY],
            s_mil.tg_t[IMPAI_TG_FLOAT], s_mil.tg_t[IMPAI_TG_UNDER], s_mil.tg_t[IMPAI_TG_AIR]);
     CHECK(s_mil.tg_t[IMPAI_TG_DRY] == (uint32_t)s_w.gametime && s_mil.tg_t[IMPAI_TG_FLOAT] == t1,
@@ -8933,6 +9040,20 @@ static void check_hold_floor(void)
                        : c + a == 2 && bo.held == 0 && !bo.hold,
               "the hold's floor, %s: %d orders, hold %u held %u", NAME[k], c + a, bo.hold, bo.held);
     }
+    /* THE FACTORIES' HOLD (impai_brain.c, fhold) at the shipped rows' share: the hold stands at 100 stored of 1000
+       and holds a factory only under hold_fac_pm of the storage */
+    for (k = 0; k < 2; k++) {
+        gov_world(2);
+        gov_units(T_CONS, 1, 10);
+        s_glv.hold_fac_pm = IMPAI_PLANS[IMPAI_STYLE_BASE].hold_fac_pm;
+        s_w.econ[0].metal = (float)(s_w.econ[0].metal_max * s_glv.hold_fac_pm / 1000.0f) + (k ? -1.0f : 0.0f);
+        CHECK(gov_decide(&bo, &c, &a) == 0, "decide");
+        printf("the factories' hold, the store %s the row's share (%.0f): queued %d, hold %u held %u\n",
+               k ? "under" : "at", s_w.econ[0].metal, c + a, bo.hold, bo.held);
+        CHECK(k ? c + a == 1 && bo.held == 1 && bo.hold : c + a == 2 && bo.held == 0 && bo.hold,
+              "the factories' hold, the store %s the share: %d orders, hold %u held %u", k ? "under" : "at", c + a,
+              bo.hold, bo.held);
+    }
     s_milp = NULL;
 }
 
@@ -9001,7 +9122,7 @@ static void check_mil_pressure(void)
                                           "an army that outweighs it, out on a wave",
                                           "a raider at the base, the army out on a wave",
                                           "a raider at the base, the army out on a wave, the recall unconfirmed" };
-    IMPAI_PLAN unconfirmed = IMPAI_PLAN_ROW;
+    IMPAI_PLAN unconfirmed = s_row;
     IMPAI_MIL_OUT o;
     int k;
     unconfirmed.react_confirm = 255;
@@ -9027,11 +9148,11 @@ static void check_mil_pressure(void)
             s_rows[1300].seat[0].type = (uint16_t)WQ_NONE;
             s_rows[1300].seat[0].owner = 0xFF;
         }
-        CHECK(mil_decide(k == 9 ? &unconfirmed : &IMPAI_PLAN_ROW, 1, &o) == 0, "the pressure decision runs");
+        CHECK(mil_decide(k == 9 ? &unconfirmed : &s_row, 1, &o) == 0, "the pressure decision runs");
         printf("pressure, %s: press %u until %u v %.0f block (%d, %d) base %u\n", NAME[k], o.press, s_mil.press_until,
                (double)s_mil.press_v, s_mil.press_bx, s_mil.press_bz, s_mil.press_base);
         if (stamp)
-            CHECK(o.press == 1 && s_mil.press_until == (uint32_t)s_w.gametime + IMPAI_PLAN_ROW.press_hold &&
+            CHECK(o.press == 1 && s_mil.press_until == (uint32_t)s_w.gametime + s_row.press_hold &&
                       s_mil.press_base == (k == 4 || k >= 8),
                   "pressure, %s: a stamp, base %u", NAME[k], s_mil.press_base);
         else
@@ -9049,7 +9170,7 @@ static void check_mil_radar_as(void)
     s_rows[1300].seat[0].type = (uint16_t)WQ_NONE;
     s_rows[1300].seat[0].owner = 0xFF;
     own(2, M_TANK, 30, 60);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &mo) == 0, "decide");
+    CHECK(mil_decide(&s_row, 1, &mo) == 0, "decide");
     printf("radar contact in the military's picture: enemies %u, radar_as %u\n", mo.enemies, s_mil.radar_as);
     CHECK(mo.enemies == 1 && s_mil.radar_as == M_TANK, "the contact listed, counted as the seat's own median type");
 }
@@ -9087,6 +9208,7 @@ static void check_army_damage(void)
     in[FLASH].maxvelocity_fx = (int32_t)(2.6 * 65536);
     in[FLASH].w[0].reload_ticks = 9.0f;
     in[FLASH].w[0].damage_default = 9;
+    in[FLASH].w[0].range = 180;         /* below the layer's long reach: a type that fights from it is no raider */
     in[RAID].cost_metal = 120.0f;
     in[RAID].maxvelocity_fx = 2 * 65536;
     in[SPEC].cost_metal = 94.0f;
@@ -9241,10 +9363,12 @@ static void check_paralyser(void)
     CHECK(out[AASTUN].dps_air == 0.0 && out[AASTUN].role != TASIM_ROLE_ANTIAIR && k[AASTUN] == IMPAI_K_NONE,
           "a paralyser in an anti-air slot hurts no aircraft: %g, role %s class %s", out[AASTUN].dps_air,
           tasim_roles_name(out[AASTUN].role), impai_class_name(k[AASTUN]));
-    CHECK(out[STUNAA].role == TASIM_ROLE_ANTIAIR && out[STUNAA].dps_air > 0.0 && out[STUNAA].dps_ground == 0.0 &&
-              k[STUNAA] < IMPAI_KS && th[STUNAA].hit_range == 300,
-          "a ground paralyser in front of an anti-air missile leaves the missile primary: role %s air %g class %s",
-          tasim_roles_name(out[STUNAA].role), out[STUNAA].dps_air, impai_class_name(k[STUNAA]));
+    CHECK(out[STUNAA].role == out[TANK].role && out[STUNAA].dps_air > 0.0 &&
+              out[STUNAA].dps_ground == out[TANK].dps_ground && k[STUNAA] == k[TANK] && th[STUNAA].hit_range == 300,
+          "a ground paralyser in front of a NOTAIR missile leaves the missile its ground weapon: role %s air %g "
+          "ground %g class %s",
+          tasim_roles_name(out[STUNAA].role), out[STUNAA].dps_air, out[STUNAA].dps_ground,
+          impai_class_name(k[STUNAA]));
     free(work);
 
     memset(ft, 0, sizeof ft);
@@ -9313,7 +9437,7 @@ static void check_mil_substitute(void)
             s_threat[M_SCOUT].dps_ground = (uint16_t)(c == 3 ? 10 : 0);
             s_threat[M_SCOUT].dps_air = s_threat[M_SCOUT].dps_water = 0;
         }
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the substitute decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the substitute decision runs");
         printf("substitute, %s: values com %.0f cons %.0f raider %.0f; radar_as %u, air seen %.0f\n",
                c == 3 ? "a commander, an armed air scout and a raider"
                : c == 2 ? "a commander, an unarmed air scout and a raider"
@@ -9368,12 +9492,12 @@ static void check_air_held(void)
             s_w.gametime += 300;
             s_mil.air_held[IMPAI_K_GUNSHIP - IMPAI_K_FIGHTER] = NAN;
         }
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the air held decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the air held decision runs");
         share[c] = s_mil.pic.f[IMPAI_F_GUNSHIP];
         seen[c] = s_mil.air_seen;
         if (c == 2) {
             for (k = 0; k < 4; k++) enemy(1310 + k, M_SCOUT, 50 + 2 * k, 40, IMPAI_LOS, 1);
-            CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the air held decision runs");
+            CHECK(mil_decide(&s_row, 1, &o) == 0, "the air held decision runs");
         }
     }
     printf("the air held: gunship share seen %.3f, out of sight %.3f, past the hold %.3f, a NaN held %.3f; "
@@ -9412,7 +9536,7 @@ static void check_mil_contact_defences(void)
         for (k = 0; k < 12; k++) own(1 + k, M_TANK, 200 + 2 * (k % 6), 100 + 2 * (k / 6));
         enemy(1290, T_MEX, 400, 200, IMPAI_GHOST, 1);
         for (k = 0; k < N[c]; k++) enemy(1300 + k, T_TURRET, 204 + 2 * (k % 4), 110 + 2 * (k / 4), IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the contact's defences decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the contact's defences decision runs");
         printf("the stay-or-go's defences, %d turrets seen: %u retreats, %u predictions\n", N[c], o.retreats,
                o.predictions);
         CHECK(o.predictions == 1 && o.retreats == (unsigned)c, "%d turrets: %u retreats", N[c], o.retreats);
@@ -9505,7 +9629,7 @@ static void check_mil_stand_off(void)
             s_mil.unreached[0].layer = TASIM_LAYER_LAND;
         }
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the stand-off decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the stand-off decision runs");
         mil_print(NAME[c], &o, from);
         stand_orders(from, &att, &gnd, &mv, &mx, &mz);
         printf("the stand-off, %s: task %d, attacks %d, ground attacks %d, moves %d, point (%d, %d)\n", NAME[c],
@@ -9546,7 +9670,7 @@ static void check_mil_stay_or_go(void)
             for (k = 0; k < 20; k++) enemy(1300 + k, M_TANK, 200 + 2 * (k % 10), 112 + 2 * (k / 10), IMPAI_LOS, 1);
         else
             enemy(1300, c == 2 ? M_SUB : M_SCOUT, 204, 108, IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the stay-or-go decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the stay-or-go decision runs");
         mil_print(NAME[c], &o, s_w.nlog);
         if (c == 0) CHECK(!o.retreats && o.attacks == 1, "%s: no retreat, the wave goes", NAME[c]);
         if (c == 1) CHECK(o.retreats == 1 && !o.attacks, "%s: the squad retreats", NAME[c]);
@@ -9573,7 +9697,7 @@ static void check_mil_wave_plant(void)
         s_mil.foe[1].bx = 200;
         s_mil.foe[1].bz = 100;
         s_mil.foe[1].t = 38;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the wave goal decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the wave goal decision runs");
         for (a = -1, k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_ATTACK) a = k;
         printf("wave goal, %s: attacks %u estimate (%d, %d) goal (%d, %d) target %d\n",
                c ? "no factory known" : "a factory known", o.attacks, s_mil.ebx, s_mil.ebz, a >= 0 ? s_mil.sq[a].tx : -1,
@@ -9626,7 +9750,7 @@ static void check_mil_recall(void)
         s_mil.waves[TASIM_LAYER_LAND] = 3;
         for (k = 0; k < 10; k++) enemy(1300 + k, M_TANK, 30 + 2 * (k % 5), 34 + 2 * (k / 5), IMPAI_LOS, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the recall decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the recall decision runs");
         mil_print(c ? "the recall, a home that holds" : "the recall", &o, from);
         if (!c) {
             CHECK(task_of_slot(20) == IMPAI_SQ_RETREAT && task_of_slot(31) == IMPAI_SQ_RETREAT &&
@@ -9649,13 +9773,13 @@ static void check_mil_recall(void)
     s_mil.sq[1].counted = 0;
     s_mil.waves[TASIM_LAYER_LAND] = 3;
     for (k = 0; k < 10; k++) enemy(1300 + k, M_TANK, 30 + 2 * (k % 5), 34 + 2 * (k / 5), IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(e) the uncounted recall's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(e) the uncounted recall's decision runs");
     printf("mil the recall of a wave that never counted: task %d count %u\n", task_of_slot(20),
            s_mil.waves[TASIM_LAYER_LAND]);
     CHECK(task_of_slot(20) == IMPAI_SQ_RETREAT && s_mil.waves[TASIM_LAYER_LAND] == 3,
           "(e) a recalled ATTACK that never counted gives nothing back");
     for (c = 0; c < 2; c++) {
-        IMPAI_PLAN plan = IMPAI_PLAN_ROW;
+        IMPAI_PLAN plan = s_row;
         int d;
         plan.react_confirm = (uint8_t)(c + 1);
         mil_world();
@@ -9747,7 +9871,7 @@ static void check_mil_recall_home(void)
     recall_squad(1, IMPAI_SQ_ATTACK, TASIM_LAYER_AIR, M_SCOUT, 20, 6, 300, 150);
     recall_squad(2, IMPAI_SQ_ATTACK, TASIM_LAYER_SEA, M_DEST, 40, 6, 340, 150);
     for (k = 0; k < 3; k++) enemy(1300 + k, M_TANK, 30 + 2 * k, 34, IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the whole home decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the whole home decision runs");
     mil_print("the recall, the whole home", &o, s_w.nlog);
     CHECK(task_of_slot(20) == IMPAI_SQ_ATTACK && task_of_slot(40) == IMPAI_SQ_ATTACK && o.predictions == 1,
           "(a) the land army holds the base: the air and sea waves go on, tasks %d %d, predictions %u",
@@ -9765,7 +9889,7 @@ static void check_mil_recall_home(void)
         if (c == 2) s_mil.safe_until = (uint32_t)s_w.gametime + 100;
         recall_attack(1, 20, 300);
         enemy(1300, M_SCOUT, 30, 34, IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the towers decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the towers decision runs");
         printf("mil the recall, %s against a scout: task %d predictions %u safe %u\n", NAME[c], task_of_slot(20),
                o.predictions, o.safe);
         if (c < 2)
@@ -9776,7 +9900,7 @@ static void check_mil_recall_home(void)
     }
     /* (d), (e) */
     for (c = 0; c < 3; c++) {
-        IMPAI_PLAN plan = IMPAI_PLAN_ROW;
+        IMPAI_PLAN plan = s_row;
         static const int RX[8] = { 106, 75, 0, -75, -106, -75, 0, 75 }, RZ[8] = { 0, 75, 106, 75, 0, -75, -106, -75 };
         mil_world();
         gunship();
@@ -9814,7 +9938,7 @@ static void check_mil_recall_home(void)
     }
     /* (f) */
     {
-        IMPAI_PLAN plan = IMPAI_PLAN_ROW;
+        IMPAI_PLAN plan = s_row;
         plan.predict_max = 2;
         mil_world();
         enemy(1290, T_MEX, 400, 200, IMPAI_GHOST, 1);
@@ -9841,7 +9965,7 @@ static void check_mil_recall_home(void)
     recall_squad(1, IMPAI_SQ_ATTACK, TASIM_LAYER_LAND, M_TANK, 20, 6, 300, 100);
     recall_squad(2, IMPAI_SQ_ATTACK, TASIM_LAYER_LAND, M_AA, 40, 6, 300, 200);
     enemy(1300, M_SCOUT, 30, 34, IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the air raid decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the air raid decision runs");
     mil_print("the recall, an air raid", &o, s_w.nlog);
     CHECK(task_of_slot(20) == IMPAI_SQ_ATTACK && task_of_slot(40) == IMPAI_SQ_RETREAT && o.press == 1,
           "(g) the anti-air wave comes back, and the economy is pressed: tasks %d %d, press %u", task_of_slot(20),
@@ -9852,7 +9976,7 @@ static void check_mil_recall_home(void)
     for (k = 0; k < 12; k++) own(1 + k, M_TANK, 270 + 2 * (k % 6), 20 + 2 * (k / 6));
     recall_attack(1, 20, 300);
     for (k = 0; k < 10; k++) enemy(1300 + k, M_TANK, 30 + 2 * (k % 5), 34 + 2 * (k / 5), IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the far squad decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the far squad decision runs");
     mil_print("the recall, a squad out of the box", &o, s_w.nlog);
     CHECK(task_of_slot(1) == IMPAI_SQ_DEFEND && task_of_slot(20) == IMPAI_SQ_RETREAT,
           "(h) a squad out of the box is no home: tasks %d %d", task_of_slot(1), task_of_slot(20));
@@ -9866,7 +9990,7 @@ static void check_mil_recall_home(void)
     own(62, T_COM, 20, 20);
     recall_attack(1, 20, 300);
     for (k = 0; k < 6; k++) enemy(1300 + k, M_TANK, 88 + 2 * (k % 3), 26 + 2 * (k / 3), IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the commander's raid decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the commander's raid decision runs");
     mil_print("the recall, towers lost and the commander alive", &o, s_w.nlog);
     CHECK(task_of_slot(20) == IMPAI_SQ_RETREAT && !o.safe,
           "(i) the commander stands and the land wave comes back: task %d, safe %u", task_of_slot(20), o.safe);
@@ -10000,19 +10124,24 @@ static const char* def_name(uint16_t t)
 /* THE TYPE: against the raider (reach 200) the light laser, 20 / 100 a value, over the heavy laser's 40 / 400
    and the missile tower's 6 / 80; against the tank (reach 300) the heavy laser, the light laser outranged; the
    heavy laser water-only on the dry anchor, the missile tower; the anti-air gun, rate 100, never. Without a
-   predictor, no tower. */
+   predictor, no tower. THE TOWER IS NO DEARER THAN THE RAID: the heavy laser, value 400, only against a pressing
+   value of 400 or more and with its 400 metal in the store; against a raid worth 100, or beside a store of 300,
+   the missile tower, the best of those the raid and the store cover. */
 static void check_def_choice(void)
 {
     uint16_t tw[4];
     int32_t at[4][2];
     int k, n;
-    static const struct { uint16_t enemy; int water, pred; uint16_t want; const char* what; } CASE[4] = {
-        { M_RAIDER, 0, 1, D_LLT, "the raider" },
-        { M_TANK, 0, 1, D_HLT, "the tank, the light laser outranged" },
-        { M_TANK, 1, 1, D_RL, "the tank, the heavy laser water-only on a dry anchor" },
-        { M_RAIDER, 0, 0, 0, "no predictor" } };
-    for (k = 0; k < 4; k++) {
-        def_world(CASE[k].enemy, 100.0f);
+    static const struct { uint16_t enemy; int water, pred; float press_v, metal; uint16_t want; const char* what; } CASE[6] = {
+        { M_RAIDER, 0, 1, 100.0f, 500.0f, D_LLT, "the raider" },
+        { M_TANK, 0, 1, 400.0f, 500.0f, D_HLT, "the tank, the light laser outranged" },
+        { M_TANK, 1, 1, 400.0f, 500.0f, D_RL, "the tank, the heavy laser water-only on a dry anchor" },
+        { M_TANK, 0, 1, 100.0f, 500.0f, D_RL, "the tank, the heavy laser dearer than the raid" },
+        { M_TANK, 0, 1, 400.0f, 300.0f, D_RL, "the tank, the store short of the heavy laser" },
+        { M_RAIDER, 0, 0, 100.0f, 500.0f, 0, "no predictor" } };
+    for (k = 0; k < 6; k++) {
+        def_world(CASE[k].enemy, CASE[k].press_v);
+        s_w.econ[0].metal = CASE[k].metal;
         if (CASE[k].water) s_ti[D_HLT].flags |= IMPAI_TF_WATER;
         n = def_decide(CASE[k].pred, tw, at);
         printf("defence choice, %s: %d ordered, %s\n", CASE[k].what, n, n ? def_name(tw[0]) : "none");
@@ -10032,8 +10161,8 @@ static void check_def_want(void)
     int k, i, n, built, east_x = 0;
     for (k = 0; k < 2; k++) {
         const float mult = k ? 10.0f : 2.0f;
-        const int cap = k ? IMPAI_PLAN_ROW.def_max : 3;
-        def_world(M_RAIDER, mult * IMPAI_PLAN_ROW.def_v);
+        const int cap = k ? s_row.def_max : 3;
+        def_world(M_RAIDER, mult * s_row.def_v);
         for (i = built = 0; i < 8; i++) {
             const int from = s_w.nlog;
             int j;
@@ -10072,13 +10201,25 @@ static void check_def_want(void)
         printf("defence want, %s: %d\n", WHAT[k], n);
         CHECK(n == 0, "defence want, %s: none", WHAT[k]);
     }
-    def_world(M_RAIDER, 100.0f);
-    s_w.econ[0].metal = 100;
-    s_w.econ[0].metal_max = 1000;
-    s_w.econ[0].metal_out = 30;
-    n = def_decide(1, tw, at);
-    printf("defence want, a metal stall: %d, %s\n", n, n ? def_name(tw[0]) : "none");
-    CHECK(n == 1 && tw[0] == D_LLT, "defence want, a metal stall: the tower");
+    for (k = 0; k < 2; k++) {
+        static const uint16_t NOMEX[] = { T_SOLAR, T_FACTORY, D_LLT, D_AA, D_RL, D_HLT };
+        int from;
+        def_world(M_RAIDER, 100.0f);
+        from = s_w.nlog;
+        if (!k) menu_set(&s_w, T_CONS, NOMEX, (int)(sizeof NOMEX / sizeof NOMEX[0]));
+        s_w.econ[0].metal = 100;
+        s_w.econ[0].metal_max = 1000;
+        s_w.econ[0].metal_out = 30;
+        int mex = 0;
+        n = def_decide(1, tw, at);
+        for (i = from; i < s_w.nlog; i++) mex += s_w.log[i].c.action == A_MOBILEBUILD && s_w.log[i].c.type == T_MEX;
+        printf("defence want, a metal stall%s: %d, %s, %d extractors\n", k ? ", a free patch on the menu" : "", n,
+               n ? def_name(tw[0]) : "none", mex);
+        if (!k) CHECK(n == 1 && tw[0] == D_LLT, "defence want, a metal stall: the tower");
+        else CHECK(n == 0 && mex == 2,
+                   "defence want, a metal stall, a free patch: THE STARVED SEAT'S EXTRACTOR COMES FIRST, the "
+                   "commander's and the constructor's: %d", mex);
+    }
     /* A KEYED WALK IS NOT EXHAUSTED BY A CUT (impai_build.c): the tower's walk, ordered from the pressing member's
        side and cut after four refusals, leaves the base ring as it is */
     {
@@ -10397,7 +10538,7 @@ static int dgun_case(const char* name, int expect, void (*setup)(void))
     enemy(1300, M_TANK, 20, 26, IMPAI_LOS, 1);
     if (setup) setup();
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the D-gun decision runs: %s", name);
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the D-gun decision runs: %s", name);
     n = count_action(from, A_DGUN, 1);
     s_dgun_target = (uint16_t)WQ_NONE;
     for (k = from; k < s_w.nlog; k++)
@@ -10498,7 +10639,7 @@ static void check_mil_dgun(void)
     CHECK(s_dgun_target == 1300, "the D-gun's target is the tank");
     from = s_w.nlog;
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && count_action(from, A_DGUN, 1) == 0,
+    CHECK(mil_decide(&s_row, 1, &o) == 0 && count_action(from, A_DGUN, 1) == 0,
           "a D-gun order the head already holds is not given again");
     dgun_case("fires at the more valuable of two", 1, dgun_two);
     CHECK(s_dgun_target == 1300, "the tank (300) over the raider (120)");
@@ -10660,7 +10801,7 @@ static void check_mil_stand_out(void)
             if (c >= 4) enemy(1301, c >= 6 ? T_TIDAL : T_TURRET, 266, 100, IMPAI_LOS, 1);
         }
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the move out's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the move out's decision runs");
         mil_print(NAME[c], &o, from);
         stand_orders(from, &att, &gnd, &mv, &mx, &mz);
         for (k = from; k < s_w.nlog; k++)
@@ -10702,7 +10843,7 @@ static int stand_progress(int tx, int decisions)
     stand_tank(20, 236, 100);
     enemy(1300, T_TURRET, tx, 100, IMPAI_LOS, 1);
     for (i = 0; i < decisions; i++) {
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the stand-off's progress decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the stand-off's progress decision runs");
         if (o.stalled) return i;
         s_w.gametime += 15;
     }
@@ -10805,7 +10946,7 @@ static void check_mil_shore_commander(void)
             s_job[21].squad = 1;
         }
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the shore commander's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the shore commander's decision runs");
         mil_print(NAME[c], &o, from);
         stand_orders(from, &att, &gnd, &mv, &mx, &mz);
         printf("the shore commander, %s: task %d, retreats %u, attacks %d, ground %d, moves %d, point (%d, %d)\n",
@@ -10877,7 +11018,7 @@ static void check_mil_shell_ghost(void)
     s_mil.sq[1].tz = 50;
     enemy(1300, T_TURRET, 272, 100, IMPAI_GHOST, 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the shelling's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the shelling's decision runs");
     stand_orders(from, &att, &gnd, &mv, &mx, &mz);
     printf("the shelling holds the goal, (a): task %d, goal (%d, %d), ground attacks %d at (%d, %d)\n",
            s_mil.sq[1].task, s_mil.sq[1].tx, s_mil.sq[1].tz, gnd, mx, mz);
@@ -10885,14 +11026,14 @@ static void check_mil_shell_ghost(void)
           "(a) the ghost shelled, the goal held");
     for (i = 1; i < 2000 && s_mil.sq[1].task == IMPAI_SQ_ATTACK && s_mil.sq[1].tx == 136; i++) {
         s_w.gametime += 15;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the shelling's next decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the shelling's next decision runs");
     }
     for (k = 0; k < IMPAI_UNREACHED; k++)
         ring |= s_mil.unreached[k].bx == 272 / 2 && s_mil.unreached[k].bz == 100 / 2;
     printf("the shelling holds the goal, (b): goal left after %u ticks, the turret's block in the ring %d\n",
            (unsigned)s_w.gametime - t0, ring);
-    CHECK((uint32_t)s_w.gametime - t0 > IMPAI_PLAN_ROW.task_timeout / 2 &&
-              (uint32_t)s_w.gametime - t0 <= IMPAI_PLAN_ROW.task_timeout + 16200u && ring,
+    CHECK((uint32_t)s_w.gametime - t0 > s_row.task_timeout / 2 &&
+              (uint32_t)s_w.gametime - t0 <= s_row.task_timeout + 16200u && ring,
           "(b) the goal held for the stall window, then given up with the turret's block");
     stand_world(300);
     mil_water(W_STRAIT);
@@ -10904,7 +11045,7 @@ static void check_mil_shell_ghost(void)
     s_mil.sq[1].tz = 50;
     enemy(1300, T_TURRET, 281, 100, IMPAI_GHOST, 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the shelling's (c) decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the shelling's (c) decision runs");
     stand_orders(from, &att, &gnd, &mv, &mx, &mz);
     printf("the shelling holds the goal, (c) out of reach: task %d, goal (%d, %d), ground attacks %d\n",
            s_mil.sq[1].task, s_mil.sq[1].tx, s_mil.sq[1].tz, gnd);
@@ -10926,7 +11067,7 @@ static void check_mil_stand_progress(void)
     from = s_w.nlog;
     for (i = 0; i < 60; i++) {
         s_w.gametime += 15;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(a) the decisions after run");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(a) the decisions after run");
     }
     stand_orders(from, &att, &gnd, &mv, &mx, &mz);
     printf("the stand-off's progress, (a) 60 decisions after: %d attacks, %d ground attacks, %d moves\n", att, gnd, mv);
@@ -10944,7 +11085,7 @@ static void check_mil_stand_progress(void)
     s_mil.unreached[0].t = (uint32_t)s_w.gametime;
     s_mil.unreached[0].layer = TASIM_LAYER_LAND;
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(c) the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(c) the decision runs");
     stand_orders(from, &att, &gnd, &mv, &mx, &mz);
     printf("the stand-off's progress, (c) in range, given up: %d attacks, %d moves\n", att, mv);
     CHECK(att == 1 && !mv, "(c) a defence in range is attacked though its block is given up");
@@ -11053,7 +11194,7 @@ static int naval_of(const char* name, int sx, int sz)
     s_w.starts[1].z = sz;
     s_w.starts[1].index = 1;
     s_w.nstarts = 2;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the naval decision runs: %s", name);
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the naval decision runs: %s", name);
     printf("naval %s: %d (sea_blocks=%u land_total=%u estimate=%d,%d)\n", name, s_mil.naval,
            s_mil_reach ? s_mil_reach->sea_blocks : 0u, s_mil_reach ? s_mil_reach->land_total : 0u, s_mil.ebx, s_mil.ebz);
     return s_mil.naval;
@@ -11108,7 +11249,7 @@ static void check_mil_start_banks(void)
     memcpy(s_w.starts, BANKS, sizeof BANKS);
     s_w.nstarts = 3;
     for (k = 0; k < 30; k++) own(1 + k, M_TANK, 24 + 2 * (k % 8), 24 + 2 * (k / 8));
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the banks' decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the banks' decision runs");
     printf("the starts looked at, the far bank: the estimate (%d, %d)\n", s_mil.ebx * 32 + 16, s_mil.ebz * 32 + 16);
     CHECK(s_mil.est_seen == EST_START && s_mil.ebx == 3500 / 32 && s_mil.ebz == 3900 / 32,
           "the starts looked at: a start the land army does not reach is passed");
@@ -11130,7 +11271,7 @@ static void check_mil_start_banks(void)
    army reaches stood in since the stamp: dry, with no off-land stamp. */
 static void dry_case(const char* name, IMPAI_MIL_OUT* o)
 {
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, o) == 0, "the dry hunt's decision runs: %s", name);
+    CHECK(mil_decide(&s_row, 1, o) == 0, "the dry hunt's decision runs: %s", name);
     printf("dry hunt, %s: dry=%u land_t=%u now=%d\n", name, s_mil.dry, s_mil.land_t, s_w.gametime);
 }
 
@@ -11294,7 +11435,7 @@ static void dry_wave(const char* name, int dry, int subs, int tanks, int held, I
     /* not dry: an extractor's ghost on the west bank, a land enemy, so the map is no island (THE ISLAND) */
     if (!dry) enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, o) == 0, "the finish's wave decision runs: %s", name);
+    CHECK(mil_decide(&s_row, 1, o) == 0, "the finish's wave decision runs: %s", name);
     mil_print(name, o, from);
     printf("finish's wave, %s: dry=%u waves land %u sea %u, counts land %u sea %u\n", name, s_mil.dry,
            o->waves[TASIM_LAYER_LAND], o->waves[TASIM_LAYER_SEA], s_mil.waves[TASIM_LAYER_LAND],
@@ -11513,7 +11654,7 @@ static void check_dry_wave(void)
         dry_wave(NAME[c], 1, 2, 0, held, &o);
         CHECK(o.waves[TASIM_LAYER_SEA] == 1, "%s: the sea wave first", NAME[c]);
         s_w.gametime += 15;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the finish's end decision runs, still dry");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the finish's end decision runs, still dry");
         for (k = 0; k < IMPAI_SQUADS; k++)
             sea += s_mil.sq[k].task == IMPAI_SQ_ATTACK && s_mil.sq[k].layer == TASIM_LAYER_SEA;
         CHECK(s_mil.dry && sea == 1 && s_mil.waves[TASIM_LAYER_SEA] == 1, "%s: still dry, the sea ATTACK kept, no new wave",
@@ -11524,7 +11665,7 @@ static void check_dry_wave(void)
             s_rows[1302].seat[0].owner = 0xFF;
         }
         s_w.gametime += 15;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the finish's end decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the finish's end decision runs");
         for (k = 0, sea = 0; k < IMPAI_SQUADS; k++)
             sea += s_mil.sq[k].task == IMPAI_SQ_ATTACK && s_mil.sq[k].layer == TASIM_LAYER_SEA;
         n = land_attacks();
@@ -11597,7 +11738,7 @@ static void island_case(const char* name, int west, int amph, int ghost, int wan
     if (ghost) enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
     enemy(1301, T_FACTORY, 280, 100, IMPAI_GHOST, 1);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the island's decision runs: %s", name);
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the island's decision runs: %s", name);
     mil_print(name, &o, from);
     printf("the island, %s: dry=%u naval=%d sea waves %u\n", name, s_mil.dry, s_mil.naval, o.waves[TASIM_LAYER_SEA]);
     CHECK(!s_mil.dry && s_mil.naval == (amph == 2 ? 0 : 1) && o.waves[TASIM_LAYER_SEA] == (unsigned)want,
@@ -11607,7 +11748,7 @@ static void island_case(const char* name, int west, int amph, int ghost, int wan
         /* a decision with no anchor judges nothing, and leaves no island standing */
         const int ax = s_st.ax;
         s_st.ax = IMPAI_NO_ANCHOR;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && !s_mil.island, "%s, then no anchor: the island %u", name,
+        CHECK(mil_decide(&s_row, 1, &o) == 0 && !s_mil.island, "%s, then no anchor: the island %u", name,
               s_mil.island);
         s_st.ax = ax;
     }
@@ -11673,7 +11814,7 @@ static void check_scout_healthy(void)
         }
         if (!c) s_w.unit[41].hp = (int)s_w.defs[M_SUB].hp / 5;
         if (c != 2) enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the last healthy unit's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the last healthy unit's decision runs");
         for (s = -1, k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
         for (sub = -1, k = 40; k < 42; k++) if (s >= 0 && s_job[k].kind == IMPAI_JOB_SQUAD && s_job[k].squad == s) sub = k;
         printf("the layer's last healthy unit, %s: scouts %u, the scout %d, attacks %u\n", NAME[c], o.scouts, sub,
@@ -11700,7 +11841,7 @@ static void check_scout_sea_class(void)
     own(40, M_SUB, 244, 40);
     own(41, M_DEST, 246, 40);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the sea scout class's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the sea scout class's decision runs");
     for (k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     for (k = 40; k < 42; k++) if (s >= 0 && s_job[k].kind == IMPAI_JOB_SQUAD && s_job[k].squad == s) who = k;
     printf("the sea scout class: scouts %u, the scout %d\n", o.scouts, who);
@@ -11766,7 +11907,7 @@ static int sea_scout_sq(void)
 static void ascout_next(IMPAI_MIL_OUT* o, uint32_t ticks)
 {
     s_w.gametime += (int)ticks;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, o) == 0, "the air scout's next decision runs");
+    CHECK(mil_decide(&s_row, 1, o) == 0, "the air scout's next decision runs");
 }
 
 static void check_air_scout_trip(void)
@@ -11784,7 +11925,7 @@ static void check_air_scout_trip(void)
         own(42, M_SCOUT, 22, 22);
         if (c < 4) own(7, M_TANK, 96, 96);
         enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the air scout's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the air scout's decision runs");
         s = ascout_sq();
         printf("the air scout's trip, %s: blind_t %u, its squad %d, leg (%d, %d), scouts %u\n", NAME[c],
                s_mil.blind_t, s, s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1,
@@ -11809,7 +11950,7 @@ static void check_air_scout_trip(void)
     ascout_world(4636, 0);
     own(42, M_SCOUT, 22, 22);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the lone air scout's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the lone air scout's decision runs");
     printf("the air scout's trip, (f) alone, the enemy known: its squad %d\n", ascout_sq());
     CHECK(ascout_sq() >= 0, "(f) the lone air scout goes");
 
@@ -11819,7 +11960,7 @@ static void check_air_scout_trip(void)
     own(42, M_SCOUT, 22, 22);
     own(7, M_TANK, 96, 96);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(g) the gunship's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(g) the gunship's decision runs");
     printf("the air scout's trip, (g) an armed aircraft, no air scout: blind_t %u, its squad %d task %u\n",
            s_mil.blind_t, s_job[42].squad, s_job[42].squad < IMPAI_SQUADS ? s_mil.sq[s_job[42].squad].task : 99);
     CHECK(s_mil.blind_t == (uint32_t)s_w.gametime && s_job[42].kind == IMPAI_JOB_SQUAD &&
@@ -11835,7 +11976,7 @@ static void check_air_scout_trip(void)
     s_w.unit[42].pos[2] = 1616 << 16;
     own(7, M_TANK, 96, 96);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(h) the first decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(h) the first decision runs");
     s = ascout_sq();
     printf("the air scout's trip, (h) over the first start: its squad %d, leg (%d, %d)\n", s,
            s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1);
@@ -11867,7 +12008,7 @@ static void check_air_scout_trip(void)
     s_w.unit[42].pos[2] = 3000 << 16;
     own(7, M_TANK, 96, 96);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(j) the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(j) the decision runs");
     s = ascout_sq();
     printf("the air scout's trip, (j) nearer the second start: leg (%d, %d)\n", s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1,
            s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1);
@@ -11884,7 +12025,7 @@ static void check_air_scout_trip(void)
     s_mil.sq[3].task = IMPAI_SQ_FORM;
     s_mil.sq[3].layer = TASIM_LAYER_AIR;
     s_mil.sq[3].target = (uint16_t)WQ_NONE;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(i) the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(i) the decision runs");
     printf("the air scout's trip, (i) in a FORM squad: its job %u, squad 3's task %u\n", s_job[42].kind,
            s_mil.sq[3].task);
     CHECK(s_job[42].kind != IMPAI_JOB_SQUAD && s_mil.sq[3].task == IMPAI_SQ_FREE,
@@ -11901,7 +12042,7 @@ static void check_air_scout_trip(void)
         s_w.unit[42].pos[2] = (1616 + 32 * south) << 16;
         own(7, M_TANK, 96, 96);
         enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(k) the decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(k) the decision runs");
         s = ascout_sq();
         printf("the air scout's trip, (k) %d blocks south of the first start: leg (%d, %d)\n", south,
                s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1);
@@ -11915,7 +12056,7 @@ static void check_air_scout_trip(void)
     own(42, M_SCOUT, 22, 22);
     own(7, M_TANK, 96, 96);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(l) the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(l) the decision runs");
     s = ascout_sq();
     CHECK(s >= 0 && s_mil.sq[s].tx == 4636 / 32 && s_mil.sq[s].flags != 0xFF, "(l) the air scout sent to the start");
     ascout_next(&o, 20000u);
@@ -11952,7 +12093,7 @@ static void check_air_scout_trip(void)
     s_job[41].kind = IMPAI_JOB_SQUAD;
     s_job[41].type = M_DEST;
     s_job[41].squad = 1;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(m) the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(m) the decision runs");
     printf("the air scout's trip, (m) a dead air scout's squad: squad 1's task %u, the sea scout's squad %u\n",
            s_mil.sq[1].task, s_job[41].squad);
     CHECK(s_job[41].kind == IMPAI_JOB_SQUAD && s_job[41].squad == 1 && s_mil.sq[1].task == IMPAI_SQ_SCOUT &&
@@ -11975,15 +12116,15 @@ static void check_water_held(void)
     mil_water(W_STRAIT);
     own(7, M_TANK, 96, 96);
     enemy(1320, M_DEST, 250, 60, IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the water held's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the water held's decision runs");
     seen = s_mil.sea_held;
     s_w.unit[1320].live = 0;
     memset(&s_rows[1320], 0, sizeof s_rows[1320]);
     s_w.gametime += (int)look;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the water held's second decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the water held's second decision runs");
     held = s_mil.sea_held;
     s_w.gametime += IMPAI_SEA_HOLD + 1;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the water held's third decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the water held's third decision runs");
     printf("the water held: seen %.1f, held %.1f, let go %.1f\n", seen, held, s_mil.sea_held);
     CHECK(seen > 0.0f && held == seen && s_mil.sea_held == 0.0f, "the destroyer's value seen, held, let go");
 }
@@ -11999,7 +12140,7 @@ static void check_scout_layer(void)
     s_w.nstarts = 2;
     for (k = 0; k < 2; k++) own(40 + k, M_SUB, 244 + 2 * k, 40);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);   /* a land enemy known: no island, so no wave takes the ships */
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the sea scout's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the sea scout's decision runs");
     for (k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     for (k = 40; k < 42; k++) if (s >= 0 && s_job[k].kind == IMPAI_JOB_SQUAD && s_job[k].squad == s) sub = k;
     printf("the scout's layer (a): scouts %u, squad %d layer %u leg (%d, %d), the submarine %d\n", o.scouts, s,
@@ -12013,7 +12154,7 @@ static void check_scout_layer(void)
         s_w.unit[sub].pos[2] = (50 * 32 + 16) << 16;
     }
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the sea scout's second decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the sea scout's second decision runs");
     printf("the scout's layer (a), at the substitute: task %u legs %u leg (%d, %d)\n", s >= 0 ? s_mil.sq[s].task : 99,
            s >= 0 ? s_mil.sq[s].flags : 99, s >= 0 ? s_mil.sq[s].tx * 32 + 16 : -1, s >= 0 ? s_mil.sq[s].tz * 32 + 16 : -1);
     CHECK(s >= 0 && s_mil.sq[s].task == IMPAI_SQ_SCOUT && s_mil.sq[s].flags == 1 &&
@@ -12027,7 +12168,7 @@ static void check_scout_layer(void)
     s_w.nstarts = 3;
     for (k = 0; k < 2; k++) own(40 + k, M_SUB, 244 + 2 * k, 40);
     own(7, M_SCOUT, 30, 30);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the land scout's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the land scout's decision runs");
     for (s = -1, k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     printf("the scout's layer (b): scouts %u, layer %u, the K-bot's squad %d\n", o.scouts,
            s >= 0 ? s_mil.sq[s].layer : 99, s_job[7].kind == IMPAI_JOB_SQUAD ? s_job[7].squad : -1);
@@ -12046,7 +12187,7 @@ static void check_scout_layer(void)
     s_w.nstarts = 2;
     for (k = 0; k < 2; k++) own(40 + k, M_SUB, 244 + 2 * k, 40);
     enemy(1310, T_MEX, 100, 100, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the islet's scout decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the islet's scout decision runs");
     for (s = -1, k = 0; k < IMPAI_SQUADS; k++) if (s_mil.sq[k].task == IMPAI_SQ_SCOUT) s = k;
     for (sub = -1, k = 40; k < 42; k++) if (s >= 0 && s_job[k].kind == IMPAI_JOB_SQUAD && s_job[k].squad == s) sub = k;
     CHECK(o.scouts == 1 && s >= 0 && sub >= 0 && s_mil.sq[s].tx == 127 && s_mil.sq[s].tz == 52,
@@ -12056,7 +12197,7 @@ static void check_scout_layer(void)
         s_w.unit[sub].pos[2] = (48 * 32 + 16) << 16;
     }
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the islet's scout's second decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the islet's scout's second decision runs");
     printf("the scout's layer (c), at the spread point: task %u legs %u leg block (%d, %d)\n",
            s >= 0 ? s_mil.sq[s].task : 99, s >= 0 ? s_mil.sq[s].flags : 99, s >= 0 ? s_mil.sq[s].tx : -1,
            s >= 0 ? s_mil.sq[s].tz : -1);
@@ -12482,13 +12623,13 @@ static void check_island_order(void)
     static IMPAI_PLAN plan;
     IMPAI_BRAIN_OUT out;
     int c, sy, land, lx_ae = -1;
-    plan = IMPAI_PLAN_ROW;
+    plan = s_row;
     for (c = 0; c < 34; c++) {
         int from, vp, lab;
         const int blind = c >= 15;
         coast_world(c == 4 ? C_SHALLOW : C_COAST, 1, c == 7 || c == 9 ? 30.0f : c == 19 ? 7.0f : 9.0f);
         s_w.unit[2].live = 0;
-        s_plan = c == 7 || c == 9 ? &plan : &IMPAI_PLAN_ROW;
+        s_plan = c == 7 || c == 9 ? &plan : &s_row;
         if (c == 11) {
             s_w.defs[E_CK].d.mclass = s_w.defs[E_CV].d.mclass = 2;
             s_ti[E_CK].mclass = s_ti[E_CV].mclass = 2;
@@ -12645,7 +12786,7 @@ static void check_island_order(void)
         if (c == 6 || c == 15) CHECK(!sy && lab == 1, "%s: the air plant, the lab", NAME[c]);
         if (c == 8) CHECK(!sy && vp == 1 && !lab, "%s: a land plant, the vehicle plant", NAME[c]);
     }
-    s_plan = &IMPAI_PLAN_ROW;
+    s_plan = &s_row;
     s_milp = NULL;
     s_w.refuse_type = 0;
     s_w.refuse_box_type = 0;
@@ -13539,7 +13680,7 @@ static void check_frames_once(void)
     CHECK(bought == M_TANK, "the tank in progress counted once: the assault class is bought, type %d", bought);
     s_milp = NULL;
 
-    def_world(M_RAIDER, IMPAI_PLAN_ROW.def_v);
+    def_world(M_RAIDER, s_row.def_v);
     head_and_frame(D_LLT);
     n = def_decide(1, tw, at);
     printf("frames once, a tower's frame and its head, two wanted: %d ordered, %s\n", n, n ? def_name(tw[0]) : "none");
@@ -13547,7 +13688,7 @@ static void check_frames_once(void)
 
     def_world(M_RAIDER, 100.0f);
     s_mil.press_until = 0;
-    s_mil.air_seen = 2.0f * IMPAI_PLAN_ROW.aa_struct_v;
+    s_mil.air_seen = 2.0f * s_row.aa_struct_v;
     head_and_frame(D_AA);
     n = def_decide(1, tw, at);
     printf("frames once, an anti-air frame and its head, two wanted: %d ordered, %s\n", n, n ? def_name(tw[0]) : "none");
@@ -13558,6 +13699,11 @@ static void check_frames_once(void)
     s_w.econ[0].energy = s_w.econ[0].energy_max = 1000;
     s_w.econ[0].energy_out = 1000;
     s_w.econ[0].energy_in = 1100.0f - 1.5f * s_ti[T_SOLAR].egain;
+    {   /* the wind generator, the seat's best energy for this want, on the constructor's menu too (THE ENERGY
+           WITHIN THE SEAT'S BEST) */
+        static const uint16_t MENU[] = { T_MEX, T_SOLAR, T_WIND, T_FACTORY, D_LLT, D_AA, D_RL, D_HLT };
+        menu_set(&s_w, T_CONS, MENU, (int)(sizeof MENU / sizeof MENU[0]));
+    }
     head_and_frame(T_SOLAR);
     ns = s_nspots;
     s_nspots = 0;
@@ -13605,7 +13751,7 @@ static void check_helper_wants(void)
     CHECK(n == 1 && tw[0] == D_LLT && s_job[10].kind != IMPAI_JOB_ASSIST, "the helping constructor builds the tower");
     def_world(M_RAIDER, 100.0f);
     s_mil.press_until = 0;
-    s_mil.air_seen = IMPAI_PLAN_ROW.aa_struct_v;
+    s_mil.air_seen = s_row.aa_struct_v;
     helper_helps(10, 13, M_RAIDER, 30, 31);
     n = def_decide(1, tw, at);
     printf("the helper, air seen: %d ordered, %s\n", n, n ? def_name(tw[0]) : "none");
@@ -13798,6 +13944,9 @@ static void check_plant_energy(void)
                                          "the tech-up, energy pays", "the tech-up, energy the limit",
                                          "no plant's metal, energy short of its price" };
     const float tech_m = IMPAI_TABLE_DEFAULT.tech_m;
+    /* the tech-up's income: tech_m and THE TECH-UP'S PRICE, the advanced lab's 1 800 metal over IMPAI_TECH_PAY_T,
+       beside the two labs' 6 */
+    const float tech_in = (tech_m > 1800.0f / IMPAI_TECH_PAY_T ? tech_m : 1800.0f / IMPAI_TECH_PAY_T) + 6.0f;
     IMPAI_BRAIN_OUT out;
     int c, from, lab, alab, energy;
     for (c = 0; c < 5; c++) {
@@ -13806,7 +13955,7 @@ static void check_plant_energy(void)
         s_spots = NULL;
         s_nspots = 0;
         s_w.econ[0].metal = 500.0f;
-        s_w.econ[0].metal_in = c == 4 ? 5.0f : c < 2 ? 12.0f : tech_m + 6.0f;
+        s_w.econ[0].metal_in = c == 4 ? 5.0f : c < 2 ? 12.0f : tech_in;
         s_w.econ[0].metal_out = c < 2 || c == 4 ? 3.0f : 6.0f;
         s_w.econ[0].energy = 500.0f;
         s_w.econ[0].energy_in = 120.0f;
@@ -14432,8 +14581,11 @@ static void check_metal_reach(void)
    (a) one lab, an idle constructor and the commander, the income 7.9 against 4 + 4: no plant; at 8 the second lab,
        and the commander builds it, not the constructor; with the commander busy, a decision every 15 ticks, the
        constructor builds it once the wait has lasted IMPAI_COM_PLANT_T;
-   (b) two labs at the tech-up's income 8, which pays them both (8): the tech-up; with the constructor asking 5 a pass
-       the labs no longer run (13 against 8): no tech-up (P5);
+   (b) two labs, the store half full, at the income the tech-up's price asks, 30, which pays them both (8): the
+       tech-up; with the constructor asking 30 a pass the labs no longer run (38 against 30): no tech-up (P5); the
+       same with the store at a surplus: the tech-up (THE STORE PAYS THE TECH-UP); and half full again at GameTime
+       45 000 with the fusion reactor on the advanced constructor's menu: the tech-up (impai_econ.c, THE TECH-UP
+       PAYS, which P5 is no part of);
    (c) the plant world, the AK upright: on a way all good the vehicle plant though the lab's AK scores higher, and
        with the land class blocked over the way the lab (P6). */
 static void check_plants_forecast(void)
@@ -14453,6 +14605,54 @@ static void check_plants_forecast(void)
         printf("the plants' forecast, income %.1f: lab=%d by the commander %d\n", c ? 8.0 : 7.9, lab, by_com);
         CHECK(c ? lab == 1 && by_com == 1 : !lab, "(a) the forecast at income %s: %s", c ? "8" : "7.9",
               c ? "the second lab, the commander's" : "no plant");
+    }
+    /* THE STORE PAYS TOO (impai_brain.c, the plants' forecast) at the shipped rows' time: the income 5 against
+       4 + 4, the store counted over plant_store_t passes -- 2.9 a pass of it is short, 3.1 the lab; both stores
+       stand above the stall's line */
+    for (c = 0; c < 2; c++) {
+        const IMPAI_PLAN* lv0 = s_plan;
+        IMPAI_PLAN lv = *s_plan;
+        lv.plant_store_t = IMPAI_PLANS[IMPAI_STYLE_BASE].plant_store_t;
+        techup_world();
+        s_w.econ[0].metal_in = 5.0f;
+        s_w.econ[0].metal_out = 0.0f;
+        s_w.econ[0].metal = (c ? 3.1f : 2.9f) * lv.plant_store_t;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        from = s_w.nlog;
+        s_plan = &lv;
+        CHECK(decide(&out) == 0, "decide: the forecast with the store, %d", c);
+        s_plan = lv0;
+        lab = builds_of(from, T_FACTORY, NULL, NULL);
+        printf("the plants' forecast, income 5 and %.0f stored: lab=%d\n", s_w.econ[0].metal, lab);
+        CHECK(c ? lab == 1 : !lab, "(a) the forecast counts the store: %.0f stored, %d labs", s_w.econ[0].metal, lab);
+    }
+    /* THE BASE'S PATCH COMES BACK FIRST (impai_econ.c) at the shipped rows' distance, on the forecast's world at
+       income 8, patches A and C free within 1 024 px of the anchor. Without the rule the commander builds the
+       second lab; with it both builders take the base's patches ahead of the lab. */
+    for (c = 0; c < 2; c++) {
+        const IMPAI_PLAN* lv0 = s_plan;
+        IMPAI_PLAN lv = *s_plan;
+        int mex_com = 0, mex_cons = 0;
+        if (c) lv.near_mex_r = IMPAI_PLANS[IMPAI_STYLE_BASE].near_mex_r;
+        techup_world();
+        s_w.econ[0].metal_in = 8.0f;
+        s_w.econ[0].metal_out = 0.0f;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        from = s_w.nlog;
+        s_plan = &lv;
+        CHECK(decide(&out) == 0, "decide: the base's patch, %d", c);
+        s_plan = lv0;
+        lab = builds_of(from, T_FACTORY, NULL, NULL);
+        for (k = from; k < s_w.nlog; k++) {
+            const WQ_CMD* m = &s_w.log[k].c;
+            if (m->verb != WQ_CMD_NEW || m->action != A_MOBILEBUILD || m->type != T_MEX) continue;
+            mex_com += m->unit == 1;
+            mex_cons += m->unit == 2;
+        }
+        printf("the base's patch, near_mex_r %u: lab=%d extractors: the commander %d, the constructor %d\n",
+               lv.near_mex_r, lab, mex_com, mex_cons);
+        CHECK(c ? !lab && mex_com == 1 && mex_cons == 1 : lab == 1 && !mex_com && !mex_cons,
+              "the base's patch, near_mex_r %u: lab %d, extractors %d and %d", lv.near_mex_r, lab, mex_com, mex_cons);
     }
     {
         const int t0 = (techup_world(), s_w.gametime);
@@ -14514,22 +14714,48 @@ static void check_plants_forecast(void)
               "(d) the plant's call, %s", c ? "the frame standing: the commander keeps its job"
                                            : "no frame: the commander leaves its job for the lab");
     }
-    for (c = 0; c < 2; c++) {
+    for (c = 0; c < 4; c++) {
+        static const uint16_t ACK_PLAIN[] = { T_MEX, T_SOLAR };
+        static const char* const WHAT[4] = { "the labs running: the tech-up", "the labs short of running: no tech-up (P5)",
+                                             "the labs short of running, the store at a surplus: the tech-up",
+                                             "the labs short of running, the reactor's chain late in the game: the tech-up" };
+        /* the income THE TECH-UP'S PRICE asks for the advanced lab's 1 800 metal, above tech_m and the labs' 8 */
+        const float price_in = 1800.0f / IMPAI_TECH_PAY_T;
         techup_world();
-        s_w.econ[0].metal_in = IMPAI_TABLE_DEFAULT.tech_m;
+        /* the advanced constructor's menu brings no economy buy but in the last case, and the store is half full
+           but in the third: P5 alone decides the first two */
+        if (c < 3) menu_set(&s_w, U_ACK, ACK_PLAIN, 2);
+        if (c != 2) s_w.econ[0].metal = 500.0f;
+        if (c == 3) {       /* the reactor an energy building of 2 000 a pass whose 3 000 metal and 4 000 energy the
+                               seat's stores and income pay over its build of 120 passes (THE FIT), the advanced
+                               plants' workertime 100 as the lab's, no free patch, the opening done */
+            s_w.gametime = 45000;
+            s_w.defs[U_FUS].e.cost_e = 4000.0f;
+            s_w.defs[U_FUS].e.buildtime = 60000;
+            s_w.defs[U_ALAB].d.workertime = s_w.defs[U_AVP].d.workertime = 100;
+            s_ti[U_ALAB].workertime = s_ti[U_AVP].workertime = 100;
+            s_w.defs[U_FUS].e.energymake = 2000.0f;
+            s_ti[U_FUS].cat = IMPAI_C_ENERGY;
+            s_ti[U_FUS].egain = 2000.0f;
+            s_spots = NULL;
+            s_nspots = 0;
+            s_st.opened = 1;
+        }
+        s_w.econ[0].metal_in = price_in;
         s_w.econ[0].metal_out = 0.0f;
         unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
         unit_add(&s_w, 11, T_FACTORY, 40, 35, 1);
         if (c) {
             unit_add(&s_w, 3, T_CONS, 22, 22, 1);
-            s_w.unit[3].req_m = 5.0f;
+            s_w.unit[3].req_m = price_in;
             s_w.unit[3].list[0].action = A_MOVE;
             s_w.unit[3].list[1].action = A_MOVE;
             s_w.unit[3].n = 2;
         }
-        techup_decide(c ? "the labs short of running" : "the labs running", &lab, &alab, &avp, &hp);
-        CHECK(c ? !alab && !avp : alab + avp == 1, "(b) %s", c ? "the labs short of running: no tech-up (P5)"
-                                                               : "the labs running: the tech-up");
+        techup_decide(WHAT[c], &lab, &alab, &avp, &hp);
+        CHECK(c == 1 ? !alab && !avp : alab + avp == 1, "(b) %s", WHAT[c]);
+        s_spots = PATCHES;
+        s_nspots = NPATCH;
     }
     for (c = 0; c < 2; c++) {
         plant_world();
@@ -14749,9 +14975,9 @@ static void check_plant_choice(void)
     {
         const int from = s_w.nlog;
         int k, ck = 0;
-        for (k = 0; k < IMPAI_PLAN_ROW.cons_max; k++)
+        for (k = 0; k < s_row.cons_max; k++)
             plant_builder(20 + k, C_CV, 20 + 2 * (k % 6), 40 + 2 * (k / 6), k > 0);
-        for (k = 0; k < 2 * IMPAI_PLAN_ROW.cons_max; k++) unit_add(&s_w, 40 + k, C_AK, 60, 60 + k, 1);
+        for (k = 0; k < 2 * s_row.cons_max; k++) unit_add(&s_w, 40 + k, C_AK, 60, 60 + k, 1);
         plant_decide("the unlock at the cap", &out, n);
         for (k = from; k < s_w.nlog; k++) ck += s_w.log[k].c.verb == WQ_CMD_QUEUE && s_w.log[k].c.type == T_CONS;
         CHECK(n[C_AVP] == 1 && out.plant == C_AVP && !out.unlock && !ck, "at cons_max the seat's own plant");
@@ -15092,13 +15318,24 @@ static void check_plant_gate(void)
     unsigned poor;
     int first_cons, k;
     /* THE CLASSES: the hover plant never a raider (-0.3, below the vehicle plant's +0.4 and below 0), its
-       artillery (the only maker); the vehicle plant raiders and tanks (the only assault maker) */
+       artillery (the only maker); the vehicle plant raiders and tanks (the only assault maker), the tank here at 0,
+       within IMPAI_CLASS_Q_GAP of the raider */
     gate_world(VP, 2, HP, 2, 0);
+    for (k = 0; k < IMPAI_QTECH; k++) s_gtv[M_TANK].q[k] = 0.0f;
     poor = gate_run(q, &first_cons);
     printf("gate, the classes: VP raider %d tank %d, HP raider %d artillery %d, poor %u\n", q[2][M_RAIDER],
            q[2][M_TANK], q[3][G_HRAID], q[3][G_HARTY], poor);
     CHECK(!q[3][G_HRAID] && q[3][G_HARTY] > 0 && q[2][M_RAIDER] > 0 && q[2][M_TANK] > 0 && !poor,
           "the hover plant builds artillery only, the vehicle plant raiders and tanks");
+    /* THE CLASS MUST PAY (impai_econ.c): the tank at -0.6, 1.0 below the raider on the same menu, takes no order and
+       the vehicle plant's army is raiders; the hover plant's artillery, the one gated class its order would take,
+       is bought whatever it is worth */
+    gate_world(VP, 2, HP, 2, 0);
+    poor = gate_run(q, &first_cons);
+    printf("gate, the class must pay: VP raider %d tank %d, HP artillery %d, poor %u\n", q[2][M_RAIDER], q[2][M_TANK],
+           q[3][G_HARTY], poor);
+    CHECK(!q[2][M_TANK] && q[2][M_RAIDER] > 0 && q[3][G_HARTY] > 0 && !poor,
+          "the tank that does not pay takes no order: %d tanks, %d raiders", q[2][M_TANK], q[2][M_RAIDER]);
     memcpy(linked, q, sizeof q);
     /* THE BEST MAKER: the advanced lab's CAN (+0.5) takes the assault from the vehicle plant's TANK (-0.6) */
     gate_world(VP, 2, HP, 2, 1);
@@ -15255,7 +15492,7 @@ static void check_plant_gate(void)
 
 static void check_sea_plant(void)
 {
-    const uint32_t fail_t = IMPAI_PLAN_ROW.fail_t;
+    const uint32_t fail_t = s_row.fail_t;
     int sy, land, x0 = -1, z0 = -1, x, z, deep = 1, k;
     coast_world(C_COAST, 1, 9);
     {
@@ -15479,7 +15716,7 @@ static void check_sea_finish(void)
     fx0 = x0;
     fz0 = z0;
     far_world(1, 1, 1, 3);
-    for (k = 0; k < IMPAI_PLAN_ROW.tech_plants; k++) unit_add(&s_w, 20 + k, E_LAB, 4 + 8 * k, 100, 1);
+    for (k = 0; k < s_row.tech_plants; k++) unit_add(&s_w, 20 + k, E_LAB, 4 + 8 * k, 100, 1);
     sea_decide("the finish, (c) dry, tech_plants labs, income 3", &sy, &land);
     CHECK(sy == 1 && !land, "(c) dry: the shipyard past the forecast");
     far_world(1, 1, 1, 9);
@@ -15750,7 +15987,7 @@ static void check_mil_lifetimes(void)
     unsigned l;
     int k;
     for (l = 0; l < IMPAI_LVS; l++) {
-        const IMPAI_PLAN* lv = &IMPAI_PLAN_ROW;
+        const IMPAI_PLAN* lv = &s_row;
         uint32_t since, travel;
         s_persona = &IMPAI_PERSONAS[l];
 
@@ -15843,7 +16080,7 @@ static void check_mil_retreat_home(void)
         x1 = s_w.unit[2].pos[0] >> 16;
         if (!arrived_at && x0 - (s_st.ax * 16 + 8) <= 512 && x1 - (s_st.ax * 16 + 8) <= 512) arrived_at = t;
         s_w.gametime = (int)t;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the way home's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the way home's decision runs");
         if (s_mil.sq[0].task != IMPAI_SQ_RETREAT) ended = t;
     }
     printf("the whole way home: arrived at %u, RETREAT ended at %u\n", arrived_at, ended);
@@ -15860,7 +16097,7 @@ static void check_mil_retreat_home(void)
         recall_squad(1, IMPAI_SQ_ATTACK, TASIM_LAYER_LAND, M_TANK, 20, 2, k ? 100 : 400, 60);
         for (t = 0; t < 6; t++)
             enemy(1300 + (int)t, M_TANK, (k ? 104 : 404) + 2 * ((int)t % 3), 70 + 2 * ((int)t / 3), IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the join's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the join's decision runs");
         since = s_mil.sq[0].since;
         printf("the whole way home, a wave joining from %s: task %d, point block %d, since %u\n",
                k ? "nearer" : "farther", task_of_slot(20), s_mil.sq[0].tx, since);
@@ -15887,7 +16124,7 @@ static void check_layers(void)
         squad_task(0, IMPAI_SQ_RAID, TASIM_LAYER_LAND, tbx, 50);
         for (k = 0; k < 4; k++) member(1 + k, M_RAIDER, 200 + 2 * k, 100, 0);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the layer decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the layer decision runs");
         n = moves_in(from, 0, 239, tbx, 50, &all);
         printf("layer attack across, point at block %d: moves=%d unreached=%u\n", tbx, n, o.unreached);
         if (far) CHECK(!n && o.unreached == 4, "no west-bank block within SUB_BLOCKS: no move, four unreached");
@@ -15902,7 +16139,7 @@ static void check_layers(void)
         for (i = 0; i < 12; i++) own(1 + i, M_TANK, 24 + 2 * (i % 6), 24 + 2 * (i / 6));
         enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the wave decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the wave decision runs");
         for (i = from; i < s_w.nlog; i++) across += s_w.log[i].c.action == A_MOVE && (s_w.log[i].c.pos[0] >> 20) >= 240;
         printf("layer wave, %s: attacks=%u raids=%u moves=%d across=%d point=%d,%d\n", k ? "DRY" : "STRAIT",
                o.attacks, o.raids, count_action(from, A_MOVE, -1), across, s_mil.sq[0].tx, s_mil.sq[0].tz);
@@ -15917,7 +16154,7 @@ static void check_layers(void)
     own(1, M_DEST, 250, 40);
     own(2, M_DEST, 256, 40);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the sea squad's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the sea squad's decision runs");
     n = moves_in(from, 240, 271, 110, 20, &all);
     printf("layer sea squad, rally on land: moves=%d in the channel=%d unreached=%u\n", n, all, o.unreached);
     CHECK(n == 2 && all, "the sea squad keeps to the channel");
@@ -15931,7 +16168,7 @@ static void check_layers(void)
         s_w.nstarts = 3;
         mil_water(k ? W_DRY : W_SEA);
         own(7, M_SCOUT, 60, 120);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the scout decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the scout decision runs");
         printf("layer scout, %s: scouts=%u\n", k ? "DRY" : "SEA", o.scouts);
         CHECK(o.scouts == (uint8_t)k, "a scout goes only to a start it reaches");
     }
@@ -15944,7 +16181,7 @@ static void check_layers(void)
         own(5, M_RAIDER, 26, 28);
         own(6, M_RAIDER, 28, 28);
         enemy(1300, T_MEX, k ? 150 : 400, 200, IMPAI_GHOST, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the raid decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the raid decision runs");
         printf("layer raid, extractor %s: raids=%u\n", k ? "near" : "across", o.raids);
         CHECK(o.raids == (uint8_t)k, "a raid goes only where it reaches");
     }
@@ -15956,7 +16193,7 @@ static void check_layers(void)
         own(1, M_RAIDER, 236, 100);
         own(2, M_RAIDER, 238, 100);
         enemy(1300, M_DEST, 256, 100, IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the cross decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the cross decision runs");
         printf("layer cross, %s: predictions=%u cross=%u\n", k ? "DRY" : "STRAIT", o.predictions, o.cross);
         CHECK(o.predictions >= 1 && o.cross == (k ? 0 : 1), "cross %u", o.cross);
     }
@@ -15971,7 +16208,7 @@ static void check_layers(void)
     squad_task(0, IMPAI_SQ_RAID, TASIM_LAYER_LAND, 130, 34);
     for (k = 0; k < 40; k++) member(1 + k, M_RAIDER, 200 + 4 * (k % 8), 60 + 4 * (k / 8), 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the cache decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the cache decision runs");
     n = count_action(from, A_MOVE, -1);
     printf("layer substitutes: moves=%d unreached=%u roots=%u\n", n, o.unreached, o.roots);
     CHECK(n == 32 && o.unreached == 8, "SUB_CACHE substitutes, the rest unreached");
@@ -15982,7 +16219,7 @@ static void check_layers(void)
     squad_task(0, IMPAI_SQ_RAID, TASIM_LAYER_LAND, 118, 50);
     for (k = 0; k < 5; k++) member(1 + k, M_RAIDER, 200 + 2 * k, 100, 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the travel decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the travel decision runs");
     n = moves_in(from, 0, 239, 118, 50, &all);
     {
         int at = 0;
@@ -16002,7 +16239,7 @@ static void check_layers(void)
         own(2, M_TANK, 236, 102);
         enemy(1300, M_SCOUT, 275, 101, IMPAI_LOS, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the reach fight decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the reach fight decision runs");
         printf("layer fight across, %s: raider attacks=%d moves=%d tank attacks=%d predictions=%u\n",
                k ? "DRY" : "WALL", count_action(from, A_ATTACK, 1), count_action(from, A_MOVE, 1),
                count_action(from, A_ATTACK, 2), o.predictions);
@@ -16040,7 +16277,7 @@ static void check_mil_table(void)
                 s_w.unit[1310 + k].live = 0;
             }
         }
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "decision %d runs", i);
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "decision %d runs", i);
         for (k = 0, used = 0; k < IMPAI_SQUADS; k++) used += s_mil.sq[k].task != IMPAI_SQ_FREE;
         retreats += o.retreats;
         attacks += o.attacks;
@@ -16062,7 +16299,7 @@ static void check_mil_table(void)
         squad_task(k, IMPAI_SQ_ATTACK, TASIM_LAYER_LAND, 200, 100);
         member(1 + k, M_TANK, 60 + 2 * k, 60, k);
     }
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the normalisation decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the normalisation decision runs");
     mil_print("three FORM and five ATTACK squads", &o, s_w.nlog);
     for (k = 1; k <= 8; k++)
         if (s_job[k].kind != IMPAI_JOB_SQUAD || s_mil.sq[s_job[k].squad].task == IMPAI_SQ_FREE) ok = 0;
@@ -16104,7 +16341,7 @@ static int moves_near(int from, int32_t x, int32_t z, uint32_t r, int* all)
    the rally point. */
 static void check_mil_wave_moves_on(void)
 {
-    IMPAI_PLAN lv = IMPAI_PLAN_ROW;
+    IMPAI_PLAN lv = s_row;
     IMPAI_MIL_OUT o;
     int k, from, near, all, s;
     lv.retreat_margin = -2.0f;
@@ -16144,7 +16381,7 @@ static void check_mil_wave_moves_on(void)
    four cells nearest the squad. */
 static void check_mil_hunt(void)
 {
-    const IMPAI_PLAN* lv = &IMPAI_PLAN_ROW;
+    const IMPAI_PLAN* lv = &s_row;
     IMPAI_MIL_OUT o;
     int k, i, s, from, cells[3];
     mil_world();
@@ -16251,7 +16488,7 @@ static void check_mil_mixed_sweep(void)
     member(1, M_RAIDER, 60, 120, 0);
     for (k = 0; k < 8; k++) member(2 + k, M_TANK, 60 + 2 * (k % 4), 124 + 2 * (k / 4), 0);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the mixed sweep decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the mixed sweep decision runs");
     n = moves_in(from, 16, 111, 40, 68, &all);
     printf("mixed sweep: task %c goal %d,%d moves=%d on island W=%d unreached=%u\n",
            impai_mil_letter(s_mil.sq[0].task), s_mil.sq[0].tx, s_mil.sq[0].tz, n, all, o.unreached);
@@ -16293,7 +16530,7 @@ static void check_mil_wave_layers(void)
         wave_world(16, 0);
         s_mil.waves[TASIM_LAYER_SEA] = 40;
         s_mil.waves[TASIM_LAYER_LAND] = (uint16_t)(c ? 40 : 2);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the layers' wave decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the layers' wave decision runs");
         printf("waves by layer (a), the land's count %d: land waves %u, counts land %u sea %u\n", c ? 40 : 2,
                o.waves[TASIM_LAYER_LAND], s_mil.waves[TASIM_LAYER_LAND], s_mil.waves[TASIM_LAYER_SEA]);
         if (!c)
@@ -16306,14 +16543,14 @@ static void check_mil_wave_layers(void)
     wave_world(16, 20);
     s_mil.waves[TASIM_LAYER_SEA] = 40;
     s_mil.waves[TASIM_LAYER_LAND] = 2;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the layers' wave decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the layers' wave decision runs");
     printf("waves by layer (b), twenty submarines worth ten tanks each: land waves %u sea waves %u\n",
            o.waves[TASIM_LAYER_LAND], o.waves[TASIM_LAYER_SEA]);
     CHECK(o.waves[TASIM_LAYER_LAND] == 1 && !o.waves[TASIM_LAYER_SEA],
           "(b) the land threshold reads the land median, not the submarines'");
     wave_world(0, 20);
     s_mil.waves[TASIM_LAYER_LAND] = 5;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the layers' wave decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the layers' wave decision runs");
     printf("waves by layer (c), the submarines alone: sea waves %u, counts land %u sea %u\n", o.waves[TASIM_LAYER_SEA],
            s_mil.waves[TASIM_LAYER_LAND], s_mil.waves[TASIM_LAYER_SEA]);
     CHECK(o.waves[TASIM_LAYER_SEA] == 1 && s_mil.waves[TASIM_LAYER_SEA] == 1 && s_mil.waves[TASIM_LAYER_LAND] == 5,
@@ -16332,7 +16569,7 @@ static void check_mil_wave_layers(void)
         enemy(1301, T_FACTORY, 400, 40, IMPAI_GHOST, 1);
         s_mil.waves[TASIM_LAYER_LAND] = 7;
         s_mil.waves[TASIM_LAYER_SEA] = 4;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the reset decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the reset decision runs");
         printf("waves by layer (d), %s: resets %u, counts land %u sea %u, target %d structure %u\n", NAME[c],
                o.wave_resets, s_mil.waves[TASIM_LAYER_LAND], s_mil.waves[TASIM_LAYER_SEA], s_mil.sq[0].target,
                s_mil.sq[0].flags);
@@ -16367,7 +16604,7 @@ static void check_mil_arrival_cache(void)
         member(100 + k, M_SUB, 2 * bx, 2 * bz, 0);
     }
     for (k = 0; k < 4; k++) member(200 + k, M_SUB, 180 + 2 * k, 120, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the full cache's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the full cache's decision runs");
     printf("the arrival with the cache full: squad 1 task %c goal %d,%d, unreached %u\n",
            impai_mil_letter(s_mil.sq[1].task), s_mil.sq[1].tx, s_mil.sq[1].tz, o.unreached);
     CHECK(s_mil.sq[1].task == IMPAI_SQ_ATTACK, "a full cache sends the ATTACK home: task %c",
@@ -16393,7 +16630,7 @@ static void check_mil_arrived(void)
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
     cell = 7 * IMPAI_SWEEP_SIDE + 2;
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(a) the arrival decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(a) the arrival decision runs");
     printf("arrived (a): task %c goal %d,%d target %d swept[%d]=%u moves=%d\n", impai_mil_letter(s_mil.sq[0].task),
            s_mil.sq[0].tx, s_mil.sq[0].tz, s_mil.sq[0].target, cell, s_mil.swept[cell],
            count_action(from, A_MOVE, -1));
@@ -16407,13 +16644,13 @@ static void check_mil_arrived(void)
     s_ti[M_TANK].attack = 0;
     enemy(1300, T_MEX, 200, 100, IMPAI_LOS, 1);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(b) the standing decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(b) the standing decision runs");
     mil_print("arrived (b): an extractor the tanks cannot attack", &o, from);
     CHECK(squads_of(IMPAI_SQ_ATTACK, -1) == 0 && s_job[1].kind == IMPAI_JOB_SQUAD &&
               s_mil.sq[s_job[1].squad].task == IMPAI_SQ_FORM && !count_action(from, A_ATTACK, -1),
           "(b) no ATTACK left, the tanks in FORM");
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(b) the next decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(b) the next decision runs");
     CHECK(squads_of(IMPAI_SQ_ATTACK, -1) == 0 && !o.attacks, "(b) no wave forms at the extractor again");
 }
 
@@ -16441,7 +16678,7 @@ static void check_mil_attack_room(void)
         member(12 + 2 * k, M_TANK, 2 * PT[k][0] + 2, 2 * PT[k][1], 1 + k);
     }
     s_mil.sq[2].counted = 1;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the attack room decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the attack room decision runs");
     for (k = 0; k < IMPAI_SQUADS; k++)
         if (s_mil.sq[k].task == IMPAI_SQ_ATTACK && s_mil.sq[k].layer == TASIM_LAYER_SEA) sea = k;
     mil_print("a sea wave beside four land waves", &o, s_w.nlog);
@@ -16488,7 +16725,7 @@ static void check_mil_two_sides(void)
             }
         }
         enemy(1310, M_TANK, round >= 2 ? 170 : 231, 128, IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the two sides decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the two sides decision runs");
         printf("two sides, round %d: ebx %d threats=%u defends=%u\n", round, s_mil.ebx, o.threats, o.defends);
         if (round == 0)
             CHECK(s_mil.ebx == 125 && o.threats == 1 && o.defends == 1,
@@ -16520,7 +16757,7 @@ static void check_mil_side_engaged(void)
             for (k = 0; k < 30; k++) member(10 + k, M_TANK, 196 + 2 * (k % 10), (c == 3 ? 8 : 108) + 2 * (k / 10), 1);
         }
         for (k = 0; k < 10; k++) enemy(1300 + k, M_TANK, 196 + 2 * k, 116, IMPAI_LOS, 1);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the side's decision runs: %s", NAME[c]);
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the side's decision runs: %s", NAME[c]);
         printf("the side that fights, %s: %u retreats, the raiders' squad %c\n", NAME[c], o.retreats,
                impai_mil_letter((unsigned)squad_task_of(1)));
         if (c == 1)
@@ -16543,7 +16780,7 @@ static void check_mil_retreat_members(void)
     for (k = 0; k < 6; k++) member(1 + k, M_TANK, 18 + 2 * (k % 3), 18 + 2 * (k / 3), 0);
     member(7, M_TANK, 145, 20, 0);
     member(8, M_TANK, 145, 22, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the retreat decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the retreat decision runs");
     for (k = 1; k <= 6; k++) home &= squad_task_of(k) == IMPAI_SQ_FORM;
     printf("retreat members: the six home %s, the two %c\n", home ? "FORM" : "not FORM",
            impai_mil_letter((unsigned)squad_task_of(7)));
@@ -16555,7 +16792,7 @@ static void check_mil_retreat_members(void)
         s_w.unit[k].pos[2] = (24 * 16 + 8) << 16;
     }
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the rallied decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the rallied decision runs");
     CHECK(squad_task_of(7) == IMPAI_SQ_FORM && squad_task_of(8) == IMPAI_SQ_FORM && s_mil.sq[0].task != IMPAI_SQ_RETREAT,
           "every member arrived: FORM, and no RETREAT squad left");
 }
@@ -16616,7 +16853,7 @@ static void check_mil_at_rally(void)
             for (k = 0; k < 3; k++) own(1 + k, M_TANK, bx + 2 * k, bz);
         enemy(1300, c == 2 ? T_TURRET : M_SUB, bx + 2, bz + 8, IMPAI_LOS, 1);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the rally decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the rally decision runs");
         mil_print(NAME[c], &o, from);
         for (k = from, at = 0; k < s_w.nlog; k++) at += s_w.log[k].c.target == 1300;
         if (!c)
@@ -16650,7 +16887,7 @@ static void check_mil_at_rally(void)
     own(2, M_TANK, 4, 22);
     enemy(1300, M_SUB, 4, 30, IMPAI_LOS, 1);
     from = s_w.nlog;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the joined retreat's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the joined retreat's decision runs");
     mil_print("a tank whose retreat joins the layer's", &o, from);
     CHECK(o.predictions == 1 && o.retreats == 1, "a tank home at its own index, not at the index it joins at: %u "
           "predictions, %u retreats", o.predictions, o.retreats);
@@ -16699,7 +16936,7 @@ static void check_mil_at_rally(void)
             s_w.unit[3].list[0].target = (uint16_t)WQ_NONE;
         }
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the sea squad's decision runs: %s", GN[c]);
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the sea squad's decision runs: %s", GN[c]);
         mil_print(GN[c], &o, from);
         for (k = from; k < s_w.nlog; k++) {
             const WQ_CMD* m = &s_w.log[k].c;
@@ -16745,7 +16982,7 @@ static void check_mil_at_rally(void)
         if (c != 0 && c != 2) continue;
         from = s_w.nlog;
         s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the next decision runs: %s", GN[c]);
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the next decision runs: %s", GN[c]);
         for (k = from; k < s_w.nlog; k++) later += s_w.log[k].c.unit >= 1 && s_w.log[k].c.unit <= 3;
         printf("%s, the next decision: %d orders to the destroyers, task %d\n", GN[c], later, squad_task_of(1));
         if (c == 0)
@@ -16761,7 +16998,7 @@ static void check_mil_at_rally(void)
        across two decisions the squad stays DEFEND, no defence begun again, every order it is given a move within
        RALLY_PX of the rally, none at the threat. */
     {
-        IMPAI_PLAN far = IMPAI_PLAN_ROW;
+        IMPAI_PLAN far = s_row;
         int round, off = 0;
         far.rally_px = 2400;
         rally_starts();
@@ -16797,11 +17034,11 @@ static void check_mil_foe_sight(void)
     int k;
     mil_world();
     enemy(1310, T_COM, 300, 100, IMPAI_SHARED, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the shared decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the shared decision runs");
     CHECK(s_mil.foe[1].slot == WQ_NONE, "an ally's sight writes no memory");
     s_rows[1310].seat[0].how = IMPAI_LOS;
     s_w.gametime += IMPAI_PERSONAS[IMPAI_LV_HARD].look_mil;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the sight decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the sight decision runs");
     CHECK(s_mil.foe[1].slot == 1310 && s_mil.foe[1].bx == 150 && s_mil.foe[1].bz == 50,
           "the seat's own sight writes it");
     mil_world();
@@ -16811,7 +17048,7 @@ static void check_mil_foe_sight(void)
     s_mil.foe[0].bx = 200;
     s_mil.foe[0].bz = 100;
     s_mil.foe[0].t = 10;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the own entry decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the own entry decision runs");
     printf("foe sight: goal %d,%d\n", s_mil.sq[0].tx, s_mil.sq[0].tz);
     CHECK(!(s_mil.sq[0].tx == 200 && s_mil.sq[0].tz == 100), "the seat's own entry is no goal");
 }
@@ -16851,7 +17088,7 @@ static void check_mil_yard_spread(void)
         s_st.way[0].r[0][3] = 70;
         s_st.nway = 1;
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the travel decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the travel decision runs");
         for (k = from; k < s_w.nlog; k++) {
             const WQ_CMD* m = &s_w.log[k].c;
             const int32_t x = m->pos[0] >> 16, z = m->pos[2] >> 16;
@@ -16883,7 +17120,7 @@ static void check_mil_spread_edge(void)
         squad_task(0, IMPAI_SQ_RAID, TASIM_LAYER_LAND, CORNER[c][0], CORNER[c][1]);
         for (k = 0; k < 25; k++) member(1 + k, M_TANK, 200 + 2 * (k % 5), 100 + 2 * (k / 5), 0);
         from = s_w.nlog;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the travel decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the travel decision runs");
         for (k = from; k < s_w.nlog; k++) {
             const WQ_CMD* m = &s_w.log[k].c;
             const int32_t x = m->pos[0] >> 16, z = m->pos[2] >> 16;
@@ -17339,7 +17576,7 @@ static void check_budget_reserves(void)
         held_squad(10, IMPAI_SQ_ATTACK, 31, 200, 104);
         for (k = 0; k < 4; k++) own(1 + k, M_TANK, 24 + 2 * k, 24);
         s_macts = acts;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(a) the reserve's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(a) the reserve's decision runs");
         printf("budget reserves (a), %d actions: spent %u roots %u\n", acts, o.acts, o.roots);
         CHECK(o.acts == (unsigned)(acts - 1), "(a) %d actions: %u spent, the last kept", acts, o.acts);
     }
@@ -17367,7 +17604,7 @@ static void check_attention_defence(void)
     for (k = 0; k < 8; k++) own(1 + k, M_TANK, 24 + 2 * k, 24);
     for (k = 0; k < 6; k++) enemy(1300 + k, M_TANK, 24 + 2 * k, 40, IMPAI_LOS, 1);
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_EASY];
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the defence-exempt decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "the defence-exempt decision runs");
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
     printf("attention defence: defends=%u ops=%u attacks held=%d defend held=%d\n", o.defends, o.ops,
            tasks_held(IMPAI_SQ_ATTACK), tasks_held(IMPAI_SQ_DEFEND));
@@ -17394,7 +17631,7 @@ static void check_attention_mil(void)
         for (k = 0; k < 3; k++) own(4 + k, M_RAIDER, 24 + 2 * k, 28);
         enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
         s_persona = att == 1 ? &one : &two;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(a) the raid decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(a) the raid decision runs");
         s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
         printf("attention mil (a), att_mil %d: raids=%u ops=%u\n", att, o.raids, o.ops);
         if (att == 1) {
@@ -17411,7 +17648,7 @@ static void check_attention_mil(void)
     for (k = 0; k < 12; k++) own(1 + k, M_TANK, 24 + 2 * (k % 6), 24 + 2 * (k / 6));
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
     s_persona = &one;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(b) the wave decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(b) the wave decision runs");
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
     printf("attention mil (b): attacks=%u ops=%u\n", o.attacks, o.ops);
     CHECK(!o.attacks && tasks_held(IMPAI_SQ_ATTACK) == 1, "(b) no wave past one operation");
@@ -17421,7 +17658,7 @@ static void check_attention_mil(void)
     for (k = 0; k < 12; k++) own(1 + k, M_TANK, 24 + 2 * (k % 6), 24 + 2 * (k / 6));
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 1);
     s_persona = &one;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(c) the reinforcing decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(c) the reinforcing decision runs");
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
     printf("attention mil (c): attacks=%u ops=%u\n", o.attacks, o.ops);
     CHECK(o.attacks == 1 && tasks_held(IMPAI_SQ_ATTACK) == IMPAI_ATTACKS_MAX, "(c) the wave reinforces a held one");
@@ -17462,7 +17699,7 @@ static int lead_case(int tanks, int held_lead, int known, IMPAI_MIL_OUT* o)
     for (k = 0; k < tanks; k++) own(1 + k, M_TANK, 24 + 2 * (k % 8), 24 + 2 * (k / 8));
     if (known) enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 0);
     s_mil.lead = (uint8_t)held_lead;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, o) == 0, "the lead's decision runs");
+    CHECK(mil_decide(&s_row, 1, o) == 0, "the lead's decision runs");
     return o->lead;
 }
 
@@ -17511,20 +17748,20 @@ static void check_mil_lead(void)
     for (k = 0; k < n_in; k++) own(1 + k, M_TANK, 24 + 2 * (k % 8), 24 + 2 * (k / 8));
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 0);
     enemy(1301, M_TANK, 300, 200, IMPAI_GHOST, 0);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(c) the remembered tank's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(c) the remembered tank's decision runs");
     printf("lead (c) a tank remembered: enemy %.0f lead %u\n", o.enemy_v, o.lead);
     CHECK(!o.lead && near_f(o.enemy_v, X + 300.0f + F), "(c) a mobile ghost counts");
     s_rows[1301].seat[0].owner = 2;
     s_allies = 1u << 2;
     s_mil.lead = 0;
     s_mil.mob_v = 0.0f;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && o.lead && near_f(o.enemy_v, X + F),
+    CHECK(mil_decide(&s_row, 1, &o) == 0 && o.lead && near_f(o.enemy_v, X + F),
           "(c) an ally's ghost counts nothing");
     s_allies = 0;
     s_rows[1301].seat[0].how = 0;
     enemy(1302, T_COM, 300, 200, IMPAI_GHOST, 0);
     s_mil.lead = 0;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(c) the remembered commander's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(c) the remembered commander's decision runs");
     printf("lead (c) a commander remembered: enemy %.0f lead %u\n", o.enemy_v, o.lead);
     CHECK(near_f(o.enemy_v, X + F) && o.lead, "(c) a commander known: its value, no floor beside it");
     s_rows[1302].seat[0].how = 0;
@@ -17533,13 +17770,13 @@ static void check_mil_lead(void)
     s_mil.foe[1].bx = 150;
     s_mil.foe[1].bz = 100;
     s_mil.foe[1].t = (uint32_t)s_w.gametime;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(c) the commander seen once, its row gone: the decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(c) the commander seen once, its row gone: the decision runs");
     printf("lead (c) the commander seen once and gone: enemy %.0f\n", o.enemy_v);
     CHECK(near_f(o.enemy_v, X), "(c) a commander seen once counts no floor when its row is gone");
     s_mil.foe[1].slot = (uint16_t)WQ_NONE;
     enemy(1303, T_MEX, 410, 200, IMPAI_GHOST, 0);
     s_rows[1303].seat[0].owner = 2;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(c) two foes' decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(c) two foes' decision runs");
     printf("lead (c) two foes named: enemy %.0f\n", o.enemy_v);
     CHECK(near_f(o.enemy_v, X + X + 2.0f * F), "(c) two foes named, no commander of either: two floors");
 
@@ -17550,7 +17787,7 @@ static void check_mil_lead(void)
         enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 0);
         s_mil.lost_t = (uint32_t)s_w.gametime - (k == 1 ? IMPAI_DRY_T + 15u : k == 0 ? IMPAI_DRY_T : 0u);
         s_mil.lead = (uint8_t)(k == 2);
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(g) the evidence's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(g) the evidence's decision runs");
         printf("lead (g) a prediction lost %u ago, held %d: lead %u\n", (uint32_t)s_w.gametime - s_mil.lost_t,
                k == 2, o.lead);
         if (k == 0) CHECK(!o.lead, "(g) a prediction lost IMPAI_DRY_T ago: no lead");
@@ -17562,7 +17799,7 @@ static void check_mil_lead(void)
     s_w.gametime = 3000;
     enemy(1300, T_MEX, 400, 200, IMPAI_GHOST, 0);
     for (k = 0; k < 5; k++) enemy(1310 + k, M_TANK, 300, 200 + 2 * k, IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(h) the sighting's decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(h) the sighting's decision runs");
     t0 = (uint32_t)s_w.gametime;
     printf("lead (h) five tanks seen: enemy %.0f memory %.0f at %u\n", o.enemy_v, s_mil.mob_v, s_mil.mob_t);
     CHECK(near_f(o.enemy_v, X + 1500.0f + F) && s_mil.mob_v == 1500.0f && s_mil.mob_t == t0,
@@ -17572,18 +17809,18 @@ static void check_mil_lead(void)
         s_w.unit[1310 + k].live = 0;
     }
     s_w.gametime += 15;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(h) the decision after runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(h) the decision after runs");
     printf("lead (h) gone 15 ticks later: enemy %.2f\n", o.enemy_v);
     CHECK(near_f(o.enemy_v, X + 1500.0f * (1.0f - 15.0f / (float)IMPAI_DRY_T) + F) && s_mil.mob_t == t0,
           "(h) gone from the rows: the memory decays, its stamp kept");
     s_w.gametime = (int)(t0 + IMPAI_DRY_T);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && near_f(o.enemy_v, X + F),
+    CHECK(mil_decide(&s_row, 1, &o) == 0 && near_f(o.enemy_v, X + F),
           "(h) IMPAI_DRY_T after the sighting the memory counts nothing");
     s_w.gametime = (int)t0 + 15;
     s_mil.mob_v = 1500.0f;
     s_mil.mob_t = t0;
     for (k = 0; k < 6; k++) enemy(1310 + k, M_TANK, 300, 200 + 2 * k, IMPAI_LOS, 1);
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && s_mil.mob_v == 1800.0f &&
+    CHECK(mil_decide(&s_row, 1, &o) == 0 && s_mil.mob_v == 1800.0f &&
               s_mil.mob_t == (uint32_t)s_w.gametime,
           "(h) a larger sum replaces the memory");
 
@@ -17598,7 +17835,7 @@ static void check_mil_lead(void)
         s_mil.waves[TASIM_LAYER_LAND] = 40;
         if (k) enemy_away(150);
         s_persona = &easy;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(d) the lead's wave decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(d) the lead's wave decision runs");
         s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
         printf("lead (d) %s: lead %u attacks %u ops %u held %d waves %u\n", k ? "an army remembered" : "in the lead",
                o.lead, o.attacks, o.ops, tasks_held(IMPAI_SQ_ATTACK), s_mil.waves[TASIM_LAYER_LAND]);
@@ -17620,12 +17857,12 @@ static void check_mil_lead(void)
     s_mil.sq[9].counted = s_mil.sq[10].counted = 1;
     s_mil.waves[TASIM_LAYER_LAND] = 40;
     s_persona = &easy;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0 && o.lead && tasks_held(IMPAI_SQ_ATTACK) == 3 &&
+    CHECK(mil_decide(&s_row, 1, &o) == 0 && o.lead && tasks_held(IMPAI_SQ_ATTACK) == 3 &&
               s_mil.waves[TASIM_LAYER_LAND] == 40,
           "(e) three ATTACKs in the lead, the count 40");
     enemy_away(150);
     s_w.gametime += 15;
-    CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(e) the lead's end decision runs");
+    CHECK(mil_decide(&s_row, 1, &o) == 0, "(e) the lead's end decision runs");
     s_persona = &IMPAI_PERSONAS[IMPAI_LV_HARD];
     printf("lead (e) the lead's end: lead %u was %u ops %u held %d\n", o.lead, o.lead_was, o.ops,
            tasks_held(IMPAI_SQ_ATTACK));
@@ -17679,7 +17916,7 @@ static void check_mil_lead(void)
         s_mil.mob_v = s_mil.raid_v = k == 1 || (k >= 4 && k <= 6) ? 0.0f : 1500.0f;
         s_mil.mob_t = s_mil.raid_t = (uint32_t)s_w.gametime - (k == 7 ? IMPAI_DRY_T / 2 : 0u);
         s_mil.lost_t = k == 2 ? (uint32_t)s_w.gametime : 0u;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(i) the home floor's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(i) the home floor's decision runs");
         printf("lead (i) %s: lead %u enemy %.0f memories %.0f / %.0f form %d attack %d\n", NAME[k], o.lead,
                o.enemy_v, s_mil.mob_v, s_mil.raid_v, land_form_n(), land_attack_n());
         CHECK(o.lead == (k != 2) && land_form_n() == FORM[k] && land_attack_n() == 40 - FORM[k],
@@ -17703,7 +17940,7 @@ static void check_mil_lead(void)
         s_mil.lead = 1;
         s_mil.mob_v = s_mil.raid_v = 1500.0f;
         s_mil.mob_t = s_mil.raid_t = (uint32_t)s_w.gametime;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(k) two layers' lead waves: the decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(k) two layers' lead waves: the decision runs");
         for (t = 0; t < IMPAI_SQUADS; t++)
             if (s_mil.sq[t].task == IMPAI_SQ_FORM) form_v += (int)s_mil.sq[t].value;
         printf("lead (k) two layers: lead %u attacks %u land %u sea %u, kept at home %d\n", o.lead, o.attacks,
@@ -17722,7 +17959,7 @@ static void check_mil_lead(void)
         s_mil.lead = 1;
         s_mil.mob_v = s_mil.raid_v = n_in == 10 ? 1500.0f : 0.0f;
         s_mil.mob_t = s_mil.raid_t = (uint32_t)s_w.gametime;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(j) the lead's small FORM squad's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(j) the lead's small FORM squad's decision runs");
         printf("lead (j) %d tanks at home: lead %u attacks %u form %d attack %d\n", n_in, o.lead, o.attacks,
                land_form_n(), land_attack_n());
         CHECK(o.lead && !o.attacks && land_form_n() == n_in && land_attack_n() == 35,
@@ -17755,7 +17992,7 @@ static void check_mil_lead(void)
             s_mil.mob_v = -5.0f;
             s_mil.raid_v = -INFINITY;
         }
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(l) the bounds' decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(l) the bounds' decision runs");
         printf("lead (l) case %d: enemy %.0f lead %u mob %g at %u raid %g at %u lost %u\n", k, o.enemy_v, o.lead,
                (double)s_mil.mob_v, s_mil.mob_t, (double)s_mil.raid_v, s_mil.raid_t, s_mil.lost_t);
         if (k == 0)
@@ -17787,7 +18024,7 @@ static int progress_run(int move_at, uint32_t* t0)
     IMPAI_MIL_OUT o;
     int i;
     for (i = 0; i < 2000; i++) {
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "the progress decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "the progress decision runs");
         if (!i) *t0 = (uint32_t)s_w.gametime;
         if (o.stalled) return s_w.gametime;
         if (move_at && s_w.gametime >= move_at) {
@@ -17815,8 +18052,8 @@ static void check_mil_progress(void)
 {
     const int32_t gx = 100 * 32 + 16, gz = 50 * 32 + 16, ax = s_st.ax * 16 + 8, az = s_st.az * 16 + 8;
     const double anchor_d = sqrt((double)(gx - ax) * (gx - ax) + (double)(gz - az) * (gz - az));
-    const double floor_w = IMPAI_PLAN_ROW.task_timeout +
-                           2.0 * (anchor_d - IMPAI_PLAN_ROW.rally_px) * 65536.0 / (double)s_w.defs[M_TANK].d.speed;
+    const double floor_w = s_row.task_timeout +
+                           2.0 * (anchor_d - s_row.rally_px) * 65536.0 / (double)s_w.defs[M_TANK].d.speed;
     const IMPAI_GOALFAIL* f = &s_mil.unreached[0];
     uint32_t t0, t1;
     int tg, tg2, i, back;
@@ -17826,7 +18063,7 @@ static void check_mil_progress(void)
     printf("progress (a): goal (%d, %d) given up at %d, %d after its first measure; W at least %.0f\n",
            f->bx, f->bz, tg, tg - (int)t0, floor_w);
     CHECK(tg > 0 && (double)(tg - (int)t0) > floor_w &&
-              tg - (int)t0 <= (int)IMPAI_PLAN_ROW.task_timeout + 16200 + 15,
+              tg - (int)t0 <= (int)s_row.task_timeout + 16200 + 15,
           "(a) held through task_timeout + its travel, given up within TRAVEL_CAP more");
     cell = (unsigned)((int64_t)gz * IMPAI_SWEEP_SIDE / (s_w.mh * 16) * IMPAI_SWEEP_SIDE +
                       (int64_t)gx * IMPAI_SWEEP_SIDE / (s_w.mw * 16));
@@ -17838,7 +18075,7 @@ static void check_mil_progress(void)
     for (i = 0, back = 0; i < 20; i++) {
         IMPAI_MIL_OUT o;
         s_w.gametime += 15;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(b) the ring's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(b) the ring's decision runs");
         back |= s_mil.sq[9].tx == 100 && s_mil.sq[9].tz == 50;
     }
     CHECK(!back, "(b) the factory passed over while the ring holds it");
@@ -17849,7 +18086,7 @@ static void check_mil_progress(void)
         s_mil.sq[9].tz = 100;
         s_mil.sq[9].closest = IMPAI_CLOSEST_NONE;
         s_w.gametime = tg + (int)IMPAI_UNREACHED_T + 15 * i;
-        CHECK(mil_decide(&IMPAI_PLAN_ROW, 1, &o) == 0, "(b) the expiry's decision runs");
+        CHECK(mil_decide(&s_row, 1, &o) == 0, "(b) the expiry's decision runs");
         printf("progress (b): %d ticks after the give-up the goal (%d, %d)\n", s_w.gametime - tg, s_mil.sq[9].tx,
                s_mil.sq[9].tz);
         back = s_mil.sq[9].task == IMPAI_SQ_ATTACK && s_mil.sq[9].tx == 100 && s_mil.sq[9].tz == 50;
@@ -17867,8 +18104,8 @@ static void check_mil_progress(void)
     {
         const int32_t bx = 220 * 32 + 16, bz = 110 * 32 + 16;
         const double b_d = sqrt((double)(bx - ax) * (bx - ax) + (double)(bz - az) * (bz - az));
-        const double floor_b = IMPAI_PLAN_ROW.task_timeout +
-                               2.0 * (b_d - IMPAI_PLAN_ROW.rally_px) * 65536.0 / (double)s_w.defs[M_TANK].d.speed;
+        const double floor_b = s_row.task_timeout +
+                               2.0 * (b_d - s_row.rally_px) * 65536.0 / (double)s_w.defs[M_TANK].d.speed;
         int at;
         progress_world();
         at = s_w.gametime + (tg - (int)t0) / 2;
@@ -17909,7 +18146,7 @@ static void check_attention_eco(void)
            s_busy_max);
     CHECK(s_rc.given == (unsigned)e.orders && !s_rc.late && !s_rc.full && !s_rc.bad && !s_rc.unborn && !s_rc.verb,
           "(a) every order given at its due tick, none malformed");
-    CHECK(s_rc.pend_max <= IMPAI_PLAN_ROW.roots, "(a) one economy batch pending at most: %u", s_rc.pend_max);
+    CHECK(s_rc.pend_max <= s_row.roots, "(a) one economy batch pending at most: %u", s_rc.pend_max);
     CHECK(s_busy_max <= s_persona->att_eco, "(a) busy builders within att_eco: %d of %u", s_busy_max,
           s_persona->att_eco);
 
@@ -18181,6 +18418,7 @@ static void check_military(void)
 
 int main(void)
 {
+    row_init();
     if (!(s_scratch = malloc(impai_brain_scratch_bytes()))) return 2;
     check_world();
     s_reads_after = s_shared_other = s_orders_taken = 0;   /* check_world drives the ops by hand, outside a decision */

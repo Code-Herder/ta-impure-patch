@@ -50,11 +50,16 @@ static int unarmed(const TASIM_ROLE_OUT* r)
    read as before, every producer of its 279 being built on. RESIDUAL: a unit's own script can switch it
    (COB SET ACTIVATION, 0x480B49): Escalation's fusion reactors switch on in a cluster [INFERRED], which this
    does not read.
-   A MOBILE TYPE AT REST: the pass pays a unit that is no structure its energyuse only while it is active or
-   moves (0x401617..0x4016B5) and no makesmetal, wind or tide at all (the structure's branch, 0x4013BA), so a
-   mobile type is its energymake and metalmake: Escalation's metal maker ship (metalmake 30, energyuse 3 000)
-   is 30 metal where it lies, not an energy cost of 3 000; retail's carriers 370 and 380 energy, not 330 and
-   340.
+   A MOBILE TYPE MOVES: the pass pays a unit that is no structure no makesmetal, wind or tide at all (the
+   structure's branch, 0x4013BA) and takes its energyuse while it is active or moves (0x401617..0x4016B5), so a
+   mobile type is its metalmake, and its energymake less its energyuse: the seat keeps its constructors and its
+   army moving, and no rule of the brain parks a unit. WHY THE UPKEEP COUNTS: read at rest (energymake alone),
+   retail's commander, constructors and vehicles stood in the seat's expected energy (IMPAI_DEC.e_expect) at
+   what they make, THE OPENING'S DRAW held with fewer wind generators, and the seat lost 36 games to 56 against
+   the same brain with the upkeep counted, its first difference a commander walking 1 800 px to an extractor at
+   GameTime 4 394 in place of a wind generator at the base (MEASURED 2026-12-03, the coarse simulator, 128
+   games on retail's units, runs/sim-ret-pay20-base). RESIDUAL: a mobile producer that lies still (Escalation's
+   metal maker ship, metalmake 30, energyuse 3 000) is read 3 000 energy too dear; no rule orders one.
    THE CLOAK'S UPKEEP: a type that starts cloaked (WQ_DEF_ECON.cloak) pays its cloakcost from the store every
    pass (0x4017D9..0x40185E), so its gain is less by it: Total Mayhem's cloakable fusion reactors 280 and 300
    of their 1 500, ProTA's 250 and 300 of 1 250, TA Twilight's cloaked moho mine 150 (the survey of eight
@@ -146,8 +151,8 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
                 o->sw_e = e.energyuse;
                 o->sw_m = (float)e.makesmetal;
             }
-        } else {                                    /* A MOBILE TYPE AT REST */
-            egain = e.energymake;
+        } else {                                    /* A MOBILE TYPE MOVES */
+            egain = e.energymake - e.energyuse;
             mmake = e.metalmake;
         }
         egain -= e.cloak;                           /* THE CLOAK'S UPKEEP */

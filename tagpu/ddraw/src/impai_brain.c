@@ -48,8 +48,8 @@ SIM_FEATURE(impai_brain, SIM_PUPPET_OWNER, "impai-eco impai-fight impai-handicap
 #define PLAN_SHARED                                                                                                  \
     .open_t = 1800, .e_per_m = 8.0f,                                                                                 \
     .cons_max = 12, .press_k = 1.5f, .press_hold = 900,                                                              \
-    .stall_pm = 200, .hold_fac = 1,                                                                                  \
-    .comm_r = 1024, .base_r = 1536,                                                                                  \
+    .stall_pm = 200, .hold_fac = 1, .hold_fac_pm = 50, .reclaim_store = 0.35f, .plant_store_t = 120.0f,              \
+    .comm_r = 1024, .base_r = 1536, .near_mex_r = 1024, .afield_px = 1536,                                           \
     .gap = 2,                                                                                                        \
     .job_timeout = 2700, .fail_t = 5400,                                                                             \
     .idle_max = 32, .assign_max = 4, .site_tests = 32, .snaps = 4, .queue_max = 4, .roots = 8, .job_checks = 8,      \
@@ -1564,7 +1564,7 @@ static void hold_read(IMPAI_DEC* d)
         const int64_t s = metal_whole(e->metal), m = metal_whole(e->metal_max);
         d->hold = m > 0 && s * 1000 < m * (int64_t)plan->stall_pm && !d->surplus && !d->pos.pressed;
         /* THE FACTORIES' HOLD: THE HOLD'S FLOOR (impai_econ.c, THE GOVERNOR) counts the factories only while the
-           hold stands with the store below IMPAI_HOLD_FAC_PM thousandths of the storage. Between that line and
+           hold stands with the store below the plan's hold_fac_pm thousandths of the storage. Between that line and
            stall_pm every idle factory is given its order as outside a hold, and what else the hold refuses -- the
            next plant, the assist off the economy's frames, the sensors -- stays refused. So the store pays products
            down to the factories' line before a plant waits, and only a store that is nearly empty, where a further
@@ -1589,7 +1589,7 @@ static void hold_read(IMPAI_DEC* d)
            at stall_pm or above is the hold itself. COST: the store is empty in 13-19 % of the samples from 9 000
            to 27 000 against 7-14 %, and 10 % of the plants' army products take over 1.5 times their non-stop
            time against 6-7 %. */
-        d->fhold = d->hold && s * 1000 < m * (int64_t)IMPAI_HOLD_FAC_PM;
+        d->fhold = d->hold && s * 1000 < m * (int64_t)plan->hold_fac_pm;
     }
 }
 
@@ -1964,13 +1964,13 @@ static void economy(IMPAI_DEC* d)
        steady income of 10.6 to GameTime 9 536, then teched up (MEASURED 2026-11-24, runs/engine-r2 ca-0 seat 1),
        and "it should always be the commander constructing additional plants as soon as the economy prediction
        shows that he can support Flashes/Samsons being built non-stop out of it" (the owner, 2026-11-24).
-       THE STORE PAYS TOO: the forecast's income is pm_in plus the metal store spread over IMPAI_PLANT_STORE_T
+       THE STORE PAYS TOO: the forecast's income is pm_in plus the metal store spread over the plan's plant_store_t
        passes -- what the store adds a pass while it lasts that long. A store the plants standing do not spend is
        metal for a further plant's army as much as income is: the rusher held 380-700 metal at GameTime 9 000 with
        its second plant at 9 250-10 900, the income alone short of two plants' draw (MEASURED 2026-11-29, the
        simulator's twins, runs/sim-4b-tw3). The plant it brings spends the store, which takes its share out of the
        forecast again, so the store's plants stop with the store: its share is at most metal_max /
-       IMPAI_PLANT_STORE_T.
+       plant_store_t.
        BOUND, why it cannot run away: each plant the forecast wants adds its draw to draw_m before the next one is
        weighed, one pending at a time, and it wants none while draw_next_m is 0 (no level-1 plant with a draw on
        the menus), so the forecast's plants stop where pm_in < draw_m + draw_next_m: at most pm_in / the least
@@ -1990,7 +1990,8 @@ static void economy(IMPAI_DEC* d)
         st->eco_t = d->now | 1u;
         d->plant_room = d->count[IMPAI_C_FACTORY] >= 1 && d->count[IMPAI_C_FACTORY] < IMPAI_IDLE_CAP &&
                         d->draw_next_m > 0.0f &&
-                        d->pm_in + e->metal / IMPAI_PLANT_STORE_T >= d->draw_m + d->draw_next_m + st->eco_m;
+                        d->pm_in + (plan->plant_store_t > 0.0f ? e->metal / plan->plant_store_t : 0.0f) >=
+                            d->draw_m + d->draw_next_m + st->eco_m;
     }
     d->plant_run = d->pm_in >= d->draw_m + d->cons_m;
     d->plant_lv1 = d->plant_room;
