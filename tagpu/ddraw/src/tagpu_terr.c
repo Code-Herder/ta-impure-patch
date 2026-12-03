@@ -841,10 +841,12 @@ static void cut_tile(unsigned char* cell, int pitch, const unsigned char* src)
 /* THE SET'S BLOCK SIZE, the allocator's own answer: `MEM_Size 0x4D8360(p)`
    (cdecl) under the allocator's section `0x528A28` (`0x4DA780`), the locks and
    the order `0x4D85B0` takes around its own call at `0x4D85E7` -- the shape of
-   tagpu_gui_hook.c's `mem_block_size`, DISASSEMBLED there. Called on a live
-   block only: the set pointer is the engine's, and its free (`0x483E5C`) is
-   inside the teardown the reclaim fence keeps out of this pass. Nothing that
-   holds that section waits on this thread. */
+   tagpu_gui_hook.c's `mem_block_size`, DISASSEMBLED there. The block is live
+   under the fence: the set pointer is the engine's, and its free (`0x483E5C`)
+   is inside the teardown the reclaim fence keeps out of this pass -- with the
+   fence's timeout and an unarmed reclaim as its residuals
+   (cross-thread-engine-reads.md §2 Hole 1, thread-safe-destruction.md §10b).
+   Nothing that holds that section waits on this thread. */
 typedef CRITICAL_SECTION* (__cdecl *terr_mem_lock_fn)(void);
 typedef unsigned (__cdecl *terr_mem_size_fn)(unsigned block);
 static unsigned set_block_bytes(const void* set)

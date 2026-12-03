@@ -3111,10 +3111,16 @@ void tagpu_vk_terr_down(const TAGPU_VKPASS* d)
    Nothing names it any more once `down` has run -- every descriptor set that did went back
    with the pool, the restore jobs and the chains with their own `down` -- and nothing reads it
    in the meantime, by the drain. A retired image still pending (`oldImg`) is destroyed with
-   the rest: the drain is what its pending mask was waiting for. */
+   the rest: the drain is what its pending mask was waiting for.
+   ONLY A PASS IN GOOD STANDING KEEPS IT. A pass that refused -- a banded copy whose wait failed
+   after a band was submitted leaves a layer in TRANSFER_DST while its `laid` bit says it is
+   sampled -- owes the whole teardown (`s_downOwed`, ST_REFUSED), and a resize that comes before
+   the seam pays it pays it in full. */
 void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d)
 {
-    SHARED keep = s_base;
+    SHARED keep;
+    if (s_downOwed || s_state == ST_REFUSED) { tagpu_vk_terr_down(d); return; }
+    keep = s_base;
     memset(s_base.lview, 0, sizeof s_base.lview);
     s_base.img = VK_NULL_HANDLE; s_base.mem = VK_NULL_HANDLE; s_base.view = VK_NULL_HANDLE;
     tagpu_vk_terr_down(d);

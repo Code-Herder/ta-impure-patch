@@ -58,8 +58,8 @@ VkImageView tagpu_vk_terr_height(uint32_t slot, int* w, int* h, unsigned* serial
    ever built. */
 void tagpu_vk_terr_down(const TAGPU_VKPASS* d);
 /* The same, but the base atlas's image and its fill are kept: for a swapchain rebuild the seam
-   has waited the device idle for, and only then -- a lost device or a refused pass gives
-   everything back. */
+   has waited the device idle for, and only by a pass that owes no teardown -- a lost device or a
+   refused pass gives everything back. */
 void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d);
 
 /* 1 while the pass has stopped drawing mid-frame because the device would not

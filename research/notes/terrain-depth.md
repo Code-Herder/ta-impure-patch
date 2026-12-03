@@ -750,7 +750,8 @@ level each leave an image with no fill, and the next frame starts one, so there 
 detect. **A swapchain rebuild keeps it**: the seam waits the device idle before the passes come
 down, and on that wait the terrain pass keeps its base image and its fill
 (`tagpu_vk_terr_down_keep_atlas`) — the image has no part the swapchain sizes — so a resize, and a
-drag's every frame of them, re-sends nothing; a rebuild whose wait failed gives everything back. The wiki's stage serves the same asks out of its own atlas.
+drag's every frame of them, re-sends nothing; a rebuild whose wait failed, or a pass that refused and
+still owes its teardown, gives everything back. The wiki's stage serves the same asks out of its own atlas.
 MEASURED 2026-12-02 on the reference setup (Wine, 6P Wild Hunt under the play defaults): 255 rows in
 16 bands over 17 frames, 542 rows in 34 bands at `maxdim=4096` (5 pages); against the whole-copy
 build the low 2 GB 76.6 MB less mapped and its largest free block 75.7 MB larger; five camera views
