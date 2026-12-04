@@ -2079,19 +2079,37 @@ are unchanged), set at the seat's init from the seat choice -- the SKIRMISH seat
   income the same (7.4, 10.9). The governor counts the army alive, so the first constructor comes after 9-11
   raiders built. **Gap**: the rush's length is GameTime, whatever the map's size.
 - **The raider's pick** (`impai_tinfo.c`, THE RAIDER'S PICK; `impai_raider_pick`, `impai_line_speed`,
-  `IMPAI_TINFO.gstr`). One rule names the type a seat raids with, wherever a raider is chosen: of the types offered
-  that deal ground damage, the one of most **ground strength** among those faster than the land line's mean speed,
-  the mean `maxvelocity` of the content's raider, assault and artillery types that have a strength; with none
-  faster, the fastest; ties to the lower value, then the lower type. The strength is sqrt(ground dps x hit points)
-  over the type's value, x 1 000 (`gstr`). It picks the rush's type and the prods' stock at the plant
-  (`rush_type`, over the menu's raider, scout and assault types that hit dry ground), the pack's type in the FORM
-  squad (`raid`, over at most 32 of its types), and the raider of *The plant's army*. MEASURED 2026-12-02 (the
-  unit data): retail ARMPW 346, ARMFLASH 293, CORAK 264, CORGATOR 248, ARMJETH 96; Escalation ARMPW 386, ARMWAR
-  320, ARMFLASH 295, ARMJETH 99. In the engine (Escalation, Painted Desert, RUSH on ARM against ECONOMY on CORE, to
-  GameTime 36 000, `runs/engine-esc2` against `runs/engine-esc1`): 42 Peewees and no Jethro against 16 Jethros without the pick, 24 CORE extractors killed against 11, the first at GameTime 5 905
-  against 8 120; retail's picks are unchanged by it (Flash, Instigator, AK; `runs/engine-raid1`). **Gap**: the
-  strength is against a mean target, not against extractors; a content whose every raider is slower than its line
-  raids with its fastest type whatever its strength.
+  `IMPAI_TINFO.gstr`, `RAID_SPEED_NUM` / `RAID_SPEED_DEN`). One rule names the type a seat raids with, wherever a
+  raider is chosen: of the types offered that deal ground damage and are faster than the land line's mean speed
+  (the mean `maxvelocity` of the content's raider, assault and artillery types that have a strength), the one of
+  most **ground strength** times its speed, the speed counted as far as 1.5 times the line's; with none faster than
+  the line, the fastest; ties to the lower value, then the lower type. The strength is sqrt(ground dps x hit
+  points) over the type's value, x 1 000 (`gstr`): what a metal buys of it, so how many the seat can field counts.
+  It picks the rush's type and the prods' stock at the plant (`rush_type`, over the menu's raider, scout and
+  assault types that hit dry ground), the pack's type in the FORM squad (`raid`, over at most 32 of its types), and
+  the raider of *The plant's army*. MEASURED 2026-12-02 (the unit data): retail ARMPW 346, ARMFLASH 293, CORAK 264,
+  CORGATOR 248, ARMJETH 96; Escalation ARMPW 386, ARMWAR 320, ARMFLASH 295, ARMJETH 99. In the engine (Escalation,
+  Painted Desert, RUSH on ARM against ECONOMY on CORE, to GameTime 36 000, `runs/engine-esc2` against
+  `runs/engine-esc1`): 42 Peewees and no Jethro against 16 Jethros without the pick, 24 CORE extractors killed
+  against 11, the first at GameTime 5 905 against 8 120. **Why the speed counts past the line**: with the line as
+  a bar alone, Escalation's vehicle plants raided with the Stumpy and the Raider -- 1.55 and 1.57 fast against a
+  line of 1.33, strength 312 and 318 against the Flash's 293 and the Instigator's 290, which are 2.15 and 2.10 fast
+  and cost half the metal and a third of the energy (the owner's game of 2026-12-04, Comet Catcher: 17, 11 and 17 of
+  them as the three seats' first vehicles). MEASURED 2026-12-04, the picks on the unit data (tech-1 land types
+  faster than the line): Flash, Instigator, Peewee and AK on retail, Escalation, Total Mayhem and ProTA, Flash and
+  Instigator on TA Twilight, for every factor from 1.42 to 1.66 -- below it Escalation's CORE plant picks the
+  Leveler, above it Twilight's ARM plant the Jeffy. The coarse simulator, the rule against the bar alone to 36 000
+  (4 maps, 8 seeds): Escalation ECONOMY 38 : 11 of 96, value share +0.077 at 15 000 [+0.063, +0.091] and +0.354 at
+  30 000 [+0.298, +0.411]; Escalation RUSH 18 : 12 of 96, +0.015 [-0.015, +0.045] and +0.050 [-0.027, +0.129];
+  retail RUSH 128 games identical, its picks unchanged. The engine, Escalation, RUSH against ECONOMY, 12 games to
+  54 000 at Hard (`runs/engine-raid1-esc` against `runs/engine-tech1-esc`): the rush seats' vehicles to 13 500 are
+  84 Flashes and 62 Instigators against 56 Stumpies and 48 Raiders, the kbot labs' 35 Peewees and 28 AKs as before.
+  **Gap**: the strength is against a mean target, not against extractors; a content whose every raider is slower
+  than its line raids with its fastest type whatever its strength; the factor is fitted on five contents' unit
+  data, not derived; both seats of an engine game play the same rule, so the engine games rank nothing (7 of the 12
+  reached the cap against 3). Past the rush the table's buy takes few Stumpies and Raiders on Escalation (the rush
+  seats built under 60 among more than 1 400 army units from 13 500 to 54 000): the line there is light artillery, missile trucks, Levelers and the
+  raider's pick.
 - **The raid rules** (`impai_mil.c` THE RUSH'S RAIDS, THE RAID'S ESTIMATE, THE HELD TARGET and THE DIVE; the
   owner's R1-R6 and P1-P3 of 2026-11-24): the rush's raids, and THE PRODS' past it.
   - **The pack and the home reserve** (R1; `impai_mil.c`, THE HOME RESERVE, THE WAVE'S HOME GUARD; `raid`,

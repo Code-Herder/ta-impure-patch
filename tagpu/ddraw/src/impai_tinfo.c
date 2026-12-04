@@ -278,30 +278,46 @@ int32_t impai_line_speed(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti)
 
 /* THE RAIDER'S PICK (impai.h). The raids go round the enemy's line and its towers to the economy behind them
    (impai_mil.c, THE RAID'S WAY), so a raider has to be faster than the line that would catch it, and then the
-   strongest for its cost; with nothing faster the fastest is what the seat has. Retail picks as the classes did
-   (the Flash on ARM's vehicle plant, the Instigator on CORE's, the AK on CORE's kbot lab); on Escalation's kbot
-   lab the Peewee, not the Jethro. MEASURED 2026-12-02, Escalation, Painted Desert, rush ARM against base CORE to
-   GameTime 36 000 (runs/engine-esc1 -> engine-esc2): ARM built 42 Peewees and no Jethro against 16 Jethros, and
-   killed 24 of CORE's extractors, the first at 5 905, against 11, the first at 8 120; on retail, 12 rush v base
-   games, the armies' types and the economies as before within the games' spread (runs/engine-raid1). */
+   strongest for its cost at the speed it brings: the strength (gstr) times the type's speed, the speed counted
+   as far as RAID_SPEED times the line's -- past that a raider outruns the line already and more speed buys no
+   more raid. With nothing faster than the line the fastest is what the seat has. Retail picks the Flash on ARM's
+   vehicle plant, the Instigator on CORE's, the Peewee and the AK on the kbot labs; Escalation the same four,
+   the Peewee and not the Jethro.
+   WHY THE SPEED COUNTS PAST THE LINE: Escalation's Stumpy and Raider are a sixth faster than its line (1.55 and
+   1.57 against 1.33) and 6 and 10 % stronger for their cost than the Flash and the Instigator (gstr 312 and 318
+   against 293 and 290), which are 2.15 and 2.10 fast and cost half the metal and a third of the energy; with the
+   line as a bar alone the vehicle plants raided with the Stumpy and the Raider (the owner's game of 2026-12-04,
+   Comet Catcher: a rush seat held 3 army units at GameTime 7 000).
+   WHY RAID_SPEED: MEASURED 2026-12-04 on the unit data of retail, Escalation, Total Mayhem, ProTA and TA
+   Twilight: the picks named above hold for every factor from 1.42 to 1.66; below it Escalation's CORE plant
+   picks the Leveler, above it TA Twilight's ARM plant the Jeffy, whose 56 metal buy the strength and none of
+   the health a raid past a tower needs. */
+#define RAID_SPEED_NUM 3
+#define RAID_SPEED_DEN 2
 int impai_raider_pick(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti, const uint16_t* types, int n, int32_t line)
 {
+    const int64_t cap = (int64_t)line * RAID_SPEED_NUM / RAID_SPEED_DEN;
     int i, best = -1, fast = 0;
     int32_t best_speed = 0;
+    int64_t best_raid = 0;
     for (i = 0; i < n; i++) {
         const unsigned u = types[i];
         WQ_DEF a;
         int quick, better;
+        int64_t raid;
         if (u >= nti || !ti[u].gstr || !q->ops->def(q, (int)u, &a) || a.speed <= 0) continue;
         quick = a.speed > line;
+        /* with no line (line 0) every type is quick and the strength alone ranks them */
+        raid = (int64_t)ti[u].gstr * (line > 0 ? (a.speed < cap ? a.speed : cap) : 1);
         if (best < 0) better = 1;
         else if (quick != fast) better = quick;
-        else if (quick && ti[u].gstr != ti[best].gstr) better = ti[u].gstr > ti[best].gstr;
+        else if (quick && raid != best_raid) better = raid > best_raid;
         else if (!quick && a.speed != best_speed) better = a.speed > best_speed;
         else better = ti[u].value < ti[best].value || (ti[u].value == ti[best].value && (int)u < best);
         if (!better) continue;
         best = (int)u;
         best_speed = a.speed;
+        best_raid = raid;
         fast = quick;
     }
     return best;

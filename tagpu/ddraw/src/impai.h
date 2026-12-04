@@ -317,8 +317,8 @@ void impai_tinfo_fight(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* out, IMPAI
    IMPAI_K_LASSAULT, IMPAI_K_LARTY) that deal the ground damage; 0 for none. BOUND: one def read a type below nti */
 int32_t impai_line_speed(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti);
 /* THE RAIDER'S PICK: of the types offered (types[0..n), each below nti) that deal the ground damage, the
-   strongest by gstr among those faster than `line`, ties to the lower value, then the lower type; with none
-   faster, the fastest, ties as before; -1 for none. BOUND: one def read an offered type */
+   one of most gstr x speed among those faster than `line`, the speed counted as far as 3/2 of `line`, ties to
+   the lower value, then the lower type; with none faster, the fastest, ties as before; -1 for none. BOUND: one def read an offered type */
 int impai_raider_pick(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti, const uint16_t* types, int n, int32_t line);
 /* how many types of each category ti[0..n) holds */
 void impai_tinfo_count(const IMPAI_TINFO* ti, int n, unsigned count[IMPAI_CATS]);
