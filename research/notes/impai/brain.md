@@ -1538,8 +1538,9 @@ THE FLOAT's full store is what adds the plant there.
   base seats held 35-42 at GameTime 33 000-39 000 with 1 263-1 656 metal in a store of 1 600-1 775 (MEASURED
   2026-12-02, the coarse simulator, Painted Desert), and in a played Escalation game three seats stood 12, 8 and 7
   level-1 plants at GameTime 119 000 and no advanced one. **Gap**: `IMPAI_TECH_PAY_T` is hand-written on retail's
-  prices; the engine games are 12 a rule, too few to rank the two by wins; on Full Moon the rush seat's advanced
-  plant now comes at 41 804-49 769 in three games of four, and nothing measured says whether that is late.
+  prices; the engine games are 12 a rule, too few to rank the two by wins. On Full Moon, the smallest of the three
+  maps, the rush seat's advanced plant comes at 41 804-49 769 in three games of four: a small map's income pays an
+  advanced plant late or never, which is the rule's intent and not a fault (the owner's rule, 2026-12-04).
 
 **Tech-up**: with `tech_plants` factories at the seat's build tech, the level-1 plants running (`plant_run`, above), a steady metal income of the table's `tech_m` a pass that pays the tech-up's price, and no factory ordered or pending, the next factory is the plant choice's above the seat's build tech; a floating store or a surplus that holds the price's balance stands for the plants' run and the price (*The tech-up's price and the store*, above), and the economy's own buys can ask for it too (*Task allocation*, *The tech-up pays*). **In a surplus the factories are paced by what they spend** (`impai_brain.c`, economy, THE
 PLANT'S PRICE): with the store at 0.8 of its maximum or more, a further plant is wanted when the metal the
