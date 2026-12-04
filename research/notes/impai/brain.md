@@ -1511,20 +1511,31 @@ THE FLOAT's full store is what adds the plant there.
   plants run** (`plant_run`, above). **The price**: the steady income pays the cheapest plant above the seat's
   highest build tech on its finished builders' menus (`tech_cost_m`) within `IMPAI_TECH_PAY_T` (60) passes; with no
   such plant on a menu the term holds. **The store pays the tech-up**: with the metal store floating (*The float*)
-  or at a surplus both terms hold whatever the income, and the tech-up comes ahead of the further level-1 plant
-  (*The tech-up comes first*). *Short of metal* reads the price too: a seat whose tech-up's count holds is short
+  or at a surplus, and the store holding what `IMPAI_TECH_PAY_T` passes of the steady income leave of the price
+  (metal + `m_steady` × 60 ≥ `tech_cost_m`), both terms hold, and the tech-up comes ahead of the further level-1
+  plant (*The tech-up comes first*). *Short of metal* reads the price too: a seat whose tech-up's count holds is short
   below `tech_cost_m` / 60 a pass, unless it floats. **Why the price**: MEASURED 2026-11-29 (the coarse simulator,
   base against base, 4 maps, 85 pairs; retail's ARMAVP and CORAVP cost 1 984 and 1 947 metal): at a steady income
   of 15 the seat that began an advanced plant held 16-27 % less army value 3 000-9 000 ticks later and a tenth less
   metal income from 9 000 ticks on, and won 28 against 42; rush against base, the frame took a median 4 800 ticks
   and 43 of 120 never finished; as the second plant the tech-up lost the base style 14 : 47 (128 games). **Why the
-  store**: Escalation's cheapest advanced plants cost 3 045-3 135 metal, a steady income of 51-52 at 60 passes;
+  store's share and not the float alone**: Escalation's store is 1 000 metal and floats at half of it, against an
+  advanced plant of 3 045-3 135, so the float alone started the plant on a fifth of its price: in the owner's
+  Escalation game of 2026-12-03 (Acid Foursome, rush) seat 1 began ARMALAB at GameTime 10 807 on a store of 638 and
+  a steady income near 12.5, the frame took 9 200 ticks, the seat stood stalled on metal 73 % of them against 9 %
+  before and its army went from 9 to 12 units; seat 3 the same at 12 021, 42 % against 2 %. The recording taken over
+  at 10 201 replays both tech-ups with the float alone, and with the store's share both seats build a further
+  level-1 lab instead and none an advanced plant to 16 500 (MEASURED 2026-12-03, GDI). The coarse simulator, new
+  rule against old to 60 000: Escalation rush 38 : 38 of 96 games, value share +0.024 at 45 000 [+0.004, +0.050],
+  41 advanced plants against 47; Escalation base 44 : 41 of 96, value share -0.003 at 15 000 [-0.007, -0.000] and
+  +0.009 at 45 000 [-0.011, +0.030], 49 advanced plants against 52; retail base 44 : 44 of 128, no share moved.
+  **Why the store**: Escalation's cheapest advanced plants cost 3 045-3 135 metal, a steady income of 51-52 at 60 passes;
   base seats held 35-42 at GameTime 33 000-39 000 with 1 263-1 656 metal in a store of 1 600-1 775 (MEASURED
   2026-12-02, the coarse simulator, Painted Desert), and in a played Escalation game three seats stood 12, 8 and 7
   level-1 plants at GameTime 119 000 and no advanced one. **Gap**: `IMPAI_TECH_PAY_T` is hand-written on retail's
   prices; no engine figure for the store's term.
 
-**Tech-up**: with `tech_plants` factories at the seat's build tech, the level-1 plants running (`plant_run`, above), a steady metal income of the table's `tech_m` a pass that pays the tech-up's price, and no factory ordered or pending, the next factory is the plant choice's above the seat's build tech; a floating store or a surplus stands for the plants' run and the price (*The tech-up's price and the store*, above), and the economy's own buys can ask for it too (*Task allocation*, *The tech-up pays*). **In a surplus the factories are paced by what they spend** (`impai_brain.c`, economy, THE
+**Tech-up**: with `tech_plants` factories at the seat's build tech, the level-1 plants running (`plant_run`, above), a steady metal income of the table's `tech_m` a pass that pays the tech-up's price, and no factory ordered or pending, the next factory is the plant choice's above the seat's build tech; a floating store or a surplus that holds the price's balance stands for the plants' run and the price (*The tech-up's price and the store*, above), and the economy's own buys can ask for it too (*Task allocation*, *The tech-up pays*). **In a surplus the factories are paced by what they spend** (`impai_brain.c`, economy, THE
 PLANT'S PRICE): with the store at 0.8 of its maximum or more, a further plant is wanted when the metal the
 seat makes and does not ask for pays what one of its busy plants asks. **The price is measured**: the build step asks
 on the builder's own ledger, the settle moves each pass's request to the ledger's `+0xE8` (metal) and `+0xD0`
