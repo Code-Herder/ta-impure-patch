@@ -118,7 +118,7 @@ economy's anchor and the job table, whose `IMPAI_JOB_SQUAD` jobs name each army 
   `tagpu_impai_persona.on`'s (*The persona*); the table `IMPAI_TABLE_DEFAULT` or the file the test lever
   `tagpu_impai_table.on` names (`<seat>=<file>` in the game folder, read at attach, checked by
   `impai_table_load`); the style the seat choice's (`seatrush` or the seat's name, *The seat choice*) or the test lever `tagpu_impai_style.on`'s
-(`<seat>=economy|rush`; [the brain](../impai/brain.html), *The styles*). It logs `impai: level seat=<i> level=<name> from=lever|difficulty`, `impai: style seat=<i>
+(`<seat>=economy|rush`; [the brain](../impai/brain.html), *The styles*). It logs `impai: level seat=<i> level=<name> from=lever|label|difficulty`, `impai: style seat=<i>
 style=<name> from=choice|lever`, `impai: persona
   seat=<i> level=<name> look=<eco>,<mil> react=<r> apm=<eco>/<burst>,<mil>/<burst> att=<eco>,<mil>
   from=level|lever` and `impai: table seat=<i> hash=<16 hex> from=lever|default`, and `impai: starts n=<n> <index>:<x>,<z>@<seated>...`, the level's start
@@ -506,7 +506,8 @@ reverses the Difficulty*): its exe swaps the three pairs of level names and rais
 engine's value 0 is the level it shows as Hard, plays the profiles' `plan hard` and gives an OTA AI seat four times
 its production, and the value 2 is its Easy, unscaled. The label is therefore the level the stock AI plays too. An
 ImpAI seat is exempt from the scaling at every value (below), so beside an OTA AI seat on Escalation's Hard it
-plays ImpAI's Hard on its own production against the stock AI's fourfold. **The harness reads the value**: a
+plays ImpAI's Hard on its own production against the stock AI's fourfold (the rows Escalation leaves at retail's
+figures still halve that seat's other payouts there). **The harness reads the value**: a
 scenario's `difficulty: hard` is the engine's 2, which is Escalation's Easy for an OTA AI seat; ImpAI's seats take
 their level from the level lever there.
 

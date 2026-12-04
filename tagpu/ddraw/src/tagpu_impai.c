@@ -1455,6 +1455,8 @@ static const SimField s_brain_layout[] = {
     { offsetof(IMPAI_BRAIN, ascan), 2, 0, 0, SIMF_ID, SIM_ID_UNIT_SLOT },
     { offsetof(IMPAI_BRAIN, unlock), 2, 0, 0, SIMF_ID, SIM_ID_UNIT_TYPE },
     { offsetof(IMPAI_BRAIN, unlock_plant), 2, 0, 0, SIMF_ID, SIM_ID_UNIT_TYPE },
+    { offsetof(IMPAI_BRAIN, ring_cur[0].type), 2, IMPAI_RING_CURS, sizeof(IMPAI_RINGCUR), SIMF_ID, SIM_ID_UNIT_TYPE },
+    { offsetof(IMPAI_BRAIN, patch_mem[0].type), 2, IMPAI_PATCH_MEM, sizeof(IMPAI_PATCHMEM), SIMF_ID, SIM_ID_UNIT_TYPE },
     SIM_FIELD_END
 };
 SIM_ROWS(s_brain, SIM_STATE, SIM_ID_PLAYER, s_brain_layout);
@@ -1522,7 +1524,7 @@ SIM_ROWS(s_mil, SIM_STATE, SIM_ID_PLAYER, s_mil_layout);
    `<seat>=<file>` comma-separated, the file a table with its FNV-1a 64 trailer (impai_table.h, THE FILE) in the
    game's folder, for the tuning's tournaments; tagpu_impai_style.on, `<seat>=economy|rush` comma-separated, gives
    a seat that style's plan row (impai.h, THE PLAN) in place of the seat choice's, for the styles' games. Never
-   player settings. Each file's bytes are read here, at attach, so a level reads no file. */
+   player settings. Each lever file's bytes are read here, at attach, so a level reads none of them. */
 #define TABLE_PATH 128
 static struct {
     uint8_t  level[PLAYER_COUNT];             /* IMPAI_LV_* + 1, 0 when the lever names none for the seat     */

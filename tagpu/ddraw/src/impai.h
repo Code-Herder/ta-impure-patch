@@ -565,7 +565,7 @@ typedef struct IMPAI_BRAIN {
     uint32_t   eco_t;           /* its last read's GameTime with bit 0 set, 0 before the level's first      */
     uint32_t   com_plant_t;     /* THE COMMANDER'S PLANT (impai_econ.c): the GameTime another builder first
                                    passed the plant to the commander in the current wait, and           */
-    uint32_t   com_plant_last;  /* the last time one did; 0 no wait                                        */
+    uint32_t   com_plant_last;  /* the GameTime one last did (1 for GameTime 0); 0 no wait                 */
     IMPAI_RINGCUR ring_cur[IMPAI_RING_CURS];    /* THE RING'S CURSORS, all free at every write of ring_grow  */
     IMPAI_PATCHMEM patch_mem[IMPAI_PATCH_MEM];  /* THE PATCH'S RECORD                                        */
 } IMPAI_BRAIN;

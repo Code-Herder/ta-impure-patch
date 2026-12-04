@@ -2386,7 +2386,9 @@ static int rung_sea_plant(IMPAI_DEC* d, IMPAI_ASK* a)
    wanted plant unordered for 3 200 ticks while the store stood full (MEASURED 2026-11-24, runs/engine-4a1, Comet
    Catcher ac-1 seat 3: want_factory taken from GameTime 8 151, the plant ordered at 11 361; Painted Desert ca-0
    seat 1, 11 872 to 13 087). With no commander, one the military holds, or one whose menu lacks the plant, any
-   builder takes it as before. BOUND: one menu read (menu3, which THE CHOICE has finished with in this decision) */
+   builder takes it as before. The last pass's stamp (com_plant_last) is its GameTime, 0 kept for no wait and
+   GameTime 0 stamped 1, so every builder that passes in one decision reads a gap of 0 from the one before it and
+   the wait's start stands. BOUND: one menu read (menu3, which THE CHOICE has finished with in this decision) */
 static int commander_plant(IMPAI_DEC* d, const IMPAI_ASK* a)
 {
     IMPAI_BRAIN* st = d->in->st;
@@ -2396,7 +2398,7 @@ static int commander_plant(IMPAI_DEC* d, const IMPAI_ASK* a)
         !on_menu(d->menu3, d->q->ops->build_options(d->q, d->commander.type, d->menu3, WQ_TYPES_MAX), t))
         return 0;
     if (!st->com_plant_last || d->now - st->com_plant_last > IMPAI_COM_PLANT_T) st->com_plant_t = d->now;
-    st->com_plant_last = d->now | 1u;
+    st->com_plant_last = d->now ? d->now : 1u;
     return d->now - st->com_plant_t < IMPAI_COM_PLANT_T;
 }
 

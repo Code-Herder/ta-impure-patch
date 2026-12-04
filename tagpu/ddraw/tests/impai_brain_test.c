@@ -897,6 +897,29 @@ static void check_scan_done(void)
         printf("scan's end: %s scanned=%u published=%u\n", metal ? "a patch" : "no patch", st.scanned,
                st.nclusters);
     }
+    {
+        /* more patches than the pending half holds, a row in two all of them single cells: the half is full
+           before the map's last rows, and the scan still passes those at the tick's rows -- the rows the vents
+           are read from -- and publishes at the last */
+        const IMPAI_BUDGET few = { 0, 100, 4, 100000 };
+        int ticks = 0, full_at = 0;
+        world_init(&w);
+        memset(rows, 0, sizeof rows);
+        memset(hits, 0, sizeof hits);
+        memset(clusters, 0, sizeof clusters);
+        memset(&st, 0, sizeof st);
+        for (z = 0; z < FW_H; z += 2) for (x = 0; x < FW_W; x += 2) w.metal[z][x] = 200;
+        for (w.gametime = impai_radar_phase(0) + 1; !st.scanned && ticks < 4 * FW_H; w.gametime++, ticks++) {
+            const int row = st.clu_row;
+            CHECK(impai_know_tick(&q, &st, &a, &few, &scr, &wk) == 0, "tick, the half full");
+            CHECK(st.scanned || st.clu_row <= row + 4, "the half full: rows %d to %u in one tick", row, st.clu_row);
+            if (!full_at && st.npending >= IMPAI_CLUSTERS_HALF) full_at = ticks + 1;
+        }
+        printf("scan's end: the half full at tick %d, scanned at %d, published=%u\n", full_at, ticks, st.nclusters);
+        CHECK(st.scanned && st.nclusters == IMPAI_CLUSTERS_HALF && full_at && full_at < ticks &&
+                  ticks >= FW_H / 4,
+              "the half full: scanned after %d ticks (full at %d), %u published", ticks, full_at, st.nclusters);
+    }
 }
 
 /* ---- the brain over the fake world ---- */
@@ -14580,7 +14603,8 @@ static void check_metal_reach(void)
    its workertime 100 / buildtime 3 000) and the plant world (the lab's AK, the vehicle plant's GATOR):
    (a) one lab, an idle constructor and the commander, the income 7.9 against 4 + 4: no plant; at 8 the second lab,
        and the commander builds it, not the constructor; with the commander busy, a decision every 15 ticks, the
-       constructor builds it once the wait has lasted IMPAI_COM_PLANT_T;
+       constructor builds it once the wait has lasted IMPAI_COM_PLANT_T, and with two constructors passing in
+       every decision at even GameTimes the same;
    (b) two labs, the store half full, at the income the tech-up's price asks, 30, which pays them both (8): the
        tech-up; with the constructor asking 30 a pass the labs no longer run (38 against 30): no tech-up (P5); the
        same with the store at a surplus: the tech-up (THE STORE PAYS THE TECH-UP); and half full again at GameTime
@@ -14675,6 +14699,34 @@ static void check_plants_forecast(void)
         CHECK(lab == 1 && by == 2 && s_w.gametime - t0 >= IMPAI_COM_PLANT_T &&
                   s_w.gametime - t0 < IMPAI_COM_PLANT_T + 30,
               "(a) the commander busy: the constructor's lab after the wait");
+    }
+    {
+        /* two constructors pass the plant in every decision, each at an even GameTime: the wait is one wait,
+           begun at the first pass, whichever builder passes and however many in a decision */
+        int t0, by = 0;
+        techup_world();
+        s_w.gametime += s_w.gametime & 1;
+        t0 = s_w.gametime;
+        s_w.econ[0].metal_in = 8.0f;
+        s_w.econ[0].metal_out = 0.0f;
+        unit_add(&s_w, 10, T_FACTORY, 30, 30, 1);
+        unit_add(&s_w, 3, T_CONS, 24, 24, 1);
+        plant_builder(1, T_COM, 20, 20, 1);
+        for (lab = 0; !lab && s_w.gametime - t0 <= 2 * IMPAI_COM_PLANT_T; s_w.gametime += 30) {
+            from = s_w.nlog;
+            CHECK(decide(&out) == 0, "decide: the commander busy, two constructors");
+            for (k = from; k < s_w.nlog; k++)
+                if (s_w.log[k].c.verb == WQ_CMD_NEW && s_w.log[k].c.type == T_FACTORY) {
+                    lab++;
+                    by = s_w.log[k].c.unit;
+                }
+            if (lab) break;
+        }
+        printf("the plants' forecast, the commander busy, two constructors: lab=%d by %d after %d ticks\n", lab, by,
+               s_w.gametime - t0);
+        CHECK(lab == 1 && by != 1 && s_w.gametime - t0 >= IMPAI_COM_PLANT_T &&
+                  s_w.gametime - t0 < IMPAI_COM_PLANT_T + 60,
+              "(a) the commander busy, two constructors at even GameTimes: a constructor's lab after the one wait");
     }
     /* (d) THE PLANT'S CALL (impai_brain.c): the commander on its way to a solar site with no frame there leaves the
        job in the decision the forecast wants the plant and builds the lab itself; with the solar's frame standing at
