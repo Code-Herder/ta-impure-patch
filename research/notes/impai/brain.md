@@ -1529,11 +1529,17 @@ THE FLOAT's full store is what adds the plant there.
   rule against old to 60 000: Escalation rush 38 : 38 of 96 games, value share +0.024 at 45 000 [+0.004, +0.050],
   41 advanced plants against 47; Escalation base 44 : 41 of 96, value share -0.003 at 15 000 [-0.007, -0.000] and
   +0.009 at 45 000 [-0.011, +0.030], 49 advanced plants against 52; retail base 44 : 44 of 128, no share moved.
+  The engine, Escalation, rush against economy, the same 12 games with each rule to 54 000 (MEASURED 2026-12-04,
+  GDI; 3 maps, both sides, both seatings): the rush seat's first advanced plant was born at a median 32 765 (the
+  earliest 23 384, in 12 games of 12, after 3-5 level-1 plants) against 19 989 with the float alone (five at
+  13 574-18 333 after 2, in 10 of 12); the rush seat won 7, lost 2 and 3 reached the cap, against 5, 2 and 5. The
+  economy seat's was born in 6 games of 12 with each rule (medians 35 663 and 36 642).
   **Why the store**: Escalation's cheapest advanced plants cost 3 045-3 135 metal, a steady income of 51-52 at 60 passes;
   base seats held 35-42 at GameTime 33 000-39 000 with 1 263-1 656 metal in a store of 1 600-1 775 (MEASURED
   2026-12-02, the coarse simulator, Painted Desert), and in a played Escalation game three seats stood 12, 8 and 7
   level-1 plants at GameTime 119 000 and no advanced one. **Gap**: `IMPAI_TECH_PAY_T` is hand-written on retail's
-  prices; no engine figure for the store's term.
+  prices; the engine games are 12 a rule, too few to rank the two by wins; on Full Moon the rush seat's advanced
+  plant now comes at 41 804-49 769 in three games of four, and nothing measured says whether that is late.
 
 **Tech-up**: with `tech_plants` factories at the seat's build tech, the level-1 plants running (`plant_run`, above), a steady metal income of the table's `tech_m` a pass that pays the tech-up's price, and no factory ordered or pending, the next factory is the plant choice's above the seat's build tech; a floating store or a surplus that holds the price's balance stands for the plants' run and the price (*The tech-up's price and the store*, above), and the economy's own buys can ask for it too (*Task allocation*, *The tech-up pays*). **In a surplus the factories are paced by what they spend** (`impai_brain.c`, economy, THE
 PLANT'S PRICE): with the store at 0.8 of its maximum or more, a further plant is wanted when the metal the
