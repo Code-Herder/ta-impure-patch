@@ -168,7 +168,7 @@ entry can hold no fourth value (3 is a replay puppet's type); `+0x224` the click
 (`0x502A6C`). The screen's init copies `+0x228` into `main+0x37EEE` (`0x47BBF7..0x47BC03`), then
 for the value v writes the gadget's byte `+0x137` = v and calls `0x4A1110(main+0x519, name, 1)` with
 0 `Easy` (`0x504EA8`), 1 `Medium` (`0x504EA0`), 2 `Hard` (`0x504E98`) (`0x47BC26..0x47BCAA`)
-[INFERRED: `+0x137` is the button's stage and the call shows its name]. What the value scales, and its other writers: [sim](sim.html),
+[INFERRED: `+0x137` is the button's stage]. **The label shown is the gadget's own**: the stage's part of the `.GUI`'s `text` key (*The stage button*), not the exe's string, so a mod's file decides what each value reads as -- MEASURED 2026-12-04 on a private display, retail's `Easy|Medium|Hard` reads Hard at stage 2 and Escalation's `guiE` `Hard|Medium|Easy` reads Hard at stage 0 and Easy at stage 2, the value written the stage's in both; so the call does not show the name it is given [what it does: not read]. What the value scales, and its other writers: [sim](sim.html),
 *Difficulty and the AI handicap*.
 
 **The CommanderDeath button** (`0x47B656..0x47B6D6`): a click plays `Skirmish` (`0x507CCC`), toggles

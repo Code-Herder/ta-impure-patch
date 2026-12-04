@@ -106,3 +106,42 @@ int impai_seats_level(int network, uint32_t difficulty)
     if (network) return IMPAI_LEVEL_HARD;
     return difficulty <= IMPAI_LEVEL_HARD ? (int)difficulty : -1;
 }
+
+/* 1 when text[0..n) is `word` without case (A..Z folded alone) */
+static int label_is(const char* text, size_t n, const char* word)
+{
+    size_t i;
+    for (i = 0; i < n && word[i]; i++) {
+        const char a = text[i];
+        if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != word[i]) return 0;
+    }
+    return i == n && !word[i];
+}
+
+int impai_seats_label_levels(const char* text, uint8_t level[3])
+{
+    uint8_t got[3];
+    unsigned seen = 0;
+    int k;
+    if (!text) return 0;
+    for (k = 0; k < 3; k++) {
+        const char* a = text;
+        const char* b;
+        while (*text && *text != '|') text++;
+        b = text;
+        while (a < b && (*a == ' ' || *a == '\t')) a++;
+        while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
+        if (label_is(a, (size_t)(b - a), "easy")) got[k] = 0;
+        else if (label_is(a, (size_t)(b - a), "medium") || label_is(a, (size_t)(b - a), "normal")) got[k] = 1;
+        else if (label_is(a, (size_t)(b - a), "hard")) got[k] = IMPAI_LEVEL_HARD;
+        else return 0;
+        if (seen >> got[k] & 1u) return 0;
+        seen |= 1u << got[k];
+        if (k < 2) {
+            if (*text != '|') return 0;
+            text++;
+        }
+    }
+    memcpy(level, got, sizeof got);
+    return 1;
+}

@@ -101,6 +101,17 @@ void impai_seats_ai_name(char* out, int choice, const char* human, size_t cap);
 #define IMPAI_LEVEL_HARD 2
 int impai_seats_level(int network, uint32_t difficulty);
 
+/* THE DIFFICULTY'S LABELS: the level each Difficulty value plays by the label the SKIRMISH screen shows for it.
+   `text` is the Difficulty gadget's `text` key of the mod's SKIRMISH.GUI, its stages' labels in order between
+   `|` (the stage shown is the value: the click 0x47B939 steps both, the init 0x47BBF7 sets the stage from the
+   value). Returns 1 and level[v] (0 Easy, 1 Normal, 2 Hard) when the first three labels are Easy, Medium or
+   Normal, and Hard, without case, blanks trimmed, each once; 0 for anything else, NULL included, level untouched
+   -- the value's own order then stands (impai_seats_level). WHY: the engine reads the value and the player the
+   label, and a mod may write its labels in another order. MEASURED 2026-12-04 over the SKIRMISH.GUI of eight
+   installs: retail, Total Mayhem, ProTA and TA Zero `Easy|Medium|Hard`; Escalation's guiE `Hard|Medium|Easy`, so
+   its Hard is the engine's 0; TA Twilight `Gentle|Moderate|Suicide`, no level named, the value's order. */
+int impai_seats_label_levels(const char* text, uint8_t level[3]);
+
 /* "1,3", or "none" when no bit of `mask` below the ten records is set: the level init's list. `out` holds at
    least 2 * IMPAI_SEAT_RECS bytes. */
 void impai_seats_list(unsigned mask, char* out);

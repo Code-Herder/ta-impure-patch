@@ -24,6 +24,7 @@ SIM_FEATURE(impai_observe, SIM_PUPPET_OWNER, "impai-observe impai-observe-perm s
 #include "tagpu_limits.h"
 #include "impai.h"
 #include "impai_seats.h"
+#include "tagpu_guifile.h"
 #include "impai_mil.h"
 #include "impai_react.h"
 #include "tagpu_resource.h"       /* tagpu_buildmenu_types: the build menus */
@@ -2637,9 +2638,76 @@ static void impai_mil_levers(void)
         }
 }
 
+/* THE DIFFICULTY'S LABELS (impai_seats.h): the level of each Difficulty value by the label the SKIRMISH screen
+   shows for it, read from the file the screen itself loads: GUI_Load's path, the gui folder prefix gi+0x9B6
+   (main+0xECF, `guis\` on retail, a mod's own folder on its exe) and the name (engine/ui.md, GUI_Load's file),
+   through the engine's file layer as the TDF loader 0x4C2F60 calls it, so loose files and archives answer in the
+   engine's order. Read at each seat's init and kept nowhere: the level init and a takeover in another process
+   read the same file. Returns 1 with level[0..3) filled; 0 leaves the value's own order -- no file, a file the
+   parser refuses, no Difficulty gadget, or labels that name no level (impai_seats_label_levels) -- and says why
+   once a seat. BOUND: the prefix is read to its NUL within the engine's 0x100 bytes; the file's length is the
+   engine's answer, taken only from 1 to SKIRMISH_GUI_CAP, read into a scratch block of that length, and the read
+   must return it whole. The loader thread at a level init, the game thread at a takeover: the thread the
+   engine's own loads of that moment run on. */
+#define OFF_GUI_DIR 0xECF
+#define GUI_DIR_MAX 0x100
+#define SKIRMISH_GUI "SKIRMISH.GUI"
+#define SKIRMISH_GUI_CAP 0x40000
+static int difficulty_labels(const char* ta, unsigned seat, uint8_t level[3])
+{
+    typedef void* (__stdcall* OpenFn)(const char*);            /* 0x4BB5B0, ret 4: handle or NULL */
+    typedef int (__stdcall* LengthFn)(void*);                  /* 0x4BBD00, ret 4 */
+    typedef int (__stdcall* SeekFn)(void*, int);               /* 0x4BB710, ret 8 */
+    typedef int (__stdcall* ReadFn)(void*, void*, int);        /* 0x4BB7C0, ret 0xC: bytes read */
+    typedef int (__stdcall* CloseFn)(void*);                   /* 0x4BB5D0, ret 4 */
+    char path[GUI_DIR_MAX + sizeof SKIRMISH_GUI], why[96];
+    const char* text = NULL;
+    TAGPU_GUIFILE* f;
+    unsigned char* buf;
+    size_t n = 0;
+    void* h;
+    int len, i, ok;
+    while (n < GUI_DIR_MAX - 1 && ta[OFF_GUI_DIR + n]) n++;
+    memcpy(path, ta + OFF_GUI_DIR, n);
+    memcpy(path + n, SKIRMISH_GUI, sizeof SKIRMISH_GUI);
+    if (!(h = ((OpenFn)0x004BB5B0u)(path))) {
+        tagpu_logf("impai: level seat=%u: %s does not open, so the Difficulty's own order", seat, path);
+        return 0;
+    }
+    len = ((LengthFn)0x004BBD00u)(h);
+    buf = len > 0 && len <= SKIRMISH_GUI_CAP ? (unsigned char*)tagpu_sim_scratch((size_t)len) : NULL;
+    if (buf) ((SeekFn)0x004BB710u)(h, 0);
+    ok = buf && ((ReadFn)0x004BB7C0u)(h, buf, len) == len;
+    ((CloseFn)0x004BB5D0u)(h);
+    if (!ok) {
+        tagpu_logf("impai: level seat=%u: %s unread (%d bytes), so the Difficulty's own order", seat, path, len);
+        if (buf) tagpu_sim_scratch_free(buf);
+        return 0;
+    }
+    f = tagpu_guifile_parse(buf, (size_t)len, why, sizeof why);
+    tagpu_sim_scratch_free(buf);
+    if (!f) {
+        tagpu_logf("impai: level seat=%u: %s refused (%s), so the Difficulty's own order", seat, path, why);
+        return 0;
+    }
+    for (i = 0; i < tagpu_guifile_count(f, 0) && !text; i++) {
+        const int g = tagpu_guifile_child(f, 0, i);
+        const int c = g < 0 ? -1 : tagpu_guifile_find(f, g, "COMMON");
+        const char* name = c < 0 ? NULL : tagpu_guifile_get(f, c, "name");
+        if (name && !lstrcmpiA(name, "Difficulty")) text = tagpu_guifile_get(f, g, "text");
+    }
+    ok = impai_seats_label_levels(text, level);
+    if (!ok)
+        tagpu_logf("impai: level seat=%u: %s's Difficulty labels \"%.48s\" name no three levels, so the Difficulty's "
+                   "own order", seat, path, text ? text : "(none)");
+    tagpu_guifile_free(f);
+    return ok;
+}
+
 /* A live seat's military at the level init (tagpu_impai_level_init) or a takeover's fresh seat
    (tagpu_impai_takeover): its level from the level lever, else impai_seats_level -- Hard in a network game,
-   else Difficulty main+0x37EEE (any other value plays Normal, and says so); its style from the style lever, else
+   else Difficulty main+0x37EEE (any other value plays Normal, and says so) -- and in a skirmish the level the
+   SKIRMISH screen's label names for that value when its labels name the three (THE DIFFICULTY'S LABELS); its style from the style lever, else
    `style`, the seat choice's (impai_seats_pick: RUSH or ECONOMY); its persona from the persona lever,
    else its level's row of IMPAI_PERSONAS; its table from the table lever's file when it loads (impai_table_load
    bounds it, and refuses it whole), else IMPAI_TABLE_DEFAULT. Each says what it chose in one line, the persona's
@@ -2655,11 +2723,15 @@ static void impai_mil_init(const char* ta, unsigned seat, int style)
     uint64_t hash = impai_table_hash(&IMPAI_TABLE_DEFAULT);
     const IMPAI_PERSONA* persona;
     const IMPAI_PERSONA* p;
-    int level = impai_seats_level(network, difficulty), lever = 0;
+    int level = impai_seats_level(network, difficulty), lever = 0, label = 0;
+    uint8_t shown[3];
     if (s_milvr.level[seat]) level = s_milvr.level[seat] - 1;
     else if (level < 0) {
         tagpu_logf("impai: level seat=%u: Difficulty %u is none of 0..2, so Normal", seat, difficulty);
         level = IMPAI_LV_NORMAL;
+    } else if (!network && difficulty_labels(ta, seat, shown)) {
+        level = shown[difficulty];          /* difficulty <= 2: impai_seats_level answered it */
+        label = 1;
     }
     persona = s_milvr.persona_set[seat] ? &s_milvr.persona[seat] : &IMPAI_PERSONAS[level];
     if (s_milvr.table_path[seat][0]) {
@@ -2678,7 +2750,7 @@ static void impai_mil_init(const char* ta, unsigned seat, int style)
     impai_mil_reset(&s_mil[seat], (unsigned)level, persona, &table, lever);
     s_mil[seat].style = (uint8_t)(s_milvr.style[seat] ? s_milvr.style[seat] - 1 : style);
     tagpu_logf("impai: level seat=%u level=%s from=%s", seat, LEVEL_NAME[s_mil[seat].level],
-               s_milvr.level[seat] ? "lever" : "difficulty");
+               s_milvr.level[seat] ? "lever" : label ? "label" : "difficulty");
     tagpu_logf("impai: style seat=%u style=%s from=%s", seat, STYLE_NAME[impai_plan_of(&s_mil[seat])->style],
                s_milvr.style[seat] ? "lever" : "choice");
     p = seat_persona((int)seat);

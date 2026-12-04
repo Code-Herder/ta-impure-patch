@@ -152,6 +152,29 @@ int main(void)
             }
         }
     }
+    {
+        /* the Difficulty's labels: three levels named once each, in any order and case; anything else is none */
+        static const struct { const char* text; int ok; uint8_t level[3]; } T[] = {
+            { "Easy|Medium|Hard", 1, { 0, 1, 2 } },   { "Hard|Medium|Easy", 1, { 2, 1, 0 } },
+            { " hard | NORMAL |easy ", 1, { 2, 1, 0 } }, { "Medium|Hard|Easy|Insane", 1, { 1, 2, 0 } },
+            { "Gentle|Moderate|Suicide", 0, { 9, 9, 9 } }, { "Easy|Medium", 0, { 9, 9, 9 } },
+            { "Easy|Easy|Hard", 0, { 9, 9, 9 } },     { "Easy|Medium|Harder", 0, { 9, 9, 9 } },
+            { "Easy||Hard", 0, { 9, 9, 9 } },         { "", 0, { 9, 9, 9 } },
+            { NULL, 0, { 9, 9, 9 } },
+        };
+        unsigned k;
+        for (k = 0; k < sizeof T / sizeof T[0]; k++) {
+            uint8_t level[3] = { 9, 9, 9 };
+            const int got = impai_seats_label_levels(T[k].text, level);
+            printf("labels \"%s\" -> %d %u,%u,%u\n", T[k].text ? T[k].text : "(null)", got, (unsigned)level[0],
+                   (unsigned)level[1], (unsigned)level[2]);
+            if (got != T[k].ok || memcmp(level, T[k].level, 3)) {
+                printf("FAIL labels: want %d %u,%u,%u\n", T[k].ok, (unsigned)T[k].level[0], (unsigned)T[k].level[1],
+                       (unsigned)T[k].level[2]);
+                return 1;
+            }
+        }
+    }
     for (c = 0; c < sizeof NAMED / sizeof NAMED[0]; c++) {
         const int got = impai_seats_named(NAMED[c].field, NAMED[c].cap);
         printf("named \"%s\" cap=%u -> %d\n", NAMED[c].field, (unsigned)NAMED[c].cap, got);

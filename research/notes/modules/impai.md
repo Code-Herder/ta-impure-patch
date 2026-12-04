@@ -113,7 +113,7 @@ economy's anchor and the job table, whose `IMPAI_JOB_SQUAD` jobs name each army 
   scouting point, the commander's window `safe_until` and marker `com_until` (each read through its bound, `impai_com_safe` and `impai_com_marked`, so a restored value past the window's 300 ticks or past one reaction holds nothing), and the hunt's memory: `foe`, each seat's commander as this
   seat last saw it (its slot, declared `SIMF_ID` like the squads' targets, its block and the GameTime), and
   `swept`, the GameTime / 64 an army unit of the seat last stood in each of the map's 16 × 16 sweep cells. Set at a live level's init or for a takeover's fresh seat (`impai_mil_init`): the level
-  from `impai_seats_level` (Hard in a network game, else Difficulty `main+0x37EEE`, Normal past 2) or the test lever `tagpu_impai_level.on`
+  from `impai_seats_level` (Hard in a network game, else Difficulty `main+0x37EEE`, Normal past 2), in a skirmish the level the SKIRMISH screen's label names for that value (*The Difficulty's labels*, below), or the test lever `tagpu_impai_level.on`
   (`<seat>=easy|normal|hard`); the persona the level's row of `IMPAI_PERSONAS` or the test lever
   `tagpu_impai_persona.on`'s (*The persona*); the table `IMPAI_TABLE_DEFAULT` or the file the test lever
   `tagpu_impai_table.on` names (`<seat>=<file>` in the game folder, read at attach, checked by
@@ -482,6 +482,29 @@ The test lever `tagpu_impaiov.on`, `<seat>[:<layer>]` with the layer `ground`, `
 - **The level end** (`tagpu_impai_level_end`), on the game thread in the teardown `0x491B60`'s entry, after the recorder has closed the level's recording: it logs `impai: calls seat=<i> n=<turns> gametime=<t>` for each marked seat, `impai: handicap rows scaled/exempt gametime=<t>: 1=<s>/<e> … 18=<s>/<e>` (the rows with a site: 15 and 16 are absent), the observation's `work`, `cost`, `tail` and `check` lines (*What a seat knows*, *The cost*) the brain's `eco` and `work` lines (*The brain*) and the level's last word, `impai: end tick=<t> over=0x<word> seat:dpid:control:alive:com_lost= <i>:<id>:<c>:<n>:<n> …` -- the game-over word `main+0x3923B` and, for each active record, its DirectPlay ID (`+4`; in a skirmish the field holds the record's index: MEASURED 2026-11-18, two skirmishes of three records read 0, 1, 2), its controller (`+0x73`), its units alive (the word `+0x144`) and its commanders lost (the word `+0x106`), read before the teardown clears them; it names its GameTime `tick`, so the tools' decision-line rule (`diag.py`, `decisions`) leaves it out: it is the engine's state, which two peers of a network game need not share --, and **clears the table**. So nothing between two levels reads a mark: the next load's loader thread, the only thread that can reach a site before that load's level init (its early pump `0x49727D`, in a network load), is created afterwards by the game thread (`0x4982CA`).
 - **Why a game-thread reader sees the whole table**: the level init runs before the loader's last store `0x497C62`, and the game thread runs no step until it has read that store's bit (`0x498342`), the ordering `tagpu_replay.c`'s *THE VIEWER'S BUFFERS* rests on.
 - **The recording's header** says which AI played each seat: `RT_PLAYER`'s byte 15 is `tagpu_impai_seat_ai(i)`, 1 when the record is active, controller 2 and marked, else 0 — also in a recording made before the seat choice. The reader refuses a byte above 1. It is written at the header's first capture, after the level init, or at a fork's after the takeover's restore.
+
+## The Difficulty's labels
+
+The engine reads the Difficulty as a value and the player reads a label, and a mod writes its own labels. In a
+skirmish a seat's level is the one the label names (`tagpu_impai.c`, THE DIFFICULTY'S LABELS; `impai_seats.c`,
+`impai_seats_label_levels`): at each seat's init `difficulty_labels` reads the file the screen itself loads --
+GUI_Load's path, the gui folder prefix `gi+0x9B6` and `SKIRMISH.GUI` ([the GUI](../engine/ui.html), *GUI_Load's
+file*), through the engine's file layer (`0x4BB5B0` open, `0x4BBD00` length, `0x4BB710` seek, `0x4BB7C0` read,
+`0x4BB5D0` close) --, takes the `text` of the gadget whose `COMMON` name is `Difficulty`, and maps each of its first
+three `|`-separated labels: `Easy` 0, `Medium` or `Normal` 1, `Hard` 2, without case. When the three name the three
+levels once each, the seat plays the level of the label at the value's place and logs `impai: level seat= level=
+from=label`; otherwise the value's own order stands (`from=difficulty`) and one line says why. Nothing is kept: a
+takeover in another process reads the same file. The level lever comes first, and a network game is Hard whatever
+the screen says.
+
+MEASURED 2026-12-04 (the `SKIRMISH.GUI` each install's screen loads): retail, Total Mayhem, ProTA and TA Zero
+`Easy|Medium|Hard`; Escalation's `guiE` `Hard|Medium|Easy`, so the stage its screen shows as Hard is the engine's 0;
+TA Twilight `Gentle|Moderate|Suicide`, no level named, the value's order.
+
+**What the label does not change**: the engine's own Difficulty scaling of an OTA AI seat's resources
+([sim](../engine/sim.html), *Difficulty and the AI handicap*) reads the value, so on Escalation an OTA AI seat
+under the label Hard still plays at the engine's 0, half its production. An ImpAI seat is exempt from that scaling
+at every value (below).
 
 ## The handicap exemption
 
