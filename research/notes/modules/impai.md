@@ -501,10 +501,14 @@ MEASURED 2026-12-04 (the `SKIRMISH.GUI` each install's screen loads): retail, To
 `Easy|Medium|Hard`; Escalation's `guiE` `Hard|Medium|Easy`, so the stage its screen shows as Hard is the engine's 0;
 TA Twilight `Gentle|Moderate|Suicide`, no level named, the value's order.
 
-**What the label does not change**: the engine's own Difficulty scaling of an OTA AI seat's resources
-([sim](../engine/sim.html), *Difficulty and the AI handicap*) reads the value, so on Escalation an OTA AI seat
-under the label Hard still plays at the engine's 0, half its production. An ImpAI seat is exempt from that scaling
-at every value (below).
+**Escalation's order is its exe's, not its screen's alone** ([sim](../engine/sim.html), *Escalation's exe
+reverses the Difficulty*): its exe swaps the three pairs of level names and raises the handicap's constants, so the
+engine's value 0 is the level it shows as Hard, plays the profiles' `plan hard` and gives an OTA AI seat four times
+its production, and the value 2 is its Easy, unscaled. The label is therefore the level the stock AI plays too. An
+ImpAI seat is exempt from the scaling at every value (below), so beside an OTA AI seat on Escalation's Hard it
+plays ImpAI's Hard on its own production against the stock AI's fourfold. **The harness reads the value**: a
+scenario's `difficulty: hard` is the engine's 2, which is Escalation's Easy for an OTA AI seat; ImpAI's seats take
+their level from the level lever there.
 
 ## The handicap exemption
 
