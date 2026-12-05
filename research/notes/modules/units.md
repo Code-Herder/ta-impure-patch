@@ -55,7 +55,7 @@ the frame packet (§2.89), so `tagpu_native.c` builds no vertices at all.
 | **the ground does NOT cast** (2026-09-09) | **Since 2026-09-23 nothing builds a ground caster at all — `build_hills` and `tagpu_terr_hills_draw` are deleted and `terrainshadow=` is parsed and logged only.** The record: `terrainshadow` now defaults to **0** (`tagpu_classicpp.c` `shadow_defaults`), so `tagpu_shadow.c:398` returns before `tagpu_terr_hills_draw` and the heightfield contributes nothing to the depth map. Units are unaffected — this is the caster's own gate, not the shared bias. The ground casting on itself darkened open water in the caster's own 16-unit lattice and got worse as `Shadow quality` went up; seven candidate fixes were swept and costed and every one removed the artifact and the terrain-shadow feature together, because a cell's own relief *is* the terrain shadow ([renderers](../renderers.html) §2.7b). `terrainshadow=1` in the cfg still turns it on and is the fixture the eventual fix is measured in; the render-options screen has no row for the key and never writes it, so nothing a player can click re-enables it. The hills mesh is still BUILT at map load (6.4 MB + 12.9 MB on Two Continents) — it is simply never drawn, which is an **open TODO**: `build_hills` is unconditional where the draw is gated, and the fix is a lazy build on first draw rather than gating the build (the flag is live, and `terrainshadow=1` mid-session is the fixture the shadow fix is measured in). See [roadmap](../roadmap.html) |
 | **the three ranges** (step 6) | `uRange` selects. **BODY** as above. **SLANT** takes `0x45A610`'s projection `(x + y/4, −z − y/4)` off the posed vertex snapped to whole units, the neutral SHD row, `waterT`/`digT` pinned at −1e9 by the pass itself (the structure branch never erases — the G14j fix), and its own per-piece rule `(P_FLAGS & 3) == 3`. **WIRE** is `GL_LINES` on the body projection, one notch nearer (+0.15), the nanoframe's animated blue from a uniform because it is per unit while the material stream is per type and owner |
 | **the 16.16 snap** (step 6) | the posed vertex is rounded onto the engine's own grid — `floor(m·65536 + 0.5)/65536` — **before anything reads it**, in every range. The engine holds each posed vertex as three 16.16 integers and every CPU emitter reads them back as `v[i]/65536.0f`, so a float compose that stops short sits up to half an LSB off a value that is exactly representable; `recon_prim` rounds the same way. This is what makes the slant portable at all (its `>>16` is a FLOOR, so half an LSB is a whole screen unit) and it took the body's residual to zero as well |
-| **the pose** | a std140 block, `vec4 uRow[3*256]` + two packed per-piece words, `uPieceFlag[64]` (shaded) and `uPieceVis[64]` (0 not drawn / 1 drawn / 3 drawn and casting) = **14 336 bytes**. `GL_MAX_UNIFORM_BLOCK_SIZE` is read at build time and the pass **refuses to arm** below that. Since step 8 there is no CPU emitter to leave those units to, so the refusal is *published* and `owndraw` stops skipping the engine's own unit rasterise — see "when it cannot arm" below. The wire reads the same word rather than the all-zero matrix: a zero-area triangle provably produces no fragments, a zero-length LINE is not promised away, and one bright pixel per hidden edge would land on the unit's origin |
+| **the pose** | a std140 block, `vec4 uRow[3*256]` + two packed per-piece words, `uPieceFlag[64]` (shaded) and `uPieceVis[64]` (0 not drawn / 1 drawn / 3 drawn and casting) = **14 336 bytes**. `GL_MAX_UNIFORM_BLOCK_SIZE` is read at build time and the pass **refuses to arm** below that. There is no CPU emitter to leave those units to, and the engine paints none on a Vulkan launch, so a refusal draws no unit — see "when it cannot arm" below. The wire reads the same word rather than the all-zero matrix: a zero-area triangle provably produces no fragments, a zero-length LINE is not promised away, and one bright pixel per hidden edge would land on the unit's origin |
 | **the topology** | consumed from the bake entry's `parent[]` — `pose_accum_body`'s per-unit sibling scan is gone from the posed path, which is what §2.10 cached it for |
 | **the VAO** | one per material stream, built at bake time, binding the geometry buffer (locations 0-3) and the material stream (4-6) together, so a draw is one bind |
 | **the model top** | `s_emitTop` is gone; the top was each piece's baked BODY-range rest AABB through its pose matrix (`tagpu_posedraw_top`), an over-estimate that fed wrecks only. **Deleted 2026-09-23, with the AABB the bake kept for it (`pmn`/`pmx`/`pbody`): nothing called it once the Vulkan lane took the units** |
@@ -100,17 +100,10 @@ same picture, but bounded, deliberate and visible in the log, rather than a race
 48-slot arena it reads `rest=6900` with the **same unit and triangle counts** as the healthy build:
 every unit still drawn, nothing dropped.
 
-**When it cannot arm at all** (step 8, decision B). `owndraw`'s detours skip the engine's own unit
-rasterisers and are installed at DLL attach, so with no CPU emitter left "draw nothing" would be
-the default failure — every unit in the game invisible. So `tagpu_owndraw_classify` **asks before
-it skips**: it reads a readiness word this pass publishes, and hands the draw back to the engine
-(8bpp, composited through the terrain key) when the pass is not live. That read crosses threads and
-is safe by **direction**, not by timing: the word is one aligned `int`, written only by the render
-thread, set to "live" only after the programs have linked, and cleared by `tagpu_posedraw_glreset()`
-*before* a new context is used. A stale "not ready" costs a one-frame double draw; a stale "ready"
-is the unsafe direction and no write order produces it. The log line fires only once the pass has
-**tried and failed**, not during the ordinary first frames before the render thread has built
-anything.
+**When it cannot arm at all**, nothing else draws the units: on a Vulkan launch the engine's own
+unit draw is removed at attach (*The engine draws no unit on a Vulkan launch*, below). The pass
+logs its refusal once, in its own `posedraw: refused — …` line, when it has tried and failed, not
+during the first frames before the render thread has built anything.
 
 **What `MAXNV` stopping applying to units actually looks like.** The claim used to be a design
 note; `scenarios/crowd-static.json` (256 units of 16 types, one owner, no orders — the large scene
@@ -274,8 +267,8 @@ time. The fixed sizes below are the 15 001-slot ones.
 **The pose is one storage buffer a frame.** The hand-over already kept the poses in three arenas
 (`rows`, `flags`, `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
 one `readonly` storage buffer per frame slot, laid out as `tagpu_posebake.h` states, and each
-unit's uniform block carries three base indices into it (`uRowBase`, `uFlagBase`, `uVisBase`,
-`VGL_SZ` 176 → 192). A unit costs what its model has: 2 016 bytes at stock's worst, 36 pieces.
+unit's `Unit` block carries three base indices into it (`uRowBase`, `uFlagBase`, `uVisBase`;
+*A unit's block* below). A unit costs what its model has: 2 016 bytes at stock's worst, 36 pieces.
 `tools/spirv-gen.py` accepts `layout(std430) readonly buffer` blocks for it.
 
 | bound | where | what it holds |
@@ -298,8 +291,8 @@ unit's uniform block carries three base indices into it (`uRowBase`, `uFlagBase`
 | order-marker buckets | 12 000 / 12 000 / 4 800 verts | 24 000 / 24 000 / 9 600 | render | static; overflow counted |
 | order arena `MAXORD` / `MAXWALK` | 2 048 / 8 192 | 6 144 / 24 576 | game fills, render copies | **fixed, never reallocated** — two threads; asserted ≥ 4 records and 16 visited nodes per design-point unit |
 | packet builds table | 2 048 | 6 144 | game | asserted ≥ `MAXORD` |
-| bake caches `PB_MAXGEOM` / `PB_MAXMAT` | 128 / 256, then 512 / 1 024 | 30 721 each, the frame's bound (`TAGPU_PB_FRAMEMAX`: units, wrecks, build sites and the cursor ghost), recycling from 512 / 1 024, so a level holds its busiest frame's entries | render | a slot is never taken from an entry this frame has asked for, and a frame asks for at most the bound, so an entry used earlier in the frame cannot be evicted by a later one; the lookups are hash chains; a model's topology is sized by its own pieces ([A′1](../tadr-port/content-ids.md)) |
-| Vulkan vertex-buffer table `VB_MAX` | 512, then 1 536 | the bake caches' sum (61 442), recycling from 1 536 and kept across levels, a hash chain on the serial; the retire grows | render | the same rule as the bake's: never an entry this frame drew, and a retire that cannot take an eviction grows the table instead of refusing |
+| bake caches `PB_MAXGEOM` / `PB_MAXMAT` | 128 / 256, then 512 / 1 024 | 30 721 each, the frame's bound (`TAGPU_PB_FRAMEMAX`: units, wrecks, build sites and the cursor ghost), recycling from the keeps, 768 / 2 304, which cover what a view asks for over its animations' cycles (*Vertex streams* below) | render | a slot is never taken from an entry this frame has asked for, and a frame asks for at most the bound, so an entry used earlier in the frame cannot be evicted by a later one; the lookups are hash chains; a model's topology is sized by its own pieces ([A′1](../tadr-port/content-ids.md)) |
+| Vulkan vertex-buffer table `VB_MAX` | 512, then 1 536 | the bake caches' sum (61 442), recycling from the two keeps' sum (3 072) and kept across levels, a hash chain on the serial; the retire grows | render | the same rule as the bake's: never an entry this frame names — the frame's buffers are stamped before the first new one is made — and a retire that cannot take an eviction grows the table instead of refusing; an evicted buffer's bake entry is dropped with it (*Vertex streams* below) |
 | packet slot reserve `PK_RESERVE` | 8 MB | 21 MB | game commits, render reads | asserted ≥ the unit-scaled tables at the design point, units at 36 pieces a model, the wreck table at stock's worst wreck model, 19 pieces, and the map-feature table at its 65 536 entries (§2.90) — 20.1 MB — plus the fog source at its 2048 × 2048-cell cap (1 MiB; Seven Islands uses 100 KB) and 64 KB for the shade table and slack, which the publisher lays down ahead of them, 21 246 308 of 22 020 096 B together; the effects models' five tables are not in the design point — each is bounded at the acquire's row cap and all five at the reserve (`fx_fits`), and they are laid down last and cut together (§2.89); address space, committed as used — five slots of it in a 32-bit process whose largest free block an instance's `vk: VA` line has logged as low as 43.6 MB |
 | packet wreck table `TAGPU_PK_MAX_WRECKS` | 4 096 | the wreck pool, `TAGPU_LIM_WRECKS` (8 192; 2 048 in the stock build) | game | a wreck in the table is a cell's record and a record belongs to one cell, so the table cannot truncate |
 | packet `n_units` / `n_wrecks` | unchecked against the tables | validated at acquire | render | the render arrays are sized from them |
@@ -324,8 +317,8 @@ the marker hand-over) keep their ordinary doubling and are not covered by it. A 
 outlives a move then reads freed memory at stock unit counts.
 
 **What the design point costs in address space, if a frame reaches it.** 15 001 units posed and
-on screen at 36 pieces: the unit pass's pose buffer is 30.2 MB and its uniform blocks 23.0 MB
-(1 536 bytes a unit, §2.88) **per frame slot** (four on the reference setup), and the native pose arena 25.9 MB. The frame
+on screen at 36 pieces: the unit pass's pose buffer is 30.2 MB and its uniform blocks 1.9 MB
+(128 bytes a unit at a 64-byte alignment, *A unit's block* below) **per frame slot** (four on the reference setup), and the native pose arena 25.9 MB. The frame
 packet reserves 20 MB × 5 slots = 100 MB up front, committed only as packets grow. A stock game
 pays what it draws.
 
@@ -342,6 +335,226 @@ pays what it draws.
 - Type-scaled caps are unchanged: the selection-box cache (256 root nodes a level) and the
   scenario harness's selection (`SCN_MAX_SEL` 512); its unit, order and clear arrays follow the
   unit limit (§2.6b).
+
+### A unit's block, and the frame's (`tagpu_glsl.h` `TAGPU_GLSL_UNIT_BLOCK`, `tagpu_vk_unit.c` `unit_block`)
+
+**A unit owns one uniform block, 128 bytes, and every draw of it binds that block.** Both stages of
+the unit program declare `Unit` (std140; `tagpu_glsl.h` lists the offsets, which are `unit_block`'s
+word indices): the anchor, the cast's three numbers, the depth key base, the three pose bases, the
+fog switch, the waterline and build-state numbers, alpha, and the anchor on the wire's line grid. Its body, its hard
+shadow, its nanoframe wire and its cast all bind the same bytes, written once a unit.
+
+**What every unit of a frame shares is the frame's.** Each stage's default block is written once a
+frame for each draw kind (`VP_*`, `FP_*`): 1 408 bytes a frame slot at the reference device's
+64-byte alignment. **What a draw kind changes of a unit's numbers is the shader's**, from `uPass`
+(`TAGPU_GLSL_PASS_BODY` 0, `_SHADOW` 1, `_WIRE` 2): the hard shadow's shift, range and waterline
+rule, the wire's alpha and build-state rule. The vertex stage reads only whether it is the hard
+shadow.
+
+A unit and a model cost 128 bytes of the slot's uniform buffer at that alignment: 1.2 MB a slot
+for 9 400 units (MEASURED 2026-11-19, `scenarios/zombie-kingdom-13k`).
+
+**The browser lab and the wiki's mockup link the same text** (`tools/tascene`, which pairs
+`tagpu_native.c`'s lab-only `VS` with `FS`): the `VS` declares the block for `uCast`, because a
+name that is a default uniform in one stage and a block member in the other links in no program,
+and `tools/tascene-render.js` feeds the block from a uniform buffer whose member offsets it reads
+from the linked program. A change to the block is checked there by the wiki gate's `units` lane
+(`stage3dcheck`: the game's stage against the mockup).
+
+### The nanoframe wire: one instance an edge, posed on the device (`tagpu_posedraw.c` `WVS`, `tagpu_vk_unit.c`)
+
+**A nanoframe costs the CPU one draw, as its body does.** The bake's WIRE range is vertex pairs,
+one an edge, in the unit's own geometry and material streams. The wire's draw binds both streams
+again from the range's first vertex at INSTANCE rate, two vertices a step (`wire_layout`), so
+instance `i` is the pair `2i, 2i+1`: both rest positions and pieces, both skip flags.
+`vkCmdDraw(6, wireCount / 2)`. `WVS` poses each end as `VS` poses a vertex, puts it on the line
+grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts to `0x4CC7AB`'s walk.
+An edge on a skipped face, on a hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses
+outside the clip volume.
+
+**The ends are exact by construction against a CPU reference.** `tagpu_line.h`'s rule is
+`floor(ss·Z(anchor + q))`, `q` the posed end's offset from the anchor. `Z` is affine, so the rule
+is `floor(K + q·S)` with `K = ss·Z(anchor)` and `S = zoom·ss`. `wire_anchor` computes `K` in
+double once a unit and splits it into whole pixels and a fraction (`uWireKi`, `uWireKf` in `Unit`);
+`S` is one float a frame (`uLineS`, beside `uLineSs` in the vertex block's padding). The float sum
+then carries a few hundred pixels and a fraction, not a map coordinate. Every step after the split
+is `precise` in `WVS` (26 `NoContraction` decorations in its SPIR-V), and Vulkan rounds an add and
+a multiply correctly, so each operation rounds once; `wire_ref` performs the same operations in the
+same order on the CPU, each rounded to single through a store (the file builds for the x87, whose
+64-bit significand makes one rounding to single the correctly rounded result). `wire_ref` runs only
+on the A/B frame, for the line list `tools/line-oracle.py` walks; the bake keeps the WIRE range
+and the skip flags for it (*Vertex streams*, below).
+
+MEASURED 2026-11-21, `scenarios/nanoframe-ladder`, 1024×768, `ss = 2`, `--defaults`, a diagnostic
+build that drew the wire alone into the world target: 1 384 edges at four zooms (1×, 0.877×, 0.59×,
+and 1.6×), **0 px** between the capture and the oracle's walk of `wire_ref`'s list in every view
+(27 776, 23 877, 14 365 and 53 393 px lit). The build before, its ends placed in double on the CPU,
+gave the same four lists end for end and the same four captures pixel for pixel.
+
+MEASURED 2026-11-21, `scenarios/zombie-kingdom-13k` (`tools/battle13k.py`'s battle, 13 500 units
+falling, about 870 of them nanoframes), 1920×1080, a private Xvfb with the RTX 4070, the render
+lane's `unit_upload` span:
+
+| | default zoom | the floor, 0.088 |
+|---|---|---|
+| the wire posed on the CPU (the build before) | 0.2–2.4 ms a frame | 167–188 ms a frame |
+| the wire posed on the device | 0.04–0.08 ms | 0.5–0.7 ms |
+
+At the floor the render lane went from 3.3–3.7 to 14–15 frames a second there, the rest of each
+frame now Xvfb's present. The GPU's own time a frame, `tagpu_ftime`'s p50, stayed 10–13 ms at the
+floor.
+
+**Not covered.** The oracle views did not include the floor; the precision argument is weakest
+where `|q·S|` is largest, which is the zoomed-in view, and that one was measured. The device was
+the RTX 4070 alone.
+
+### The engine draws no unit on a Vulkan launch (`tagpu_owndraw.c` `remove_composite`)
+
+**Every unit and husk on the screen is the unit pass's, so the engine no longer paints its own.**
+DrawUnit `0x45AC20` reposes its unit and then calls the composite `0x458810` at `0x45AE73`: the
+8bpp picture, its blit with the shadow, the build-state effect. On a Vulkan launch that call is
+replaced at attach by `add esp,8`, the composite's own `ret 8` (hook map §2.1), after
+`0x45AE5C..0x45AE7F` are checked. The repose before it stays: the pose cache is the one thing under
+DrawUnit the simulation reads. What is removed is draw-only by the census in
+[render](../engine/render.html), *Every store family*, and the cursor's pick reads the model's box
+(`0x48C6A0`). Nor does it move the game thread's CRT stream, the one channel by which a draw could
+reach the simulation ([sim](../engine/sim.html), *The two random streams*): `rand` `0x4E4870` is not
+among the 125 functions `0x458810` reaches by direct calls and jumps [DISASSEMBLED 2026-11-21; indirect
+calls not followed]. `tools/tasim/rendereq.py`'s "the renderers agree" (2026-11-13) was measured
+with the composite still running on both renderers and has not been run since. A launch is one backend for its life: `tagpu_gdi.on` is the only way to GDI, read
+at attach, and a Vulkan lane that cannot draw ends the session rather than handing it to GDI
+([vulkan-backend](vulkan-backend.html)). Under `tagpu_gdi.on` the engine draws every unit, as stock.
+
+MEASURED 2026-11-21, a scratch build whose gate followed a lever file each frame, 1280×1024 on a
+private display with the RTX 4070, `--defaults`, the game paused: `crowd-static`, `nanoframe-ladder`
+and `one-wreck`, each at the scenario's zoom and two notches out, captured twice with the engine's
+draw off, twice on, once off again. **0 px differ** between off and on in five of the six views; in
+the sixth 247 px changed between the second "off" and the first "on" capture and stayed changed
+with the draw off again: a piece that moved once.
+
+MEASURED 2026-11-21, `zombie-kingdom-13k` (13 500 units), 1920×1080, the profiler's game lane, the
+same two 20-s windows a zoom as *The nanoframe wire* above:
+
+| | `sweep` near / at the floor, ms a frame | game frames a second, near / at the floor |
+|---|---|---|
+| the engine's draw in | 9.9–10.4 / 28.4–46.8 | 4.9–11.8 / 5.8–10.1 |
+| removed | 6.0–7.2 / 13.0–22.6 | 4.9–18.0 / 7.2–14.9 |
+
+What is left of `sweep` is DrawUnit's repose and the sort: the engine transforms every posed piece
+of every unit in view into the pose cache, which the simulation's SweetSpot and EXPLODE read.
+
+### Vertex streams: bounded on the way up, and held only until sent (`tagpu_vk_unit.c`, `tagpu_posebake.c`, `tagpu_vk_stage.c`)
+
+The process is 32-bit and not large-address aware. A ten-seat battle with the whole map in view
+asks for some 1 500 material streams, about 200 KB each for a large model, and a first sight of
+them is 190 MB on one frame (MEASURED 2026-11-19, `scenarios/zombie-kingdom-13k`, 9 400 units
+in the frame). Three rules keep that inside the address space, and a fourth inside the device's allocation count.
+
+**1. The staging is bounded whatever the frame brings into view.** The pre-pass sums the streams
+the device does not hold, each serial once (`miss_first`), not once a unit that names it.
+
+| the frame's new streams | the road | what it costs |
+|---|---|---|
+| fit `TAGPU_VK_STAGE_CAP`, 2 MiB | the slot's own vertex staging; the copies ride the frame's command buffer | nothing waits; one buffer a slot, given back on the slot's next frame with nothing to send |
+| pass it | bands through `s_band`, one buffer for the pass, `VBAND_CAP` 16 MiB (`tagpu_vk_stage_bufs_begin` / `_put` / `_end`): each band is submitted and waited on, a stream longer than the buffer is cut across bands | the frame waits for its bands, and the buffer is given back before the frame goes on; a refused map is halved down to `VSTAGE_FLOOR`, 64 KB, so a process short of address space sends the same bytes more slowly |
+
+Every band has completed before the frame's draws are recorded, and the frame's one
+`TRANSFER_WRITE → VERTEX_ATTRIBUTE_READ` barrier orders its vertex reads after the banded copies
+as after the in-frame ones. The pass logs each banded frame: `unit: N vertex stream(s), X MB, came into view on
+one frame and went up in bands through K KB of staging - a wait of T ms in this frame`.
+
+**2. A stream is held until it is sent** (`tagpu_posebake.h` has the contract). The bake's host
+copy of a stream is freed when the unit pass says its bytes are copied out
+(`tagpu_posebake_geom_sent`, `_mat_sent`); the entry stays and answers later frames with the same
+serial. The invariant is the unit pass's to keep — *for a live entry, the stream is in the bake or
+its buffer is in the pass's table* — and it is kept by an ordering, on one thread (the render
+thread): `_sent` only after the copy; `_lost` when the pass gives one buffer up (`vb_slot`'s
+eviction); and `tagpu_posebake_lost_all` when the pass builds, which is the one place its table
+is empty by construction — it is torn down with the lane and built on the first frame after —
+and comes before any record of that frame is read. That covers every entry the old table was
+sent, the ones no frame is asking for included. A lost entry whose stream is not in the bake is
+dropped, so the next frame that asks bakes it again under a new serial. `_sent` and `_lost` check
+the entry's pointer and serial as the accessors do; a stale one does nothing.
+
+- **The bake bakes no further stream while `TAGPU_PB_OWEMAX` (32 MiB) is owed**, so a first sight
+  of many types fills in over a few frames, each within the bound: a unit whose stream is a frame
+  away is left out of the hand-over (`tagpu_native.c`'s gather, as for a type that will not bake)
+  and drawn from the frame that bakes it. An owed stream that the frame just ended did not ask
+  for has no consumer left to send it, and its entry is dropped.
+- **What the A/B frame's wire list is placed from stays in the bake**: a geometry stream's WIRE
+  range, four floats a vertex, and a material stream's skip flags, a byte a vertex
+  (`tagpu_posebake_geom_wire`, `_mat_skip`). The device reads the same pairs out of the uploaded
+  streams; the CPU places them only for that list (`wire_ref`, *The nanoframe wire* below).
+- **The wiki's instance keeps its streams** (`TAGPU_PB_KEEPSTREAMS` 1, `tagpu_scene.h`): the tech
+  tree's view poses its picture from them every frame, and its stage bounds how many there are.
+
+**3. The keeps cover what a view asks for over its animations' cycles**, 768 models and 2 304
+streams (`TAGPU_PB_KEEPGEOM`, `_KEEPMAT`). A material stream is one (type, owner, frames its
+animated faces show), so a stream evicted while its animation frame is a few ticks from coming
+round again is baked and sent each time it does. The two sum to 3 072 device buffers; rule 4 is
+what a device that counts its allocations does to that.
+
+**4. The table's device allocations are bounded, live and retiring together**
+(`tagpu_vk_unit.c` `s_vbAlloc`, `s_vbKeep`). Each buffer is one allocation, a device counts them
+(`maxMemoryAllocationCount`, 4 096 at the specification's floor), and an evicted buffer stays
+allocated until every frame slot has turned over. The device's count is shared out:
+
+| share | holds | how it is kept |
+|---|---|---|
+| `VB_OTHERS`, 384 | everything that is neither table | an allowance, not a bound: at most 276 allocations a game, vertex buffers included, over the test games on record |
+| `VB_WIKI_SHARE`, 1 024 | the wiki's copy of the pass, whose table is its stage's bound (898) | `vb_slot` makes no buffer past it: a wiki frame that would pass it draws no unit until the retire has turned over |
+| the rest, 2 688 at the floor | the game's table | `vb_slot` the same, and the bake never brings it there: the pass says how many more buffers it can make (`tagpu_posebake_room`) after every change to either count, a buffer is only made from a stream the bake owes, and the bake owes no more streams than that room |
+
+The keep a share affords is the share less the buffers that may be retiring (256 for the game:
+2 432 at the floor, over the 2 250 the widest view measured settles at; asserted), and never more
+than rule 3's. The table comes back to that keep every frame, once the frame's buffers are
+stamped, so a view that grew it to the share does not leave it there with no room for a new
+buffer. A device that allows 131 072 allocations or more bounds neither table, which is the
+reference setup's case.
+
+A view that needs more than the share churns, as any cache smaller than its working set does.
+MEASURED 2026-11-20 with the game's share forced to 1 500 (a keep of 1 244) on the scenario
+below, whose view settles at 2 250: the table stands at 1 244, 19 778 entries baked and 18 534
+dropped in three and a half minutes, 344 banded frames with a mean wait of 196 ms, and no pass
+refused.
+
+`posebake:` logs what the two caches hold when it has moved: `holding N geometry entries, X KB,
+and M material streams, Y KB (K of them one animation frame's), and Z KB of streams not yet sent -
+B baked and D dropped since the start`.
+
+**MEASURED 2026-11-19/20** on `scenarios/zombie-kingdom-13k` (Total Mayhem 11.3.0, ten seats),
+1080p on a private display, the whole map in view:
+
+| | |
+|---|---|
+| committed memory, a live battle | 749–767 MB over five runs |
+| the same, paused, 13 647 units | 711 MB |
+| zoomed out whole during the load's first seconds | the lane stays up, peak 914–920 MB |
+| what the two caches settle at | 490 models and 1 760 streams, 941 of them an animation frame's |
+| entries baked in two minutes of battle (dropped) | 2 098–2 399 (0) |
+| banded frames in those two minutes | 31–51, each a wait of 160–170 ms on average and at most 239 ms |
+
+A forced lane restart (`tagpu_passrefuse.on`) at that view drops every entry the old table was
+sent (2 170 of them); the frame that rebuilds draws no unit, and the next ones bake what they ask
+for and send it at 32 MB a frame, 144–164 streams, each a wait of 51–97 ms. Committed memory
+after it: 754–759 MB.
+
+**Not covered.**
+- **The frame rate with the whole map in view is 4–5 a second**, and this pass is half of why:
+  MEASURED 2026-11-20 with the frame profiler on 13 500 units, the render thread ran 5 frames a
+  second there with the simulation running or paused, about 90 ms a frame in the unit upload and
+  90 in the present on a virtual display, while the paused game thread ran 57. With the simulation
+  running the game thread is bound as well, by the step ([the profiler](profiler.md)).
+- **A lane restart changes the picture** on both builds (the side panel's texture and unit
+  shading, 46–60 thousand pixels at 1080p against the frame before it). Not investigated.
+- **Where the address space does run out, a third bring-up can find no hardware device**, take
+  llvmpipe, and the game exits. Seen once before rule 2; not reproduced since, and not fixed.
+- **No Windows run.** The measurements are Wine's, where `VirtualQuery` reports only a part of the
+  free space ([Vulkan backend](vulkan-backend.html), *A pass refused its memory*), and where the
+  driver's allocation count is not the 4 096 of rule 4: the shares have run only forced, on a
+  test build, and the wiki's refusal at its share not at all.
+- **A band that takes more than a second is the device not answering**, as a frame's fence is
+  (`tagpu_vk_stage.c`): the lane restarts.
 
 ### 2.87 Unit bodies before the effects, and cargo sorted by the merge's height
 
@@ -416,7 +629,7 @@ to NONE:
   closed hull. Culling would lighten every ghost to 0.40, and it shows both skins of a
   back-to-back pair blended.
 - **the effects models' `s_pipeFx` and the nanoframe wire's `s_pipeWire`**: a run is a rectangle
-  and a wire record is a band, and neither's winding says anything about a face.
+  and a wire edge is a band, and neither's winding says anything about a face.
 
 The sun-shadow map's `s_pipeCast` keeps its own NONE (a caster's back faces write depth too).
 
@@ -438,7 +651,7 @@ body's argument above.
 - **The nanoframe wire still outlines faces seen from behind.** The engine's wire walk `0x4C0820`
   drops them like the fills do; ours draws every face's edges and relies on the body's depth, which
   hides them behind a closed hull but not on a single-sided face seen from behind. Not new with this
-  change. Closing it needs each wire record to carry its face's winding (a third vertex) so the
+  change. Closing it needs each wire pair to carry its face's winding (a third vertex) so the
   wire's vertex stage can drop the edges of back faces.
 - Whether the engine's face-0 skip (`0x459AA2`) meets the file's selection primitive or a real face
   is open (engine map, the same section); `tagpu_posebake.c` keeps face 0 in the body and wire

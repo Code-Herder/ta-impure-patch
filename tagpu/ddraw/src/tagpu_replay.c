@@ -79,6 +79,9 @@
 #include "tagpu_puppet.h"
 #include "tagpu_impai.h"
 #include "tagpu_income.h"
+#include "tagpu_guard.h"
+#include "tagpu_scatter.h"
+#include "tagpu_pathfind.h"
 #include "tagpu_allysight.h"
 #include "tagpu_reclaim.h"
 #include "tagpu_refuse.h"
@@ -104,6 +107,7 @@
 #include "tagpu_boardwire.h"
 #include "tagpu_recmp_players.h"
 #include "git.h"
+#include "tagpu_prof.h"
 
 #define TA_MAINPP      0x00511DE8u
 #define OFF_PLAYERS    0x1B63       /* the eleven player records, 0x14B apart                     */
@@ -1194,7 +1198,8 @@ static int viewer_buffers(char* ta)
 
 /* THE VIEWER'S BUFFERS: the level init's call 0x4919C8, in LoadGameData_Main 0x4917D0 on the
    LOADER thread (0x497581), its only call site, retargeted here. The engine's own init first,
-   then ImpAI's seat table (tagpu_impai.h) and the income lever's rows (tagpu_income.h) on every
+   then ImpAI's seat table (tagpu_impai.h), the income lever's rows (tagpu_income.h), the guard's
+   rows and plant types (tagpu_guard.h) and build scatter's rows (tagpu_scatter.h) on every
    level, then, on a level the seating armed, record 10's buffers. Three invariants:
    - ORDERING. s_vbuf and s_vlowest are written on the game thread at the seating, before the load
      state creates the loader thread (0x4982C5..0x4982CA), and s_vbuf is cleared at the level's
@@ -1217,6 +1222,9 @@ static void __cdecl tagpu_replay_level_players(void)
     E_PlayersInit();
     tagpu_impai_level_init();
     tagpu_income_level_init();
+    tagpu_guard_level_init();
+    tagpu_scatter_level_init();
+    tagpu_pathfind_level_init();
     if (!tagpu_puppet_on() ||
         InterlockedCompareExchange(&s_vbuf, VB_ARMED, VB_ARMED) != VB_ARMED) return;
     ta = ta_main();
@@ -3188,7 +3196,7 @@ static int ev_create(const Lv* L, const unsigned char* b, unsigned len)
    destructor reads it only at 0x486D55..0x486D69, to call the corpse helper 0x486360 at 0x486D6F
    (its only caller); its other reads of +0xA take the high nibble (0x4867DA, 0x486880, 0x486CA2,
    0x486D42), and the record reaches no callee (DISASSEMBLED 0x4866D0..0x486E60). So 0 removes
-   the corpse and its flare and nothing else. */
+   the corpse and its smoke 0x472630 and nothing else. */
 static int ev_death(const Lv* L, const unsigned char* b, unsigned len, int corpse)
 {
     uint32_t id, kid, netid = 0xFFFFFFFFu;
@@ -3616,8 +3624,9 @@ static void slice_finish(unsigned now)
 
 /* RK_EV_START: the 0x10 case's call (0x455528..0x455551), made here rather than through the case,
    which scales the unit's u16 unbounded. 0x4B0B00 bounds the index itself (0x4B08C5..0x4B08D0)
-   but not argc: its thread's stack pointer becomes argc - 1 (0x4B0B76), so argc is at most the
-   four arguments there are. */
+   but not argc: the engine's thread's stack pointer becomes argc - 1 (0x4B0B76), so the
+   stock-limits build plays at most the four arguments there are; the raised build's entry
+   (tagpu_patches.c, cg_start_idx) refuses any other count as a full pool, as the owner's did. */
 static int ev_start(const Lv* L, const unsigned char* b, unsigned len)
 {
     uint32_t id;
@@ -3629,7 +3638,10 @@ static int ev_start(const Lv* L, const unsigned char* b, unsigned len)
     memcpy(&idx, b + 4, 4);
     memcpy(&argc, b + 8, 4);
     memcpy(a, b + 12, 16);
-    if (!(u = live_unit(L, id)) || argc < 0 || argc > 4 || !(cob = cob_of(u))) return 0;
+#ifdef TAGPU_LIMITS_STOCK
+    if (argc < 0 || argc > 4) return 0;
+#endif
+    if (!(u = live_unit(L, id)) || !(cob = cob_of(u))) return 0;
     E_StartIdx(cob, idx, NULL, 0, argc, a[0], a[1], a[2], a[3]);
     return 1;
 }
@@ -4205,10 +4217,11 @@ static int root_call(const Lv* L, unsigned root, const unsigned char* a, uint32_
            (0x486368, 0x486404), +0x76 and +0x78 (0x4863B7, 0x4863BB), the position +0x6A and the
            turn +0x64 by address (0x4863D0, 0x4863F1, 0x48642C), and +0xFF (0x4863EB, 0x486426).
            It writes none of them, and every callee copies what it takes: the spawn the position
-           and the turn (0x423E28..0x423E38, 0x423E9B..0x423EA6), the smoke's and the flare's
-           inits 12 bytes of the point (0x47515D..0x475178, 0x474D5D..0x474D7C). So nothing keeps
+           and the turn (0x423E28..0x423E38, 0x423E9B..0x423EA6), the two smoke inits (Smoke1's
+           0x475150, Smoke2's 0x474D50) 12 bytes of the point (0x47515D..0x475178,
+           0x474D5D..0x474D7C). So nothing keeps
            a pointer into the record past the call (DISASSEMBLED). The effect is the helper's
-           own: the spawn, the underwater velocity (0x486416) and the flare, as on the recording
+           own: the spawn, the underwater velocity (0x486416) and the smoke, as on the recording
            machine. Bounds: the type by the unit types' count (addr_of); the level 1..15 and the
            smoke 0..1, as 0x486D58..0x486D69 pass them; the corpse defs (corpse_def_ok); the cell
            by 0x481550 itself (0x481551..0x481593), the height by 0x485070 itself
@@ -6493,7 +6506,16 @@ static void capture_put(const Lv* L)
     slice_plan(L, W);                   /* THE SCRIPT SLICES: this step's markers */
 }
 
+static void replay_capture(void);
 void __cdecl tagpu_replay_capture(void)
+{
+    /* the frame profiler: Impure's work before the unit tick starts here and ends where the
+       recorder's capture, the stub's next call, says so (tagpu_recorder.c) */
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_TICK_OURS);
+    replay_capture();
+}
+
+static void replay_capture(void)
 {
     char* ta;
     Lv L;
@@ -10514,8 +10536,10 @@ static void replay_step(void)
 void __cdecl tagpu_replay_step(void)
 {
     char* ta = ta_main();
+    tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_TICK_OURS);
     replay_step();
     slice_finish(ta ? *(const unsigned*)(ta + OFF_GAMETIME) : 0);
+    tagpu_prof_leave(TAGPU_PROF_GAME);
 }
 
 /* ---- S-e: the teardown ---------------------------------------------------------------------- */

@@ -266,7 +266,8 @@ int tagpu_sim_lever_read(const char* file, char* buf, int cap);
    the file's first coming before any code or declaration. `fixtures_` names, space-separated,
    the entries of tools/replay/fixtures.json that exercise it; the replay harness runs them when a
    landing changes the region (`tareplay.py landing`) and checks that they reached each changed
-   function. `puppet_` is what the feature does on a puppet host:
+   function. The name `multiplayer` is the landing's two-player network game on both builds
+   (tareplay.multiplayer_group), for code only a network game runs: no recording plays one. `puppet_` is what the feature does on a puppet host:
      SIM_PUPPET_RUNS         its code runs on a puppet and its effect must match the recording's;
      SIM_PUPPET_OWNER        its own code refuses to act on a puppet, the owner's machine's effect
                              reaching the puppet through the recording;
@@ -288,6 +289,17 @@ typedef struct SimFeature {
     static const SimFeature simfeat_##id = { #id, __FILE__, __LINE__, (puppet_), fixtures_ };  \
     static const SimFeature* const simfeatreg_##id                                            \
         __attribute__((used, section(".rdata$simfeat$m"))) = &simfeat_##id
+
+/* A FUNCTION NO TEST GROUP IS ASKED TO REACH. The landing tier fails a changed function of a sim file that none
+   of its games reached (UNCOVERED). A function no game can be made to reach -- one only the moment reaches, as a
+   search still running where its tick is joined, or only a fault -- is marked below its definition, with the
+   reason, and is asked no reach: `tareplay.py landing` names it and its reason at each landing that changes it.
+   A MARK IS A LOOSENING, the owner's decision each. It names the function, so one whose function has gone does
+   not compile; one line at the line's start, the reason a literal string (`tareplay.py features --check`, in
+   the link recipe, refuses a line that begins with the mark's name in another shape). */
+#define SIM_UNTESTED(fn, why)                                                                  \
+    _Static_assert(sizeof(why) > 1, "SIM_UNTESTED states its reason");                         \
+    static __typeof__(fn)* const simuntested_##fn __attribute__((unused)) = &(fn)
 
 /* Walks the registry once every simulation module has installed (DllMain): checks each
    declaration's shape, closes the lever list and logs one summary line. */

@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import zlib
 from unittest.mock import Mock, patch
@@ -830,6 +831,22 @@ class NoDraw(unittest.TestCase):
             with patch.object(tareplay, "tacli", return_value=(0, "")):
                 w.close()
             self.assertEqual(sorted(x.name for x in g.iterdir()), ["keep.txt"])
+
+    def closed(self, keep):
+        """The tacli commands a worker's close() sends, with `keep` set."""
+        with tempfile.TemporaryDirectory() as d:
+            w = tareplay.Worker.__new__(tareplay.Worker)
+            w.name, w.gamedir, w.keep = "tareplay-test", Path(d), keep
+            w.hold_lever, w.stop_display, w.lock = Mock(), Mock(), Mock()
+            with patch.object(tareplay, "tacli", return_value=(0, "")) as tacli:
+                w.close()
+            w.lock.close.assert_called_once()
+            return [c.args[:2] for c in tacli.call_args_list]
+
+    def test_close_removes_the_instance_unless_kept(self):
+        # THE INSTANCE'S END: a worker whose lanes passed leaves no instance; a failed lane or --keep keeps it
+        self.assertIn(("rm", "tareplay-test"), self.closed(False))
+        self.assertNotIn(("rm", "tareplay-test"), self.closed(True))
 
     def test_a_worker_has_no_draw_unless_it_asks(self):
         self.assertFalse(tareplay.Worker.nodraw)
@@ -1870,6 +1887,51 @@ class MultiplayerNames(unittest.TestCase):
         self.assertEqual([n for n in names if len(n) > recmp.NICKNAME_CHARS], [])
         self.assertEqual(len({n.upper() for n in names}), len(names))
 
+    def test_each_builder_stands_off_the_maps_features(self):
+        """placement keeps the builder's spot when its cells hold no feature and nothing stands on
+        the pair's cells, and otherwise takes the nearest spot that does; grid_reader reads the
+        window from peeks of at most 19 cells"""
+        import recmp_create_begin_test as recmp
+        w, h = 64, 64
+        grid = {(x, z): bytearray(b"\x00\x00\xff\xff\x54\x54\x54\x00\xff\xff\x00\x00\x50")
+                for x in range(w) for z in range(h)}
+        cell = lambda x, z: bytes(grid[(x, z)]) if (x, z) in grid else None
+        bx, bz = 300, 500                      # the builder on cells 17-18 x 30-31, its solar 21-25
+        self.assertEqual(recmp.placement(cell, bx, bz), (bx, bz))
+        grid[(26, 31)][8:10] = b"\x07\x00"     # a feature past the solar: no matter
+        grid[(20, 31)][8:10] = b"\x07\x00"     # one between them: no matter
+        self.assertEqual(recmp.placement(cell, bx, bz), (bx, bz))
+        grid[(18, 31)][8:10] = b"\x08\x00"     # one under the builder: moved off it
+        got = recmp.placement(cell, bx, bz)
+        self.assertNotEqual(got, (bx, bz))
+        self.assertNotIn(18, recmp.footprint(got[0], recmp.BUILDER_FOOT))
+        grid[(22, 30)][12] |= 2                # a yard where the solar would go: moved again
+        cols, rows = recmp.pair_cells(*recmp.placement(cell, bx, bz))
+        self.assertFalse(22 in cols and 30 in rows)
+        self.assertIsNone(recmp.placement(lambda x, z: None, bx, bz))     # off the grid
+
+        base = 0x10000000
+        reads = []
+
+        def peek(specs):
+            reads.append(specs)
+            if specs == list(recmp.GRID):
+                return [f"{base} (0x{base:08X})", f"{w} (0x{w:08X})", f"{h} (0x{h:08X})"]
+            out = []
+            for spec in specs:
+                addr, n = spec.split(":x")
+                at, n = (int(addr, 16) - base) // 13, int(n, 16) // 13
+                self.assertLessEqual(n, 19)
+                out.append(" ".join(f"{v:02X}" for i in range(n) for v in grid[(at % w + i, at // w)]))
+            return out
+        read = recmp.grid_reader(peek, bx, bz)
+        self.assertEqual(len(reads), 2)
+        cols, rows = recmp.pair_cells(bx, bz)
+        self.assertEqual(read(18, 31), bytes(grid[(18, 31)]))
+        self.assertEqual(read(cols[-1] + recmp.SHIFT_CELLS, rows[0] - recmp.SHIFT_CELLS),
+                         bytes(grid[(cols[-1] + recmp.SHIFT_CELLS, rows[0] - recmp.SHIFT_CELLS)]))
+        self.assertIsNone(read(cols[-1] + recmp.SHIFT_CELLS + 1, rows[0]))
+
     def test_the_impai_form_reads_each_peers_seat_line(self):
         import recmp_create_begin_test as recmp
         line = ("impai: seats {} (netai=impai, a network game, level 2) of 4 records; "
@@ -2385,6 +2447,25 @@ class Parser(unittest.TestCase):
                 "int __cdecl b(void* E) { return 0; }\n")
         self.assertEqual(tafeat.functions(text), [("a", 3, 6), ("b", 7, 7)])
 
+    def test_untested_marks(self):
+        text = ("static void a(void)\n{\n}\n"
+                'SIM_UNTESTED(a, "only a fault reaches it");\n'
+                '/* SIM_UNTESTED(b, "a comment marks nothing"); */\n')
+        self.assertEqual(tafeat.untested(text), {"a": "only a fault reaches it"})
+        self.assertEqual(tafeat.untested_problems(text, "x.c"), [])
+        bad = text + 'SIM_UNTESTED(a);\nSIM_UNTESTED(gone, "why");\n'
+        self.assertEqual(len(tafeat.untested_problems(bad, "x.c")), 2)
+
+    def test_the_two_player_game_is_a_test_group_name(self):
+        # a feature only a network game runs names the landing's two-player game: a known name,
+        # in no fixtures.json entry, so the landing plays multiplayer_group rather than a recording
+        self.assertIn(tafeat.MULTIPLAYER, tafeat.fixture_names())
+        self.assertNotIn(tafeat.MULTIPLAYER, tareplay.fixtures())
+        feats, problems = tafeat.all_features()
+        self.assertEqual([f["fixtures"] for f in feats if f["name"] == "unit_stream"],
+                         [[tafeat.MULTIPLAYER]])
+        self.assertFalse([p for p in problems if "unit_stream" in p])
+
     def test_blank_comments_keeps_code(self):
         text = '#define A 1 /* x */\n"s/*t" // c\nint x; /* y */\n'
         self.assertEqual(tafeat.blank_comments(text),
@@ -2713,6 +2794,43 @@ class Landing(unittest.TestCase):
         self.commit("tools/replay/x.c", "int f(void)\n{\n    return 3;\n}\n")
         self.assertEqual(tareplay.landing_check("main"), 1)       # gated since the note
 
+    def test_check_takes_the_owners_acceptance(self):
+        """a note the owner's decision wrote (every lane passed, its UNCOVERED landed on their word)
+        meets the gate; any other result does not"""
+        self.commit("tools/replay/x.c", "int f(void)\n{\n    return 2;\n}\n")
+        sh(self.root, "git", "notes", "append", "-m",
+           "replay-roundtrip: dll=x range=main..y lanes=all-pass result=fail date=2026-11-22", "HEAD")
+        self.assertEqual(tareplay.landing_check("main"), 1)
+        sh(self.root, "git", "notes", "append", "-m",
+           "replay-roundtrip: dll=x range=main..y lanes=all-pass result=uncovered-accepted-by-owner "
+           "date=2026-11-22 (run R: 1 UNCOVERED landed on the owner's word)", "HEAD")
+        self.assertEqual(tareplay.landing_check("main"), 0)
+
+    def test_a_stale_build_is_built_before_the_run(self):
+        """the build's DLL, missing or older than its sources, is built through the run lock; a DLL
+        the command gave is never rebuilt, only refused when stale"""
+        made = []
+
+        def make(argv, **kw):
+            made.append(argv[2:])
+            dll.parent.mkdir(parents=True, exist_ok=True)
+            dll.write_bytes(b"MZ")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        dll = tareplay.build_dll(True, True)[0]
+        args = types.SimpleNamespace(dll=None, stock_dll=None)
+        with patch.object(tareplay, "sources_mtime", return_value=0), \
+             patch.object(tareplay.subprocess, "run", side_effect=make):
+            self.assertEqual(tareplay.chosen_dll("g", args, True, True), dll.resolve())
+            self.assertEqual(made, [["make", "--", "-C", "tagpu/ddraw", "LIMITS=stock", "COVER=1"]])
+            self.assertEqual(tareplay.chosen_dll("g", args, True, True), dll.resolve())
+            self.assertEqual(len(made), 1)                        # current: not built again
+        with patch.object(tareplay, "sources_mtime", return_value=dll.stat().st_mtime + 10), \
+             patch.object(tareplay.subprocess, "run", side_effect=make):
+            args.stock_dll = str(dll)
+            with self.assertRaises(tareplay.CouldNotRun):
+                tareplay.chosen_dll("g", args, True, True)
+            self.assertEqual(len(made), 1)
+
     def test_check_asks_for_the_game_when_only_the_multiplayer_recorder_changed(self):
         path = self.root / tareplay.DD / "src" / "tagpu_recmp_x.c"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2828,6 +2946,70 @@ class Prelude(unittest.TestCase):
         got = tareplay.reached_by_build({"one": {(self.SRC, "f")}}, self.FIXTURES)
         missed, _, _ = tareplay.uncovered(funcs, regions, got, fx, False)
         self.assertEqual(self.where(missed), [f"UNCOVERED {self.SRC}:headers"])
+
+
+    def test_a_header_changed_in_comments_alone_selects_nothing(self):
+        header = tareplay.DD + "inc/tagpu_new.h"
+        self.add(self.PATH, self.PRELUDE + self.BODY)
+        self.add(header, "#define NEW 1   /* one */\n")
+        self.to_main()
+        self.commit(header, "/* a note */\n#define NEW 1   /* one, said again */\n")
+        fx, funcs, regions, problems, why, gated_any = self.plan(includes={header})
+        self.assertEqual((fx, funcs, regions, problems, gated_any), (set(), {}, {}, [], False))
+        self.assertTrue(any("only its comments or whitespace" in w for w in why), why)
+        self.commit(header, "/* a note */\n#define NEW 2   /* one, said again */\n")
+        self.assertEqual(set(self.plan(includes={header})[2]), {f"{self.SRC}:headers"})
+
+    def test_unreached_behind_a_failed_two_player_game_is_said_under_it(self):
+        funcs = {(self.SRC, "f"): ("newfeat", tafeat.BOTH), (self.SRC, "g"): ("newfeat", tafeat.BOTH)}
+        got = {"raised": {(self.SRC, "f"), (self.SRC, "g")}, "stock": {(self.SRC, "g")}}
+        missed, k, total = tareplay.uncovered(funcs, {}, got, set(), True, frozenset({"stock"}))
+        self.assertEqual((self.where(missed), k, total),
+                         (["UNREACHED BEHIND THE FAILED TWO-PLAYER GAME stock"], 1, 2))
+        self.assertTrue(missed[0].endswith(f"{self.SRC}:f"), missed[0])
+        missed, _, _ = tareplay.uncovered(funcs, {}, got, set(), True)
+        self.assertEqual(self.where(missed), [f"UNCOVERED {self.SRC}:f (feature newfeat; builds "
+                                              f"raised+stock; fixtures none; and the two-player game)"])
+        got["raised"] = {(self.SRC, "g")}                # missing on a build whose game passed
+        missed, _, _ = tareplay.uncovered(funcs, {}, got, set(), True, frozenset({"stock"}))
+        self.assertTrue(self.where(missed)[0].startswith(f"UNCOVERED {self.SRC}:f"), missed)
+
+
+class SimBuilds(unittest.TestCase):
+    """tafeat.sim_builds: the builds whose simulation can run an engine-free file, from the lines
+    of the other instrumented sources that name its functions."""
+
+    FREE = ("int vm_run(int x)\n{\n    return helper(x);\n}\n"
+            "static int\nhelper(int x)\n{\n    return x;\n}\n")
+
+    def builds(self, callers, free=("src/vm.c",)):
+        texts = {"src/vm.c": self.FREE, **callers}
+        with patch.object(tafeat, "engine_free_files", return_value=set(free)):
+            return tafeat.sim_builds("src/vm.c", texts)
+
+    def test_a_caller_on_one_build_asks_that_build(self):
+        raised = "#ifndef TAGPU_LIMITS_STOCK\nvoid g(void)\n{\n    vm_run(1);\n}\n#endif\n"
+        self.assertEqual(self.builds({"src/a.c": raised}), frozenset({"raised"}))
+        stock = "#ifdef TAGPU_LIMITS_STOCK\nstatic int (*p)(int) = vm_run;\n#endif\n"
+        self.assertEqual(self.builds({"src/a.c": raised, "src/b.c": stock}), tafeat.BOTH)
+
+    def test_a_name_in_a_comment_or_a_static_name_is_no_caller(self):
+        both = "/* vm_run(1) */\nint helper2(void) { return 0; }\n"
+        raised = "#ifndef TAGPU_LIMITS_STOCK\nvoid g(void) { vm_run(1); helper(2); }\n#endif\n"
+        self.assertEqual(self.builds({"src/a.c": raised, "src/b.c": both}), frozenset({"raised"}))
+        self.assertEqual(tafeat.external_functions(self.FREE), ["vm_run"])
+
+    def test_no_caller_or_not_engine_free_asks_both(self):
+        raised = "#ifndef TAGPU_LIMITS_STOCK\nvoid g(void) { vm_run(1); }\n#endif\n"
+        self.assertEqual(self.builds({}), tafeat.BOTH)
+        self.assertEqual(self.builds({"src/a.c": raised}, free=()), tafeat.BOTH)
+
+    def test_the_cob_vm_runs_in_the_raised_game_alone(self):
+        """the tree's own case: tagpu_patches.c's interpreter swap is the simulation's only caller
+        of tagpu_cobvm.c, and it is compiled out of the stock-limits build"""
+        d = tafeat.DDRAW
+        texts = {r: (d / r).read_text() for r in tareplay.covered_sources() if (d / r).exists()}
+        self.assertEqual(tafeat.sim_builds("src/tagpu_cobvm.c", texts), frozenset({"raised"}))
 
 
 class EngineFree(unittest.TestCase):

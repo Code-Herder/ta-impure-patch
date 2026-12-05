@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
+#include "tagpu_scatter.h"
 #include "tagpu_patches.h"
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
 #include "tagpu_limits.h"
@@ -19,12 +21,17 @@
 #include "tagpu_weapons.h"
 #include "tagpu_datakeys.h"
 #include "tagpu_cob_safe.h"
+#include "tagpu_cobvm.h"
 #include "tagpu_cobtrace.h"
 #include "tagpu_simreg.h"
+#include "tagpu_prand.h"
+#include "tagpu_pevt.h"
+#include "config.h"         /* g_config.gdi: the renderer chosen at attach */
 #include "tagpu_recorder.h"
 #include "tagpu_puppet.h"
 #include "tagpu_replay.h"
 #include "tagpu_recfmt.h"   /* REC_PHASE_*: the step's phases */
+#include "tagpu_turn3.h"
 #include "git.h"
 
 SIM_FEATURE(patch_helpers, SIM_PUPPET_RUNS, "battle");
@@ -176,6 +183,14 @@ static void lim_file_ok(unsigned int va)
 }
 #endif
 
+/* a compared run longer than a site holds, as consecutive sites */
+static void lim_same_run(unsigned int va, int n, const unsigned char* stock, const char* name)
+{
+    int i;
+    for (i = 0; i < n; i += LIM_MAXB)
+        lim_same(va + (unsigned)i, n - i < LIM_MAXB ? n - i : LIM_MAXB, stock + i, name);
+}
+
 /* a fix of the table whose code stub could not be made: nothing of the table is written */
 static void lim_no_stub(void)
 {
@@ -189,6 +204,15 @@ static void lim_needs(const char* fix, const char* needs, const char* state)
     _snprintf(s_limNeeds, sizeof s_limNeeds, "%s needs %s armed, and it is %s", fix, needs, state);
     s_limNeeds[sizeof s_limNeeds - 1] = 0;
 }
+
+/* a precondition of a table fix that is not met, said in full: nothing of the table is written,
+   and the report names it */
+static void lim_refuse(const char* why)
+{
+    _snprintf(s_limNeeds, sizeof s_limNeeds, "%s", why);
+    s_limNeeds[sizeof s_limNeeds - 1] = 0;
+}
+SIM_UNTESTED(lim_refuse, "only an exe whose particle emitters' entry bytes differ from stock reaches it, and no retail exe's do: no test group can reach it");
 
 /* one site's bytes, without trusting the page to be readable */
 static int lim_read(unsigned int va, unsigned char* out, int n)
@@ -643,9 +667,20 @@ static void terrain_window_draw(const char* ta, const unsigned int* regs, const 
 /* 1: stock is right for this window (see above) and the stock pass runs. 0: it was
    drawn here and the pass returns. The tile map's own dimensions come from the
    words LoadMap sized it with, and the stock path is taken only where the pass's
-   stride agrees with them, so the bound does not rest on main+0x14233 alone. */
+   stride agrees with them, so the bound does not rest on main+0x14233 alone.
+   A TILE SET OF NO TILES NEVER REACHES THE STOCK BODY. On Vulkan the map's tiles
+   can be ours and not the engine's: LoadMap is then handed a file whose header
+   counts none, and makes a set of 8 bytes, count 0 (tagpu_terrown.c, the tile
+   spool). The stock body reads `pix + id*1024` for every cell with no compare
+   against the count, so a set without its pixels is drawn here, where every id
+   is under the count and none is -- the viewport's fill and nothing else. Every
+   path to the body's five reads (0x4840E7, 0x484127, 0x4841FF, 0x48423F,
+   0x484355) passes this stub: no branch from outside 0x483FA0..0x4843B6 lands
+   past 0x484057, and the only ones before it are 0x484048 and 0x484050, which
+   land on 0x48404E and here [rel8/rel32 scan of .text, DISASSEMBLED]. */
 static int __cdecl terrain_window_on_map(const unsigned int* regs)
 {
+    const unsigned int* tset;
     const int* f = (const int*)(regs + 8);
     const char* ta = (const char*)(size_t)regs[TPR_ECX];
     int stride = *(const int*)(ta + TP_PLOT_C) / 2;
@@ -655,9 +690,10 @@ static int __cdecl terrain_window_on_map(const unsigned int* regs)
     int col0 = f[TPF_COL0], row0 = f[TPF_ROW0];
     int ncols = f[TPF_NCOLS], nrows = f[TPF_NROWS];
 
+    tset = *(const unsigned int* const*)(ta + TP_TILE_SET);
     if (tilesW <= 0 || tilesH <= 0) {
         tilesW = tilesH = 0;             /* no map to read: the fill alone */
-    } else if (stride == tilesW && sx >= 0 && sy >= 0 &&
+    } else if (ptr_sane(tset) && tset[0] != 0 && stride == tilesW && sx >= 0 && sy >= 0 &&
                col0 >= 0 && ncols > 0 && ncols <= tilesW - col0 &&
                row0 >= 0 && nrows > 0 && nrows <= tilesH - row0) {
         return 1;
@@ -665,6 +701,13 @@ static int __cdecl terrain_window_on_map(const unsigned int* regs)
     terrain_window_draw(ta, regs, f, tilesW, tilesH);
     return 0;
 }
+
+/* 1 once the 0x484057 stub is landed: the precondition of a tile set with no tiles
+   (tagpu_patches_terrain_window_armed) */
+static int s_terrWindow;
+SIM_VAR(s_terrWindow, SIM_INSTALL);
+
+int tagpu_patches_terrain_window_armed(void) { return s_terrWindow; }
 
 /* CLASS: local. A draw, and a fault where stock reads off the tile map. */
 static int fix_terrain_window(void)
@@ -694,6 +737,7 @@ static int fix_terrain_window(void)
         tagpu_detour_stub_free(s);
         return FIX_PROTECT;
     }
+    s_terrWindow = 1;
     return FIX_ARMED;
 }
 
@@ -2010,9 +2054,9 @@ SIM_FEATURE(debris_emission, SIM_PUPPET_INDEPENDENT, "battle");
    nothing; a frame that ran k ticks emits once, as it did in stock; a load or a replay seek that
    moves GameTime emits once. THE STUBS TAIL-JUMP: the emitters see their stock return addresses
    (0x421588, 0x4215AF) and the explosion draw its stock one, so the recorder's sink keys
-   (replay-absent.tsv) are unchanged. Visual only: the emitters draw the C runtime's rand, never
-   the simulation's, and the particle pool is a presentation row (replay-globals.tsv,
-   particlepool). Both latch words are SIM_PRIVATE on that ground: written and read by the
+   (replay-absent.tsv) are unchanged. Visual only: the emitters draw the particles' own keyed rule
+   (*The particles' own random rule*; effects.md 7.7), never a CRT stream or the simulation's,
+   and the particle pool is a presentation row (replay-globals.tsv, particlepool). Both latch words are SIM_PRIVATE on that ground: written and read by the
    explosion draw only, never by the simulation -- the same class as tagpu_impai.c's GameTime
    last logged. Game thread only: 0x420B00's callers all run there. */
 static volatile int           s_debrisTick;   /* the GameTime the last explosion draw saw     */
@@ -4089,7 +4133,8 @@ static void wire_selfcheck(void)
         const char* p0l = p0 + 3 * 0x118;
         int ok = wire_block_ok(p0, p0l, begin, arr_last, 4) &&
                  !wire_block_ok(begin, begin + 3 * 0x118, begin, arr_last, 4) &&   /* slot 0 */
-                 !wire_block_ok(p0 + 1, p0l, begin, arr_last, 4);                  /* unaligned */
+                 !wire_block_ok(p0 + 1, p0l, begin, arr_last, 4) &&                /* unaligned */
+                 wire_block_ok(p0 + 4 * 0x118, arr_last, begin, arr_last, 4);       /* the last block ends on arr_last */
         t[n].name = "block shape ok/rejects"; t[n].got = ok; t[n].want = 1; n++;
     }
     for (i = 0; i < n; i++) {
@@ -5023,6 +5068,135 @@ static int fix_flak_divides(void)
     return fix_write(site, 3);
 }
 
+SIM_FEATURE(repose_trig, SIM_PUPPET_RUNS, "battle");
+
+/* THE REPOSE'S TRIGONOMETRY, ONCE A PIECE. [DISASSEMBLED] The piece transform 0x45B150 (callers
+   0x45B12C, and itself at 0x45B219 for a piece's children) turns every vertex of a piece in place
+   by the loop 0x45B179..0x45B1AA, one call of the turn 0x4B6CC0(v, v, turn) a vertex, from the
+   last vertex down to the first. 0x4B6CC0 turns three pairs through 0x4B7173(angle, pair): (x, y)
+   by turn[0], then (y, z) by turn[2], then (x, z) by turn[1]. 0x4B7173 does nothing for a zero
+   angle (0x4B717B); otherwise it filds the pair, filds the int16 angle, multiplies it by the
+   double at 0x509EF8, takes fsincos, and runs a fixed sequence of multiplies and adds to two
+   fistp. So every vertex of a piece takes the same three fsincos of the same three arguments,
+   which is four fifths of the repose's time (zoom-out-speed-plan.md, item 3).
+
+   The posed vertices are simulation state: SweetSpot 0x43E0B0 takes the box of a piece's posed
+   vertices as AutoAim's target point. So the loop is not skipped; it is made to give the same
+   bits faster. THE FIX: the loop's first five bytes jump to a stub that calls repose_rotate(prim,
+   turn) and resumes at 0x45B1AC, where stock leaves the loop. repose_rotate takes the triple's
+   sines and cosines once and turns every vertex, last to first, through tagpu_turn3.h, which
+   writes what 0x4B6CC0 writes, bit for bit (its header states the argument).
+
+   THE INVARIANT: every vertex the loop writes is bit-identical to stock's, and so are the x87
+   exception flags the loop itself raises, since the trig is taken only for a piece with a vertex,
+   where stock takes it. (The rotation's table, fp_exact below, skips fsincos elsewhere, so the
+   sticky flags of the process are not stock's; nothing reads them for a value.)
+   Beyond tagpu_turn3.h's argument it rests on:
+     - the engine code it stands for being stock's: the loop, 0x4B6CC0 and 0x4B7173 are each
+       matched byte for byte before anything is written, and on any difference nothing is;
+     - the vertices being the only memory the loop writes: the dead store of the counter into
+       the frame's second argument (0x45B188, [esp+0x1C]) is not repeated, and that slot is read
+       only at 0x45B155, before the loop, and dropped by 0x45B150's `ret 0xC`;
+     - the status word's condition codes not being carried: every fnstsw in the game's code
+       follows the fcom that sets them (the 314 in .text; the reads of exception flags,
+       `and $0x20`, are the CRT's, at 0x4E5000 and above). The stack ends empty in both;
+     - the registers at 0x45B1AC: stock leaves eax, ecx, edx and ebx as the loop's scratch, and
+       0x45B1AC..0x45B1C9 reloads all four before reading them. */
+
+/* THE ORACLE, `tagpu_reposecheck.on` (read at install): every vertex is also turned by stock's
+   0x4B6CC0 on a copy, and the two compared. 0x4B6CC0's three calls of 0x4B7173 reach the rotation's
+   table when fp_exact is installed, which tagpu_fpverify.on compares with the engine's fsincos. A difference is logged with its piece's angles. */
+typedef void (__stdcall *TURN3_FN)(const int* in, int* out, const short* turn);
+static unsigned char s_rtrigCheck;
+SIM_VAR(s_rtrigCheck, SIM_INSTALL);
+static struct { volatile unsigned int pieces, verts, differ; } s_rtrigDiag;   /* GAME THREAD */
+SIM_VAR(s_rtrigDiag, SIM_PRIVATE);
+
+/* The loop 0x45B179..0x45B1AA: prim's vertex count is (*prim)+4, its vertices at prim+0x22,
+   12 bytes each; `turn` is the three int16 angles 0x45B150 was handed. The oracle's compare is
+   written inline rather than as a function of its own: the replay gate asks every function of
+   this file to be reached, and its games arm no oracle. */
+static void __cdecl repose_rotate(const unsigned char* prim, const short* turn)
+{
+    const unsigned char* node;
+    int* v;
+    int n, i;
+    TAGPU_TURN3 t;
+
+    memcpy(&node, prim, 4);
+    memcpy(&n, node + 4, 4);
+    memcpy(&v, prim + 0x22, 4);
+    if (n <= 0) return;                     /* stock's `dec; js` at 0x45B17E: no turn taken */
+    tagpu_turn3_prepare(&t, turn);
+    if (s_rtrigCheck) {
+        unsigned int np = ++s_rtrigDiag.pieces;
+        if (!(np & (np - 1u)))
+            tagpu_logf("enginefix: repose check: %u pieces, %u vertices, %u differ", np,
+                       s_rtrigDiag.verts, s_rtrigDiag.differ);
+    }
+    for (i = n - 1; i >= 0; i--) {
+        int* p = v + 3 * i;
+        int stock[3];
+        if (s_rtrigCheck) {
+            memcpy(stock, p, 12);
+            ((TURN3_FN)0x004B6CC0)(stock, stock, turn);
+        }
+        tagpu_turn3_apply(&t, p, p);
+        if (s_rtrigCheck) {
+            s_rtrigDiag.verts++;
+            if (memcmp(stock, p, 12) != 0) {
+                unsigned int nd = ++s_rtrigDiag.differ;
+                if (nd <= 8 || !(nd & (nd - 1u)))
+                    tagpu_logf("enginefix: repose check: DIFFERS (%u so far) turn %d %d %d: stock "
+                               "%d %d %d, ours %d %d %d", nd, turn[0], turn[1], turn[2], stock[0],
+                               stock[1], stock[2], p[0], p[1], p[2]);
+            }
+        }
+    }
+}
+
+/* 0x4B6CC0 and 0x4B7173 as stock has them: what repose_rotate reproduces */
+static const unsigned char k_turn3[0x86] = {
+    0x83,0xEC,0x10,0x56,0x8B,0x74,0x24,0x18,0x57,0x8B,0x7C,0x24,0x24,0x8B,0x06,0x8B,
+    0x4E,0x04,0x89,0x44,0x24,0x08,0x66,0x8B,0x07,0x8D,0x54,0x24,0x08,0x89,0x4C,0x24,
+    0x0C,0x52,0x50,0xE8,0x8B,0x04,0x00,0x00,0x8B,0x4C,0x24,0x14,0x8B,0x56,0x08,0x83,
+    0xC4,0x08,0x89,0x4C,0x24,0x10,0x66,0x8B,0x4F,0x04,0x8D,0x44,0x24,0x10,0x50,0x51,
+    0x89,0x54,0x24,0x1C,0xE8,0x6A,0x04,0x00,0x00,0x8B,0x74,0x24,0x28,0x8B,0x54,0x24,
+    0x18,0x8B,0x44,0x24,0x1C,0x83,0xC4,0x08,0x89,0x56,0x04,0x66,0x8B,0x57,0x02,0x8D,
+    0x4C,0x24,0x08,0x89,0x44,0x24,0x0C,0x51,0x52,0xE8,0x45,0x04,0x00,0x00,0x8B,0x44,
+    0x24,0x10,0x8B,0x4C,0x24,0x14,0x83,0xC4,0x08,0x89,0x06,0x89,0x4E,0x08,0x5F,0x5E,
+    0x83,0xC4,0x10,0xC2,0x0C,0x00 };
+static const unsigned char k_turn2[0x34] = {
+    0x55,0x8B,0xEC,0x66,0x83,0x7D,0x08,0x00,0x74,0x28,0x8B,0x45,0x0C,0xDB,0x40,0x04,
+    0xDB,0x00,0xD9,0xC1,0xD9,0xC1,0xDF,0x45,0x08,0xDC,0x0D,0xF8,0x9E,0x50,0x00,0xD9,
+    0xFB,0xDC,0xCD,0xDE,0xCC,0xDC,0xCA,0xDE,0xC9,0xDE,0xC3,0xDE,0xE9,0xDB,0x18,0xDB,
+    0x58,0x04,0xC9,0xC3 };
+
+static int fix_repose_trig(void)
+{
+    FIXSITE site[3] = {
+        { 0x0045B179, 20, { 0x8B,0x0E,0x8B,0x41,0x04,0x48,0x78,0x2B,0x8D,0x1C,0x40,0xC1,0xE3,0x02,
+                            0x40,0x89,0x44,0x24,0x1C,0x8B }, { 0 } },
+        { 0x0045B18D, 20, { 0x56,0x22,0x8B,0x4C,0x24,0x18,0x51,0x8D,0x04,0x1A,0x50,0x50,0xE8,0x22,
+                            0xBB,0x05,0x00,0x83,0xEB,0x0C }, { 0 } },
+        { 0x0045B1A1, 11, { 0x8B,0x44,0x24,0x1C,0x48,0x89,0x44,0x24,0x1C,0x75,0xE0 }, { 0 } },
+    };
+    unsigned char* p;
+    if (!fix_match(site, 3) ||
+        memcmp((const void*)0x004B6CC0, k_turn3, sizeof k_turn3) != 0 ||
+        memcmp((const void*)0x004B7173, k_turn2, sizeof k_turn2) != 0) return FIX_BYTES;
+    if (!(p = fix_code(24))) return FIX_STUB;
+    s_rtrigCheck = (unsigned char)(tagpu_sim_lever("tagpu_reposecheck.on") != 0);
+    fix_branch(&site[0], 0xE9, p);
+    *p++ = 0x8B; *p++ = 0x44; *p++ = 0x24; *p++ = 0x18;          /* mov eax,[esp+0x18]: turn */
+    *p++ = 0x50;                                                /* push eax            */
+    *p++ = 0x56;                                                /* push esi: the prim  */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)repose_rotate); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x08;                      /* add esp,8           */
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x0045B1AC);
+    return fix_write(site, 1);
+}
+
 SIM_FEATURE(shatter_rng, SIM_PUPPET_RUNS, "battle");
 
 /* THE SHATTER'S RANDOM NUMBERS, a SIMULATION fix. COB's EXPLODE with SHATTER (0x481140, reached
@@ -5743,8 +5917,8 @@ SIM_FEATURE(projectile_view, SIM_PUPPET_RUNS, "battle");
    sight (0x49BEE8..0x49BF0F, ebp the point, eax the player; read 0x49BF10, not visible
    0x49BF29), through PositionInPlayerMapped 0x408090 otherwise (0x49BF2F, fixed with the
    shear above). A projectile high up near the north edge is not drawn, and a model projectile
-   is not posed (0x49C127). The pass still runs: fxown, which would stop it, is not a play
-   default, because the engine's frame is the golden source (tagpu_opt.c).
+   is not posed (0x49C127). The pass runs under the tagpu_gdi.on oracle; a Vulkan launch removes
+   its call (tagpu_fxown.c), so there the fix is installed and never reached.
    THE FIX: the own row when the sheared one is off the grid and the own one is on it, as for
    units, counted under LOS_PROJ. ecx leaves as the row read, or unread past 0x49C058 on the
    not-visible exit. ebx is dead on both exits: the read at 0x49BF10 writes it, and the
@@ -9705,6 +9879,104 @@ static int fix_load_unpaused(void)
     return fix_write(site, 1);
 }
 
+SIM_FEATURE(particle_walk, SIM_PUPPET_INDEPENDENT, "battle");
+
+/* THE PARTICLE LAYERS' TICK IN ONE PASS [DISASSEMBLED]. The walker 0x471EB0 (cdecl, no argument,
+   one caller: 0x4955BF in the step 0x495490) goes over the ten layers of *(main+0x38D77), 16 bytes
+   each, a vector of object pointers from +4 to +8. For each object in order it calls slot 3 of
+   the object's vtable (thiscall, "have you no particle left?", 0x471EE0); on nonzero it calls
+   slot 0 with 1 (the deleting destructor, 0x471EF1), moves every later pointer of the layer down
+   one place (0x471EFF..0x471F09) and takes 4 off the end (0x471F14); otherwise it calls slot 1,
+   the update (0x471F1C). The end is read again at every turn (0x471F25). Removing k objects from
+   a layer of n is k*n moves: MEASURED 2026-11-20, a battle of 7 500 units, the moves were a third
+   of the particle tick, 1.9 ms of 5.7 a tick.
+   THE SAME CALLS IN THE SAME ORDER, THE SURVIVORS KEPT IN PLACE ORDER, ONE MOVE EACH. This makes
+   the engine's three calls on the same objects in the same order and leaves each layer holding
+   the same pointers in the same order with the same end; a survivor is written to its final place
+   once instead of being moved once for every removal before it.
+   THE INVARIANT IT RESTS ON: while a layer is walked, the places between the last survivor kept
+   and the object being visited hold stale pointers and the end is not yet lowered, which the
+   engine's layer never shows. Nothing the three slots reach can see it. Main+0x38D77 is named at
+   nineteen places in the image (a scan of its disassembly for the displacement): the table's
+   allocation 0x471DCB and release 0x471DEC/0x471E97, this walker 0x471EBB, the draws 0x471F4B
+   and 0x471F9C, and the thirteen emitters 0x471FD9..0x472C58; and none of those functions is
+   reached from slots 0, 1, 3, 4 or 5 of the seven vtables 0x4FD588..0x4FD638 by direct calls,
+   whose indirect calls inside the classes are the same vtables' slots. The draws run from
+   DrawGameScreen, never inside the step.
+   THE FIRST READ OF AN OBJECT is most of the walk's own time, a cache miss on a heap block, so the
+   walk prefetches the object PW_AHEAD places ahead, its first two lines. A prefetch is a hint: it
+   writes nothing and does not fault on any address, so the walk's calls, their order and the
+   layer it leaves are as above whatever the address. The pointer it reads, read[PW_AHEAD], lies
+   between the visited place and the end, which the walk has not written (it writes only at
+   `keep`, at or behind the visited place) and nothing the three slots reach writes (above).
+   MEASURED 2026-11-21, the 13 500-unit battle zoomed out at 1080p, the prefetch on in alternate
+   64-tick blocks of one game: the particle tick 3.32 -> 1.90 ms, faster in 20 of 20 blocks than
+   both neighbours (`units` beside it: 9 of 20, ratio 1.005). `prefetcht0` is SSE: pw_prefetch is
+   the only code compiled for it, and it runs only where the processor reported SSE at install
+   (s_pwSse); elsewhere the walk is the same without the hint.
+   ON A VULKAN LAUNCH WITHOUT THE ORACLE the engine holds no particle object: the pool's capacity
+   is 0 and every emission is an event (*The particles as events*), so every layer is empty and the
+   walk is only the events' start and end of a walk (pevt_walk_begin, pevt_walked), at this same
+   point of the step. Every object of a layer comes from the pool (its 28 references are its own
+   code, engine/weapons.md), so skipping the layers there skips nothing.
+   CLASS: local. Without it the engine's own walker runs, and the events stay off. */
+#define PW_AHEAD 8
+typedef struct FxLayer { unsigned int unused; void** begin; void** end; void** cap; } FxLayer;
+static unsigned char s_pwSse;                   /* IsProcessorFeaturePresent(SSE), at install */
+SIM_VAR(s_pwSse, SIM_INSTALL);
+static unsigned char s_pwOn;                    /* this walk replaces 0x4955BF's call         */
+SIM_VAR(s_pwOn, SIM_INSTALL);
+static void pevt_walked(void);
+static void pevt_walk_begin(void);
+static int pevt_own(void);
+
+__attribute__((target("sse"), noipa))   /* noipa: kept as a call, never judged pure */
+static void pw_prefetch(const char* object)
+{
+    __builtin_prefetch(object);
+    __builtin_prefetch(object + 64);
+}
+
+static void __cdecl particle_walk(void)
+{
+    typedef int  (__thiscall* PFN_FxEmpty)(void* object);
+    typedef void (__thiscall* PFN_FxUpdate)(void* object);
+    typedef void (__thiscall* PFN_FxDestroy)(void* object, int flags);
+    FxLayer* layer = *(FxLayer* const*)(*(char* const*)0x00511DE8u + 0x38D77);
+    int i;
+    pevt_walk_begin();
+    for (i = 0; i < 10 && !pevt_own(); i++, layer++) {
+        void** read = layer->begin;
+        void** keep = read;
+        for (; read != layer->end; read++) {
+            void* object = *read;
+            if (s_pwSse && layer->end - read > PW_AHEAD) pw_prefetch((const char*)read[PW_AHEAD]);
+            if (((PFN_FxEmpty)(*(void***)object)[3])(object)) {
+                ((PFN_FxDestroy)(*(void***)object)[0])(object, 1);
+                continue;
+            }
+            *keep++ = object;
+            ((PFN_FxUpdate)(*(void***)object)[1])(object);
+        }
+        layer->end = keep;
+    }
+    pevt_walked();
+}
+
+static int fix_particle_walk(void)
+{
+    FIXSITE site[1] = {
+        { 0x004955BFu, 5, { 0xE8, 0xEC, 0xC8, 0xFD, 0xFF }, { 0 } },    /* call 0x471EB0 */
+    };
+    if (!fix_match(site, 1)) return FIX_BYTES;
+    int r;
+    s_pwSse = (unsigned char)(IsProcessorFeaturePresent(PF_XMMI_INSTRUCTIONS_AVAILABLE) != 0);
+    fix_branch(&site[0], 0xE8, particle_walk);
+    r = fix_write(site, 1);
+    s_pwOn = (unsigned char)(r == FIX_ARMED);
+    return r;
+}
+
 SIM_FEATURE(hover_clock, SIM_PUPPET_RUNS, "waterline transport-turn");
 
 /* THE HOVER WAVE ON THE WALL CLOCK [DISASSEMBLED]. 0x48A490(unit) fits a unit to the heights at
@@ -10090,6 +10362,346 @@ static int fix_ai_autoshare(void)
     return fix_write(site, 7);
 }
 
+SIM_FEATURE(unit_stream, SIM_PUPPET_OWNER, "multiplayer");
+
+/* THE UNIT STREAM'S DIRTY LIST IN TURN [DISASSEMBLED 2026-11-20]. In a network game the unit tick
+   calls 0x48B710(rec) once a tick for each local type-1/2 record (0x48B003): a 0x2C message of
+   [8] code, [16] size, [32] GameTime, a DIRTY LIST, a [16] 0xFFFF and one round-robin full-state
+   entry for the block's unit GameTime % main+0x37EE6 (0x48B80E..). The list walks the record's
+   block [rec+0x67, rec+0x6B] (inclusive, stride 0x118) FROM ITS FIRST UNIT every tick
+   (0x48B766); a unit alive (+0x110 bit 28) with a mover whose course says it is dirty ([vt+0x1C]:
+   the local ground course 0x44F480, +0x64 bit 3 or a changed bit 2; the local air mover 0x4908B0,
+   +0x27 bit 0) gets [16] its index less the block's first index ([[unit+0x96]+0x6F]), [typeBits]
+   its type (+0xA6; main+0x14393) and its course's payload ([vt+0x20], which clears the dirty
+   state), and the list ends once the message holds 0x200 bytes (0x48B7F6), a test made after each
+   entry. An entry is about 15 bytes, so about 33 units go a tick; a dirty unit past them waits for
+   the next tick, which starts again at the first unit. So while more than that are dirty a tick,
+   the block's high slots are sent only by the round robin, once every main+0x37EE6 ticks.
+   MEASURED 2026-11-20 (tools/mp_agree.py, two peers of 1499 kbots on Town & Country, paused at
+   GameTime 5400, three runs): a unit's entry waited up to 5266 ticks and its copy on the other peer
+   stood off its owner's by up to 1408 world units, the top fifth of each block's slots by 408 at the
+   90th percentile against 0 in the bottom fifth.
+
+   The receiver 0x48B920 applies each entry at the block's first index plus its delta
+   (0x48B985..0x48B99A), so the entries' order is free on the wire; after the list it runs the
+   movement pass 0x43DD20 and the sight pass 0x48A870 for every live unit of the sender's block that
+   has a mover (0x48BA28..0x48BA5C) -- a remote unit steps once a message, never by the receiver's
+   own clock -- and then reads one flag bit (0x48BA5E..0x48BA97): set, the round-robin entry follows;
+   clear, the message ends (0x48BAC8). Stock's sender always sets it (0x48B81B..0x48B84C).
+
+   THE FIX, three parts, all in the fail-closed table:
+   - IN TURN. stream_dirty_list replaces the walk (0x48B76C..0x48B80E): the same test and the same
+     entries, starting at the unit the previous tick stopped at and wrapping at the block's end.
+   - UP TO STREAM_MESSAGES MESSAGES A TICK. When the next entry might not fit, the message in hand
+     ends with its flag CLEAR -- a list and nothing else -- is sent, and the list goes on in a new
+     message on the same writer; the tick's last message is the one the engine's own tail ends,
+     flag set, round robin after it. At the cap the list stops and the cursor stays on the unit
+     not written; a walk that reaches every unit leaves the cursor where it was.
+   - ONE STEP A TICK. The receiver's sweep is taken only for a message whose flag is set
+     (stream_step), so the several messages of a tick step the sender's units once.
+   SEVERAL MESSAGES ONLY TO PEERS THAT STEP ON THE LAST. A receiver without the third part steps
+   the sender's units once a message, so the second part is a play revision of its own
+   (tagpu_recorder.c, MP_PLAY_REVISION) and is used only while this process holds it
+   (tagpu_rec_mp_revision_held: every player it makes carries the number, which no host of another
+   revision takes, and its own host test takes no joiner without it). Otherwise a tick is one
+   message, flag set, as stock sends it and any receiver steps it; the first and third parts change
+   nothing a stock peer can tell. A change to what these messages carry raises that number.
+   THE SIZE BOUND. The writer's buffer is 0x100 dwords inside the sender's frame (0x415B60), and its
+   growth is broken: 0x415C76, 0x415D14 and 0x415BB6 allocate four bytes and copy the whole buffer into them.
+   The queue below drops a message over 0x42A bytes (0x4628D0, 0x462911), and one that arrives when a
+   forced flush leaves its ring not empty (0x462716..0x462731); tagpu_netlog.on counts both as refused. So an entry is written
+   only while the message, with that entry at its largest and the engine's tail at its largest
+   after it, stays under STREAM_BITS_MAX: 16 + typeBits + 213 for an entry (the air payload
+   0x4908C0: 2 + 209 + 2; the ground's 0x44F4A0 is 99) and 16 + 1 + typeBits + 211 for the tail
+   (the round robin 0x48B200), the readers' maxima of engine/network.md, which the writers mirror
+   field for field. The growth is never reached and the largest message is 1024 bytes.
+   THE INVARIANT: each tick resumes where the last one stopped and writes at least one entry when
+   any unit is dirty (an empty message always has room for one), so the walk passes every unit of
+   the block within one turn of it, and a turn is the block's dirty units over what STREAM_MESSAGES
+   messages hold. The cursor is an index into the block, bounded by the block's count each tick. A
+   record whose block is not one of the ten the engine deals (wire_block_ok: inside
+   [begin, main+0x1435B], the array's last slot included, at its rank's place) sends an empty list.
+   MEASURED 2026-11-21 (tools/mp_agree.py --marches 10: each peer's 1499 kbots ordered to move as
+   one, ten times, 150 ticks apart): a unit's entry waited at most 4 ticks; nothing refused by the
+   queue; the peers agree. */
+#define STREAM_MAIN      0x00511DE8u
+#define STREAM_RESUME    0x0048B80Eu        /* the terminator, after the list */
+#define STREAM_BITS      0x00415C10u        /* the bit writer: thiscall (value, nbits), ret 8 */
+#define STREAM_MESSAGES  4u                 /* messages a tick a record, at most: the bound on a tick's traffic */
+#define STREAM_BITS_MAX  8191u              /* the writer's 0x100 dwords less the bit whose write would grow it */
+#define STREAM_HEAD_BITS 56u                /* [8] code, [16] size, [32] GameTime */
+#define STREAM_ENTRY_BITS(typeBits) (16u + (typeBits) + 213u)
+#define STREAM_TAIL_BITS(typeBits)  (16u + 1u + (typeBits) + 211u)
+#define STREAM_SEND      0x00451DF0u        /* the queue's send: stdcall (dpid, buf, size), ret 0xC; called 0x48B903 */
+#define STREAM_RECV      0x0048B920u        /* the receiver: stdcall (rec, buf), ret 8; called 0x4553F4 */
+#define STREAM_SLOTS     16384u             /* the unit array's slots, at most: 10 x 1500 + 1 */
+
+typedef int  (__thiscall *PFN_StreamDirty)(void* course);
+typedef void (__thiscall *PFN_StreamPayload)(void* course, void* writer);
+typedef void (__thiscall *PFN_StreamBits)(void* writer, unsigned int value, unsigned int nbits);
+
+/* each record's next unit to look at, an index into its block */
+static unsigned int s_streamAt[10];
+SIM_VAR(s_streamAt, SIM_STATE);
+
+/* THE QUEUE'S MEASUREMENT, under `tagpu_netlog.on` (read at attach): after each list, every unit
+   of the block still dirty, and for each unit sent the ticks since its first tick dirty unsent.
+   Every 150 ticks one `netstream:` line a record. Nothing here is read but by the log. */
+static int s_streamLog;
+SIM_VAR(s_streamLog, SIM_INSTALL);
+static unsigned int s_streamSince[STREAM_SLOTS];    /* GameTime + 1 of a unit's first tick left dirty */
+SIM_VAR(s_streamSince, SIM_PRIVATE);
+typedef struct STREAMDIAG {
+    unsigned int ticks, sent, sentMost, left, leftMost, units, waited, waitSum, waitMost, waitLong;
+    unsigned int msgs, bytes, bytesMost, refused, tickBytes, tickBytesMost, tickMsgsMost;
+    int window;
+} STREAMDIAG;
+static STREAMDIAG s_streamDiag[10];
+SIM_VAR(s_streamDiag, SIM_PRIVATE);
+/* the record whose message the sender is building, for the lever's counts (stream_sent): set on every entry of
+   stream_dirty_list, 10 while the record is not one of the ten */
+static unsigned int s_streamCur;
+SIM_VAR(s_streamCur, SIM_TRANSIENT);
+/* the 0x2C messages this peer received from each record, a window of 150 ticks */
+static struct { unsigned int msgs, bytes; } s_streamRecv[10];
+SIM_VAR(s_streamRecv, SIM_PRIVATE);
+static int s_streamRecvWindow;
+SIM_VAR(s_streamRecvWindow, SIM_PRIVATE);
+
+static void stream_log(unsigned int p, int now)
+{
+    STREAMDIAG* d = &s_streamDiag[p];
+    if (d->window != now / 150) {
+        if (d->ticks)
+            tagpu_logf("netstream: record %u, %u ticks of a block of %u units: sent %.1f a tick (most %u); "
+                       "left dirty %.1f a tick (most %u); a unit's wait from its first tick left dirty to "
+                       "its entry: %u units, mean %.1f ticks, most %u, 30 ticks or more %u; "
+                       "%u messages, %u bytes (most %u), %u refused by the queue; a tick's most: %u bytes in "
+                       "%u messages",
+                       p, d->ticks, d->units, (double)d->sent / d->ticks, d->sentMost,
+                       (double)d->left / d->ticks, d->leftMost, d->waited,
+                       d->waited ? (double)d->waitSum / d->waited : 0.0, d->waitMost, d->waitLong,
+                       d->msgs, d->bytes, d->bytesMost, d->refused, d->tickBytesMost, d->tickMsgsMost);
+        memset(d, 0, sizeof *d);
+        d->window = now / 150;
+    }
+}
+
+/* a message to the queue (0x451DF0), and under the lever its size and whether the queue answered 0 (0x462710
+   drops a message it cannot hold). stream_sent is the same for the engine's own send of a tick's last message. */
+static int __stdcall stream_sent(int dpid, void* buf, unsigned int size)
+{
+    const int r = ((int (__stdcall*)(int, void*, unsigned int))(size_t)STREAM_SEND)(dpid, buf, size);
+    if (s_streamLog && s_streamCur < 10) {
+        STREAMDIAG* d = &s_streamDiag[s_streamCur];
+        d->msgs++;
+        d->bytes += size;
+        if (size > d->bytesMost) d->bytesMost = size;
+        if (!r) d->refused++;
+        d->tickBytes += size;
+    }
+    return r;
+}
+
+/* THE RECEIVER'S STEP ON A TICK'S LAST MESSAGE [DISASSEMBLED 2026-11-21]. After a 0x2C's list the
+   receiver 0x48B920 runs, for every live unit of the sender's block with a mover, the movement pass
+   0x43DD20 and the sight pass 0x48A870 (0x48BA28..0x48BA5C), then reads the flag bit after the
+   list's end (0x48BA5E..0x48BA97): set, a round-robin entry follows; clear, the message ends
+   (0x48BAC8). Stock's sender always sets it (0x48B81B..0x48B84C). So a remote unit moves one step a
+   message, and a second message in a tick would move it twice. Branch at 0x48BA28, before the
+   sweep's two loads: 0 -> 0x48BA5E, no sweep, for a message whose flag is clear; else the sweep.
+   A stopped parse (the reader on s_wireZero: B3's stop, for a malformed entry or a dirty create
+   that did not take) keeps stock's sweep, whichever of a tick's messages it stopped in -- the stop
+   cannot tell them apart -- so the sender's units step once more in that tick, as they do for
+   every stopped message in stock. The flag is the bit stock reads
+   next: inside B3's zero-padded copy when that reader is the one in use. */
+static int __cdecl stream_step(unsigned int* r)
+{
+    const unsigned char* rd = WPN_ESP_JMP(r) + 0x10;
+    const unsigned int* buf = *(const unsigned int* const*)rd;
+    unsigned long long pos;
+    if (buf == &s_wireZero) return 1;
+    pos = wire_pos(rd);
+    return (int)((buf[pos / 32u] >> (pos % 32u)) & 1u);
+}
+
+static void __cdecl stream_dirty_list(char* rec, unsigned int* writer)
+{
+    const PFN_StreamBits bits = (PFN_StreamBits)(size_t)STREAM_BITS;
+    char* const ta = *(char* const*)(size_t)STREAM_MAIN;
+    char *first, *last, *begin, *end, *players;
+    unsigned int n, k, i, p, sent = 0, left = 0, slot0, msgs = 1, typeBits, room;
+    const unsigned int most = tagpu_rec_mp_revision_held() ? STREAM_MESSAGES : 1u;
+    int now;
+    s_streamCur = 10;
+    if (!ta) return;
+    first = *(char* const*)(rec + 0x67);
+    last = *(char* const*)(rec + 0x6B);
+    begin = *(char* const*)(ta + 0x14357);
+    end = *(char* const*)(ta + 0x1435B);
+    if (first > last || (size_t)(last - first) % 0x118) return;
+    n = (unsigned int)(last - first) / 0x118 + 1;
+    if (!wire_block_ok(first, last, begin, end, n)) return;     /* end is the array's last slot */
+    slot0 = (unsigned int)(first - begin) / 0x118;
+    players = ta + 0x1B63;
+    p = rec >= players && rec < players + 10 * 0x14B && (size_t)(rec - players) % 0x14B == 0
+            ? (unsigned int)(rec - players) / 0x14B : 10;
+    k = p < 10 && s_streamAt[p] < n ? s_streamAt[p] : 0;
+    now = *(const int*)(ta + 0x38A47);
+    typeBits = *(const unsigned int*)(ta + 0x14393);
+    if (typeBits > 16u) return;                     /* a type is a u16 (+0xA6) */
+    room = STREAM_BITS_MAX - STREAM_ENTRY_BITS(typeBits) - STREAM_TAIL_BITS(typeBits);
+    s_streamCur = p;
+    if (s_streamLog && p < 10) {        /* the last tick's bytes are whole now: its last message left after the list */
+        STREAMDIAG* d = &s_streamDiag[p];
+        if (d->tickBytes > d->tickBytesMost) d->tickBytesMost = d->tickBytes;
+        d->tickBytes = 0;
+        stream_log(p, now);
+    }
+    for (i = 0; i < n; i++) {
+        const unsigned int at = (k + i) % n;
+        char* const unit = first + (size_t)at * 0x118;
+        char* mover;
+        void* course;
+        if (!(*(const unsigned int*)(unit + 0x110) & 0x10000000u) || !(mover = *(char**)unit)) continue;
+        course = *(void**)mover;
+        if (!(*(PFN_StreamDirty*)(*(char**)course + 0x1C))(course)) continue;
+        if (writer[0] * 32u + writer[1] > room) {       /* THE SIZE BOUND: this entry might not fit */
+            unsigned char* const buf = (unsigned char*)(size_t)writer[3];
+            unsigned int size;
+            if (msgs >= most) {                     /* the tick's traffic is spent: this unit is the next tick's first */
+                if (p < 10) s_streamAt[p] = at;
+                break;
+            }
+            msgs++;
+            /* the message in hand, a list alone: its end, the flag clear, its size as the engine's
+               tail writes it (0x48B8A9..0x48B8E3), sent as that tail sends (0x48B8FD..0x48B903) */
+            bits(writer, 0xFFFFu, 16);
+            bits(writer, 0, 1);
+            size = writer[0] * 4u + ((writer[1] + 7u) >> 3);
+            buf[1] = (unsigned char)size;
+            buf[2] = (unsigned char)(size >> 8);
+            stream_sent(*(const int*)(rec + 4), buf, size);
+            /* the next on the same writer, as 0x415B60 leaves one, with the header 0x48B72A..0x48B74E writes */
+            writer[0] = 0;
+            writer[1] = 0;
+            *(unsigned int*)buf = 0;
+            bits(writer, 0x2Cu, 8);
+            bits(writer, 0, 16);
+            bits(writer, (unsigned int)now, 32);
+        }
+        bits(writer, (unsigned int)(*(const unsigned short*)(unit + 0xA8) -
+                                    *(const unsigned short*)(*(char* const*)(unit + 0x96) + 0x6F)), 16);
+        bits(writer, *(const unsigned short*)(unit + 0xA6), typeBits);
+        (*(PFN_StreamPayload*)(*(char**)course + 0x20))(course, writer);
+        sent++;
+        if (s_streamLog && slot0 + at < STREAM_SLOTS) {
+            unsigned int* since = &s_streamSince[slot0 + at];
+            if (*since) {
+                STREAMDIAG* d = &s_streamDiag[p < 10 ? p : 0];
+                const unsigned int w = (unsigned int)(now + 1) - *since;
+                d->waited++;
+                d->waitSum += w;
+                if (w > d->waitMost) d->waitMost = w;
+                if (w >= 30) d->waitLong++;
+            }
+            *since = 0;
+        }
+    }
+    if (!s_streamLog || p >= 10) return;
+    s_streamDiag[p].sent += sent;
+    for (i = 0; i < n; i++) {
+        char* const unit = first + (size_t)i * 0x118;
+        char* mover;
+        void* course;
+        int dirty = 0;
+        if ((*(const unsigned int*)(unit + 0x110) & 0x10000000u) && (mover = *(char**)unit)) {
+            course = *(void**)mover;
+            dirty = (*(PFN_StreamDirty*)(*(char**)course + 0x1C))(course);
+        }
+        if (slot0 + i >= STREAM_SLOTS) break;
+        if (!dirty) s_streamSince[slot0 + i] = 0;
+        else {
+            left++;
+            if (!s_streamSince[slot0 + i]) s_streamSince[slot0 + i] = (unsigned int)now + 1;
+        }
+    }
+    {
+        STREAMDIAG* d = &s_streamDiag[p];
+        d->ticks++;
+        d->units = n;
+        if (sent > d->sentMost) d->sentMost = sent;
+        if (msgs > d->tickMsgsMost) d->tickMsgsMost = msgs;
+        d->left += left;
+        if (left > d->leftMost) d->leftMost = left;
+    }
+}
+
+/* the measurement's receive: the messages and bytes each sending record's 0x2C reached this peer with */
+static void __stdcall stream_recv(char* rec, unsigned char* buf)
+{
+    char* const ta = *(char* const*)(size_t)STREAM_MAIN;
+    char* const players = ta ? ta + 0x1B63 : NULL;
+    if (ta) {
+        const int now = *(const int*)(ta + 0x38A47);
+        if (s_streamRecvWindow != now / 150) {
+            unsigned int i;
+            for (i = 0; i < 10; i++)
+                if (s_streamRecv[i].msgs)
+                    tagpu_logf("netstream: received from record %u: %u messages, %u bytes", i,
+                               s_streamRecv[i].msgs, s_streamRecv[i].bytes);
+            memset(s_streamRecv, 0, sizeof s_streamRecv);
+            s_streamRecvWindow = now / 150;
+        }
+        if (rec >= players && rec < players + 10 * 0x14B && (size_t)(rec - players) % 0x14B == 0) {
+            const unsigned int i = (unsigned int)(rec - players) / 0x14B;
+            s_streamRecv[i].msgs++;
+            s_streamRecv[i].bytes += (unsigned int)buf[1] | (unsigned int)buf[2] << 8;
+        }
+    }
+    ((void (__stdcall*)(char*, unsigned char*))(size_t)STREAM_RECV)(rec, buf);
+}
+
+/* CLASS: simulation, fail closed. A peer without the receiver's part steps a sender's units once a message, up
+   to STREAM_MESSAGES times a tick, and its copies run ahead of their owners; a peer without the sender's part
+   sends its units with no bound on the wait. Both sites are the table's: a launch where either does not hold
+   stock's bytes, or is rewritten before the first DirectDraw call, is refused (tagpu_limits_report). */
+static int fix_unit_stream(void)
+{
+    static const unsigned char was[9] = {
+        0x3B, 0x77, 0x6B,                       /* cmp esi,[edi+0x6b] */
+        0x0F, 0x87, 0x99, 0x00, 0x00, 0x00,     /* ja 0x48B80E        */
+    };
+    unsigned char *c, *p;
+    s_streamLog = tagpu_sim_lever("tagpu_netlog.on");
+    c = p = tagpu_detour_stub();
+    if (!c) { lim_no_stub(); return FIX_TABLE; }
+    *p++ = 0x8D; *p++ = 0x44; *p++ = 0x24; *p++ = 0x0C;                 /* lea eax,[esp+0xc]: the writer */
+    *p++ = 0x50;                                                        /* push eax                      */
+    *p++ = 0x57;                                                        /* push edi: the record          */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)stream_dirty_list); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x08;                              /* add esp,8                     */
+    *p++ = 0xE9; tagpu_detour_rel(p, STREAM_RESUME);                    /* the terminator                */
+    lim_branch(0x0048B76Cu, (int)sizeof was, was, 0xE9, (unsigned int)(size_t)c,
+               "unit stream: the dirty list in turn");
+    {   /* the receiver's sweep, taken only for a message whose flag is set (stream_step) */
+        static const unsigned char sweep[8] = {
+            0x8B, 0x77, 0x67,               /* mov esi,[edi+0x67] */
+            0x8B, 0x47, 0x6B,               /* mov eax,[edi+0x6b] */
+            0x3B, 0xF0,                     /* cmp esi,eax        */
+        };
+        unsigned char* st = tagpu_detour_stub();
+        if (!st) { lim_no_stub(); return FIX_TABLE; }
+        wire_emit_tail(st, stream_step, 0x0048BA5Eu, sweep, 8, 0x0048BA30u);
+        lim_branch(0x0048BA28u, (int)sizeof sweep, sweep, 0xE9, (unsigned int)(size_t)st,
+                   "unit stream: the receiver's step on a tick's last message");
+    }
+    if (s_streamLog && !(tagpu_detour_redirect(0x0048B903u, STREAM_SEND, (void*)stream_sent) &&
+                         tagpu_detour_redirect(0x004553F4u, STREAM_RECV, (void*)stream_recv)))
+        tagpu_log("netstream: the send and receive counts could not be installed");
+    return FIX_TABLE;
+}
+
 SIM_FEATURE(engine_defects, SIM_PUPPET_RUNS, "battle");
 
 static void patch_engine_defects(void)
@@ -10135,6 +10747,7 @@ static void patch_engine_defects(void)
     int maps = fix_map_terrain();
     int mmpic = fix_map_picture();
     int unp  = fix_load_unpaused();
+    int pwalk = fix_particle_walk();
     int pools = fix_effect_pools();
     int debris = fix_debris_emission();
     int hover = fix_hover_clock();
@@ -10144,11 +10757,16 @@ static void patch_engine_defects(void)
     int aisend = fix_ai_economy_send();
     int aitax  = fix_ai_untaxed();
     int aishr  = fix_ai_autoshare();
+    int ustream = fix_unit_stream();
+    int rtrig = fix_repose_trig();
     char b[2048], fn[LOS_NFN * 9 + 1];
     int k;
 
     if (tagpu_sim_lever("tagpu_wirecheck.on"))
         wire_selfcheck();
+    tagpu_logf("enginefix: the repose takes its trigonometry once a piece (0x45B179, the vertex "
+               "loop of 0x45B150; 0x4B6CC0 and 0x4B7173 matched) %s%s", fix_state(rtrig),
+               s_rtrigCheck ? "; the oracle compares every vertex with stock's" : "");
 
     _snprintf(b, sizeof b,
               "enginefix: sort-buffer end bound 0x469807 %s; NULL-plot guard 0x421E60 %s; "
@@ -10269,6 +10887,12 @@ static void patch_engine_defects(void)
     plog(b);
 
     _snprintf(b, sizeof b,
+              "enginefix: the particle layers' tick keeps its survivors in one pass (0x4955BF) %s",
+              fix_state(pwalk));
+    b[sizeof b - 1] = 0;
+    plog(b);
+
+    _snprintf(b, sizeof b,
               "enginefix: the effect pools start every level empty -- the explosions' records, "
               "the debris records with their blocks and the flying-piece slots (0x42090A) %s",
               fix_state(pools));
@@ -10296,6 +10920,13 @@ static void patch_engine_defects(void)
               "allies, in a skirmish too, for every record a peer controls (0x457DD8 0x457DE4 "
               "0x457EF6 0x457F02 0x457D44 0x49560B 0x49563A) %s",
               fix_state(aisend), fix_state(aitax), fix_state(aishr));
+    b[sizeof b - 1] = 0;
+    plog(b);
+
+    _snprintf(b, sizeof b,
+              "enginefix: the unit stream -- its dirty list in turn, in up to %u messages a tick (0x48B76C), "
+              "the receiver stepping on the tick's last (0x48BA28) %s%s", STREAM_MESSAGES, fix_state(ustream),
+              s_streamLog ? "; its queue logged (tagpu_netlog.on)" : "");
     b[sizeof b - 1] = 0;
     plog(b);
 
@@ -11038,6 +11669,1931 @@ void tagpu_seed_run(unsigned int seed)
                now ? "now" : "on the next step", wind, next);
 }
 
+SIM_FEATURE(particle_rand, SIM_PUPPET_INDEPENDENT, "battle meteor teleport particle-check stock-particle-check particle-check-sea particle-check-smoke");
+
+/* THE PARTICLES' OWN RANDOM RULE [DISASSEMBLED]. The particle code draws the C runtime's rand
+   0x4E4870 at twenty sites, and that rand keeps one stream per thread (*A harness's random
+   streams*): on the game thread the meteor shower draws after the particles, on the loader thread
+   the skirmish's random starts (0x4979E7, 0x497A32) draw after a smoking map feature's endless smoke
+   spawned at the map load (engine/sim.md, *The two random streams*). So what was on screen moved
+   where meteors fell and where commanders started. Each of the twenty `call 0x4E4870` now calls a
+   stub that answers from tagpu_prand.h's rule instead, and no CRT stream sees a particle draw:
+     - the fire emitter 0x472AB0: x, alt, y jitter and the life (0x472ACF, 0x472AF4, 0x472B17,
+       0x472B3A), drawn before its pool test;
+     - the feature tick 0x424050: a burning feature's smoke point (0x424345, 0x424379), drawn
+       straight before its `call 0x472810` at 0x4243CF;
+     - the flare's spawn 0x4737C0 (0x47395F, the start frame; the object in ebx);
+     - the nano spawn 0x473D50 (0x473DAD, 0x473DCA, 0x473DE7: the start x, alt, y; 0x473E04,
+       0x473E21, 0x473E3E: the end; the object in ebp);
+     - the wake's spawn 0x474880 (0x4749D9, 0x474A00, 0x474A27: x, alt, y; the object in ebx);
+     - the smoke spawns 0x474DF0 and 0x4751C0 (0x474F1C, 0x4752D4: a puff's frame count; the
+       object in ebx, the puff being built on the caller's stack at +0x18: seq, x +0x1C, alt +0x20,
+       y +0x24, appended at the vector's end by 0x476210 / 0x476490);
+     - the smoke updates 0x475340 and 0x475600 (0x4753B9, 0x475679: a frame's countdown; the object
+       in edi, the puff in ebx, its frame +0x14 already advanced).
+   No other code calls these functions with another register layout: the spawns are slot 4 of their
+   vtables and the updates slot 1, each reached only through the vtable or the class's own init.
+   THE RULE. A value is tagpu_prand(seed, particle, draw), a pure function in rand's range:
+     - the SEED is the emission's: the level's particle seed, the GameTime and the emission's
+       ordinal among the GameTime's emitter calls, counted at the pool's alloc 0x470EB0, which every
+       live emitter calls exactly once a call, after its SFX test (0x51E608) and whatever the pool
+       answers. An emission's object keeps its seed in a table indexed by its pool slot. A draw made
+       before the object exists (the fire emitter's four, the feature's two) takes the seed the
+       next alloc will give and the particle TAGPU_PRAND_EMIT;
+     - the PARTICLE is the object's own count of the particles it began: the flare's spawn, the
+       nano's and the wake's first draw of a particle advance it, so a nano emission's first burst
+       is particles 0..4 and its second 5..9, the wake's two dots 0 and 1, the flare's four 0..3;
+     - a SMOKE PUFF's particle is its spawn's ordinal k, the object's spawn count when it spawned.
+       A smoke record (0x20 bytes) has no free field, so the puff carries k's low bits in the low
+       bits of its position: x bits 0..2, y bits 0..2 and alt bits 0..1 (Smoke2, 8 bits) or 0..3
+       (Smoke1, 10 bits), to which the updates only ever add multiples of 8 (x += wind << 3, y +=
+       wind << 3) and of 4 (Smoke2's alt += rise << 2) or 16 (Smoke1's << 4), and which every copy
+       (the compaction's and the reserve's `rep movs` of 8 dwords) keeps. An update's draw takes k
+       back as the newest ordinal the object has spawned, last = next - 1, less (last - low bits)
+       modulo the carrier's span: k itself for a puff fewer than 256 (Smoke2) or 1024 (Smoke1)
+       spawns old. A Smoke2 object spawns at most life / interval + 1 = 61 puffs (the corpse's 900 /
+       15), and a Smoke1 puff that old would have lived 5 120 ticks; whatever the data, the recovered ordinal is that function of the
+       puff's spawn ordinal and the object's spawn count at the draw, both known at the emission's
+       event. A puff's frame count is draw 0 and each frame advance's countdown draw is the frame it
+       advances to, 1 or more.
+   THE PICTURE IS STOCK'S: every reader of a position takes its high word (the leaves 0x475700,
+   0x475470; the frame packet's gather), and a value under 8 added to a multiple of 8 never crosses
+   a multiple of 0x10000, so the high word of each later position is the one the unmarked puff
+   would have had. Only the draws' values differ from stock, as any other draw order would.
+   THE SEED'S TABLE IS BOUNDED: the slot is (object - the pool's one block) / 0x4C, taken only when
+   the object lies in the block on a slot's start and the slot is below the pool's capacity and the
+   table's rows; anything else draws from seed 0 and is counted, never indexed.
+   THE LEVEL'S PARTICLE SEED is made at the layer table's allocation (0x4918B1, `call 0x471D90`),
+   on the loader thread before the map load spawns any feature (0x4918C0), from what the wind's is
+   made of: in a network game the session's GUID and the map, so every peer holds the same; under
+   the harness's switch the fixed seed and the map; otherwise the performance counter. A viewer sees
+   the emissions its own sight allows (COB's EMIT_SFX tests the viewed player's sight, 0x480EC5),
+   so the emissions of the simulation step are a function of the game and the viewer, on GDI and
+   on Vulkan alike. The flying pieces' smoke and fire are not: the explosion DRAW emits them
+   (0x421583, 0x4215AA), once a frame that ran ticks (fix_debris_emission), so whether they exist,
+   and the ordinal n of every emission after them in their GameTime, also follow the frames drawn.
+   THREADS AND ORDER: the loader thread draws only during the level load (the map's endless smoke),
+   the game thread only in play; the loader's writes come before its last store, bit 1 of
+   main+0x38D75 (0x497C62), which the game thread waits for before its first tick (0x498342).
+   ON A PUPPET the rule runs as on a live host; it changes nothing a recording carries: the meteor
+   shower is refused on a puppet and its stones recorded, the starts recorded, and nothing of the
+   simulation reads a particle.
+   THE STATE is particle state, which the simulation never reads (replay-globals.tsv leaves the
+   pool, `particlepool`): one SIM_PRIVATE struct, as the debris latch's.
+   CLASS: simulation, fail closed: without it meteors and random starts follow the screen. */
+#define PRAND_POOL      0x0051E610u      /* ParticleBase: +8 its block vector, +0x1C capacity */
+#define PRAND_OBJ       0x4Cu            /* a pool slot's bytes                               */
+#define PRAND_SALT      0x7061727469636C65ull   /* the particles' seed apart from the wind's  */
+
+enum { PRK_EMIT, PRK_FLARE, PRK_NANO, PRK_WAKE, PRK_PUFF, PRK_FRAME };
+/* a smoke site's code carries, in place of a draw number, how many alt bits its puff carries */
+enum { PRAND_ALT_SMOKE2 = 2, PRAND_ALT_SMOKE1 = 4 };
+
+typedef struct PrandObj { unsigned seed; unsigned next; } PrandObj;   /* next: particles begun */
+
+static struct {
+    unsigned level;                     /* the level's particle seed                         */
+    unsigned tick;                      /* the GameTime the emission ordinal counts in        */
+    unsigned n;                         /* emissions counted in it                            */
+    unsigned levels;                    /* level loads seeded                                 */
+    unsigned draws;                     /* this level: values answered by the rule            */
+    unsigned emissions;                 /*   allocs counted                                   */
+    unsigned outside;                   /*   objects outside the pool's block (drawn from 0)  */
+    PrandObj obj[TAGPU_LIM_SFXPOOL];    /* by pool slot                                       */
+} s_prand;
+SIM_VAR(s_prand, SIM_PRIVATE);
+
+static unsigned prand_gametime(void)
+{
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    unsigned t = 0;
+    if (ta) memcpy(&t, ta + 0x38A47, 4);
+    return t;
+}
+
+/* the seed the next emission takes */
+static unsigned prand_pending(void)
+{
+    unsigned t = prand_gametime();
+    if (t != s_prand.tick) {
+        s_prand.tick = t;
+        s_prand.n = 0;
+    }
+    return tagpu_prand_seed(s_prand.level, t, s_prand.n);
+}
+
+/* the object's row, or NULL when it is not a slot of the pool's block (see THE SEED'S TABLE) */
+static PrandObj* prand_row(unsigned obj)
+{
+    unsigned begin, end, base, cap, off;
+    memcpy(&begin, (const void*)(size_t)(PRAND_POOL + 0x08), 4);
+    memcpy(&end,   (const void*)(size_t)(PRAND_POOL + 0x0C), 4);
+    memcpy(&cap,   (const void*)(size_t)(PRAND_POOL + 0x1C), 4);
+    if (!begin || end <= begin) return NULL;
+    memcpy(&base, (const void*)(size_t)begin, 4);
+    if (obj < base) return NULL;
+    off = obj - base;
+    if (off % PRAND_OBJ || off / PRAND_OBJ >= cap || off / PRAND_OBJ >= TAGPU_LIM_SFXPOOL)
+        return NULL;
+    return &s_prand.obj[off / PRAND_OBJ];
+}
+
+/* THE PARTICLES AS EVENTS (Vulkan) [DISASSEMBLED]. gpu-particles-plan.md; the event and its closed
+   forms are inc/tagpu_pevt.h. On a Vulkan launch the engine makes no particle object at all: every
+   emission of the twelve live emitters is recorded as an event at the emitter's call of the pool's
+   alloc 0x470EB0, and the GPU draws its particles from the event (tagpu_fx.c NVS).
+   AT THE ALLOC. Its stub asks pevt_pre first, which knows the emitter by the call's return address
+   and copies out of the emitter's frame what the class's init would take; the stub then answers
+   NULL without asking the pool, so the emitter skips its init, its layer's trim and its append
+   exactly as it does for an empty pool (engine/weapons.md, *The emitters' alloc and their frame*),
+   and the emission is counted where every emission is (prand_alloc), which records the event with
+   the seed the object would have had. The pool itself holds nothing: its capacity operand 0x471C83
+   is written 0 at attach (pevt_pool_none, in both builds), so no emitter that reached it anyway
+   could make an object either, and the pool's 15.6 MB block and 0.8 MB stack are never allocated.
+   WHAT THE EVENT TAKES, AND WHERE. At the alloc the emitter's frame is the stub's esp past the
+   return address and the size argument (the alloc's `ret 4`): what the emitter's bytes from the
+   alloc's return to its init's call push for the init, and the layer's word it reads after the
+   init for its cap and its append -- those bytes are held to stock with the table, so the frame
+   offsets below are the init's arguments by construction. Per emitter (f the frame):
+     - nano 0x4720D0 / 0x472200: the point's degenerate box at f+0x10, the box argument at f+0x30 /
+       f+0x2C, the layer f+0x34 (0x4720E1..0x472187, 0x472211..0x4722B7);
+     - the wake 0x472430 and the bubbles 0x472530: a*, b*, period at f+0x14, +0x18, +0x1C, the
+       layer f+0x20; the init's life 1 and dir 1 / 0 are the emitters' own pushes (0x4724A2
+       `push 1; push 1`, 0x4725A2 `push ebx`, ebx 0);
+     - the flare 0x471FD0: from*, to*, life at f+0x14, +0x18, +0x1C, the layer f+0x20 (0x47204E);
+     - COB fire 0x472330: from*, to*, period, life at f+0x14..+0x20, the layer f+0x24 (0x4723B3);
+     - the pieces' fire 0x472AB0: its jittered point L at f+0x10 as from and to, the period 1
+       (`push 1`) and the life in ebp (`push ebp`, 0x472BBD; nothing between the alloc and the
+       init writes ebp, which the alloc preserves), the layer f+0x24 (0x472BCF);
+     - Smoke2 0x472630: pos*, interval, life at f+0x10, +0x14, +0x18 (the init's other three are
+       pushed 0), the layer f+0x1C; 0x472810, 0x4728F0, 0x4729D0: pos* at f+0x10 and the pushed
+       constants (0, 1, 0, 0, 0), (0, 1, 0, 0, 1), (3, 1, 30, 0, 0), the layer f+0x14;
+     - Smoke1 0x472C50: pos* at f+0x10 and (5, 0, 150), the layer f+0x14.
+   The layer is the word sign-extended and unbounded (0x47217C and its kin); one outside 0..9
+   indexes past the layer table in stock, and here it makes no event (counted, `refused`).
+   THE LAYER'S CAP, as the emitters apply it after the init (`cmp eax,cap / jbe`, the cap
+   TAGPU_LIM_SFX): a layer holding more than the cap loses its front, the oldest object in it,
+   whatever its class. A layer's events are its objects in the same order -- every object of every
+   layer is now an event, appended in emission order as the emitter appends it, and an event stays
+   until the walk that would destroy its object (its D) -- so the layer's count of events is its
+   object count and the front event is the front object, exactly, and the cap trims events
+   (pevt_trim) as the emitter trims objects.
+   THE POOL'S COUNT. Stock's pool answers NULL once it holds TAGPU_LIM_SFXPOOL objects, which a layer
+   cap does not prevent in the stock build (six layers of 401 against 1 000): the emission then
+   makes no object, takes no trim and is not appended. Every live object is in exactly one layer
+   (the alloc is followed by the append, and every free is a destroy that removes it), so the
+   pool's count is the sum of the layers' counts, and an emission meeting TAGPU_LIM_SFXPOOL live
+   events makes no event (counted, `full`), before its trim, as the alloc refuses before the init.
+   THE LIST is presentation state the simulation never reads, on the game thread: emitted here, purged
+   at the end of each particle walk (pevt_walked), cleared at a seek (tagpu_effects_clear) and at each
+   level's start (prand_level_begin, on the loader thread before the game thread's first tick: THREADS
+   AND ORDER above), read by the frame packet's fill (tagpu_pevt_copy) while the level's layer table
+   stands. It holds six layers' caps (PEVT_CAP); only events in a seventh layer could fill it, and
+   then it drops its oldest events whole and says so.
+   WHAT AN EVENT CANNOT HOLD is refused and counted (`refused`), drawing nothing: a fire life or
+   period under 1 (stock divides by zero) or more than ten particles, a wake period outside
+   1..TAGPU_PEVT_WAKE_PERIOD, no sprite sequence, and the smoke's limits (THE SMOKE). Every caller in
+   the retail exe pushes constants an event holds (engine/weapons.md: the flare's life 30, COB
+   fire's period 1 and life 6 or 7, the pieces' life 1..3, the wake's periods 16 and 8, Smoke2's
+   interval 15 and life 7 or 900); a refusal means an exe whose callers differ.
+   THE ORACLE, tagpu_particlecheck.on (a lever, read at install): the pool keeps its capacity, the
+   alloc asks it as in stock, the object is made by its own init and walked, and an event is
+   recorded only for an object the pool gave, so both sides hold the same emissions; after each walk
+   every object is held to its event's closed form, and the layers' objects to the events' count and
+   order (pevt_check). */
+#define PEVT_NANO_FWD   0x0047212Bu      /* the alloc's return in 0x4720D0                     */
+#define PEVT_NANO_REV   0x0047225Bu      /*   0x472200                                         */
+#define PEVT_WAKE_FWD   0x0047245Au      /*   0x472430, the wake                               */
+#define PEVT_BUBBLES    0x0047255Au      /*   0x472530, the bubbles                            */
+#define PEVT_FLARE_A    0x00471FFAu      /*   0x471FD0, the teleport flare                     */
+#define PEVT_COBFIRE    0x0047235Au      /*   0x472330, COB fire                               */
+#define PEVT_PIECEFIRE  0x00472B7Fu      /*   0x472AB0, the flying pieces' fire                */
+#define PEVT_SMOKE_630  0x00472657u      /*   0x472630, explosion and corpse smoke (Smoke2)    */
+#define PEVT_SMOKE_810  0x00472837u      /*   0x472810, grey smoke (Smoke2)                    */
+#define PEVT_SMOKE_8F0  0x00472917u      /*   0x4728F0, black smoke (Smoke2)                   */
+#define PEVT_SMOKE_9D0  0x004729F7u      /*   0x4729D0, the shot trail (Smoke2)                */
+#define PEVT_SMOKE_C50  0x00472C77u      /*   0x472C50, endless smoke (Smoke1)                 */
+#define PEVT_VT_NANO    0x004FD5B8u
+#define PEVT_VT_FIRE    0x004FD5D8u
+#define PEVT_VT_FLARE   0x004FD588u
+#define PEVT_VT_WAKE    0x004FD5F8u
+#define PEVT_VT_SMOKE2  0x004FD618u
+#define PEVT_VT_SMOKE1  0x004FD638u
+#define PEVT_FLARESEQ   0x147F3          /* main+: the flare sequence both sprite classes draw */
+#define PEVT_SMOKESEQ1  0x147CF          /* main+: "smoke 1"                                   */
+#define PEVT_SMOKESEQ2  0x147D3          /* main+: "smoke 2", BlackSmoke's                     */
+#define PEVT_WINDX      0x37ECC          /* main+: the wind's x, y and the smoke's rise, int32 */
+#define PEVT_WINDY      0x37ED4
+#define PEVT_RISE       0x14263
+#define PEVT_SEA        0x1427F          /* main+: the sea level, a byte                       */
+#define PEVT_LAYERS     0x38D77          /* main+: the layer table, NULL between levels        */
+#define PEVT_PUFFS      1024             /* the most puffs a Smoke2 event's object can make    */
+/* The rows a level can hold at once: each layer an event can be in (2 the wake, 4 Smoke1, 5 the
+   flare and a burning feature's smoke, 6 nano, 7 COB fire and the bubbles, 9 the pieces' fire and
+   every weapon's smoke; every caller pushes its layer as a constant) holds at most the cap plus
+   one, the trim coming before the add. */
+#define PEVT_CAP        (6u * ((unsigned)TAGPU_LIM_SFX + 1u))
+#define PEVT_SLACK      16               /* world px past the boxes a particle can reach: one step
+                                            past its end, under 8 (tagpu_pevt.h)                 */
+#define PEVT_SPRITE     128              /* world px a sprite's frame can reach past its point  */
+#define PEVT_DETAIL     8                /* differences the oracle details, a level            */
+
+typedef struct PevtRow {
+    TAGPU_PEVT e;
+    uint32_t   gone;                     /* D, the walk that destroys its object; 0 = removed  */
+    uint32_t   serial;                   /* the level's emission count at the row: increasing  */
+} PevtRow;
+
+/* WHERE A ROW'S PARTICLES CAN BE, apart from the row: world x and y - alt / 2, set at its add and
+   constant over its life, and its kind. The packet's copy tests these 10 bytes a row and reads the
+   row's 88 only when its box meets the view (tagpu_pevt_copy): in the 13 500-unit battle at 1080p
+   the view met 2 100 to 5 000 of 17 600 to 29 800 live rows (MEASURED 2026-11-22, means of 600
+   fills). box[i] is row[i]'s, and every move of a row moves its box with it. */
+enum { PEVT_BOX_GONE, PEVT_BOX_PLAIN, PEVT_BOX_SMOKE };
+typedef struct PevtBox {
+    int16_t  x0, x1, z0, z1;
+    uint16_t kind;                       /* GONE once dropped; SMOKE: widened by the drift      */
+} PevtBox;
+
+static struct {
+    PevtRow  row[PEVT_CAP];
+    PevtBox  box[PEVT_CAP];
+    unsigned head, tail;                 /* the rows in use, oldest first                      */
+    unsigned layer[10];                  /* rows not removed, a layer                          */
+    unsigned live;                       /*   and in all: the pool's count                     */
+    unsigned front[10];                  /* no counted row of the layer lies before this one   */
+    uint32_t walked;                     /* the GameTime of the last particle walk             */
+    uint32_t serial;                     /* rows made this process                             */
+    int      sea;                        /* the sea level the wake's death walks were found at */
+    int      pend;                       /* an emitter's alloc is in progress: its class + 1   */
+    int      player;                     /*   the layer                                        */
+    int32_t  box1[6], box2[6];           /*   nano: the boxes it passes the init, uncut; the   */
+                                         /*   others: the first and second point at [0..2]     */
+    int32_t  arg[5];                     /*   the init's other arguments, by class (pevt_pre)  */
+    unsigned emitted[TAGPU_PEVT_NCLASS], refused, trimmed, full, dropped;
+    uint32_t pendSerial;                 /* rows past this serial wait for a walk: THE SMOKE   */
+    struct { uint32_t tick; int32_t s[3]; } wind[TAGPU_PEVT_WIND];   /* THE WIND'S SUMS, by tick */
+    uint32_t windFrom;                   /*   the first tick of the current chain              */
+    int      windOn;                     /*   a walk of this level has noted its wind          */
+    int32_t  smokeLmax;                  /* the longest puff life of this level's smoke events */
+    int32_t  copyLmax;                   /*   of the smoke events the last packet copy took    */
+    unsigned shore, resea;               /* wake dots dead over ground; sea level changes seen */
+    unsigned cTicks, cMissing, cExtra, cSaid;                        /* the oracle, this level */
+    unsigned cObjs[TAGPU_PEVT_NCLASS], cSubs[TAGPU_PEVT_NCLASS];     /*   by class             */
+    unsigned cDiff[TAGPU_PEVT_NCLASS];
+    unsigned cField[8];
+} s_pevt;
+/* PRIVATE, not STATE, although the screen shows it: the list stands in for the engine's particle
+   pool, which the recorder leaves as presentation (replay-globals.tsv, the `particlepool` row
+   0x51E610: `leave`), and a replay makes its events anew by re-firing the emitters as its replayed
+   simulation reaches them, as it made the pool's objects. The class is the owner's to settle. */
+SIM_VAR(s_pevt, SIM_PRIVATE);
+static unsigned char s_pevtOn, s_pevtCheck;       /* a Vulkan launch; the oracle lever        */
+SIM_VAR(s_pevtOn, SIM_INSTALL);
+SIM_VAR(s_pevtCheck, SIM_INSTALL);
+
+/* the events need the alloc's stub (the table, written all or nothing) and the walk's hook */
+static int pevt_live(void) { return s_pevtOn && s_pwOn && s_limState > 0; }
+/* the pool is empty and the engine holds no particle object: the events are live and the oracle
+   is not armed (the capacity's row, pevt_pool_none, is in the same table as the alloc's stub) */
+static int pevt_pool_none(void) { return s_pevtOn && s_pwOn && !s_pevtCheck; }
+static int pevt_own(void) { return pevt_pool_none() && s_limState > 0; }
+
+/* len = _ftol(fsqrt((dx*dx + dalt*dalt) + dy*dy)): the spawn's own x87 sequence and its own _ftol
+   0x4E43A0 (0x473E75..0x473EB6), on the game thread whose control word the spawn computes under. */
+static int32_t pevt_len(int32_t dx, int32_t dalt, int32_t dy)
+{
+    int32_t len;
+    __asm__ __volatile__(
+        "fildl %1\n\t"
+        "fildl %2\n\t"
+        "fildl %3\n\t"
+        "fld %%st(2)\n\t"
+        "fmul %%st(3), %%st\n\t"
+        "fld %%st(2)\n\t"
+        "fmul %%st(3), %%st\n\t"
+        "faddp %%st, %%st(1)\n\t"
+        "fld %%st(1)\n\t"
+        "fmul %%st(2), %%st\n\t"
+        "faddp %%st, %%st(1)\n\t"
+        "fsqrt\n\t"
+        "call *%4\n\t"
+        "fstp %%st(0)\n\t"
+        "fstp %%st(0)\n\t"
+        "fstp %%st(0)\n\t"
+        : "=a"(len)
+        : "m"(dx), "m"(dalt), "m"(dy), "c"(0x004E43A0u)
+        : "edx", "memory", "cc", "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)",
+          "st(7)");
+    return len;
+}
+
+/* the init's cut of one box (0x473B80..0x473D34): per axis, base = min + 4d/11 and extent =
+   7d/11 - 4d/11, d = max - min, the products 32-bit and the divisions toward zero */
+static void pevt_cut(const int32_t* in, int32_t* out)
+{
+    int a;
+    for (a = 0; a < 3; a++) {
+        uint32_t lo = (uint32_t)in[a], d = (uint32_t)in[3 + a] - lo;
+        int32_t n4 = (int32_t)(d * 4u) / 11, n7 = (int32_t)(d * 7u) / 11;
+        out[a] = (int32_t)(lo + (uint32_t)n4);
+        out[3 + a] = (int32_t)((uint32_t)n7 - (uint32_t)n4);
+    }
+}
+
+static int16_t pevt_clamp16(int v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+
+/* the hi-word span of one axis over both boxes */
+static void pevt_span(const TAGPU_PEVT* e, int a, int* lo, int* hi)
+{
+    int v[4], i;
+    v[0] = e->box1[a] >> 16;
+    v[1] = (int32_t)((uint32_t)e->box1[a] + (uint32_t)e->box1[3 + a]) >> 16;
+    v[2] = e->box2[a] >> 16;
+    v[3] = (int32_t)((uint32_t)e->box2[a] + (uint32_t)e->box2[3 + a]) >> 16;
+    *lo = *hi = v[0];
+    for (i = 1; i < 4; i++) { if (v[i] < *lo) *lo = v[i]; if (v[i] > *hi) *hi = v[i]; }
+}
+
+static void pevt_clear(void)
+{
+    s_pevt.head = s_pevt.tail = 0;
+    memset(s_pevt.layer, 0, sizeof s_pevt.layer);
+    memset(s_pevt.front, 0, sizeof s_pevt.front);
+    s_pevt.live = 0;
+    s_pevt.pend = 0;
+}
+
+/* a row's object is gone: removed from its layer's count and the pool's, once */
+static void pevt_drop(PevtRow* r)
+{
+    if (!r->gone) return;
+    r->gone = 0;
+    s_pevt.box[r - s_pevt.row].kind = PEVT_BOX_GONE;
+    s_pevt.layer[TAGPU_PEVT_LAYER(r->e.flags)]--;
+    s_pevt.live--;
+}
+
+/* asked before every emission's add: past the cap the layer's front event goes, as the emitter
+   destroys its front object, whatever its class. The trim runs only on the stock-limits build (a cap
+   of 400): no game of the raised build fills a layer past its 20 480 (the 13 500-unit battle peaks at
+   16 118 in one layer), so there only the test above runs */
+static void pevt_trim(int L)
+{
+    unsigned i;
+    if (s_pevt.layer[L] <= (unsigned)TAGPU_LIM_SFX) return;
+    i = s_pevt.front[L] > s_pevt.head ? s_pevt.front[L] : s_pevt.head;
+    for (; i < s_pevt.tail; i++) {
+        PevtRow* r = &s_pevt.row[i];
+        if (!r->gone || (int)TAGPU_PEVT_LAYER(r->e.flags) != L) continue;
+        pevt_drop(r);
+        s_pevt.trimmed++;
+        s_pevt.front[L] = i + 1u;
+        return;
+    }
+}
+
+/* the removed rows squeezed out, the rest kept in their order with their boxes. Nothing holds a
+   row's index across a walk but head, tail and front[], which this resets: a layer's front is then
+   found again from the head, the same row (the first counted one of the layer). */
+static void pevt_squeeze(void)
+{
+    unsigned i, n = 0;
+    for (i = s_pevt.head; i < s_pevt.tail; i++)
+        if (s_pevt.row[i].gone) {
+            s_pevt.row[n] = s_pevt.row[i];
+            s_pevt.box[n++] = s_pevt.box[i];
+        }
+    s_pevt.head = 0; s_pevt.tail = n;
+    memset(s_pevt.front, 0, sizeof s_pevt.front);
+}
+
+/* room for one more row at the tail, asked before every add: a full list squeezed, and when it
+   is still full -- only events in a seventh layer could fill it, which no caller files -- its
+   oldest sixteenth dropped whole. The squeeze here runs only on the stock-limits build: with the
+   walk's squeeze the raised build's 6 x 20 481 rows fill only past about 61 000 live events, and
+   the 13 500-unit battle peaks at 35 903 */
+static void pevt_room(void)
+{
+    unsigned i, n;
+    if (s_pevt.tail < PEVT_CAP) return;
+    pevt_squeeze();
+    if (s_pevt.tail < PEVT_CAP) return;
+    n = PEVT_CAP / 16u;
+    for (i = 0; i < n; i++) pevt_drop(&s_pevt.row[i]);
+    memmove(s_pevt.row, s_pevt.row + n, (PEVT_CAP - n) * sizeof(PevtRow));
+    memmove(s_pevt.box, s_pevt.box + n, (PEVT_CAP - n) * sizeof(PevtBox));
+    s_pevt.tail = PEVT_CAP - n;
+    if (!s_pevt.dropped)
+        tagpu_logf("particles: the event list is full (%u events): its oldest %u dropped "
+                   "whole; this level's drops are counted at its end", PEVT_CAP, n);
+    s_pevt.dropped += n;
+}
+
+/* a new row at the tail, its reach box set from the hi-word spans lo..hi of x, alt and y widened
+   by `slack` */
+static void pevt_add(const TAGPU_PEVT* e, uint32_t gone, const int* lo, const int* hi, int slack)
+{
+    PevtRow* r;
+    PevtBox* x;
+    pevt_room();
+    x = &s_pevt.box[s_pevt.tail];
+    r = &s_pevt.row[s_pevt.tail++];
+    r->e = *e;
+    r->gone = gone;
+    r->serial = ++s_pevt.serial;
+    x->x0 = pevt_clamp16(lo[0] - slack);
+    x->x1 = pevt_clamp16(hi[0] + slack);
+    x->z0 = pevt_clamp16(lo[2] - (hi[1] >> 1) - slack);
+    x->z1 = pevt_clamp16(hi[2] - (lo[1] >> 1) + slack);
+    x->kind = TAGPU_PEVT_SMOKE(TAGPU_PEVT_CLASS(e->flags)) ? PEVT_BOX_SMOKE : PEVT_BOX_PLAIN;
+    s_pevt.layer[TAGPU_PEVT_LAYER(e->flags)]++;
+    s_pevt.live++;
+    s_pevt.emitted[TAGPU_PEVT_CLASS(e->flags) < TAGPU_PEVT_NCLASS ? TAGPU_PEVT_CLASS(e->flags) : 0]++;
+}
+
+/* THE WAKE'S DEATH [DISASSEMBLED]. The wake's update 0x473170 moves each dot (0x474580) and
+   then asks its death 0x474720(T): T past the dot's end tick (`cmp; jg`), or else the ground's
+   height under the dot, 0x485070(&pos), at or above the sea level, the byte main+0x1427F
+   zero-extended (`cmp eax,ecx; jge`); a dead dot is removed. The height (engine/map.md, *The two
+   lookups bound themselves*) reads only the position's two high words, the cell grid
+   main+0x14287 (each cell's +4) and its size main+0x14233/+0x14237, and writes nothing: off the
+   grid it answers -1, so a dot there never dies by ground. A dot moves on a straight line, so its
+   death walk is a function of its start, its step, its end tick, the grid and the sea level, and
+   is found once, at emission, by asking 0x485070 itself at every walk the engine would, the
+   position the move leaves, until one answers death (pevt_wake_gone): the engine's own answers,
+   not a copy of its arithmetic. It runs on the game thread, where the walk runs.
+   WHAT IT RESTS ON: the heights and the sea level the walks will read are those read here. The
+   heights are written only by the map's load (0x483A19, 0x483AC1): no other store to a cell's +4
+   is in any function that addresses the grid (each read of main+0x14287 and each caller of the
+   cell lookups 0x481550, 0x4815A0, 0x4815F0 and 0x485330). The sea level is written by the load
+   (0x483877) and by the console's SeaLevel command (0x416A90, its store 0x416AA3), at a point the
+   walk is not ordered against: it can land between an emission and the walk of the same tick. So
+   each walk compares the byte with the one the live dots were marched at, and on a change finds
+   every live dot's death walk again from that walk on, and for a dot emitted that tick whether dot
+   1 exists (pevt_wake_resea), before the walk's purge reads them. */
+typedef int (__stdcall* PFN_Ground)(const int32_t* pos);
+
+static int pevt_sea_now(void)
+{
+    return *(const unsigned char*)(*(const char* const*)(size_t)B6_MAIN + PEVT_SEA);
+}
+
+/* dot k's death walk: the first walk from `from` on (and from its first move on) whose update
+   removes it. At most 6 * period + 1 lookups: the walk past its end tick removes it anyway. */
+static uint32_t pevt_wake_gone(const TAGPU_PEVT* e, unsigned k, uint32_t from, int sea)
+{
+    const uint32_t first = tagpu_pevt_wake_first(e, k);
+    const uint32_t endT = tagpu_pevt_wake_born(e, k) + 6u * (uint32_t)e->period;
+    uint32_t Q = (int32_t)(from - first) > 0 ? from : first;
+    int32_t s[3], pos[3];
+    unsigned a;
+    tagpu_pevt_wake_start(e, k, s);
+    for (;; Q++) {
+        const uint32_t u = Q - first + 1u;
+        if ((int32_t)(Q - endT) > 0) return Q;
+        for (a = 0; a < 3; a++) pos[a] = (int32_t)((uint32_t)s[a] + u * (uint32_t)e->step[a]);
+        if (((PFN_Ground)0x00485070u)(pos) >= sea) return Q;
+    }
+}
+
+/* What the init 0x474760(a, b, period, 1, dir) makes, into `e` (its seed, T and flags set): d =
+   b - a; the length len by the init's own x87 sequence (pevt_len, 0x4747CC..0x4747E6); the
+   divisor the low dword of len * 0x20000 >> 16 (_allmul, _allshr: 0x4747FB, 0x474805), which is
+   len * 2; q the low dword of 2^32 / divisor (_alldiv 0x474811), sign-extended; each axis's step
+   the low dword of (d * q) >> 16 (0x474822..0x474868). A zero divisor makes no dot (the divide's
+   fix: fix_particle_divides). Then each dot's death walk; dot 1 exists when the object is updated
+   at T + 1: always when late, otherwise when the walk of T left dot 0. */
+static void pevt_wake_fill(TAGPU_PEVT* e, const int32_t* a, const int32_t* b, int32_t period,
+                           int32_t dir)
+{
+    const int sea = pevt_sea_now();
+    int32_t d[3], div, q;
+    int k;
+    for (k = 0; k < 3; k++) d[k] = (int32_t)((uint32_t)b[k] - (uint32_t)a[k]);
+    div = (int32_t)((uint32_t)pevt_len(d[0], d[1], d[2]) * 2u);
+    q = div ? (int32_t)(0x100000000LL / (int64_t)div) : 0;
+    for (k = 0; k < 3; k++) {
+        e->from[k] = a[k];
+        e->step[k] = (int32_t)(((int64_t)d[k] * q) >> 16);
+    }
+    e->period = period;
+    e->dir = dir != 0;
+    e->nsub = 0;
+    if (!div) return;
+    e->nsub = 1;
+    e->gone[0] = pevt_wake_gone(e, 0, e->t0, sea);
+    if ((e->flags & TAGPU_PEVT_LATE) || (int32_t)(e->gone[0] - e->t0) > 0) {
+        e->nsub = 2;
+        e->gone[1] = pevt_wake_gone(e, 1, e->t0, sea);
+    }
+    for (k = 0; k < e->nsub; k++)
+        if ((int32_t)(e->gone[k] - (tagpu_pevt_wake_born(e, (unsigned)k) +
+                                   6u * (uint32_t)period)) <= 0)
+            s_pevt.shore++;
+}
+
+/* the hi-word span of each axis over a particle's path from `from`, `umax` steps on */
+static void pevt_path(const TAGPU_PEVT* e, int32_t umax, int* lo, int* hi)
+{
+    int a;
+    for (a = 0; a < 3; a++) {
+        int32_t p0 = e->from[a] >> 16;
+        int32_t p1 = (int32_t)((uint32_t)e->from[a] + (uint32_t)umax * (uint32_t)e->step[a]) >> 16;
+        lo[a] = p0 < p1 ? p0 : p1;
+        hi[a] = p0 < p1 ? p1 : p0;
+    }
+}
+
+/* the sea level changed before the walk of T: every live dot's death walk from T on found again,
+   and its event's D with it, which the purge reads from the row. A row emitted
+   at T, not late, decided dot 1 at emission from dot 0 surviving the walk of T at the old level:
+   that walk has not run yet, so dot 1 is decided again from the new gone[0], as pevt_wake_fill
+   does. */
+static void pevt_wake_resea(uint32_t T, int sea)
+{
+    unsigned i, k, live = 0, moved = 0;
+    for (i = s_pevt.head; i < s_pevt.tail; i++) {
+        PevtRow* r = &s_pevt.row[i];
+        if (!r->gone || TAGPU_PEVT_CLASS(r->e.flags) != TAGPU_PEVT_C_WAKE) continue;
+        for (k = 0; k < (unsigned)r->e.nsub && k < 2u; k++) {
+            uint32_t g;
+            if ((int32_t)(r->e.gone[k] - T) < 0) continue;
+            g = pevt_wake_gone(&r->e, k, T, sea);
+            live++;
+            moved += g != r->e.gone[k];
+            r->e.gone[k] = g;
+        }
+        if (r->e.nsub >= 1 && r->e.t0 == T && !(r->e.flags & TAGPU_PEVT_LATE)) {
+            const int32_t nsub = (int32_t)(r->e.gone[0] - T) > 0 ? 2 : 1;
+            if (nsub == 2 && r->e.nsub < 2) r->e.gone[1] = pevt_wake_gone(&r->e, 1, r->e.t0, sea);
+            moved += nsub != r->e.nsub;
+            r->e.nsub = nsub;
+        }
+        r->gone = tagpu_pevt_wake_finish(&r->e);
+    }
+    s_pevt.resea++;
+    tagpu_logf("particles: the sea level is %d from the walk of %u (was %d): %u live wake dots' "
+               "death walks found again, %u of them moved", sea, T, s_pevt.sea, live, moved);
+}
+SIM_UNTESTED(pevt_wake_resea, "the sea level changes only by the SeaLevel cheat, and the recorder leaves the sea byte (replay-globals.tsv sealevel leave): no test group can change it");
+
+/* the flare sequence's frame count - 1, the modulus both sprite classes' spawns store (0x4B7F60 -
+   1: the u16 at the sequence's start, which the spawn reads unconditionally); 0 when there is no
+   sequence */
+static int32_t pevt_nseq1(void)
+{
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    const unsigned char* seq;
+    if (!ta) return 0;
+    memcpy(&seq, ta + PEVT_FLARESEQ, sizeof seq);
+    return seq ? (int32_t)*(const uint16_t*)seq - 1 : 0;
+}
+
+/* THE FILLS, one a class: from the init's arguments pevt_pre copied (s_pevt.box1, box2, arg), the
+   event `e` -- its seed, T and flags set -- as the class's init and spawn would make its object;
+   *D the walk that would destroy that object; lo..hi the hi-word spans of x, alt and y its
+   particles can reach, `slack` past them. 0 when an event cannot hold the emission. */
+
+/* nano, the init 0x473B50 and the spawn 0x473D50: the boxes as the init cuts them, and each
+   particle's step count by the spawn's own x87 length (_allshl 16, _alldiv 0x40000) */
+static int pevt_fill_nano(TAGPU_PEVT* e, uint32_t* D, int* lo, int* hi, int* slack)
+{
+    int k;
+    pevt_cut(s_pevt.box1, e->box1);
+    pevt_cut(s_pevt.box2, e->box2);
+    for (k = 0; k < (int)TAGPU_PEVT_NPART; k++) {
+        int32_t s[3], t[3], len;
+        int64_t q;
+        tagpu_pevt_ends(e, (unsigned)k, s, t);
+        len = pevt_len((int32_t)((uint32_t)t[0] - (uint32_t)s[0]),
+                       (int32_t)((uint32_t)t[1] - (uint32_t)s[1]),
+                       (int32_t)((uint32_t)t[2] - (uint32_t)s[2]));
+        q = ((int64_t)len * 65536) / 0x40000;
+        e->steps[k] = (int16_t)(uint16_t)((uint32_t)q >> 16);
+    }
+    *D = tagpu_pevt_nano_finish(e);
+    for (k = 0; k < 3; k++) pevt_span(e, k, &lo[k], &hi[k]);
+    *slack = PEVT_SLACK;
+    return 1;
+}
+
+/* the wake's and the bubbles' init 0x474760(a, b, period, 1, dir): the two dots pevt_wake_fill
+   finds. A period under 1 (the move divides by it, 0x4745A7) or past TAGPU_PEVT_WAKE_PERIOD is not
+   held. */
+static int pevt_fill_wake(TAGPU_PEVT* e, uint32_t* D, int* lo, int* hi, int* slack)
+{
+    const int32_t period = s_pevt.arg[0];
+    if (period < 1 || period > TAGPU_PEVT_WAKE_PERIOD) return 0;
+    pevt_wake_fill(e, s_pevt.box1, s_pevt.box2, period, s_pevt.arg[1]);
+    *D = tagpu_pevt_wake_finish(e);
+    pevt_path(e, 6 * period + 2, lo, hi);
+    *slack = PEVT_SLACK;
+    return 1;
+}
+
+/* the fire init 0x4742C0(from, to, period, life): +4 end = T + life (0x4742CB), +0x1C period,
+   step = (d * q) >> 16 per axis with q the low dword, sign-extended, of 2^32 / (life << 16)
+   (_alldiv 0x4E4440, _allmul 0x4E4400, _allshr 0x4E43D0: 0x47432C..0x47438B), then the spawn of
+   particle 0 at `from`, frame 0 and counter 0; a particle a tick while the next spawn tick T + k
+   is at most the end (0x4730C0: `+8 <= +4` signed, `+8 <= T`), so life + 1 of them. A life or
+   period under 1, which stock divides by zero on, or more than ten particles, is not held. */
+static int pevt_fill_fire(TAGPU_PEVT* e, uint32_t* D, int* lo, int* hi, int* slack)
+{
+    const int32_t period = s_pevt.arg[0], life = s_pevt.arg[1];
+    int32_t q, k;
+    int a;
+    if (life < 1 || period < 1 || (e->nseq1 = pevt_nseq1()) < 1) return 0;
+    for (k = 1; k <= TAGPU_PEVT_NPART && (int32_t)(e->t0 + (uint32_t)k) <= (int32_t)(e->t0 + (uint32_t)life); k++)
+        ;
+    if (k > TAGPU_PEVT_NPART) return 0;
+    e->nsub = k;
+    e->period = period;
+    e->life = life;
+    q = (int32_t)(0x100000000LL / (int64_t)(int32_t)((uint32_t)life << 16));
+    for (a = 0; a < 3; a++) {
+        int32_t d = (int32_t)((uint32_t)s_pevt.box2[a] - (uint32_t)s_pevt.box1[a]);
+        e->from[a] = s_pevt.box1[a];
+        e->step[a] = (int32_t)(((int64_t)d * q) >> 16);
+    }
+    *D = tagpu_pevt_sprite_finish(e);
+    pevt_path(e, life + 1, lo, hi);
+    *slack = PEVT_SLACK + PEVT_SPRITE;
+    return 1;
+}
+
+/* the flare's init 0x4736E0(from, to, life): +4 end = T + life, steps = the int16 high word of
+   (len << 16) / 0x50000 with len the init's own x87 length of d = to - from (0x473744..0x473788;
+   pevt_len is that sequence), step = d / steps per axis (idiv, 0x47378E..0x4737A2), and the spawn
+   of particle 0 at `from`; then one particle at each update of T + 10k while T + 10k is at most
+   the end (0x472E00), the object alive only while its last particle is: the walk of T + 10k finds
+   it empty unless that particle, born at T + 10(k-1) and removed by the update past its end, lives
+   to T + 10k - 1, i.e. steps >= 9. Steps 0 makes no particle (the divide's fix ends the init
+   there). */
+static int pevt_fill_flare(TAGPU_PEVT* e, uint32_t* D, int* lo, int* hi, int* slack)
+{
+    const int32_t life = s_pevt.arg[1];
+    int32_t d[3], len, steps, k;
+    int64_t q;
+    int a;
+    if ((e->nseq1 = pevt_nseq1()) < 1) return 0;
+    for (a = 0; a < 3; a++) d[a] = (int32_t)((uint32_t)s_pevt.box2[a] - (uint32_t)s_pevt.box1[a]);
+    len = pevt_len(d[0], d[1], d[2]);
+    q = ((int64_t)len * 65536) / 0x50000;
+    steps = (int16_t)(uint16_t)((uint32_t)q >> 16);
+    if (steps) {
+        for (k = 1; k <= TAGPU_PEVT_NPART && steps >= 9 &&
+                    (int32_t)(e->t0 + 10u * (uint32_t)k) <= (int32_t)(e->t0 + (uint32_t)life); k++)
+            ;
+        if (k > TAGPU_PEVT_NPART) return 0;
+    } else {
+        k = 0;
+    }
+    e->nsub = k;
+    e->life = steps;
+    for (a = 0; a < 3; a++) {
+        e->from[a] = s_pevt.box1[a];
+        e->step[a] = steps ? d[a] / steps : 0;
+    }
+    *D = tagpu_pevt_sprite_finish(e);
+    pevt_path(e, steps + 1, lo, hi);
+    *slack = PEVT_SLACK + PEVT_SPRITE;
+    return 1;
+}
+
+static int pevt_fill_smoke(TAGPU_PEVT* e, int cls, uint32_t* D, int* lo, int* hi, int* slack);
+
+/* The call pevt_pre took (`cls` its class) as its object would be: no event for a layer outside
+   0..9 or a full pool, as the emitter's alloc refuses; the class's fill; then the layer's cap
+   (the emitter's trim) and the row (its append). */
+static void pevt_emit(unsigned seed, int cls)
+{
+    TAGPU_PEVT e;
+    const int L = s_pevt.player;
+    int lo[3], hi[3], slack = PEVT_SLACK, ok = 0;
+    uint32_t D = 0;
+    if ((unsigned)L >= 10u) { s_pevt.refused++; return; }
+    if (s_pevt.live >= (unsigned)TAGPU_LIM_SFXPOOL) { s_pevt.full++; return; }
+    memset(&e, 0, sizeof e);
+    e.seed = seed;
+    e.t0 = s_prand.tick;
+    e.flags = (unsigned)L | (s_pevt.walked == e.t0 ? TAGPU_PEVT_LATE : 0u) | (unsigned)cls << 8;
+    switch (cls) {
+    case TAGPU_PEVT_C_NANO:  ok = pevt_fill_nano(&e, &D, lo, hi, &slack); break;
+    case TAGPU_PEVT_C_FIRE:  ok = pevt_fill_fire(&e, &D, lo, hi, &slack); break;
+    case TAGPU_PEVT_C_FLARE: ok = pevt_fill_flare(&e, &D, lo, hi, &slack); break;
+    case TAGPU_PEVT_C_WAKE:  ok = pevt_fill_wake(&e, &D, lo, hi, &slack); break;
+    default:                 ok = pevt_fill_smoke(&e, cls, &D, lo, hi, &slack); break;
+    }
+    if (!ok) { s_pevt.refused++; return; }
+    pevt_trim(L);
+    pevt_add(&e, D, lo, hi, slack);
+}
+
+/* the two points an init takes by pointer, from the frame's words at `a` and `b` */
+static void pevt_points(const unsigned char* a, const unsigned char* b)
+{
+    const int32_t* p;
+    memcpy(&p, a, sizeof p);
+    memcpy(s_pevt.box1, p, 3 * sizeof *p);
+    memcpy(&p, b, sizeof p);
+    memcpy(s_pevt.box2, p, 3 * sizeof *p);
+}
+
+/* Before the pool's alloc: the emitter by the call's return address, what its init would take out
+   of its frame (THE PARTICLES AS EVENTS: WHAT THE EVENT TAKES) and its layer; 1 when the pool is not
+   to be asked, the stub then answering NULL. `regs` is the stub's pushad block, the alloc's return
+   address and argument above it; the emitter's esp after the alloc's `ret 4` is past them both.
+   Smoke's arg[] is the init's (fcap, interval, countdown, life, seqsel), the others' (period, life)
+   and the wake's (period, dir). */
+static int __cdecl pevt_pre(const unsigned* regs)
+{
+    static const int32_t smoke810[5] = { 0, 1, 0, 0, 0 }, smoke8F0[5] = { 0, 1, 0, 0, 1 };
+    static const int32_t smoke9D0[5] = { 3, 1, 30, 0, 0 }, smokeC50[5] = { 0, 5, 0, 150, 0 };
+    const unsigned char* f = (const unsigned char*)(regs + PR_RET + 2);
+    const unsigned site = regs[PR_RET];
+    const int32_t* box;
+    int cls, at;
+    s_pevt.pend = 0;
+    if (!pevt_live()) return 0;
+    memset(s_pevt.arg, 0, sizeof s_pevt.arg);
+    switch (site) {
+    case PEVT_NANO_FWD:
+    case PEVT_NANO_REV:
+        memcpy(&box, f + (site == PEVT_NANO_FWD ? 0x30 : 0x2C), sizeof box);
+        memcpy(site == PEVT_NANO_FWD ? s_pevt.box1 : s_pevt.box2, f + 0x10, sizeof s_pevt.box1);
+        memcpy(site == PEVT_NANO_FWD ? s_pevt.box2 : s_pevt.box1, box, sizeof s_pevt.box1);
+        cls = TAGPU_PEVT_C_NANO; at = 0x34;
+        break;
+    case PEVT_WAKE_FWD:
+    case PEVT_BUBBLES:
+        pevt_points(f + 0x14, f + 0x18);
+        memcpy(&s_pevt.arg[0], f + 0x1C, 4);
+        s_pevt.arg[1] = site == PEVT_WAKE_FWD;
+        cls = TAGPU_PEVT_C_WAKE; at = 0x20;
+        break;
+    case PEVT_FLARE_A:
+        pevt_points(f + 0x14, f + 0x18);
+        memcpy(&s_pevt.arg[1], f + 0x1C, 4);
+        cls = TAGPU_PEVT_C_FLARE; at = 0x20;
+        break;
+    case PEVT_COBFIRE:
+        pevt_points(f + 0x14, f + 0x18);
+        memcpy(s_pevt.arg, f + 0x1C, 8);
+        cls = TAGPU_PEVT_C_FIRE; at = 0x24;
+        break;
+    case PEVT_PIECEFIRE:
+        memcpy(s_pevt.box1, f + 0x10, 12);
+        memcpy(s_pevt.box2, f + 0x10, 12);
+        s_pevt.arg[0] = 1;
+        s_pevt.arg[1] = (int32_t)regs[PR_EBP];
+        cls = TAGPU_PEVT_C_FIRE; at = 0x24;
+        break;
+    case PEVT_SMOKE_630:
+        memcpy(&box, f + 0x10, sizeof box);
+        memcpy(s_pevt.box1, box, 12);
+        memcpy(&s_pevt.arg[1], f + 0x14, 4);
+        memcpy(&s_pevt.arg[3], f + 0x18, 4);
+        cls = TAGPU_PEVT_C_SMOKE2; at = 0x1C;
+        break;
+    case PEVT_SMOKE_810:
+    case PEVT_SMOKE_8F0:
+    case PEVT_SMOKE_9D0:
+    case PEVT_SMOKE_C50:
+        memcpy(&box, f + 0x10, sizeof box);
+        memcpy(s_pevt.box1, box, 12);
+        memcpy(s_pevt.arg, site == PEVT_SMOKE_810 ? smoke810 : site == PEVT_SMOKE_8F0 ? smoke8F0 :
+                           site == PEVT_SMOKE_9D0 ? smoke9D0 : smokeC50, sizeof s_pevt.arg);
+        cls = site == PEVT_SMOKE_C50 ? TAGPU_PEVT_C_SMOKE1 : TAGPU_PEVT_C_SMOKE2; at = 0x14;
+        break;
+    default:
+        return 0;
+    }
+    s_pevt.player = (int)*(const int16_t*)(f + at);
+    s_pevt.pend = 1 + cls;
+    return !s_pevtCheck;
+}
+
+
+/* THE SMOKE [DISASSEMBLED]. Smoke2 (vtable 0x4FD618) and Smoke1 (0x4FD638) are made by five live
+   emitters, each `alloc 0x470EB0, zero, constructor, init through slot 6, layer's cap, append`:
+   0x472630(pos, interval, life, layer) inits Smoke2 (pos, 0, interval, 0, life, 0) from 0x47269A;
+   0x472810, 0x4728F0 and 0x4729D0 (pos, layer) init it (pos, 0, 1, 0, 0, 0), (pos, 0, 1, 0, 0, 1)
+   and (pos, 3, 1, 30, 0, 0) from 0x472874, 0x472954 and 0x472A34; 0x472C50(pos, layer) inits
+   Smoke1 (pos, 5, 0, 150) from 0x472CB3 (the dead copies 0x471820, 0x471A50 and 0x472720 have no
+   caller). The constructors 0x474CD0 and 0x4750B0 overwrite +0xC with a byte of the spilled
+   object pointer (0x474CD9): the layer is the emitter's frame's word that the movsx after each
+   init call reads for the cap (0x47269D, 0x472877, 0x472957, 0x472A37, 0x472CB6). Those bytes,
+   from the alloc's return to that movsx, are held to stock with the table (pevt_pre reads the
+   frame at the alloc).
+   THE SMOKE'S TIMING. A puff moves at every walk after its spawn, by the wind and the rise that
+   walk reads (tagpu_pevt.h). Puff 0's first move is the first walk after the emission, whenever
+   that runs: in the step, the same tick's; after it (the explosion draw's pieces, a replay's
+   frame visit), the next tick's; on the loader thread at the map's load, the level's first walk,
+   which runs only after the load and the catch-up ticks: the loader body 0x497180 stores
+   GameTime 0 (0x4971BB) before it calls 0x4917D0 (0x497581), whose map load 0x4918C0 reaches
+   SpawnFeatureOnMap and 0x472C50, so such an emission sees GameTime 0 and its walk comes
+   later. So the event's
+   timing words wait for that walk (TAGPU_PEVT_PEND): pevt_walk_begin, at the start of every walk,
+   sets them for the rows emitted since the last one -- `first` that walk, `again` the first walk
+   from it on at or past +8 = T + ival (the again tests' unsigned compare), Smoke2's puff count
+   and D -- before the walk's purge reads D. Until then they hold what the next walk would give
+   in the step (T, or T + 1 for an emission after the tick's walk), which only a frame drawn
+   before that walk reads.
+   THE WIND'S SUMS: the same start of the walk notes wind_x, the rise and wind_y as the walk's
+   updates will read them (nothing the walk reaches writes them: the walker's slots are the
+   particle classes'), adding them to the previous walk's prefix sums, so a puff first moved at
+   walk F is, after the walk of P, at its start plus row P less row F - 1. A walk with no held row
+   for the tick before it starts the chain again from 0 (`windFrom`); a row kept from before a
+   seek is a consistent base, since the ticks before the seek's target are the same ticks on
+   both sides of it. A row outside the chain is not read: a puff that would need one is not drawn (the GPU) or is a
+   difference (the oracle). The ring holds TAGPU_PEVT_WIND walks, and an event whose puffs could
+   live longer is not made (`lmax`).
+   SMOKE1 HAS NO END: its empty? 0x475330 is `xor eax,eax; ret`, so no walk destroys its object,
+   and its row's D is "never" (0xFFFFFFFF, which the purge skips). It goes as its object goes: by
+   the layer's cap (pevt_trim) or the level's end (the next level's prand_level_begin clears the
+   list, and no copy is taken while the level's layer table is gone: tagpu_pevt_copy).
+   WHAT AN EVENT CANNOT HOLD is refused (THE PARTICLES AS EVENTS): no sequence, an interval under 1
+   (the spawn divides by it, 0x474E10), a reset under 2 (a countdown of 0 then never comes again),
+   a frame cap past the frame table, a puff life past the wind ring, a Smoke2 object of more than
+   PEVT_PUFFS puffs, or one whose puffs could be drawn with another puff's ordinal (more than 255
+   or 1023 spawns while a puff lives, tagpu_pevt.h). No caller in the retail exe makes one. */
+static uint32_t pevt_smoke_timing(TAGPU_PEVT* e, uint32_t Q)
+{
+    const uint32_t plus8 = e->t0 + (uint32_t)e->ival;
+    e->first = Q;
+    e->again = Q >= plus8 ? Q : plus8;
+    if (TAGPU_PEVT_CLASS(e->flags) == TAGPU_PEVT_C_SMOKE1) return 0xFFFFFFFFu;
+    if ((int32_t)(plus8 - e->endT) > 0) {
+        e->npuff = 1;
+    } else {
+        const int32_t d = (int32_t)(e->endT - e->again);
+        e->npuff = 2 + (d >= 0 ? d / e->ival : 0);
+    }
+    return tagpu_pevt_smoke_finish(e);
+}
+
+/* the prefix sums of row t, 0 when the chain holds no row t */
+static int pevt_wind_sum(uint32_t t, int32_t* s)
+{
+    const uint32_t i = t % TAGPU_PEVT_WIND;
+    if (s_pevt.wind[i].tick != t || (int32_t)(t - s_pevt.windFrom) < 0) return 0;
+    memcpy(s, s_pevt.wind[i].s, sizeof s_pevt.wind[i].s);
+    return 1;
+}
+
+/* the wind's sums over puff j's u updates, as of the walk of P: 0 when a row is not held */
+static int pevt_puff_drift(const TAGPU_PEVT* e, uint32_t j, int32_t u, int32_t* d)
+{
+    int32_t a[3], b[3];
+    unsigned k;
+    const uint32_t F = tagpu_pevt_puff_first(e, j);
+    if (u <= 0) { d[0] = d[1] = d[2] = 0; return 1; }
+    if (!pevt_wind_sum(F - 1u, a) || !pevt_wind_sum(F + (uint32_t)u - 1u, b)) return 0;
+    for (k = 0; k < 3; k++) d[k] = (int32_t)((uint32_t)b[k] - (uint32_t)a[k]);
+    return 1;
+}
+
+/* the start of the walk of Q: its wind into the sums, and the waiting smoke rows' timing */
+static void pevt_walk_begin(void)
+{
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    const uint32_t Q = prand_gametime();
+    int32_t w[3], base[3] = { 0, 0, 0 };
+    unsigned i, k;
+    if (!pevt_live() || !ta) return;
+    memcpy(&w[0], ta + PEVT_WINDX, 4);
+    memcpy(&w[1], ta + PEVT_RISE, 4);
+    memcpy(&w[2], ta + PEVT_WINDY, 4);
+    if (!s_pevt.windOn || !pevt_wind_sum(Q - 1u, base)) {
+        const uint32_t b = (Q - 1u) % TAGPU_PEVT_WIND;
+        s_pevt.wind[b].tick = Q - 1u;
+        memset(s_pevt.wind[b].s, 0, sizeof s_pevt.wind[b].s);
+        memset(base, 0, sizeof base);
+        s_pevt.windFrom = Q - 1u;
+        s_pevt.windOn = 1;
+    }
+    s_pevt.wind[Q % TAGPU_PEVT_WIND].tick = Q;
+    for (k = 0; k < 3; k++)
+        s_pevt.wind[Q % TAGPU_PEVT_WIND].s[k] = (int32_t)((uint32_t)base[k] + (uint32_t)w[k]);
+    for (i = s_pevt.tail; i-- > s_pevt.head; ) {
+        PevtRow* r = &s_pevt.row[i];
+        if ((int32_t)(r->serial - s_pevt.pendSerial) <= 0) break;
+        if (!(r->e.flags & TAGPU_PEVT_PEND)) continue;
+        r->e.flags &= ~TAGPU_PEVT_PEND;
+        {
+            const uint32_t D = pevt_smoke_timing(&r->e, Q);
+            if (r->gone) r->gone = D;
+        }
+    }
+    s_pevt.pendSerial = s_pevt.serial;
+}
+
+/* the smoke inits, Smoke2's 0x474D50(pos, fcap, interval, countdown, life, seqsel) and Smoke1's
+   0x475150(pos, interval, countdown, life) (THE SMOKE): the event with its timing words pending
+   until the next walk. On the game thread in play, on the loader thread at the map's load (THE
+   LEVEL'S PARTICLE SEED's THREADS AND ORDER: the loader's writes to the list come before the store
+   the game thread waits for, 0x497C62 / 0x498342). */
+static int pevt_fill_smoke(TAGPU_PEVT* e, int cls, uint32_t* D, int* lo, int* hi, int* slack)
+{
+    const int s2 = cls == TAGPU_PEVT_C_SMOKE2;
+    const int32_t fcap = s2 ? s_pevt.arg[0] : 0, ival = s_pevt.arg[1];
+    const int32_t countdown = s_pevt.arg[2], life = s_pevt.arg[3];
+    const int32_t seqsel = s2 ? s_pevt.arg[4] : 0;
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    const unsigned char* seq;
+    int32_t n, span, most;
+    int a;
+    if (!ta) return 0;
+    memcpy(&seq, ta + (seqsel ? PEVT_SMOKESEQ2 : PEVT_SMOKESEQ1), sizeof seq);
+    if (!seq) return 0;
+    n = (int32_t)*(const uint16_t*)seq - 1;              /* 0x4B7F60 - 1 */
+    if (fcap && fcap < n) n = fcap;
+    memcpy(e->at, s_pevt.box1, sizeof e->at);
+    e->ival = ival;
+    e->reset = countdown ? countdown : 7;
+    e->ncap = n;
+    e->seqsel = seqsel != 0;
+    e->endT = e->t0 + (uint32_t)life;
+    e->npuff = TAGPU_PEVT_ENDLESS;
+    if (ival < 1 || e->reset < 2 || n > TAGPU_PEVT_SMOKE_NCAP) return 0;
+    e->lmax = tagpu_pevt_smoke_lmax(e);
+    span = s2 ? 256 : 1024;
+    most = e->lmax / ival + 2;
+    if (s2) {
+        const int32_t d = (int32_t)(e->endT - (e->t0 + (uint32_t)ival));
+        const int32_t np = d < 0 ? 1 : 2 + d / ival;
+        if (np > PEVT_PUFFS) return 0;
+        if (np < most) most = np;
+    }
+    if (e->lmax + 2 > (int32_t)TAGPU_PEVT_WIND || most >= span) return 0;
+    e->flags |= TAGPU_PEVT_PEND;
+    *D = pevt_smoke_timing(e, e->flags & TAGPU_PEVT_LATE ? e->t0 + 1u : e->t0);
+    if (e->lmax > s_pevt.smokeLmax) s_pevt.smokeLmax = e->lmax;
+    for (a = 0; a < 3; a++) lo[a] = hi[a] = e->at[a] >> 16;
+    *slack = PEVT_SLACK + PEVT_SPRITE;
+    return 1;
+}
+
+/* the end of each particle walk: the events whose object this walk destroyed go, and the oracle
+   runs */
+static void pevt_check(uint32_t P);
+static void pevt_walked(void)
+{
+    uint32_t T = prand_gametime();
+    unsigned i;
+    s_pevt.walked = T;
+    if (pevt_live()) {
+        const int sea = pevt_sea_now();
+        if (s_pevt.sea >= 0 && sea != s_pevt.sea) pevt_wake_resea(T, sea);
+        s_pevt.sea = sea;
+    }
+    /* a Smoke1 row has no D: it goes by the layer's cap or the level's end (THE SMOKE) */
+    for (i = s_pevt.head; i < s_pevt.tail; i++) {
+        PevtRow* r = &s_pevt.row[i];
+        if (r->gone && TAGPU_PEVT_CLASS(r->e.flags) != TAGPU_PEVT_C_SMOKE1 &&
+            (int32_t)(T - r->gone) >= 0)
+            pevt_drop(r);
+    }
+    while (s_pevt.head < s_pevt.tail && !s_pevt.row[s_pevt.head].gone) s_pevt.head++;
+    if (s_pevt.head == s_pevt.tail) pevt_clear();
+    /* AFTER A WALK THE LIST HOLDS AT MOST AS MANY REMOVED ROWS AS LIVE ONES. A row ends anywhere
+       in it (the D's differ by class, and no walk ends a Smoke1 row at its front: only the layer
+       cap's trim or the level's end does), so the head alone
+       does not keep it short: it is squeezed when it holds more, which copies each live row once
+       where at least as many rows were removed since the last squeeze, so it costs at most one
+       row's copy a removal. Every walk over the list (this purge, the packet's copy) is then at most
+       twice the live rows plus what was emitted since the walk. */
+    else if (s_pevt.tail - s_pevt.head > 2u * s_pevt.live) pevt_squeeze();
+    if (s_pevtCheck && pevt_live()) pevt_check(T);
+}
+
+/* THE ORACLE, after the walk of P: each layer's objects of an event class in order beside the
+   layer's events of that class in order, which the emitters and the walk keep the same (above);
+   each object paired with its event by its seed (its row of the seed table) and every
+   sub-particle's record held to tagpu_pevt_nano_at or tagpu_pevt_sprite_at. Read on the game
+   thread, inside the step, from the layers it walked: the objects are live and their sub-vectors
+   this thread's own; a vector longer than an object can hold (ten) is a count difference and only
+   its first ten records are read.
+   EVERY OBJECT IS PAIRED: the events' own layer cap and pool count stand for the emitters' trims
+   and the pool's refusals, so an event whose object is gone, or an object with no event, is a
+   difference (missing, extra) whatever the layer's fill. */
+enum { PF_SEED, PF_COUNT, PF_POS, PF_END, PF_STEP, PF_COLOUR, PF_TICK, PF_FRAME };
+static const char* const PF_NAME[8] = { "seed", "count", "pos", "end", "step", "colour", "tick",
+                                        "frame" };
+static const char* const PC_NAME[TAGPU_PEVT_NCLASS] = { "nano", "fire", "flare", "wake", "smoke2",
+                                                        "smoke1" };
+static const unsigned PC_STRIDE[TAGPU_PEVT_NCLASS] = { 0x30u, 0x3Cu, 0x34u, 0x44u, 0x20u, 0x20u };
+
+static int pevt_class_of(uint32_t vt)
+{
+    return vt == PEVT_VT_NANO ? TAGPU_PEVT_C_NANO : vt == PEVT_VT_FIRE ? TAGPU_PEVT_C_FIRE
+         : vt == PEVT_VT_FLARE ? TAGPU_PEVT_C_FLARE : vt == PEVT_VT_WAKE ? TAGPU_PEVT_C_WAKE
+         : vt == PEVT_VT_SMOKE2 ? TAGPU_PEVT_C_SMOKE2 : vt == PEVT_VT_SMOKE1 ? TAGPU_PEVT_C_SMOKE1
+         : -1;
+}
+
+/* the first live row of layer L and class c at or after i */
+static unsigned pevt_next(unsigned i, int L, int c)
+{
+    for (; i < s_pevt.tail; i++) {
+        const PevtRow* r = &s_pevt.row[i];
+        if (r->gone && (int)TAGPU_PEVT_LAYER(r->e.flags) == L &&
+            (int)TAGPU_PEVT_CLASS(r->e.flags) == c)
+            break;
+    }
+    return i;
+}
+
+
+static void pevt_said(uint32_t P, int L, int c, unsigned obj, int k, int f, const int32_t* a,
+                      const int32_t* b, int n)
+{
+    if (s_pevt.cSaid >= PEVT_DETAIL) return;
+    s_pevt.cSaid++;
+    if (n == 3)
+        tagpu_logf("pcheck: T=%u L%d %s object %u particle %d %s: engine (%08X %08X %08X) form "
+                   "(%08X %08X %08X)", P, L, PC_NAME[c], obj, k, PF_NAME[f], a[0], a[1], a[2],
+                   b[0], b[1], b[2]);
+    else
+        tagpu_logf("pcheck: T=%u L%d %s object %u particle %d %s: engine %08X form %08X", P, L,
+                   PC_NAME[c], obj, k, PF_NAME[f], a[0], b[0]);
+}
+
+/* one word of a record against the closed form's */
+static int pevt_word(uint32_t P, int L, int c, unsigned obj, int k, int f, const unsigned char* g,
+                     int32_t want, unsigned* field)
+{
+    int32_t v;
+    memcpy(&v, g, 4);
+    if (v == want) return 0;
+    field[f]++;
+    pevt_said(P, L, c, obj, k, f, &v, &want, 1);
+    return 1;
+}
+
+static int pevt_triple(uint32_t P, int L, int c, unsigned obj, int k, int f, const unsigned char* g,
+                       const int32_t* want, unsigned* field)
+{
+    int32_t v[3];
+    memcpy(v, g, 12);
+    if (!memcmp(v, want, 12)) return 0;
+    field[f]++;
+    pevt_said(P, L, c, obj, k, f, v, want, 3);
+    return 1;
+}
+
+/* THE ORACLE'S OWN TEST, at a level's first check: a planted word unlike its form goes through the
+   comparison every record goes through and must be counted and detailed, so a level whose ticks all
+   compare equal has also shown that the comparison tells a difference
+   (tools/replay/particlecheck_check.py requires the line). Object 0 is no object's: they count
+   from 1. It spends one of the level's PEVT_DETAIL lines. */
+static void pevt_self_test(uint32_t P)
+{
+    static const int32_t planted = 1;
+    unsigned field[8] = { 0 };
+    const int found = pevt_word(P, 0, TAGPU_PEVT_C_NANO, 0u, -1, PF_TICK,
+                                (const unsigned char*)&planted, 2, field);
+    tagpu_logf("pcheck: the oracle's own test: a planted difference %s",
+               found && field[PF_TICK] == 1u ? "is found" : "IS NOT FOUND");
+}
+
+/* a smoke event's puffs that can be alive after the walk of P: from *lo, the count answered.
+   Puff j >= 1 is alive only while P - again - (j - 1) * ival < lmax, and puff 0 is dead whenever
+   puff 1 is past that (first <= again), so the puffs below d / ival, d = P - lmax - again, are
+   gone (a puff or two more are kept, which the closed form finds dead). */
+static uint32_t pevt_smoke_span(const TAGPU_PEVT* e, uint32_t P, uint32_t* lo)
+{
+    const uint32_t n = tagpu_pevt_puffs(e, P);
+    const int32_t d = (int32_t)(P - (uint32_t)e->lmax - e->again);
+    *lo = d > 0 ? (uint32_t)(d / e->ival) : 0u;
+    return *lo < n ? n - *lo : 0u;
+}
+
+/* a smoke object's puffs against its event's (the oracle): the puff vector in spawn order, each
+   record's sequence, position (both words), frame count, frame, reset and countdown */
+static unsigned pevt_puffs(uint32_t P, int L, int c, unsigned obj, const unsigned char* ob,
+                           const TAGPU_PEVT* e, unsigned* diff, unsigned* field)
+{
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    const unsigned char *sb, *se;
+    int32_t seq;
+    uint32_t lo, cnt, j, n, k = 0, subs = 0;
+    memcpy(&sb, ob + 0x10, sizeof sb);
+    memcpy(&se, ob + 0x14, sizeof se);
+    memcpy(&seq, ta + (e->seqsel ? PEVT_SMOKESEQ2 : PEVT_SMOKESEQ1), 4);
+    n = (se > sb) ? (uint32_t)(se - sb) / 0x20u : 0u;
+    cnt = pevt_smoke_span(e, P, &lo);
+    for (j = lo; j < lo + cnt; j++) {
+        TAGPU_PEVT_PUFF q;
+        int32_t d[3];
+        const int32_t u = tagpu_pevt_puff_u(e, j, P);
+        const unsigned char* g;
+        int bad = 0;
+        if (u < 0) continue;
+        if (!pevt_puff_drift(e, j, u, d)) {
+            if (k < n) k++;
+            field[PF_POS]++; (*diff)++; subs++;
+            continue;
+        }
+        if (!tagpu_pevt_puff_after(e, j, u, d, &q)) continue;
+        if (k >= n) { k++; continue; }
+        g = sb + (size_t)k++ * 0x20u;
+        bad |= pevt_word(P, L, c, obj, (int)j, PF_FRAME, g, seq, field);
+        bad |= pevt_triple(P, L, c, obj, (int)j, PF_POS, g + 0x04, q.pos, field);
+        bad |= pevt_word(P, L, c, obj, (int)j, PF_FRAME, g + 0x10, q.nframes, field);
+        bad |= pevt_word(P, L, c, obj, (int)j, PF_FRAME, g + 0x14, q.frame, field);
+        bad |= pevt_word(P, L, c, obj, (int)j, PF_FRAME, g + 0x18, q.reset, field);
+        bad |= pevt_word(P, L, c, obj, (int)j, PF_TICK, g + 0x1C, q.countdown, field);
+        subs++;
+        *diff += (unsigned)bad;
+    }
+    if (k != n) {
+        int32_t a = (int32_t)n, b = (int32_t)k;
+        field[PF_COUNT]++; (*diff)++;
+        pevt_said(P, L, c, obj, -1, PF_COUNT, &a, &b, 1);
+    }
+    return subs;
+}
+
+/* the object's particles against its event's: answers the records compared, adds the differing
+   ones to *diff */
+static unsigned pevt_subs(uint32_t P, int L, int c, unsigned obj, const unsigned char* ob,
+                          const TAGPU_PEVT* e, unsigned* diff, unsigned* field)
+{
+    const unsigned char *sb, *se;
+    unsigned n, j = 0, k, subs = 0;
+    memcpy(&sb, ob + 0x10, sizeof sb);
+    memcpy(&se, ob + 0x14, sizeof se);
+    n = (se > sb) ? (unsigned)(se - sb) / PC_STRIDE[c] : 0u;
+    for (k = 0; k < TAGPU_PEVT_NPART; k++) {
+        const unsigned char* g;
+        int bad = 0;
+        if (c == TAGPU_PEVT_C_NANO) {
+            TAGPU_PEVT_NANO q;
+            if (!tagpu_pevt_nano_at(e, k, P, &q)) continue;
+            if (j >= n || j >= TAGPU_PEVT_NPART) { j++; continue; }
+            g = sb + (size_t)j++ * PC_STRIDE[c];
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_POS, g, q.pos, field);
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_END, g + 0x0C, q.end, field);
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_STEP, g + 0x18, q.step, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_COLOUR, g + 0x28, (int32_t)q.colour, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_TICK, g + 0x2C, (int32_t)q.endTick, field);
+        } else if (c == TAGPU_PEVT_C_WAKE) {
+            TAGPU_PEVT_WAKE q;
+            if (!tagpu_pevt_wake_at(e, k, P, &q)) continue;
+            if (j >= n || j >= TAGPU_PEVT_NPART) { j++; continue; }
+            g = sb + (size_t)j++ * PC_STRIDE[c];
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_POS, g + 0x04, q.pos, field);
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_STEP, g + 0x1C, q.step, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_COLOUR, g + 0x28, TAGPU_PEVT_WAKE_LO, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_COLOUR, g + 0x2C, TAGPU_PEVT_WAKE_HI, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_COLOUR, g + 0x30, q.colour, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_COLOUR, g + 0x34, q.delta, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_FRAME, g + 0x38, q.counter, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_FRAME, g + 0x3C, q.period, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_TICK, g + 0x40, (int32_t)q.endTick, field);
+        } else {
+            TAGPU_PEVT_SPRITE q;
+            if (!tagpu_pevt_sprite_at(e, k, P, &q)) continue;
+            if (j >= n || j >= TAGPU_PEVT_NPART) { j++; continue; }
+            g = sb + (size_t)j++ * PC_STRIDE[c];
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_POS, g + 0x04, q.pos, field);
+            bad |= pevt_triple(P, L, c, obj, (int)k, PF_STEP, g + 0x1C, q.step, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_FRAME, g + 0x28, q.nseq1, field);
+            bad |= pevt_word(P, L, c, obj, (int)k, PF_FRAME, g + 0x2C, q.frame, field);
+            if (c == TAGPU_PEVT_C_FIRE) {
+                bad |= pevt_word(P, L, c, obj, (int)k, PF_FRAME, g + 0x30, q.counter, field);
+                bad |= pevt_word(P, L, c, obj, (int)k, PF_FRAME, g + 0x34, q.period, field);
+                bad |= pevt_word(P, L, c, obj, (int)k, PF_TICK, g + 0x38, (int32_t)q.endTick, field);
+            } else {
+                bad |= pevt_word(P, L, c, obj, (int)k, PF_TICK, g + 0x30, (int32_t)q.endTick, field);
+            }
+        }
+        subs++;
+        *diff += (unsigned)bad;
+    }
+    if (j != n) {
+        int32_t a = (int32_t)n, b = (int32_t)j;
+        field[PF_COUNT]++; (*diff)++;
+        pevt_said(P, L, c, obj, -1, PF_COUNT, &a, &b, 1);
+    }
+    return subs;
+}
+
+static void pevt_check(uint32_t P)
+{
+    const FxLayer* layer = *(const FxLayer* const*)(*(char* const*)0x00511DE8u + 0x38D77);
+    unsigned objs[TAGPU_PEVT_NCLASS] = { 0 }, subs[TAGPU_PEVT_NCLASS] = { 0 };
+    unsigned diff[TAGPU_PEVT_NCLASS] = { 0 }, missing = 0, extra = 0;
+    unsigned field[8] = { 0 }, sObjs = 0, sSubs = 0, sDiff = 0, lSubs = 0, lDiff = 0;
+    int L, c, f;
+    if (!layer) return;
+    if (!s_pevt.cTicks) pevt_self_test(P);
+    for (L = 0; L < 10; L++) {
+        unsigned cur[TAGPU_PEVT_NCLASS];
+        void* const* o;
+        for (c = 0; c < (int)TAGPU_PEVT_NCLASS; c++) cur[c] = s_pevt.head;
+        for (o = layer[L].begin; o != layer[L].end; o++) {
+            const unsigned char* ob = (const unsigned char*)*o;
+            const PrandObj* pr;
+            uint32_t seed;
+            unsigned i;
+            c = pevt_class_of(*(const uint32_t*)ob);
+            if (c < 0) continue;
+            pr = prand_row((unsigned)(size_t)ob);
+            seed = pr ? pr->seed : 0u;
+            i = pevt_next(cur[c], L, c);
+            if (i < s_pevt.tail && s_pevt.row[i].e.seed != seed) {
+                unsigned j = i;
+                do j = pevt_next(j + 1u, L, c);
+                while (j < s_pevt.tail && s_pevt.row[j].e.seed != seed);
+                if (j < s_pevt.tail) {
+                    unsigned skipped = 0, m;
+                    for (m = i; m < j; m = pevt_next(m + 1u, L, c)) skipped++;
+                    missing += skipped;
+                    i = j;
+                }
+            }
+            if (i >= s_pevt.tail || s_pevt.row[i].e.seed != seed || !pr) {
+                int32_t a = (int32_t)seed, b = i < s_pevt.tail ? (int32_t)s_pevt.row[i].e.seed : 0;
+                extra++;
+                field[PF_SEED]++;
+                pevt_said(P, L, c, objs[c] + 1u, -1, PF_SEED, &a, &b, 1);
+                continue;
+            }
+            cur[c] = i + 1u;
+            objs[c]++;
+            subs[c] += TAGPU_PEVT_SMOKE(c) ?
+                       pevt_puffs(P, L, c, objs[c], ob, &s_pevt.row[i].e, &diff[c], field) :
+                       pevt_subs(P, L, c, objs[c], ob, &s_pevt.row[i].e, &diff[c], field);
+        }
+        for (c = 0; c < (int)TAGPU_PEVT_NCLASS; c++)
+            for (cur[c] = pevt_next(cur[c], L, c); cur[c] < s_pevt.tail;
+                 cur[c] = pevt_next(cur[c] + 1u, L, c))
+                missing++;
+    }
+    s_pevt.cTicks++;
+    for (c = 0; c < (int)TAGPU_PEVT_NCLASS; c++) {
+        s_pevt.cObjs[c] += objs[c]; s_pevt.cSubs[c] += subs[c]; s_pevt.cDiff[c] += diff[c];
+        sObjs += objs[c]; sSubs += subs[c]; sDiff += diff[c];
+        lSubs += s_pevt.cSubs[c]; lDiff += s_pevt.cDiff[c];
+    }
+    s_pevt.cMissing += missing; s_pevt.cExtra += extra;
+    for (f = 0; f < 8; f++) s_pevt.cField[f] += field[f];
+    tagpu_logf("pcheck: T=%u objects %u (missing %u extra %u) particles %u differing %u "
+               "[seed %u count %u pos %u end %u step %u colour %u tick %u frame %u] nano %u/%u "
+               "fire %u/%u flare %u/%u wake %u/%u smoke2 %u/%u smoke1 %u/%u level: ticks %u "
+               "particles %u differing %u, wake dots dead over ground %u", P, sObjs, missing,
+               extra, sSubs, sDiff, field[0], field[1], field[2], field[3], field[4],
+               field[5], field[6], field[7], subs[0], diff[0], subs[1], diff[1], subs[2], diff[2],
+               subs[3], diff[3], subs[4], diff[4], subs[5], diff[5], s_pevt.cTicks, lSubs,
+               lDiff + s_pevt.cMissing + s_pevt.cExtra, s_pevt.shore);
+}
+
+static uint32_t pevt_records(const PevtRow* q, uint32_t P, uint32_t* lo)
+{
+    uint32_t n;
+    *lo = 0;
+    if (!TAGPU_PEVT_SMOKE(TAGPU_PEVT_CLASS(q->e.flags))) return 1u;
+    n = pevt_smoke_span(&q->e, P, lo);
+    return (n + TAGPU_PEVT_NPART - 1u) / TAGPU_PEVT_NPART;
+}
+
+/* the drift's reach: dr = {x least, x most, z least, z most} in world pixels */
+static void pevt_drift_reach(uint32_t P, int* dr)
+{
+    int32_t now[3], then[3];
+    uint32_t k;
+    dr[0] = dr[1] = dr[2] = dr[3] = 0;
+    if (!pevt_wind_sum(P, now)) return;
+    for (k = 1; k <= (uint32_t)s_pevt.smokeLmax + 1u; k++) {
+        int dx, dz2, dz4;
+        int32_t dy, da;
+        if (!pevt_wind_sum(P - k, then)) break;
+        dx = (int32_t)(((uint32_t)now[0] - (uint32_t)then[0]) << 3) >> 16;
+        dy = (int32_t)(((uint32_t)now[2] - (uint32_t)then[2]) << 3) >> 16;
+        da = (int32_t)((uint32_t)now[1] - (uint32_t)then[1]);
+        dz2 = dy - (((int32_t)((uint32_t)da << 2) >> 16) >> 1);
+        dz4 = dy - (((int32_t)((uint32_t)da << 4) >> 16) >> 1);
+        if (dx < dr[0]) dr[0] = dx;
+        if (dx > dr[1]) dr[1] = dx;
+        if (dz2 < dr[2]) dr[2] = dz2;
+        if (dz2 > dr[3]) dr[3] = dz2;
+        if (dz4 < dr[2]) dr[2] = dz4;
+        if (dz4 > dr[3]) dr[3] = dz4;
+    }
+    dr[0] -= 2; dr[2] -= 2; dr[1] += 2; dr[3] += 2;
+}
+
+/* the cull's rect a box kind: GONE meets nothing; SMOKE's box meets the view widened by the
+   drift's reach dr exactly when it meets the view moved back by it (x1 + dr[1] >= l is
+   x1 >= l - dr[1], and so on) */
+typedef struct { int l, r, t, b; } PevtRect;
+
+/* one walk of the list: every record whose row's box meets its kind's rect, the first `skip`
+   passed over and the next ones written while fewer than `max` are; answers the records met */
+static unsigned pevt_copy_walk(TAGPU_PEVT* dst, unsigned max, unsigned skip, const PevtRect* rc,
+                               uint32_t P, unsigned* wrote)
+{
+    unsigned i, n = 0, w = 0;
+    for (i = s_pevt.head; i < s_pevt.tail; i++) {
+        const PevtBox* x = &s_pevt.box[i];
+        const PevtRect* R = &rc[x->kind];
+        const PevtRow* q;
+        uint32_t lo, m, k;
+        if (x->x1 < R->l || x->x0 > R->r || x->z1 < R->t || x->z0 > R->b) continue;
+        q = &s_pevt.row[i];
+        if (!q->gone) continue;
+        m = pevt_records(q, P, &lo);
+        n += m;
+        for (k = 0; k < m && w < max; k++) {
+            if (skip) { skip--; continue; }
+            dst[w] = q->e;
+            if (TAGPU_PEVT_SMOKE(TAGPU_PEVT_CLASS(q->e.flags))) {
+                dst[w].pbase = lo + k * TAGPU_PEVT_NPART;
+                if (q->e.lmax > s_pevt.copyLmax) s_pevt.copyLmax = q->e.lmax;
+            }
+            w++;
+        }
+    }
+    *wrote = w;
+    return n;
+}
+
+/* THE FRAME PACKET'S COPY (tagpu_packet_pub.c, game thread): the live events whose reach box
+   meets [l, r] x [t, b], in list order, the newest `max` records of them when more meet it.
+   A smoke event is copied once for every ten of its puffs that can be alive at P, the GameTime
+   the packet is drawn at (pevt_smoke_span), each copy's `pbase` its first puff; its reach is its
+   point widened by how far the wind and the rise have carried any puff alive at P: a puff first
+   moved at walk F has moved by row P less row F - 1, F - 1 within the last lmax + 1 walks, so the
+   least and most of that difference over the walks the level's longest puff life reaches back
+   bound them all (in world pixels, one more for the hi word's carry). Answers how many records
+   meet it; `*wrote` how many were copied.
+   ONLY WHILE THE LEVEL'S LAYER TABLE STANDS: the teardown 0x471DE0 destroys every object and nulls
+   *(main+0x38D77) (0x471E97), so a level's events end there for the picture as its objects do,
+   Smoke1's included; the next level's prand_level_begin empties the list before its table is
+   made (0x4918B1).
+   ONE WALK WHEN THE SLOT HOLDS THEM ALL, which a slot does after the fill that grows it: the walk
+   writes the oldest `max` records it meets and counts them all, so only a fill that meets more
+   than `max` walks again, passing over the oldest n - max. */
+unsigned tagpu_pevt_copy(TAGPU_PEVT* dst, unsigned max, int l, int t, int r, int b,
+                         unsigned* wrote)
+{
+    const uint32_t P = prand_gametime();
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    PevtRect rc[3];
+    unsigned n;
+    int dr[4];
+    *wrote = 0;
+    s_pevt.copyLmax = 0;
+    if (!pevt_live() || !ta || !*(void* const*)(ta + PEVT_LAYERS)) return 0;
+    pevt_drift_reach(P, dr);
+    rc[PEVT_BOX_GONE].l = 0x7FFFFFFF; rc[PEVT_BOX_GONE].r = -0x7FFFFFFF - 1;
+    rc[PEVT_BOX_GONE].t = 0x7FFFFFFF; rc[PEVT_BOX_GONE].b = -0x7FFFFFFF - 1;
+    rc[PEVT_BOX_PLAIN].l = l; rc[PEVT_BOX_PLAIN].r = r;
+    rc[PEVT_BOX_PLAIN].t = t; rc[PEVT_BOX_PLAIN].b = b;
+    rc[PEVT_BOX_SMOKE].l = l - dr[1]; rc[PEVT_BOX_SMOKE].r = r - dr[0];
+    rc[PEVT_BOX_SMOKE].t = t - dr[3]; rc[PEVT_BOX_SMOKE].b = b - dr[2];
+    n = pevt_copy_walk(dst, max, 0, rc, P, wrote);
+    if (n > max) {
+        s_pevt.copyLmax = 0;
+        pevt_copy_walk(dst, max, n - max, rc, P, wrote);
+    }
+    return n;
+}
+
+/* THE WIND'S ROWS the last copy's smoke events reach back to (tagpu_pevt.h TAGPU_PEVT_WIND):
+   rows *base .. *base + n - 1 into dst (4 words a row), ending at the copy's GameTime, only rows of
+   the current chain, the newest `max` of them. Answers n; *need is how many rows of the chain the
+   events reach, so a caller whose room cut the rows (n < *need) can say so and grow. */
+unsigned tagpu_pevt_wind(int32_t* dst, unsigned max, uint32_t* base, unsigned* need)
+{
+    const uint32_t P = prand_gametime();
+    uint32_t want = (uint32_t)s_pevt.copyLmax + 2u, n = 0, k;
+    int32_t sum[3];
+    *base = P;
+    *need = 0;
+    if (!pevt_live() || !s_pevt.copyLmax) return 0;
+    if (want > TAGPU_PEVT_WIND) want = TAGPU_PEVT_WIND;
+    while (n < want && pevt_wind_sum(P - n, sum)) n++;
+    *need = n;
+    if (n > max) n = max;
+    *base = P - n + 1u;
+    for (k = 0; k < n; k++) {
+        pevt_wind_sum(*base + k, dst + 4u * k);
+        dst[4u * k + 3u] = 0;
+    }
+    return n;
+}
+
+/* the events are drawn (a Vulkan launch with the walk and the alloc's stub in) */
+int tagpu_pevt_on(void) { return pevt_live(); }
+
+/* said once the table's answer is known (tagpu_limits_install), since the alloc's stub is its */
+static void pevt_report(void)
+{
+    tagpu_logf("particles: the nano spray, fire, the teleport flare, the wake, the bubbles and the "
+               "smoke %s%s",
+               pevt_own() ?
+               "are drawn from emitter events, recorded at the pool's alloc 0x470EB0; the pool "
+               "holds no object (0x471C83 = 0) and the particle walk 0x4955BF walks no layer" :
+               pevt_live() ? "are drawn from emitter events, recorded at the pool's alloc 0x470EB0" :
+               g_config.gdi ? "keep the engine's objects (GDI)" :
+               "are not drawn: the table is not in, which ends the launch",
+               s_pevtCheck && pevt_live() ? "; tagpu_particlecheck.on: the engine's objects are "
+               "made in full and held to the events every tick" : "");
+}
+
+/* the pool's alloc 0x470EB0 returned `obj` (NULL: the pool was full, or a call drawn from events
+   was not given one) */
+static void __cdecl prand_alloc(unsigned obj)
+{
+    unsigned seed = prand_pending();
+    PrandObj* row;
+    s_prand.n++;
+    s_prand.emissions++;
+    if (s_pevt.pend) {
+        const int cls = s_pevt.pend - 1;
+        s_pevt.pend = 0;
+        if (!s_pevtCheck || obj) pevt_emit(seed, cls);
+    }
+    if (!obj) return;
+    row = prand_row(obj);
+    if (!row) {
+        s_prand.outside++;
+        return;
+    }
+    row->seed = seed;
+    row->next = 0;
+}
+
+/* one draw at a redirected site: `code` is PRK_* << 8 | the draw's number (a smoke site's: its
+   PRAND_ALT_*), regs the pushad block */
+static void __cdecl prand_site(unsigned code, unsigned* regs)
+{
+    unsigned kind = code >> 8, draw = code & 0xFFu, particle, seed;
+    PrandObj none = { 0, 0 };
+    PrandObj* row = &none;
+    if (kind == PRK_EMIT) {
+        seed = prand_pending();
+        particle = TAGPU_PRAND_EMIT;
+    } else {
+        unsigned obj = regs[kind == PRK_NANO ? PR_EBP : kind == PRK_FRAME ? PR_EDI : PR_EBX];
+        PrandObj* r = prand_row(obj);
+        if (r) row = r;
+        else s_prand.outside++;
+        seed = row->seed;
+        if (kind == PRK_FRAME) {
+            unsigned char* puff = (unsigned char*)(size_t)regs[PR_EBX];
+            unsigned x, alt, y, low, span = 1u << (6 + draw), last = row->next - 1u;
+            memcpy(&x, puff + 0x04, 4);
+            memcpy(&alt, puff + 0x08, 4);
+            memcpy(&y, puff + 0x0C, 4);
+            low = (x & 7u) | (y & 7u) << 3 | (alt & (span / 64u - 1u)) << 6;
+            particle = last - ((last - low) & (span - 1u));
+            memcpy(&draw, puff + 0x14, 4);
+        } else if (kind == PRK_PUFF) {
+            /* the caller's frame: esp at the call, past the return address the call pushed */
+            unsigned char* local = (unsigned char*)(size_t)(regs[PR_ESP] + 4u + 0x18u);
+            unsigned x, alt, y, altmask = (1u << draw) - 1u;
+            particle = row->next++;
+            memcpy(&x, local + 0x04, 4);
+            memcpy(&alt, local + 0x08, 4);
+            memcpy(&y, local + 0x0C, 4);
+            x = (x & ~7u) | (particle & 7u);
+            y = (y & ~7u) | (particle >> 3 & 7u);
+            alt = (alt & ~altmask) | (particle >> 6 & altmask);
+            memcpy(local + 0x04, &x, 4);
+            memcpy(local + 0x08, &alt, 4);
+            memcpy(local + 0x0C, &y, 4);
+            draw = 0;
+        } else {
+            particle = draw == 0 ? row->next++ : row->next - 1u;
+        }
+    }
+    s_prand.draws++;
+    regs[PR_EAX] = (unsigned)tagpu_prand(seed, particle, draw);
+}
+
+/* the LOADER thread, at 0x4918B1: this level's particle seed (THE LEVEL'S PARTICLE SEED) */
+static void __cdecl prand_level_begin(void)
+{
+    const char* ta = *(const char* const*)(size_t)B6_MAIN;
+    const char* gs;
+    const char* from;
+    char stem[48];
+    int mode;
+    unsigned map;
+    unsigned long long st;
+    /* GameingState is not NULL here: the loader body dereferenced it at 0x4971CD, as `this` for
+       0x435100, on the only path into 0x4917D0 (0x497CA1 -> 0x497581) */
+    memcpy(&gs, ta + B6_TNT, sizeof gs);
+    memcpy(&mode, gs, sizeof mode);
+    map = wind_map_hash(gs, stem, sizeof stem);
+    if (mode == B6_NETWORK) {
+        st = s_windSource != WIND_NONE ? wind_session_seed(&s_windSession, map) : map;
+        from = "the session and the map";
+    } else if (s_testSeeds) {
+        st = TEST_SEED_WIND ^ ((unsigned long long)map << 32);
+        from = "the harness's fixed seed and the map";
+    } else {
+        LARGE_INTEGER c;
+        QueryPerformanceCounter(&c);
+        st = (unsigned long long)c.QuadPart ^ ((unsigned long long)map << 32);
+        from = "the performance counter";
+    }
+    st ^= PRAND_SALT;
+    if (s_prand.levels)
+        tagpu_logf("enginefix: particles: the last level drew %u values by the rule over %u "
+                   "emissions, %u of them outside the pool", s_prand.draws, s_prand.emissions,
+                   s_prand.outside);
+    if (s_prand.levels && pevt_live())
+        tagpu_logf("particles: the last level's events: nano %u, fire %u, flare %u, wake %u, "
+                   "smoke2 %u, smoke1 %u emitted (the longest puff life %d updates); %u trimmed by "
+                   "the layer cap, %u not made for a full pool (%d), %u refused (a layer outside "
+                   "0..9, or arguments an event cannot hold), %u dropped (the list full); %u wake "
+                   "dots die over ground; %u sea level changes", s_pevt.emitted[0],
+                   s_pevt.emitted[1], s_pevt.emitted[2], s_pevt.emitted[3], s_pevt.emitted[4],
+                   s_pevt.emitted[5], s_pevt.smokeLmax, s_pevt.trimmed, s_pevt.full,
+                   TAGPU_LIM_SFXPOOL, s_pevt.refused, s_pevt.dropped, s_pevt.shore, s_pevt.resea);
+    if (s_prand.levels && s_pevtCheck && pevt_live())
+        tagpu_logf("pcheck: the last level: %u ticks; nano %u objects %u particles %u differing; "
+                   "fire %u objects %u particles %u differing; flare %u objects %u particles %u "
+                   "differing; wake %u objects %u particles %u differing; smoke2 %u objects %u "
+                   "particles %u differing; smoke1 %u objects %u particles %u differing; %u "
+                   "events with no "
+                   "object, %u objects with no event [seed %u count %u pos %u end %u step %u colour %u tick %u frame %u]",
+                   s_pevt.cTicks, s_pevt.cObjs[0], s_pevt.cSubs[0], s_pevt.cDiff[0],
+                   s_pevt.cObjs[1], s_pevt.cSubs[1], s_pevt.cDiff[1], s_pevt.cObjs[2],
+                   s_pevt.cSubs[2], s_pevt.cDiff[2], s_pevt.cObjs[3], s_pevt.cSubs[3],
+                   s_pevt.cDiff[3], s_pevt.cObjs[4], s_pevt.cSubs[4], s_pevt.cDiff[4],
+                   s_pevt.cObjs[5], s_pevt.cSubs[5], s_pevt.cDiff[5], s_pevt.cMissing, s_pevt.cExtra,
+                   s_pevt.cField[0], s_pevt.cField[1], s_pevt.cField[2],
+                   s_pevt.cField[3], s_pevt.cField[4], s_pevt.cField[5], s_pevt.cField[6],
+                   s_pevt.cField[7]);
+    pevt_clear();
+    s_pevt.walked = 0xFFFFFFFFu;        /* no walk of this level yet */
+    s_pevt.sea = -1;                    /* the map's sea level is loaded after this (0x4918C0) */
+    s_pevt.refused = s_pevt.trimmed = s_pevt.full = s_pevt.dropped = 0;
+    s_pevt.shore = s_pevt.resea = 0;
+    s_pevt.windOn = 0;                  /* the level's first walk starts the wind's sums */
+    s_pevt.smokeLmax = s_pevt.copyLmax = 0;
+    memset(s_pevt.emitted, 0, sizeof s_pevt.emitted);
+    memset(s_pevt.cObjs, 0, sizeof s_pevt.cObjs);
+    memset(s_pevt.cSubs, 0, sizeof s_pevt.cSubs);
+    memset(s_pevt.cDiff, 0, sizeof s_pevt.cDiff);
+    s_pevt.cTicks = s_pevt.cMissing = s_pevt.cExtra = s_pevt.cSaid = 0;
+    memset(s_pevt.cField, 0, sizeof s_pevt.cField);
+    s_prand.level = (unsigned)(seed_mix(&st) >> 32);
+    s_prand.tick = 0xFFFFFFFFu;
+    s_prand.n = 0;
+    s_prand.draws = s_prand.emissions = s_prand.outside = 0;
+    s_prand.levels++;
+    tagpu_logf("enginefix: particles: level %u draws from seed 0x%08X (%s, map \"%s\")",
+               s_prand.levels, s_prand.level, from, stem);
+}
+
+static int fix_particle_rand(void)
+{
+    static const struct { unsigned int va; unsigned short code; } draws[20] = {
+        { 0x00472ACF, PRK_EMIT << 8 | 0 }, { 0x00472AF4, PRK_EMIT << 8 | 1 },
+        { 0x00472B17, PRK_EMIT << 8 | 2 }, { 0x00472B3A, PRK_EMIT << 8 | 3 },
+        { 0x00424345, PRK_EMIT << 8 | 0 }, { 0x00424379, PRK_EMIT << 8 | 1 },
+        { 0x0047395F, PRK_FLARE << 8 | 0 },
+        { 0x00473DAD, PRK_NANO << 8 | 0 }, { 0x00473DCA, PRK_NANO << 8 | 1 },
+        { 0x00473DE7, PRK_NANO << 8 | 2 }, { 0x00473E04, PRK_NANO << 8 | 3 },
+        { 0x00473E21, PRK_NANO << 8 | 4 }, { 0x00473E3E, PRK_NANO << 8 | 5 },
+        { 0x004749D9, PRK_WAKE << 8 | 0 }, { 0x00474A00, PRK_WAKE << 8 | 1 },
+        { 0x00474A27, PRK_WAKE << 8 | 2 },
+        { 0x00474F1C, PRK_PUFF << 8 | PRAND_ALT_SMOKE2 }, { 0x004752D4, PRK_PUFF << 8 | PRAND_ALT_SMOKE1 },
+        { 0x004753B9, PRK_FRAME << 8 | PRAND_ALT_SMOKE2 }, { 0x00475679, PRK_FRAME << 8 | PRAND_ALT_SMOKE1 },
+    };
+    static const unsigned char alloc[7] = { 0x8B, 0x51, 0x20, 0x56, 0x8B, 0x71, 0x1C };
+    static const unsigned char layers[5] = { 0xE8, 0xDA, 0x04, 0xFE, 0xFF };   /* call 0x471D90 */
+    unsigned char *a, *l, *p;
+    int i;
+    unsigned char* skip;
+    if (!(a = fix_code(96)) || !(l = fix_code(16))) {
+        lim_no_stub();
+        return FIX_TABLE;
+    }
+    /* WHAT pevt_pre READS OUT OF A NANO EMITTER'S FRAME is laid out by the emitter's own code from
+       its entry to its layer's read (0x4720D0..0x472187, 0x472200..0x4722B7: the frame, the
+       degenerate box, the SFX test, the alloc call whose return address names the caller, the
+       NULL test that skips the init, the init's arguments and the layer's word), so those bytes are
+       held to stock with the table, all or nothing. The first 7 of each are the recorder's
+       observer (tagpu_recorder.c OBSERVE_SITES, which byte-matches them itself and runs them as
+       stock) and would read as a rewrite at the table's verify, so they are compared here, before
+       the recorder installs. On a Vulkan launch other bytes there refuse the table, as a differing
+       row would: the events are the only particle draw there (the engine's walker 0x471F90 is
+       skipped, tagpu_fxown.c), so a launch that cannot record them must not start. GDI draws the
+       engine's objects and reads no frame. */
+    s_pevtOn = (unsigned char)!g_config.gdi;
+    {
+    static const unsigned char fwd[0xB8] = {   /* 0x4720D0..0x472187 */
+        0x83, 0xEC, 0x18, 0x8B, 0x44, 0x24, 0x1C, 0x53, 0x8B, 0xC8, 0x55, 0x33, 0xDB, 0x56, 0x8B, 0x11,
+        0x57, 0x89, 0x54, 0x24, 0x10, 0x8B, 0x51, 0x04, 0x89, 0x54, 0x24, 0x14, 0x8B, 0x10, 0x8B, 0x49,
+        0x08, 0x89, 0x54, 0x24, 0x1C, 0x8B, 0x50, 0x08, 0x89, 0x4C, 0x24, 0x18, 0x8B, 0x48, 0x04, 0xA1,
+        0xE8, 0x1D, 0x51, 0x00, 0x89, 0x4C, 0x24, 0x20, 0x89, 0x54, 0x24, 0x24, 0x8B, 0xA8, 0x77, 0x8D,
+        0x03, 0x00, 0xA0, 0x08, 0xE6, 0x51, 0x00, 0x3A, 0xC3, 0x74, 0x04, 0x33, 0xC0, 0xEB, 0x1F, 0x6A,
+        0x4C, 0xB9, 0x10, 0xE6, 0x51, 0x00, 0xE8, 0x85, 0xED, 0xFF, 0xFF, 0x8B, 0xD0, 0x3B, 0xD3, 0x74,
+        0x0B, 0xB9, 0x13, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3, 0xAB, 0x8B, 0xC2, 0x3B, 0xC3,
+        0x74, 0x1D, 0x8A, 0x4C, 0x24, 0x34, 0x89, 0x58, 0x04, 0x88, 0x48, 0x0C, 0x89, 0x58, 0x10, 0x89,
+        0x58, 0x14, 0x89, 0x58, 0x18, 0xC7, 0x00, 0xB8, 0xD5, 0x4F, 0x00, 0x8B, 0xF0, 0xEB, 0x02, 0x33,
+        0xF6, 0x3B, 0xF3, 0x0F, 0x84, 0x86, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x30, 0x8B, 0x16, 0x6A,
+        0x01, 0x8D, 0x4C, 0x24, 0x14, 0x50, 0x51, 0x8B, 0xCE, 0xFF, 0x52, 0x18, 0x0F, 0xBF, 0x54, 0x24,
+        0x34, 0xC1, 0xE2, 0x04, 0x89, 0x74, 0x24, 0x2C,
+    };
+    static const unsigned char rev[0xB8] = {   /* 0x472200..0x4722B7 */
+        0x83, 0xEC, 0x18, 0x8B, 0x44, 0x24, 0x20, 0x53, 0x8B, 0xC8, 0x55, 0x33, 0xDB, 0x56, 0x8B, 0x11,
+        0x57, 0x89, 0x54, 0x24, 0x10, 0x8B, 0x51, 0x04, 0x89, 0x54, 0x24, 0x14, 0x8B, 0x10, 0x8B, 0x49,
+        0x08, 0x89, 0x54, 0x24, 0x1C, 0x8B, 0x50, 0x08, 0x89, 0x4C, 0x24, 0x18, 0x8B, 0x48, 0x04, 0xA1,
+        0xE8, 0x1D, 0x51, 0x00, 0x89, 0x4C, 0x24, 0x20, 0x89, 0x54, 0x24, 0x24, 0x8B, 0xA8, 0x77, 0x8D,
+        0x03, 0x00, 0xA0, 0x08, 0xE6, 0x51, 0x00, 0x3A, 0xC3, 0x74, 0x04, 0x33, 0xC0, 0xEB, 0x1F, 0x6A,
+        0x4C, 0xB9, 0x10, 0xE6, 0x51, 0x00, 0xE8, 0x55, 0xEC, 0xFF, 0xFF, 0x8B, 0xD0, 0x3B, 0xD3, 0x74,
+        0x0B, 0xB9, 0x13, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3, 0xAB, 0x8B, 0xC2, 0x3B, 0xC3,
+        0x74, 0x1D, 0x8A, 0x4C, 0x24, 0x34, 0x89, 0x58, 0x04, 0x88, 0x48, 0x0C, 0x89, 0x58, 0x10, 0x89,
+        0x58, 0x14, 0x89, 0x58, 0x18, 0xC7, 0x00, 0xB8, 0xD5, 0x4F, 0x00, 0x8B, 0xF0, 0xEB, 0x02, 0x33,
+        0xF6, 0x3B, 0xF3, 0x0F, 0x84, 0x86, 0x00, 0x00, 0x00, 0x8B, 0x4C, 0x24, 0x2C, 0x8B, 0x16, 0x8D,
+        0x44, 0x24, 0x10, 0x6A, 0x01, 0x50, 0x51, 0x8B, 0xCE, 0xFF, 0x52, 0x18, 0x0F, 0xBF, 0x54, 0x24,
+        0x34, 0xC1, 0xE2, 0x04, 0x89, 0x74, 0x24, 0x30,
+    };
+        for (i = 0; i < 0xB8 - 7; i += LIM_MAXB) {
+            const int n = 0xB8 - 7 - i < LIM_MAXB ? 0xB8 - 7 - i : LIM_MAXB;
+            lim_same(0x004720D7u + (unsigned)i, n, fwd + 7 + i,
+                     "particles: the forward nano emitter's frame, read by the events");
+            lim_same(0x00472207u + (unsigned)i, n, rev + 7 + i,
+                     "particles: the reverse nano emitter's frame, read by the events");
+        }
+        if (!tagpu_detour_bytes_ok(0x004720D0u, fwd, 7) || !tagpu_detour_bytes_ok(0x00472200u, rev, 7))
+            if (s_pevtOn)
+                lim_refuse("the particle events (a Vulkan launch) read the nano emitters' frames, "
+                           "and their entries 0x4720D0 and 0x472200 hold other bytes");
+    }
+    {
+    /* THE WAKE EMITTER'S FRAME, read by pevt_pre likewise, from its entry to its layer's read
+       (0x472430..0x4724B6: the SFX test, the alloc call, the NULL skip, the init's arguments --
+       the life 1 and dir 1 the event assumes -- and the layer's word). Its first 5 bytes are the
+       recorder's sink (OBSERVE_SITES), compared here before it installs, refusing the table on a
+       Vulkan launch as the nano emitters' do. */
+    static const unsigned char wakeE[0x87] = {   /* 0x472430..0x4724B6 */
+            0xA1, 0xE8, 0x1D, 0x51, 0x00, 0x53, 0x55, 0x33, 0xDB, 0x8B, 0xA8, 0x77, 0x8D, 0x03, 0x00, 0xA0,
+            0x08, 0xE6, 0x51, 0x00, 0x56, 0x3A, 0xC3, 0x57, 0x74, 0x04, 0x33, 0xC0, 0xEB, 0x1F, 0x6A, 0x48,
+            0xB9, 0x10, 0xE6, 0x51, 0x00, 0xE8, 0x56, 0xEA, 0xFF, 0xFF, 0x8B, 0xD0, 0x3B, 0xD3, 0x74, 0x0B,
+            0xB9, 0x12, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3, 0xAB, 0x8B, 0xC2, 0x3B, 0xC3, 0x74,
+            0x1D, 0x8A, 0x4C, 0x24, 0x20, 0x89, 0x58, 0x04, 0x88, 0x48, 0x0C, 0x89, 0x58, 0x10, 0x89, 0x58,
+            0x14, 0x89, 0x58, 0x18, 0xC7, 0x00, 0xF8, 0xD5, 0x4F, 0x00, 0x8B, 0xF0, 0xEB, 0x02, 0x33, 0xF6,
+            0x3B, 0xF3, 0x0F, 0x84, 0x8D, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x1C, 0x8B, 0x4C, 0x24, 0x18,
+            0x8B, 0x16, 0x6A, 0x01, 0x6A, 0x01, 0x50, 0x8B, 0x44, 0x24, 0x20, 0x51, 0x50, 0x8B, 0xCE, 0xFF,
+            0x52, 0x18, 0x0F, 0xBF, 0x4C, 0x24, 0x20,
+    };
+        lim_same_run(0x00472435u, (int)sizeof wakeE - 5, wakeE + 5,
+                     "particles: the wake emitter's frame, read by the events");
+        if (!tagpu_detour_bytes_ok(0x00472430u, wakeE, 5))
+            if (s_pevtOn)
+                lim_refuse("the particle events (a Vulkan launch) read the wake emitter's frame, "
+                           "and its entry 0x472430 holds other bytes");
+    }
+    {
+    /* THE OTHER EMITTERS' BYTES pevt_pre reads their frames by, from the alloc's return to the
+       movsx of the layer's word after the init: the NULL test that skips the init, the zeroing,
+       the class's vtable, the init's arguments and its call, the layer's read (THE PARTICLES AS
+       EVENTS). None is another hook's: the recorder's sinks take the entries (0x471FD0, 0x472330,
+       0x472AB0, 0x472530), the limits the caps after the layer's read. */
+    static const unsigned char flareE[0x59] = {   /* 0x471FFA..0x472052 */
+            0x8B, 0xD0, 0x3B, 0xD3, 0x74, 0x0B, 0xB9, 0x11, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xC2, 0x3B, 0xC3, 0x74, 0x1D, 0x8A, 0x4C, 0x24, 0x20, 0x89, 0x58, 0x04, 0x88, 0x48,
+            0x0C, 0x89, 0x58, 0x10, 0x89, 0x58, 0x14, 0x89, 0x58, 0x18, 0xC7, 0x00, 0x88, 0xD5, 0x4F, 0x00,
+            0x8B, 0xF0, 0xEB, 0x02, 0x33, 0xF6, 0x3B, 0xF3, 0x0F, 0x84, 0x89, 0x00, 0x00, 0x00, 0x8B, 0x44,
+            0x24, 0x1C, 0x8B, 0x4C, 0x24, 0x18, 0x8B, 0x16, 0x50, 0x8B, 0x44, 0x24, 0x18, 0x51, 0x50, 0x8B,
+            0xCE, 0xFF, 0x52, 0x18, 0x0F, 0xBF, 0x4C, 0x24, 0x20
+    };
+    static const unsigned char cobE[0x5E] = {     /* 0x47235A..0x4723B7 */
+            0x8B, 0xD0, 0x3B, 0xD3, 0x74, 0x0B, 0xB9, 0x11, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xC2, 0x3B, 0xC3, 0x74, 0x1D, 0x8A, 0x4C, 0x24, 0x24, 0x89, 0x58, 0x04, 0x88, 0x48,
+            0x0C, 0x89, 0x58, 0x10, 0x89, 0x58, 0x14, 0x89, 0x58, 0x18, 0xC7, 0x00, 0xD8, 0xD5, 0x4F, 0x00,
+            0x8B, 0xF0, 0xEB, 0x02, 0x33, 0xF6, 0x3B, 0xF3, 0x0F, 0x84, 0x8E, 0x00, 0x00, 0x00, 0x8B, 0x44,
+            0x24, 0x20, 0x8B, 0x4C, 0x24, 0x1C, 0x8B, 0x16, 0x50, 0x8B, 0x44, 0x24, 0x1C, 0x51, 0x8B, 0x4C,
+            0x24, 0x1C, 0x50, 0x51, 0x8B, 0xCE, 0xFF, 0x52, 0x18, 0x0F, 0xBF, 0x54, 0x24, 0x24
+    };
+    static const unsigned char pieceE[0x55] = {   /* 0x472B7F..0x472BD3 */
+            0x8B, 0xF0, 0x3B, 0xF7, 0x74, 0x2C, 0xB9, 0x11, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFE, 0xF3,
+            0xAB, 0x33, 0xFF, 0x3B, 0xF7, 0x74, 0x1B, 0x8A, 0x54, 0x24, 0x24, 0x89, 0x7E, 0x04, 0x88, 0x56,
+            0x0C, 0x89, 0x7E, 0x10, 0x89, 0x7E, 0x14, 0x89, 0x7E, 0x18, 0xC7, 0x06, 0xD8, 0xD5, 0x4F, 0x00,
+            0xEB, 0x02, 0x33, 0xF6, 0x3B, 0xF7, 0x0F, 0x84, 0x88, 0x00, 0x00, 0x00, 0x8B, 0x06, 0x55, 0x8D,
+            0x4C, 0x24, 0x14, 0x6A, 0x01, 0x8D, 0x54, 0x24, 0x18, 0x51, 0x52, 0x8B, 0xCE, 0xFF, 0x50, 0x18,
+            0x0F, 0xBF, 0x44, 0x24, 0x24
+    };
+    static const unsigned char bubbleE[0x5C] = {  /* 0x47255A..0x4725B5 */
+            0x8B, 0xD0, 0x3B, 0xD3, 0x74, 0x0B, 0xB9, 0x12, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xC2, 0x3B, 0xC3, 0x74, 0x1D, 0x8A, 0x4C, 0x24, 0x20, 0x89, 0x58, 0x04, 0x88, 0x48,
+            0x0C, 0x89, 0x58, 0x10, 0x89, 0x58, 0x14, 0x89, 0x58, 0x18, 0xC7, 0x00, 0xF8, 0xD5, 0x4F, 0x00,
+            0x8B, 0xF0, 0xEB, 0x02, 0x33, 0xF6, 0x3B, 0xF3, 0x0F, 0x84, 0x8C, 0x00, 0x00, 0x00, 0x8B, 0x44,
+            0x24, 0x1C, 0x8B, 0x4C, 0x24, 0x18, 0x8B, 0x16, 0x53, 0x6A, 0x01, 0x50, 0x8B, 0x44, 0x24, 0x20,
+            0x51, 0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x18, 0x0F, 0xBF, 0x4C, 0x24, 0x20
+    };
+    /* the smoke emitters likewise (THE SMOKE), the constructor's call among them */
+    static const unsigned char smoke630[0x4B] = {   /* 0x472657..0x4726A1 */
+            0x8B, 0xD0, 0x85, 0xD2, 0x74, 0x0B, 0xB9, 0x0E, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xCA, 0x85, 0xC9, 0x74, 0x09, 0xE8, 0x5D, 0x26, 0x00, 0x00, 0x8B, 0xF0, 0xEB, 0x02,
+            0x33, 0xF6, 0x85, 0xF6, 0x0F, 0x84, 0x8F, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x18, 0x8B, 0x4C,
+            0x24, 0x14, 0x8B, 0x16, 0x6A, 0x00, 0x50, 0x8B, 0x44, 0x24, 0x18, 0x6A, 0x00, 0x51, 0x6A, 0x00,
+            0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x18, 0x0F, 0xBF, 0x4C, 0x24, 0x1C,
+    };
+    static const unsigned char smoke810[0x45] = {   /* 0x472837..0x47287B */
+            0x8B, 0xD0, 0x85, 0xD2, 0x74, 0x0B, 0xB9, 0x0E, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xCA, 0x85, 0xC9, 0x74, 0x09, 0xE8, 0x7D, 0x24, 0x00, 0x00, 0x8B, 0xF0, 0xEB, 0x02,
+            0x33, 0xF6, 0x85, 0xF6, 0x0F, 0x84, 0x89, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x16,
+            0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x01, 0x6A, 0x00, 0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x18,
+            0x0F, 0xBF, 0x4C, 0x24, 0x14,
+    };
+    static const unsigned char smoke8F0[0x45] = {   /* 0x472917..0x47295B */
+            0x8B, 0xD0, 0x85, 0xD2, 0x74, 0x0B, 0xB9, 0x0E, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xCA, 0x85, 0xC9, 0x74, 0x09, 0xE8, 0x9D, 0x23, 0x00, 0x00, 0x8B, 0xF0, 0xEB, 0x02,
+            0x33, 0xF6, 0x85, 0xF6, 0x0F, 0x84, 0x89, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x16,
+            0x6A, 0x01, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x01, 0x6A, 0x00, 0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x18,
+            0x0F, 0xBF, 0x4C, 0x24, 0x14,
+    };
+    static const unsigned char smoke9D0[0x45] = {   /* 0x4729F7..0x472A3B */
+            0x8B, 0xD0, 0x85, 0xD2, 0x74, 0x0B, 0xB9, 0x0E, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xCA, 0x85, 0xC9, 0x74, 0x09, 0xE8, 0xBD, 0x22, 0x00, 0x00, 0x8B, 0xF0, 0xEB, 0x02,
+            0x33, 0xF6, 0x85, 0xF6, 0x0F, 0x84, 0x89, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x16,
+            0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x1E, 0x6A, 0x01, 0x6A, 0x03, 0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x18,
+            0x0F, 0xBF, 0x4C, 0x24, 0x14,
+    };
+    static const unsigned char smokeC50[0x44] = {   /* 0x472C77..0x472CBA */
+            0x8B, 0xD0, 0x85, 0xD2, 0x74, 0x0B, 0xB9, 0x0D, 0x00, 0x00, 0x00, 0x33, 0xC0, 0x8B, 0xFA, 0xF3,
+            0xAB, 0x8B, 0xCA, 0x85, 0xC9, 0x74, 0x09, 0xE8, 0x1D, 0x24, 0x00, 0x00, 0x8B, 0xF0, 0xEB, 0x02,
+            0x33, 0xF6, 0x85, 0xF6, 0x0F, 0x84, 0x88, 0x00, 0x00, 0x00, 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x16,
+            0x68, 0x96, 0x00, 0x00, 0x00, 0x6A, 0x00, 0x6A, 0x05, 0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x18, 0x0F,
+            0xBF, 0x4C, 0x24, 0x14,
+    };
+        lim_same_run(0x00471FFAu, sizeof flareE, flareE,
+                     "particles: the flare emitter's frame, read by the events");
+        lim_same_run(0x0047235Au, sizeof cobE, cobE,
+                     "particles: the COB fire emitter's frame, read by the events");
+        lim_same_run(0x00472B7Fu, sizeof pieceE, pieceE,
+                     "particles: the pieces' fire emitter's frame, read by the events");
+        lim_same_run(0x0047255Au, sizeof bubbleE, bubbleE,
+                     "particles: the bubbles emitter's frame, read by the events");
+        lim_same_run(0x00472657u, sizeof smoke630, smoke630,
+                     "particles: the explosion and corpse smoke's frame, read by the events");
+        lim_same_run(0x00472837u, sizeof smoke810, smoke810,
+                     "particles: the grey smoke's frame, read by the events");
+        lim_same_run(0x00472917u, sizeof smoke8F0, smoke8F0,
+                     "particles: the black smoke's frame, read by the events");
+        lim_same_run(0x004729F7u, sizeof smoke9D0, smoke9D0,
+                     "particles: the shot trail's frame, read by the events");
+        lim_same_run(0x00472C77u, sizeof smokeC50, smokeC50,
+                     "particles: the endless smoke's frame, read by the events");
+    }
+    /* the events are timed and purged at the particle walk (pevt_walk_begin, pevt_walked), so a
+       Vulkan launch without the walk's hook (fix_particle_walk, armed before this) records none,
+       and refuses the table as for the frames' bytes */
+    if (s_pevtOn && !s_pwOn)
+        lim_needs("the particle events (a Vulkan launch)", "the particle walk at 0x4955BF",
+                  "not installed");
+    s_pevtCheck = (unsigned char)(s_pevtOn && tagpu_sim_lever("tagpu_particlecheck.on"));
+    /* THE POOL'S CAPACITY, the operand of the C runtime initializer's `push 0x3E8` (0x471C83), which
+       the constructor 0x470A90 allocates the pool by: 0 when the events hold every particle, so the
+       pool allocates nothing (engine/weapons.md, *A capacity of 0 is safe and allocates nothing*);
+       otherwise the raised build's TAGPU_LIM_SFXPOOL and the stock build's own 1 000. DllMain runs
+       before that initializer (0x471C80, _initterm at 0x4E45F7), and the renderer, the walk's hook
+       and the lever are all final here. In the table, so the pool is empty exactly when the alloc's
+       stub and the frames' bytes are in. */
+    {
+        const unsigned stock = 1000u, none = 0u;
+#ifndef TAGPU_LIMITS_STOCK
+        const unsigned ours = pevt_pool_none() ? none : (unsigned)TAGPU_LIM_SFXPOOL;
+        lim_add(0x00471C83u, 4, (const unsigned char*)&stock, (const unsigned char*)&ours,
+                "particle pool");
+#else
+        if (pevt_pool_none())
+            lim_add(0x00471C83u, 4, (const unsigned char*)&stock, (const unsigned char*)&none,
+                    "particle pool");
+#endif
+    }
+    /* the alloc: first whether the pool is asked at all (pevt_pre: a call drawn from events is not,
+       and answers NULL), then the engine's own body on the engine's arguments, then the count. Its
+       registers on return are the body's (popad); on the skip path the entry's with eax 0, which
+       differs from stock's full pool in edx alone (stock leaves [ecx+0x20] there): every emitter
+       the skip path serves overwrites edx at once with the answer (`mov edx,eax` at 0x47212B,
+       0x47225B, 0x47245A, 0x47255A, 0x471FFA, 0x47235A and the five smoke returns) but the pieces'
+       fire, which takes it into esi (0x472B7F) and on NULL reaches its epilogue 0x472C43 without
+       reading edx */
+    p = a;
+    *p++ = 0x60;                                                /* pushad                   */
+    *p++ = 0x54;                                                /* push esp: the registers  */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)pevt_pre); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;                      /* add esp,4                */
+    *p++ = 0x85; *p++ = 0xC0;                                   /* test eax,eax             */
+    *p++ = 0x61;                                                /* popad: the flags kept    */
+    *p++ = 0x75; skip = p++;                                    /* jnz skip                 */
+    *p++ = 0x51;                                                /* push ecx: the pool       */
+    *p++ = 0xFF; *p++ = 0x74; *p++ = 0x24; *p++ = 0x08;         /* push [esp+8]: its size   */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)(a + 72)); p += 4;
+    *p++ = 0x59;                                                /* pop ecx                  */
+    *p++ = 0x60;                                                /* pushad                   */
+    *p++ = 0x50;                                                /* push eax: the object     */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)prand_alloc); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;                      /* add esp,4                */
+    *p++ = 0x61;                                                /* popad                    */
+    *p++ = 0xC2; *p++ = 0x04; *p++ = 0x00;                      /* ret 4                    */
+    *skip = (unsigned char)(p - (skip + 1));
+    *p++ = 0x60;                                                /* skip: pushad             */
+    *p++ = 0x6A; *p++ = 0x00;                                   /* push 0: no object        */
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)prand_alloc); p += 4;
+    *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;                      /* add esp,4                */
+    *p++ = 0x61;                                                /* popad                    */
+    *p++ = 0x33; *p++ = 0xC0;                                   /* xor eax,eax              */
+    *p++ = 0xC2; *p++ = 0x04; *p++ = 0x00;                      /* ret 4                    */
+    p = a + 72;                                                 /* the body: stolen bytes   */
+    memcpy(p, alloc, sizeof alloc); p += sizeof alloc;
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x00470EB7);
+    lim_branch(0x00470EB0, sizeof alloc, alloc, 0xE9, (unsigned int)(size_t)a,
+               "particles: the pool's alloc counts the emission");
+    p = l;
+    *p++ = 0x60;
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)prand_level_begin); p += 4;
+    *p++ = 0x61;
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x00471D90);
+    lim_branch(0x004918B1, sizeof layers, layers, 0xE8, (unsigned int)(size_t)l,
+               "particles: the level's seed, before the map's features");
+    for (i = 0; i < 20; i++) {
+        unsigned char call[5];
+        unsigned int rel = 0x004E4870u - (draws[i].va + 5u);    /* call 0x4E4870, the CRT's rand */
+        unsigned int code = draws[i].code;
+        unsigned char* s = fix_code(24);
+        if (!s) {
+            lim_no_stub();
+            return FIX_TABLE;
+        }
+        p = s;
+        *p++ = 0x60;                                            /* pushad                   */
+        *p++ = 0x54;                                            /* push esp: the registers  */
+        *p++ = 0x68; memcpy(p, &code, 4); p += 4;               /* push code                */
+        *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)prand_site); p += 4;
+        *p++ = 0x83; *p++ = 0xC4; *p++ = 0x08;                  /* add esp,8                */
+        *p++ = 0x61;                                            /* popad: eax the value     */
+        *p++ = 0xC3;
+        call[0] = 0xE8;
+        memcpy(call + 1, &rel, 4);
+        lim_branch(draws[i].va, sizeof call, call, 0xE8, (unsigned int)(size_t)s,
+                   "particles: a draw by their own rule");
+    }
+    return FIX_TABLE;
+}
+
+/* TWO PARTICLE INITS THAT DIVIDE BY ZERO [DISASSEMBLED].
+   - The teleport flare's init 0x4736E0 takes steps = the int16 high word of (len << 16) / 0x50000,
+     len the 16.16 distance's _ftol'd length, and divides each axis by it (0x473788: `movsx ecx,
+     word [esp+0x1A]; cdq; idiv ecx`, then 0x473799, 0x4737A2): a teleport shorter than 5 world
+     units faults.
+   - The wake's init 0x474760 divides 2^32 by the sign-extended low dword of len * 2 (0x47480A:
+     `cdq; push edx; push eax; push 1; push 0; call _alldiv 0x4E4440`): two equal points fault, as
+     bubbles emitted exactly at sea level are (EMIT_SFX 0x103 passes the point and the same point
+     at sea level, 0x481102).
+   THE FIX tests the divisor first. Zero ends the init where it ends anyway, at its epilogue (the
+   flare's pops at 0x4737AE, `ret 0xC`; the wake's at 0x474875, `ret 0x14`), the stack and the x87
+   stack there as at the test: every call between is callee-cleaned or takes registers (both: 0x471D70
+   `ret 4` and _ftol 0x4E43A0, which pops the x87 top; the flare: _allshl 0x4E44F0 and _alldiv
+   0x4E4440 `ret 0x10`; the wake: _allmul 0x4E4400 `ret 0x10` and _allshr 0x4E43D0) and the three
+   `fstp` have emptied the x87 stack. The init then
+   makes no spawn, so the object holds no particle, and the walk destroys it as empty before it
+   updates it (slot 3 first: particle_walk). Nothing else changes: a non-zero divisor runs stock's
+   instructions.
+   CLASS: local. Without it the engine faults on such an emission. */
+static int fix_particle_divides(void)
+{
+    FIXSITE site[2] = {
+        { 0x00473788, 8, { 0x0F, 0xBF, 0x4C, 0x24, 0x1A, 0x99, 0xF7, 0xF9 }, { 0 } },
+        { 0x0047480A, 12, { 0x99, 0x52, 0x50, 0x6A, 0x01, 0x6A, 0x00,
+                            0xE8, 0x2A, 0xFC, 0x06, 0x00 }, { 0 } },   /* ... call 0x4E4440 */
+    };
+    unsigned char *f, *w, *p;
+    if (!fix_match(site, 2)) return FIX_BYTES;
+    if (!(f = fix_code(24)) || !(w = fix_code(32))) return FIX_STUB;
+    p = f;
+    memcpy(p, site[0].was, 5); p += 5;                          /* movsx ecx,word [esp+0x1A] */
+    *p++ = 0x85; *p++ = 0xC9;                                   /* test ecx,ecx             */
+    *p++ = 0x74; *p++ = 0x08;                                   /* jz none                  */
+    *p++ = 0x99; *p++ = 0xF7; *p++ = 0xF9;                      /* cdq; idiv ecx            */
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x00473790); p += 4;
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x004737AE);               /* none: the epilogue       */
+    p = w;
+    *p++ = 0x85; *p++ = 0xC0;                                   /* test eax,eax             */
+    *p++ = 0x74; *p++ = 0x11;                                   /* jz none                  */
+    memcpy(p, site[1].was, 7); p += 7;                          /* cdq; push edx; push eax;
+                                                                   push 1; push 0          */
+    *p++ = 0xE8; tagpu_detour_rel(p, 0x004E4440); p += 4;       /* call _alldiv             */
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x00474816); p += 4;
+    *p++ = 0xE9; tagpu_detour_rel(p, 0x00474875);               /* none: the epilogue       */
+    fix_branch(&site[0], 0xE9, f);
+    fix_branch(&site[1], 0xE9, w);
+    return fix_write(site, 2);
+}
+
 SIM_FEATURE(yardmap, SIM_PUPPET_RUNS, "battle");
 
 /* A YARDMAP PARSED PAST ITS STRING [DISASSEMBLED]. For a def whose BMcode is 0 ([def+0x22F],
@@ -11434,9 +13990,15 @@ SIM_FEATURE(queued_site, SIM_PUPPET_RUNS, "battle");
    not looked at, nor are units that are not alive (+0x110 bit 28) or are excluded (bit 14): the
    engine's own marker driver's set.
 
-   THE INVARIANT: this only ever turns a yes into a no, so it cannot order what stock refuses, and
-   it changes what the cursor shows, never what a peer simulates -- CLASS: local. The AI's calls
-   of the site test (0x40A4CD) and orders that do not come from the cursor are stock's.
+   THE INVARIANT: the queue's test only ever turns a yes into a no, so it cannot order what stock
+   refuses, and it changes what the cursor shows, never what a peer simulates -- CLASS: local. The
+   AI's calls of the site test (0x40A4CD) and orders that do not come from the cursor are stock's.
+
+   THE YES IT IS GIVEN is build scatter's, not stock's alone (tagpu_scatter.h, THE CURSOR'S SITE
+   TEST): a site stock refuses only for units of the placing player that the builder's arrival
+   would move off it is accepted, and the queue's test is then asked of it as of any other. The
+   cursor's own call, the one that returns to 0x4198CB, tells the frame packet whether its answer
+   was such a site, for the square's colour.
    Every read is bounded first: the units against the array's own slots (player_units), each
    def index against UNITINFOCount (unit_def, qs_def), a node's type byte against the
    descriptor array's length, a yardmap only for a def the parser gave one (BMcode +0x22F = 0,
@@ -11537,9 +14099,11 @@ static int qs_taken(const unsigned char* m, const unsigned char* def, unsigned c
 
 static unsigned __stdcall build_site_test(const void* def, unsigned cell, unsigned zero, void* player)
 {
-    unsigned ok = ((site_test_fn)0x0047D2E0)(def, cell, zero, player);
+    int moves = 0;
+    unsigned ok = tagpu_scatter_site_test(def, cell, zero, player, &moves);
     const unsigned char* m = *(const unsigned char* const*)0x00511DE8;
-    if ((ok & 1) && m && qs_taken(m, (const unsigned char*)def, cell)) return 0;
+    if ((ok & 1) && m && qs_taken(m, (const unsigned char*)def, cell)) ok = 0;
+    if (__builtin_return_address(0) == (void*)0x004198CBu) tagpu_scatter_cursor_set(moves && (ok & 1));
     return ok;
 }
 
@@ -11564,6 +14128,14 @@ static void patch_loader_defects(void)
     int qsit = fix_queued_site();
     int seed = fix_test_seeds();
     int mstr = fix_meteor_stream();
+    int prnd = fix_particle_rand();
+    int pdiv = fix_particle_divides();
+    tagpu_logf("enginefix: the particles draw by their own rule, not the CRT's rand (0x470EB0 "
+               "0x4918B1 and twenty draws 0x424345..0x475679) %s; a flare or a wake whose divisor "
+               "is zero makes no particle (0x473788 0x47480A) %s. Counters: this level's values "
+               "drawn by the rule, emissions and objects outside the pool at 0x%08X 0x%08X 0x%08X",
+               fix_state(prnd), fix_state(pdiv), (unsigned int)(size_t)&s_prand.draws,
+               (unsigned int)(size_t)&s_prand.emissions, (unsigned int)(size_t)&s_prand.outside);
     tagpu_logf("enginefix: a harness's levels start from fixed random states (0x49719D "
                "0x4971AE 0x4982CA) %s; this launch %s", fix_state(seed),
                s_testSeeds ? "has tagpu_seeds.on: fixed seeds" : "keeps stock's seeds");
@@ -11662,10 +14234,70 @@ static void patch_sight_cap(void)
                    "(0x481505 0x483D88 0x48292C) %s", s_sightCap, fix_state(r));
 }
 
+SIM_FEATURE(duel_lever, SIM_PUPPET_RUNS, "battle");
+
+/* THE DUEL LEVER, A TEST LEVER: `tagpu_impai_duel.on`, in a test launch only (tagpu_regstore_active),
+   holds off the network game's end for want of a human, so that two builds of ImpAI play a network
+   game with no human on the map and the harness ends it (tools/impai/codeduel.py --no-humans;
+   research/notes/modules/duel-lever.md). The players' game never runs it: with no lever, or outside
+   a test launch, nothing is written at the site.
+   THE SITE (DISASSEMBLED; engine/network.md, *The network game's end test*). After its loop over the
+   ten records the players phase 0x464F80 tests, on every call:
+       004655C0  call 0x435100                   GameingState's mode
+       004655C5  cmp eax,3 / jne 0x46563B        a network game
+       004655CA  mov ecx,[0x511DE8]
+       004655D0  cmp dword [ecx+0x37EF6],2       ActiveCommanderDeath
+       004655D7  je  0x46563B                    not Deathmatch
+       004655D9  call 0x457CB0                   the humans still in the game
+       004655DE  test eax,eax
+       004655E0  jne 0x46563B                    75 59: some, so return
+       004655E2  ...                             none: the countdown main+0x39239, then stop and lost
+   0x457CB0 never counts a computer seat, so stock ends the level once no human holds a unit. The
+   lever writes the jne's opcode, 75 -> EB: the branch to the phase's return is always taken, and
+   0x4655E2..0x46563A, which no jump from outside enters, never runs. The count's other call,
+   0x4657E8 (whether a player who is out sees the watch notice), keeps its answer.
+   WHY IT CANNOT RUN HALF-WRITTEN: one byte is written, the opcode of a two-byte instruction whose
+   displacement stays, so at every moment the site holds a whole `jne 0x46563B` or a whole
+   `jmp 0x46563B`; and it is written from DllMain, before TotalA.exe's entry point (THE FAIL-CLOSED
+   SITE TABLE, above), when no thread runs the players phase.
+   The whole test, 0x4655C5..0x4655E1, is byte-matched first: on any other bytes nothing is written,
+   the line says so, and the game plays as that exe ships it. */
+#define VA_DUEL_TEST 0x004655C5u
+#define VA_DUEL_JNE  0x004655E0u
+
+static void patch_duel_lever(void)
+{
+    static const unsigned char test[29] = {
+        0x83, 0xF8, 0x03, 0x75, 0x71, 0x8B, 0x0D, 0xE8, 0x1D, 0x51, 0x00, 0x83, 0xB9, 0xF6, 0x7E,
+        0x03, 0x00, 0x02, 0x74, 0x62, 0xE8, 0xD2, 0x26, 0xFF, 0xFF, 0x85, 0xC0, 0x75, 0x59 };
+    static const unsigned char jmp = 0xEB;
+
+    if (!tagpu_sim_lever("tagpu_impai_duel.on")) return;
+    if (!tagpu_regstore_active()) {
+        plog("duel: tagpu_impai_duel.on refused: not a test launch (tagpu_regstore.h)");
+        return;
+    }
+    if (memcmp((const void*)(size_t)VA_DUEL_TEST, test, sizeof test) != 0) {
+        plog("duel: tagpu_impai_duel.on NOT installed: 0x4655C5..0x4655E1 does not hold the retail "
+             "exe's network end test; the game ends as this exe ends it");
+        return;
+    }
+    if (!tagpu_detour_write(VA_DUEL_JNE, &jmp, 1)) {
+        plog("duel: tagpu_impai_duel.on NOT installed: 0x4655E0 could not be written");
+        return;
+    }
+    plog("duel: TEST LEVER tagpu_impai_duel.on -- installed: a network game no longer ends for want "
+         "of a human (0x4655E0 jne -> jmp)");
+}
+
 SIM_FEATURE(apply_patches, SIM_PUPPET_RUNS, "battle");
+
+static void rot_install(void);
+static void hyp_install(void);
 
 void tagpu_apply_patches(void)
 {
+
     /* Skip the startup "installed version of Microsoft DirectX may not function
        properly with Total Annihilation" warning dialog. TA's version check at
        0x004B5070 returns 0 under wine/modern DirectX, so the branch at 0x004266A7
@@ -11805,6 +14437,11 @@ void tagpu_apply_patches(void)
     patch_engine_defects();
     patch_loader_defects();
     patch_sight_cap();
+    patch_duel_lever();
+    /* After the engine fixes: repose_trig byte-matches stock's 0x4B7173 before it writes, and the
+       rotation's jmp would make it skip itself. */
+    rot_install();
+    hyp_install();
 }
 
 SIM_FEATURE(limits_pools, SIM_PUPPET_RUNS, "battle");
@@ -12344,9 +14981,50 @@ static unsigned __cdecl cob_reloaded_model_check(unsigned* regs)
     return 0x0042D29Fu;
 }
 
+/* THE BLOCK (research/notes/cob-speed-plan.md, L4). A unit's COB object is a block sized by its
+   program, 64-aligned, from the engine's MEM_Alloc 0x4B4F10 as the engine's object was:
+     +0x00 the engine's header line: the vtable, the rate +0x04, the script +0x08, its checksum
+           +0x0C, the statics +0x10 and animation +0x14 pointers, "something is animating" +0x18
+     +0x1C the running count, +0x20 the model pointer -- the offsets the guard's count and model
+           sites take (cob_runtime_sites), at every engine site that reads them
+     +0x24 CobTail: `bound`, then the VM, whose schedule, fault, object and latch words come first,
+           so a turn with nothing due (tagpu_cobvm_rest) reads this one line of the block
+     then the ten record headers packed, then ten stacks of the program's proven depth.
+   The engine reads the object through those header words and pointers only, and writes its
+   records only in the constructor 0x4B0610 (the engine map, cob), whose record loop the block's
+   constructor replaces; the destructor 0x485E30's free at 0x485E40 is the block's, through
+   MEM_Free 0x4B4F20. All of it is memory of the engine's allocator, which the object's life
+   bounds (from 0x485D40 to the unit destructor's delete at 0x486D8A). Statics and
+   animation stay the engine's allocations (0x4B0720, freed by 0x4B06F0). With the oracle armed
+   (tagpu_cobverify.on) every object keeps the engine's layout, which its interpreter needs. */
+#define COB_BLOCK_COUNT 0x1Cu
+#define COB_BLOCK_MODEL 0x20u
+#define COB_BLOCK_TAIL  0x24u
+static int s_cobBlock;
+SIM_VAR(s_cobBlock, SIM_INSTALL);
+static unsigned s_cobModelOff = TAGPU_COB_MODEL_OFFSET;
+SIM_VAR(s_cobModelOff, SIM_INSTALL);
+static unsigned s_cobCountOff = TAGPU_COB_COUNT_OFFSET;
+SIM_VAR(s_cobCountOff, SIM_INSTALL);
+static unsigned s_cobTailOff = TAGPU_COB_OBJECT_BYTES;
+SIM_VAR(s_cobTailOff, SIM_INSTALL);
+#define COB_MODEL(cob) (*(unsigned char**)(void*)((cob) + s_cobModelOff))
+
+/* the layout every object of this session has, chosen before the first site that reads it */
+static void cob_layout_choose(void)
+{
+    s_cobBlock = !tagpu_sim_lever("tagpu_cobverify.on");
+    if (!s_cobBlock) return;
+    s_cobModelOff = COB_BLOCK_MODEL;
+    s_cobCountOff = COB_BLOCK_COUNT;
+    s_cobTailOff = COB_BLOCK_TAIL;
+}
+
+unsigned tagpu_cob_model_offset(void) { return s_cobModelOff; }
+
 static void cob_model_bound(char* cob, const CobFile* f)
 {
-    const unsigned* model = *(const unsigned**)(cob + TAGPU_COB_MODEL_OFFSET);
+    const unsigned* model = (const unsigned*)(void*)COB_MODEL(cob);
     /* The unit owns its posed model until after COB destruction (0x486D8A,
        then 0x486D9E). Interpreter and save callbacks run on that owning thread. */
     if (!model || f->program->model_pieces > model[0])
@@ -12483,6 +15161,39 @@ typedef int (__attribute__((thiscall)) *CobAxisGet)(char*, unsigned, unsigned);
 typedef void (__attribute__((thiscall)) *CobPieceSet)(char*, unsigned, int);
 typedef void (__attribute__((thiscall)) *CobAxisSet)(char*, unsigned, unsigned, int);
 
+/* The game host's state after Impure's COB object (THE GAME'S COB INTERPRETER, below). */
+typedef struct CobTail {
+    int         bound;
+    TAGPU_COBVM vm;
+    const char* name;
+    uint32_t    words;      /* a record's stack in the block: the program's depth */
+    int32_t*    side;       /* stacks of TAGPU_COB_WORDS for a loaded record the proof does not cover */
+} CobTail;
+#define COB_TAIL(cob) ((CobTail*)(void*)((cob) + s_cobTailOff))
+#define COB_GAME_BYTES (TAGPU_COB_OBJECT_BYTES + (unsigned)sizeof(CobTail))
+#define COB_BLOCK_HEADS ((COB_BLOCK_TAIL + (unsigned)sizeof(CobTail) + 3u) & ~3u)
+#define COB_BLOCK_BYTES(words) \
+    (COB_BLOCK_HEADS + TAGPU_COB_THREADS * ((unsigned)sizeof(TagpuCobHead) + 4u * (words)))
+typedef char cob_tail_aligned[(TAGPU_COB_OBJECT_BYTES % 4u == 0) ? 1 : -1];
+typedef char cob_block_line[(COB_BLOCK_TAIL + offsetof(CobTail, vm) + offsetof(TAGPU_COBVM, pend) +
+                             sizeof(int) <= 64u) ? 1 : -1];
+/* tools/cob_legacy_save_probe.py finds a block's records through its VM at +0x28: the object
+   pointer at +0x38, which names the block itself, then the headers, stacks, strides and words */
+typedef char cob_block_probe[(COB_BLOCK_TAIL + offsetof(CobTail, vm) == 0x28u &&
+                              offsetof(TAGPU_COBVM, object) == 0x10u && offsetof(TAGPU_COBVM, heads) == 0x40u &&
+                              offsetof(TAGPU_COBVM, stacks) == 0x44u && offsetof(TAGPU_COBVM, head_stride) == 0x4Cu &&
+                              offsetof(TAGPU_COBVM, stack_stride) == 0x50u &&
+                              offsetof(TAGPU_COBVM, words) == 0x54u) ? 1 : -1];
+static void cob_game_loaded(char* cob);
+static void cob_game_settle(char* cob);
+static void cob_records_get(char* cob, TagpuCobRecord* out);
+static void cob_records_put(char* cob, const CobFile* f, const TagpuCobRecord* in, unsigned busy);
+static void cob_game_sites(void);
+/* the oracle's (THE ORACLE, below): armed, and cob_get's verified half */
+static int s_cvOn;
+SIM_VAR(s_cvOn, SIM_INSTALL);
+static int cv_get(char* cob, int key, int a, int b, int c, int d, int32_t* value);
+
 static CobFile* cob_owned_file(char* cob)
 {
     CobFile* f;
@@ -12522,8 +15233,11 @@ static int __attribute__((thiscall)) cob_save(char* cob, void* stream)
     unsigned i, axis;
     void** vtable = *(void***)cob;
     char reason[256];
+    TagpuCobRecord records[TAGPU_COB_THREADS];
+    cob_game_settle(cob);                   /* the sleeps the skipped turns owe, taken off first */
     if (!data) cob_fault(f->name, 0, "saved script allocation failed");
-    if (!tagpu_cob_save_records(program, *(unsigned*)(cob + 12), cob_record(cob, 0),
+    cob_records_get(cob, records);
+    if (!tagpu_cob_save_records(program, *(unsigned*)(cob + 12), records,
                                 data, TAGPU_COB_SAVE_BYTES, reason, sizeof reason))
         cob_fault(f->name, 0, reason);
     if (statics) memcpy(data + TAGPU_COB_SAVE_BYTES, *(void**)(cob + 16), statics);
@@ -12575,8 +15289,7 @@ static int __attribute__((thiscall)) cob_load(char* cob, void* stream)
         for (axis = 0; axis < 3; ++axis)
             if (pieces[i * 27u + 24u + axis] > 1u)
                 cob_fault(f->name, 0, "saved piece flag is not boolean");
-    memcpy(cob_record(cob, 0), records, sizeof records);
-    *(unsigned*)(cob + TAGPU_COB_COUNT_OFFSET) = busy;
+    cob_records_put(cob, f, records, busy);
     if (statics) memcpy(*(void**)(cob + 16), data + records_size, statics);
     /* The constructor zeroes every animation row (0x4B0783..0x4B0791).
        Leave excess declarations inert, including when importing a native save
@@ -12596,6 +15309,7 @@ static int __attribute__((thiscall)) cob_load(char* cob, void* stream)
     }
     *(unsigned*)(cob + 24) = 1;
     tagpu_sim_scratch_free(data);
+    cob_game_loaded(cob);
     return 1;
 }
 
@@ -12646,11 +15360,11 @@ static void cob_runtime_sites(void)
     unsigned char* original;
     const unsigned char native_slots = 8, expanded_slots = TAGPU_COB_THREADS;
     InitializeCriticalSection(&s_cobLock);
-    lim_dword(0x00485D74u, 0x544, TAGPU_COB_OBJECT_BYTES, "COB object allocation");
+    lim_dword(0x00485D74u, 0x544, COB_GAME_BYTES, "COB object allocation, the game host's tail included");
     for (i = 0; i < sizeof model / sizeof *model; ++i)
-        lim_dword(model[i], 0x540, TAGPU_COB_MODEL_OFFSET, "COB model field");
+        lim_dword(model[i], 0x540, s_cobModelOff, "COB model field");
     for (i = 0; i < sizeof count / sizeof *count; ++i)
-        lim_dword(count[i], 0x53C, TAGPU_COB_COUNT_OFFSET, "COB active-thread count");
+        lim_dword(count[i], 0x53C, s_cobCountOff, "COB active-thread count");
     for (i = 0; i < sizeof stride / sizeof *stride; ++i)
         lim_dword(stride[i], 0xA4, TAGPU_COB_RECORD_BYTES, "COB record iteration stride");
     for (i = 0; i < sizeof slots_dword / sizeof *slots_dword; ++i)
@@ -12690,6 +15404,7 @@ static void cob_runtime_sites(void)
                    (unsigned)(size_t)cob_piece_center, "COB bounded SweetSpot piece");
     }
     lim_branch(0x00496A4Fu, sizeof chat_frame, chat_frame, 0xE8, (unsigned)(size_t)cob_chat_frame, "COB entry diagnostics");
+    cob_game_sites();
 }
 
 /* Interpreter callbacks run on the game thread in play, and on the loader thread
@@ -12722,7 +15437,7 @@ static char* cob_live_unit(char* ta, int id)
 
 static char* cob_caller(char* ta, char* cob)
 {
-    char* model = *(char**)(cob + TAGPU_COB_MODEL_OFFSET);
+    char* model = (char*)COB_MODEL(cob);
     char* unit;
     char* base;
     uintptr_t delta;
@@ -12775,23 +15490,29 @@ static int cob_world_local(void* ctx, uint32_t owner)
     return kind == 1 || kind == 2;
 }
 
+static void cob_world_fill(char* cob, CobGetCtx* ctx, TagpuCobWorld* w)
+{
+    const unsigned* file = *(const unsigned**)(cob + 8);
+    const unsigned* model = (const unsigned*)(void*)COB_MODEL(cob);
+    ctx->ta = *(char**)0x00511DE8u;
+    ctx->cob = cob;
+    w->ctx = ctx;
+    w->slots = ctx->ta ? *(const unsigned short*)(ctx->ta + 0x14351) : 0;
+    w->script_pieces = file ? file[2] : 0;
+    w->model_pieces = model ? model[0] : 0;
+    w->unit = cob_world_unit;
+    w->caller = cob_world_caller;
+    w->allied = cob_world_allied;
+    w->local = cob_world_local;
+}
+
 static int __attribute__((thiscall)) cob_get(char* cob, int key, int a, int b, int c, int d)
 {
     CobGetCtx ctx;
     TagpuCobWorld w;
-    const unsigned* file = *(const unsigned**)(cob + 8);
-    const unsigned* model = *(const unsigned**)(cob + TAGPU_COB_MODEL_OFFSET);
     int32_t value;
-    ctx.ta = *(char**)0x00511DE8u;
-    ctx.cob = cob;
-    w.ctx = &ctx;
-    w.slots = ctx.ta ? *(const unsigned short*)(ctx.ta + 0x14351) : 0;
-    w.script_pieces = file ? file[2] : 0;
-    w.model_pieces = model ? model[0] : 0;
-    w.unit = cob_world_unit;
-    w.caller = cob_world_caller;
-    w.allied = cob_world_allied;
-    w.local = cob_world_local;
+    if (cv_get(cob, key, a, b, c, d, &value)) return value;
+    cob_world_fill(cob, &ctx, &w);
     if (tagpu_cob_getter(&w, key, a, &value)) return value;
     return s_cobNativeGet(cob, key, a, b, c, d);
 }
@@ -12803,7 +15524,7 @@ static void cob_get_sites(void)
     if (!original) return;
     memcpy(original, entry, sizeof entry);
     {
-        unsigned model_offset = TAGPU_COB_MODEL_OFFSET;
+        unsigned model_offset = s_cobModelOff;
         memcpy(original + 2, &model_offset, sizeof model_offset);
     }
     original[sizeof entry] = 0xE9;
@@ -12811,6 +15532,1250 @@ static void cob_get_sites(void)
     s_cobNativeGet = (CobNativeGet)(void*)original;
     lim_branch(0x00480770u, sizeof entry, entry, 0xE9,
                (unsigned int)(size_t)&cob_get, "COB bounded unit getters");
+}
+
+SIM_FEATURE(cob_game, SIM_PUPPET_RUNS, "slice-walkers battle tenseat codec-decline cob-getters resource-core-upgrade stock-resource-mex contest-waves teleport transport-turn");
+
+/* THE GAME'S COB INTERPRETER (research/notes/cob-speed-plan.md, L2). The entries 0x4B0940 (start by
+   name), 0x4B0B00 (start by index), 0x4B0C40 (the query) and 0x4B0D60 (DoScriptsNow) jump here, and
+   tagpu_cobvm.c runs the unit's own COB object under IMPURE's rules: the records and the count where
+   the object's layout keeps them (THE BLOCK, above, or the guarded engine's with the oracle armed),
+   the flag at +0x18, the statics at *(cob+0x10), the animation at *(cob+0x14), the posed model at
+   the layout's model offset. 0x4B0A70 and 0x4B0BC0 stay the engine's:
+   they find the name themselves and call 0x4B0B00 and 0x4B0C40 (0x4B0AEE, 0x4B0C2F). The runner
+   0x4B0DA0, the stepper 0x4B1C00 and the allocator 0x4B08C0 are no longer reached, nor the guard's
+   stubs inside them.
+   EVERY EFFECT GOES THROUGH THE ENGINE'S OWN FUNCTION, called through the object's vtable as the
+   stepper calls it (0x4B12D8, 0x4B1B3A, 0x4B1B8D, 0x4B1BB4, 0x4B1BD2, with the operands in the same
+   order), so its side effects are the engine's by construction: SET's +0xBA bit and its state setter
+   0x48B090, which starts scripts on this object run-later -- the core advances a SET's pc after the
+   commit, as the engine does at 0x4B1BD5 -- the puppet gates, the COB_WRITES keys, the transport
+   messages, the sight-tested emits, EXPLODE's draws. GET's stock half is 0x480770's trampoline after
+   the core's own tagpu_cob_getter, which is cob_get's rule; RAND is 0x4B6C30(hi - lo + 1), called for
+   every draw as 0x4B15E0 calls it; a completion is its object's slot 0 (0x4B19E5, 0x4B0B1D).
+   WHAT ONLY THE ENGINE'S INTERPRETER MADE, the host makes: the allocator's counts (the core reports
+   every allocation it is asked for, and tagpu_rec_cob_alloc counts it with the key 0x4B08C0's sink
+   would have had: the START and CALL keys, else the return address of the entry's own allocator
+   call, 0x4B09A4, 0x4B0B0D, 0x4B0C4D); the slice markers' note of a start (tagpu_rec_cob_started, at
+   the entries whose bytes the recorder's observers held); cobtrace's lines, from the core's events.
+   THE TAIL. Each object carries the host's state (CobTail): its VM, bound at its first entry, and
+   its script's name -- in the block at +0x24, in the engine's layout after Impure's COB object, which
+   0x485D74 then sizes. The allocation at 0x485D78 is zeroed and the setup 0x485D40 is the object's
+   only maker (0x485D88 is the constructor's only caller, DISASSEMBLED), so a tail starts unbound by
+   construction; a block's only other memory is a loaded save's stacks (cob_records_put).
+   THREADS. An entry runs on the thread the engine calls it on: the game thread in play, the loader
+   for the Create of a level's units (0x485DE6). An object is the one unit's, entered by one thread at
+   a time, and the core keeps no state outside it. */
+
+/* MEM_Alloc 0x4B4F10(size), cdecl (`add esp,4` at 0x485D7F), zeroed. While the heap answers NULL,
+   0x4D83C0 calls the new handler at [0x5289BC] and asks again (0x4D8409..0x4D841F): with the
+   engine's 0x49E700 installed it never returns NULL, and without one a NULL is a fault here, since
+   the setup's NULL test at 0x485D82 skips only the constructor and 0x4B0720 then writes through it. */
+static void* cob_engine_alloc(unsigned size)
+{
+    void* p = ((void* (__cdecl*)(unsigned))0x004B4F10u)(size);
+    if (!p) cob_fault("unknown", 0, "COB object allocation failed");
+    memset(p, 0, size);
+    return p;
+}
+
+static void cob_engine_free(void* p)
+{
+    if (p) ((void (__cdecl*)(void*))0x004B4F20u)(p);
+}
+
+/* 0x485D78's call with the oracle armed: the engine's object, zeroed for the host's tail */
+static void* __cdecl cob_object_alloc(unsigned size)
+{
+    return cob_engine_alloc(size);
+}
+
+/* The block of the unit 0x485D40 makes (esi there, 0x485D48; the stub below passes it), sized by
+   its script's program -- the file 0x485D64 found, its program validated at the script's load --
+   64-aligned, zeroed, the engine allocation's pointer kept in the four bytes before it. A script
+   with no program gets stacks of TAGPU_COB_WORDS; its first entry faults as before
+   (cob_owned_file). */
+static void* __cdecl cob_block_alloc(unsigned size, const char* unit)
+{
+    const char* def;
+    void* script;
+    CobFile* f = NULL;
+    unsigned words, bytes;
+    unsigned char *raw, *p;
+    if (!s_cobBlock) return cob_object_alloc(size);
+    def = *(const char* const*)(unit + 0x92);
+    script = def ? *(void* const*)(def + 0x18E) : NULL;
+    if (script) {
+        EnterCriticalSection(&s_cobLock);
+        f = cob_find(script);
+        LeaveCriticalSection(&s_cobLock);
+    }
+    words = f ? f->program->depth : TAGPU_COB_WORDS;
+    bytes = COB_BLOCK_BYTES(words);
+    raw = (unsigned char*)cob_engine_alloc(bytes + 68u);
+    p = (unsigned char*)(((uintptr_t)raw + 4u + 63u) & ~(uintptr_t)63u);
+    memcpy(p - 4, &raw, sizeof raw);
+    COB_TAIL((char*)p)->words = words;
+    return p;
+}
+
+/* 0x4B0610 for the block: what it writes but the record loop (0x4B061A..0x4B0641), whose status
+   words at the guard's 0x224 stride would land in the block's tail and headers and past its end,
+   into a block already zero. Returns the object, as it does. */
+static char* __attribute__((thiscall)) cob_block_construct(char* cob)
+{
+    *(uint32_t*)(void*)cob = 0x004FDB00u;          /* the base vtable; 0x485D8D writes 0x4FD698 */
+    *(uint32_t*)(void*)(cob + 0x08) = 0;
+    *(uint32_t*)(void*)(cob + 0x10) = 0;
+    *(uint32_t*)(void*)(cob + 0x14) = 0;
+    *(uint32_t*)(void*)(cob + COB_BLOCK_COUNT) = 0;
+    *(uint32_t*)(void*)(cob + 0x04) = ((uint32_t (*)(void))0x004B6330u)();   /* the sim rate */
+    return cob;
+}
+
+/* 0x485E40's call, the free of 0x4B4F20(object): the block's stacks of its own, then the block by
+   the engine allocation's pointer */
+static void __cdecl cob_block_free(char* cob)
+{
+    unsigned char* raw;
+    if (!cob) return;
+    cob_engine_free(COB_TAIL(cob)->side);
+    memcpy(&raw, cob - 4, sizeof raw);
+    cob_engine_free(raw);
+}
+
+/* One entry call: the host, its run, the getter world. */
+typedef struct CobCall {
+    char*            cob;
+    unsigned         key;
+    CobGetCtx        gctx;
+    TagpuCobWorld    world;
+    TAGPU_COBVM_HOST host;
+    TAGPU_COBVM_RUN  run;
+} CobCall;
+
+typedef int32_t (__attribute__((thiscall)) *CobVtCargo)(char*, int32_t);
+typedef int32_t (__attribute__((thiscall)) *CobVtCarrier)(char*);
+typedef void (__attribute__((thiscall)) *CobVt1)(char*, int32_t);
+typedef void (__attribute__((thiscall)) *CobVt2)(char*, int32_t, int32_t);
+typedef void (__attribute__((thiscall)) *CobVt3)(char*, int32_t, int32_t, int32_t);
+typedef void (__attribute__((thiscall)) *CobDone)(void*, int32_t);
+#define COB_VT(cob, off) ((*(void***)(cob))[(off) / 4u])
+
+static int32_t cg_get(void* c, int32_t id, int32_t a, int32_t b, int32_t cc, int32_t d)
+{
+    return s_cobNativeGet(((CobCall*)c)->cob, id, a, b, cc, d);
+}
+
+static int32_t cg_rand(void* c, int32_t n, int32_t lo)
+{
+    (void)c; (void)lo;
+    return ((int32_t (__stdcall*)(int32_t))0x004B6C30u)(n);
+}
+
+static int32_t cg_cargo(void* c, int32_t id)
+{
+    char* cob = ((CobCall*)c)->cob;
+    return ((CobVtCargo)COB_VT(cob, 0x48))(cob, id);
+}
+
+static int32_t cg_carrier(void* c)
+{
+    char* cob = ((CobCall*)c)->cob;
+    return ((CobVtCarrier)COB_VT(cob, 0x4C))(cob);
+}
+
+static int cg_alive(void* c, int32_t id)
+{
+    (void)c;
+    return cob_live_unit(*(char**)0x00511DE8u, id) != NULL;
+}
+
+static void cg_done(void* c, uint32_t cb, int32_t value)
+{
+    void* object = (void*)(uintptr_t)cb;
+    (void)c;
+    ((CobDone)(**(void***)object))(object, value);
+}
+
+static void cg_commit(void* c, const TAGPU_COBVM_EFFECT* e)
+{
+    char* cob = ((CobCall*)c)->cob;
+    switch (e->op) {
+    case 0x10082000u: ((CobVt2)COB_VT(cob, 0x40))(cob, e->v[0], e->v[1]); break;      /* SET id value */
+    case 0x1000F000u: ((CobVt2)COB_VT(cob, 0x30))(cob, e->piece, e->v[0]); break;     /* EMIT_SFX */
+    case 0x10071000u: ((CobVt2)COB_VT(cob, 0x34))(cob, e->piece, e->v[0]); break;     /* EXPLODE */
+    case 0x10083000u: ((CobVt3)COB_VT(cob, 0x38))(cob, e->v[0], e->v[1], e->v[2]); break; /* ATTACH */
+    case 0x10084000u: ((CobVt1)COB_VT(cob, 0x3C))(cob, e->v[0]); break;               /* DROP */
+    default: cob_fault(COB_TAIL(cob)->name, (unsigned)e->pc, "the COB VM committed an unknown effect");
+    }
+}
+
+static void cg_alloc(void* c, int script, char from)
+{
+    CobCall* k = (CobCall*)c;
+    tagpu_rec_cob_alloc(k->cob, script, from == TAGPU_COBVM_FROM_START ? 0x004B18C0u :
+                                        from == TAGPU_COBVM_FROM_CALL ? 0x004B192Du : k->key);
+}
+
+static void cg_trace(void* c, const TAGPU_COBVM_TRACE* t)
+{
+    tagpu_cobtrace_core(((CobCall*)c)->cob, t);
+}
+
+/* The object's VM, bound at its first entry: the program cob_owned_file validated (and bound to the
+   model at the script's load), the blocks 0x4B0720 and 0x480D40 made before Create ran (0x485DAC,
+   0x485DD2, then 0x485DE6). */
+static void cob_bind(char* cob, CobTail* t, const CobFile* f)
+{
+    char reason[160];
+    int ok;
+    if (!s_cobBlock)
+        ok = tagpu_cobvm_bind(&t->vm, f->program, TAGPU_COBVM_IMPURE, (unsigned char*)cob,
+                              *(int32_t**)(cob + 0x10), *(int32_t**)(cob + 0x14), COB_MODEL(cob),
+                              reason, sizeof reason);
+    else {
+        TAGPU_COBVM_LAYOUT l;
+        l.heads = (unsigned char*)cob + COB_BLOCK_HEADS;
+        l.head_stride = sizeof(TagpuCobHead);
+        if (t->side) {
+            l.stacks = t->side;
+            l.stack_stride = l.words = TAGPU_COB_WORDS;
+        } else {
+            l.stacks = (int32_t*)(void*)(l.heads + TAGPU_COB_THREADS * sizeof(TagpuCobHead));
+            l.stack_stride = l.words = t->words;
+        }
+        l.count = (uint32_t*)(void*)(cob + COB_BLOCK_COUNT);
+        ok = tagpu_cobvm_bind_layout(&t->vm, f->program, TAGPU_COBVM_IMPURE, (unsigned char*)cob, &l,
+                                     *(int32_t**)(cob + 0x10), *(int32_t**)(cob + 0x14), COB_MODEL(cob),
+                                     reason, sizeof reason);
+    }
+    if (!ok) cob_fault(f->name, 0, reason);
+    t->name = f->name;
+    t->bound = 1;
+}
+
+static TAGPU_COBVM* cg_vm(char* cob)
+{
+    CobTail* t = COB_TAIL(cob);
+    if (!t->bound) cob_bind(cob, t, cob_owned_file(cob));
+    return &t->vm;
+}
+
+/* The object's records in the save's form (TAGPU_COB_WORDS a stack): in the block, a stack's words
+   past the program's depth, which no record of it touches, are zero. */
+static void cob_records_get(char* cob, TagpuCobRecord* out)
+{
+    TAGPU_COBVM* vm;
+    unsigned s;
+    if (!s_cobBlock) {
+        memcpy(out, cob_record(cob, 0), TAGPU_COB_THREADS * sizeof *out);
+        return;
+    }
+    vm = cg_vm(cob);
+    memset(out, 0, TAGPU_COB_THREADS * sizeof *out);
+    for (s = 0; s < TAGPU_COB_THREADS; ++s) {
+        memcpy(&out[s], tagpu_cobvm_record(vm, s), sizeof(TagpuCobHead));
+        memcpy(out[s].stack, tagpu_cobvm_stack(vm, s), vm->words * sizeof(int32_t));
+    }
+}
+
+/* A saved game's records into the object. In the block a record the stack proof covers fits the
+   program's depth; one it does not cover gets stacks of TAGPU_COB_WORDS of the object's own, which
+   the block's free releases with it. */
+static void cob_records_put(char* cob, const CobFile* f, const TagpuCobRecord* in, unsigned busy)
+{
+    CobTail* t;
+    TAGPU_COBVM* vm;
+    unsigned s;
+    if (!s_cobBlock) {
+        memcpy(cob_record(cob, 0), in, TAGPU_COB_THREADS * sizeof *in);
+        *(unsigned*)(cob + TAGPU_COB_COUNT_OFFSET) = busy;
+        return;
+    }
+    t = COB_TAIL(cob);
+    for (s = 0; s < TAGPU_COB_THREADS && !t->side && t->words < TAGPU_COB_WORDS; ++s)
+        if (!tagpu_cob_record_proven(f->program, (const TagpuCobHead*)(const void*)&in[s])) {
+            t->side = (int32_t*)cob_engine_alloc(TAGPU_COB_THREADS * TAGPU_COB_WORDS * sizeof(int32_t));
+        }
+    cob_bind(cob, t, f);
+    vm = &t->vm;
+    for (s = 0; s < TAGPU_COB_THREADS; ++s) {
+        memcpy(tagpu_cobvm_record(vm, s), &in[s], sizeof(TagpuCobHead));
+        memcpy(tagpu_cobvm_stack(vm, s), in[s].stack, vm->words * sizeof(int32_t));
+    }
+    *vm->count = busy;
+}
+
+static void cg_call(CobCall* k, char* cob, unsigned key)
+{
+    char* ta = *(char**)0x00511DE8u;
+    memset(k, 0, sizeof *k);
+    k->cob = cob;
+    k->key = key;
+    cob_world_fill(cob, &k->gctx, &k->world);
+    k->host.ctx = k;
+    k->host.get = cg_get;
+    k->host.world = &k->world;
+    k->host.rand = cg_rand;
+    k->host.cargo = cg_cargo;
+    k->host.carrier = cg_carrier;
+    k->host.alive = cg_alive;
+    k->host.callback = cg_done;
+    k->host.commit = cg_commit;
+    k->host.alloc = cg_alloc;
+    if (tagpu_cobtrace_armed()) k->host.trace = cg_trace;
+    k->run.host = &k->host;
+    k->run.tick = ta ? *(const uint32_t*)(ta + 0x38A47) : 0xFFFFFFFFu;   /* cobtrace's tick(), -1 with no game */
+}
+
+static int cg_done_call(char* cob, CobCall* k, int r)
+{
+    if (r < 0) cob_fault(COB_TAIL(cob)->name, 0, k->run.reason);
+    return r;
+}
+
+SIM_FEATURE(cob_verify, SIM_PUPPET_INDEPENDENT, "cob-verify");
+
+/* THE ORACLE, `tagpu_cobverify.on` (research/notes/cob-speed-plan.md, L2). The engine's interpreter goes
+   on running the game: each entry above calls the engine's own through a trampoline of the five bytes
+   the swap took. Around each entry call on an object -- a turn, a start, a query -- the oracle copies
+   the object, its statics, its animation and its posed model, and logs, in order, what the engine's
+   interpreter asked outside the object and what it did there: each getter world's answer and each stock
+   getter's (cob_get, cv_get), each draw (the call at 0x4B15E0), each effect and each cargo or carrier
+   read (the vtable's slots 0x30..0x4C, sent through logging thunks), each completion (the RETURN handler
+   0x4B19D0; a refused 0x4B0B00's when that call returns), and each entry on the same object made inside
+   one of those, with its answer (the run-later starts SET's state setter 0x48B090 makes). Then the core
+   runs the same call on the copy over a host that answers from that log, each question checked against
+   the logged one, and the copy must equal the object: the rate, the flag, the records and the count,
+   the statics, the animation and the posed model. What an engine call out of the interpreter writes to
+   the posed model -- EXPLODE hides its piece (0x421639, in 0x421620, which 0x481140 calls at 0x48123C),
+   EMIT_SFX's repose 0x45AB10, when an axis of the unit's turn is 8 or more from the cached body turn
+   (0x45AB30..0x45AB5D), copies it into +0x18..+0x1C (0x45AB65) and sets the dirty flag +8 -- is the
+   engine's own, and the swap makes the same call: the oracle takes the model
+   bytes each such call changed with its entry, and the replay writes them into the copy where that entry
+   is answered. The first difference is logged with the unit, the call, the field and the kinds logged.
+   The oracle writes no engine memory but those seven vtable slots and the two sites, and decides
+   nothing.
+   WHAT IT DOES NOT SEE: ATTACH's and DROP's live-unit test (cob_live_unit) is asked again after the
+   engine's call, as the swap asks it; an entry made from inside a call on another object's entry is
+   verified on its own, not as part of the outer call; a refused start's completion is logged when the
+   start returns, after anything the completion itself did; an entry on a thread other than the one
+   whose call is in progress runs unverified, and is counted. */
+#define CV_DEPTH 8                  /* entry calls in progress, one inside another's effect */
+#define CV_LOG   1024               /* entries one call may log before it is not compared */
+#define CV_DELTA 4096               /* model words the engine's calls out of the interpreter may change, a call */
+enum { CV_FULL_LOG = 1, CV_FULL_MODEL, CV_FULL_STACK, CV_FULLS };
+enum { CV_GET = 'G', CV_UNIT = 'U', CV_CALLER = 'C', CV_ALLIED = 'A', CV_LOCAL = 'O', CV_RAND = 'R',
+       CV_EFFECT = 'E', CV_CARGO = 'Y', CV_CARRIER = 'Z', CV_DONE = 'B', CV_NESTED = 'N' };
+/* the summary's columns, the effects aside (by vtable slot) */
+static const char CV_KINDS[] = "GUCAORYZBN";
+typedef struct CvEntry {
+    char    kind;                   /* CV_* */
+    char    sub;                    /* E: the vtable offset; N: the entry, CvCall's kind */
+    int32_t a[5];                   /* the question's words; N: idx, cb, now, argc, the query's mask */
+    int32_t ret;                    /* the answer */
+    int32_t io[4], out[4];          /* N: the four words in, and the query's four words back */
+    TagpuCobUnitFacts facts;        /* U, C: the facts answered */
+    unsigned d0, nd;                /* G, E, Y, Z: the posed model's words the call changed, in the pool */
+} CvEntry;
+typedef struct CvCtx {
+    char*    cob;
+    int      in_host;               /* inside a call the interpreter made out of the object */
+    int      full;                  /* CV_FULL_*: the call is not compared */
+    unsigned n, at;                 /* entries logged; consumed by the replay */
+    unsigned nd;                    /* model words in the pool */
+    unsigned short doff[CV_DELTA];  /* a word's byte offset in the posed model */
+    uint32_t dval[CV_DELTA];        /* and what the engine's call left there */
+    char     why[240];              /* the replay's first disagreement */
+    CvEntry  log[CV_LOG];
+} CvCtx;
+/* the oracle's records: nothing in the simulation reads them */
+static struct {
+    CvCtx    ctx[CV_DEPTH];
+    int      depth;                 /* written only by the thread `owner` names */
+    volatile LONG owner;            /* the thread whose outermost call is in progress, or 0 */
+    volatile LONG foreign;          /* calls run unverified: another thread's, or no room */
+    unsigned calls, equal, different, full[CV_FULLS], reported, period;
+    unsigned seen[10];              /* the entries the equal calls carried, by kind (CV_KINDS) */
+    unsigned effects[8];            /* their effects by vtable slot, 0x30 to 0x4C */
+} s_cv;
+SIM_VAR(s_cv, SIM_PRIVATE);
+static void* s_cvVt[0x50 / 4];       /* the vtable's stock slots the thunks call */
+SIM_VAR(s_cvVt, SIM_INSTALL);
+static void* s_cvEntry[4];           /* the engine's entries: trampolines of the stolen bytes */
+SIM_VAR(s_cvEntry, SIM_INSTALL);
+
+/* one entry call: 'n' 0x4B0940, 'i' 0x4B0B00, 'q' 0x4B0C40, 't' 0x4B0D60 */
+typedef struct CvCall {
+    char     kind;
+    int      idx;
+    uint32_t cb;
+    int      now, argc, mask;       /* mask: a query's non-NULL pointers */
+    int32_t  io[4];
+    int32_t  dt;
+} CvCall;
+typedef int (__attribute__((thiscall)) *CvByName)(char*, const char*, uint32_t, int);
+typedef int (__attribute__((thiscall)) *CvByIdx)(char*, int, uint32_t, int, int, int32_t, int32_t, int32_t, int32_t);
+typedef int (__attribute__((thiscall)) *CvQuery)(char*, int, int32_t*, int32_t*, int32_t*, int32_t*);
+typedef void (__attribute__((thiscall)) *CvTick)(char*, int32_t);
+
+static CvCtx* cv_top(void)
+{
+    return s_cv.owner == (LONG)GetCurrentThreadId() && s_cv.depth > 0 ? &s_cv.ctx[s_cv.depth - 1] : NULL;
+}
+
+/* the call in progress on `cob`, when its own interpreter is the code running */
+static CvCtx* cv_logging(const char* cob)
+{
+    CvCtx* c = cv_top();
+    return c && c->cob == cob && !c->in_host && !c->full ? c : NULL;
+}
+
+static CvEntry* cv_add(CvCtx* c, char kind)
+{
+    CvEntry* e;
+    if (c->n >= CV_LOG) { c->full = CV_FULL_LOG; return NULL; }
+    e = &c->log[c->n++];
+    memset(e, 0, sizeof *e);
+    e->kind = kind;
+    return e;
+}
+
+/* ---- the engine's side: the log ---- */
+
+/* the posed model before an engine call out of the interpreter; NULL when not logging */
+static unsigned char* cv_model_before(const CvCtx* c, const char* cob, unsigned* bytes)
+{
+    const unsigned* model = *(const unsigned* const*)(cob + TAGPU_COB_MODEL_OFFSET);
+    unsigned char* copy;
+    if (!c || !model) return NULL;
+    *bytes = TAGPU_COBVM_MODEL_BYTES(model[0]);
+    if ((copy = (unsigned char*)tagpu_sim_scratch(*bytes)) != NULL) memcpy(copy, model, *bytes);
+    return copy;
+}
+
+/* the words that call changed, onto its entry */
+static void cv_model_after(CvCtx* c, CvEntry* e, const char* cob, unsigned char* before, unsigned bytes)
+{
+    const unsigned char* now = *(const unsigned char* const*)(cob + TAGPU_COB_MODEL_OFFSET);
+    /* the replay's copy holds the model of the program's bound pieces, which can be fewer than the
+       live model's count: a changed word past it cannot be written there, and is not compared */
+    unsigned room = TAGPU_COBVM_MODEL_BYTES(((const CobTail*)COB_TAIL(cob))->vm.program->model_pieces);
+    unsigned i;
+    if (!before) return;
+    if (e) e->d0 = c->nd;
+    for (i = 0; e && i < bytes; i++) {
+        if (now[i] == before[i]) continue;
+        if (c->nd == CV_DELTA || i + 4u > bytes || i + 4u > room || i > 0xFFFFu) {
+            c->full = CV_FULL_MODEL;
+            break;
+        }
+        c->doff[c->nd] = (unsigned short)i;
+        memcpy(&c->dval[c->nd++], now + i, 4);
+        e->nd++;
+        i += 3;
+    }
+    tagpu_sim_scratch_free(before);
+}
+
+static void cv_effect(char* cob, unsigned off, int32_t a0, int32_t a1, int32_t a2)
+{
+    CvCtx* c = cv_logging(cob);
+    CvEntry* e = c ? cv_add(c, CV_EFFECT) : NULL;
+    unsigned at = e ? (unsigned)(e - c->log) : 0, bytes = 0;
+    unsigned char* before = cv_model_before(c, cob, &bytes);
+    if (e) { e->sub = (char)off; e->a[0] = a0; e->a[1] = a1; e->a[2] = a2; }
+    if (c) c->in_host++;
+    if (off == 0x3C) ((CobVt1)s_cvVt[off / 4])(cob, a0);
+    else if (off == 0x38) ((CobVt3)s_cvVt[off / 4])(cob, a0, a1, a2);
+    else ((CobVt2)s_cvVt[off / 4])(cob, a0, a1);
+    if (c) { c->in_host--; cv_model_after(c, e ? &c->log[at] : NULL, cob, before, bytes); }
+}
+
+static void __attribute__((thiscall)) cv_vt30(char* cob, int32_t a, int32_t b) { cv_effect(cob, 0x30, a, b, 0); }
+static void __attribute__((thiscall)) cv_vt34(char* cob, int32_t a, int32_t b) { cv_effect(cob, 0x34, a, b, 0); }
+static void __attribute__((thiscall)) cv_vt38(char* cob, int32_t a, int32_t b, int32_t d) { cv_effect(cob, 0x38, a, b, d); }
+static void __attribute__((thiscall)) cv_vt3c(char* cob, int32_t a) { cv_effect(cob, 0x3C, a, 0, 0); }
+static void __attribute__((thiscall)) cv_vt40(char* cob, int32_t a, int32_t b) { cv_effect(cob, 0x40, a, b, 0); }
+
+static int32_t cv_read(char* cob, char kind, int32_t id)
+{
+    CvCtx* c = cv_logging(cob);
+    CvEntry* e = c ? cv_add(c, kind) : NULL;
+    unsigned at = e ? (unsigned)(e - c->log) : 0, bytes = 0;
+    unsigned char* before = cv_model_before(c, cob, &bytes);
+    int32_t r;
+    if (c) c->in_host++;
+    r = kind == CV_CARGO ? ((CobVtCargo)s_cvVt[0x48 / 4])(cob, id) : ((CobVtCarrier)s_cvVt[0x4C / 4])(cob);
+    if (c) { c->in_host--; cv_model_after(c, e ? &c->log[at] : NULL, cob, before, bytes); }
+    if (e) { e = &c->log[at]; e->a[0] = id; e->ret = r; }
+    return r;
+}
+
+static int32_t __attribute__((thiscall)) cv_vt48(char* cob, int32_t id) { return cv_read(cob, CV_CARGO, id); }
+static int32_t __attribute__((thiscall)) cv_vt4c(char* cob) { return cv_read(cob, CV_CARRIER, 0); }
+
+/* 0x4B15E0's call, stdcall like 0x4B6C30: only the running interpreter's RAND makes it */
+static int32_t __stdcall cv_rand(int32_t n)
+{
+    int32_t r = ((int32_t (__stdcall*)(int32_t))0x004B6C30u)(n);
+    CvCtx* c = cv_top();
+    CvEntry* e = c && !c->in_host && !c->full ? cv_add(c, CV_RAND) : NULL;
+    if (e) { e->a[0] = n; e->ret = r; }
+    return r;
+}
+
+/* 0x4B19D0, RETURN: ESI the record, EDI the object (the observer's pushad frame: ESI at -0x20, EDI at
+   -0x24); with a completion it pops stack[sp] and calls the completion's slot 0 with it (0x4B19D7) */
+static int __cdecl cv_return(void* entry)
+{
+    const char* rec = *(const char* const*)((const char*)entry - 0x20);
+    const char* cob = *(const char* const*)((const char*)entry - 0x24);
+    CvCtx* c = cv_logging(cob);
+    CvEntry* e;
+    uint32_t cb;
+    int32_t sp;
+    if (!c) return 0;
+    cb = *(const uint32_t*)(rec + 0x20);
+    sp = *(const int32_t*)(rec + 8);
+    if (!cb) return 0;
+    if (sp < -1 || sp >= (int32_t)TAGPU_COB_WORDS) { c->full = CV_FULL_STACK; return 0; }
+    e = cv_add(c, CV_DONE);
+    if (e) { e->a[0] = (int32_t)cb; e->a[1] = *(const int32_t*)(rec + 0x24 + 4 * sp); }
+    return 0;
+}
+
+static int cv_world_unit(void* ctx, int32_t id, TagpuCobUnitFacts* out)
+{
+    int r = cob_world_unit(ctx, id, out);
+    CvCtx* c = cv_top();
+    CvEntry* e = c && !c->full ? cv_add(c, CV_UNIT) : NULL;
+    if (e) { e->a[0] = id; e->ret = r; if (r) e->facts = *out; }
+    return r;
+}
+
+static int cv_world_caller(void* ctx, TagpuCobUnitFacts* out)
+{
+    int r = cob_world_caller(ctx, out);
+    CvCtx* c = cv_top();
+    CvEntry* e = c && !c->full ? cv_add(c, CV_CALLER) : NULL;
+    if (e) { e->ret = r; if (r) e->facts = *out; }
+    return r;
+}
+
+static int cv_world_allied(void* ctx, uint32_t own, uint32_t owner)
+{
+    int r = cob_world_allied(ctx, own, owner);
+    CvCtx* c = cv_top();
+    CvEntry* e = c && !c->full ? cv_add(c, CV_ALLIED) : NULL;
+    if (e) { e->a[0] = (int32_t)own; e->a[1] = (int32_t)owner; e->ret = r; }
+    return r;
+}
+
+static int cv_world_local(void* ctx, uint32_t owner)
+{
+    int r = cob_world_local(ctx, owner);
+    CvCtx* c = cv_top();
+    CvEntry* e = c && !c->full ? cv_add(c, CV_LOCAL) : NULL;
+    if (e) { e->a[0] = (int32_t)owner; e->ret = r; }
+    return r;
+}
+
+/* cob_get's verified half: the getter rule over a world that logs its answers, then the stock half */
+static int cv_get(char* cob, int key, int a, int b, int c, int d, int32_t* value)
+{
+    CvCtx* x = s_cvOn ? cv_logging(cob) : NULL;
+    CobGetCtx ctx;
+    TagpuCobWorld w;
+    if (!x) return 0;
+    cob_world_fill(cob, &ctx, &w);
+    w.unit = cv_world_unit;
+    w.caller = cv_world_caller;
+    w.allied = cv_world_allied;
+    w.local = cv_world_local;
+    if (tagpu_cob_getter(&w, key, a, value)) return 1;
+    {
+        CvEntry* e = cv_add(x, CV_GET);
+        unsigned at = e ? (unsigned)(e - x->log) : 0, bytes = 0;
+        unsigned char* before = cv_model_before(x, cob, &bytes);
+        x->in_host++;
+        *value = s_cobNativeGet(cob, key, a, b, c, d);
+        x->in_host--;
+        cv_model_after(x, e ? &x->log[at] : NULL, cob, before, bytes);
+        if (e) {
+            e = &x->log[at];
+            e->a[0] = key; e->a[1] = a; e->a[2] = b; e->a[3] = c; e->a[4] = d; e->ret = *value;
+        }
+    }
+    return 1;
+}
+
+static int cv_engine(char* cob, const CvCall* k, const char* name, int32_t* const* p)
+{
+    switch (k->kind) {
+    case 'n': return ((CvByName)s_cvEntry[0])(cob, name, k->cb, k->now);
+    case 'i': return ((CvByIdx)s_cvEntry[1])(cob, k->idx, k->cb, k->now, k->argc,
+                                               k->io[0], k->io[1], k->io[2], k->io[3]);
+    case 'q': return ((CvQuery)s_cvEntry[2])(cob, k->idx, p[0], p[1], p[2], p[3]);
+    default:  ((CvTick)s_cvEntry[3])(cob, k->dt); return 1;
+    }
+}
+
+/* 0x4B0B11: a refused start by index calls its completion with 0 at once */
+static void cv_refused(CvCtx* c, const CvCall* k, int r)
+{
+    CvEntry* e;
+    if (k->kind != 'i' || r || !k->cb || c->full) return;
+    if ((e = cv_add(c, CV_DONE)) != NULL) { e->a[0] = (int32_t)k->cb; e->a[1] = 0; }
+}
+
+/* an entry on the object whose call is in progress, from inside a call its interpreter made: logged in
+   that call, with its own interpreter's entries after it */
+static int cv_nested_engine(CvCtx* c, char* cob, const CvCall* k, const char* name, int32_t* const* p)
+{
+    CvEntry* e = c->full ? NULL : cv_add(c, CV_NESTED);
+    unsigned at = e ? (unsigned)(e - c->log) : 0;
+    int saved = c->in_host, r, i;
+    if (e) {
+        e->sub = k->kind;
+        e->a[0] = k->idx; e->a[1] = (int32_t)k->cb; e->a[2] = k->now; e->a[3] = k->argc; e->a[4] = k->mask;
+        memcpy(e->io, k->io, sizeof e->io);
+    }
+    c->in_host = 0;
+    r = cv_engine(cob, k, name, p);
+    cv_refused(c, k, r);
+    c->in_host = saved;
+    if (e) {
+        e = &c->log[at];
+        e->ret = r;
+        for (i = 0; i < 4; i++) e->out[i] = p && p[i] ? *p[i] : 0;
+    }
+    return r;
+}
+
+/* ---- the core's side: the replay ---- */
+
+typedef struct CvReplay {
+    CvCtx*           c;
+    TAGPU_COBVM      vm;
+    TagpuCobWorld    world;
+    TAGPU_COBVM_HOST host;
+    int              bad;
+} CvReplay;
+
+static void cvr_bad(CvReplay* rp, const char* fmt, ...)
+{
+    va_list ap;
+    if (rp->bad) return;
+    rp->bad = 1;
+    va_start(ap, fmt);
+    vsnprintf(rp->c->why, sizeof rp->c->why, fmt, ap);
+    va_end(ap);
+}
+
+static CvEntry* cvr_take(CvReplay* rp, char kind)
+{
+    CvCtx* c = rp->c;
+    CvEntry* e;
+    if (rp->bad) return NULL;
+    if (c->at >= c->n) {
+        cvr_bad(rp, "the core asked %c after the engine's last entry (%u)", kind, c->n);
+        return NULL;
+    }
+    e = &c->log[c->at];
+    if (e->kind != kind) {
+        cvr_bad(rp, "the core asked %c where the engine's entry %u is %c", kind, c->at, e->kind);
+        return NULL;
+    }
+    c->at++;
+    return e;
+}
+
+static int cv_core(TAGPU_COBVM* vm, TAGPU_COBVM_RUN* run, const CvCall* k, int32_t io[4])
+{
+    switch (k->kind) {
+    case 'n': return tagpu_cobvm_start(vm, run, k->idx, k->cb, k->now, 0, 0, NULL);
+    case 'i': return tagpu_cobvm_start(vm, run, k->idx, k->cb, k->now, 1, k->argc, k->io);
+    case 'q': return tagpu_cobvm_query(vm, run, k->idx, io);
+    default:  return tagpu_cobvm_tick(vm, run, k->dt);
+    }
+}
+
+/* the entries the engine made on this object inside the call just answered, run on the copy as the
+   swap runs them: inside that call, on the same VM; first the posed model's words that call wrote */
+static void cvr_nested(CvReplay* rp)
+{
+    CvCtx* c = rp->c;
+    const CvEntry* done = c->at ? &c->log[c->at - 1] : NULL;
+    unsigned i;
+    for (i = done ? done->d0 : 0; done && !rp->bad && i < done->d0 + done->nd; i++)
+        memcpy(rp->vm.model + c->doff[i], &c->dval[i], 4);
+    while (!rp->bad && c->at < c->n && c->log[c->at].kind == CV_NESTED) {
+        unsigned at = c->at++;
+        CvCall k;
+        TAGPU_COBVM_RUN run;
+        int32_t io[4];
+        int r, i;
+        memset(&k, 0, sizeof k);
+        k.kind = c->log[at].sub;
+        k.idx = c->log[at].a[0]; k.cb = (uint32_t)c->log[at].a[1]; k.now = c->log[at].a[2];
+        k.argc = c->log[at].a[3];
+        memcpy(k.io, c->log[at].io, sizeof k.io);
+        memcpy(io, k.io, sizeof io);
+        memset(&run, 0, sizeof run);
+        run.host = &rp->host;
+        r = cv_core(&rp->vm, &run, &k, io);
+        if (r < 0) { cvr_bad(rp, "the core refused the nested %c call (entry %u): %s", k.kind, at, run.reason); return; }
+        if (rp->bad) return;
+        if (k.kind != 't' && r != c->log[at].ret) {
+            cvr_bad(rp, "the nested %c call (entry %u) answered %d, the engine's %d", k.kind, at, r, c->log[at].ret);
+            return;
+        }
+        if (k.kind == 'q' && r == 1)
+            for (i = 0; i < 4; i++)
+                if ((c->log[at].a[4] >> i & 1) && io[i] != c->log[at].out[i]) {
+                    cvr_bad(rp, "the nested query (entry %u) gave word %d %d, the engine's %d", at, i, io[i],
+                            c->log[at].out[i]);
+                    return;
+                }
+    }
+}
+
+static int32_t cvr_get(void* x, int32_t id, int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_GET);
+    int32_t r;
+    if (!e) return 0;
+    if (e->a[0] != id || e->a[1] != a || e->a[2] != b || e->a[3] != c || e->a[4] != d) {
+        cvr_bad(rp, "GET %d(%d,%d,%d,%d) where the engine's was GET %d(%d,%d,%d,%d)", id, a, b, c, d,
+                e->a[0], e->a[1], e->a[2], e->a[3], e->a[4]);
+        return 0;
+    }
+    r = e->ret;
+    cvr_nested(rp);
+    return r;
+}
+
+static int32_t cvr_rand(void* x, int32_t n, int32_t lo)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_RAND);
+    (void)lo;
+    if (!e) return 0;
+    if (e->a[0] != n) { cvr_bad(rp, "RAND of %d where the engine's drew of %d", n, e->a[0]); return 0; }
+    return e->ret;
+}
+
+static int32_t cvr_read(CvReplay* rp, char kind, int32_t id)
+{
+    CvEntry* e = cvr_take(rp, kind);
+    int32_t r;
+    if (!e) return 0;
+    if (e->a[0] != id) { cvr_bad(rp, "%c of %d where the engine's was of %d", kind, id, e->a[0]); return 0; }
+    r = e->ret;
+    cvr_nested(rp);
+    return r;
+}
+
+static int32_t cvr_cargo(void* x, int32_t id) { return cvr_read((CvReplay*)x, CV_CARGO, id); }
+static int32_t cvr_carrier(void* x) { return cvr_read((CvReplay*)x, CV_CARRIER, 0); }
+static int cvr_alive(void* x, int32_t id) { (void)x; return cob_live_unit(*(char**)0x00511DE8u, id) != NULL; }
+
+static void cvr_callback(void* x, uint32_t cb, int32_t value)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_DONE);
+    if (!e) return;
+    if ((uint32_t)e->a[0] != cb || e->a[1] != value) {
+        cvr_bad(rp, "a completion %08X(%d) where the engine's was %08X(%d)", cb, value, (uint32_t)e->a[0], e->a[1]);
+        return;
+    }
+    cvr_nested(rp);
+}
+
+static void cvr_commit(void* x, const TAGPU_COBVM_EFFECT* ef)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_EFFECT);
+    int32_t w[3] = {0, 0, 0};
+    unsigned off;
+    if (!e) return;
+    switch (ef->op) {    /* as cg_commit calls them */
+    case 0x10082000u: off = 0x40; w[0] = ef->v[0]; w[1] = ef->v[1]; break;
+    case 0x1000F000u: off = 0x30; w[0] = ef->piece; w[1] = ef->v[0]; break;
+    case 0x10071000u: off = 0x34; w[0] = ef->piece; w[1] = ef->v[0]; break;
+    case 0x10083000u: off = 0x38; w[0] = ef->v[0]; w[1] = ef->v[1]; w[2] = ef->v[2]; break;
+    case 0x10084000u: off = 0x3C; w[0] = ef->v[0]; break;
+    default: cvr_bad(rp, "the core committed op %08X, no effect the engine makes", ef->op); return;
+    }
+    if ((unsigned)(unsigned char)e->sub != off || e->a[0] != w[0] || e->a[1] != w[1] || e->a[2] != w[2]) {
+        cvr_bad(rp, "pc %d: vt+0x%02X(%d,%d,%d) where the engine's was vt+0x%02X(%d,%d,%d)", ef->pc, off,
+                w[0], w[1], w[2], (unsigned char)e->sub, e->a[0], e->a[1], e->a[2]);
+        return;
+    }
+    cvr_nested(rp);
+}
+
+static int cvr_unit(void* x, int32_t id, TagpuCobUnitFacts* out)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_UNIT);
+    if (!e) return 0;
+    if (e->a[0] != id) { cvr_bad(rp, "the world's unit %d where the engine's asked %d", id, e->a[0]); return 0; }
+    if (e->ret) *out = e->facts;
+    return e->ret;
+}
+
+static int cvr_caller(void* x, TagpuCobUnitFacts* out)
+{
+    CvEntry* e = cvr_take((CvReplay*)x, CV_CALLER);
+    if (!e) return 0;
+    if (e->ret) *out = e->facts;
+    return e->ret;
+}
+
+static int cvr_allied(void* x, uint32_t own, uint32_t owner)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_ALLIED);
+    if (!e) return 0;
+    if ((uint32_t)e->a[0] != own || (uint32_t)e->a[1] != owner) {
+        cvr_bad(rp, "allied(%u,%u) where the engine's asked allied(%d,%d)", own, owner, e->a[0], e->a[1]);
+        return 0;
+    }
+    return e->ret;
+}
+
+static int cvr_local(void* x, uint32_t owner)
+{
+    CvReplay* rp = (CvReplay*)x;
+    CvEntry* e = cvr_take(rp, CV_LOCAL);
+    if (!e) return 0;
+    if ((uint32_t)e->a[0] != owner) { cvr_bad(rp, "local(%u) where the engine's asked local(%d)", owner, e->a[0]); return 0; }
+    return e->ret;
+}
+
+static int cv_first(const unsigned char* a, const unsigned char* b, unsigned n)
+{
+    unsigned i;
+    for (i = 0; i < n; i++)
+        if (a[i] != b[i]) return (int)i;
+    return -1;
+}
+
+static void cvr_field(CvReplay* rp, const char* what, unsigned off, const unsigned char* core, const unsigned char* engine)
+{
+    unsigned w = off & ~3u;
+    int32_t cw, ew;
+    memcpy(&cw, core + w, 4);
+    memcpy(&ew, engine + w, 4);
+    cvr_bad(rp, "%s +0x%X: the core 0x%08X, the engine 0x%08X", what, w, (uint32_t)cw, (uint32_t)ew);
+}
+
+/* the copy the core ran against the object the engine ran */
+static void cvr_compare(CvReplay* rp, char* cob, const unsigned char* copy, unsigned stat, unsigned anim, unsigned model)
+{
+    const unsigned char* live = (const unsigned char*)cob;
+    const unsigned char* lm = *(const unsigned char* const*)(cob + TAGPU_COB_MODEL_OFFSET);
+    char what[64];
+    int d;
+    if ((d = cv_first(copy + 4, live + 4, 4)) >= 0) { cvr_field(rp, "the object", 4u + (unsigned)d, copy, live); return; }
+    if ((d = cv_first(copy + 0x18, live + 0x18, TAGPU_COB_MODEL_OFFSET - 0x18u)) >= 0) {
+        unsigned off = 0x18u + (unsigned)d;
+        if (off >= 0x1Cu && off < TAGPU_COB_COUNT_OFFSET)
+            snprintf(what, sizeof what, "record %u", (off - 0x1Cu) / TAGPU_COB_RECORD_BYTES);
+        else
+            snprintf(what, sizeof what, "%s", off < 0x1Cu ? "the animating flag" : "the count");
+        if (off >= 0x1Cu && off < TAGPU_COB_COUNT_OFFSET) {
+            unsigned base = 0x1Cu + (off - 0x1Cu) / TAGPU_COB_RECORD_BYTES * TAGPU_COB_RECORD_BYTES;
+            cvr_field(rp, what, off - base, copy + base, live + base);
+        } else {
+            cvr_field(rp, what, 0, copy + (off & ~3u), live + (off & ~3u));
+        }
+        return;
+    }
+    if (stat && (d = cv_first(copy + TAGPU_COB_OBJECT_BYTES, *(const unsigned char* const*)(cob + 0x10), stat)) >= 0) {
+        cvr_field(rp, "the statics", (unsigned)d, copy + TAGPU_COB_OBJECT_BYTES, *(const unsigned char* const*)(cob + 0x10));
+        return;
+    }
+    if (anim && (d = cv_first(copy + TAGPU_COB_OBJECT_BYTES + stat, *(const unsigned char* const*)(cob + 0x14), anim)) >= 0) {
+        snprintf(what, sizeof what, "piece %u's animation", (unsigned)d / (TAGPU_COBVM_ANIM * 4u));
+        cvr_field(rp, what, (unsigned)d % (TAGPU_COBVM_ANIM * 4u),
+                  copy + TAGPU_COB_OBJECT_BYTES + stat + (unsigned)d / (TAGPU_COBVM_ANIM * 4u) * TAGPU_COBVM_ANIM * 4u,
+                  *(const unsigned char* const*)(cob + 0x14) + (unsigned)d / (TAGPU_COBVM_ANIM * 4u) * TAGPU_COBVM_ANIM * 4u);
+        return;
+    }
+    {
+        const unsigned char* cm = copy + TAGPU_COB_OBJECT_BYTES + stat + anim;
+        if ((d = cv_first(cm, lm, model)) >= 0) {
+            unsigned off = (unsigned)d;
+            if (off < TAGPU_COBVM_PRIM_BASE) {
+                cvr_field(rp, "the model's header", off, cm, lm);
+            } else {
+                unsigned piece = (off - TAGPU_COBVM_PRIM_BASE) / TAGPU_COBVM_PRIM_BYTES;
+                unsigned base = TAGPU_COBVM_PRIM_BASE + piece * TAGPU_COBVM_PRIM_BYTES;
+                snprintf(what, sizeof what, "piece %u's PrimitiveStruct", piece);
+                cvr_field(rp, what, off - base, cm + base, lm + base);
+            }
+        }
+    }
+}
+
+static void cvr_host(CvReplay* rp, char* cob)
+{
+    char* ta = *(char**)0x00511DE8u;
+    const unsigned* file = *(const unsigned**)(cob + 8);
+    const unsigned* model = *(const unsigned**)(cob + TAGPU_COB_MODEL_OFFSET);
+    rp->world.ctx = rp;
+    rp->world.slots = ta ? *(const unsigned short*)(ta + 0x14351) : 0;
+    rp->world.script_pieces = file ? file[2] : 0;
+    rp->world.model_pieces = model ? model[0] : 0;
+    rp->world.unit = cvr_unit;
+    rp->world.caller = cvr_caller;
+    rp->world.allied = cvr_allied;
+    rp->world.local = cvr_local;
+    rp->host.ctx = rp;
+    rp->host.get = cvr_get;
+    rp->host.world = &rp->world;
+    rp->host.rand = cvr_rand;
+    rp->host.cargo = cvr_cargo;
+    rp->host.carrier = cvr_carrier;
+    rp->host.alive = cvr_alive;
+    rp->host.callback = cvr_callback;
+    rp->host.commit = cvr_commit;
+}
+
+static void cv_report(char* cob, const CvCall* k, const TagpuCobProgram* prog, CvCtx* c, int bad)
+{
+    char* ta = *(char**)0x00511DE8u;
+    char* unit = cob_caller(ta, cob);
+    unsigned tick = ta ? *(const unsigned*)(ta + 0x38A47) : 0;
+    const char* script = k->kind == 't' ? "a turn" :
+                         k->idx >= 0 && (unsigned)k->idx < prog->scripts ? prog->names[k->idx] : "no script";
+    s_cv.calls++;
+    if (c->full) {
+        s_cv.full[c->full]++;
+    } else if (bad) {
+        s_cv.different++;
+        if (s_cv.reported < 40) {
+            s_cv.reported++;
+            char kinds[33];
+            unsigned i;
+            for (i = 0; i < c->n && i < sizeof kinds - 1; i++) kinds[i] = c->log[i].kind;
+            kinds[i] = 0;
+            tagpu_logf("cobverify: DIFFERENT at tick %u, unit %d, %c call (%.40s), %u entries (%s): %s", tick,
+                       unit ? (int)*(const unsigned short*)(unit + 0xA8) : -1, k->kind, script, c->n, kinds, c->why);
+        }
+    } else {
+        unsigned i;
+        const char* at;
+        s_cv.equal++;
+        for (i = 0; i < c->n; i++)
+            if (c->log[i].kind == CV_EFFECT) s_cv.effects[((unsigned char)c->log[i].sub - 0x30u) / 4u & 7u]++;
+            else if ((at = strchr(CV_KINDS, c->log[i].kind)) != NULL) s_cv.seen[at - CV_KINDS]++;
+    }
+    if (tick / 300u != s_cv.period) {
+        s_cv.period = tick / 300u;
+        tagpu_logf("cobverify: tick %u: %u calls, %u equal, %u different, %u not compared (%u past %u entries, "
+                   "%u past %u model words, %u at a RETURN's stack out of bounds), "
+                   "%u unverified (another thread's, or past the depth)", tick,
+                   s_cv.calls, s_cv.equal, s_cv.different,
+                   s_cv.full[CV_FULL_LOG] + s_cv.full[CV_FULL_MODEL] + s_cv.full[CV_FULL_STACK],
+                   s_cv.full[CV_FULL_LOG], CV_LOG, s_cv.full[CV_FULL_MODEL], CV_DELTA, s_cv.full[CV_FULL_STACK],
+                   (unsigned)s_cv.foreign);
+        tagpu_logf("cobverify: tick %u: the equal calls carried %u stock getters, %u world units, %u callers, "
+                   "%u allied and %u local tests, %u draws, %u cargo and %u carrier reads, %u completions, "
+                   "%u nested entries; effects EMIT_SFX %u, EXPLODE %u, ATTACH %u, DROP %u, SET %u", tick,
+                   s_cv.seen[0], s_cv.seen[1], s_cv.seen[2], s_cv.seen[3], s_cv.seen[4], s_cv.seen[5],
+                   s_cv.seen[6], s_cv.seen[7], s_cv.seen[8], s_cv.seen[9], s_cv.effects[0], s_cv.effects[1],
+                   s_cv.effects[2], s_cv.effects[3], s_cv.effects[4]);
+    }
+}
+
+/* One entry call in the oracle: the engine runs it on the object, the core on a copy of it. */
+static int cv_verified(char* cob, const CvCall* k, const char* name, int32_t* const* p)
+{
+    TAGPU_COBVM* tail = cg_vm(cob);
+    const TagpuCobProgram* prog = tail->program;
+    unsigned stat = prog->statics * 4u, anim = prog->pieces * TAGPU_COBVM_ANIM * 4u;
+    unsigned model = TAGPU_COBVM_MODEL_BYTES(prog->model_pieces);
+    CvCtx* outer = cv_top();
+    CvCtx* c;
+    CvReplay rp;
+    TAGPU_COBVM_RUN run;
+    unsigned char* copy;
+    int32_t io[4];
+    int r, cr, i, claimed;
+    LONG me = (LONG)GetCurrentThreadId();
+    char reason[160];
+    if (outer && outer->cob == cob) return cv_nested_engine(outer, cob, k, name, p);
+    /* The contexts, the counts and the report belong to one thread from its outermost call's claim
+       to the end of that call's replay: only the owner writes `owner` back, so a thread that reads
+       its own id owns them, and any other runs unverified. */
+    claimed = s_cv.owner != me;
+    if (claimed && InterlockedCompareExchange(&s_cv.owner, me, 0) != 0) {
+        InterlockedIncrement(&s_cv.foreign);
+        tail->quiet = 0;
+        return cv_engine(cob, k, name, p);
+    }
+    if (s_cv.depth >= CV_DEPTH ||
+        !(copy = (unsigned char*)tagpu_sim_scratch(TAGPU_COB_OBJECT_BYTES + stat + anim + model))) {
+        if (claimed) InterlockedExchange(&s_cv.owner, 0);
+        InterlockedIncrement(&s_cv.foreign);
+        tail->quiet = 0;
+        return cv_engine(cob, k, name, p);
+    }
+    memcpy(copy, cob, TAGPU_COB_OBJECT_BYTES);
+    if (stat) memcpy(copy + TAGPU_COB_OBJECT_BYTES, *(const void* const*)(cob + 0x10), stat);
+    if (anim) memcpy(copy + TAGPU_COB_OBJECT_BYTES + stat, *(const void* const*)(cob + 0x14), anim);
+    memcpy(copy + TAGPU_COB_OBJECT_BYTES + stat + anim, *(const void* const*)(cob + TAGPU_COB_MODEL_OFFSET), model);
+    c = &s_cv.ctx[s_cv.depth++];
+    c->cob = cob;
+    c->in_host = c->full = 0;
+    c->n = c->at = c->nd = 0;
+    c->why[0] = 0;
+    r = cv_engine(cob, k, name, p);
+    cv_refused(c, k, r);
+    s_cv.depth--;
+    memset(&rp, 0, sizeof rp);
+    rp.c = c;
+    if (!c->full) {
+        cvr_host(&rp, cob);
+        if (!tagpu_cobvm_bind(&rp.vm, prog, TAGPU_COBVM_IMPURE, copy,
+                              stat ? (int32_t*)(void*)(copy + TAGPU_COB_OBJECT_BYTES) : NULL,
+                              anim ? (int32_t*)(void*)(copy + TAGPU_COB_OBJECT_BYTES + stat) : NULL,
+                              copy + TAGPU_COB_OBJECT_BYTES + stat + anim, reason, sizeof reason)) {
+            cvr_bad(&rp, "the copy could not be bound: %s", reason);
+            tail->quiet = 0;
+        } else {
+            rp.vm.checked = tail->checked;
+            rp.vm.quiet = tail->quiet;
+            rp.vm.due = tail->due;
+            memset(&run, 0, sizeof run);
+            run.host = &rp.host;
+            memcpy(io, k->io, sizeof io);
+            cr = cv_core(&rp.vm, &run, k, io);
+            if (cr < 0) cvr_bad(&rp, "the core refused: %s", run.reason);
+            else if (k->kind != 't' && cr != r) cvr_bad(&rp, "the core answered %d, the engine %d", cr, r);
+            if (k->kind == 'q' && r == 1 && cr == 1)
+                for (i = 0; i < 4; i++)
+                    if (p[i] && io[i] != *p[i]) {
+                        cvr_bad(&rp, "the query's word %d: the core %d, the engine %d", i, io[i], *p[i]);
+                        break;
+                    }
+            if (c->at != c->n)
+                cvr_bad(&rp, "the engine logged %u entries the core never asked (the next %c)", c->n - c->at,
+                        c->log[c->at].kind);
+            tagpu_cobvm_settle(&rp.vm);
+            if (!rp.bad) cvr_compare(&rp, cob, copy, stat, anim, model);
+            tail->quiet = rp.bad ? 0 : rp.vm.quiet;
+            tail->due = rp.vm.due;
+        }
+    }
+    if (c->full) tail->quiet = 0;
+    cv_report(cob, k, prog, c, rp.bad);
+    tagpu_sim_scratch_free(copy);
+    if (claimed) InterlockedExchange(&s_cv.owner, 0);
+    return r;
+}
+
+static void* cv_trampoline(unsigned va, const unsigned char* stolen)
+{
+    unsigned char* t = tagpu_detour_stub();
+    if (!t) return NULL;
+    memcpy(t, stolen, 5);
+    t[5] = 0xE9;
+    tagpu_detour_rel(t + 6, va + 5);
+    return t;
+}
+
+static void cv_install(const unsigned char* by_name, const unsigned char* by_idx, const unsigned char* tick)
+{
+    static const unsigned char ret_stolen[5] = {0x8B, 0x4E, 0x20, 0x85, 0xC9};   /* 0x4B19D0 */
+    static const unsigned off[7] = {0x30, 0x34, 0x38, 0x3C, 0x40, 0x48, 0x4C};
+    static const unsigned stock[7] = {0x480EB0u, 0x481140u, 0x481340u, 0x4813B0u, 0x480B20u, 0x481430u, 0x481470u};
+    const void* thunk[7] = {(const void*)cv_vt30, (const void*)cv_vt34, (const void*)cv_vt38, (const void*)cv_vt3c,
+                            (const void*)cv_vt40, (const void*)cv_vt48, (const void*)cv_vt4c};
+    const unsigned* vt = (const unsigned*)0x004FD698u;
+    int i;
+    if (tagpu_cobtrace_armed()) {
+        tagpu_log("cobverify: NOT armed - tagpu_cobtrace.on holds the sites it needs; the game runs the core");
+        return;
+    }
+    for (i = 0; i < 7; i++)
+        if (vt[off[i] / 4] != stock[i]) {
+            tagpu_logf("cobverify: NOT armed - the COB vtable's slot +0x%02X is not stock; the game runs the core", off[i]);
+            return;
+        }
+    if (!tagpu_detour_redirect_ok(0x004B15E0u, 0x004B6C30u) || !tagpu_detour_bytes_ok(0x004B19D0u, ret_stolen, 5)) {
+        tagpu_log("cobverify: NOT armed - RAND's call 0x4B15E0 or RETURN 0x4B19D0 is not stock; the game runs the core");
+        return;
+    }
+    s_cvEntry[0] = cv_trampoline(0x004B0940u, by_name);
+    s_cvEntry[1] = cv_trampoline(0x004B0B00u, by_idx);
+    s_cvEntry[2] = cv_trampoline(0x004B0C40u, by_idx);
+    s_cvEntry[3] = cv_trampoline(0x004B0D60u, tick);
+    for (i = 0; i < 4; i++)
+        if (!s_cvEntry[i]) { tagpu_log("cobverify: NOT armed - no stub memory; the game runs the core"); return; }
+    for (i = 0; i < 7; i++) s_cvVt[off[i] / 4] = (void*)(uintptr_t)stock[i];
+    for (i = 0; i < 7; i++)
+        if (!tagpu_detour_write(0x004FD698u + off[i], (const unsigned char*)&thunk[i], 4)) {
+            tagpu_log("cobverify: NOT armed - a vtable slot could not be written; the game runs the core");
+            return;
+        }
+    if (!tagpu_detour_redirect(0x004B15E0u, 0x004B6C30u, (void*)cv_rand) ||
+        !tagpu_detour_observe(0x004B19D0u, ret_stolen, 5, cv_return, NULL)) {
+        tagpu_log("cobverify: NOT armed - RAND's call or RETURN could not be hooked; the game runs the core");
+        return;
+    }
+    s_cvOn = 1;
+    tagpu_log("cobverify: ARMED - the engine's interpreter runs the game, and the core replays each of its entry "
+              "calls on a copy of the object");
+}
+
+SIM_FEATURE(cob_game_entries, SIM_PUPPET_RUNS, "slice-walkers battle tenseat codec-decline cob-getters resource-core-upgrade stock-resource-mex contest-waves teleport transport-turn");
+
+/* 0x4B0940(name, cb, now), ret 0xC: the first script of that name (0x4B0957..0x4B0993; none, -1,
+   which the allocator refuses), its completion stored, and with `now` every record at dt 0 when one
+   is busy, then the stepper; 1 started, 0 refused */
+static int __attribute__((thiscall)) cg_start_name(char* cob, const char* name, uint32_t cb, int now)
+{
+    CobCall k;
+    TAGPU_COBVM* vm;
+    tagpu_rec_cob_started(cob);
+    vm = cg_vm(cob);
+    if (s_cvOn) {
+        CvCall v = {.kind = 'n', .idx = tagpu_cobvm_index(vm->program, name), .cb = cb, .now = now};
+        return cv_verified(cob, &v, name, NULL);
+    }
+    cg_call(&k, cob, 0x004B09A4u);
+    return cg_done_call(cob, &k, tagpu_cobvm_start(vm, &k.run, tagpu_cobvm_index(vm->program, name), cb,
+                                                   now, 0, 0, NULL));
+}
+
+/* 0x4B0B00(idx, cb, now, argc, a0..a3), ret 0x20: a refusal calls the completion with 0 (0x4B0B11);
+   the four words written, sp = argc - 1 */
+static int __attribute__((thiscall)) cg_start_idx(char* cob, int idx, uint32_t cb, int now, int argc,
+                                                  int32_t a0, int32_t a1, int32_t a2, int32_t a3)
+{
+    CobCall k;
+    TAGPU_COBVM* vm;
+    int32_t args[4];
+    tagpu_rec_cob_started(cob);
+    vm = cg_vm(cob);
+    if (s_cvOn) {
+        CvCall v = {.kind = 'i', .idx = idx, .cb = cb, .now = now, .argc = argc, .io = {a0, a1, a2, a3}};
+        return cv_verified(cob, &v, NULL, NULL);
+    }
+    cg_call(&k, cob, 0x004B0B0Du);
+    if (argc < 0 || argc > 4) {
+        /* Only a malformed script-start message reaches this: the 0x10 receiver passes the
+           message's byte as argc (0x455544), every other caller 0 to 2. The core would refuse it
+           as a fault; it is refused as a full pool refuses, on every peer alike: counted, traced,
+           its completion called with 0. */
+        cg_alloc(&k, idx, TAGPU_COBVM_FROM_ENGINE);
+        if (k.host.trace) {
+            TAGPU_COBVM_TRACE t;
+            memset(&t, 0, sizeof t);
+            t.kind = 'X'; t.tick = k.run.tick; t.slot = -1; t.script = idx; t.pc = -1;
+            t.from = TAGPU_COBVM_FROM_ENGINE; t.parent = -1;
+            k.host.trace(&k, &t);
+        }
+        if (cb) cg_done(&k, cb, 0);
+        return 0;
+    }
+    args[0] = a0; args[1] = a1; args[2] = a2; args[3] = a3;
+    return cg_done_call(cob, &k, tagpu_cobvm_start(vm, &k.run, idx, cb, now, 1, argc, args));
+}
+
+/* 0x4B0C40(idx, &a0..&a3), ret 0x14: a NULL pointer gives 0 and takes nothing back
+   (0x4B0C64..0x4B0D11); a refusal touches none (0x4B0C51) */
+static int __attribute__((thiscall)) cg_query(char* cob, int idx, int32_t* p0, int32_t* p1, int32_t* p2,
+                                              int32_t* p3)
+{
+    CobCall k;
+    TAGPU_COBVM* vm;
+    int32_t io[4];
+    int r;
+    vm = cg_vm(cob);
+    if (s_cvOn) {
+        int32_t* p[4] = {p0, p1, p2, p3};
+        CvCall v = {.kind = 'q', .idx = idx, .mask = (p0 != NULL) | (p1 != NULL) << 1 | (p2 != NULL) << 2 | (p3 != NULL) << 3,
+                    .io = {p0 ? *p0 : 0, p1 ? *p1 : 0, p2 ? *p2 : 0, p3 ? *p3 : 0}};
+        return cv_verified(cob, &v, NULL, p);
+    }
+    cg_call(&k, cob, 0x004B0C4Du);
+    io[0] = p0 ? *p0 : 0; io[1] = p1 ? *p1 : 0; io[2] = p2 ? *p2 : 0; io[3] = p3 ? *p3 : 0;
+    r = cg_done_call(cob, &k, tagpu_cobvm_query(vm, &k.run, idx, io));
+    if (r == 1) {
+        if (p0) *p0 = io[0];
+        if (p1) *p1 = io[1];
+        if (p2) *p2 = io[2];
+        if (p3) *p3 = io[3];
+    }
+    return r;
+}
+
+/* 0x4B0D60(dt), ret 4: every record with dt, then the stepper */
+static void __attribute__((thiscall)) cg_tick(char* cob, int32_t dt)
+{
+    CobCall k;
+    TAGPU_COBVM* vm = cg_vm(cob);
+    if (s_cvOn) {
+        CvCall v = {.kind = 't', .dt = dt};
+        cv_verified(cob, &v, NULL, NULL);
+        return;
+    }
+    if (tagpu_cobvm_rest(vm, dt)) return;  /* nothing due: no host to build, no getter world to fill */
+    cg_call(&k, cob, 0);
+    cg_done_call(cob, &k, tagpu_cobvm_tick(vm, &k.run, dt));
+}
+
+/* cob_load wrote the records: the proof covers them, or every opcode of this object is checked */
+static void cob_game_loaded(char* cob)
+{
+    tagpu_cobvm_loaded(cg_vm(cob));
+}
+
+static void cob_game_settle(char* cob)
+{
+    tagpu_cobvm_settle(cg_vm(cob));
+}
+
+static void cob_game_sites(void)
+{
+    static const unsigned char alloc[] = {0xE8, 0x93, 0xF1, 0x02, 0x00};     /* call 0x4B4F10 */
+    static const unsigned char by_name[] = {0x51, 0x53, 0x55, 0x56, 0x57};
+    static const unsigned char by_idx[] = {0x8B, 0x44, 0x24, 0x04, 0x57};
+    static const unsigned char tick[] = {0x53, 0x8B, 0x5C, 0x24, 0x08};
+    static const unsigned char construct[] = {0xE8, 0x83, 0xA8, 0x02, 0x00};  /* call 0x4B0610 */
+    static const unsigned char release[] = {0xE8, 0xDB, 0xF0, 0x02, 0x00};    /* call 0x4B4F20 */
+    unsigned char* stub = lim_code(16);
+    if (!stub) return;
+    stub[0] = 0x56;                                         /* push esi: the unit (0x485D48) */
+    stub[1] = 0xFF; stub[2] = 0x74; stub[3] = 0x24; stub[4] = 0x08;   /* push [esp+8]: the size */
+    stub[5] = 0xE8; tagpu_detour_rel(stub + 6, (unsigned)(size_t)cob_block_alloc);
+    stub[10] = 0x83; stub[11] = 0xC4; stub[12] = 0x08;      /* add esp,8 */
+    stub[13] = 0xC3;                                        /* ret */
+    lim_branch(0x00485D78u, sizeof alloc, alloc, 0xE8, (unsigned)(size_t)stub,
+               "COB object allocation: the block, or the engine's object zeroed for the host's tail");
+    if (s_cobBlock) {
+        lim_branch(0x00485D88u, sizeof construct, construct, 0xE8, (unsigned)(size_t)cob_block_construct,
+                   "COB object constructor: the block's");
+        lim_branch(0x00485E40u, sizeof release, release, 0xE8, (unsigned)(size_t)cob_block_free,
+                   "COB object free: the block's");
+    }
+    lim_branch(0x004B0940u, sizeof by_name, by_name, 0xE9, (unsigned)(size_t)cg_start_name,
+               "COB start by name: the game's VM");
+    lim_branch(0x004B0B00u, sizeof by_idx, by_idx, 0xE9, (unsigned)(size_t)cg_start_idx,
+               "COB start by index: the game's VM");
+    lim_branch(0x004B0C40u, sizeof by_idx, by_idx, 0xE9, (unsigned)(size_t)cg_query,
+               "COB query: the game's VM");
+    lim_branch(0x004B0D60u, sizeof tick, tick, 0xE9, (unsigned)(size_t)cg_tick,
+               "COB DoScriptsNow: the game's VM");
+    if (!s_cobBlock) cv_install(by_name, by_idx, tick);     /* the lever, read once (cob_layout_choose) */
 }
 
 SIM_FEATURE(limits_sites, SIM_PUPPET_RUNS, "battle");
@@ -12879,6 +16844,7 @@ static void lim_sites(void)
 
     if (!probe || !seqtab || !saveMax || !missionMax) { s_limNoStub = 1; return; }
 
+    cob_layout_choose();
     cob_get_sites();
     cob_runtime_sites();
     {
@@ -13056,11 +17022,11 @@ static void lim_sites(void)
        object and appends anyway, so a layer holds TAGPU_LIM_SFX + 1. Nineteen compares are
        `3D imm32` (operand at +1), one is `81 F9 imm32` against ecx (operand at +2): the
        twenty are every 0x190 compare in the emitters. The objects come from ONE pool,
-       0x51E610, built by the C runtime's static initializer at 0x471C80 (`push 0x4C; push
-       0x3E8; ... call 0x470A90`), which allocates its whole capacity once; its alloc 0x470EB0
-       returns 0 when the pool is empty and every emitter then skips the particle. DllMain
-       runs before that initializer, so the pool is built at the raised capacity. Visual
-       only: the emitters draw the C runtime's rand, never the simulation's generator. */
+       0x51E610, built by the C runtime's static initializer at 0x471C80, whose capacity row
+       0x471C83 is the events' (fix_particle_rand: TAGPU_LIM_SFXPOOL, or 0 when the events hold
+       every particle). Visual only: the emitters draw the particles' own keyed rule (*The
+       particles' own random rule*; effects.md 7.7), never a CRT stream or the simulation's
+       generator. */
     {
         static const unsigned int cmpEax[19] = {
             0x00471183, 0x004713D8, 0x00471508, 0x0047163D, 0x00471782, 0x004718B1, 0x00471AD7,
@@ -13070,7 +17036,6 @@ static void lim_sites(void)
         for (k = 0; k < 19; k++)
             lim_dword(cmpEax[k] + 1, 400, TAGPU_LIM_SFX, "particle layer cap");
         lim_dword(0x00472BF2 + 2, 400, TAGPU_LIM_SFX, "particle layer cap");
-        lim_dword(0x00471C83, 1000, TAGPU_LIM_SFXPOOL, "particle pool");
     }
 
     /* ---- the composite scratch frame. The composite draw context *(main+0x1437B), made once a
@@ -13280,10 +17245,19 @@ int tagpu_limits_in(void)
     return s_limState > 0;
 }
 
+static int lim_install(void);
 int tagpu_limits_install(void)
 {
-    int i, bad = 0, written, haveFile, noFile = 0, marked = 0, modBad = 0;
+    int in;
     if (s_limState) return s_limState > 0;
+    in = lim_install();
+    pevt_report();
+    return in;
+}
+
+static int lim_install(void)
+{
+    int i, bad = 0, written, haveFile, noFile = 0, marked = 0, modBad = 0;
 #ifndef TAGPU_LIMITS_STOCK
     lim_sites();
 #endif
@@ -13379,20 +17353,21 @@ int tagpu_limits_install(void)
     /* the moved pools' addresses, for `tacli peek`: the explosion count is the first dword */
     tagpu_logf("limits: installed %d sites, the simulation fixes' included -- projectiles %d, "
                "explosions %d at 0x%08X, flying pieces %d at 0x%08X, debris records %d at 0x%08X, "
-               "units %d a player, pathfinding %d, particles %d a layer from a pool of %d, "
+               "units %d a player, pathfinding %d, particles %d a layer from a pool of %u, "
                "composite %d, wreck records %d, unit types %d, weapons %d at 0x%08X", s_nlim,
                TAGPU_LIM_PROJ, TAGPU_LIM_EXPL, (unsigned int)(size_t)&s_expl,
                TAGPU_LIM_PSYS, (unsigned int)(size_t)s_psys,
                TAGPU_LIM_AUX, (unsigned int)(size_t)s_aux, TAGPU_LIM_UNITS, TAGPU_LIM_PATH,
-               TAGPU_LIM_SFX, TAGPU_LIM_SFXPOOL, TAGPU_LIM_COMPOSITE, TAGPU_LIM_WRECKS,
+               TAGPU_LIM_SFX, pevt_pool_none() ? 0u : (unsigned)TAGPU_LIM_SFXPOOL,
+               TAGPU_LIM_COMPOSITE, TAGPU_LIM_WRECKS,
                TAGPU_LIM_TYPES - 1, TAGPU_LIM_WEAPONS, (unsigned int)(size_t)s_weapons);
     return 1;
 #else
     tagpu_logf("limits: stock build -- nothing raised (projectiles 300, explosions 300, "
                "flying pieces 100, debris records 300, units 250 a player up to 500, "
-               "pathfinding 1333, particles 400 a layer from a pool of 1000, composite 600, "
+               "pathfinding 1333, particles 400 a layer from a pool of %u, composite 600, "
                "wreck records 2048, unit types 511); the simulation fixes' %d sites installed",
-               s_nlim);
+               pevt_pool_none() ? 0u : 1000u, s_nlim);
     return 1;
 #endif
 }
@@ -13534,7 +17509,8 @@ void tagpu_limits_report(void)
               "Impure, or the system is out of memory, not a problem with this TotalA.exe.";
     else if (s_limNeeds[0])
         why = "Part of Impure could not be installed on this TotalA.exe (the log says why), and "
-              "a change that keeps every player's game the same relies on it.";
+              "another part relies on it: one that keeps every player's game the same, or the "
+              "particles' draw.";
     else if (s_limWriteFail)
         why = "Windows refused to let Impure change the game's code in memory.";
     else if (strcmp(known, "none"))
@@ -13770,10 +17746,12 @@ static int fix_effect_pools(void)
 /* THE EFFECTS CLEARED at a seek (tagpu_replay.c, seek_run), on the game thread between two sim
    steps, after the rebuild's kills and creates: what was in flight before the seek and what the
    creates' Create scripts made both go, and nothing that names a unit outlives the kills.
-   - The particles: each of the 10 layers of *(main+0x38D77), 16 bytes each, its vector from +4
-     to +8: every object destroyed by its own [vtable+0](1) and removed from the front, as the
-     teardown 0x471DE0's first loop does (DISASSEMBLED 0x471E0B..0x471E5A); the layer's storage
-     is kept (its second loop, which frees it, is not run).
+   - The particles: the event list emptied (pevt_clear), and each of the 10 layers of
+     *(main+0x38D77), 16 bytes each, its vector from +4 to +8: every object destroyed by its own
+     [vtable+0](1) and removed from the front, as the teardown 0x471DE0's first loop does
+     (DISASSEMBLED 0x471E0B..0x471E5A); the layer's storage is kept (its second loop, which frees
+     it, is not run). A Vulkan launch without the oracle holds no object (the pool is empty: *The
+     particles as events*), so there the layers are empty and the list is all there is.
    - The explosions, the debris records and the flying-piece slots, emptied as a level load empties
      them (fx_pools_empty), after the particles: the pools then hold what a fresh process playing
      the same level would hold at its start, whatever this process played before the seek.
@@ -13788,6 +17766,10 @@ int tagpu_effects_clear(void)
     char* ta = *(char* const*)0x00511DE8;
     unsigned char* layers;
     int i;
+    /* the world now stands between two steps, as after the walk of its GameTime: an emitter
+       re-fired before the next step is late (tagpu_pevt.h) */
+    pevt_clear();
+    s_pevt.walked = prand_gametime();
     if (!ta) return 0;
     layers = *(unsigned char* const*)(ta + 0x38D77);
     for (i = 0; layers && i < 10; i++) {
@@ -13853,4 +17835,440 @@ unsigned int tagpu_patches_restored(void)
         repaired++;
     }
     return repaired;
+}
+
+
+SIM_FEATURE(fp_exact, SIM_PUPPET_RUNS, "fp-verify stock-fp-verify battle slice-walkers stock-resource-mex");
+
+/* THE PIECE ROTATION FROM A TABLE (research/notes/engine/cob.md, the piece matrix). 0x4B7173(angle,
+   pair), cdecl, rotates the int pair at `pair` by the signed 16-bit angle word, the low word of its
+   first argument: it returns at once on a zero word (0x4B7176..0x4B717B), else loads p1, p0 and a
+   copy of each (0x4B717D..0x4B7188), the angle in radians (fild word, fmul qword [0x509EF8]) and its
+   cosine and sine (fsincos, 0x4B7189..0x4B7193), and from those the products, sums and two bare fistp
+   (0x4B7194..0x4B71A4). It preserves every register but eax. Its fsincos sees only 65 536 inputs.
+   THE INVARIANT: a call's result is, bit for bit, the one the engine's code computes on the same
+   machine. The table holds, for every angle word, the 80-bit cosine and sine that the running CPU's
+   fsincos returns on fild word; fmul qword [0x509EF8] under the control word s_rotCw, computed by
+   those instructions at install (rot_emit_build). A call under s_rotCw loads the pair from the table and
+   runs the engine's own instructions around it, copied from the exe after byte-matching all of it;
+   a call under any other control word runs the engine's code. The fmul's precision and rounding are
+   the control word's and fsincos's result the CPU's, both the same for an entry as for the engine's
+   call, and fld of a stored 80-bit value is exact. Nothing is shipped precomputed: x87 fsincos
+   differs between CPU makes, so a table made elsewhere could disagree with the running CPU's engine.
+   One machine can hold processors of more than one kind (performance and efficiency cores), whose
+   fsincos nothing documents as equal; the table is therefore built on every processor of the machine,
+   each pinned in turn, and installed only when every one fills it identically
+   (rot_build_everywhere). Where they differ the engine's code stays, and with it stock's own
+   dependence on which core ran the call.
+   `tagpu_fpverify.on` at launch runs both on every call and counts the calls whose results differ
+   (rot_verify): it must stay 0. */
+#define ROT_VA       0x004B7173u
+#define ROT_AFTER    0x004B717Bu    /* the je after the zero-angle compare */
+#define ROT_LOADS    0x004B717Du    /* mov eax,[ebp+0xC] .. fld st(1): 12 bytes */
+#define ROT_SINCOS   0x004B7189u    /* fild word, fmul, fsincos: 11 bytes the table replaces */
+#define ROT_TAIL     0x004B7194u    /* the products and the stores: 17 bytes */
+#define ROT_END      0x004B71A7u
+typedef struct RotEntry { unsigned char cos[10], sin[10]; } RotEntry;
+static RotEntry s_rot[65536];
+SIM_ROWS(s_rot, SIM_INSTALL, SIM_ID_NONE, NULL);
+#define ROT_CHUNK 1024
+static RotEntry s_rotCheck[ROT_CHUNK];  /* another processor's fill of one chunk, compared to s_rot */
+SIM_ROWS(s_rotCheck, SIM_INSTALL, SIM_ID_NONE, NULL);
+static uint16_t s_rotCw;
+SIM_VAR(s_rotCw, SIM_INSTALL);
+static unsigned char* s_rotFast;       /* the table's entry, which checks the control word */
+SIM_CODE(s_rotFast);
+static unsigned char* s_rotOrig;       /* the engine's code: its prologue and compare, then 0x4B717B */
+SIM_CODE(s_rotOrig);
+static unsigned char* s_rotCode;       /* the builder, then the verify entry */
+SIM_CODE(s_rotCode);
+static struct { volatile LONG calls, zero, table, differ; } s_rotDiag;
+SIM_VAR(s_rotDiag, SIM_PRIVATE);
+static int s_fpVerify;                  /* tagpu_fpverify.on, read once by rot_install for both */
+SIM_VAR(s_fpVerify, SIM_INSTALL);
+
+typedef void (__cdecl *RotFn)(int angle, int32_t* pair);
+
+/* The engine's function from its own bytes: 0x4B7173..0x4B71A6, every byte, so the copies below are
+   the engine's instructions and the slow path's jump lands in code that is still the engine's. */
+static const unsigned char ROT_BYTES[] = {
+    0x55,0x8B,0xEC,0x66,0x83,0x7D,0x08,0x00,0x74,0x28,0x8B,0x45,0x0C,0xDB,0x40,0x04,0xDB,0x00,0xD9,0xC1,
+    0xD9,0xC1,0xDF,0x45,0x08,0xDC,0x0D,0xF8,0x9E,0x50,0x00,0xD9,0xFB,0xDC,0xCD,0xDE,0xCC,0xDC,0xCA,0xDE,
+    0xC9,0xDE,0xC3,0xDE,0xE9,0xDB,0x18,0xDB,0x58,0x04,0xC9,0xC3 };
+typedef char rot_bytes_whole[(sizeof ROT_BYTES == ROT_END - ROT_VA) ? 1 : -1];
+
+/* The table entry, with `count` (verify mode) incremented on the table path:
+     push ebp; mov ebp,esp; push eax; fnstcw [ebp-4]; cmp word [ebp-4],s_rotCw; pop eax; jne slow
+     cmp word [ebp+8],0; je done; push ecx; movzx ecx,word [ebp+8]; lea ecx,[ecx+ecx*4]
+     <0x4B717D..0x4B7188>; fld tbyte [ecx*4+sin]; fld tbyte [ecx*4+cos]; <0x4B7194..0x4B71A4>; pop ecx
+   done: leave; ret
+   slow: cmp word [ebp+8],0; jmp 0x4B717B
+   The control word goes through eax's slot: eax is cdecl's scratch register, which the engine's
+   function writes on every non-zero angle and none of its nine call sites reads after the call;
+   pop changes no flag. fsincos leaves the cosine on top and the sine below it, as the two loads do. */
+static void rot_emit(unsigned char* p, volatile LONG* count)
+{
+    unsigned char *jslow, *jdone;
+    unsigned at;
+    *p++ = 0x55; *p++ = 0x8B; *p++ = 0xEC; *p++ = 0x50;
+    *p++ = 0xD9; *p++ = 0x7D; *p++ = 0xFC;
+    *p++ = 0x66; *p++ = 0x81; *p++ = 0x7D; *p++ = 0xFC;
+    *p++ = (unsigned char)s_rotCw; *p++ = (unsigned char)(s_rotCw >> 8);
+    *p++ = 0x58;
+    *p++ = 0x75; jslow = p++;
+    *p++ = 0x66; *p++ = 0x83; *p++ = 0x7D; *p++ = 0x08; *p++ = 0x00;
+    *p++ = 0x74; jdone = p++;
+    *p++ = 0x51;
+    if (count) {
+        *p++ = 0xF0; *p++ = 0xFF; *p++ = 0x05;
+        memcpy(p, &count, 4); p += 4;
+    }
+    *p++ = 0x0F; *p++ = 0xB7; *p++ = 0x4D; *p++ = 0x08;
+    *p++ = 0x8D; *p++ = 0x0C; *p++ = 0x89;
+    memcpy(p, ROT_BYTES + (ROT_LOADS - ROT_VA), ROT_SINCOS - ROT_LOADS); p += ROT_SINCOS - ROT_LOADS;
+    *p++ = 0xDB; *p++ = 0x2C; *p++ = 0x8D;
+    at = (unsigned)(uintptr_t)s_rot[0].sin; memcpy(p, &at, 4); p += 4;
+    *p++ = 0xDB; *p++ = 0x2C; *p++ = 0x8D;
+    at = (unsigned)(uintptr_t)s_rot[0].cos; memcpy(p, &at, 4); p += 4;
+    memcpy(p, ROT_BYTES + (ROT_TAIL - ROT_VA), ROT_END - 2 - ROT_TAIL); p += ROT_END - 2 - ROT_TAIL;
+    *p++ = 0x59;
+    *jdone = (unsigned char)(p - (jdone + 1));
+    *p++ = 0xC9; *p++ = 0xC3;
+    *jslow = (unsigned char)(p - (jslow + 1));
+    *p++ = 0x66; *p++ = 0x83; *p++ = 0x7D; *p++ = 0x08; *p++ = 0x00;
+    *p++ = 0xE9; tagpu_detour_rel(p, ROT_AFTER);
+}
+
+/* The engine's code as an entry of its own: its prologue and zero-angle compare, then 0x4B717B. */
+static void rot_emit_orig(unsigned char* p)
+{
+    memcpy(p, ROT_BYTES, ROT_AFTER - ROT_VA); p += ROT_AFTER - ROT_VA;
+    *p++ = 0xE9; tagpu_detour_rel(p, ROT_AFTER);
+}
+
+/* The builder, cdecl (RotEntry* out, const uint16_t* cw, unsigned first, unsigned end): under *cw, for
+   the angle words first..end-1, the engine's fild word; fmul qword [0x509EF8]; fsincos, the cosine and
+   then the sine stored whole from out on:
+     push ebp; mov ebp,esp; push ebx; push ecx; push ecx; fnstcw [ebp-8]; mov eax,[ebp+0xC]; fldcw [eax]
+     mov ebx,[ebp+8]; mov ecx,[ebp+0x10]
+   loop: mov [ebp-0xC],cx; fild word [ebp-0xC]; fmul qword [0x509EF8]; fsincos
+     fstp tbyte [ebx]; fstp tbyte [ebx+10]; add ebx,20; inc ecx; cmp ecx,[ebp+0x14]; jb loop
+     fldcw [ebp-8]; pop ecx; pop ecx; pop ebx; leave; ret */
+static void rot_emit_build(unsigned char* p)
+{
+    static const unsigned char head[] = { 0x55,0x8B,0xEC,0x53,0x51,0x51,0xD9,0x7D,0xF8,0x8B,0x45,0x0C,
+                                          0xD9,0x28,0x8B,0x5D,0x08,0x8B,0x4D,0x10 };
+    static const unsigned char body[] = { 0x66,0x89,0x4D,0xF4,0xDF,0x45,0xF4,0xDC,0x0D,0xF8,0x9E,0x50,0x00,
+                                          0xD9,0xFB,0xDB,0x3B,0xDB,0x7B,0x0A,0x83,0xC3,0x14,0x41,
+                                          0x3B,0x4D,0x14,0x72 };
+    static const unsigned char tail[] = { 0xD9,0x6D,0xF8,0x59,0x59,0x5B,0xC9,0xC3 };
+    memcpy(p, head, sizeof head); p += sizeof head;
+    memcpy(p, body, sizeof body); p += sizeof body;
+    *p = (unsigned char)(-(int)(sizeof body + 1)); p++;
+    memcpy(p, tail, sizeof tail);
+}
+
+static void __cdecl rot_verify(int angle, int32_t* pair)
+{
+    int32_t mine[2];
+    LONG n;
+    mine[0] = pair[0];
+    mine[1] = pair[1];
+    ((RotFn)(void*)s_rotFast)(angle, mine);
+    ((RotFn)(void*)s_rotOrig)(angle, pair);
+    n = InterlockedIncrement(&s_rotDiag.calls);
+    if (!(angle & 0xFFFF))
+        InterlockedIncrement(&s_rotDiag.zero);
+    if (mine[0] != pair[0] || mine[1] != pair[1]) {
+        if (InterlockedIncrement(&s_rotDiag.differ) == 1)
+            tagpu_logf("fprot: DIFFER: angle 0x%04X gives (%d,%d) from the table, (%d,%d) from the engine",
+                      angle & 0xFFFF, mine[0], mine[1], pair[0], pair[1]);
+    }
+    if (n >= 0x10000 && !(n & (n - 1)))     /* at every power of two from 65 536 */
+        tagpu_logf("fprot: %ld calls, %ld of angle 0, %ld on the table, %ld differ", n, s_rotDiag.zero,
+                   s_rotDiag.table, s_rotDiag.differ);
+}
+
+/* The verify entry, as the engine's function keeps every register but eax: push ecx; push edx;
+   push dword [esp+0x10]; push dword [esp+0x10]; call rot_verify; add esp,8; pop edx; pop ecx; ret */
+static void rot_emit_verify(unsigned char* p)
+{
+    static const unsigned char head[] = { 0x51,0x52,0xFF,0x74,0x24,0x10,0xFF,0x74,0x24,0x10,0xE8 };
+    static const unsigned char tail[] = { 0x83,0xC4,0x08,0x5A,0x59,0xC3 };
+    memcpy(p, head, sizeof head); p += sizeof head;
+    tagpu_detour_rel(p, (unsigned)(uintptr_t)rot_verify); p += 4;
+    memcpy(p, tail, sizeof tail);
+}
+
+typedef void (__cdecl *RotBuild)(RotEntry* out, const uint16_t* cw, unsigned first, unsigned end);
+
+/* s_rot filled on every processor of the machine, the thread pinned to each in turn and confirmed there
+   before and after: 1 when every processor's fill equals the first's, else 0 with the reason logged. A
+   thread pinned to one processor cannot run on another, so the comparison is between processors and
+   not between scheduling accidents.
+   Every processor, not the process's affinity mask: dd_CreateEx widens the mask to the system's at the
+   first DirectDraw call (singlecpu is off), and a tool can widen it too, so a process started on one core
+   still runs on all of them. A narrower mask is widened for the build and restored after it; every later
+   mask is a subset of the system's. The system mask names only one processor group, and at most 32
+   processors in a 32-bit process, so a machine with more active processors than it names is refused.
+   Processors brought online while the game runs are not compared. */
+#ifndef ALL_PROCESSOR_GROUPS
+#define ALL_PROCESSOR_GROUPS 0xffff
+#endif
+WINBASEAPI DWORD WINAPI GetActiveProcessorCount(WORD GroupNumber);
+
+static int rot_build_everywhere(void)
+{
+    const RotBuild build = (RotBuild)(void*)s_rotCode;
+    DWORD (WINAPI *const here)(void) = GetCurrentProcessorNumber;
+    const HANDLE th = GetCurrentThread();
+    DWORD_PTR proc = 0, sys = 0, saved = 0;
+    unsigned cpu, n = 0, f;
+    int ok = 1;
+    unsigned named = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) || !sys) {
+        tagpu_log("fprot: NOT installed: the machine's processors could not be read");
+        return 0;
+    }
+    for (cpu = 0; cpu < 8 * sizeof sys; cpu++)
+        named += (unsigned)((sys >> cpu) & 1);
+    if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) != named) {
+        tagpu_logf("fprot: NOT installed: %lu active processors, %u in the system mask",
+                   (unsigned long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), named);
+        return 0;
+    }
+    if (proc != sys && !SetProcessAffinityMask(GetCurrentProcess(), sys)) {
+        tagpu_log("fprot: NOT installed: the process could not be widened to every processor");
+        return 0;
+    }
+    for (cpu = 0; ok && cpu < 8 * sizeof sys; cpu++) {
+        const DWORD_PTR bit = (DWORD_PTR)1 << cpu;
+        DWORD_PTR was;
+        int tries;
+        if (!(sys & bit))
+            continue;
+        if (!(was = SetThreadAffinityMask(th, bit))) {
+            tagpu_logf("fprot: NOT installed: the thread could not be pinned to processor %u", cpu);
+            ok = 0;
+            break;
+        }
+        if (!saved)
+            saved = was;
+        for (tries = 0; tries < 4 && here() != cpu; tries++)
+            Sleep(tries);
+        if (here() != cpu) {
+            tagpu_logf("fprot: NOT installed: processor %u could not be confirmed", cpu);
+            ok = 0;
+            break;
+        }
+        if (!n) {
+            build(s_rot, &s_rotCw, 0, 0x10000);
+        } else {
+            for (f = 0; ok && f < 0x10000; f += ROT_CHUNK) {
+                build(s_rotCheck, &s_rotCw, f, f + ROT_CHUNK);
+                if (memcmp(s_rotCheck, s_rot + f, sizeof s_rotCheck)) {
+                    tagpu_logf("fprot: NOT installed: processor %u's fsincos differs from the first's "
+                               "in angles 0x%04X..0x%04X", cpu, f, f + ROT_CHUNK - 1);
+                    ok = 0;
+                }
+            }
+        }
+        if (ok && here() != cpu) {
+            tagpu_logf("fprot: NOT installed: the thread left processor %u", cpu);
+            ok = 0;
+        }
+        n++;
+    }
+    if (saved)
+        SetThreadAffinityMask(th, saved);
+    if (proc != sys)
+        SetProcessAffinityMask(GetCurrentProcess(), proc);
+    if (ok)
+        tagpu_logf("fprot: the table is the same on all %u processors", n);
+    return ok;
+}
+
+static void rot_install(void)
+{
+    const int verify = s_fpVerify = tagpu_sim_lever("tagpu_fpverify.on");
+    unsigned char jmp[5];
+    uint16_t cw;
+    if (!tagpu_detour_bytes_ok(ROT_VA, ROT_BYTES, (int)sizeof ROT_BYTES)) {
+        tagpu_log("fprot: NOT installed: 0x4B7173..0x4B71A6 is not the retail rotation");
+        return;
+    }
+    if (!(s_rotFast = tagpu_detour_stub()) || !(s_rotOrig = tagpu_detour_stub()) ||
+        !(s_rotCode = tagpu_detour_stub())) {
+        tagpu_detour_stub_free(s_rotFast); tagpu_detour_stub_free(s_rotOrig); tagpu_detour_stub_free(s_rotCode);
+        s_rotFast = s_rotOrig = s_rotCode = NULL;
+        tagpu_log("fprot: NOT installed: no stub memory");
+        return;
+    }
+    /* The table is made under this thread's control word at install; a call under another word
+       takes the engine's code. The word is read by a three-instruction routine after the builder
+       (mov eax,[esp+4]; fnstcw [eax]; ret), the builder being 57 bytes. */
+    rot_emit_build(s_rotCode);
+    {
+        static const unsigned char rd[] = { 0x8B,0x44,0x24,0x04,0xD9,0x38,0xC3 };
+        memcpy(s_rotCode + 0x60, rd, sizeof rd);
+        cw = 0;
+        ((void (__cdecl*)(uint16_t*))(void*)(s_rotCode + 0x60))(&cw);
+    }
+    s_rotCw = cw;
+    if (!rot_build_everywhere()) {
+        tagpu_detour_stub_free(s_rotFast); tagpu_detour_stub_free(s_rotOrig); tagpu_detour_stub_free(s_rotCode);
+        s_rotFast = s_rotOrig = s_rotCode = NULL;
+        return;
+    }
+    rot_emit(s_rotFast, verify ? &s_rotDiag.table : NULL);
+    rot_emit_orig(s_rotOrig);
+    if (verify) rot_emit_verify(s_rotCode);
+    {
+        const unsigned target = (unsigned)(uintptr_t)(verify ? s_rotCode : s_rotFast);
+        const unsigned rel = target - (ROT_VA + 5u);     /* against the site, not this buffer */
+        jmp[0] = 0xE9;
+        memcpy(jmp + 1, &rel, 4);
+    }
+    if (!tagpu_detour_write(ROT_VA, jmp, 5)) {
+        tagpu_log("fprot: NOT installed: 0x4B7173 could not be written");
+        return;
+    }
+    tagpu_logf("fprot: installed: the piece rotation 0x4B7173 from a table under control word 0x%04X%s",
+              s_rotCw, verify ? " (tagpu_fpverify.on: both run, differences counted)" : "");
+}
+
+
+/* HYPOT WITH ONE MODE SWITCH EACH WAY (research/notes/engine/cob.md, 0x4FB440). The CRT's _hypot
+   0x4FB440 calls _hypothlp 0x4FB480(x, y, 0x18), which sets the x87 control word to 0x133F (64-bit
+   significand, round to nearest; _ctrlfp 0x4EC4C0 at 0x4FB491), takes |x| and |y| and M, the larger
+   (ties take x; 0x4FB4CB..0x4FB52A), then x/M and y/M each stored to a double (0x4FB55B..0x4FB577),
+   their squares' sum stored (0x4FB57B..0x4FB58D), its root through the CRT's sqrt 0x4FB7B4 (fsqrt
+   under 0x37F, the same precision and rounding) stored, and the product of that root's and M's
+   significands stored (0x4FB5B0, 0x4FB5B7) with the exponents added back exactly (0x4EC290,
+   0x4EC250); when the caller's word masks the precision exception (0x4FB68A) it restores that word
+   and returns the stored double (0x4FB695..0x4FB6A8). Under the game's 0x27F that is four or five
+   fldcw a call: the set, sqrt's switch to 0x37F and back (and _87except's when the sticky inexact
+   flag is set, 0x4EC947), and the restore.
+   THE INVARIANT: the result is, bit for bit, the engine's. hyp_core runs the same operations in the
+   same order on the same values under 0x133F, one fldcw each way: each fdiv, fmul, faddp and fsqrt
+   rounds to the 64-bit significand and each store to a double, as the engine's do -- IEEE basic
+   operations, the same bits on every x87 at one control word. The last step multiplies the root by
+   M where the engine multiplies their significands and sets the exponent: scaling by a power of two
+   changes no rounding while the result is a normal double, which M within 2^-1000..2^1000 and a root
+   in [1, 2) guarantee. Every other input -- both zero, a NaN or infinity, M outside that range, a caller
+   whose word unmasks any exception (the engine's -fpufussy does, 0x4DF1B1) -- goes to the engine's
+   0x4FB480. The sticky exception flags may then differ from the engine's, whose sqrt can take the
+   CRT's report path: nothing reads them for a value. Of the exe's 314 status-word reads, 282 test
+   condition codes and the rest the stack top, C0, fprem's condition codes, or the precision flag and
+   _statfp 0x4EC490 inside the CRT's report path, which choose how a result is reported and not the
+   result (DISASSEMBLED).
+   `tagpu_fpverify.on` at launch runs both on every call and counts the results that differ. */
+#define HYP_VA      0x004FB440u
+#define HYP_HELP_VA 0x004FB480u
+static const unsigned char HYP_BYTES[] = { 0x8B,0x44,0x24,0x10,0x8B,0x4C,0x24,0x0C,0x8B,0x54,0x24,0x08,0x6A,0x18,
+                                           0x50,0x8B,0x44,0x24,0x0C,0x51,0x52,0x50,0xE8,0x25,0x00,0x00,0x00,
+                                           0x83,0xC4,0x14,0xC3 };
+static unsigned char* s_hypCode;        /* hyp_core, then the control-word reader at +0x60 */
+SIM_CODE(s_hypCode);
+static struct { volatile LONG calls, fast, differ; } s_hypDiag;
+SIM_VAR(s_hypDiag, SIM_PRIVATE);
+
+/* The two doubles travel as their bits: the engine's _hypot moves them with integer moves, and a
+   copy through the x87 would quiet a signalling NaN on its way to 0x4FB480. The stack layout and
+   the result in st(0) are the same as for (double, double). */
+typedef double (__cdecl *HypHelp)(uint64_t x, uint64_t y, int op);
+
+/* hyp_core, cdecl (const double in[3] = {|x|, |y|, M}, double out[5], const uint16_t* cw):
+     push ebp; mov ebp,esp; push ecx; fnstcw [ebp-4]; mov eax,[ebp+0x10]; fldcw [eax]
+     mov eax,[ebp+8]; mov ecx,[ebp+0xC]
+     fld [eax]; fdiv [eax+16]; fstp [ecx]           x/M
+     fld [eax+8]; fdiv [eax+16]; fstp [ecx+8]       y/M
+     fld [ecx]; fmul [ecx]; fld [ecx+8]; fmul [ecx+8]; faddp st(1),st; fstp [ecx+16]
+     fld [ecx+16]; fsqrt; fstp [ecx+24]
+     fld [ecx+24]; fmul [eax+16]; fstp [ecx+32]
+     fldcw [ebp-4]; pop ecx; leave; ret */
+static const unsigned char HYP_CORE[] = {
+    0x55,0x8B,0xEC,0x51,0xD9,0x7D,0xFC,0x8B,0x45,0x10,0xD9,0x28,0x8B,0x45,0x08,0x8B,0x4D,0x0C,
+    0xDD,0x00,0xDC,0x70,0x10,0xDD,0x19,
+    0xDD,0x40,0x08,0xDC,0x70,0x10,0xDD,0x59,0x08,
+    0xDD,0x01,0xDC,0x09,0xDD,0x41,0x08,0xDC,0x49,0x08,0xDE,0xC1,0xDD,0x59,0x10,
+    0xDD,0x41,0x10,0xD9,0xFA,0xDD,0x59,0x18,
+    0xDD,0x41,0x18,0xDC,0x48,0x10,0xDD,0x59,0x20,
+    0xD9,0x6D,0xFC,0x59,0xC9,0xC3 };
+/* push ecx; fnstcw [esp]; pop eax; movzx eax,ax; ret */
+static const unsigned char HYP_CW[] = { 0x51,0xD9,0x3C,0x24,0x58,0x0F,0xB7,0xC0,0xC3 };
+
+static uint64_t hyp_bits(double d) { uint64_t b; memcpy(&b, &d, sizeof b); return b; }
+
+/* 1 and *out when the input is one hyp_core computes as the engine does */
+static int hyp_fast(uint64_t x, uint64_t y, double* out)
+{
+    static const uint16_t cw133f = 0x133F;
+    const uint64_t bx = x & 0x7FFFFFFFFFFFFFFFull, by = y & 0x7FFFFFFFFFFFFFFFull;
+    double in[3], tmp[5];
+    uint64_t bm;
+    unsigned em;
+    if ((((unsigned (__cdecl*)(void))(void*)(s_hypCode + 0x60))() & 0x3F) != 0x3F) return 0;
+    if ((bx >> 52) == 0x7FF || (by >> 52) == 0x7FF) return 0;
+    memcpy(&in[0], &bx, 8);
+    memcpy(&in[1], &by, 8);
+    /* the engine's compare: M is |y| when |y| > |x|, else |x| (finite doubles order as their bits) */
+    bm = by > bx ? by : bx;
+    em = (unsigned)(bm >> 52);
+    if (em < 0x3FFu - 1000u || em >= 0x3FFu + 1000u) return 0;    /* 2^-1000 <= M < 2^1000 */
+    memcpy(&in[2], &bm, 8);
+    ((void (__cdecl*)(const double*, double*, const uint16_t*))(void*)s_hypCode)(in, tmp, &cw133f);
+    *out = tmp[4];
+    return 1;
+}
+
+static double __cdecl hyp_hook(uint64_t x, uint64_t y)
+{
+    double mine, theirs;
+    LONG n;
+    if (!s_fpVerify) {
+        if (hyp_fast(x, y, &mine)) return mine;
+        return ((HypHelp)HYP_HELP_VA)(x, y, 0x18);
+    }
+    n = InterlockedIncrement(&s_hypDiag.calls);
+    theirs = ((HypHelp)HYP_HELP_VA)(x, y, 0x18);
+    if (hyp_fast(x, y, &mine)) {
+        InterlockedIncrement(&s_hypDiag.fast);
+        if (hyp_bits(mine) != hyp_bits(theirs) && InterlockedIncrement(&s_hypDiag.differ) == 1)
+        {
+            double dx, dy;
+            memcpy(&dx, &x, 8);
+            memcpy(&dy, &y, 8);
+            tagpu_logf("fphyp: DIFFER: hypot(%.17g, %.17g) = %.17g here, %.17g from the engine",
+                       dx, dy, mine, theirs);
+        }
+    }
+    if (n >= 0x10000 && !(n & (n - 1)))
+        tagpu_logf("fphyp: %ld calls, %ld fast, %ld differ", n, s_hypDiag.fast, s_hypDiag.differ);
+    return theirs;
+}
+
+static void hyp_install(void)
+{
+    unsigned char jmp[5];
+    unsigned rel;
+    if (!tagpu_detour_bytes_ok(HYP_VA, HYP_BYTES, (int)sizeof HYP_BYTES)) {
+        tagpu_log("fphyp: NOT installed: 0x4FB440 is not the retail _hypot");
+        return;
+    }
+    if (!(s_hypCode = tagpu_detour_stub())) {
+        tagpu_log("fphyp: NOT installed: no stub memory");
+        return;
+    }
+    memcpy(s_hypCode, HYP_CORE, sizeof HYP_CORE);
+    memcpy(s_hypCode + 0x60, HYP_CW, sizeof HYP_CW);
+    rel = (unsigned)(uintptr_t)hyp_hook - (HYP_VA + 5u);    /* against the site */
+    jmp[0] = 0xE9;
+    memcpy(jmp + 1, &rel, 4);
+    if (!tagpu_detour_write(HYP_VA, jmp, 5)) {
+        tagpu_log("fphyp: NOT installed: 0x4FB440 could not be written");
+        return;
+    }
+    tagpu_logf("fphyp: installed: _hypot 0x4FB440 under one control-word switch%s",
+              s_fpVerify ? " (tagpu_fpverify.on: both run, differences counted)" : "");
 }

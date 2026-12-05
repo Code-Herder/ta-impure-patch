@@ -235,7 +235,7 @@ Vulkan renderer, in the publisher's `after` (gpu-status §2.3e).
 | `main+0x14233` / `+0x14237` | map W / H in 16-px tiles | `LoadMap`, through `ebp = main+0x141FB` (`0x483627`): `[ebp+0x38]` at `0x483881`, `[ebp+0x3C]` at `0x483892` — **before every pointer below** | untouched; stale until the next load |
 | `main+0x1428B` | `TILE_MAP` | `[ebp+0x90]` at `0x483969` (`ebp = main+0x141FB`), the block `MEM_Alloc 0x4D83B0` returned at `0x483962` for `(pxH/32)·(pxW/32)·2` bytes; filled by the one `rep movs` at `0x48397D`/`0x483984` straight after, from the TNT's tile-index data. **Never written again**: no other store to the pointer or through it in the exe, so the map is immutable from LoadMap to the teardown (below). Readers: the minimap build `0x466780` (`0x4668EB`, load time) and the terrain pass `0x483FA0` (`0x4840A6`, `0x4841A9`, `0x4841D6`, `0x484345`) | `0x483DD0`: `MEM_Free 0x4D85A0` at `0x483E9A` (loaded at `0x483E93`), nulled at `0x483EED` |
 | `main+0x14287` | `FeatureMap` | `[ebp+0x8C]` at `0x4839A2` | nulled at `0x483EE2` |
-| `main+0x14283` | `TILE_SET` `{count, pixels}` | `[ebp+0x88]` at `0x483B68`, one block of `count·0x400 + 8` bytes (`MEM_Alloc` at `0x483B63`); its contents written only there: `[set] = count` at `0x483B72`, `[set+4] = set + 8` at `0x483B80`, the pixels by the `rep movs` at `0x483B9C`/`0x483BA4`. **Never written again**, like the tile map. The count is a dword, but the tile map names a tile by a `u16`, so at most 65,536 tiles of a set are reachable; whether LoadMap bounds the count itself was not examined. The largest set measured is 6P Wild Hunt's (a TA Zero map from TA Forever's vault): 65,029 tiles on a 254 × 257 tile map (MEASURED 2026-11-14, `terr: atlas built 8704x8670 for 65029 tiles`). Readers: the minimap build (`0x4668F1`) and the terrain pass (`0x4840E7`, `0x484127`, `0x4841FF`, `0x48423F`, `0x484355`) | `MEM_Free` at `0x483E5C` (loaded at `0x483E55`), nulled at `0x483ECA` |
+| `main+0x14283` | `TILE_SET` `{count, pixels}` | `[ebp+0x88]` at `0x483B68`, one block of `count·0x400 + 8` bytes (`MEM_Alloc` at `0x483B63`); its contents written only there: `[set] = count` at `0x483B72`, `[set+4] = set + 8` at `0x483B80`, the pixels by the `rep movs` at `0x483B9C`/`0x483BA4`. **Never written again**, like the tile map. The count is a dword, but the tile map names a tile by a `u16`, so at most 65,536 tiles of a set are reachable; whether LoadMap bounds the count itself was not examined. The largest set measured is 6P Wild Hunt's (a TA Zero map from TA Forever's vault): 65,029 tiles on a 254 × 257 tile map (MEASURED 2026-11-14: an 8704 × 8670 terrain atlas). Readers: the minimap build (`0x4668F1`) and the terrain pass (`0x4840E7`, `0x484127`, `0x4841FF`, `0x48423F`, `0x484355`) | `MEM_Free` at `0x483E5C` (loaded at `0x483E55`), nulled at `0x483ECA` |
 | `main+0x1421F` | fog descriptor `{buf, cols, rows, cells}` | `[ebp+0x24]` at `0x483C28` (struct `0x483C03`, buffer `0x483C96`) | `free 0x4B4F20` twice at `0x483F06`/`0x483F0F`, nulled at `0x483F1C` |
 | `main+0x1420B` | wreck records, stride `0x30`, **a fixed pool for the level: 2048 in stock, 8192 under the raised limits** ([The wreck pool](map.md#the-wreck-pool-and-a-feature-paid-for-and-left-standing)) | `0x421F20`, through `esi = main+0x141FB`: `MEM_Alloc(0x18000)` at `0x421F29`/`0x421F39`, pointer into `[esi+0x10]` at `0x421F47`, `rep stos` of `0x6000` dwords, then a doubly-linked free list threaded through every record — `0x421F5F..0x421F7E` steps `eax` by `0x30` from 0 to `0x18000` writing `u16 [rec+0x00] = i+1` (next) and `u16 [rec+0x02] = i−1` (prev), so **`0x18000 / 0x30` = 2048 records, 0..2047**; `0x421F8D` terminates the prev chain at record 0 and `0x421F94` the next chain at `+0x17FD0` = record 2047. `[esi+0x18]`/`[esi+0x1C]` (`main+0x14213`/`+0x14217`) are two live-list heads, both −1; `[esi+0x20]` (`+0x1421B`) the free head, 0. The four size constants (`0x421F2A`, `0x421F41`, `0x421F7A`, `0x421F97`) are limits-table sites | `0x4221F1`→`0x4221F8` frees it and `0x422214` **nulls** it, inside the feature teardown, after `0x42219A`'s loop has walked both live lists calling `FreeObjectState 0x45AAA0` on each record's `+0x04` |
 | `main+0x141F7` / `+0x141F3` | projectile array / live count, stride `0x6B` | `0x499A30`: `MEM_Alloc(0x7D64)` = **300 slots** (the `push` operand at `0x499A32`; 3000 under the raised limits), pointer at `0x499A49`, count zeroed at `0x499A6A`; the count is rewritten by the sim at 13 sites (`0x49AF76` … `0x49DF3F`) | `0x499A80`: `MEM_Free`, nulled at `0x499A9A` |
@@ -978,8 +978,14 @@ walk `0x485980` and the map free `0x483DD0` ([the call list](#0x491b60-the-level
 **Both frees are ours since 2026-09-09.** `0x42DC01` and `0x42DCB6` are redirected to
 `tagpu_reclaim`'s ring (the byte check is `E8` with a rel32 that resolves to `0x4D85A0`), so a
 template outlives any render pass still walking it; the body itself is untouched and still nulls
-every slot and the table pointer. `0x42DC23`, `0x42DC52` and `0x42DCCB` are left alone. The
-first two are unit-def fields no pass of ours reads; **`0x42DCCB` frees the UnitDef array we
+every slot and the table pointer. `0x42DC23`, `0x42DC52` and `0x42DCCB` are left alone.
+`0x42DC23` frees def `+0x14E`, the **yard map**, and nulls it (`0x42DC18..0x42DC2B`), which our
+passes read: `tagpu_worldq.c` (`kind()`, the yard and the way-out reads, ImpAI's type
+information at the level's init on the loader thread), `tasim_snap` through it,
+`tagpu_packet_pub.c` and `tagpu_replay.c` -- every one on the game thread, as this cascade is,
+but that init's, which runs inside the level's load (`thread-split.allow`, the `tagpu_worldq.c`
+row). `0x42DC52` frees def `+0x156`, the build list,
+and nulls `+0x152` (`0x42DC47..0x42DC5A`) `[DISASSEMBLED 2026-11-18]`. **`0x42DCCB` frees the UnitDef array we
 read all over** (`tagpu_order`, `tagpu_cat`, `tagpu_weapons`, `tagpu_scenario`) and is safe
 only because every one of those readers, and this cascade, is on the **game thread**. [Thread-safe destruction](../thread-safe-destruction.html) §6c.
 
@@ -1061,6 +1067,8 @@ the allocator uses — `call 0x4D80D0; test al,al` — to `0x4DBAE0(p)` (the pri
 `0x4E8FB0(p)` (the CRT `_msize`), the size in `eax`. `MEM_Alloc`'s dispatch at `0x4D83D5` tests the
 same predicate, so the two agree by construction about which heap a block came from. `0x4D85B0`
 calls it on the free path at `0x4D85E7` and feeds the result to `0x4DA840`, the accounting.
+Ours: the GUI lane's destructor, and the terrain producer on the render thread every frame
+(`tagpu_terr.c` `set_block_bytes`, the tile set's bound), both under the allocator's section.
 **It takes no lock of its own, but both of its callees do**: `0x4DBAE0` enters the allocator's
 critical section `0x528A28` first (`0x4DA780`, then `EnterCriticalSection`), and `_msize` takes CRT
 heap lock 9 (`0x4EAC60(9)`). So it is safe to call from an observer at `MEM_Free`'s entry, and the

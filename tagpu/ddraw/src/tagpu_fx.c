@@ -35,9 +35,11 @@
    gathered here and drawn by tagpu_vk_fx.c right after the unit bodies,
    at a depth band above every ground row and below the airborne band. GAF
    frames (raw or TA-RLE, sub-frame lists) are decoded into a private atlas.
-   ALP alpha = 50% blend; the LHT flash = additive, per-level colour derived
+   ALP sprites take the engine's table against the pixel underneath where the
+   device has the ordered pixel interlock (TAGPU_FX_ALP_FN), a 50 % mix in RGB where it
+   cannot; the LHT flash = additive, per-level colour derived
    from the live table. Armed by tagpu_fx.on; tokens: log, nolines, nomodels,
-   nosprites, noexpl, nodebris, passive (gather + log, engine draws).
+   nosprites, noexpl, nodebris, passive (gather + log, nothing drawn).
    The particle sfx pass (tagpu_sfx.c, armed by tagpu_sfx.on) rides the same
    buckets and shaders: layers 0..6 are emitted before the projectiles so the
    engine's order (smoke under weapon sprites) survives, layers 7..9 after
@@ -52,7 +54,6 @@
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
 #include "tagpu_fx.h"
 #include "tagpu_pal.h"
-#include "tagpu_fxown.h"
 #include "tagpu_sfx.h"
 #include "tagpu_glsl.h"
 #include "tagpu_line.h"
@@ -148,7 +149,6 @@ static void read_arm(unsigned frame_counter)
     int n = tagpu_opt_read("tagpu_fx.on", buf, sizeof buf);
     s_log = 0; s_lines = s_models = s_sprites = s_expl = s_debris = 1; s_passive = 0;
     if (n < 0) {
-        tagpu_fxown_set_skip(0);
         if (was > 0) flog("fx: disarmed");
         return;
     }
@@ -177,9 +177,6 @@ static void read_arm(unsigned frame_counter)
     s_ab = GetFileAttributesA(ABFILE) != INVALID_FILE_ATTRIBUTES;
     if (!s_ab) s_abDone = 0;
     consumer_ask();
-    /* the engine skip is armed by a successful gather (below), never by the
-       file alone; passive turns it off here */
-    if (s_passive) tagpu_fxown_set_skip(0);
     if (was != 1) {
         char b[128];
         _snprintf(b, sizeof b, "fx: ARMED (lines=%d models=%d sprites=%d expl=%d debris=%d log=%d passive=%d)",
@@ -194,29 +191,26 @@ int tagpu_fx_armed(unsigned frame_counter)
     return s_armed > 0;
 }
 
-/* four buckets, drawn in this order: the particle layers the engine draws
-   BEFORE its projectile pass (0..6: wake foam, feature smoke, trail puffs,
-   nanolathe), lines, flashes (additive), sprites (weapon sprites, explosions,
-   then particle layers 7..9) — so lasers and flashes sit over trail smoke and
-   explosion sprites over their flash like the engine; no per-run segment
-   table, so nothing is ever dropped for alternating too often */
+/* three buckets, drawn in this order: lines, flashes (additive), sprites (weapon sprites,
+   explosions) -- the particle events of layers 0..6 before them and of 7..9 after them
+   (tagpu_vk_fx.c) -- so lasers and flashes sit over trail smoke and explosion sprites over
+   their flash like the engine; no per-run segment table, so nothing is ever dropped for
+   alternating too often */
 /* the bucket names are tagpu_fx.h's too, for the same reason: the Vulkan lane
-   concatenates the four arrays in this order and draws them with three
+   concatenates the three arrays in this order and draws them with three
    different pipelines, so the order is part of the contract */
-#define B_UNDER   TAGPU_FXB_UNDER
 #define B_LINES   TAGPU_FXB_LINES
 #define B_FLASH   TAGPU_FXB_FLASH
 #define B_SPRITES TAGPU_FXB_SPRITES
 #define NBUCKET   TAGPU_FXB_N
 /* one array a bucket, each at its own cap (tagpu_fx.h) */
-static float  s_vUnder[TAGPU_FX_MAXV_UNDER * FXST], s_vLines[TAGPU_FX_MAXV * FXST],
-              s_vFlash[TAGPU_FX_MAXV * FXST], s_vSprites[TAGPU_FX_MAXV_SPRITES * FXST];
+static float  s_vLines[TAGPU_FX_MAXV * FXST], s_vFlash[TAGPU_FX_MAXV * FXST],
+              s_vSprites[TAGPU_FX_MAXV_SPRITES * FXST];
 static float* const s_verts[NBUCKET] = {
-    [B_UNDER] = s_vUnder, [B_LINES] = s_vLines, [B_FLASH] = s_vFlash, [B_SPRITES] = s_vSprites
+    [B_LINES] = s_vLines, [B_FLASH] = s_vFlash, [B_SPRITES] = s_vSprites
 };
 static int    s_nv[NBUCKET];
 static float  s_encCur;                /* depth key of what is being emitted  */
-static int    s_under = 0;             /* emit sprites/dots into B_UNDER      */
 static int    s_mute = 0;              /* passive: count, emit nothing        */
 static TAGPU_FXMODEL s_models_[MAXMODEL];
 static int    s_nm = 0;
@@ -245,6 +239,34 @@ static unsigned char s_lhtRGB[32 * 3];
 static unsigned s_lhtPal;
 static unsigned char s_lhtSrc[TAGPU_PK_LHT_BYTES];
 
+/* THE ALP BLEND TABLE AS THE VULKAN PASS READS IT (TAGPU_FX_ALPT_W x TAGPU_FX_ALPT_H words,
+   tagpu_fx.h): rows 0..255 the engine's table, row = source index, column = destination
+   index; row 256 the palette sorted as 0x4BA920 sorts it, each entry `R+G+B << 8 | index`,
+   which the fragment stage's nearest-entry search 0x4BA9D0 walks. Rebuilt when the packet's
+   table or the engine palette moves, as the light table is; `s_alpInit` 0 until the first. */
+static uint32_t      s_alpT[TAGPU_FX_ALPT_W * TAGPU_FX_ALPT_H];
+static unsigned char s_alpSrc[TAGPU_PK_ALP_BYTES];
+static unsigned      s_alpPal, s_alpSerial;
+static int           s_alpInit;
+
+/* 0x4BA920: each entry's R+G+B and its index, exchange-sorted by the sum with a strict `>` --
+   not a stable order, so the loop is the engine's as it stands: entries of equal sum keep the
+   order this loop leaves them in, and the search's tie rule (the first strict minimum in this
+   order) depends on it (effects.md §7.6: the flame's own colours tie). */
+static void alp_build(const unsigned char* alp, const unsigned char* pal)
+{
+    int sum[256], idx[256], i, j;
+    for (i = 0; i < 256 * 256; i++) s_alpT[i] = alp[i];
+    for (i = 0; i < 256; i++) { sum[i] = pal[4 * i] + pal[4 * i + 1] + pal[4 * i + 2]; idx[i] = i; }
+    for (i = 0; i < 256; i++)
+        for (j = i + 1; j < 256; j++)
+            if (sum[i] > sum[j]) {
+                int t = sum[i]; sum[i] = sum[j]; sum[j] = t;
+                t = idx[i]; idx[i] = idx[j]; idx[j] = t;
+            }
+    for (i = 0; i < 256; i++) s_alpT[256 * 256 + i] = ((uint32_t)sum[i] << 8) | (uint32_t)idx[i];
+}
+
 /* THE SHADER PAIR IS A BUILD INPUT, NOT DEAD CODE, and no C in this file
    references it -- `tools/spirv-gen.py` reads both strings
    out of the PREPROCESSED translation unit and generates the SPIR-V that
@@ -271,53 +293,137 @@ static const char* VS =
     "                     clamp(1.0 - aPos.z/uDepthScale, 0.0, 1.0), 1.0);\n"
     "  vUV = aUV; vCM = aCM; vWorld = aWorld; vEnc = aPos.z;\n"
     "}\n";
+/* THE ENGINE'S ALP RULE, FOR THE ORDERED EDITIONS FSO, NFSO AND LFSO (tagpu_vk_fx.c, *The ALP
+   blend*). `0x4B8500` writes `T[src << 8 | dst]`, a palette entry chosen by the source's and the
+   destination's indices (effects.md §3, §7.6). The ordered editions draw in the world's ordered
+   pass, which has no colour attachment: each fragment reads and writes the world target's pixel
+   itself (`uDst`, a storage image) inside the pixel interlock, which runs the critical sections
+   of every fragment on one pixel in primitive order -- so a stack of sprites applies the table
+   one after another, as the engine's blits do -- and the depth test is early, so a fragment the
+   depth hides never reaches its write. The source's index is the index atlas's texel (`uIdx`,
+   the base atlas's texels unexpanded); the destination's index is the palette entry the
+   engine's own search 0x4BA9D0 picks for the pixel -- the entries whose R+G+B lies within 40 of
+   the pixel's, walked in 0x4BA920's sorted order (row 256 of `uAlpT`), the first strict minimum
+   of the squared RGB distance, else the entry where the walk stopped. The result is the pixel
+   moved by what the table does to its index, `dst + pal[T[src][i]] - pal[i]`: the engine's
+   pixel exactly where the destination is a palette colour, and the destination's own detail
+   kept where it is not (Classic++). The target is premultiplied; an ALP pixel is opaque, as the
+   engine's is. `taStore` is every other mode's blend as the pipelines' fixed function does it
+   (`ONE, ONE_MINUS_SRC_ALPHA`; a flash, alpha 0, adds), so the edition draws every bucket. */
+#define TAGPU_FX_ALP_EXT \
+    "#extension GL_ARB_fragment_shader_interlock : require\n" \
+    "#extension GL_EXT_shader_image_load_formatted : require\n" \
+    "layout(pixel_interlock_ordered) in;\n" \
+    "layout(early_fragment_tests) in;\n"
+#define TAGPU_FX_ALP_DECL \
+    "uniform usampler2D uIdx;\n" \
+    "uniform usampler2D uAlpT;\n" \
+    "uniform image2D uDst;\n"
+#define TAGPU_FX_ALP_FN \
+    "vec3 taAlp(vec4 d, uint s){\n" \
+    "  ivec3 c = ivec3(round(clamp(d.rgb, 0.0, 1.0) * 255.0));\n" \
+    "  int want = c.r + c.g + c.b;\n" \
+    "  int lo = 0, hi = 256;\n" \
+    "  while (lo < hi) {\n" \
+    "    int m = (lo + hi) >> 1;\n" \
+    "    if (int(texelFetch(uAlpT, ivec2(m, 256), 0).r >> 8) < want - 40) lo = m + 1; else hi = m;\n" \
+    "  }\n" \
+    "  int best = 1000000000, hit = -1, k = lo;\n" \
+    "  for (; k < 256; k++) {\n" \
+    "    uint e = texelFetch(uAlpT, ivec2(k, 256), 0).r;\n" \
+    "    if (int(e >> 8) > want + 40) break;\n" \
+    "    ivec3 q = ivec3(round(texelFetch(uPal, ivec2(int(e & 255u), 0), 0).rgb * 255.0)) - c;\n" \
+    "    int dd = q.x * q.x + q.y * q.y + q.z * q.z;\n" \
+    "    if (dd < best) { best = dd; hit = k; }\n" \
+    "  }\n" \
+    "  int di = int(texelFetch(uAlpT, ivec2(hit >= 0 ? hit : (k & 255), 256), 0).r & 255u);\n" \
+    "  int o = int(texelFetch(uAlpT, ivec2(di, int(s)), 0).r);\n" \
+    "  vec3 po = texelFetch(uPal, ivec2(o, 0), 0).rgb;\n" \
+    "  vec3 pd = texelFetch(uPal, ivec2(di, 0), 0).rgb;\n" \
+    "  return clamp(d.rgb + (po - pd), 0.0, 1.0);\n" \
+    "}\n"
+/* the critical section: `alp` 1 for an ALP texel, else `src` premultiplied over the pixel
+   (`add` 1: a flash's light added). At the top level of main, after every discard. */
+#define TAGPU_FX_ALP_STORE(alp, add, src) \
+    "  ivec2 px = ivec2(gl_FragCoord.xy);\n" \
+    "  beginInvocationInterlockARB();\n" \
+    "  vec4 d = imageLoad(uDst, px);\n" \
+    "  vec4 o = " src ";\n" \
+    "  if (" alp ") o = vec4(taAlp(d, sIdx), 1.0);\n" \
+    "  else if (" add ") o = vec4(d.rgb + o.rgb, d.a);\n" \
+    "  else o = o + d * (1.0 - o.a);\n" \
+    "  imageStore(uDst, px, clamp(o, 0.0, 1.0));\n" \
+    "  endInvocationInterlockARB();\n"
+
+/* THE SPRITE PROGRAM'S FRAGMENT STAGE, IN TWO EDITIONS: FS blends an ALP sprite (mode 2) at
+   50 % in RGB, FSO computes the engine's ALP rule against the pixel underneath (TAGPU_FX_ALP_FN).
+   Every other line is one text, the macros below. */
+#define FX_FS_DECL \
+    "in vec2 vUV; flat in vec2 vCM; in vec2 vWorld; in float vEnc;\n" \
+    "out vec4 frag;\n" \
+    "uniform sampler2D uPal;\n"              /* the engine's table: mode 0's colour */ \
+    "uniform sampler2D uLht;\n"              /* 32x1 RGB additive per level  */ \
+    "uniform sampler2D uAtlasRGB;\n"         /* Classic++: the atlas's restored twin */ \
+    "uniform int uRestored;\n"               /* 1 = sample it where its alpha says so */ \
+    TAGPU_GLSL_FOG_UNIFORMS \
+    TAGPU_GLSL_SCAF_UNIFORMS \
+    /* the base atlas: the same texels expanded through the engine's table, \
+       alpha 0 at the frame's key and 255 - the flash level elsewhere \
+       (tagpu_fx.h TAGPU_FX_FLASH_ALPHA, tagpu_vk_fx.c) */ \
+    "uniform sampler2D uBase;\n" \
+    TAGPU_GLSL_FOG_FN
+#define FX_FS_MAIN \
+    "void main(){\n" \
+    "  int mode = int(vCM.y + 0.5);\n" \
+    "  vec3 rgb; float a = 1.0;\n" \
+    /* scaffold occlusion, the unit shader's rule; no draw of the Vulkan pass turns uScafOn on \
+       (tagpu_vk_fx.c) */ \
+    TAGPU_GLSL_SCAF_TEST \
+    /* effects are transient: the engine's own passes are LOS-gated, so they \
+       vanish in grey rather than darkening (uFog bit1 is set for this pass) */ \
+    TAGPU_GLSL_FOG_DISCARD \
+    /* mode 0 is a flat colour, and the vertex carries its palette index */ \
+    "  if (mode == 0) {\n" \
+    "    rgb = texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb;\n" \
+    "  } else {\n" \
+    /* colour-keyed: the base's alpha is 0 exactly where the frame's index is \
+       its key (NEAREST, the texel the index was) */ \
+    "    vec4 b = texture(uBase, vUV);\n" \
+    "    if (b.a < 0.5) discard;\n" \
+    "    if (mode == 3) {\n" \
+    "      int lv = 255 - int(b.a * 255.0 + 0.5);\n" \
+    "      rgb = texelFetch(uLht, ivec2(lv, 0), 0).rgb;\n" \
+    "    } else {\n" \
+    /* the twin's colour where the lazy restore has painted it (alpha 1 -- \
+       tagpu_gaf.h), the base atlas's otherwise; the flash mode above keeps \
+       its level-driven light table. Effects hide in grey, so no RGB fog rule \
+       is needed here */ \
+    "      vec4 t = uRestored == 1 ? texture(uAtlasRGB, vUV) : vec4(0.0);\n" \
+    "      rgb = t.a > 0.5 ? t.rgb : b.rgb;\n"
+#define FX_FS_CLOSE \
+    "    }\n" \
+    "  }\n"
+#define FX_FS_TAIL \
+    FX_FS_CLOSE \
+    /* premultiplied target: flashes are pure additive light (alpha 0) */ \
+    "  if (mode == 3) frag = vec4(rgb, 0.0); else frag = vec4(rgb * a, a);\n" \
+    "}\n"
 static const char* FS =
     "#version 330 core\n"
-    "in vec2 vUV; flat in vec2 vCM; in vec2 vWorld; in float vEnc;\n"
-    "out vec4 frag;\n"
-    "uniform sampler2D uPal;\n"              /* the engine's table: mode 0's colour */
-    "uniform sampler2D uLht;\n"              /* 32x1 RGB additive per level  */
-    "uniform sampler2D uAtlasRGB;\n"         /* Classic++: the atlas's restored twin */
-    "uniform int uRestored;\n"               /* 1 = sample it where its alpha says so */
-    TAGPU_GLSL_FOG_UNIFORMS
-    TAGPU_GLSL_SCAF_UNIFORMS
-    /* the base atlas: the same texels expanded through the engine's table,
-       alpha 0 at the frame's key and 255 - the flash level elsewhere
-       (tagpu_fx.h TAGPU_FX_FLASH_ALPHA, tagpu_vk_fx.c) */
-    "uniform sampler2D uBase;\n"
-    TAGPU_GLSL_FOG_FN
-    "void main(){\n"
-    "  int mode = int(vCM.y + 0.5);\n"
-    "  vec3 rgb; float a = 1.0;\n"
-    /* scaffold occlusion, the unit shader's rule: only the B_UNDER draw
-       (particle layers below every row key) turns uScafOn on */
-    TAGPU_GLSL_SCAF_TEST
-    /* effects are transient: the engine's own passes are LOS-gated, so they
-       vanish in grey rather than darkening (uFog bit1 is set for this pass) */
-    TAGPU_GLSL_FOG_DISCARD
-    /* mode 0 is a flat colour, and the vertex carries its palette index */
-    "  if (mode == 0) {\n"
-    "    rgb = texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb;\n"
-    "  } else {\n"
-    /* colour-keyed: the base's alpha is 0 exactly where the frame's index is
-       its key (NEAREST, the texel the index was) */
-    "    vec4 b = texture(uBase, vUV);\n"
-    "    if (b.a < 0.5) discard;\n"
-    "    if (mode == 3) {\n"
-    "      int lv = 255 - int(b.a * 255.0 + 0.5);\n"
-    "      rgb = texelFetch(uLht, ivec2(lv, 0), 0).rgb;\n"
-    "    } else {\n"
-    /* the twin's colour where the lazy restore has painted it (alpha 1 --
-       tagpu_gaf.h), the base atlas's otherwise; the flash mode above keeps
-       its level-driven light table. Effects hide in grey, so no RGB fog rule
-       is needed here */
-    "      vec4 t = uRestored == 1 ? texture(uAtlasRGB, vUV) : vec4(0.0);\n"
-    "      rgb = t.a > 0.5 ? t.rgb : b.rgb;\n"
+    FX_FS_DECL
+    FX_FS_MAIN
     "      if (mode == 2) a = 0.5;\n"
-    "    }\n"
-    "  }\n"
-    /* premultiplied target: flashes are pure additive light (alpha 0) */
-    "  if (mode == 3) frag = vec4(rgb, 0.0); else frag = vec4(rgb * a, a);\n"
+    FX_FS_TAIL;
+static const char* FSO =
+    "#version 330 core\n"
+    TAGPU_FX_ALP_EXT
+    FX_FS_DECL
+    TAGPU_FX_ALP_DECL
+    TAGPU_FX_ALP_FN
+    FX_FS_MAIN
+    FX_FS_CLOSE
+    "  uint sIdx = texture(uIdx, vUV).r;\n"
+    TAGPU_FX_ALP_STORE("mode == 2", "mode == 3", "vec4(rgb * a, a)")
     "}\n";
 /* THE LINES' PROGRAM: lasers and lightning by tagpu_line.h's one rule --
    `0x4CC7AB`'s walk on the line grid, thickened to ss pixels; tagpu_mark.c's
@@ -369,6 +475,266 @@ static const char* LFS =
     TAGPU_GLSL_FOG_DISCARD
     "  frag = vec4(texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb, 1.0);\n"
     "}\n";
+/* LFS's ordered edition: the same test, the colour stored opaque inside the interlock, for the
+   ordered pass that has no colour attachment (TAGPU_FX_ALP_FN) */
+static const char* LFSO =
+    "#version 330 core\n"
+    TAGPU_FX_ALP_EXT
+    "in vec2 vWorld; flat in vec2 vCM; flat in vec4 vLine;\n"
+    "out vec4 frag;\n"
+    "uniform sampler2D uPal;\n"
+    "uniform sampler2D uLht;\n"
+    "uniform sampler2D uAtlasRGB;\n"
+    "uniform int uRestored;\n"
+    TAGPU_GLSL_FOG_UNIFORMS
+    TAGPU_GLSL_SCAF_UNIFORMS
+    "uniform sampler2D uBase;\n"
+    "uniform ivec4 uGrid;\n"
+    TAGPU_FX_ALP_DECL
+    TAGPU_GLSL_FOG_FN
+    TAGPU_GLSL_LINE_FN
+    TAGPU_FX_ALP_FN
+    "void main(){\n"
+    "  if (!taLineKeeps(gl_FragCoord.xy, vLine, uGrid))\n"
+    "    discard;\n"
+    TAGPU_GLSL_FOG_DISCARD
+    "  uint sIdx = 0u;\n"
+    TAGPU_FX_ALP_STORE("false", "false",
+        "vec4(texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb, 1.0)")
+    "}\n";
+/* THE PARTICLES FROM THEIR EMITTER EVENTS (inc/tagpu_pevt.h; gpu-particles-plan.md, *The draw*).
+   No vertex attribute: the storage block `pe` holds the sprites' frame table (TAGPU_PEVT_NSEQ *
+   TAGPU_PEVT_NFRAME rows of 8 words: ox, oy, w, h, u0, v0, u1, v1), the wind's rows (at word 1536:
+   base, n, two words free, then TAGPU_PEVT_WIND rows of x, rise, y, 0) and then the events as 20
+   uints each (at word 5636); vertex v is corner v % 6 of particle (v / 6) % 10 of event v / 60
+   (a smoke event's puff pbase + that), and the shader computes the particle at GameTime `uTick`
+   -- tagpu_pevt.h's tagpu_pevt_nano_at, tagpu_pevt_sprite_at, tagpu_pevt_wake_at and the puff's
+   tagpu_pevt_puff_u / _frame / _after, statement for statement, in 32-bit integer arithmetic,
+   which wraps in GLSL as it does in C (a puff's frame walk is bounded by the frame table, 64): the keyed
+   draws (tagpu_prand.h), a nano particle's start and end out of the cut boxes (64-bit product,
+   toward zero: umulExtended) and its step (toward zero), the updates a particle has had, its
+   position and its colour or frame. A particle not in the engine's object then is a degenerate
+   quad; a wake dot is in it from its birth to its death walk, which the event carries. A nano or
+   wake dot is DrawBar's 2 x 2 game pixels at the engine's projection (sx =
+   hi(x) - eyeX + vpL, sy = hi(y) - hi(alt) / 2 - eyeY + vpT); a sprite is its frame's quad at
+   that point less the hotspot, the quad emit_sprite makes, with the frame's atlas rect; both at
+   the layer's key. EDIT tagpu_pevt.h WITH IT. NVS declares VS's uniforms first, in their order,
+   so the two share the pass's vertex block; NFS declares FS's samplers and uniforms in theirs. */
+typedef char nvs_frame_rows[(TAGPU_PEVT_NFRAME == 64u) ? 1 : -1];   /* NVS's 64 and 63 */
+typedef char nvs_wind_at[(TAGPU_PEVT_WIND_AT == 1536u) ? 1 : -1];   /* NVS's 1536, 1540 */
+typedef char nvs_evt_at[(TAGPU_PEVT_EVT_AT == 5636u) ? 1 : -1];     /* NVS's 5636      */
+static const char* NVS =
+    "#version 330 core\n"
+    "uniform vec2 uGame;\n"
+    "uniform float uZoom;\n"
+    "uniform vec2 uZoomC;\n"
+    "uniform float uDepthScale;\n"
+    "uniform ivec4 uEye;\n"                  /* eyeX, eyeY, vpL, vpT          */
+    "uniform int uTick;\n"                   /* the packet's GameTime         */
+    "uniform vec4 uEncA;\n"                  /* layer keys 0..3, 4..7, 8..9   */
+    "uniform vec4 uEncB;\n"
+    "uniform vec2 uEncC;\n"
+    "layout(std430) readonly buffer PEvt { uint pe[]; };\n"
+    "flat out vec2 vCM; flat out ivec2 vTile; out vec2 vUV;\n"
+    "uint taMix(uint x){\n"
+    "  x ^= x >> 16u; x *= 0x7FEB352Du; x ^= x >> 15u; x *= 0x846CA68Bu; x ^= x >> 16u;\n"
+    "  return x;\n"
+    "}\n"
+    "int taRand(uint seed, uint p, uint d){ return int(taMix(taMix(seed ^ p) ^ d) >> 17u); }\n"
+    "int taCoord(int base, int ext, int r){\n"
+    "  uint m = ext < 0 ? 0u - uint(ext) : uint(ext);\n"
+    "  uint hi, lo;\n"
+    "  umulExtended(uint(r), m, hi, lo);\n"
+    "  uint q = (hi << 17u) | (lo >> 15u);\n"
+    "  return int(uint(base) + (ext < 0 ? 0u - q : q));\n"
+    "}\n"
+    "int taDivZ(int a, int b){\n"
+    "  uint ua = a < 0 ? 0u - uint(a) : uint(a);\n"
+    "  uint ub = b < 0 ? 0u - uint(b) : uint(b);\n"
+    "  uint q = ua / ub;\n"
+    "  return int((a < 0) != (b < 0) ? 0u - q : q);\n"
+    "}\n"
+    "void main(){\n"
+    "  uint vid = uint(gl_VertexID);\n"
+    "  uint k = (vid / 6u) % 10u, c = vid % 6u, b = 5636u + (vid / 60u) * 20u;\n"
+    "  uint seed = pe[b], t0 = pe[b + 1u], fl = pe[b + 2u], cls = (fl >> 8u) & 15u;\n"
+    "  uint P = uint(uTick);\n"
+    "  vec2 cxy = vec2((c == 1u || c == 3u || c == 4u) ? 1.0 : 0.0,\n"
+    "                  (c == 2u || c == 4u || c == 5u) ? 1.0 : 0.0);\n"
+    "  vec2 off = vec2(0.0), sz = vec2(2.0);\n"
+    "  bool on;\n"
+    "  ivec3 pos;\n"
+    "  vUV = vec2(0.0);\n"
+    "  if (cls == 0u) {\n"
+    "    uint sw = pe[b + 15u + k / 2u];\n"
+    "    int s = (k & 1u) == 0u ? int(sw << 16u) >> 16 : int(sw) >> 16;\n"
+    "    uint born = k < 5u ? t0 : t0 + 1u;\n"
+    "    uint first = k < 5u ? ((fl & 16u) != 0u ? t0 + 1u : t0) : t0 + 2u;\n"
+    "    on = s != 0 && (k < 5u || (fl & 32u) != 0u) && int(P - born) >= 0 &&\n"
+    "         !(int(P - first) >= 0 && int(P - (born + uint(s))) > 0);\n"
+    "    int u = max(int(P - first) + 1, 0);\n"
+    "    for (int a = 0; a < 3; a++) {\n"
+    "      int st = taCoord(int(pe[b + 3u + uint(a)]), int(pe[b + 6u + uint(a)]), taRand(seed, k, uint(a)));\n"
+    "      int en = taCoord(int(pe[b + 9u + uint(a)]), int(pe[b + 12u + uint(a)]), taRand(seed, k, uint(a) + 3u));\n"
+    "      int stp = taDivZ(int(uint(en) - uint(st)), s != 0 ? s : 1);\n"
+    "      pos[a] = int(uint(st) + uint(u) * uint(stp));\n"
+    "    }\n"
+    "    uint col = 0xA0u | ((k % 5u + uint(u)) % 7u + 1u);\n"
+    "    vCM = vec2(float(col) / 255.0, 0.0);\n"
+    "  } else if (cls == 3u) {\n"
+    "    int per = int(pe[b + 9u]), nsub = int(pe[b + 10u]);\n"
+    "    uint gone = k < 2u ? pe[b + 14u + k] : 0u;\n"
+    "    uint born = t0 + k;\n"
+    "    uint first = k != 0u ? t0 + 2u : ((fl & 16u) != 0u ? t0 + 1u : t0);\n"
+    "    on = k < 2u && int(k) < nsub && per >= 1 && int(P - born) >= 0 && int(P - gone) < 0;\n"
+    "    int u = max(int(P - first) + 1, 0);\n"
+    "    pos = ivec3(0);\n"
+    "    if (on)\n"                         /* a third..tenth particle: no dot, no draws */
+    "      for (int a = 0; a < 3; a++) {\n"
+    "        int j = ((taRand(seed, k, uint(a)) * 7) >> 15) - 3;\n"
+    "        pos[a] = int(pe[b + 3u + uint(a)] + (uint(j) << 16u) + uint(u) * pe[b + 6u + uint(a)]);\n"
+    "      }\n"
+    "    int cc = (u / max(per, 1)) % 7;\n"
+    "    int col = pe[b + 13u] != 0u ? 0x61 + cc : 0x67 - cc;\n"
+    "    vCM = vec2(float(col) / 255.0, 0.0);\n"
+    "  } else if (cls == 4u || cls == 5u) {\n"
+    "    int ival = int(pe[b + 6u]), npuff = int(pe[b + 9u]), rst = int(pe[b + 10u]);\n"
+    "    int ncap = int(pe[b + 11u]), sq = int(pe[b + 12u]);\n"
+    "    uint again = pe[b + 8u], j = pe[b + 14u] + k;\n"
+    "    int dd = int(P - again);\n"
+    "    uint np = 1u;\n"
+    "    if (npuff > 1 && dd >= 0 && ival >= 1) np += uint(dd / ival) + 1u;\n"
+    "    np = min(np, uint(max(npuff, 1)));\n"
+    "    uint F = j == 0u ? pe[b + 7u] : again + (j - 1u) * uint(ival) + 1u;\n"
+    "    int u = max(int(P - F) + 1, 0);\n"
+    "    int nf = taCoord(2, ncap - 2, taRand(seed, j, 0u));\n"
+    "    int h = rst / 2, f = 0, st = 0, len = rst;\n"
+    "    bool live = ival >= 1 && rst >= 2 && j < np && !(u > 0 && nf <= 0);\n"
+    "    for (int i = 0; i < 64 && live && u >= st + len; i++) {\n"
+    "      f++;\n"
+    "      if (f >= nf) live = false;\n"
+    "      else { st += len; len = taCoord(h, h, taRand(seed, j, uint(f))); }\n"
+    "    }\n"
+    "    live = live && u < st + len;\n"
+    "    ivec3 d = ivec3(0);\n"
+    "    if (live && u > 0) {\n"            /* the wind's sums: row F + u - 1 less row F - 1 */
+    "      uint wb = pe[1536u], wn = pe[1537u];\n"
+    "      uint i0 = F - 1u - wb, i1 = F + uint(u) - 1u - wb;\n"
+    "      if (i0 < wn && i1 < wn) {\n"
+    "        uint a0 = 1540u + i0 * 4u, a1 = 1540u + i1 * 4u;\n"
+    "        d = ivec3(int(pe[a1] - pe[a0]), int(pe[a1 + 1u] - pe[a0 + 1u]),\n"
+    "                  int(pe[a1 + 2u] - pe[a0 + 2u]));\n"
+    "      } else live = false;\n"
+    "    }\n"
+    "    uint rs = cls == 5u ? 4u : 2u, am = (1u << rs) - 1u;\n"
+    "    pos.x = int(((pe[b + 3u] & ~7u) | (j & 7u)) + (uint(d.x) << 3u));\n"
+    "    pos.y = int(((pe[b + 4u] & ~am) | ((j >> 6u) & am)) + (uint(d.y) << rs));\n"
+    "    pos.z = int(((pe[b + 5u] & ~7u) | ((j >> 3u) & 7u)) + (uint(d.z) << 3u));\n"
+    "    uint fb = (uint(1 + clamp(sq, 0, 1)) * 64u + uint(clamp(f, 0, 63))) * 8u;\n"
+    "    int fw = int(pe[fb + 2u]), fh = int(pe[fb + 3u]);\n"
+    "    on = live && fw > 0 && fh > 0;\n"
+    "    off = vec2(float(int(pe[fb])), float(int(pe[fb + 1u])));\n"
+    "    sz = vec2(float(fw), float(fh));\n"
+    "    vUV = mix(vec2(uintBitsToFloat(pe[fb + 4u]), uintBitsToFloat(pe[fb + 5u])),\n"
+    "              vec2(uintBitsToFloat(pe[fb + 6u]), uintBitsToFloat(pe[fb + 7u])), cxy);\n"
+    "    vCM = vec2(0.0, cls == 5u ? 3.0 : 2.0);\n"   /* Smoke1's leaf 0x475700 tests no sight */
+    "  } else {\n"
+    "    bool fire = cls == 1u;\n"
+    "    int per = int(pe[b + 9u]), nsub = int(pe[b + 10u]), m = int(pe[b + 11u]);\n"
+    "    uint len = pe[b + 12u];\n"
+    "    uint born = t0 + k * (fire ? 1u : 10u);\n"
+    "    uint endT = fire ? t0 + len : born + len;\n"
+    "    uint first = k != 0u ? born + 1u : ((fl & 16u) != 0u ? t0 + 1u : t0);\n"
+    "    int u = max(int(P - first) + 1, 0);\n"
+    "    for (int a = 0; a < 3; a++)\n"
+    "      pos[a] = int(pe[b + 3u + uint(a)] + uint(u) * pe[b + 6u + uint(a)]);\n"
+    "    int mm = max(m, 1);\n"
+    "    int f = fire ? (u / max(per, 1)) % mm\n"
+    "                 : (int((uint(taRand(seed, k, 0u)) * uint(mm)) / 32768u) + u) % mm;\n"
+    "    uint fb = uint(clamp(f, 0, 63)) * 8u;\n"
+    "    int fw = int(pe[fb + 2u]), fh = int(pe[fb + 3u]);\n"
+    "    on = int(k) < nsub && int(P - born) >= 0 && int(P - endT) <= 0 && m >= 1 &&\n"
+    "         (!fire || per >= 1) && f >= 0 && f < 64 && fw > 0 && fh > 0;\n"
+    "    off = vec2(float(int(pe[fb])), float(int(pe[fb + 1u])));\n"
+    "    sz = vec2(float(fw), float(fh));\n"
+    "    vUV = mix(vec2(uintBitsToFloat(pe[fb + 4u]), uintBitsToFloat(pe[fb + 5u])),\n"
+    "              vec2(uintBitsToFloat(pe[fb + 6u]), uintBitsToFloat(pe[fb + 7u])), cxy);\n"
+    "    vCM = vec2(0.0, 2.0);\n"
+    "  }\n"
+    "  int hx = pos.x >> 16, ha = pos.y >> 16, hy = pos.z >> 16;\n"
+    "  int zp = hy - (ha >> 1);\n"
+    "  int L = int(fl & 15u);\n"
+    "  float enc = L < 4 ? uEncA[L] : L < 8 ? uEncB[L - 4] : uEncC[L - 8];\n"
+    "  vec2 q = vec2(float(hx - uEye.x + uEye.z), float(zp - uEye.y + uEye.w)) + off + sz * cxy;\n"
+    "  vec2 p = (q - uZoomC) * uZoom + uZoomC;\n"
+    "  gl_Position = on ? vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
+    "                          clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0)\n"
+    "                   : vec4(-2.0, -2.0, 0.0, 1.0);\n"
+    "  vTile = ivec2(hx >> 5, zp >> 5);\n"
+    "}\n";
+/* THE ENGINE'S OWN SIGHT TEST, at the particle's exact tile (0x473A00, 0x474170, 0x473590:
+   `(hi(x) >> 5, (hi(y) - hi(alt) / 2) >> 5)`, off the map hidden; in true-LOS mode the viewed
+   player's LOS counter, else its mapped bit), against the slot's fog source, whose two bits are
+   exactly those (inc/tagpu_fogsrc.h: bit 1 out of LOS, set only in true-LOS mode; bit 0 never
+   explored). The smoothed fog the other effects take is not applied: a particle is all there or
+   not at all, as the engine draws it. A dot is its palette colour; a sprite (mode 2) is FS's
+   alpha path: the base atlas's key test, then NFS's 50 % mix in RGB, or NFSO's engine table
+   against the pixel underneath (TAGPU_FX_ALP_FN). A Smoke1 puff (mode 3) is a sprite with no
+   sight test, as its leaf 0x475700 has none. */
+#define FX_NFS_DECL \
+    "flat in vec2 vCM; flat in ivec2 vTile; in vec2 vUV;\n" \
+    "out vec4 frag;\n" \
+    "uniform sampler2D uPal;\n" \
+    "uniform sampler2D uLht;\n" \
+    "uniform sampler2D uAtlasRGB;\n" \
+    "uniform int uRestored;\n" \
+    TAGPU_GLSL_FOG_UNIFORMS \
+    TAGPU_GLSL_SCAF_UNIFORMS \
+    "uniform sampler2D uBase;\n" \
+    TAGPU_GLSL_FOG_FN
+#define FX_NFS_FOG \
+    "void main(){\n" \
+    "  int mode = int(vCM.y + 0.5);\n" \
+    "  if ((uFog & 1) == 1 && mode != 3) {\n" \
+    "    if (vTile.x < 0 || vTile.y < 0 || vTile.x >= uFogSize.x || vTile.y >= uFogSize.y)\n" \
+    "      discard;\n" \
+    "    int c = taFogCell(vTile.x, vTile.y);\n" \
+    "    if ((uFog & 4) == 4 ? (c & 2) != 0 : (c & 1) != 0) discard;\n" \
+    "  }\n"
+#define FX_NFS_MAIN \
+    FX_NFS_FOG \
+    "  if (mode >= 2) {\n" \
+    "    vec4 b = texture(uBase, vUV);\n" \
+    "    if (b.a < 0.5) discard;\n" \
+    "    vec4 t = uRestored == 1 ? texture(uAtlasRGB, vUV) : vec4(0.0);\n" \
+    "    vec3 rgb = t.a > 0.5 ? t.rgb : b.rgb;\n"
+#define FX_NFS_TAIL \
+    "  } else {\n" \
+    "    frag = vec4(texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb, 1.0);\n" \
+    "  }\n" \
+    "}\n"
+/* NFSO's main after the fog test: the key test for a sprite, then the store; a dot is its
+   palette colour, opaque */
+#define FX_NFSO_TAIL \
+    "  if (mode >= 2 && texture(uBase, vUV).a < 0.5) discard;\n" \
+    "  uint sIdx = texture(uIdx, vUV).r;\n" \
+    TAGPU_FX_ALP_STORE("mode >= 2", "false", \
+        "vec4(texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb, 1.0)") \
+    "}\n"
+static const char* NFS =
+    "#version 330 core\n"
+    FX_NFS_DECL
+    FX_NFS_MAIN
+    "    frag = vec4(rgb * 0.5, 0.5);\n"
+    FX_NFS_TAIL;
+static const char* NFSO =
+    "#version 330 core\n"
+    TAGPU_FX_ALP_EXT
+    FX_NFS_DECL
+    TAGPU_FX_ALP_DECL
+    TAGPU_FX_ALP_FN
+    FX_NFS_FOG
+    FX_NFSO_TAIL;
 #pragma GCC diagnostic pop
 
 /* THE ATLAS IS THE PASS, NOT THE BACKEND -- the feature pass's shape and the
@@ -496,7 +862,7 @@ static void emit_sprite_r(const unsigned char* g, int sx, int sy, int mode, floa
         }
         return;
     }
-    int b = (mode == MODE_FLASH) ? B_FLASH : (s_under ? B_UNDER : B_SPRITES);
+    int b = (mode == MODE_FLASH) ? B_FLASH : B_SPRITES;
     if (mode == MODE_FLASH) s_cFlash++; else s_cSprites++;
     if (s_mute) return;
     const unsigned dN = s_atlas.deferN;
@@ -534,34 +900,85 @@ static void fx_sprite(const unsigned char* g, int sx, int sy, int mode, float wx
     if (s_sprites) emit_sprite(g, sx, sy, mode, wx, wz, 0);
 }
 
-/* ---- the particle pass emits through the same buckets, at its own key;
-   under = the engine draws this layer before its projectile pass. The frame
-   is the packet's, already resolved on the game thread. ---- */
-int tagpu_fx_emit_frame(const unsigned char* g, int sx, int sy, int mode,
-                        float wx, float wz, float enc, int under)
+/* THE PARTICLE EVENTS OF THIS FRAME, copied out of the packet while the gather holds it: the
+   Vulkan pass prepares after tagpu_packet_frame_end, past which no packet pointer may be read,
+   so the hand-over carries this copy, as it carries s_verts and the LHT. Sized to the packet's
+   own bound on the table (TAGPU_PK_MAX_PEVT, which the acquire has checked n against). `classes`
+   says which to draw: bit 0 nano, bit 1 fire and the flare, bit 2 the wake, bit 3 smoke; the rest
+   are left out.
+   THE SPRITES' FRAMES: frame i of each sprite sequence (the flare sequence, "smoke 1", "smoke 2"),
+   as the packet resolved it, put through the atlas here, the same lookup emit_sprite makes for a
+   sprite the native pass draws: its size, its hotspot and its atlas rect, for the GPU to index by
+   the frame it computes. A sequence no copied event draws is not looked up. A frame not drawn
+   this frame -- no handle, a compound frame (said once and left out), not painted yet (the
+   atlas's allowance) -- has w 0, and so has every frame while the engine's alpha blit is not built
+   (TAProgram+0xF0 bit 5, the gate the native pass takes).
+   THE WIND'S ROWS (smoke): copied as the packet carries them, after a header {base, n}; the GPU
+   reads row t - base for t in base .. base + n - 1 and draws no puff that needs another. */
+static TAGPU_PEVT s_evtBuf[TAGPU_PK_MAX_PEVT];
+static const TAGPU_PEVT* s_evt;
+static int      s_nEvt;
+static unsigned s_evtTick;
+static TAGPU_PEVT_FRAME s_evtFrame[TAGPU_PEVT_NSEQ * TAGPU_PEVT_NFRAME];
+static uint32_t s_evtWind[4u + 4u * TAGPU_PEVT_WIND];
+static int      s_saidCompound;
+void tagpu_fx_set_events(const TAGPU_PEVT* e, int n, unsigned tick, const unsigned* frames,
+                         const unsigned* nframe, const int32_t* wind, int nwind, unsigned wbase,
+                         unsigned classes)
 {
-    if (!g) return 0;
-    float keep = s_encCur; int keepU = s_under, before = s_cQuads;
-    s_encCur = enc; s_under = under;
-    emit_sprite(g, sx, sy, mode, wx, wz, 0);
-    s_encCur = keep; s_under = keepU;
-    return s_cQuads > before;
+    int i, w = 0;
+    unsigned seqs = 0, s;
+    if (!e || n < 1) n = 0;
+    if (n > (int)TAGPU_PK_MAX_PEVT) n = (int)TAGPU_PK_MAX_PEVT;
+    for (i = 0; i < n; i++) {
+        const unsigned c = TAGPU_PEVT_CLASS(e[i].flags);
+        const unsigned bit = c == TAGPU_PEVT_C_NANO ? 1u : c == TAGPU_PEVT_C_WAKE ? 4u :
+                             TAGPU_PEVT_SMOKE(c) ? 8u : 2u;
+        if (!(classes & bit)) continue;
+        s_evtBuf[w++] = e[i];
+        if (c == TAGPU_PEVT_C_FIRE || c == TAGPU_PEVT_C_FLARE) seqs |= 1u;
+        else if (TAGPU_PEVT_SMOKE(c)) seqs |= e[i].seqsel ? 4u : 2u;
+    }
+    s_evt = w ? s_evtBuf : NULL;
+    s_nEvt = w;
+    s_evtTick = tick;
+    if (!wind || nwind < 0) nwind = 0;
+    if (nwind > (int)TAGPU_PEVT_WIND) nwind = (int)TAGPU_PEVT_WIND;
+    s_evtWind[0] = wbase;
+    s_evtWind[1] = (uint32_t)nwind;
+    if (nwind) memcpy(s_evtWind + 4, wind, (size_t)nwind * 16u);
+    memset(s_evtFrame, 0, sizeof s_evtFrame);
+    if (!frames || !nframe || !(tagpu_fx_caps() & 0x20)) return;
+    for (s = 0; s < TAGPU_PEVT_NSEQ; s++) {
+        int nf = (int)nframe[s];
+        if (!(seqs & 1u << s)) continue;
+        if (nf > (int)TAGPU_PEVT_NFRAME) nf = (int)TAGPU_PEVT_NFRAME;
+        for (i = 0; i < nf; i++) {
+            const unsigned r = s * TAGPU_PEVT_NFRAME + (unsigned)i;
+            const unsigned char* g = (const unsigned char*)(size_t)frames[r];
+            const TAGPU_GAFENT* a;
+            TAGPU_GAFGEOM gm;
+            if (!g || !tagpu_gaf_frame_geom(g, &gm)) continue;
+            if (gm.subn) {
+                if (!(s_saidCompound & 1 << s)) {
+                    s_saidCompound |= 1 << s;
+                    flog(s == 0 ? "fx: the flare sequence has a compound frame; the particle "
+                                  "events draw nothing for it" :
+                         s == 1 ? "fx: \"smoke 1\" has a compound frame; the particle events "
+                                  "draw nothing for it" :
+                                  "fx: \"smoke 2\" has a compound frame; the particle events "
+                                  "draw nothing for it");
+                }
+                continue;
+            }
+            if (!(a = tagpu_gaf_atlas_get(&s_atlas, g))) continue;
+            s_evtFrame[r].ox = -gm.hotx; s_evtFrame[r].oy = -gm.hoty;
+            s_evtFrame[r].w = gm.w;      s_evtFrame[r].h = gm.h;
+            s_evtFrame[r].u0 = a->u0; s_evtFrame[r].v0 = a->v0;
+            s_evtFrame[r].u1 = a->u1; s_evtFrame[r].v1 = a->v1;
+        }
+    }
 }
-
-/* DrawBar 0x4BF6F0 of the rect (x, y, x+1, y+1): a 2x2 flat dot */
-int tagpu_fx_emit_dot(int x, int y, int colidx, float wx, float wz, float enc, int under)
-{
-    if (s_mute) return 0;
-    float keep = s_encCur; int before = s_cQuads;
-    float x0 = (float)x, y0 = (float)y;
-    s_encCur = enc;
-    put_quad(under ? B_UNDER : B_SPRITES, x0, y0, x0 + 2.0f, y0 + 2.0f,
-             -1, -1, -1, -1, (float)colidx / 255.0f, MODE_FLAT, wx, wz);
-    s_encCur = keep;
-    return s_cQuads > before;
-}
-
-void tagpu_fx_set_mute(int on) { s_mute = on; }
 
 /* TAProgram capability bits (+0xF0): bit5 ALP alpha table built, bit7 LHT.
    Read by the publisher; this is the frame's copy, latched at gather. */
@@ -833,14 +1250,6 @@ static void gather_fx(const TAGPU_FXVIEW* v)
     char lb[288];
 
     s_mute = s_passive;                /* passive: count + log, emit nothing */
-    /* WE ARE DRAWING THIS FRAME ONLY IF THE PACKET WAS FILLED FOR US. The
-       request travels render -> game and the fill comes back game -> render, so
-       the first frames after `tagpu_fx.on` appears carry empty tables — and
-       claiming the engine's draw there suppresses its projectile pass and its
-       explosion leaves against nothing of ours: a handful of frames with no
-       fire, explosions or debris at all. The skip follows the tables. */
-    if (!s_passive && (pk->fx_want & TAGPU_PK_FXWANT_FX)) tagpu_fxown_set_skip(1);
-    tagpu_fxown_beat(v->frame_counter);
 
     /* ---- projectiles (the engine's 0x49BE60 rules) ---- */
     for (i = 0; i < pk->n_proj; i++) {
@@ -1031,6 +1440,21 @@ static void gather_fx(const TAGPU_FXVIEW* v)
         }
     }
 
+    /* ---- the ALP blend table, when the engine has one (bit 5: without it 0x4B8500 draws
+       nothing, and neither does this pass) ---- */
+    if (alphaOn) {
+        const unsigned char* alp = tagpu_pk_alp(pk);
+        const unsigned char* pal = tagpu_pal_engine();
+        if (pal && alp && (!s_alpInit || s_alpPal != tagpu_pal_engine_serial() ||
+                           memcmp(alp, s_alpSrc, sizeof s_alpSrc) != 0)) {
+            alp_build(alp, pal);
+            memcpy(s_alpSrc, alp, sizeof s_alpSrc);
+            s_alpPal = tagpu_pal_engine_serial();
+            s_alpSerial++;
+            s_alpInit = 1;
+        }
+    }
+
     static unsigned last = 0;
     if (v->frame_counter - last >= 60) {
         last = v->frame_counter;
@@ -1113,21 +1537,22 @@ int tagpu_fx_gather(const TAGPU_FXVIEW* v)
         s_rv.clipL = v->packet->vp_addr[0]; s_rv.clipT = v->packet->vp_addr[1];
         s_rv.clipR = v->packet->vp_addr[2]; s_rv.clipB = v->packet->vp_addr[3];
     }
-    s_encCur = key_after(0); s_under = 0; s_mute = 0;
-    if (sfxOn) tagpu_sfx_gather(v, 0, 6);
+    s_encCur = key_after(0); s_mute = 0;
+    tagpu_fx_set_events(NULL, 0, 0, NULL, NULL, NULL, 0, 0, 0);
+    if (sfxOn) tagpu_sfx_gather(v);
     if (fxOn) gather_fx(v);
-    if (sfxOn) { tagpu_sfx_gather(v, 7, 9); tagpu_sfx_frame_done(v); }
+    if (sfxOn) tagpu_sfx_frame_done(v);
     if (s_cOverflow || s_cAtlasFail) {
         static unsigned last = 0;
         if (v->frame_counter - last >= 60) {
             char b[160];
             last = v->frame_counter;
-            _snprintf(b, sizeof b, "fx: DROPPED this frame: bucket-full=%d atlas-fail=%d (under=%d lines=%d flash=%d sprites=%d verts)",
-                      s_cOverflow, s_cAtlasFail, s_nv[B_UNDER], s_nv[B_LINES], s_nv[B_FLASH], s_nv[B_SPRITES]);
+            _snprintf(b, sizeof b, "fx: DROPPED this frame: bucket-full=%d atlas-fail=%d (lines=%d flash=%d sprites=%d verts)",
+                      s_cOverflow, s_cAtlasFail, s_nv[B_LINES], s_nv[B_FLASH], s_nv[B_SPRITES]);
             flog(b);
         }
     }
-    return s_nv[0] + s_nv[1] + s_nv[2] + s_nv[3] + s_nm;
+    return s_nv[B_LINES] + s_nv[B_FLASH] + s_nv[B_SPRITES] + s_nm + s_nEvt;
 }
 
 /* EVERY MODEL THE GATHER COULD ASK FOR, before any of its gates: a
@@ -1186,8 +1611,14 @@ static void fx_publish(const TAGPU_FXVIEW* v, int total)
     /* THE ROUTE IS THE PUBLISHED LIST: `rlistWant` is what says a restore
        route exists; it is latched by the arm. */
     s_pub.restored = (s_atlas.rlistWant && tagpu_classicpp_assets()) ? 1 : 0;
-    /* bit1 set as well: effects hide in grey rather than darkening */
-    s_pub.fog = (v->fogMode & 1) | 2;
+    /* bit1 set as well: effects hide in grey rather than darkening; bit2 the true-LOS mode, which
+       the nano events' tile test takes (NFS) */
+    s_pub.fog = (v->fogMode & 1) | 2 | ((v->fogMode & 2) << 1);
+    s_pub.pevt = s_evt; s_pub.npevt = s_nEvt; s_pub.pevtTick = s_evtTick;
+    s_pub.pevtFrame = s_evtFrame;
+    s_pub.pevtWind = s_evtWind;
+    s_pub.eyeX = v->eyeX; s_pub.eyeY = v->eyeY;
+    memcpy(s_pub.encLayer, v->encLayer, sizeof s_pub.encLayer);
     s_pub.scafP[0] = (float)v->vpL; s_pub.scafP[1] = (float)v->vpT;
     s_pub.scafP[2] = (float)v->vw;  s_pub.scafP[3] = (float)v->vh;
     s_pub.uss   = (float)(v->ss > 0 ? v->ss : 1);
@@ -1204,6 +1635,8 @@ static void fx_publish(const TAGPU_FXVIEW* v, int total)
        and no table has no colour for its flashes, so tagpu_vk_fx.c refuses it
        rather than guess one. */
     s_pub.lht = s_lhtInit ? s_lhtRGB : NULL;
+    s_pub.alpT = s_alpInit ? s_alpT : NULL;
+    s_pub.alpSerial = s_alpSerial;
     s_pub.vpL = v->vpL; s_pub.vpT = v->vpT; s_pub.vw = v->vw; s_pub.vh = v->vh;
     /* WHETHER THE CLIP IS ACTUALLY ON, not whether a rect exists: the native
        pass decides it (tagpu_native.c `s_scissorOn`). */
@@ -1257,7 +1690,7 @@ void tagpu_fx_render(const TAGPU_FXVIEW* v)
     /* the models count: a frame whose effects are all models still hands
        over, because the posed pass draws them only on a frame this pass has
        taken (tagpu_fx.h `nmodels`) */
-    int total = s_nv[0] + s_nv[1] + s_nv[2] + s_nv[3] + s_nm;
+    int total = s_nv[B_LINES] + s_nv[B_FLASH] + s_nv[B_SPRITES] + s_nm + s_nEvt;
     int taking;
     /* A FRAME WITH NOTHING TO DRAW HANDS NOTHING OVER. Leaving the previous
        frame's hand-over standing would have the Vulkan lane draw last frame's
