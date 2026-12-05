@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <emmintrin.h>
 #include "tagpu_weapons.h"
 #include "tagpu_log.h"
 #include "tagpu_limits.h"
@@ -1149,7 +1150,7 @@ static int batch_has_extended(char* self)
     return 0;
 }
 
-static int __thiscall my_Acquire(char* self, int param)
+static int __thiscall my_Acquire_body(char* self, int param)
 {
     int   n, k;
     char* ctx;
@@ -1203,6 +1204,19 @@ static int __thiscall my_Acquire(char* self, int param)
     return 0;
 }
 
+/* The scan call is what the candidates' columns live in (the weapon scan's columns, below):
+   the flag opens them, and they are forgotten before anything else runs. */
+static void cand_scan_open(int open);
+
+static int __thiscall my_Acquire(char* self, int param)
+{
+    int r;
+    cand_scan_open(1);
+    r = my_Acquire_body(self, param);
+    cand_scan_open(0);
+    return r;
+}
+
 /* -- the candidates in range (0x40AD80) ---------------------------------------
    THE ENGINE'S ANSWER, WITH THE ENGINE'S READS, AT A FRACTION OF ITS COST. The target finder
    0x40B7B0 (0x40B82F, 0x40B85F) and two order handlers (0x401D2C, 0x402379) ask 0x40AD80 for
@@ -1241,30 +1255,163 @@ static void cand_append(EVec* out, char* unit)
     ((void (__thiscall *)(EVec*, char**, u32, char**))VA_VEC_INSERT)(out, out->end, 1, &unit);
 }
 
+static inline void cand_try(char* u, const int* point, int r2, EVec* out)
+{
+    const int dx = (int)((u32)point[0] - *(const u32*)(u + 0x6A));
+    const int dz = (int)((u32)point[2] - *(const u32*)(u + 0x72));
+    const int d2 = (int)((u32)(((long long)dx * dx) >> 32) + (u32)(((long long)dz * dz) >> 32));
+    u32       st;
+    if (d2 > r2) return;
+    st = *(const u32*)(u + 0x110);
+    if (!(st & 0x10000000u) || (st & 0x4000u)) return;
+    cand_append(out, u);
+}
+
 static void cand_walk(const char* acq, u32 off_begin, const int* point, int r2, EVec* out)
 {
     char** it;
     /* the end is read at every turn, as the engine's loop reads it */
     for (it = *(char** const*)(acq + off_begin); it != *(char** const*)(acq + off_begin + 4); it++)
+        cand_try(*it, point, r2, out);
+}
+
+/* -- the weapon scan's columns ------------------------------------------------
+   One call of the weapon scan 0x4089A0 asks for a seat's candidates once for each idle weapon
+   of the units its cursor passes, and every request walks the whole vector to refuse nearly all
+   of it. MEASURED 2026-12-05, 13 500 units of ten seats falling to 6 700: 150 to 190 requests a
+   tick from the scan, each over 5 300 to 11 000 units, of which 0.01 to 0.7 % were in range and
+   37 to 92 % of the requests returned nothing.
+
+   So inside one call of the scan the first request reads the whole world units of each listed
+   unit's x and z (the high words of +0x6A and +0x72) into two columns, and that request and
+   every later one of the call use the columns to pass over the units that cannot be in range,
+   eight a step. A unit the columns do not rule out is tested by cand_try from its record, in
+   the vector's order, so the list is cand_walk's list.
+
+   WHAT THE COLUMNS RULE OUT. With R the radius and d the difference of the two high words, in
+   16 bits: a unit is passed over when |d| > R + 1 on either axis. The engine's difference dx is
+   the 32-bit one, and its high word is d or d - 1 (the low words' borrow). In range means
+   hi(dx^2) + hi(dz^2) <= R^2 with no wrap, so dx^2 < (R^2 + 1) * 2^32, |dx| < (R + 1) * 2^16,
+   dx >> 16 within [-(R + 1), R], and d within [-(R + 1), R + 1]: never passed over. The sum
+   wraps only at dx = dz = -2^31, where d is -32768 on both axes: its magnitude does not fit 16
+   bits and stays -32768, which is not above R + 1, so that unit goes to cand_try too. The
+   argument needs R + 2 to fit 16 bits and R^2 not to wrap: a radius outside 0..32765 walks the
+   records.
+
+   WHAT THIS RESTS ON: NOTHING THE SCAN REACHES STORES A UNIT'S POSITION OR A SEAT'S VECTOR, so
+   the columns hold what the records hold until the scan returns. DISASSEMBLED 2026-12-05 by
+   walking every direct call, jump and jump table from 0x4089A0: the finder 0x40B7B0 (with
+   0x4800C0, can-engage 0x49ABB0 and its 0x49A890, the range 0x49ADF0, the random stream
+   0x4B6C30), 0x40AD80 and its vector helpers (0x406C10, 0x406C40, 0x408F30, 0x40C560), the
+   setters and queries 0x48A060, 0x48A0A0, 0x48A0F0, 0x48A190 and 0x49D120, and the script start
+   0x4B07C0, 0x4B0A70, 0x4B0B00, 0x4B08C0, with the allocator. None has a store at +0x6A, +0x6E
+   or +0x72 of anything; the four `lea` of +0x6A among them (0x40B816, 0x40B845, 0x49AD2E,
+   0x49AD3E) pass a point to read. The one script start, ClearTarget's at 0x48A149, pushes 0 for
+   `now` and 0 for the callback, so 0x4B0B00 neither runs a script (0x4B0B82) nor calls through
+   a pointer (0x4B0B15): the scan makes no indirect call. The vectors are written by the seat's
+   scan 0x40AA40 alone, which is not among them. This module's own port of the scan
+   (my_Acquire_body) calls the same engine functions and its ports of the setters, which write
+   weapon slots and the unit's +0xBA.
+
+   The columns therefore live from the first request of a scan call to that call's return and
+   are never read outside one: s_cand_scan is 0 there and the request walks the records.
+   `tagpu_candverify.on` compares every request, these included, with the engine's function. */
+typedef struct CandCol
+{
+    const char* acq;        /* the record whose vector the columns were read from; NULL: none */
+    char**      begin;      /* that vector's bounds when they were read                       */
+    char**      end;
+} CandCol;
+static CandCol  s_cand_col[2];      /* the seen vector's, the radar vector's                  */
+SIM_VAR(s_cand_col, SIM_TRANSIENT);
+static int      s_cand_scan;        /* 1 inside a call of the weapon scan                     */
+SIM_VAR(s_cand_scan, SIM_TRANSIENT);
+static short*   s_cand_hw;          /* four columns of s_cand_words / 4: x and z, twice       */
+static unsigned s_cand_words;
+SIM_VAR(s_cand_words, SIM_TRANSIENT);
+SIM_HEAP(s_cand_hw, SIM_TRANSIENT, SIM_ID_NONE, sizeof(short), s_cand_words, NULL);
+
+static void cand_scan_open(int open)
+{
+    s_cand_scan = open;
+    memset(s_cand_col, 0, sizeof s_cand_col);
+}
+
+/* The x column of vector `v` of `acq` (its z column s_cand_words / 4 further), read now unless
+   this scan call has read it; NULL when there is no room, and the caller walks the records. A
+   snapshot's reset of the count (it is TRANSIENT) only makes the next request allocate again. */
+static const short* cand_columns(const char* acq, u32 v, u32 off_begin, u32* n_out)
+{
+    char** const begin = *(char** const*)(acq + off_begin);
+    char** const end   = *(char** const*)(acq + off_begin + 4);
+    const u32    n     = (u32)(end - begin);
+    CandCol*     c     = &s_cand_col[v];
+    short*       x;
+    u32          k;
+    if (n > s_cand_words / 4)
     {
-        char* u  = *it;
-        int   dx = (int)((u32)point[0] - *(const u32*)(u + 0x6A));
-        int   dz = (int)((u32)point[2] - *(const u32*)(u + 0x72));
-        int   d2 = (int)((u32)(((long long)dx * dx) >> 32) + (u32)(((long long)dz * dz) >> 32));
-        u32   st;
-        if (d2 > r2) continue;
-        st = *(const u32*)(u + 0x110);
-        if (!(st & 0x10000000u) || (st & 0x4000u)) continue;
-        cand_append(out, u);
+        const u32 cap = (n + 1023u) & ~1023u;
+        if (s_cand_hw) SIM_FREE(s_cand_hw, s_cand_hw);
+        s_cand_words = 0;
+        memset(s_cand_col, 0, sizeof s_cand_col);
+        s_cand_hw = (short*)SIM_ALLOC(s_cand_hw, (size_t)cap * 4 * sizeof(short));
+        if (!s_cand_hw) return 0;
+        s_cand_words = cap * 4;
     }
+    if (!s_cand_hw) return 0;
+    x = s_cand_hw + (size_t)v * 2 * (s_cand_words / 4);
+    *n_out = n;
+    if (c->acq == acq && c->begin == begin && c->end == end) return x;
+    for (k = 0; k < n; k++)
+    {
+        const char* u = begin[k];
+        x[k]                    = *(const short*)(u + 0x6C);
+        x[s_cand_words / 4 + k] = *(const short*)(u + 0x74);
+    }
+    c->acq = acq; c->begin = begin; c->end = end;
+    return x;
+}
+
+/* cand_walk with the columns' rule (above). The engine's threads hold the stack to 4 bytes, so
+   this realigns it for the vectors it spills. */
+__attribute__((target("sse2"), force_align_arg_pointer, noinline))
+static void cand_walk_columns(char** begin, const short* x, const short* z, u32 n,
+                              const int* point, int radius, int r2, EVec* out)
+{
+    const __m128i px = _mm_set1_epi16((short)(point[0] >> 16)), pz = _mm_set1_epi16((short)(point[2] >> 16));
+    const __m128i reach = _mm_set1_epi16((short)(radius + 1)), zero = _mm_setzero_si128();
+    u32 k = 0;
+    for (; k + 8 <= n; k += 8)
+    {
+        const __m128i dx  = _mm_sub_epi16(px, _mm_loadu_si128((const __m128i*)(x + k)));
+        const __m128i dz  = _mm_sub_epi16(pz, _mm_loadu_si128((const __m128i*)(z + k)));
+        const __m128i past = _mm_or_si128(
+            _mm_cmpgt_epi16(_mm_max_epi16(dx, _mm_sub_epi16(zero, dx)), reach),
+            _mm_cmpgt_epi16(_mm_max_epi16(dz, _mm_sub_epi16(zero, dz)), reach));
+        const u32 left = ~(u32)_mm_movemask_epi8(past) & 0xFFFFu;   /* two bits a unit */
+        u32       j;
+        if (!left) continue;
+        for (j = 0; j < 8; j++)
+            if (left & (1u << (2 * j))) cand_try(begin[k + j], point, r2, out);
+    }
+    for (; k < n; k++) cand_try(begin[k], point, r2, out);
+}
+
+static void cand_vector(const char* acq, u32 v, const int* point, int radius, int r2, EVec* out)
+{
+    const u32    off = v ? 0x19u : 9u;
+    u32          n = 0;
+    const short* x = s_cand_scan && radius >= 0 && radius <= 32765 ? cand_columns(acq, v, off, &n) : 0;
+    if (!x) { cand_walk(acq, off, point, r2, out); return; }
+    cand_walk_columns(*(char** const*)(acq + off), x, x + s_cand_words / 4, n, point, radius, r2, out);
 }
 
 static void cand_list(const char* acq, const int* point, int radius, EVec* out)
 {
     const int r2 = (int)((u32)radius * (u32)radius);
-    cand_walk(acq, 9, point, r2, out);
+    cand_vector(acq, 0, point, radius, r2, out);
     if (*(const u32*)(acq + 0x79) && (!out->begin || out->end == out->begin))
-        cand_walk(acq, 0x19, point, r2, out);
+        cand_vector(acq, 1, point, radius, r2, out);
 }
 
 static void __stdcall my_Candidates(u32 seat, const int* point, int radius, int unread, EVec* out)

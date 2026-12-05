@@ -121,16 +121,58 @@ stream over the list, so its members and their order are simulation state. It is
 function on both machines, and on the Windows machine it is what takes the busy battle under 30
 ticks a second.
 
-Two exact ways to make it cheaper, which multiply:
+**What it is asked** (MEASURED 2026-12-05, the same battle on the reference setup, counted in the
+function over 3 750 ticks, 12 700 units alive falling to 6 700):
 
-- **A packed array of the positions in list order**: the same walk in the same order over 8 bytes an
-  enemy.
+| | the weapon scan (players phase) | an idle unit's search (unit tick) |
+|---|---|---|
+| requests a tick | 150 to 190 (100 in the first 150 ticks) | 133 in the first 300 ticks, then 10 to 48 |
+| units a request walks | 11 000 falling to 5 300 | the same lists |
+| distance tests a tick | 0.8 to 1.8 million | 1.5 million in the first 300 ticks, then 0.1 to 0.25 million |
+| tests that find a unit in range | 0.7 % falling to 0.01 % | the same order |
+| requests that return nothing | 37 % rising to 92 % | 26 % rising to 97 % |
+| mean radius, world units | 490 to 610 | 310 to 410 |
+
+A scan call makes 16 to 19 requests on average, 60 at most, all over one seat's list; 8 to 13 % of
+a scan's requests repeat the point of the one before. The battle's map is 20 512 by 9 344 world
+units, so a request's circle covers about half a percent of it.
+
+**The scan's columns** (built, `tagpu_weapons.c`): nothing the weapon scan `0x4089A0` reaches moves a
+unit or changes a seat's list ([orders](engine/orders.md), *Everything one call reaches*), so inside
+one scan call the first request reads the whole-unit x and z of every listed unit into two columns of
+16-bit words, and that request and the later ones pass over the units the columns rule out, eight a
+step, and test the rest from their records as before. The list is the engine's: under
+`tagpu_candverify.on` 791 062 requests of the battle were made by the engine's own function as well,
+and none differed.
+An idle unit's search is outside a scan call, where units move between two requests, and walks the
+records as before.
+
+MEASURED 2026-12-05 against the 2026-12-04 captures above, the same battle, windows and machines, one
+game each (ms a tick, busy / later):
+
+| | reference, before | reference, columns | Windows, before | Windows, columns |
+|---|---|---|---|---|
+| the candidates in range, self time | 2.3 / 1.9 | 0.74 / 0.68 | 8.4 / 7.3 | 2.0 / 2.0 |
+| the players phase | 2.9 / 2.2 | 2.0 / 1.6 | 11.9 / 9.4 | 5.5 / 4.2 |
+| the step | 13.3 / 9.2 | 12.1 / 8.0 | 33.2 / 22.1 | 24.9 / 15.5 |
+| the game thread | 20.4 / 15.1 | 18.5 / 13.3 | 39.1 / 33.3 | 35.1 / 33.3 |
+| ticks a second | 30 / 30 | 30 / 30 | 25.6 / 30 | 28.5 / 30 |
+
+The Windows machine's game thread is busy all of both windows, with frames when not with ticks, so
+its ms a tick is the wall time and reads 33.3 wherever the game holds 30 ticks a second; the step's
+row is the cost there. What is left of the function, 0.6 ms a tick on the reference setup and 1.6 to
+1.7 on Windows, is the idle search's walks of the records and the ten readings of the columns a tick.
+
+Two ways to take it further:
+
+- **The idle search**: its requests come from the unit tick, between other units' moves, so columns
+  for it have to be kept current at every store of a position: the placement `0x43D6D0`, the
+  set-position `0x48A9F0`, the `0x2C` receiver, the create and the saved game's restore
+  ([units](engine/units.md), *What moves a unit*), and Impure's own writers of unit records. That
+  is a mirror of an engine field, with new engine sites and a rule for the recorder's restores.
 - **A grid** that names the enemies near the point, checked against current positions and put back
-  in list order.
-
-In order: count the requests a tick, the lists' lengths and the share in range; build the packed
-array and measure it on both machines; add the grid only if the search is still a top cost and most
-of what it checks is out of range.
+  in list order: over 99 % of the tests are of units outside the circle, and most requests return
+  nothing. It needs the same current positions as the idle search does.
 
 ## After it
 
