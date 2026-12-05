@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 (ta-reviewer x2) effort=high range=a2fc52ea^..62d0607c (stock-rules-repair twin; recorder transmit-queue backpressure) findings=11 acted=9 rejected=0 documented=2 (post-departure send stall up to the deadline; a long wait can end consumption) re-review=1 (stranded latch: 1 LOW acted) date=2026-12-04
