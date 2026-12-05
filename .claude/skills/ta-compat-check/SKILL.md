@@ -125,7 +125,7 @@ tools/compat/tacompat.py selftest                    # the hook decode, the UI a
   ephemeral range): the name server's port is machine-wide, so one port per game is what keeps
   them apart, across runs as well. The report's column reads
   `mp ok`, `mp FAILED`, `no mp` or `-` (not played). `--mp-impai` writes `netai=impai` on both
-  peers, adds one computer seat on each (named `ImpAI:` by the battle room's first step) and also
+  peers, adds one computer seat on each (named `ImpAI:Economy` by the battle room's first step) and also
   judges both peers' ImpAI seat lines, each naming the other's seat ImpAI's, and each peer's seat by
   its last pulse: it gave orders and completed a unit since its first pulse (the game plays at least 130 s for it).
 - **The ImpAI stage** (Wine only, off by default; `--impai [SECONDS]`, 900 bare): a third copy of

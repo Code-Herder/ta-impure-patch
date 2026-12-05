@@ -41,6 +41,8 @@ typedef struct IMPAI_MIL_OUT {
     uint16_t left_army, left_enemy, left_contact; /* past IMPAI_ARMY_MAX, IMPAI_ENEMY_MAX, IMPAI_CONTACTS    */
     uint8_t  tasks[IMPAI_SQ_TASKS];               /* squads by task after the decision                       */
     uint8_t  attacks, raids, retreats, scouts, defends, safe;   /* tasks begun in the decision               */
+    uint8_t  out_defends;                         /* of defends, those begun at a raid on an outlying
+                                                     structure (THE OUTLYING DEFENCE)                        */
     uint8_t  waves[TASIM_LAYERS];                 /* the attacks begun, by layer (THE WAVE)                  */
     uint8_t  wave_resets;                         /* layers whose count a destroyed target reset (THE WAVE)  */
     uint8_t  dgun;                                /* 1 when the commander was ordered to D-gun               */
@@ -66,7 +68,7 @@ typedef struct IMPAI_MIL_OUT {
    the economy's 7 seat (mod 15) whatever the two looks: THE TWO NEVER SHARE A TICK, so a turn's cost is the
    larger of the two, not their sum, and ten seats spread over the fifteen phases as the economy's do. */
 int    impai_mil_due(unsigned gametime, unsigned seat, unsigned look);
-#define IMPAI_MIL_SCRATCH_MAX (768u * 1024u)
+#define IMPAI_MIL_SCRATCH_MAX (1024u * 1024u)
 size_t impai_mil_scratch_bytes(void);
 /* One military decision (impai_mil.c, the comment over it): 0, or -1 when the input is refused (a table short
    of the world, the scratch short), with nothing written. */

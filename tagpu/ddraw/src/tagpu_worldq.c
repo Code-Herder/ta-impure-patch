@@ -316,6 +316,8 @@ static int wq_def(const WORLDQ* q, int type, WQ_DEF* out)
     if (tags & 0x400u) out->flags |= WQ_DF_RECLAIMER;
     if (tags & 0x4u) out->flags |= WQ_DF_ONOFF;
     if (d[0x22F] == 1) out->flags |= WQ_DF_MOVER;
+    if (flags & 0x100000u) out->flags |= WQ_DF_UPRIGHT;
+    if (!(flags & 0x40000u)) out->flags |= WQ_DF_BUILT_OFF;
     memcpy(out->name, d + UD_NAME, WQ_NAME - 1);
     out->mclass = (uint8_t)move_class(d);
     return 1;
@@ -323,7 +325,7 @@ static int wq_def(const WORLDQ* q, int type, WQ_DEF* out)
 
 /* The economy keys the FBI parser 0x42BF40 stores in the def (engine/keys.md): the costs +0x186 energy and
    +0x18A metal, buildtime dword +0x1EA, energymake +0x1C2, energyuse +0x1C6, metalmake +0x1CA, extractsmetal
-   +0x1CE, windgenerator +0x1D2, tidalgenerator +0x1D6, energystorage +0x1E2, metalstorage +0x1E6, makesmetal
+   +0x1CE, windgenerator +0x1D2, tidalgenerator +0x1D6, cloakcost +0x1DA, energystorage +0x1E2, metalstorage +0x1E6, makesmetal
    byte +0x22D, minwaterdepth word +0x1C0, and the move class +0x22F, 0 for a type that stands where it is
    built. Floats, each read as 0 when not finite. */
 static int wq_def_econ(const WORLDQ* q, int type, WQ_DEF_ECON* out)
@@ -350,6 +352,8 @@ static int wq_def_econ(const WORLDQ* q, int type, WQ_DEF_ECON* out)
        negative one is no sensor */
     out->radar = (int16_t)(*(const int16_t*)(d + 0x204) > 0 ? *(const int16_t*)(d + 0x204) : 0);
     out->sonar = (int16_t)(*(const int16_t*)(d + 0x206) > 0 ? *(const int16_t*)(d + 0x206) : 0);
+    /* init_cloaked, +0x241 bit 4 (engine/keys.md, *Flags in def +0x241*), and cloakcost +0x1DA */
+    out->cloak = (*(const unsigned*)(d + D_FLAGS) & 0x10u) && finite_or_0(d + 0x1DA) > 0.0f ? finite_or_0(d + 0x1DA) : 0.0f;
     return 1;
 }
 

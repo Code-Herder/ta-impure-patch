@@ -123,7 +123,29 @@ static void publish(const WORLDQ* q, IMPAI_SEAT* st, const IMPAI_ARRAYS* a, int 
    the seat is `scanned`: from then on its published count is a whole scan's, so none published means a map
    with no patch, not a scan still under way (NO PATCH ON THE MAP, impai_brain.c). A row whose floods need more
    than one tick's budget makes no progress, and is passed over with its patches unreported, so the scan always
-   advances; a full pending half ends the scan at once. */
+   advances; with the pending half full the rows left are passed at the tick's rows, their patches unreported,
+   so the vents' read of them keeps the tick's bound.
+   THE VENTS: the rows the scan passes are read for geothermal features too (WQ_FEAT.flags 0x20, FeatureDef
+   +0xFE), each by its anchor cell, into the seat's pending vents, published with the patches. A vent is the
+   map's own and does not move, and the seat knows the layout as it knows the metal (the seat's view answers
+   the map explored), so a published vent stays true for the level. BOUND: one feature read a cell of the rows
+   passed, IMPAI_VENTS vents kept, the first in row order; a map with more leaves the rest unknown. */
+static void vent_scan(const WORLDQ* q, IMPAI_SEAT* st, int z0, int z1, int w)
+{
+    int x, z;
+    for (z = z0; z < z1; z++)
+        for (x = 0; x < w && st->nvpending < IMPAI_VENTS; x++) {
+            WQ_FEAT f;
+            IMPAI_VENT* v;
+            if (!q->ops->feature(q, x, z, &f) || !(f.flags & 0x20u) || f.ax != x || f.az != z) continue;
+            v = &st->vpending[st->nvpending++];
+            v->ax = (int16_t)f.ax;
+            v->az = (int16_t)f.az;
+            v->fx = (uint8_t)f.fx;
+            v->fz = (uint8_t)f.fz;
+        }
+}
+
 static void patch_scan(const WORLDQ* q, IMPAI_SEAT* st, SNAP_PATCH* clusters, const IMPAI_BUDGET* b,
                        SNAP_SCRATCH* scr, IMPAI_WORK* w)
 {
@@ -138,9 +160,18 @@ static void patch_scan(const WORLDQ* q, IMPAI_SEAT* st, SNAP_PATCH* clusters, co
     w->flood = b->clu_flood - flood;
     w->cells = (uint32_t)(z1 - st->clu_row) * (uint32_t)m.w;
     st->npending = (uint16_t)(st->npending + found);
-    if (next <= st->clu_row) next = st->npending >= IMPAI_CLUSTERS_HALF ? m.h : st->clu_row + 1;
+    if (next <= st->clu_row) next = st->npending >= IMPAI_CLUSTERS_HALF && z1 > st->clu_row ? z1 : st->clu_row + 1;
+    if (st->nvpending > IMPAI_VENTS) st->nvpending = 0;
+    vent_scan(q, st, st->clu_row, next < m.h ? next : m.h, m.w);
     st->clu_row = (uint16_t)next;
     if (st->clu_row >= m.h) {
+        if (st->nvents != st->nvpending || memcmp(st->vents, st->vpending, sizeof st->vents)) {
+            memcpy(st->vents, st->vpending, sizeof st->vents);
+            st->nvents = st->nvpending;
+            st->known_gen++;
+        }
+        memset(st->vpending, 0, sizeof st->vpending);
+        st->nvpending = 0;
         if (st->nclusters != st->npending ||
             memcmp(clusters, clusters + IMPAI_CLUSTERS_HALF, st->npending * sizeof *clusters)) {
             memcpy(clusters, clusters + IMPAI_CLUSTERS_HALF, st->npending * sizeof *clusters);

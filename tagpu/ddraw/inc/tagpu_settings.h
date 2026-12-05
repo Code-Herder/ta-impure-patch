@@ -19,8 +19,8 @@
    which `tagpu_settings_placement` and `tagpu_settings_window` answer
    under every launch: the store is the only thing that places a window or
    says how it presents, and tacli writes those keys before every launch.
-   The seats' AI choice is the other exception: `tagpu_settings_seatai` and
-   `tagpu_settings_netai` answer under every launch, as the engine's own
+   The seats' AI choice is the other exception: `tagpu_settings_seatai`,
+   `tagpu_settings_seatrush` and `tagpu_settings_netai` answer under every launch, as the engine's own
    SKIRMISH registry keys are honoured under every launch.
 
    THREADS. Every value a consumer reads is an aligned LONG, written by
@@ -73,6 +73,9 @@ typedef enum {
     TS_SEATAI,      /* bit i: computer seat i plays ImpAI, else OTA AI (tagpu_impai.c);
                        `seatai=1,3` or `none`. Answered under tagpu_defaults.off too:
                        tagpu_settings_seatai, never tagpu_settings_get              */
+    TS_SEATRUSH,    /* bit i: ImpAI's seat i plays the RUSH style, else ECONOMY (tagpu_impai.c);
+                       `seatrush=1,3` or `none`, a bit counted only where `seatai` has it.
+                       Answered under tagpu_defaults.off too: tagpu_settings_seatrush */
     TS_NETAI,       /* 1 impai | 0 ota: the battle room's first computer step for the
                        seats this peer adds (tagpu_skirmish.c). Answered under
                        tagpu_defaults.off too: tagpu_settings_netai                 */
@@ -138,6 +141,12 @@ int  tagpu_settings_seatai(void);
 /* The seat button's write (tagpu_skirmish.c): the mask, bounded to ten seats, recorded for the next
    flush under every launch, as it is read under every launch. Any thread. */
 void tagpu_settings_set_seatai(int mask);
+
+/* The ImpAI seats that play the RUSH style, bit i for seat i (TS_SEATRUSH), every other ImpAI seat
+   playing ECONOMY: the same kind of setup choice as `seatai`, read the same way. The SKIRMISH screen's seat
+   button writes it (tagpu_settings_set_seatrush). Any thread. */
+int  tagpu_settings_seatrush(void);
+void tagpu_settings_set_seatrush(int mask);
 
 /* The first computer step of this peer's AI rows in a network game's battle room (TS_NETAI): 1 ImpAI,
    0 OTA AI; the row's button steps to the other (tagpu_skirmish.c, THE BATTLE ROOM). The same kind of

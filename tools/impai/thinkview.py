@@ -69,7 +69,7 @@ out: when the repository knows the commit, the handful of files a layout is read
 (tree_at: `git show <commit>:<path>` of the Makefile, tagpu_impai.c, impai_brain.c, impai.h and what it includes)
 into think.py's cache, once. A build made from uncommitted edits (`-dirty`) is read by its commit's tree and said
 not to be exact. What think.py's extract does not keep -- where each unit stands, and
-each seat's metal income -- is read from the same stream in one more pass (sample), through tarec.py's own
+each seat's economy -- is read from the same stream in one more pass (sample), through tarec.py's own
 accessors.
 
 EXACT, DENSE AND SAMPLED. The lanes, the events, the squads' state and every scalar of the seat's are EXACT at
@@ -115,6 +115,7 @@ import think  # noqa: E402
 import thinklayout  # noqa: E402
 import thinklib  # noqa: E402
 import thinkmap  # noqa: E402
+import thinkmodel  # noqa: E402
 
 TEMPLATE = HERE / "thinkview.html"
 MAX_BYTES = 3_000_000
@@ -141,9 +142,14 @@ JUDGEMENTS = (("naval", "naval", "mil.naval", {1: ("the map is judged naval", "i
                                                         "KEPT": ("the enemy base is a centre kept from memory", "ghost")}))
 FOE_GAP = 900                   # ticks between two sightings of a commander that are two events
 START_TICKS = 60                # every unit's first place is kept exactly through these first ticks (sample, "first")
+U_HEADING = 0x66                # the unit record's heading, u16 (engine/render.md, 0x485A40)
+# THE ECONOMY a seat's chip shows: the player record's floats (engine/units.md, `+0x8C..+0xE0`; recorder.md, the
+# replay HUD reads the same), in the order a frame's "r" keeps them: metal income, energy income, metal stored,
+# energy stored, metal storage, energy storage
+PLAYER_RES = (0x9C, 0x90, 0x98, 0x8C, 0xA8, 0xA4)
 DENSE_K = 6                     # THE DENSE TRACKS: ticks between two positions of a mobile unit, where they are kept
 DENSE_CHUNK_TICKS = 4096        # ... and the ticks one of their files covers
-DENSE_MAGIC = b"TVD1"
+DENSE_MAGIC = b"TVD2"
 PLACEHOLDER_TICKS = 30          # a unit gone within these ticks of its making is the engine's placeholder, no player's
 SIDES = {0: "Arm", 1: "Core"}   # the header's side byte, PlayerInfo +0x95
 # who played a seat, by the header's controller byte (player record +0x73): (the data's word, what the page says)
@@ -508,8 +514,8 @@ def unit_lives(ex) -> list:
 
 
 def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
-    """((the map's width, height in px), {tick: {"units": [(slot, x, z, structure, frame), ...], "metal": {seat:
-    income}}}, the ground: {"track": thinkmap.Track of the feature grid over the samples or None without numpy,
+    """((the map's width, height in px), {tick: {"units": [(slot, x, z, structure, frame, heading), ...], "metal": {seat:
+    income}, "res": {seat: THE ECONOMY's six values}}}, the ground: {"track": thinkmap.Track of the feature grid over the samples or None without numpy,
     "archives": the header's, "map": its map's name, "first": {slot: [(tick, x, z), ...]}, each unit's place at
     each of the first START_TICKS ticks, whatever `ticks` holds, "dense": THE DENSE TRACKS' {life: [[first
     sample, xs, zs], ...]} or None}) at each of `ticks`, read from the recording's stream through tarec.py in ONE
@@ -518,13 +524,14 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
     A PLACE is in px. A structure's is its footprint's centre (tarec.rect: the cells it stands on); a mobile
     unit's is its own position, the unit record's +0x6A (x) and +0x72 (z), 16.16 fixed point, which the recording
     keeps exact at every tick (tarec.py refuses a hold on a byte of it, REC_HOLD_POS). `structure` is
-    tarec.structure, `frame` 1 while its build fraction is not 0; a seat's income its player record's last pass
+    tarec.structure, `frame` 1 while its build fraction is not 0, `heading` the unit record's +0x66 (u16, 0 faces -z,
+    0x8000 +z; engine/render.md, the spawn initialiser 0x485A40); a seat's income its player record's last pass
     (bar.py's PLAYER_METAL_IN), {} when bar.py cannot be loaded. The world is taken as tick T's last record
     leaves it, which is what think.py's tick T holds.
 
-    THE DENSE TRACKS (`dense` K > 0, `lives` unit_lives' answer): every mobile unit's place at every tick that K
-    divides, sample j at tick j x K, kept a life: runs of consecutive samples as [the first's index, array of x,
-    array of z]. A unit the stream does not hold at a sample ends its run, and the next begins another.
+    THE DENSE TRACKS (`dense` K > 0, `lives` unit_lives' answer): every mobile unit's place and heading at every
+    tick that K divides, sample j at tick j x K, kept a life: runs of consecutive samples as [the first's index,
+    array of x, array of z, array of headings >> 8]. A unit the stream does not hold at a sample ends its run, and the next begins another.
     `progress(fraction)` is called as the pass goes, with how far through `ticks` it is."""
     sys.path.insert(0, str(think.TREE / "tools" / "replay"))
     import tarec
@@ -541,7 +548,7 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
         h, bl, _stop = tarec.load(str(path))
         seats = [p["index"] for p in h["players"]]
         built = struct.Struct("<f")
-        where, state = struct.Struct("<i4xi"), struct.Struct("<I")
+        where, state, turn = struct.Struct("<i4xi"), struct.Struct("<I"), struct.Struct("<H")
         gw, gh = h["features"][0], h["features"][1]
         try:
             track = thinkmap.Track(gw, gh)
@@ -560,7 +567,8 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
                 else:
                     x, z = where.unpack_from(u, 0x6A)
                     x, z, fixed = x >> 16, z >> 16, 0
-                units.append((slot, x, z, fixed, 1 if built.unpack_from(u, tarec.U_BUILT)[0] else 0))
+                units.append((slot, x, z, fixed, 1 if built.unpack_from(u, tarec.U_BUILT)[0] else 0,
+                              turn.unpack_from(u, U_HEADING)[0]))
             return units
 
         def take(w):
@@ -568,7 +576,14 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
             metal = {}
             if metal_at is not None:
                 metal = {s: num(struct.unpack_from("<f", w.players[s], metal_at)[0]) for s in seats}
-            out[w.tick] = {"units": units, "metal": metal}
+            res = {}
+            for s in seats:
+                try:
+                    v = [struct.unpack_from("<f", w.players[s], off)[0] for off in PLAYER_RES]
+                except (struct.error, KeyError, IndexError, TypeError):
+                    continue
+                res[s] = [num(x) for x in v[:2]] + [round(x) if math.isfinite(x) else 0 for x in v[2:]]
+            out[w.tick] = {"units": units, "metal": metal, "res": res}
             if track is not None:
                 track.take(w.tick, w.grid)
             if progress:
@@ -586,15 +601,16 @@ def sample(path, ticks, dense=0, lives=None, progress=None) -> tuple:
                 x, z = where.unpack_from(u, 0x6A)
                 runs_ = tracks.setdefault(k, [])
                 if not runs_ or runs_[-1][0] + len(runs_[-1][1]) != j:
-                    runs_.append([j, array.array("h"), array.array("h")])
+                    runs_.append([j, array.array("h"), array.array("h"), array.array("B")])
                 runs_[-1][1].append(max(-32768, min(32767, x >> 16)))
                 runs_[-1][2].append(max(-32768, min(32767, z >> 16)))
+                runs_[-1][3].append(turn.unpack_from(u, U_HEADING)[0] >> 8)
 
         def whole(w):
             if w.tick is None:
                 return
             if w.tick <= START_TICKS:
-                for slot, x, z, _structure, _frame in places(w):
+                for slot, x, z, *_rest in places(w):
                     first.setdefault(slot, []).append((w.tick, x, z))
             if w.tick in want and w.tick not in out:
                 take(w)
@@ -618,10 +634,11 @@ def dense_chunks(tracks: dict, k: int, end: int, chunk_ticks=DENSE_CHUNK_TICKS) 
     """THE DENSE TRACKS as the page loads them: ({"k": K, "per": the samples a chunk starts every, "n": the
     chunks}, [a chunk's bytes, ...]). Chunk c holds the samples c x per .. (c + 1) x per INCLUSIVE, so the two
     positions about any moment lie in one chunk. A chunk is zlib-deflated:
-        "TVD1", u16 K, u16 0, u32 its first sample, u32 its samples, u32 its runs, then a run each:
+        "TVD2", u16 K, u16 0, u32 its first sample, u32 its samples, u32 its runs, then a run each:
         u32 the life, u16 the run's first sample from the chunk's, u16 its samples, i16 x, i16 z of the first,
-        then a step each further sample: i8 dx, i8 dz -- or i8 -128, i8 0, i16 x, i16 z where a step passes 127 px.
-    Positions are whole px."""
+        then a step each further sample: i8 dx, i8 dz -- or i8 -128, i8 0, i16 x, i16 z where a step passes 127 px;
+        then u8 a heading each sample, the unit's +0x66 >> 8.
+    Positions are whole px. A run of no headings (a fourth array missing) has 0x80, facing +z."""
     per = max(16, chunk_ticks // k)
     total = end // k + 1
     n = max(1, -(-(total - 1) // per))
@@ -630,7 +647,9 @@ def dense_chunks(tracks: dict, k: int, end: int, chunk_ticks=DENSE_CHUNK_TICKS) 
         s0, s1 = c * per, min((c + 1) * per, total - 1)
         body, count = bytearray(), 0
         for life in sorted(tracks):
-            for j0, xs, zs in tracks[life]:
+            for run in tracks[life]:
+                j0, xs, zs = run[:3]
+                hs = run[3] if len(run) > 3 else None
                 a, b = max(j0, s0), min(j0 + len(xs) - 1, s1)
                 if a > b:
                     continue
@@ -644,6 +663,7 @@ def dense_chunks(tracks: dict, k: int, end: int, chunk_ticks=DENSE_CHUNK_TICKS) 
                         body += struct.pack("<bb", dx, dz)
                     else:
                         body += struct.pack("<bbhh", -128, 0, x, z)
+                body += bytes(hs[a - j0:b - j0 + 1]) if hs is not None else bytes([0x80] * (b - a + 1))
         out.append(zlib.compress(DENSE_MAGIC + struct.pack("<HHIII", k, 0, s0, s1 - s0 + 1, count) + bytes(body), 9))
     return {"k": k, "per": per, "n": n}, out
 
@@ -845,14 +865,18 @@ def rec_facts(rec) -> dict:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def terrain(found: dict, names: dict, dirs: list, pictures: dict) -> dict:
+def terrain(found: dict, names: dict, dirs: list, pictures: dict, deaths=()) -> dict:
     """The ground's part of a recording's data (thinkview.html, THE GROUND): {"ground": the recording's heights,
     metal and features with the defs' names, "map": the picture's entry or None, "kinds": {type: its facts},
     "colours": {"rgb": the players' colours a colour index, "from": the archive they are read from, None for
     STOCK_RGB, "why": what kept the recording's own from being read}, "said": what could not be read or
     rendered}. `found` is sample's third answer, `names` {type index: name} of
     the types the data names; the picture, rendered once a map file, is kept in `pictures` by the file's CRC as
-    (bytes, entry) for the command to write under the entry's name, `<map>.<crc>.map.webp`."""
+    (bytes, entry) for the command to write under the entry's name, `<map>.<crc>.map.webp`, and THE FEATURES' OWN
+    ART (thinkmap.feature_atlas) of the map's table and what they leave (with_dead) by (CRC, "feat"), `<map>.<crc>.feat.png`, its entry the
+    ground's `sprites`. THE FEATURES MADE IN PLAY are named from `deaths` (unit_deaths';
+    thinkmap.made_defs): the ground's `defs` gain their rows and `made` {def: 1}, and a life a death left a
+    heading to carries it as its sixth value; their 3DOs are `models`' "f<name>" entries."""
     out = {"ground": {}, "map": None, "kinds": {}, "said": [], "colours": {"rgb": STOCK_RGB, "from": None, "why": ""}}
     src = None
     try:
@@ -874,14 +898,42 @@ def terrain(found: dict, names: dict, dirs: list, pictures: dict) -> dict:
         out["ground"] = dict(track.ground(), defs={}, named=0)
         out["said"].append(f"the map's picture is not drawn: {e}")
         return out
-    table, lost = thinkmap.feature_table(src, tnt.feature_names())
-    out["ground"] = dict(track.ground(tnt.sealevel), defs=table, named=len(table))
+    sections = {}
+    table, lost = thinkmap.feature_table(src, tnt.feature_names(), sections)
+    ground = dict(track.ground(tnt.sealevel), defs=table, named=len(table), made={})
+    out["ground"] = ground
     if lost:
         out["said"].append("no features/**.tdf holds " + ", ".join(lost[:6]) + (f" and {len(lost) - 6} more" if len(lost) > 6 else ""))
     out["kinds"] = {str(i): k for i, k in thinkmap.unit_kinds(src, names).items()}
     if names and not out["kinds"]:
         out["said"].append("no units/<name>.fbi of the types' names in the recording's archives: extractors are not told apart")
+    if deaths:
+        made, turned = thinkmap.made_defs(ground["lives"], track.gw, {int(d): r[0].lower() for d, r in table.items()}, list(deaths), track.ticks,
+                                          thinkmap.unit_corpses(src, names), lambda n: thinkmap.feature_sections(src, n, sections))
+        for d, name in made.items():
+            ground["defs"][str(d)] = thinkmap.feature_row(name, sections.get(name) or {})
+            ground["made"][str(d)] = 1
+        for i, h in turned.items():
+            ground["lives"][i] = ground["lives"][i][:5] + [h]
+    objects = {n: str(b.get("object")).strip() for n, b in sections.items()
+               if str(b.get("object") or "").strip() and any(r[0].lower() == n for r in ground["defs"].values())}
+    out["models"] = thinkmodel.models(src, names, objects)
     key = zlib.crc32(tnt.blob)
+    fkey = (key, "feat")
+    if fkey not in pictures:
+        try:
+            pal = thinkmap.palette(src.open("palettes/palette.pal")[0])
+            raw, looks, why = thinkmap.feature_atlas(src, sections, thinkmap.with_dead(src, tnt.feature_names(), sections), pal)
+            pictures[fkey] = (raw, {"file": (re.sub(r"[^A-Za-z0-9._-]+", "-", found.get("map") or "").strip("-") or "map")
+                                    + f".{key:08x}.feat.png", "looks": looks, "said": why} if raw else None)
+        except ImportError:
+            pictures[fkey] = (None, None)
+        except thinkmap.MapError as e:
+            pictures[fkey] = (None, None)
+            out["said"].append(f"the features' art is not drawn: {e}")
+    if pictures[fkey][1]:
+        ground["sprites"] = {"file": pictures[fkey][1]["file"], "looks": pictures[fkey][1]["looks"]}
+        out["said"] += pictures[fkey][1]["said"]
     file = (re.sub(r"[^A-Za-z0-9._-]+", "-", found.get("map") or "").strip("-") or "map") + f".{key:08x}.map.webp"
     if key not in pictures:
         try:
@@ -899,6 +951,28 @@ def terrain(found: dict, names: dict, dirs: list, pictures: dict) -> dict:
             out["said"].append(f"the map's picture is not drawn: {e}")
     out["map"] = pictures[key][1]
     return out
+
+
+def unit_deaths(lives: list, last: dict, dense, end: int) -> list:
+    """[(tick, x, z, type, heading), ...] of every unit that ends before the game does, in tick order: where it
+    stood when it went, so the feature a death leaves can be told by its place (thinkmap.made_defs). A structure's
+    place is its footprint's; a mobile unit's its last of THE DENSE TRACKS when they are kept, else of the last
+    sample that held it (`last`, {life: (x, z, heading)}); a unit no sample held is left out."""
+    out = []
+    for k, life in enumerate(lives):
+        if life[3] is None or life[3] > end:
+            continue
+        if life[4]:
+            out.append((life[3], life[5], life[6], life[1], life[8]))
+            continue
+        runs_ = (dense or {}).get(k)
+        if runs_:
+            _j, xs, zs, hs = runs_[-1]
+            out.append((life[3], xs[-1], zs[-1], life[1], hs[-1] << 8))
+        elif k in last:
+            x, z, heading = last[k]
+            out.append((life[3], x, z, life[1], heading))
+    return sorted(out)
 
 
 def seat_frames(ex, lay, seat, ticks, used: set) -> dict:
@@ -981,13 +1055,15 @@ def plan_value(tree, name: str):
 
 def result_of(rec: Path) -> dict:
     """What the harness wrote beside a recording (bar.py's <name>.json): {"end_tick", "outcome", "winner"
-    (a seat, None), "cap"}; {} with none. A harness ends a game by a scenario and clears the level in the last
+    (a seat, None), "cap", "styles": {seat as text: the plan's style it played, "rush", "base", ...}}; {} with none. A harness ends a game by a scenario and clears the level in the last
     ticks, so a game's end is its result's end_tick, not the recording's last."""
     try:
         doc = result_doc(rec)
         seat = (doc.get("seats") or {}).get(doc.get("outcome")) or {}
+        styles = {str(v["seat"]): str(v["style"]) for v in (doc.get("seats") or {}).values()
+                  if isinstance(v, dict) and v.get("seat") is not None and v.get("style")}
         return {"end_tick": int(doc["end_tick"]), "outcome": str(doc.get("outcome")), "winner": seat.get("seat"),
-                "cap": doc.get("cap")}
+                "cap": doc.get("cap"), "styles": styles}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
 
@@ -1050,7 +1126,7 @@ def plan(ex, lay, seat, names=(), result=None, step=None, rows=None) -> dict:
 def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_BYTES, ground=None, layout=None,
           rows=None, planned=None) -> dict:
     """One recording's data, as the page reads it (thinkview.html, THE DATA). `sampler(ticks)` is sample's
-    answer for the recording at those ticks or more; `names` think.type_names'; `ground(found, names)` terrain's
+    answer for the recording at those ticks or more; `names` think.type_names'; `ground(found, names, deaths)` terrain's
     answer for sample's third and the types the data names ({index: name}), None for a page with no ground;
     `layout` layout_for's second answer; `rows` header_rows' ({} or None: who plays beyond the extract's own is
     unread, and no seat is an ally); `planned` plan's answer for the seat when it is already made. ViewError when
@@ -1064,8 +1140,9 @@ def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_B
     dims, world, *found = sampler(ticks)
     used = set()
     seat_side = seat_frames(ex, lay, seat, ticks, used)
-    lives = [life + [0, 0, 0, None] for life in unit_lives(ex)]     # + structure, x, z, the tick it is complete
-    at_slot, li, frames, helds, jrows, krows = {}, 0, [], {}, {}, {}
+    lives = [life + [0, 0, 0, None, 0x8000] for life in unit_lives(ex)]  # + structure, x, z, the tick it is
+                                                                          # complete, a structure's heading
+    at_slot, li, frames, helds, jrows, krows, last = {}, 0, [], {}, {}, {}, {}
     seats = sorted({p["index"] for p in ex.players})
     counts = ex.alive(ticks=ticks)[1]
     for i, t in enumerate(ticks):
@@ -1074,16 +1151,17 @@ def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_B
             li += 1
         w = world.get(t) or {"units": [], "metal": {}}
         mobile = []
-        for slot, x, z, structure, frame in w["units"]:
+        for slot, x, z, structure, frame, heading in w["units"]:
             k = at_slot.get(slot)
             if k is None or (lives[k][3] is not None and lives[k][3] <= t):
                 continue
             life = lives[k]
             used.add(life[1])
             if structure:
-                life[4], life[5], life[6] = 1, x, z
+                life[4], life[5], life[6], life[8] = 1, x, z, heading
             else:
                 mobile += [k, x, z]
+                last[k] = (x, z, heading)
             if not frame and life[7] is None:
                 life[7] = t
         side = seat_side[t]
@@ -1091,16 +1169,21 @@ def build(ex, lay, seat, sampler, names=(), result=None, step=None, budget=MAX_B
         frames.append({"t": t, "m": mobile, "j": interned(jrows, side["j"], 7), "k": interned(krows, side["k"], 6),
                        "h": helds.setdefault(cells, len(helds)),
                        "a": [counts.get(s, [0] * len(ticks))[i] for s in seats],
-                       "i": [w["metal"].get(s, 0) for s in seats] if w["metal"] else []})
+                       "i": [w["metal"].get(s, 0) for s in seats] if w["metal"] else [],
+                       "r": [(w.get("res") or {}).get(s) or [0] * 6 for s in seats] if w.get("res") else []})
     for path in ("brain.way[*].type", "mil.radar_as"):
         for key, tr in trk.items():
             if re.sub(r"\[\d+\]", "[*]", key) == path:
                 used.update(tr[1])
-    under = ground(found[0] if found else None, {i: name_of[i] for i in sorted(used) if i in name_of}) if ground else {}
+    deaths = unit_deaths(lives, last, (found[0] or {}).get("dense") if found else None, end)
+    used.update(d[3] for d in deaths)
+    under = ground(found[0] if found else None, {i: name_of[i] for i in sorted(used) if i in name_of},
+                   deaths) if ground else {}
     shades = under.get("colours") or {"rgb": STOCK_RGB, "from": None, "why": "no game directory was read"}
     read = found[0] if found and found[0] else {}
     who = seat_facts(ex, rows, shades, world, read.get("first") or {}, dims)
     data = {"v": 3, "ground": under.get("ground") or {}, "picture": under.get("map"), "kinds": under.get("kinds") or {},
+            "models": under.get("models") or {},
             "said": under.get("said") or [], "layout": layout, "name": ex.name, "build": ex.build, "map": ex.map, "seat": seat, "each": ex.each,
             "players": ex.players, "who": who, "colours": {"from": shades["from"], "why": shades["why"]},
             "seats": seats, "end": end, "last": ex.end, "result": result, "stop": ex.stop,
@@ -1201,7 +1284,8 @@ def build_game(rec, stem: str, lays: list, builds: dict, dirs: list, contents=()
         say(f"seat {st}: its samples" + ("" if i or not dirs else " and the map's picture"), i / len(seats))
         ident = stem if len(seats) == 1 else f"{stem}-seat{st}"
         data = build(ex, lay, st, lambda _ticks: read, names, result, step, budget,
-                     lambda found, used: terrain(found, used, dirs, pictures), layout, rows, plans[st])
+                     lambda found, used, deaths: terrain(found, used, dirs, pictures, deaths),
+                     layout, rows, plans[st])
         files[f"{ident}.js"] = data_file(ident, data)
         game["seats"].append({"seat": st, "id": ident, "file": f"{ident}.js"})
         game.update(end=data["end"], who=data["who"], result=data["result"])

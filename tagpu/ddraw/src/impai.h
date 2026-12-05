@@ -70,6 +70,10 @@ typedef struct IMPAI_ROW { IMPAI_SEEN seat[WQ_SEATS]; } IMPAI_ROW;     /* keyed 
 #define IMPAI_CLUSTERS      (2 * IMPAI_CLUSTERS_HALF)
 
 /* One seat's progress through its observation, plain values. */
+/* A geothermal vent the patch scan found: its feature's anchor cell and footprint (impai_know.c, THE VENTS) */
+#define IMPAI_VENTS 32
+typedef struct IMPAI_VENT { int16_t ax, az; uint8_t fx, fz, pad[2]; } IMPAI_VENT;
+
 typedef struct IMPAI_SEAT {
     uint16_t obs_cursor;        /* the next slot the line-of-sight slice looks at                         */
     uint16_t clu_row;           /* the patch scan's next row                                              */
@@ -80,7 +84,11 @@ typedef struct IMPAI_SEAT {
     uint32_t radar_done;        /* the gametime the last pass was published                               */
     uint8_t  scanned;           /* 1 once the patch scan has read the whole map this level: nclusters is a
                                    whole scan's count from then on (impai_know.c, the patch scan)          */
-    uint8_t  pad[3];
+    uint8_t  nvents;            /* the published vents, at most IMPAI_VENTS                                */
+    uint8_t  nvpending;         /* the scan's vents so far                                                 */
+    uint8_t  pad;
+    IMPAI_VENT vents[IMPAI_VENTS];      /* published with the patches, at the scan's last row              */
+    IMPAI_VENT vpending[IMPAI_VENTS];
 } IMPAI_SEAT;
 
 /* Every seat's radar record of one slot (worldq.h, WQ_RADAR_HIT), 160 bytes: a table keyed by slot, as the
@@ -226,7 +234,7 @@ enum { IMPAI_C_NONE, IMPAI_C_MEX, IMPAI_C_GEO, IMPAI_C_ENERGY, IMPAI_C_MAKER, IM
 #define IMPAI_TF_HITWET 0x40u           /* ... that is a waterweapon                                            */
 #define IMPAI_TF_HITAIR 0x80u           /* ... in an anti-air slot (tasim_roles_slot_antiair)                   */
 
-/* One type, 40 bytes. The gains are per 30-tick economy pass on this map. */
+/* One type, 48 bytes. The gains are per 30-tick economy pass on this map. */
 /* IMPAI_TINFO.attack: the def's facts the order resolver's attack case (0x43F0E0 mode 3) tests of the unit
    ordered (DISASSEMBLED, engine/orders.md, *What each resolver mode answers*; impai_mil.c, can_attack) */
 #define IMPAI_TA_CANATTACK 0x01u    /* +0x245 bit 4 (0x43F154)                                             */
@@ -241,8 +249,10 @@ enum { IMPAI_C_NONE, IMPAI_C_MEX, IMPAI_C_GEO, IMPAI_C_ENERGY, IMPAI_C_MAKER, IM
 typedef struct IMPAI_TINFO {
     uint8_t  cat, tech, flags, mclass;  /* IMPAI_C_*, the classifier's tech level, IMPAI_TF_*, WQ_DEF.mclass  */
     float    egain;     /* energymake - energyuse + windgenerator x the wind's mean + tidalgenerator x the tide
-                           (impai_tinfo.c, THE GAIN); for a maker, its energyuse: what it costs                 */
+                           (impai_tinfo.c, THE GAIN); for a maker, the gain negated: what it costs, 0 or more */
     float    mgain;     /* metalmake + makesmetal; for an extractor, extractsmetal                              */
+    float    sw_e, sw_m; /* THE SWITCH (impai_tinfo.c): the energy a pass its on state costs and the metal it
+                           then makes, both 0 for a type the seat does not switch                             */
     float    value;     /* metal + energy / TASIM_ROLES_R                                                       */
     uint16_t workertime;
     int16_t  fx, fz;
@@ -266,9 +276,10 @@ typedef struct IMPAI_TINFO {
                                    (impai_econ.c, THE SENSORS)                                                  */
     uint16_t sight;             /* its sightdistance +0x202, px (TASIM_ROLE_IN.sight): THE BLIND SPOT's reach of
                                    a land or sea unit's eyes (impai_mil.c)                                      */
-    uint16_t pad;
+    uint16_t gstr;              /* THE GROUND STRENGTH (impai_tinfo_fight): sqrt(dps_ground x maxdamage) / value x
+                                   1000, held to 65535; 0 for a type that deals the ground nothing              */
 } IMPAI_TINFO;
-_Static_assert(sizeof(IMPAI_TINFO) == 40, "IMPAI_TINFO is 40 bytes, as its comment says");
+_Static_assert(sizeof(IMPAI_TINFO) == 48, "IMPAI_TINFO is 48 bytes, as its comment says");
 
 /* THE TARGET CLASSES: where an enemy stands, as the can-engage test 0x49ABB0 sorts it for a weapon (DISASSEMBLED,
    engine/weapons.md, *The can-engage test*), bit g of a mask for class g:
@@ -300,6 +311,15 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
 /* a type's IMPAI_TA_* facts (attack) and its D-gun (dgun_range, dgun_e) from its role input, the bits the role
    fillers copy (tasim_roles.h, TASIM_ROLE_F245) and its weapon slots: impai_tinfo.c, the comment over it */
 void impai_tinfo_attack(const TASIM_ROLE_IN* in, IMPAI_TINFO* t);
+/* t->gstr from the type's role input and output (THE GROUND STRENGTH) */
+void impai_tinfo_fight(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* out, IMPAI_TINFO* t);
+/* THE LINE'S SPEED: the mean maxvelocity, 16.16 px a tick, of the types of the land line classes (IMPAI_K_LRAIDER,
+   IMPAI_K_LASSAULT, IMPAI_K_LARTY) that deal the ground damage; 0 for none. BOUND: one def read a type below nti */
+int32_t impai_line_speed(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti);
+/* THE RAIDER'S PICK: of the types offered (types[0..n), each below nti) that deal the ground damage, the
+   one of most gstr x speed among those faster than `line`, the speed counted as far as 3/2 of `line`, ties to
+   the lower value, then the lower type; with none faster, the fastest, ties as before; -1 for none. BOUND: one def read an offered type */
+int impai_raider_pick(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti, const uint16_t* types, int n, int32_t line);
 /* how many types of each category ti[0..n) holds */
 void impai_tinfo_count(const IMPAI_TINFO* ti, int n, unsigned count[IMPAI_CATS]);
 /* Every type's build tech (IMPAI_TINFO.ctech) into ti[1 .. min(n, nti)) from the classifier's input and answer for
@@ -461,10 +481,27 @@ typedef struct IMPAI_FMEM {
 } IMPAI_FMEM;
 
 /* One seat's standing state between decisions. */
-/* the opening's far patch lies within FAR_PATCH_K x comm_r of the anchor (impai_build.c, THE OPENING'S FAR PATCH),
-   the one commander site past comm_r, and the military's leash allows the commander as far before the first
-   factory (impai_mil.c, THE LEASH) */
+/* the commander's extractors past comm_r lie within FAR_PATCH_K x comm_r of the anchor (impai_build.c, THE
+   OPENING'S FAR PATCH and THE COMMANDER WALKS OUT), and the military's leash allows it as far (impai_mil.c, THE
+   LEASH) */
 #define FAR_PATCH_K 2
+
+/* THE RING'S CURSORS (impai_build.c, THE CUT RING GOES ON): where in THE RING'S ORDER a constructor's next walk
+   of the base ring begins for `type`; type 0 a free row */
+/* THE PATCH'S RECORD (impai_brain.c, the census; impai_build.c, THE PATCH THAT PAYS): a row for a site one of
+   the seat's finished extractors stands or stood on -- its footprint, cells, inclusive; its type, 0 a free row;
+   the extractors the seat has lost there and the ticks they lived, summed; the GameTime the standing one was
+   first seen finished (0: none stands), of its last census sight and of the last loss; and the most metal a
+   pass one made there (WQ_UNIT.made_m). A site with no free row is not recorded and reads as never lost. */
+#define IMPAI_PATCH_MEM 64
+typedef struct IMPAI_PATCHMEM {
+    int16_t  x0, z0, x1, z1;
+    uint16_t type, n;
+    uint32_t up, seen, lost;
+    float    life, made;
+} IMPAI_PATCHMEM;   /* 32 bytes */
+#define IMPAI_RING_CURS 8
+typedef struct IMPAI_RINGCUR { uint16_t type, from; } IMPAI_RINGCUR;
 
 typedef struct IMPAI_BRAIN {
     int16_t    ax, az;          /* the base anchor's cell; IMPAI_NO_ANCHOR before the first decision      */
@@ -487,8 +524,7 @@ typedef struct IMPAI_BRAIN {
     uint8_t    nway;
     uint8_t    nwfail, wfail_next;
     uint8_t    opened;          /* 1 once a census has counted a factory of the seat's, frames included: the
-                                   opening is over for the level (impai_build.c, THE OPENING'S FAR PATCH),
-                                   whose commander may walk FAR_PATCH_K x comm_r from the anchor           */
+                                   opening is over for the level (impai_build.c, THE OPENING'S FAR PATCH)  */
     uint8_t    root_turn;       /* THE FACTORIES' TURN (impai_brain.c, root_cap_of): 1 when the next decision
                                    of one command whose idle factories want a root gives it to them        */
     uint8_t    open_e_refused;  /* 1 once a walk of THE OPENING'S ENERGY (impai_econ.c) ordered nothing: the
@@ -521,21 +557,47 @@ typedef struct IMPAI_BRAIN {
     uint8_t    held[IMPAI_GRID_MAX * IMPAI_GRID_MAX / 8];  /* THE HELD GROUND (impai_build.c): bit gx & 7 of byte
                                    (gz IMPAI_GRID_MAX + gx) >> 3 is 1 while 256-px cell (gx, gz) is held, as the
                                    seat's last decision judged it; all 0 at the level's start                */
+    float      m_mark;          /* THE FLOAT (impai_brain.c, economy): the metal store at its last read,  */
+    uint32_t   m_mark_t;        /* that read's GameTime, 0 before the level's first, and                  */
+    uint8_t    m_climb;         /* 1 when that read found the store higher than the read before          */
+    float      eco_m;           /* THE BUILDERS' ASK (impai_brain.c, economy): the metal a pass the seat asks
+                                   beyond its plants' products, smoothed over IMPAI_PLANT_ECO_T, and         */
+    uint32_t   eco_t;           /* its last read's GameTime with bit 0 set, 0 before the level's first      */
+    uint32_t   com_plant_t;     /* THE COMMANDER'S PLANT (impai_econ.c): the GameTime another builder first
+                                   passed the plant to the commander in the current wait, and           */
+    uint32_t   com_plant_last;  /* the GameTime one last did (1 for GameTime 0); 0 no wait                 */
+    IMPAI_RINGCUR ring_cur[IMPAI_RING_CURS];    /* THE RING'S CURSORS, all free at every write of ring_grow  */
+    IMPAI_PATCHMEM patch_mem[IMPAI_PATCH_MEM];  /* THE PATCH'S RECORD                                        */
 } IMPAI_BRAIN;
 _Static_assert(offsetof(IMPAI_BRAIN, opened) + 1 == offsetof(IMPAI_BRAIN, root_turn) &&
                offsetof(IMPAI_BRAIN, root_turn) + 2 == offsetof(IMPAI_BRAIN, open_stall_over) &&
                offsetof(IMPAI_BRAIN, open_stall_over) + 2 == offsetof(IMPAI_BRAIN, wfail),
                "root_turn follows opened, and the opening's two bytes lie in the padding before wfail");
 
-/* THE PLAN: every constant a decision decides by, what it limits beside it. One row, IMPAI_PLAN_ROW
-   (impai_brain.c), which every level plays: a level changes how the decisions are carried out, its persona
-   (IMPAI_PERSONA below), never what they decide. */
+/* THE PLAN: every constant a decision decides by, what it limits beside it. One row a STYLE, IMPAI_PLANS
+   (impai_brain.c), the seat's style choosing it (IMPAI_MIL.style, impai_plan_of); every level plays its style's
+   row: a level changes how the decisions are carried out, its persona (IMPAI_PERSONA below), never what they
+   decide. A style is the game a seat sets out to play (research/notes/impai/brain.md, The styles):
+   - ECONOMY, the plan every other rule was tuned on: it builds before it raids;
+   - RUSH, the raider: its first plant makes fast raiders before any constructor, and they raid the enemy's
+     extractors from the first minutes, spending themselves on them (impai_econ.c, THE RUSH; impai_mil.c, THE
+     RUSH'S RAIDS, THE RAID'S TRADE).
+   The player picks a seat's style on its seat button (tagpu_skirmish.c, ImpAI:Economy and ImpAI:Rush).
+   Every style builds its level-1 plants by THE PLANTS' FORECAST and of the kind THE GROUND gives (impai_brain.c,
+   economy; impai_econ.c, THE CHOICE): economy rules, not a style's. */
 enum { IMPAI_LV_EASY, IMPAI_LV_NORMAL, IMPAI_LV_HARD, IMPAI_LVS };
+enum { IMPAI_STYLE_ECONOMY, IMPAI_STYLE_RUSH, IMPAI_STYLES };
+/* the style a seat takes at its reset (impai_mil_reset) */
+#ifndef IMPAI_STYLE_DEFAULT
+#define IMPAI_STYLE_DEFAULT IMPAI_STYLE_ECONOMY
+#endif
 typedef struct IMPAI_PLAN {
-    uint8_t  open_mex, open_energy;  /* the first factory once this many extractors and energy buildings..  */
+    uint8_t  open_mex;          /* the first factory once this many extractors and the energy for its draw
+                                   (impai_econ.c, THE OPENING'S DRAW)..                                    */
     uint16_t open_t;            /* ...or from this GameTime                                               */
-    uint8_t  factory_max;       /* factories built in all                                                 */
-    float    factory_per_m;     /* another factory per this metal income a pass                           */
+    uint8_t  tech_plants;       /* plants of its highest build tech a seat holds before its tech-up and its
+                                   sensors; never a cap on the level-1 plants (impai_brain.c, THE PLANTS'
+                                   FORECAST)                                                               */
     float    e_per_m;           /* the energy income kept per metal income, for a content with no figure of its
                                    own (IMPAI_BRAIN_IN.e_per_m)                                            */
     uint8_t  cons_open, cons_max;    /* constructors the governor queues free of its rules; the most it keeps
@@ -547,8 +609,8 @@ typedef struct IMPAI_PLAN {
     uint16_t stall_pm;          /* the store, in thousandths of its storage, below which a stall begins
                                    (m_stall, e_stall) and THE HOLD holds what is not economy (impai_brain.c,
                                    economy); below SURPLUS_FRAC x 1000                                     */
-    uint8_t  hold_fac;          /* the factories busy at most in a hold (impai_econ.c, THE GOVERNOR); at least
-                                   1, at most IMPAI_IDLE_CAP                                               */
+    uint8_t  hold_fac;          /* the factories busy at most in THE FACTORIES' HOLD (impai_brain.c, hold_read;
+                                   impai_econ.c, THE GOVERNOR); at least 1, at most IMPAI_IDLE_CAP          */
     uint16_t comm_r, base_r;    /* px from the anchor: the commander's reach; the base box's               */
     uint8_t  gap;               /* cells between two base buildings                                       */
     uint16_t job_timeout;       /* ticks a build or an exploration may take before it is given up         */
@@ -584,9 +646,50 @@ typedef struct IMPAI_PLAN {
     float    def_v;             /* the pressing value for each ground defence past the first              */
     uint8_t  sensor_max;        /* sensor structures the seat stands at most, built, framed or ordered
                                    (impai_econ.c, THE SENSORS)                                             */
+    /* the style's (THE PLAN); ECONOMY's row holds each at the value that leaves its rule as it was */
+    uint8_t  style;             /* the IMPAI_STYLE_* this row plays                                        */
+    uint8_t  raid_min;          /* a raid's least members (impai_mil.c, raid)                              */
+    uint8_t  rush_first;        /* army units the factories make before their first constructor (impai_econ.c,
+                                   THE RUSH)                                                               */
+    uint16_t rush_t;            /* GameTime until which the factories make the rush type first and the raids
+                                   chain (THE RUSH, THE RUSH'S RAIDS); 0 none                               */
+    uint16_t rush_scout_px;     /* THE RUSH'S TYPE: past this from the anchor to the nearest foe start, the
+                                   first rush_scouts army units are the armed scout; the raider otherwise    */
+    uint8_t  rush_scouts;
+    uint8_t  raid_trade;        /* 1: a raid trades its units for the enemy's economy (impai_mil.c, THE RAID'S TRADE) */
+    uint8_t  raid_graves;       /* 1: a raid takes no target near a place the seat lost a raider at lately,
+                                   past the rush and while the seat knows of enemy economy elsewhere
+                                   (impai_mil.c, THE RAID'S GRAVES, THE GRAVES' ELSEWHERE)                 */
+    uint8_t  prod_min, prod_max;/* THE PACK and THE PRODS (impai_mil.c, THE RUSH'S RAIDS): a raid under the raid rules
+                                   -- the rush's, and past the rush (rush_t; from the start in a style with none)
+                                   all game -- takes prod_min..prod_max raiders; prod_min 0: none past the rush,
+                                   the raids are raid_min's, of the fastest type at the target of least threat */
+    uint8_t  prod_stock;        /* THE PRODS' STOCK (impai_econ.c, THE RUSH): past the rush an idle factory makes
+                                   the rush's raider while the seat's raider class is worth less than this many */
+    uint8_t  prod_home;         /* THE HOME RESERVE (impai_mil.c, raid): raiders of the land FORM squad THE PACK
+                                   leaves at home past the rush (rush_t), so a pack goes only from the raiders
+                                   past them; and the median land units a land wave leaves the home worth
+                                   (THE WAVE'S HOME GUARD, wave_members); 0 none */
+    uint8_t  plants_energy;     /* THE PLANTS' ENERGY (impai_econ.c): 1 an idle builder builds energy up to the
+                                   plants' non-stop draw ahead of the extractor; 0 the row is not asked      */
+    uint16_t back_px;           /* px behind the ring's origin, away from the enemy, an energy building or maker
+                                   takes its ring order from (impai_build.c, THE BACK OF THE BASE); 0 none     */
+    uint16_t hold_fac_pm;       /* THE FACTORIES' HOLD's line, thousandths of the metal storage (impai_brain.c,
+                                   hold_read); at stall_pm or above the factories' hold is the hold itself   */
+    float    reclaim_store;     /* BUILD BEFORE RECLAIM (impai_build.c, THE RECLAIM): the share of its storage
+                                   the metal store holds at which no reclaim starts [the owner's rule; the
+                                   line hand-written]; above 1 the rule never holds                          */
+    float    plant_store_t;     /* passes (game seconds) THE PLANTS' FORECAST spreads the metal store over
+                                   (impai_brain.c, THE STORE PAYS TOO); 0 the store is not counted           */
+    uint16_t near_mex_r;        /* THE BASE'S PATCH COMES BACK FIRST (impai_econ.c): px from the anchor within
+                                   which a free patch is a builder's first order; 0 no rule                  */
+    uint16_t afield_px;         /* px from the anchor past which a constructor is afield (impai_econ.c, THE
+                                   BUILDER AFIELD); 0 never. The plans' base_r, the base box's reach
+                                   [hand-written]                                                            */
 } IMPAI_PLAN;
 #define IMPAI_SENSORS 16        /* the buildings with a sensor a decision places for its coverage test     */
-extern const IMPAI_PLAN IMPAI_PLAN_ROW;
+extern const IMPAI_PLAN IMPAI_PLANS[IMPAI_STYLES];
+#define IMPAI_PLAN_ROW (IMPAI_PLANS[IMPAI_STYLE_ECONOMY])
 #define IMPAI_MIL_ROOTS_MAX 48          /* the plan's mil_roots at most: impai_mil_decide refuses a plan past it */
 
 /* THE PERSONA: how a level carries out the plan's decisions (impai_react.c), one row a level in IMPAI_PERSONAS,
@@ -690,6 +793,8 @@ typedef struct IMPAI_BRAIN_IN {
     IMPAI_JOB*         job;  unsigned njob;     /* slot-indexed, njob >= nslots                              */
     const IMPAI_TINFO* ti;   unsigned nti;      /* type-indexed, nti == ndefs                                */
     const SNAP_PATCH*  spots; unsigned nspots;  /* the seat's published metal patches                       */
+    const IMPAI_VENT*  vents; unsigned nvents;  /* the seat's published vents (IMPAI_SEAT.vents), at most
+                                                   IMPAI_VENTS; NULL or 0 for none                          */
     unsigned           scanned;         /* IMPAI_SEAT.scanned: nspots is a whole scan's count; 0, it may not be
                                            (NO PATCH ON THE MAP, impai_brain.c)                              */
     const IMPAI_REACH* reach;           /* NULL: no reach test                                                */
@@ -722,7 +827,8 @@ enum { IMPAI_SQ_FREE, IMPAI_SQ_FORM, IMPAI_SQ_DEFEND, IMPAI_SQ_RAID, IMPAI_SQ_AT
 
 typedef struct IMPAI_SQUAD {          /* 24 bytes                                                              */
     uint8_t  task, layer, n, flags;   /* IMPAI_SQ_*; TASIM_LAYER; members at the last decision; a scout's leg,
-                                         an ATTACK's 1 when its target is a structure (impai_mil.c, aim)      */
+                                         an ATTACK's 1 when its target is a structure (impai_mil.c, aim), a
+                                         RAID's RAID_DIVE (impai_mil.c, THE DIVE)                              */
     int16_t  tx, tz;                  /* the task's point, 32-px block                                         */
     uint16_t target;                  /* the unit slot it goes for, WQ_NONE                                    */
     uint16_t seen;                    /* decisions the task's contact has persisted (react_confirm)            */
@@ -752,6 +858,12 @@ typedef struct IMPAI_GOALFAIL {       /* 12 bytes                               
 
 /* THE HUNT'S MEMORY (impai_mil.c, wave_goal): each foe's commander as the seat last saw it, and the map in 16 x 16
    sweep cells with the time an army unit of the seat last stood in each */
+#define IMPAI_OUTRANGE_PX 128   /* a reach outranges another from this far past it (impai_mil.c, outranges; impai_econ.c,
+                                   THE LONG REACH PAYS)                                                       */
+#ifndef IMPAI_EDGE_T
+#define IMPAI_EDGE_T 5400       /* ticks an edge cell stays known after a look (impai_mil.c, THE BASE'S EDGE): three
+                                   game minutes [hand-written]                                                 */
+#endif
 #define IMPAI_SWEEP_SIDE 16
 #define IMPAI_SWEEP      (IMPAI_SWEEP_SIDE * IMPAI_SWEEP_SIDE)
 #define IMPAI_DRY_T      5400           /* THE DRY HUNT: ticks with no land enemy known (impai_mil.c)          */
@@ -800,7 +912,33 @@ enum { EST_START = 0, EST_STRUCT = 1, EST_KEPT = 2 };
 #define IMPAI_AREAS      17             /* the enemy areas THE BLIND SPOT weighs: 16 starts and the estimate     */
 #define IMPAI_SEA_HOLD   5400           /* ticks THE WATER HELD keeps an enemy sea value seen: three minutes
                                            [hand-written: the bar's to move]                                     */
-#define IMPAI_EYED_REFRESH 2700         /* ticks an area the air scout had in its eyes needs no new look: ninety
+/* THE ASSUMED EXTRACTORS (impai_mil.c): IMPAI_SPOTS_SEEN patches the seat remembers seeing free, and the ticks one
+   stays free before an extractor is assumed rebuilt on it: the median time from an extractor's death to its
+   owner's next frame on the same patch, 2 469 ticks over the 37 rebuilt in item 1's early judge (runs/engine-eco3,
+   12 games to 18 000; 2 416 over the 34 an ECONOMY seat rebuilt), 3 087 over 82 in runs/engine-rush-prod1 (to
+   27 000) -- MEASURED 2026-11-24, .data/impai/early/rebuild.py */
+#define IMPAI_SPOTS_SEEN 64
+#define IMPAI_REBUILD_T  2400
+typedef struct IMPAI_SPOTSEEN { int16_t bx, bz; uint32_t t; } IMPAI_SPOTSEEN;    /* 8 bytes */
+/* THE RAID'S GRAVES (impai_mil.c): the last IMPAI_RAID_GRAVES places where a RAID squad of the seat lost a member,
+   each the squad's 32-px block at the decision before and the GameTime, t 0 an empty entry, the oldest overwritten.
+   Under a plan with raid_graves a raid takes no target within IMPAI_RAID_GRAVE_PX of a grave younger than
+   IMPAI_RAID_GRAVE_T ticks. TUNED 2026-11-29 in the coarse simulator, the brain with the graves against the one
+   without, both seats one style, 4 maps: 768 px for 5 400 ticks won 109 : 52 as ECONOMY and 81 : 70 as RUSH (64 games
+   a map; army alive at 18 000 14.6 against 12.3 and 11.7 against 9.8, raiders lost from 9 000 to 18 000 5.3
+   against 8.4 and 3.0 against 7.0 for the same extractors killed as ECONOMY, 4.7 against 5.3 as RUSH). At 32 games a
+   map and before THE DIVE passed the graves: 768 px 52 : 25 and 46 : 40; 1 100 px 50 : 25 and 37 : 41, the
+   rusher's raids then leaving the other rusher's core alone (its income at 18 000 8.9 against 6.9); 2 700 ticks
+   40 : 37 as RUSH with 4.2 raiders lost from 9 000 to 18 000 against 3.3. */
+#define IMPAI_RAID_GRAVES 8
+#ifndef IMPAI_RAID_GRAVE_PX
+#define IMPAI_RAID_GRAVE_PX 768
+#endif
+#ifndef IMPAI_RAID_GRAVE_T
+#define IMPAI_RAID_GRAVE_T 5400
+#endif
+typedef struct IMPAI_RAIDGRAVE { int16_t bx, bz; uint32_t t; } IMPAI_RAIDGRAVE;  /* 8 bytes */
+#define IMPAI_EYED_REFRESH 2700        /* ticks an area the air scout had in its eyes needs no new look: ninety
                                            seconds (the owner's "about 1-2 game minutes") [hand-written: the bar's
                                            to move]                                                          */
 
@@ -902,13 +1040,36 @@ typedef struct IMPAI_MIL {
        stamp counts only while the estimate stays in sweep cell eyed_cell --, 0 never. Recorded data: a stamp past
        now reads as never */
     uint16_t      eyed[IMPAI_AREAS];
-    uint8_t       eyed_cell, eyed_pad;
+    uint8_t       eyed_cell;
+    /* THE STYLE (THE PLAN): the seat's IMPAI_STYLE_*, set at its reset and kept for its life, so a replay or a
+       takeover plays the row the game played. Recorded data: read only through impai_plan_of, which bounds it */
+    uint8_t       style;
     /* THE WATER HELD (impai_mil.c, sea_held): the most enemy sea army value seen at once, sea_held, held for
        IMPAI_SEA_HOLD ticks after the seat last saw that much or more, at sea_held_t; recorded data, a value not
        finite or below 0 or a tick past now let go where it is read (impai_econ.c, THE AIR PLANT FOR THE BLIND) */
     float         sea_held;
     uint32_t      sea_held_t;
+    /* THE SPOTS SEEN FREE (impai_mil.c, THE ASSUMED EXTRACTORS): the metal patches on THE ENEMY'S GROUND the seat
+       last saw with no enemy structure on them -- an extractor killed under its eyes, or none built --, each its
+       centre's 32-px block and the GameTime it was last seen so, t 0 an empty entry; a patch not listed takes the
+       oldest entry. Such a patch holds no assumed extractor for IMPAI_REBUILD_T ticks from its stamp. Recorded data:
+       an entry is read only by the patch whose block it names, and a time past now holds nothing */
+    IMPAI_SPOTSEEN spot_seen[IMPAI_SPOTS_SEEN];
+    /* THE RAID'S GRAVES (impai_mil.c): where the seat's raids lost members, and each RAID squad's own 32-px block
+       at the last decision, where a member lost by the next is stamped. Recorded data: a time past now holds
+       nothing, and a block is only measured against */
+    IMPAI_RAIDGRAVE grave[IMPAI_RAID_GRAVES];
+    int16_t       raid_bx[IMPAI_SQUADS], raid_bz[IMPAI_SQUADS];
+    /* THE GRAVES' ELSEWHERE (impai_mil.c, graves_hold): the last GameTime, past the rush, at which the seat's
+       picture held an enemy economy structure outside every live grave, 0 never; the graves close places for
+       IMPAI_RAID_GRAVE_T ticks from it. Recorded data: a time past now holds nothing */
+    uint32_t      else_t;
 } IMPAI_MIL;
+/* the plan row the seat plays (THE STYLE): its style's, ECONOMY's for a style past IMPAI_STYLES or no record */
+static inline const IMPAI_PLAN* impai_plan_of(const IMPAI_MIL* m)
+{
+    return &IMPAI_PLANS[m && m->style < IMPAI_STYLES ? m->style : IMPAI_STYLE_ECONOMY];
+}
 /* THE ISLAND's byte is the one unreached[] was aligned past, so the record's size and every later field's offset
    are the ones recordings made before it hold */
 _Static_assert(offsetof(IMPAI_MIL, island) + 1 == offsetof(IMPAI_MIL, unreached),
@@ -1079,6 +1240,8 @@ typedef struct IMPAI_BRAIN_OUT {
        enemy base, impai_econ.c THE REACH) */
     uint16_t plant, plant_next;
     float    plant_s, plant_next_s;
+    float    ground_steep;              /* THE GROUND (impai_econ.c): the steep share of the way, -1 unread, and */
+    uint8_t  ground_keep;               /* the kind it kept: 0 none, 1 vehicles, 2 K-bots                      */
     uint8_t  plant_want, plant_T;
     uint16_t poor;                      /* idle factories THE ARMY ORDERS gated out as poor, left without an order */
     uint32_t plant_reach;
@@ -1111,6 +1274,8 @@ typedef struct IMPAI_BRAIN_OUT {
                                            RECLAIMERS gave the stall's energy (impai_econ.c, impai_econ_assign) */
     uint16_t harvest_lost;              /* builders the census found gone -- another type's in the slot --
                                            while their job was an ordered reclaim (impai_brain.c)               */
+    uint16_t plant_calls;               /* the commander's jobs THE PLANT'S CALL ended for the forecast's plant
+                                           (impai_brain.c)                                                      */
     uint16_t rc_turned, rc_given_up, rc_replaced, rc_gone, rc_unsafe;
                                         /* how the ordered reclaims (IMPAI_JOB_RECLAIM, counted in `reclaims`)
                                            ended other than by the stall or a loss (impai_brain.c, THE RECLAIM'S
@@ -1143,7 +1308,7 @@ int    impai_brain_due(unsigned gametime, unsigned seat, unsigned look);
 /* the scratch one decision takes: its census and lists, three build menus, the threat map's arrays, the way-out
    search's content map and blocker raster. At most IMPAI_BRAIN_SCRATCH_MAX, which impai_brain.c asserts at compile
    time, so a caller may hold it statically. */
-#define IMPAI_BRAIN_SCRATCH_MAX (768u * 1024u)
+#define IMPAI_BRAIN_SCRATCH_MAX (1024u * 1024u)
 size_t impai_brain_scratch_bytes(void);
 /* the decision's state at a level's start: no anchor, no failure, every job none */
 void   impai_brain_reset(IMPAI_BRAIN* st, IMPAI_JOB* job, unsigned njob);

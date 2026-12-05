@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""netroom_check -- the battle room's AI button and the ImpAI: name, on both peers, then the level's marks.
+"""netroom_check -- the battle room's AI button and the ImpAI names, on both peers, then the level's marks and style.
 
     tools/impai/netroom_check.py --out DIR [--dll PATH] [--port N] [--gpu]
 
@@ -7,18 +7,18 @@ One two-player game on Two Continents (twopeers.py: the run's two instances on a
 DirectPlay port leased for the game), under the run lock for two game lanes (tools/runlock.py), both
 peers rendering with GDI and taking no GPU token; --gpu renders them on the default renderer and takes
 a token a peer (twopeers.py, THE RENDERER). Both peers
-launch with `--netai impai`, so a new AI row's first step is ImpAI (tagpu_skirmish.c, THE BATTLE ROOM). In the
-battle room, each click followed by the labels read on both peers (`tacli ui`: each PLAYER<n> button's text,
+launch with `--netai impai`, so a new AI row's first step is ImpAI:Economy (tagpu_skirmish.c, THE BATTLE ROOM). In
+the battle room, each click followed by the labels read on both peers (`tacli ui`: each PLAYER<n> button's text,
 which 0x448C70 sets from its record's long name):
-  - the host's row 2: Unused -> Blocked -> ImpAI (`ImpAI:` on the host and, as another peer's seat, on the
-    joiner), then, past the engine's one-second guard, -> OTA AI (`AI:` on both);
-  - the joiner's row 3: Unused -> ImpAI, -> OTA AI, -> Unused (no AI row of the joiner's on either peer),
-    -> ImpAI again.
+  - the host's row 2: Unused -> Blocked -> ImpAI:Economy (on the host and, as another peer's seat, on the
+    joiner), then, each click past the engine's one-second guard, -> ImpAI:Rush -> OTA AI (`AI:` on both);
+  - the joiner's row 3: Unused -> ImpAI:Economy -> ImpAI:Rush -> OTA AI -> Unused (no AI row of the joiner's
+    on either peer), -> ImpAI:Economy -> ImpAI:Rush again.
 A label the other peer shows comes through DirectPlay (the add's name at the join, the rename's
 SetPlayerName after it), so each read waits for it within LABEL_S and fails by name when it never comes.
 Then both start, and each peer's level init must mark what was chosen: the host none (its AI is OTA AI's)
-and the joiner's AI as ImpAI's on the joiner, and each must name the joiner's seat among the other peers'
-ImpAI seats on the host. Exit 0 when every check passes, 1 when one fails, 2 when the game could not be run.
+and the joiner's AI as ImpAI's on the joiner, in the RUSH style (`impai: style seat=<n> style=rush
+from=choice`), and each must name the joiner's seat among the other peers' ImpAI seats on the host. Exit 0 when every check passes, 1 when one fails, 2 when the game could not be run.
 """
 import argparse
 import json
@@ -37,6 +37,8 @@ GAMES = 2                               # the host and the joiner: the run lock'
 GUARD_S = 1.5                           # past the engine's 30 ticks of 0x4B6340 since the add (+8)
 LABEL_S = 60                            # the bound on a name reaching the other peer
 IMPAI, OTA = "ImpAI:", "AI:"
+STYLE_LABELS = {"ImpAI:Economy": "economy", "ImpAI:Rush": "rush"}     # impai_seats.h, THE CHOICES
+STYLE = re.compile(r"impai: style seat=(\d+) style=(\w+) from=(\w+)")
 SEATS = re.compile(r"impai: seats (\S+) \(netai=(impai|ota), a network game, level (\d+)\) of (\d+) records; "
                    r"other peers' AI seats (\S+), ImpAI's (\S+)")
 
@@ -53,6 +55,9 @@ def ai_labels(snap: dict) -> dict:
 
 
 def kind(label: str) -> str:
+    """economy or rush for an ImpAI choice's label, impai for another ImpAI: name, ota, else none"""
+    if label in STYLE_LABELS:
+        return STYLE_LABELS[label]
     return "impai" if label.startswith(IMPAI) else "ota" if label.startswith(OTA) else "none"
 
 
@@ -67,7 +72,7 @@ def seat_line(text: str):
 
 
 def judge_level(host_log: str, join_log: str) -> list:
-    """The level's marks after the room's choices: the host's AI OTA AI's, the joiner's ImpAI's."""
+    """The level's marks after the room's choices: the host's AI OTA AI's, the joiner's ImpAI's in RUSH."""
     bad = []
     h, j = seat_line(host_log), seat_line(join_log)
     if h is None or j is None:
@@ -76,6 +81,10 @@ def judge_level(host_log: str, join_log: str) -> list:
         bad.append(f"host: marked {h[0]}, though its AI row was set to OTA AI")
     if len(j[0]) != 1:
         bad.append(f"join: marked {j[0] or 'none'}, not its one AI row set to ImpAI")
+    else:
+        styles = {int(seat): (style, by) for seat, style, by in STYLE.findall(join_log)}
+        if styles.get(j[0][0]) != ("rush", "choice"):
+            bad.append(f"join: seat {j[0][0]}'s style {styles.get(j[0][0])}, not rush by its row's choice")
     if len(h[2]) != 1 or h[2] != h[1]:
         bad.append(f"host: other peers' ImpAI seats {h[2] or 'none'}, not the joiner's one AI seat {h[1]}")
     if j[2]:
@@ -119,24 +128,30 @@ def run(out, dll, port, gpu):
         room = Room(tp)
         room.click(tp.host, 2)
         room.click(tp.host, 2)
-        room.expect("the host's row 2 added", ["impai"], ["impai"])
+        room.expect("the host's row 2 added", ["economy"], ["economy"])
         room.click(tp.host, 2, guard=True)
-        room.expect("the host's row 2 stepped", ["ota"], ["ota"])
+        room.expect("the host's row 2 stepped to the rush", ["rush"], ["rush"])
+        room.click(tp.host, 2, guard=True)
+        room.expect("the host's row 2 stepped to OTA AI", ["ota"], ["ota"])
         room.click(tp.join, 3)
-        room.expect("the joiner's row 3 added", ["ota", "impai"], ["ota", "impai"])
+        room.expect("the joiner's row 3 added", ["ota", "economy"], ["ota", "economy"])
         room.click(tp.join, 3, guard=True)
-        room.expect("the joiner's row 3 stepped", ["ota", "ota"], ["ota", "ota"])
+        room.expect("the joiner's row 3 stepped to the rush", ["ota", "rush"], ["ota", "rush"])
+        room.click(tp.join, 3, guard=True)
+        room.expect("the joiner's row 3 stepped to OTA AI", ["ota", "ota"], ["ota", "ota"])
         room.click(tp.join, 3, guard=True)
         room.expect("the joiner's row 3 removed", ["ota"], ["ota"])
         room.click(tp.join, 3)
-        room.expect("the joiner's row 3 added again", ["ota", "impai"], ["ota", "impai"])
+        room.expect("the joiner's row 3 added again", ["ota", "economy"], ["ota", "economy"])
+        room.click(tp.join, 3, guard=True)
+        room.expect("the joiner's row 3 stepped to the rush again", ["ota", "rush"], ["ota", "rush"])
         tp.start()
         for name in (tp.host, tp.join):
             tp.leave(name)
         logs = {name: tp.run_log(name) for name in (tp.host, tp.join)}
         for name, text in logs.items():
             for line in text.splitlines():
-                if "impai: seats" in line or "the battle room's AI row" in line:
+                if "impai: seats" in line or "impai: style" in line or "the battle room's AI row" in line:
                     print(f"  {name}: {line.strip()}")
         bad = room.bad + judge_level(logs[tp.host], logs[tp.join])
     return bad + tp.refused             # the peers have stopped (TwoPeers.refused)

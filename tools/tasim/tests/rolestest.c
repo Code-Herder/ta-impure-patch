@@ -92,9 +92,20 @@ static void test_branches_and_tech(void)
     CHECK(out[TRANS].role == TASIM_ROLE_OTHER && (out[TRANS].flags & TASIM_RF_TRANSPORT), "transport");
     CHECK(out[KAMI].role == TASIM_ROLE_OTHER, "kamikaze");
     CHECK(out[NUKE].role == TASIM_ROLE_OTHER, "only stockpile and interceptor weapons");
-    CHECK(out[AA].role == TASIM_ROLE_ANTIAIR, "a NOTAIR primary is anti-air, its second gun aside (%s)",
+    CHECK(out[AA].role == TASIM_ROLE_ASSAULT, "a NOTAIR primary that can hit the ground gives a ground role (%s)",
           tasim_roles_name(out[AA].role));
-    CHECK(out[AA].dps_air > 0 && out[AA].range_ground == 200, "the anti-air slot is out of the ground figures");
+    CHECK(out[AA].dps_air > 0 && out[AA].range_ground == 600 && out[AA].dps_ground > 20.0 / 30.0,
+          "a NOTAIR slot is in the air figures and the ground figures (range %d, dps %g)", out[AA].range_ground,
+          out[AA].dps_ground);
+    in[AA].w[0].flags |= TASIM_WF_TOAIR;
+    free(out);
+    out = classify(in, N, &q, &rc);
+    CHECK(rc == 0 && out[AA].role == TASIM_ROLE_ANTIAIR, "a toairweapon primary is anti-air, its second gun aside (%s)",
+          tasim_roles_name(out[AA].role));
+    CHECK(out[AA].dps_air > 0 && out[AA].range_ground == 200, "a toairweapon slot is out of the ground figures");
+    in[AA].w[0].flags &= ~TASIM_WF_TOAIR;
+    free(out);
+    out = classify(in, N, &q, &rc);
     CHECK(out[LONE].role == TASIM_ROLE_SCOUT, "a mobile with no weapon");
     CHECK(out[ART].role == TASIM_ROLE_ARTILLERY, "artillery (%s, range %d against P75 %g)",
           tasim_roles_name(out[ART].role), out[ART].range_ground, q.range75[TASIM_LAYER_LAND]);

@@ -147,8 +147,8 @@ labels from `+0x00` (`0x47A1DF..0x47A23F`), the Computer one by the call at **`0
 02 00`, the branch `0x47A1DD..0x47A201` alone), each seat's name from its loop index `esi`.
 
 **Impure's change**: with ImpAI available, both calls are redirected (`tagpu_skirmish.c`) so a Computer
-seat takes two steps, `OTA AI` then `ImpAI`, the engine's value staying 2 and `impure.cfg`'s `seatai`
-bit saying which ([ImpAI in the engine](../modules/impai.html), *The seat choice*).
+seat takes three steps, `ImpAI:Economy`, `ImpAI:Rush` then `OTA AI`, the engine's value staying 2 and
+`impure.cfg`'s `seatai` and `seatrush` bits saying which ([ImpAI in the engine](../modules/impai.html), *The seat choice*).
 
 **The other per-seat buttons** step the entry's other fields: `Side<N>` `+0x04` modulo the side
 count `main+0x37F39` (`0x47B1D3..0x47B1F6`); `Allies<N>` `+0x08` modulo 6 (`0x47B24E..0x47B271`;
@@ -168,7 +168,7 @@ entry can hold no fourth value (3 is a replay puppet's type); `+0x224` the click
 (`0x502A6C`). The screen's init copies `+0x228` into `main+0x37EEE` (`0x47BBF7..0x47BC03`), then
 for the value v writes the gadget's byte `+0x137` = v and calls `0x4A1110(main+0x519, name, 1)` with
 0 `Easy` (`0x504EA8`), 1 `Medium` (`0x504EA0`), 2 `Hard` (`0x504E98`) (`0x47BC26..0x47BCAA`)
-[INFERRED: `+0x137` is the button's stage and the call shows its name]. What the value scales, and its other writers: [sim](sim.html),
+[INFERRED: `+0x137` is the button's stage]. **The label shown is the gadget's own**: the stage's part of the `.GUI`'s `text` key (*The stage button*), not the exe's string, so a mod's file decides what each value reads as -- MEASURED 2026-12-04 on a private display, retail's `Easy|Medium|Hard` reads Hard at stage 2 and Escalation's `guiE` `Hard|Medium|Easy` reads Hard at stage 0 and Easy at stage 2, the value written the stage's in both; and TA Twilight's `Gentle|Moderate|Suicide` reads Suicide at stage 2. Escalation's exe swaps the strings at `0x504EA8` and `0x504E98` as well ([sim](sim.html), *Escalation's exe reverses the Difficulty*), so its screen alone does not say which source is shown; Twilight's does [what the call does with its name: not read]. What the value scales, and its other writers: [sim](sim.html),
 *Difficulty and the AI handicap*.
 
 **The CommanderDeath button** (`0x47B656..0x47B6D6`): a click plays `Skirmish` (`0x507CCC`), toggles

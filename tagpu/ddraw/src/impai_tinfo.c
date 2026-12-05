@@ -4,6 +4,7 @@
    operation rounded once on SSE2 (the Makefile's rule for impai_*.c). The build tech and the army types' values
    (THE VALUES, from the fight predictor). And the lookups of the build menus' table (impai.h, IMPAI_BMENU): the
    seat's menu and the classifier's build options, its union over the sides. */
+#include <math.h>
 #include <string.h>
 #include "impai.h"
 #include "tagpu_simreg.h"
@@ -21,13 +22,58 @@ static int unarmed(const TASIM_ROLE_OUT* r)
 
 /* THE CATEGORY, the first that holds: a commander (the def's commander tag); an extractor or a geothermal
    plant (WQ_DEF.kind, the snap's own rule); a factory (a standing builder); a constructor (a mobile builder
-   that works); a metal maker (a building with makesmetal that uses energy); an energy building (a building
-   with no weapon and no makesmetal whose gain is above 0); anything else. THE GAIN is net of the type's own
-   upkeep, energymake less energyuse (a negative energyuse, a solar collector's, is a gain), plus its wind and
-   tide: a sensor's make only offsets its use -- retail's ARMRAD makes 5 and uses 5, ARMSONAR 9 and 9 (MEASURED
-   2026-11-15, `native.py defs`, def +0x1C2 and +0x1C6) --, so it is no energy building, and the sensors' rule
-   (impai_econ.c, THE SENSORS) finds it in category OTHER. */
-static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT* r, float egain)
+   that works); a metal maker (a building with makesmetal whose gain is not above 0: it costs energy, or none);
+   an energy building (a building with no weapon whose gain is above 0, makesmetal or not); anything else.
+   THE GAIN is net of the type's own upkeep, energymake less energyuse (a negative energyuse, a solar
+   collector's, is a gain), plus its wind and tide: a sensor's make only offsets its use -- retail's ARMRAD makes
+   5 and uses 5, ARMSONAR 9 and 9 (MEASURED 2026-11-15, `native.py defs`, def +0x1C2 and +0x1C6) --, so it is no
+   energy building, and the sensors' rule (impai_econ.c, THE SENSORS) finds it in category OTHER.
+   BY THE NET FLOWS, NOT THE KEYS: a building that makes metal and energy both is the energy building its net
+   gain says, its metal counted beside (IMPAI_TINFO.mgain): Escalation's Forge and Vault make 500 energy and 10
+   metal and use none, its underwater Resource Powerplant 100 and 1. A maker whose energy cost is 0 -- TA
+   Twilight's Metal Generator, 2 metal for nothing while on -- is a maker still, ranked by its own cost
+   (impai_econ.c, THE NEXT MAKER).
+   AS THE ENGINE PAYS IT, IN THE STATE THE SEAT KEEPS IT (state_flows): the economy pass 0x401360 pays any
+   finished unit its energymake and metalmake (0x4016C5), and a structure its energyuse, its makesmetal and its
+   wind or tide only while it is switched on (0x4013C5); a negative energyuse is a gain and its makesmetal is
+   then never paid (0x40147E clears the grant the metal waits for). A finished structure is on when its def
+   says activatewhenbuilt (WQ_DF_BUILT_OFF clear); the seat's own switch reaches only a metal maker (impai_econ.c,
+   THE MAKERS: an onoffable building whose makesmetal costs energy and that makes none switched off), so that
+   is the one type built off that is read switched on. Every other building built off is read off, its
+   energymake and metalmake alone. DISASSEMBLED 2026-12-03 on the pristine exe; the mods' images are pristine
+   there or change only the cloak block and the difficulty jumps (the survey of eight contents). WHAT IT
+   CHANGES: Total Mayhem's fusion reactor (energymake 1 050, energyuse -1 050, makesmetal 12, built off, no
+   switch) is 1 050 energy and no metal, not 2 100 and 12; Escalation's underwater fusion reactor 1 200, not
+   1 600; its Resource Generator (energymake 200, energyuse 200, makesmetal 2, built off, a switch) is an
+   energy building of 200, which is what it pays as built -- switched on it would give the 200 for 2 metal, 100
+   energy a metal against the 12.07 the content's army pays, and the seat leaves it as built. Retail's types
+   read as before, every producer of its 279 being built on. RESIDUAL: a unit's own script can switch it
+   (COB SET ACTIVATION, 0x480B49): Escalation's fusion reactors switch on in a cluster [INFERRED], which this
+   does not read.
+   A MOBILE TYPE MOVES: the pass pays a unit that is no structure no makesmetal, wind or tide at all (the
+   structure's branch, 0x4013BA) and takes its energyuse while it is active or moves (0x401617..0x4016B5), so a
+   mobile type is its metalmake, and its energymake less its energyuse: the seat keeps its constructors and its
+   army moving, and no rule of the brain parks a unit. WHY THE UPKEEP COUNTS: read at rest (energymake alone),
+   retail's commander, constructors and vehicles stood in the seat's expected energy (IMPAI_DEC.e_expect) at
+   what they make, THE OPENING'S DRAW held with fewer wind generators, and the seat lost 36 games to 56 against
+   the same brain with the upkeep counted, its first difference a commander walking 1 800 px to an extractor at
+   GameTime 4 394 in place of a wind generator at the base (MEASURED 2026-12-03, the coarse simulator, 128
+   games on retail's units, runs/sim-ret-pay20-base). RESIDUAL: a mobile producer that lies still (Escalation's
+   metal maker ship, metalmake 30, energyuse 3 000) is read 3 000 energy too dear; no rule orders one.
+   THE CLOAK'S UPKEEP: a type that starts cloaked (WQ_DEF_ECON.cloak) pays its cloakcost from the store every
+   pass (0x4017D9..0x40185E), so its gain is less by it: Total Mayhem's cloakable fusion reactors 280 and 300
+   of their 1 500, ProTA's 250 and 300 of 1 250, TA Twilight's cloaked moho mine 150 (the survey of eight
+   contents, 2026-12-03). Retail's cloakable reactors start uncloaked and pay none.
+   THE SWITCH (IMPAI_TINFO.sw_e, sw_m): an onoffable building whose makesmetal costs energy (energyuse above
+   0) trades sw_e = energyuse energy a pass for sw_m = makesmetal metal while it is on and gives neither off,
+   whatever else it makes. For a metal maker that is all it does. An energy building can carry one: Total
+   Mayhem's X-fusion reactors (energymake 10 000 and 12 000, energyuse 5 000 and 6 000, makesmetal 90 and
+   107, built off) are 10 000 energy as built and 5 000 for 90 metal on top once switched on, 56 energy a
+   metal; Escalation's Resource Generator 200 as built and 200 for 2. THE MAKERS (impai_econ.c) switches every
+   such building as it switches a maker, and THE NEXT MAKER prices the building with its own switch as one
+   chain. A switch that costs nothing (Escalation's Forge, energyuse 0) is none: it is never worth turning
+   off. */
+static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT* r, float egain, float mmake)
 {
     const uint32_t rf = r ? r->flags : 0;
     if (rf & TASIM_RF_COMMANDER) return IMPAI_C_COMMANDER;
@@ -35,8 +81,8 @@ static int category(const WQ_DEF* d, const WQ_DEF_ECON* e, const TASIM_ROLE_OUT*
     if (d->kind == WQ_KIND_GEO) return IMPAI_C_GEO;
     if (rf & TASIM_RF_FACTORY) return IMPAI_C_FACTORY;
     if (r && r->role == TASIM_ROLE_BUILDER && (rf & TASIM_RF_MOBILE) && d->workertime > 0) return IMPAI_C_CONS;
-    if (e->building && e->makesmetal > 0 && e->energyuse > 0) return IMPAI_C_MAKER;
-    if (e->building && unarmed(r) && e->makesmetal == 0 && egain > 0) return IMPAI_C_ENERGY;
+    if (e->building && e->makesmetal > 0 && mmake > e->metalmake && !(egain > 0)) return IMPAI_C_MAKER;
+    if (e->building && unarmed(r) && egain > 0) return IMPAI_C_ENERGY;
     return IMPAI_C_OTHER;
 }
 
@@ -90,10 +136,27 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
         IMPAI_TINFO* o = &ti[t];
         WQ_DEF d;
         WQ_DEF_ECON e;
-        float egain;
+        float egain, mmake;
         if (!q->ops->def(q, t, &d) || !q->ops->def_econ(q, t, &e)) continue;
         egain = e.energymake - e.energyuse + e.wind * m.wind_mean + e.tidal * m.tide;
-        o->cat = (uint8_t)category(&d, &e, r, egain);
+        mmake = e.metalmake + (float)e.makesmetal;
+        if (e.building) {
+            const int maker = (d.flags & WQ_DF_ONOFF) && e.makesmetal > 0 && e.energyuse >= 0.0f &&
+                              !(e.energymake > 0.0f) && egain < 0.0f;
+            if ((d.flags & WQ_DF_BUILT_OFF) && !maker) {
+                egain = e.energymake;
+                mmake = e.metalmake;
+            } else if (e.energyuse < 0.0f) mmake = e.metalmake;
+            if ((d.flags & WQ_DF_ONOFF) && e.makesmetal > 0 && e.energyuse > 0.0f) {    /* THE SWITCH */
+                o->sw_e = e.energyuse;
+                o->sw_m = (float)e.makesmetal;
+            }
+        } else {                                    /* A MOBILE TYPE MOVES */
+            egain = e.energymake - e.energyuse;
+            mmake = e.metalmake;
+        }
+        egain -= e.cloak;                           /* THE CLOAK'S UPKEEP */
+        o->cat = (uint8_t)category(&d, &e, r, egain, mmake);
         o->tech = (uint8_t)(r && r->tech > 0 ? (r->tech < 255 ? r->tech : 255) : 0);
         o->flags = (uint8_t)(((r ? (r->flags & TASIM_RF_MOBILE) != 0 : (d.flags & WQ_DF_MOVER) != 0) ? IMPAI_TF_MOBILE : 0) |
                              ((d.flags & WQ_DF_VTOL) ? IMPAI_TF_VTOL : 0) |
@@ -103,8 +166,8 @@ int impai_tinfo_build(const WORLDQ* q, const TASIM_ROLE_OUT* roles, int nroles, 
                              ((d.flags & WQ_DF_ONOFF) ? IMPAI_TF_ONOFF : 0) |
                              ((d.flags & WQ_DF_RECLAIMER) ? IMPAI_TF_RECLAIM : 0));
         o->mclass = d.mclass;
-        o->egain = o->cat == IMPAI_C_MAKER ? e.energyuse : egain;
-        o->mgain = o->cat == IMPAI_C_MEX ? e.extracts : e.metalmake + (float)e.makesmetal;
+        o->egain = o->cat == IMPAI_C_MAKER ? (egain < 0.0f ? -egain : 0.0f) : egain;
+        o->mgain = o->cat == IMPAI_C_MEX ? e.extracts : mmake;
         o->value = e.cost_m + e.cost_e / (float)TASIM_ROLES_R;
         o->workertime = d.workertime;
         o->fx = d.fx;
@@ -181,6 +244,85 @@ void impai_tinfo_attack(const TASIM_ROLE_IN* in, IMPAI_TINFO* t)
     else t->dgun_r = (uint8_t)r;
 }
 
+/* THE GROUND STRENGTH, what a type is worth in a ground fight for its cost: sqrt(dps_ground x maxdamage) / value
+   -- the square law's fighting strength of a unit (its damage times what it takes to kill it), per metal and
+   energy (value, TASIM_ROLES_R) -- read from what the type does, the classifier's damage on the ground and the
+   def's health, never from its role. WHY: Escalation's classifier output calls the Jethro, a missile kbot that
+   hits aircraft for 83 and the ground for 31, a raider, and the Peewee, its fastest kbot and the most damage
+   per metal of its lab, a scout, so the rush built Jethros and Warriors. MEASURED 2026-12-02 over `tasim_run
+   roles`: x 1000, retail ARMPW 346, ARMFLASH 293, CORAK 264, CORGATOR 248, ARMJETH 96; Escalation ARMPW 386,
+   ARMWAR 320, ARMFLASH 295, ARMJETH 99. */
+void impai_tinfo_fight(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* out, IMPAI_TINFO* t)
+{
+    const double s = out->dps_ground > 0.0 && out->value > 0.0
+                         ? sqrt(out->dps_ground * (double)in->maxdamage) / out->value * 1000.0 : 0.0;
+    t->gstr = (uint16_t)(s >= 65535.0 ? 65535u : s > 0.0 ? (unsigned)s : 0u);
+}
+
+int32_t impai_line_speed(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti)
+{
+    const unsigned line = (1u << IMPAI_K_LRAIDER) | (1u << IMPAI_K_LASSAULT) | (1u << IMPAI_K_LARTY);
+    int64_t sum = 0;
+    int n = 0, t;
+    const int m = q->ops->ndefs(q) < (int)nti ? q->ops->ndefs(q) : (int)nti;
+    for (t = 1; t < m; t++) {
+        WQ_DEF a;
+        if (ti[t].klass >= IMPAI_KS || !(line >> ti[t].klass & 1u) || !ti[t].gstr || !q->ops->def(q, t, &a) ||
+            a.speed <= 0)
+            continue;
+        sum += a.speed;
+        n++;
+    }
+    return n ? (int32_t)(sum / n) : 0;
+}
+
+/* THE RAIDER'S PICK (impai.h). The raids go round the enemy's line and its towers to the economy behind them
+   (impai_mil.c, THE RAID'S WAY), so a raider has to be faster than the line that would catch it, and then the
+   strongest for its cost at the speed it brings: the strength (gstr) times the type's speed, the speed counted
+   as far as RAID_SPEED times the line's -- past that a raider outruns the line already and more speed buys no
+   more raid. With nothing faster than the line the fastest is what the seat has. Retail picks the Flash on ARM's
+   vehicle plant, the Instigator on CORE's, the Peewee and the AK on the kbot labs; Escalation the same four,
+   the Peewee and not the Jethro.
+   WHY THE SPEED COUNTS PAST THE LINE: Escalation's Stumpy and Raider are a sixth faster than its line (1.55 and
+   1.57 against 1.33) and 6 and 10 % stronger for their cost than the Flash and the Instigator (gstr 312 and 318
+   against 293 and 290), which are 2.15 and 2.10 fast and cost half the metal and a third of the energy; with the
+   line as a bar alone the vehicle plants raided with the Stumpy and the Raider (the owner's game of 2026-12-04,
+   Comet Catcher: a rush seat held 3 army units at GameTime 7 000).
+   WHY RAID_SPEED: MEASURED 2026-12-04 on the unit data of retail, Escalation, Total Mayhem, ProTA and TA
+   Twilight: the picks named above hold for every factor from 1.42 to 1.66; below it Escalation's CORE plant
+   picks the Leveler, above it TA Twilight's ARM plant the Jeffy, whose 56 metal buy the strength and none of
+   the health a raid past a tower needs. */
+#define RAID_SPEED_NUM 3
+#define RAID_SPEED_DEN 2
+int impai_raider_pick(const WORLDQ* q, const IMPAI_TINFO* ti, unsigned nti, const uint16_t* types, int n, int32_t line)
+{
+    const int64_t cap = (int64_t)line * RAID_SPEED_NUM / RAID_SPEED_DEN;
+    int i, best = -1, fast = 0;
+    int32_t best_speed = 0;
+    int64_t best_raid = 0;
+    for (i = 0; i < n; i++) {
+        const unsigned u = types[i];
+        WQ_DEF a;
+        int quick, better;
+        int64_t raid;
+        if (u >= nti || !ti[u].gstr || !q->ops->def(q, (int)u, &a) || a.speed <= 0) continue;
+        quick = a.speed > line;
+        /* with no line (line 0) every type is quick and the strength alone ranks them */
+        raid = (int64_t)ti[u].gstr * (line > 0 ? (a.speed < cap ? a.speed : cap) : 1);
+        if (best < 0) better = 1;
+        else if (quick != fast) better = quick;
+        else if (quick && raid != best_raid) better = raid > best_raid;
+        else if (!quick && a.speed != best_speed) better = a.speed > best_speed;
+        else better = ti[u].value < ti[best].value || (ti[u].value == ti[best].value && (int)u < best);
+        if (!better) continue;
+        best = (int)u;
+        best_speed = a.speed;
+        best_raid = raid;
+        fast = quick;
+    }
+    return best;
+}
+
 void impai_tinfo_count(const IMPAI_TINFO* ti, int n, unsigned count[IMPAI_CATS])
 {
     int t;
@@ -244,12 +386,39 @@ static float commander_mex(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* roles,
    separates its techs keeps them. Factories are never IMPAI_C_CONS, so the second pass
    reads only the first pass's rows. BOUND: the first pass n x the longest list; the second, for each factory's
    option, one more scan of that constructor's list, n x the longest list squared; an option at or past n, or at
-   or past min(n, nti) for a row the second pass reads, is skipped. */
+   or past min(n, nti) for a row the second pass reads, is skipped.
+   A PLANT MAKES AN ARMY OR A BUILDER, read first because the menus are known here and not in impai_tinfo_build:
+   a standing builder whose menu holds no type of an army class, no constructor and no commander is no factory.
+   It is the energy building its gain says when it gains energy and has no weapon, and nothing the economy
+   builds otherwise. The role classifier makes a factory of every standing type with the builder flag, and the
+   flag is on types that build no army. Escalation's fusion reactors, ARMFUS (energymake 1 000) and ARMSFUS
+   (5 000), carry it for the upgrade they raise on themselves, so no energy rule saw the content's two largest
+   generators. The air repair pad carries it in retail with no menu at all and in Escalation for its upgrade:
+   as a factory on the commander's menu, Escalation's pad set THE OPENING'S DRAW, and the seats raised six
+   solar collectors before their first plant where the plant's own draw asks three (MEASURED 2026-12-03, the
+   coarse simulator's base mirror, 96 games: the first vehicle plant at GameTime 2 218 and 2 787 against 2 600
+   and 4 028 for the first tank; value share against the brain before +0.091 [+0.072, +0.111] at 15 000 and
+   +0.259 [+0.190, +0.329] at 30 000, runs/sim-esc-pay13-base). A plant that gains energy beside its army --
+   every Escalation lab, 10 to 40; its ARMULAB, 1 000 -- has the army on its menu and stays a factory.
+   INVARIANT: the test reads IMPAI_TINFO.klass, so the callers class the army before this call (tagpu_impai.c,
+   coarse_seat.c). */
 void impai_tinfo_ctech(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* roles, int n, IMPAI_TINFO* ti, int nti)
 {
     const int m = n < nti ? n : nti;
     const float step = MEX_STEP * commander_mex(in, roles, ti, m);
     int t, k;
+    for (t = 1; t < m; t++) {
+        int plant = 0;
+        if (ti[t].cat != IMPAI_C_FACTORY) continue;
+        for (k = 0; k < in[t].nbuild && !plant; k++) {
+            const unsigned v = in[t].build[k];
+            plant = v < (unsigned)m && (ti[v].klass != IMPAI_K_NONE || ti[v].cat == IMPAI_C_CONS ||
+                                        ti[v].cat == IMPAI_C_COMMANDER);
+        }
+        if (!plant)
+            ti[t].cat = (uint8_t)(ti[t].egain > 0.0f && roles[t].dps_ground == 0.0 && roles[t].dps_air == 0.0
+                                      ? IMPAI_C_ENERGY : IMPAI_C_OTHER);
+    }
     for (t = 1; t < m; t++) {
         int b = 0;
         for (k = 0; k < in[t].nbuild; k++) {
@@ -320,7 +489,8 @@ float impai_tinfo_e_per_m(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* roles, 
        q_T(t)  the mean of m(t, e) over e in F_T; 0 with F_T empty; a refused or non-finite run counts 0
    THE FIELD is every side's, with equal weights: it depends neither on a seat's table (a tournament table differs
    per seat) nor on its reach (the values are content, built once a level).
-   THE PAIR is equal value, at least 32 units a side, meeting where the longer weapon first reaches. A mixed fight
+   THE PAIR is equal value, at least 32 units a side, each side one block (impai_fight.h, THE BLOCK), meeting where
+   the longer weapon first reaches. A mixed fight
    against the whole field (one run a type) moved with the fight's scale and gap: CORLAB's best unit from -0.31 to
    +0.44 across V 3 000..12 000 and gaps 300..1 000; the pair mean moved by at most 0.03 across V 2 000..12 000 at a
    gap past both ranges, and with a fixed gap below the longer range it still moved (300 against 600: CORHP -0.51
@@ -413,9 +583,10 @@ static int value_pair(const IMPAI_FCONTENT* c, const IMPAI_FIT* p, unsigned t, u
     /* every weapon fires, CommandFire included: the values are content, the same for every seat, and holding a
        D-gun back is THE STAND's call for a commander at one moment (impai_mil.c), not a type's worth */
     ea.flags = eb.flags = 0;
-    if (impai_fight_side(c, &ea, 1, 1, &a) || impai_fight_side(c, &eb, 1, 1, &b) ||
-        impai_fight_predict(c, p, &a, &b, gap, w, &r) || !(r.m >= -1.0f && r.m <= 1.0f))
-        return -1;
+    if (impai_fight_side(c, &ea, 1, 1, &a) || impai_fight_side(c, &eb, 1, 1, &b)) return -1;
+    impai_fight_side_block(c, &a);       /* each side one block (impai_fight.h, THE BLOCK) */
+    impai_fight_side_block(c, &b);
+    if (impai_fight_predict(c, p, &a, &b, gap, w, &r) || !(r.m >= -1.0f && r.m <= 1.0f)) return -1;
     *m = r.m;
     return 0;
 }

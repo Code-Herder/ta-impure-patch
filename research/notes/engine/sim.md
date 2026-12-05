@@ -284,6 +284,31 @@ against 2, though listed so before: `0x450262` and `0x45328E` compare 3, `0x4505
 compare 4, and `0x457C9B` compares 3 (`0x457C80`, no caller). ImpAI's exemption touches none of
 them, so an ImpAI seat is a computer seat to each.
 
+**Escalation's exe reverses the Difficulty** [MEASURED 2026-12-04: Escalation GOLD 10.2.0's `TotalA.exe`
+byte-compared with retail's at every site of this section, the constants and the strings read from both images].
+The seventeen sites, the switch `0x426A66`, the gadget's click and init and the `plan` command are byte-identical;
+what differs is data:
+
+- **the level names, swapped in three places**: the screen's `Easy` / `Hard` (`0x504EA8` reads `Hard`, `0x504E98`
+  `Easy`; `Medium` `0x504EA0` unchanged), the profile command's `easy` / `hard` (file offsets `0xFFD88` and
+  `0xFFD78`, the words `plan` compares) and an upper-case pair (`0xFFE94`, `0xFFE84`: `0x501894` and `0x501884`, which the AI debug dump indexes by the
+  value at `0x40C3CF..0x40C3ED`). So the
+  value 0 shows as Hard and opens the profiles' `plan hard`, and the value 2 shows as Easy and opens `plan easy`.
+  Its AI profiles are retail's files, byte for byte by section (the ten `ai\*.txt`);
+- **two of the six constant pairs**: `0x4FC480` (the economy pass's rows 1 to 8: references
+  `0x401450`, `0x40151E`, `0x401697`, `0x40170D`, `0x40176D`, rows 4 and 5, wind and tide, branching from
+  `0x40158D`/`0x401594` and `0x401605`/`0x40160C` into row 6's two multiplies at `0x401695` and `0x40169D`) and `0x4FD040` (the reclaim payout's rows 11 and 12:
+  `0x4238D9`, `0x423933`) hold -2.0 and -4.0 where retail holds -0.7 and -0.5, so a type-2 player's production and
+  reclaim are times 4 at the value 0, times 2 at 1 and unscaled at 2. The other four pairs are retail's (rows 9, 10,
+  13-17: times 0.5 at 0, 0.7 at 1), so at the value it shows as Hard the same player still gets half of what
+  those rows pay.
+
+Its `SKIRMISH.GUI` (`guiE`) lists the labels `Hard|Medium|Easy` to match. Nothing in `TAESC.dll`, `eplayx.dll` or
+`emusi.dll` names these constants, strings or `0x37EEE` as an immediate, and none holds the words. **So on
+Escalation the value's meaning is reversed for the names, the profile's plan, production and reclaim, and is
+retail's for rows 9, 10 and 13-17**, and code that reads
+`main+0x37EEE` as 0 Easy .. 2 Hard is wrong there ([ImpAI](../modules/impai.html), *The Difficulty's labels*).
+
 **Difficulty-dependent, but not a handicap: the AI profile.** The profile command `plan`
 (`0x406C90`, registered with `weight` `0x406DB0` and `limit` `0x406E40` at `0x406F00..0x406F2E`)
 sets the gate `0x501774` when one of its arguments is `any` or names the current difficulty

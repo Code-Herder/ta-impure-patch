@@ -164,8 +164,10 @@ typedef struct IMPAI_PREDICTOR {
     const void* ctx;
 } IMPAI_PREDICTOR;
 
-/* One army type the seat can build: its type, its class and its value (metal + energy / TASIM_ROLES_R). */
-typedef struct IMPAI_MENU_TYPE { uint16_t type; uint8_t klass, pad; float value; } IMPAI_MENU_TYPE;
+/* One army type the seat can build: its type, its class and its value (metal + energy / TASIM_ROLES_R); also1:
+   1 + the anti-air class the type serves besides its own (impai_brain.h, THE ANTI-AIR A GROUND CLASS CARRIES), 0
+   for none -- the choice and the classes below count the type in both. */
+typedef struct IMPAI_MENU_TYPE { uint16_t type; uint8_t klass, also1; float value; } IMPAI_MENU_TYPE;
 #define IMPAI_MENU_MAX 256              /* types a menu holds: more are refused                              */
 typedef struct IMPAI_MENU { const IMPAI_MENU_TYPE* t; uint32_t n; } IMPAI_MENU;
 

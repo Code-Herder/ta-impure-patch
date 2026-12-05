@@ -24,6 +24,7 @@ SIM_FEATURE(impai_observe, SIM_PUPPET_OWNER, "impai-observe impai-observe-perm s
 #include "tagpu_limits.h"
 #include "impai.h"
 #include "impai_seats.h"
+#include "tagpu_guifile.h"
 #include "impai_mil.h"
 #include "impai_react.h"
 #include "tagpu_resource.h"       /* tagpu_buildmenu_types: the build menus */
@@ -829,6 +830,7 @@ static void impai_tinfo_fill(const TASIM_ROLE_IN* in, const TASIM_ROLE_OUT* role
         s_tinfo[t].klass = (uint8_t)impai_class_of(&in[t], &roles[t]);
         army += s_tinfo[t].klass != IMPAI_K_NONE;
         impai_tinfo_attack(&in[t], &s_tinfo[t]);
+        impai_tinfo_fight(&in[t], &roles[t], &s_tinfo[t]);
         s_tinfo[t].blast_r = (uint16_t)(in[t].explode_aoe / 2u);
         s_tinfo[t].sight = in[t].sight;
         dguns += s_tinfo[t].dgun_range > 0;
@@ -1453,6 +1455,8 @@ static const SimField s_brain_layout[] = {
     { offsetof(IMPAI_BRAIN, ascan), 2, 0, 0, SIMF_ID, SIM_ID_UNIT_SLOT },
     { offsetof(IMPAI_BRAIN, unlock), 2, 0, 0, SIMF_ID, SIM_ID_UNIT_TYPE },
     { offsetof(IMPAI_BRAIN, unlock_plant), 2, 0, 0, SIMF_ID, SIM_ID_UNIT_TYPE },
+    { offsetof(IMPAI_BRAIN, ring_cur[0].type), 2, IMPAI_RING_CURS, sizeof(IMPAI_RINGCUR), SIMF_ID, SIM_ID_UNIT_TYPE },
+    { offsetof(IMPAI_BRAIN, patch_mem[0].type), 2, IMPAI_PATCH_MEM, sizeof(IMPAI_PATCHMEM), SIMF_ID, SIM_ID_UNIT_TYPE },
     SIM_FIELD_END
 };
 SIM_ROWS(s_brain, SIM_STATE, SIM_ID_PLAYER, s_brain_layout);
@@ -1518,11 +1522,13 @@ SIM_ROWS(s_mil, SIM_STATE, SIM_ID_PLAYER, s_mil_layout);
    `<seat>=<look_eco>,<look_mil>,<react>,<apm_eco>,<burst_eco>,<apm_mil>,<burst_mil>,<att_eco>,<att_mil>`, gives
    a seat that persona in place of its level's row, for the levels' calibration; tagpu_impai_table.on,
    `<seat>=<file>` comma-separated, the file a table with its FNV-1a 64 trailer (impai_table.h, THE FILE) in the
-   game's folder, for the tuning's tournaments. Never player settings. Each file's bytes are read here, at attach,
-   so a level reads no file. */
+   game's folder, for the tuning's tournaments; tagpu_impai_style.on, `<seat>=economy|rush` comma-separated, gives
+   a seat that style's plan row (impai.h, THE PLAN) in place of the seat choice's, for the styles' games. Never
+   player settings. Each lever file's bytes are read here, at attach, so a level reads none of them. */
 #define TABLE_PATH 128
 static struct {
     uint8_t  level[PLAYER_COUNT];             /* IMPAI_LV_* + 1, 0 when the lever names none for the seat     */
+    uint8_t  style[PLAYER_COUNT];             /* IMPAI_STYLE_* + 1, 0 when the style lever names none         */
     uint8_t  persona_set[PLAYER_COUNT];       /* 1 when the persona lever gives the seat persona[seat]        */
     IMPAI_PERSONA persona[PLAYER_COUNT];      /* each one impai_persona_ok accepted                           */
     uint16_t table_n[PLAYER_COUNT];           /* the file's bytes read, 0 when none                           */
@@ -1561,6 +1567,7 @@ static struct {
     unsigned makers_off[PLAYER_COUNT], makers_on[PLAYER_COUNT], finish_rows[PLAYER_COUNT];
     unsigned e_empty[PLAYER_COUNT], f_idle[PLAYER_COUNT], f_all[PLAYER_COUNT], stall_taken[PLAYER_COUNT];
     unsigned harvest_lost[PLAYER_COUNT];
+    unsigned plant_calls[PLAYER_COUNT];
     unsigned rc_turned[PLAYER_COUNT], rc_given_up[PLAYER_COUNT], rc_replaced[PLAYER_COUNT], rc_unsafe[PLAYER_COUNT];
     unsigned rc_gone[PLAYER_COUNT], turn_unspent[PLAYER_COUNT], blast_refused[PLAYER_COUNT], com_free[PLAYER_COUNT];
     unsigned com_idle[PLAYER_COUNT], sensors[PLAYER_COUNT];
@@ -1719,9 +1726,10 @@ static int reach_view(IMPAI_REACH* r)
 }
 
 /* THE PLANT LINE, at each plant the economy orders (impai_econ.c, THE CHOICE): `impai: plant seat= gametime= want=
-   T= reach= chose= s= next= s=` -- the want it answered (first, factory, tech), the tech level the scores were read
-   at, the reach mask (bit c: movement class c reaches the estimate), the plant and the runner-up by name with their
-   scores, `none` for no runner-up or no score. Always on: the bar reads which plant each seat chose and why. */
+   T= reach= chose= s= next= s= steep= kind=` -- the want it answered (first, factory, tech), the tech level the
+   scores were read at, the reach mask (bit c: movement class c reaches the estimate), the plant and the runner-up by
+   name with their scores, `none` for no runner-up or no score; then THE GROUND's steep share of the way (`none`
+   unread) and the kind it kept (veh, kbot, `-` none). Always on: the bar reads which plant each seat chose and why. */
 static void plant_score_str(char* out, size_t cap, float s)
 {
     if (s <= IMPAI_Q_NONE) snprintf(out, cap, "none");
@@ -1731,14 +1739,17 @@ static void plant_score_str(char* out, size_t cap, float s)
 static void plant_line(int seat, const WORLDQ* q, const IMPAI_BRAIN_OUT* o)
 {
     static const char* const WANT[4] = { "?", "first", "factory", "tech" };
+    static const char* const KIND[3] = { "-", "veh", "kbot" };
     WQ_DEF chose, next;
-    char s[16], ns[16];
+    char s[16], ns[16], g[16];
     plant_score_str(s, sizeof s, o->plant_s);
     plant_score_str(ns, sizeof ns, o->plant_next_s);
-    tagpu_logf("impai: plant seat=%d gametime=%u want=%s T=%u reach=%08x chose=%s s=%s next=%s s=%s", seat,
-               (unsigned)q->ops->gametime(q), WANT[o->plant_want < 4 ? o->plant_want : 0], o->plant_T,
+    plant_score_str(g, sizeof g, o->ground_steep < 0.0f ? IMPAI_Q_NONE : o->ground_steep);
+    tagpu_logf("impai: plant seat=%d gametime=%u want=%s T=%u reach=%08x chose=%s s=%s next=%s s=%s steep=%s kind=%s",
+               seat, (unsigned)q->ops->gametime(q), WANT[o->plant_want < 4 ? o->plant_want : 0], o->plant_T,
                (unsigned)o->plant_reach, q->ops->def(q, o->plant, &chose) ? chose.name : "?", s,
-               o->plant_next && q->ops->def(q, o->plant_next, &next) ? next.name : "none", ns);
+               o->plant_next && q->ops->def(q, o->plant_next, &next) ? next.name : "none", ns, g,
+               KIND[o->ground_keep < 3 ? o->ground_keep : 0]);
 }
 
 /* THE SECOND FACTORY, for the bar's yard (tools/impai/bar.py, yard_verdict): once a level a seat, at the first
@@ -1747,8 +1758,8 @@ static void plant_line(int seat, const WORLDQ* q, const IMPAI_BRAIN_OUT* o)
    chose=sea|land sea_site=found|none|refused|-`: the military's naval judgement the economy read (-1 never
    judged, 0 land, 1 naval) and the decision's sea search, a site found, no candidate at all (impai_build.c, THE
    SEARCH: -1), given up after IMPAI_SEA_REFUSALS counted refusals, or `-` when the decision searched for none.
-   factory_max is 2 at every level (impai_brain.c), so this is the decision where the naval rule acts: the sea
-   plant is wanted only beside one factory (impai_brain.c, economy). A seat that ordered none by the level's end
+   This is the decision where the naval rule acts: the sea plant is wanted only beside one factory (impai_brain.c,
+   economy). A seat that ordered none by the level's end
    logs `chose=none sea_site=-` with its last judgement (impai_play_end). Logging alone: nothing reads it back. */
 static void second_line(int seat, unsigned now, const IMPAI_BRAIN_OUT* o)
 {
@@ -1829,10 +1840,12 @@ static void impai_decide(int seat)
         in.spots = s_cluster[seat];
         in.nspots = s_seatst[seat].nclusters < IMPAI_CLUSTERS_HALF ? s_seatst[seat].nclusters : IMPAI_CLUSTERS_HALF;
         in.scanned = s_seatst[seat].scanned;
+        in.vents = s_seatst[seat].vents;
+        in.nvents = s_seatst[seat].nvents < IMPAI_VENTS ? s_seatst[seat].nvents : IMPAI_VENTS;
         in.reach = reach_view(&r) ? &r : NULL;
         impai_view_of(c.ta, (unsigned)seat, &v);
         in.view = &v;
-        in.plan = &IMPAI_PLAN_ROW;
+        in.plan = impai_plan_of(&s_mil[seat]);
         in.persona = seat_persona(seat);
         in.q = impai_exec_view(&xv, &q, &s_mil[seat].exec, in.persona, (uint32_t)q.ops->gametime(&q),
                                IMPAI_SRC_ECO, &s_react.n[seat]);
@@ -1910,6 +1923,7 @@ static void impai_decide(int seat)
     s_play.f_all[seat] += out.f_all;
     s_play.stall_taken[seat] += out.stall_taken;
     s_play.harvest_lost[seat] += out.harvest_lost;
+    s_play.plant_calls[seat] += out.plant_calls;
     s_play.rc_turned[seat] += out.rc_turned;
     s_play.rc_given_up[seat] += out.rc_given_up;
     s_play.rc_replaced[seat] += out.rc_replaced;
@@ -1939,7 +1953,8 @@ static struct {
     unsigned refused_orders[PLAYER_COUNT], left_out[PLAYER_COUNT];
     unsigned left_squad[PLAYER_COUNT], left_army[PLAYER_COUNT], left_enemy[PLAYER_COUNT], left_contact[PLAYER_COUNT];
     unsigned attacks[PLAYER_COUNT], raids[PLAYER_COUNT], retreats[PLAYER_COUNT], scouts[PLAYER_COUNT];
-    unsigned defends[PLAYER_COUNT], safe[PLAYER_COUNT], dguns[PLAYER_COUNT], leashes[PLAYER_COUNT];
+    unsigned defends[PLAYER_COUNT], out_defends[PLAYER_COUNT], safe[PLAYER_COUNT], dguns[PLAYER_COUNT];
+    unsigned leashes[PLAYER_COUNT];
     unsigned army_max[PLAYER_COUNT], enemies_max[PLAYER_COUNT], contacts_max[PLAYER_COUNT];
     unsigned predict_max[PLAYER_COUNT], roots_max[PLAYER_COUNT];
     unsigned army[PLAYER_COUNT];
@@ -2173,6 +2188,7 @@ static void count_list(char* out, size_t cap, const uint32_t* count, unsigned n,
    impai_brain.c THE FACTORIES' TURN); the decisions in which THE BLAST'S APPROACH refused the commander a point
    (`blast_refused=`, impai_build.c cmd_refused), and those that ended with the commander outside the military's
    window and given no job (`com_idle=`) of those it lived outside it (`com_free=`: the idle share is their ratio);
+   the commander's jobs THE PLANT'S CALL ended for the forecast's plant (`plant_calls=`, impai_brain.c);
    the `mil` line with the metal income a pass at which the seat techs up (`tech_m=`,
    the table's, impai_brain.c TECH-UP), the decisions that stamped THE PRESSURE (`press=`, impai_mil.c), and the
    waves each layer formed and the waves reset (`waves_l=`, `waves_s=`, `waves_a=`, `wave_resets=`). */
@@ -2182,7 +2198,7 @@ static void impai_play_end(const char* ta, unsigned now)
     for (i = 0; i < PLAYER_COUNT; i++) {
         const char* rec = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
         const uint16_t* k = s_play.count[i];
-        const IMPAI_PLAN* plan = &IMPAI_PLAN_ROW;
+        const IMPAI_PLAN* plan = impai_plan_of(&s_mil[i]);
         /* LIST_ITEM a pair: the longest, `,lartillery:` and ten digits, is 22 bytes, so every pair fits */
         char classes[IMPAI_KS * LIST_ITEM + 1], ftech[VALUE_TECHS * LIST_ITEM + 1];
         if (!s_play.decisions[i] && !s_play.refused[i]) continue;
@@ -2196,7 +2212,7 @@ static void impai_play_end(const char* ta, unsigned now)
                    "pressed=%u poor=%u hold=%u held=%u released=%u yard=%u yard_left=%u help_refused=%u "
                    "makers_off=%u makers_on=%u finish_rows=%u e_empty=%u f_idle=%u f_all=%u stall_taken=%u harvest_lost=%u "
                    "rc_turned=%u rc_given_up=%u rc_replaced=%u rc_gone=%u rc_unsafe=%u rc_military=%u turn_unspent=%u "
-                   "blast_refused=%u com_idle=%u com_free=%u sensors=%u",
+                   "blast_refused=%u com_idle=%u com_free=%u sensors=%u plant_calls=%u",
                    i, s_play.decisions[i],
                    s_play.orders[i], s_play.queued[i], s_play.failed[i], s_play.army[i], k[IMPAI_C_MEX],
                    k[IMPAI_C_ENERGY],
@@ -2210,7 +2226,7 @@ static void impai_play_end(const char* ta, unsigned now)
                    s_play.stall_taken[i], s_play.harvest_lost[i], s_play.rc_turned[i], s_play.rc_given_up[i],
                    s_play.rc_replaced[i], s_play.rc_gone[i], s_play.rc_unsafe[i], s_milp.rc_taken[i],
                    s_play.turn_unspent[i], s_play.blast_refused[i], s_play.com_idle[i], s_play.com_free[i],
-                   s_play.sensors[i]);
+                   s_play.sensors[i], s_play.plant_calls[i]);
         tagpu_logf("impai: work seat=%u decisions=%u refused=%u census_max=%u/%u sites_max=%u/%u snaps_max=%u/%u "
                    "roots_max=%u/%u queue_max=%u/%u", i, s_play.decisions[i], s_play.refused[i],
                    s_play.census_max[i], s_play.block_max[i], s_play.sites_max[i], plan->site_tests,
@@ -2221,7 +2237,8 @@ static void impai_play_end(const char* ta, unsigned now)
                    "left_contact=%u attacks=%u raids=%u retreats=%u scouts=%u defends=%u "
                    "safe=%u dguns=%u leashes=%u army_max=%u/%u enemies_max=%u/%u contacts_max=%u/%u predict_max=%u/%u "
                    "roots_max=%u/%u naval=%d unreached=%u cross=%u tech_m=%.1f press=%u "
-                   "waves_l=%u waves_s=%u waves_a=%u wave_resets=%u stalled=%u lead_t=%u pass_mean=%.1f base_t=%u",
+                   "waves_l=%u waves_s=%u waves_a=%u wave_resets=%u stalled=%u lead_t=%u pass_mean=%.1f base_t=%u "
+                   "out_defends=%u",
                    i, s_mil[i].level, s_milp.decisions[i], s_milp.refused[i], s_milp.predictions[i],
                    s_milp.refused_predictions[i], s_milp.roots[i], s_milp.refused_orders[i], s_milp.left_out[i],
                    s_milp.left_squad[i], s_milp.left_army[i], s_milp.left_enemy[i], s_milp.left_contact[i],
@@ -2233,7 +2250,7 @@ static void impai_play_end(const char* ta, unsigned now)
                    s_milp.waves[i][TASIM_LAYER_SEA], s_milp.waves[i][TASIM_LAYER_AIR], s_milp.wave_resets[i],
                    s_milp.stalled[i], s_milp.lead_t[i],
                    s_milp.decisions[i] ? (double)s_milp.pass_sum[i] / (double)s_milp.decisions[i] : 0.0,
-                   s_milp.base_t[i]);
+                   s_milp.base_t[i], s_milp.out_defends[i]);
     }
 }
 
@@ -2453,7 +2470,7 @@ static void impai_mil_turn(int seat)
         in.fc = &fc;
         in.fit = &impai_fitparams;
         in.brain = &s_brain[seat];
-        in.plan = &IMPAI_PLAN_ROW;
+        in.plan = impai_plan_of(&s_mil[seat]);
         in.persona = seat_persona(seat);
         in.q = impai_exec_view(&xv, &q, &s_mil[seat].exec, in.persona, (uint32_t)q.ops->gametime(&q),
                                IMPAI_SRC_MIL, &s_react.n[seat]);
@@ -2494,6 +2511,7 @@ static void impai_mil_turn(int seat)
     s_milp.retreats[seat] += out.retreats;
     s_milp.scouts[seat] += out.scouts;
     s_milp.defends[seat] += out.defends;
+    s_milp.out_defends[seat] += out.out_defends;
     s_milp.safe[seat] += out.safe;
     s_milp.dguns[seat] += out.dgun;
     s_milp.leashes[seat] += out.leash;
@@ -2527,6 +2545,7 @@ static void impai_mil_turn(int seat)
 }
 
 static const char* const LEVEL_NAME[IMPAI_LVS] = { "easy", "normal", "hard" };
+static const char* const STYLE_NAME[IMPAI_STYLES] = { "economy", "rush" };
 
 /* One persona lever line, `<seat>=` and nine unsigned integers comma-separated, into *out: 0, or -1 when the line
    is not of that form or a value passes 65535; a byte field past 255 is held at 255, which impai_persona_ok
@@ -2558,7 +2577,7 @@ static int persona_line(const char* p, IMPAI_PERSONA* out)
     return 0;
 }
 
-/* The three military levers' texts (s_milvr): each `<seat>=<value>` item, the seat one digit; an item not
+/* The four military levers' texts (s_milvr): each `<seat>=<value>` item, the seat one digit; an item not
    understood is logged and skipped, and so is a persona impai_persona_ok refuses. A table file is read whole
    here, up to one byte past its size so that a longer file is refused by size at the level init. */
 static void impai_mil_levers(void)
@@ -2576,6 +2595,17 @@ static void impai_mil_levers(void)
             }
             s_milvr.level[p[0] - '0'] = (uint8_t)(k + 1);
             tagpu_logf("impai: level lever: seat %c plays %s", p[0], LEVEL_NAME[k]);
+        }
+    if ((n = tagpu_sim_lever_read("tagpu_impai_style.on", t, (int)sizeof t)) > 0)
+        for (p = strtok(t, ", \r\n\t"); p; p = strtok(NULL, ", \r\n\t")) {
+            unsigned k;
+            for (k = 0; k < IMPAI_STYLES && !(p[0] >= '0' && p[0] <= '9' && p[1] == '=' && !lstrcmpiA(p + 2, STYLE_NAME[k])); k++) {}
+            if (k == IMPAI_STYLES) {
+                tagpu_logf("impai: tagpu_impai_style.on: `%s` not understood (<seat>=economy|rush)", p);
+                continue;
+            }
+            s_milvr.style[p[0] - '0'] = (uint8_t)(k + 1);
+            tagpu_logf("impai: style lever: seat %c plays %s", p[0], STYLE_NAME[k]);
         }
     if ((n = tagpu_sim_lever_read("tagpu_impai_persona.on", t, (int)sizeof t)) > 0)
         for (p = strtok(t, "\r\n"); p; p = strtok(NULL, "\r\n")) {
@@ -2610,16 +2640,84 @@ static void impai_mil_levers(void)
         }
 }
 
+/* THE DIFFICULTY'S LABELS (impai_seats.h): the level of each Difficulty value by the label the SKIRMISH screen
+   shows for it, read from the file the screen itself loads: GUI_Load's path, the gui folder prefix gi+0x9B6
+   (main+0xECF, `guis\` on retail, a mod's own folder on its exe) and the name (engine/ui.md, GUI_Load's file),
+   through the engine's file layer as the TDF loader 0x4C2F60 calls it, so loose files and archives answer in the
+   engine's order. Read at each seat's init and kept nowhere: the level init and a takeover in another process
+   read the same file. Returns 1 with level[0..3) filled; 0 leaves the value's own order -- no file, a file the
+   parser refuses, no Difficulty gadget, or labels that name no level (impai_seats_label_levels) -- and says why
+   once a seat. BOUND: the prefix is read to its NUL within the engine's 0x100 bytes; the file's length is the
+   engine's answer, taken only from 1 to SKIRMISH_GUI_CAP, read into a scratch block of that length, and the read
+   must return it whole. The loader thread at a level init, the game thread at a takeover: the thread the
+   engine's own loads of that moment run on. */
+#define OFF_GUI_DIR 0xECF
+#define GUI_DIR_MAX 0x100
+#define SKIRMISH_GUI "SKIRMISH.GUI"
+#define SKIRMISH_GUI_CAP 0x40000
+static int difficulty_labels(const char* ta, unsigned seat, uint8_t level[3])
+{
+    typedef void* (__stdcall* OpenFn)(const char*);            /* 0x4BB5B0, ret 4: handle or NULL */
+    typedef int (__stdcall* LengthFn)(void*);                  /* 0x4BBD00, ret 4 */
+    typedef int (__stdcall* SeekFn)(void*, int);               /* 0x4BB710, ret 8 */
+    typedef int (__stdcall* ReadFn)(void*, void*, int);        /* 0x4BB7C0, ret 0xC: bytes read */
+    typedef int (__stdcall* CloseFn)(void*);                   /* 0x4BB5D0, ret 4 */
+    char path[GUI_DIR_MAX + sizeof SKIRMISH_GUI], why[96];
+    const char* text = NULL;
+    TAGPU_GUIFILE* f;
+    unsigned char* buf;
+    size_t n = 0;
+    void* h;
+    int len, i, ok;
+    while (n < GUI_DIR_MAX - 1 && ta[OFF_GUI_DIR + n]) n++;
+    memcpy(path, ta + OFF_GUI_DIR, n);
+    memcpy(path + n, SKIRMISH_GUI, sizeof SKIRMISH_GUI);
+    if (!(h = ((OpenFn)0x004BB5B0u)(path))) {
+        tagpu_logf("impai: level seat=%u: %s does not open, so the Difficulty's own order", seat, path);
+        return 0;
+    }
+    len = ((LengthFn)0x004BBD00u)(h);
+    buf = len > 0 && len <= SKIRMISH_GUI_CAP ? (unsigned char*)tagpu_sim_scratch((size_t)len) : NULL;
+    if (buf) ((SeekFn)0x004BB710u)(h, 0);
+    ok = buf && ((ReadFn)0x004BB7C0u)(h, buf, len) == len;
+    ((CloseFn)0x004BB5D0u)(h);
+    if (!ok) {
+        tagpu_logf("impai: level seat=%u: %s unread (%d bytes), so the Difficulty's own order", seat, path, len);
+        if (buf) tagpu_sim_scratch_free(buf);
+        return 0;
+    }
+    f = tagpu_guifile_parse(buf, (size_t)len, why, sizeof why);
+    tagpu_sim_scratch_free(buf);
+    if (!f) {
+        tagpu_logf("impai: level seat=%u: %s refused (%s), so the Difficulty's own order", seat, path, why);
+        return 0;
+    }
+    for (i = 0; i < tagpu_guifile_count(f, 0) && !text; i++) {
+        const int g = tagpu_guifile_child(f, 0, i);
+        const int c = g < 0 ? -1 : tagpu_guifile_find(f, g, "COMMON");
+        const char* name = c < 0 ? NULL : tagpu_guifile_get(f, c, "name");
+        if (name && !lstrcmpiA(name, "Difficulty")) text = tagpu_guifile_get(f, g, "text");
+    }
+    ok = impai_seats_label_levels(text, level);
+    if (!ok)
+        tagpu_logf("impai: level seat=%u: %s's Difficulty labels \"%.48s\" name no three levels, so the Difficulty's "
+                   "own order", seat, path, text ? text : "(none)");
+    tagpu_guifile_free(f);
+    return ok;
+}
+
 /* A live seat's military at the level init (tagpu_impai_level_init) or a takeover's fresh seat
    (tagpu_impai_takeover): its level from the level lever, else impai_seats_level -- Hard in a network game,
-   else Difficulty main+0x37EEE (any other value plays Normal, and says so); its persona from the persona lever,
+   else Difficulty main+0x37EEE (any other value plays Normal, and says so) -- and in a skirmish the level the
+   SKIRMISH screen's label names for that value when its labels name the three (THE DIFFICULTY'S LABELS); its style from the style lever, else
+   `style`, the seat choice's (impai_seats_pick: RUSH or ECONOMY); its persona from the persona lever,
    else its level's row of IMPAI_PERSONAS; its table from the table lever's file when it loads (impai_table_load
    bounds it, and refuses it whole), else IMPAI_TABLE_DEFAULT. Each says what it chose in one line, the persona's
    as `impai: persona seat= level= look= react= apm= att= from=` and the table's as `impai: table seat= hash=
    from=`, the hash the file's trailer or the default's own. */
 typedef char impai_seats_levels_are_the_rows[IMPAI_LEVEL_HARD == IMPAI_LV_HARD && IMPAI_LV_EASY == 0 &&
                                              IMPAI_LV_NORMAL == 1 ? 1 : -1];
-static void impai_mil_init(const char* ta, unsigned seat)
+static void impai_mil_init(const char* ta, unsigned seat, int style)
 {
     const uint32_t difficulty = *(const uint32_t*)(ta + OFF_DIFFICULTY);
     const int network = (*(const unsigned char*)(ta + OFF_NETFLAGS) & 1) != 0;
@@ -2627,11 +2725,15 @@ static void impai_mil_init(const char* ta, unsigned seat)
     uint64_t hash = impai_table_hash(&IMPAI_TABLE_DEFAULT);
     const IMPAI_PERSONA* persona;
     const IMPAI_PERSONA* p;
-    int level = impai_seats_level(network, difficulty), lever = 0;
+    int level = impai_seats_level(network, difficulty), lever = 0, label = 0;
+    uint8_t shown[3];
     if (s_milvr.level[seat]) level = s_milvr.level[seat] - 1;
     else if (level < 0) {
         tagpu_logf("impai: level seat=%u: Difficulty %u is none of 0..2, so Normal", seat, difficulty);
         level = IMPAI_LV_NORMAL;
+    } else if (!network && difficulty_labels(ta, seat, shown)) {
+        level = shown[difficulty];          /* difficulty <= 2: impai_seats_level answered it */
+        label = 1;
     }
     persona = s_milvr.persona_set[seat] ? &s_milvr.persona[seat] : &IMPAI_PERSONAS[level];
     if (s_milvr.table_path[seat][0]) {
@@ -2648,8 +2750,11 @@ static void impai_mil_init(const char* ta, unsigned seat)
         }
     }
     impai_mil_reset(&s_mil[seat], (unsigned)level, persona, &table, lever);
+    s_mil[seat].style = (uint8_t)(s_milvr.style[seat] ? s_milvr.style[seat] - 1 : style);
     tagpu_logf("impai: level seat=%u level=%s from=%s", seat, LEVEL_NAME[s_mil[seat].level],
-               s_milvr.level[seat] ? "lever" : "difficulty");
+               s_milvr.level[seat] ? "lever" : label ? "label" : "difficulty");
+    tagpu_logf("impai: style seat=%u style=%s from=%s", seat, STYLE_NAME[impai_plan_of(&s_mil[seat])->style],
+               s_milvr.style[seat] ? "lever" : "choice");
     p = seat_persona((int)seat);
     tagpu_logf("impai: persona seat=%u level=%s look=%u,%u react=%u apm=%u/%u,%u/%u att=%u,%u from=%s", seat,
                LEVEL_NAME[s_mil[seat].level], p->look_eco, p->look_mil, p->react, p->apm_eco, p->burst_eco,
@@ -2668,7 +2773,7 @@ SIM_FEATURE(impai_seats, SIM_PUPPET_OWNER, "impai-handicap impai-observe impai-o
 typedef char impai_seat_recs_are_the_players[IMPAI_SEAT_RECS == PLAYER_COUNT ? 1 : -1];
 
 /* The ten records as the seat rule reads them (impai_seats.h): seated, controller, AI object, PlayerInfo's
-   type and whether the long name begins ImpAI:. PlayerInfo objects live for the process (record_side), so
+   type, whether the long name begins ImpAI: and whether it is ImpAI:Rush. PlayerInfo objects live for the process (record_side), so
    +0x94 is read as a value; the name is read within its 30-byte field. */
 static void seat_recs(const char* ta, IMPAI_SEAT_REC rec[IMPAI_SEAT_RECS])
 {
@@ -2681,6 +2786,7 @@ static void seat_recs(const char* ta, IMPAI_SEAT_REC rec[IMPAI_SEAT_RECS])
         rec[i].ai_object = *(void* const*)(r + PL_AIOBJ) != NULL;
         rec[i].info_ai = info && info[PI_TYPE] == CTRL_AI;
         rec[i].named = (uint8_t)impai_seats_named(r + PL_NAME, IMPAI_NAME_FIELD);
+        rec[i].rush = impai_seats_choice_of_name(r + PL_NAME, IMPAI_NAME_FIELD) == IMPAI_CHOICE_RUSH;
     }
 }
 
@@ -2695,7 +2801,7 @@ static void seats_set(unsigned marks)
    slot-keyed table and its own rows zero, its brain reset, the jobs of its unit block cleared, a new military.
    BOUND: `seat` below PLAYER_COUNT (= WQ_SEATS, the columns), the radar records below their count, the jobs
    within the block seat_units gives and the job table. Game thread (tagpu_impai_takeover). */
-static void seat_fresh(const char* ta, unsigned seat)
+static void seat_fresh(const char* ta, unsigned seat, int style)
 {
     WQ_ENGINE c;
     WORLDQ q;
@@ -2719,7 +2825,7 @@ static void seat_fresh(const char* ta, unsigned seat)
     } else {
         tagpu_logf("impai: seat %u's unit block unread at the takeover: its jobs stand to the census", seat);
     }
-    impai_mil_init(ta, seat);
+    impai_mil_init(ta, seat, style);
 }
 
 /* The level's start positions as the `starts` op answers them, once at a live level's init with an ImpAI
@@ -2769,8 +2875,12 @@ static int game_mode(const char* ta)
    only on the peer that added it and type 3 without one on every other (engine/network.md, A
    computer seat in a network game), and the seam 0x465031 runs only where +0x74 is set, so ImpAI
    plays a seat on its own peer alone, by the engine's structure: which of this peer's AI seats is
-   the record's own name, ImpAI:<human> as the battle room's add or button named it (tagpu_skirmish.c,
-   THE BATTLE ROOM), which moves with the record when the room compacts its rows. The mark is this
+   the record's own name, ImpAI:Economy or ImpAI:Rush as the battle room's add or button named it
+   (tagpu_skirmish.c, THE BATTLE ROOM), which moves with the record when the room compacts its rows.
+   THE STYLE of a marked seat is the same choice's (impai_seats_pick): RUSH for a skirmish seat whose
+   `seatrush` bit is set or a network seat named ImpAI:Rush, ECONOMY for every other, unless the style lever
+   names one (impai_mil_init). It is chosen here once and kept in the seat's IMPAI_MIL, recorded state, so a
+   replay plays the style the game played whatever the replaying process's store says. The mark is this
    peer's record index and ImpAI sends nothing to another peer, so a row index that differs there is
    never used. A type-3 record outside a network game marks none, and the line says which.
    THE CONTENT -- the reach labels, the threat table and type information, the menus of every side loaded --
@@ -2805,7 +2915,8 @@ void tagpu_impai_level_init(void)
     seat_recs(ta, rec);
     network = (*(const unsigned char*)(ta + OFF_NETFLAGS) & 1) != 0;
     mode = game_mode(ta);
-    impai_seats_pick(rec, network, mode == MODE_SKIRMISH, (unsigned)tagpu_settings_seatai(), &pick);
+    impai_seats_pick(rec, network, mode == MODE_SKIRMISH, (unsigned)tagpu_settings_seatai(),
+                     (unsigned)tagpu_settings_seatrush(), &pick);
     if (pick.refused >= 0) {
         tagpu_logf("impai: seats none: record %d is remote outside a network game", pick.refused);
         return;
@@ -2817,7 +2928,7 @@ void tagpu_impai_level_init(void)
     if (pick.marks && !impai_content_build()) pick.marks = 0;   /* the menus' line says why */
     seats_set(pick.marks);
     for (i = 0; i < PLAYER_COUNT; i++)
-        if (s_seat[i] & IMPAI_ON) impai_mil_init(ta, i);
+        if (s_seat[i] & IMPAI_ON) impai_mil_init(ta, i, pick.rush >> i & 1u ? IMPAI_STYLE_RUSH : IMPAI_STYLE_ECONOMY);
     if (pick.marks) impai_starts_line();
     impai_seats_list(pick.marks, list);
     if (network) {
@@ -2844,7 +2955,8 @@ void tagpu_impai_level_init(void)
    A seat ImpAI played in the recording and still plays KEEPS what R13 restored -- its knowledge, its brain, its jobs, its military with the recorded level, persona and
    table -- so the fork goes on from the recorded state as a rewind's does, and its first capture states the
    parent's tables at the fork for every kept seat (tarec compare-fork compares every declared table). A seat
-   ImpAI did not play there starts fresh, as at a level's start (seat_fresh), so its mark, brain, jobs and
+   ImpAI did not play there starts fresh, as at a level's start (seat_fresh), in the style the store's
+   `seatrush` gives it, so its mark, brain, jobs and
    military differ from the parent's by design: compare-fork leaves those four tables' rows of such a seat out
    at the fork's first capture only, the seat named by the fork's header and not by its parent's (tarec.py,
    fork_view's (e)), and compares every later capture in full. A seat ImpAI no longer plays keeps its rows, which no turn
@@ -2878,7 +2990,7 @@ void tagpu_impai_takeover(void)
     }
     seat_recs(ta, rec);
     impai_seats_pick(rec, (*(const unsigned char*)(ta + OFF_NETFLAGS) & 1) != 0, 1,
-                     before | (unsigned)tagpu_settings_seatai(), &pick);
+                     before | (unsigned)tagpu_settings_seatai(), (unsigned)tagpu_settings_seatrush(), &pick);
     if (pick.refused >= 0) {
         seats_set(0);
         tagpu_logf("impai: seats none: record %d is remote after a takeover", pick.refused);
@@ -2899,7 +3011,7 @@ void tagpu_impai_takeover(void)
         if ((before & ~pick.marks) >> i & 1u) s_seatst[i].known_gen = 0;
     for (i = 0; i < PLAYER_COUNT; i++) {
         if (fresh >> i & 1u) {
-            seat_fresh(ta, i);
+            seat_fresh(ta, i, pick.rush >> i & 1u ? IMPAI_STYLE_RUSH : IMPAI_STYLE_ECONOMY);
         } else if ((pick.marks >> i & 1u) && s_mil[i].exec.npend) {
             /* a kept seat's pending orders, restored with its state, are given by its next turns as the
                recording's would have been: each still bound to the incarnations it was decided for */

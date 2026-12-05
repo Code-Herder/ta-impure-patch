@@ -301,7 +301,7 @@ static uint32_t round_to(double v, uint32_t max)
    ground units when no aircraft is a candidate; a toairweapon never does: the finder's can-engage call 0x49ABB0
    (0x40B914) refuses it a target whose +0x110 & 3 is not 2 (0x49AD07..0x49AD1C). MEASURED 2026-11-13, Comet
    Catcher: ARMSAM, NOTAIR, killed 26 of the 27 ImpAI constructors a human's line took. The role classifier's
-   dps_ground leaves those slots out: a role says what a type is for, this row what it hits; the fight
+   dps_ground counts those slots too (tasim_roles.c, AN ANTI-AIR SLOT STILL FIGHTS THE GROUND), and the fight
    predictor's hurts() has the same rule (impai_fight.c).
    Over the type's first min(nweapons, TASIM_ROLE_WEAPONS) slots, every regular one (tasim_roles.c's `regular`:
    no commandfire, stockpile or interceptor) whose weapon lacks toairweapon, its slot's NOTAIR notwithstanding,

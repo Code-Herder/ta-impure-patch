@@ -52,6 +52,14 @@ enum { WQ_KIND_NONE, WQ_KIND_MEX, WQ_KIND_GEO };   /* a resource building: what 
                                    0 is a building (0x485A9E), any other value neither (engine/units.md) */
 #define WQ_DF_ONOFF     0x20u   /* +0x245 bit 2, onoffable: the orders Activate 0x403010 and Deactivate
                                    0x403040 switch the unit (0x48B090 on +0x10E bit 0) only with it        */
+#define WQ_DF_UPRIGHT   0x40u   /* +0x241 bit 20, upright (engine/keys.md, *Flags in def +0x241*): the
+                                   unit data's mark of a walker, a K-bot (every stock K-bot's FBI carries
+                                   it, no vehicle's); ImpAI's THE GROUND reads it as the plant's kind      */
+#define WQ_DF_BUILT_OFF 0x80u   /* +0x241 bit 18 clear, no activatewhenbuilt: the engine does not switch the
+                                   finished unit on (0x41B9A6..0x41B9BF), and the economy pass 0x401360
+                                   pays a structure's energyuse, makesmetal, extraction, wind and tide only
+                                   while it is on (0x4013C5). A world that does not know the bit leaves the
+                                   flag clear: built switched on                                           */
 
 typedef struct WQ_MAP {
     int32_t w, h;               /* cells of 16 px                                                          */
@@ -224,6 +232,10 @@ typedef struct WQ_DEF_ECON {
     uint8_t  building;                /* a type with no move class: one that stands where it is built    */
     int16_t  minwater;                /* minwaterdepth                                                   */
     int16_t  radar, sonar;            /* radardistance and sonardistance, world px; 0 for none or below 0 */
+    float    cloak;                   /* the energy a pass a type that starts cloaked pays where it stands:
+                                         cloakcost (+0x1DA) with init_cloaked (+0x241 bit 4), which the
+                                         economy pass takes from the store of a cloaked unit every pass
+                                         (0x4017D9..0x40185E); 0 for a type that starts uncloaked            */
 } WQ_DEF_ECON;
 
 /* ---- what a seat sees (ImpAI: research/notes/modules/impai.md, What a seat knows) ---- */

@@ -30,8 +30,9 @@ sequence the engine loads its player colours from (`32xlogos` of `textures/logos
 research/notes/engine/recorder.md, `main+0x148DB`), through `palettes/palette.pal`, as the replay HUD takes a
 seat's colour (tagpu_replay.c, `tagpu_replay_logo_colour`). A mod's archives give the mod's colours.
 
-THE PICTURE is the whole map as one image: every 32-px tile reduced by a power of two, then the image resized so
-its long side is at most IMAGE_SIDE, and written as WebP at the best quality that keeps it under IMAGE_BYTES. It
+THE PICTURE is the whole map as one image at a quarter of the game's px a side (MAP_SCALE): every 32-px tile
+reduced by a power of two, then the image resized so its long side is the map's over MAP_SCALE and at most
+IMAGE_SIDE, and written as WebP at the best quality that keeps it under IMAGE_BYTES. It
 is DERIVED FROM THE ORIGINAL GAME: it is written beside the page's data and nowhere else.
 
 THE GAME'S VIEW. The tiles are drawn as the game shows the ground: a point at (x, z) and height h stands at
@@ -49,8 +50,9 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 
 CELL_PX, TILE_PX = 16, 32
-IMAGE_SIDE = 4096               # the picture's long side at most, px
-IMAGE_BYTES = 4_000_000         # ... and its file's size
+MAP_SCALE = 4                   # the picture is the map at a quarter of its px a side ...
+IMAGE_SIDE = 4096               # ... its long side at most this, px
+IMAGE_BYTES = 1_200_000         # ... and its file's size: quality 74 for Painted Desert's 2312x2336
 QUALITIES = (82, 74, 66, 58, 50, 42, 34)
 HEIGHT_SIDE = 320               # the heights handed to the page: at most this many values a side
 REC_CELL = 13                   # tarec.REC_CELL_BYTES
@@ -188,11 +190,14 @@ def palette(blob: bytes) -> list:
     return [tuple(blob[i * 4:i * 4 + 3]) for i in range(256)]
 
 
-def render(tnt, pal, side=IMAGE_SIDE):
-    """The whole map as a Pillow image, and the power of two each tile was reduced by before the resize."""
+def render(tnt, pal, side=None):
+    """The whole map as a Pillow image, and the power of two each tile was reduced by before the resize. The
+    long side is the map's over MAP_SCALE, at most IMAGE_SIDE, unless `side` names it."""
     import numpy as np
     from PIL import Image
     long = max(tnt.mw, tnt.mh) * TILE_PX
+    if side is None:
+        side = max(1, min(IMAGE_SIDE, long // MAP_SCALE))
     n = 1
     while n < TILE_PX and long // (n * 2) >= side:
         n *= 2
@@ -244,12 +249,14 @@ def feature_kind(body: dict) -> str:
     return "block" if atoi(body.get("blocking")) == 1 else "decor"
 
 
-def feature_table(src: Source, names: list) -> tuple:
-    """({def: [name, kind, footprint x, footprint z, metal, energy, what its section calls it]} of the TNT's table,
-    the names no features/**.tdf holds)."""
+def feature_sections(src: Source, names, found=None) -> dict:
+    """{lowercase name: its section} of each of `names` that a `features/**.tdf` holds, the first file that holds it
+    in the archives' order, as LoadFeature takes it (map.md, *The FeatureDefs' order*); `found` is grown."""
     tascene = src.tavfs.tascene
-    want = {n.lower() for n in names}
-    found = {}
+    found = {} if found is None else found
+    want = {n.lower() for n in names} - set(found)
+    if not want:
+        return found
     for _path, read in src.enumerate("features", ".tdf"):
         if not want - set(found):
             break
@@ -262,6 +269,18 @@ def feature_table(src: Source, names: list) -> tuple:
         for sec, body in tascene.parse_tdf(text).items():
             if sec in want and isinstance(body, dict) and body:
                 found.setdefault(sec, body)
+    return found
+
+
+def feature_row(name: str, body: dict) -> list:
+    """A def's row of the page's table: [name, kind, footprint x, footprint z, metal, energy, what its section calls it]."""
+    return [name, feature_kind(body), atoi(body.get("footprintx"), 1) or 1, atoi(body.get("footprintz"), 1) or 1,
+            round(number(body.get("metal"))), round(number(body.get("energy"))), str(body.get("description", "")).strip()[:40]]
+
+
+def feature_table(src: Source, names: list, found=None) -> tuple:
+    """({def: its feature_row} of the TNT's table, the names no features/**.tdf holds)."""
+    found = feature_sections(src, names, found)
     table, lost = {}, []
     for i, name in enumerate(names):
         body = found.get(name.lower())
@@ -269,10 +288,160 @@ def feature_table(src: Source, names: list) -> tuple:
             lost.append(name)
             table[str(i)] = [name, "block", 1, 1, 0, 0, ""]
             continue
-        table[str(i)] = [name, feature_kind(body), atoi(body.get("footprintx"), 1) or 1, atoi(body.get("footprintz"), 1) or 1,
-                         round(number(body.get("metal"))), round(number(body.get("energy"))),
-                         str(body.get("description", "")).strip()[:40]]
+        table[str(i)] = feature_row(name, body)
     return table, lost
+
+
+def unit_corpses(src: Source, names: dict) -> dict:
+    """{type index: the lowercase name of the feature its death leaves}, `Corpse` of `units/<name>.fbi` in the
+    recording's archives, of the types `names` ({index: UnitName}) that name one."""
+    out = {}
+    for i, name in names.items():
+        try:
+            blob, _where = src.open(f"units/{name}.fbi")
+        except MapError:
+            continue
+        keys = src.tavfs.tascene.parse_tdf(blob.decode("latin-1")).get("unitinfo")
+        corpse = str((keys or {}).get("corpse") or "").strip().lower() if isinstance(keys, dict) else ""
+        if corpse:
+            out[i] = corpse
+    return out
+
+
+MADE_SLACK = 1.5        # cells: how far a death's corpse may stand from where the unit's footprint would put it
+
+
+def made_defs(lives: list, gw: int, known: dict, deaths: list, ticks: list, corpses: dict, sections) -> tuple:
+    """THE FEATURES MADE IN PLAY, named by where they appear: ({def: lowercase name}, {index into `lives`: the
+    heading of the unit whose death left it}). `known` is {def: lowercase name} of the map file's table. The recording holds a feature's def as a number, and a def past the
+    map file's table was loaded in play; which feature it is the engine's def table says, which the recording does
+    not keep. So a def is named by the deaths that leave it: a feature life of a def not in `known` that first
+    appears at a sample t, at an anchor within MADE_SLACK cells of where the corpse of a unit gone after the sample
+    before t and by t would anchor (the unit's place less half the corpse's footprint, as SpawnFeatureOnMap centres
+    it, map.md), is a vote for that corpse; a feature that appears on the cell where a named one went at the same
+    sample is a vote for the named one's `featuredead` (a wreck's heap). Each def takes the name most votes give
+    it. `deaths` unit_deaths', `ticks` the samples the lives were taken at (Track.ticks), `corpses` unit_corpses', `sections(names)` gives the
+    named features' sections."""
+    import bisect
+    from collections import Counter
+    prev = dict(zip(ticks, [None] + list(ticks[:-1])))
+    dt = [d[0] for d in deaths]
+    body = sections(set(corpses.values()))
+    votes, heading = {}, {}
+    for i, (cell, d, first, _gone, *_r) in enumerate(lives):
+        if d in known or not first or prev.get(first) is None:
+            continue
+        col, row = cell % gw, cell // gw
+        for t, x, z, typ, hd in deaths[bisect.bisect_right(dt, prev[first]):bisect.bisect_right(dt, first)]:
+            name = corpses.get(typ)
+            b = body.get(name) if name else None
+            if not b:
+                continue
+            fx, fz = atoi(b.get("footprintx"), 1) or 1, atoi(b.get("footprintz"), 1) or 1
+            if abs((x / CELL_PX - fx / 2) - col) <= MADE_SLACK and abs((z / CELL_PX - fz / 2) - row) <= MADE_SLACK:
+                votes.setdefault(d, Counter())[name] += 1
+                heading[i] = hd
+                break
+    named = {d: c.most_common(1)[0][0] for d, c in votes.items()}
+    for _round in range(3):                                         # a wreck's heap, and a heap's own
+        gone_at = {}
+        for j, (cell, _d, _first, gone, *_r) in enumerate(lives):
+            if gone is not None:
+                gone_at.setdefault((cell, gone), []).append(j)
+        votes = {}
+        for i, (cell, d, first, _gone, *_r) in enumerate(lives):
+            if d in known or d in named or not first:
+                continue
+            for j in gone_at.get((cell, first), []):
+                name = named.get(lives[j][1]) or known.get(lives[j][1])
+                dead = str((sections({name}).get(name) or {}).get("featuredead") or "").strip().lower() if name else ""
+                if dead:
+                    votes.setdefault(d, Counter())[dead] += 1
+                    if i not in heading and j in heading:
+                        heading[i] = heading[j]
+        if not votes:
+            break
+        named.update({d: c.most_common(1)[0][0] for d, c in votes.items()})
+    return named, {i: h for i, h in heading.items() if h is not None}
+
+
+def with_dead(src: Source, names, sections: dict, rounds=4) -> list:
+    """`names`, lowercase, and the features they leave when they die (`featuredead`: a rock's crushed rock, a tree's
+    burnt stump), and those's, `rounds` deep: every sprite feature a map's own can turn into, so its art is the map's."""
+    out = [n.lower() for n in names]
+    new = list(out)
+    for _round in range(rounds):
+        found = feature_sections(src, new, sections)
+        new = sorted({str(found[n].get("featuredead") or "").strip().lower() for n in new if n in found} - set(out) - {""})
+        if not new:
+            break
+        out += new
+    return out
+
+
+ATLAS_SIDE = 2048       # the sprite atlas's width, and its height at the most
+SHADOW_ALPHA = 128      # a shadow frame's drawn pixels: half over the ground [INFERRED: the engine blends a shadtrans shadow through its table]
+
+
+def feature_atlas(src: Source, sections: dict, names: list, pal: list) -> tuple:
+    """THE FEATURES' OWN ART: (the atlas as PNG bytes or None, {lowercase name: [body, shadow]} each [x, y, w, h,
+    hotspot x, hotspot y] in the atlas or None, what could not be read). A feature's art is the first frame of
+    sequence `seqname` (its body) and `seqnameshad` (its shadow) of `anims/<filename>.gaf`, composed as the
+    engine's blit composes a frame of sub-frames (ta3do.gaf_compose), through the palette; the shadow drawn at
+    SHADOW_ALPHA. The engine draws a frame with its hotspot at the feature's anchor point (tagpu_feat.c,
+    draw_feature: (col x 16 + footprint x x 8, row x 16 + footprint z x 8 - the four corners' heights / 8))."""
+    import numpy as np
+    from PIL import Image
+    import io
+    ta3do, tascene = src.tavfs.ta3do, src.tavfs.tascene
+    gafs, frames, said = {}, {}, []
+    for name in names:
+        body = sections.get(name.lower())
+        if not body:
+            continue
+        gaf = str(body.get("filename") or "").strip()
+        for slot, key in ((0, "seqname"), (1, "seqnameshad")):
+            seq = str(body.get(key) or "").strip()
+            if not gaf or not seq:
+                continue
+            if gaf not in gafs:
+                try:
+                    blob, _w = src.open(f"anims/{gaf}.gaf")
+                    gafs[gaf] = (blob, ta3do.gaf_entries(blob))
+                except Exception as e:                              # noqa: BLE001
+                    gafs[gaf] = None
+                    said.append(f"anims/{gaf}.gaf: {e}")
+            if not gafs[gaf] or seq.upper() not in gafs[gaf][1]:
+                continue
+            blob, entries = gafs[gaf]
+            try:
+                f = ta3do.gaf_frame(blob, entries[seq.upper()])
+                hx, hy = struct.unpack_from("<hh", blob, entries[seq.upper()] + 4)
+            except Exception:                                       # noqa: BLE001
+                continue
+            if f.width and f.height:
+                frames[(name.lower(), slot)] = (f, hx, hy)
+    if not frames:
+        return None, {}, said
+    place, ah = tascene.shelf_pack({k: v[0] for k, v in frames.items()}, ATLAS_SIDE, pad=1)
+    ah = min(max(1, ah + 1), ATLAS_SIDE)
+    rgba = np.zeros((ah, ATLAS_SIDE, 4), np.uint8)
+    lut = np.asarray(pal, np.uint8)
+    looks = {}
+    for (name, slot), (f, hx, hy) in frames.items():
+        if (name, slot) not in place:
+            continue
+        x, y = place[(name, slot)]
+        if y + f.height > ah:
+            said.append(f"the atlas holds no room for {name}'s {'shadow' if slot else 'art'}")
+            continue
+        px = np.frombuffer(bytes(f.pixels), np.uint8).reshape(f.height, f.width)
+        rgba[y:y + f.height, x:x + f.width, :3] = lut[px]
+        rgba[y:y + f.height, x:x + f.width, 3] = np.where(px == f.transparent, 0, SHADOW_ALPHA if slot else 255)
+        looks.setdefault(name, [None, None])[slot] = [x, y, f.width, f.height, hx, hy]
+    buf = io.BytesIO()
+    Image.fromarray(rgba, "RGBA").save(buf, "PNG", optimize=True)
+    return buf.getvalue(), looks, said
 
 
 def unit_kinds(src: Source, names: dict) -> dict:
@@ -340,9 +509,11 @@ class Track:
         self.first = None
         self.open = {}              # cell -> index into lives
         self.lives = []             # [cell, def, the sample it is first seen at, the sample it is gone at or None]
+        self.ticks = []             # the samples taken, in order
 
     def take(self, tick: int, grid) -> None:
         np = self.np
+        self.ticks.append(tick)
         g = np.frombuffer(grid, np.uint8).reshape(-1, REC_CELL)
         defs = g[:, 8].astype(np.uint16) | (g[:, 9].astype(np.uint16) << 8)
         if self.defs is None:
@@ -384,7 +555,16 @@ class Track:
         return {"gw": self.gw, "gh": self.gh, "at": self.first, "hstep": k, "hw": hs.shape[1], "hh": hs.shape[0],
                 "h": base64.b64encode((hs + .5).astype(np.uint8).tobytes()).decode(), "sea": sea,
                 "metal": {"rle": rle, "base": int(counts.argmax()), "max": int(m.max()) if len(m) else 0},
-                "lives": self.lives}
+                "lives": [life[:4] + [self.lift(life[0])] for life in self.lives]}
+
+    def lift(self, cell: int) -> int:
+        """How far above its anchor's row a feature is drawn: the anchor cell's and its right, lower and lower right
+        neighbours' heights, summed and shifted right by 3 (tagpu_feat.c, draw_feature, the engine's projection),
+        at the first sample."""
+        c, r = cell % self.gw, cell // self.gw
+        h = self.height
+        at = lambda cc, rr: int(h[min(rr, self.gh - 1) * self.gw + min(cc, self.gw - 1)])     # noqa: E731
+        return (at(c, r) + at(c + 1, r) + at(c, r + 1) + at(c + 1, r + 1)) >> 3
 
 
 def tnt_of(src: Source, name: str):

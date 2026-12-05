@@ -470,19 +470,23 @@ class NetroomJudge(unittest.TestCase):
     """netroom_check's reads of the room's labels and of the level's seat lines."""
 
     def test_ai_labels(self):
-        snap = {"gadgets": [{"name": "PLAYER0", "text": "Alice"}, {"name": "PLAYER2", "text": "ImpAI:Alice"},
+        snap = {"gadgets": [{"name": "PLAYER0", "text": "Alice"}, {"name": "PLAYER2", "text": "ImpAI:Rush"},
                             {"name": "PLAYER3", "text": "AI:Bob"}, {"name": "PLAYER4", "text": "Open"},
                             {"name": "READY0", "text": "AI:x"}]}
-        self.assertEqual(netroom_check.ai_labels(snap), {2: "ImpAI:Alice", 3: "AI:Bob"})
-        self.assertEqual([netroom_check.kind(t) for t in ("ImpAI:A", "AI:A", "Alice")], ["impai", "ota", "none"])
+        self.assertEqual(netroom_check.ai_labels(snap), {2: "ImpAI:Rush", 3: "AI:Bob"})
+        self.assertEqual([netroom_check.kind(t) for t in ("ImpAI:Economy", "ImpAI:Rush", "ImpAI:A", "AI:A", "Alice")],
+                         ["economy", "rush", "impai", "ota", "none"])
 
     LINE = ("impai: seats {m} (netai=impai, a network game, level 2) of 4 records; other peers' AI seats {r}, "
             "ImpAI's {i}\n")
 
     def test_level_as_chosen(self):
         host = self.LINE.format(m="none", r="3", i="3")
-        join = self.LINE.format(m="3", r="2", i="none")
+        join = self.LINE.format(m="3", r="2", i="none") + "impai: style seat=3 style=rush from=choice\n"
         self.assertEqual(netroom_check.judge_level(host, join), [])
+        join = self.LINE.format(m="3", r="2", i="none") + "impai: style seat=3 style=economy from=choice\n"
+        self.assertEqual(netroom_check.judge_level(host, join),
+                         ["join: seat 3's style ('economy', 'choice'), not rush by its row's choice"])
 
     def test_level_not_as_chosen(self):
         host = self.LINE.format(m="2", r="3", i="none")

@@ -44,6 +44,20 @@
    fired, every side's figure by the same code, so a mirror fight's margin is 0 exactly and swapping the
    sides negates it.
 
+   THE DEPTH. A side's units do not all stand at its front: they are spread over its depth behind it (IMPAI_FSIDE.
+   depth, the caller's measure), evenly, so of an entry whose front is a gap g from an enemy entry's, the share
+   within a weapon's reach r of that front is (r - g) / tail, tail the depth its last unit still stands behind
+   (at least one unit once the front is in reach, at most all). The tail closes up at the entry's speed over every
+   tick its front does not walk: the rear walks on while the front has stopped at its stand-off or at contact. A
+   side that does not close keeps its depth, and a structure has none.
+   The rule is in each side's fire by the same code, so a mirror fight's margin stays 0 exactly. MEASURED
+   2026-12-02, engine fights at equal value, the margin of the long reach's side: 8 Samsons against 9 Flashes -0.59,
+   24 against 27 -0.45, 48 against 54 -0.32 in rows of four and -0.50 in rows of twelve, where this model without
+   the depth gives -0.67 for all four; and on the 87 army fights of reference set 77dd59fcc18a (16 to 56 units a
+   side), at a reach ratio of 1.3 to 3, the long reach's side kept +0.08 in the engine, -0.07 without the depth
+   and +0.12 with it. RESIDUAL: a ring of ground around the enemy group that would bound a short weapon's firers
+   was tried as one more coefficient and gave those fights no better an error (0.262 against 0.242).
+
    WHAT IT DOES NOT MODEL: terrain and height (the ballistic solver's slope effect), pathing and blocking,
    line of fire, armour (the victim's +0x10E bit 1 scales damage by def +0x1AA, 0x489BC3..0x489BF1, when COB
    sets it: COB state), veterancy's reload factor (E3's L, at 0: a fight's units start with no kills), a
@@ -304,6 +318,7 @@ static int side_load(const IMPAI_FCONTENT* c, const IMPAI_FSIDE* in, IMPAI_FSTAT
         s->n[e] = x->n;
         s->hpe[e] = hpe < 1.0f ? 1.0f : hpe;
         s->speed[e] = in->closes && (t->flags & IMPAI_FT_MOBILE) && t->speed > 0 ? (float)t->speed / 65536.0f : 0.0f;
+        s->tail[e] = (t->flags & IMPAI_FT_MOBILE) ? (float)in->depth : 0.0f;
         if (x->flags & IMPAI_FE_NO_VALUE) s->novalue |= 1u << e;
     }
     s->hv0 = side_hv(c, s);
@@ -448,7 +463,7 @@ static int side_fire(float D, IMPAI_FSTATE* x, const IMPAI_FSTATE* y, const IMPA
     for (j = 0; j < y->ne; j++) dmg[j] = shots[j] = 0.0f;
     for (e = 0; e < x->nw; e++) {
         const unsigned i = x->we[e];
-        float total = 0.0f, best = 0.0f, pj[IMPAI_FSIDE_TYPES];
+        float total = 0.0f, best = 0.0f, pj[IMPAI_FSIDE_TYPES], fj[IMPAI_FSIDE_TYPES];
         int star = -1;
         int32_t volleys;
         if (x->n[i] <= 0) continue;
@@ -457,6 +472,9 @@ static int side_fire(float D, IMPAI_FSTATE* x, const IMPAI_FSTATE* y, const IMPA
             pj[j] = 0.0f;
             if (y->n[j] <= 0 || x->dmg[e][j] <= 0.0f || gap_of(D, x, i, y, j) > (float)x->wrange[e]) continue;
             pj[j] = x->p0[e][j] + y->frac[j] * (x->p1[e][j] - x->p0[e][j]);
+            /* the share of the entry that fires on j: those within reach (THE DEPTH), one unit at least */
+            fj[j] = x->tail[i] > 0.0f ? clamp01(((float)x->wrange[e] - gap_of(D, x, i, y, j)) / x->tail[i]) : 1.0f;
+            if (fj[j] * (float)x->n[i] < 1.0f) fj[j] = 1.0f / (float)x->n[i];
             total += (float)y->n[j];
             ttk = y->hpe[j] / (x->dmg[e][j] * (pj[j] > 1e-6f ? pj[j] : 1e-6f));
             if (star < 0 || ttk < best) { star = (int)j; best = ttk; }
@@ -479,7 +497,7 @@ static int side_fire(float D, IMPAI_FSTATE* x, const IMPAI_FSTATE* y, const IMPA
             float share, over, hits;
             if (pj[j] <= 0.0f) continue;
             share = (1.0f - focus) * (float)y->n[j] / total + ((int)j == star ? focus : 0.0f);
-            hits = (float)x->n[i] * share * (float)volleys * (float)x->wburst[e] * pj[j];
+            hits = (float)x->n[i] * fj[j] * share * (float)volleys * (float)x->wburst[e] * pj[j];
             over = x->ov[e][j] < (float)(y->n[j] - 1) ? x->ov[e][j] : (float)(y->n[j] - 1);
             dmg[j] += hits * x->dmg[e][j] * (1.0f + splash * over);
             shots[j] += hits * (1.0f + splash * over);
@@ -527,6 +545,15 @@ static int side_alive(const IMPAI_FSTATE* s)
     return 0;
 }
 
+/* an entry's tail after a step of dt ticks in which its front walked m: closed up by what its speed allowed
+   beyond m, never past the front (THE DEPTH) */
+static float tail_after(float tail, float speed, float m, int dt)
+{
+    const float slack = speed * (float)dt - m;
+    if (!(slack > 0.0f)) return tail;
+    return tail > slack ? tail - slack : 0.0f;
+}
+
 /* both sides' moves in a step of dt ticks, from the step's starting state: 1 when any entry moved */
 static int sides_move(float D, IMPAI_FSTATE* sa, IMPAI_FSTATE* sb, int dt)
 {
@@ -536,11 +563,13 @@ static int sides_move(float D, IMPAI_FSTATE* sa, IMPAI_FSTATE* sb, int dt)
     for (i = 0; i < sa->ne; i++) ma[i] = move_of(D, sa, i, sb, dt);
     for (i = 0; i < sb->ne; i++) mb[i] = move_of(D, sb, i, sa, dt);
     for (i = 0; i < sa->ne; i++) {
+        sa->tail[i] = tail_after(sa->tail[i], sa->speed[i], ma[i], dt);
         sa->travel[i] += ma[i];
         sa->frac[i] = sa->speed[i] > 0.0f ? ma[i] / (sa->speed[i] * (float)dt) : 0.0f;
         moved |= ma[i] > 0.0f;
     }
     for (i = 0; i < sb->ne; i++) {
+        sb->tail[i] = tail_after(sb->tail[i], sb->speed[i], mb[i], dt);
         sb->travel[i] += mb[i];
         sb->frac[i] = sb->speed[i] > 0.0f ? mb[i] / (sb->speed[i] * (float)dt) : 0.0f;
         moved |= mb[i] > 0.0f;
@@ -581,6 +610,24 @@ int impai_fight_run(const IMPAI_FCONTENT* c, const IMPAI_FIT* p, const IMPAI_FSI
     out->sb = side_kept(c, sb);
     out->m = out->sa - out->sb;
     return 0;
+}
+
+void impai_fight_side_block(const IMPAI_FCONTENT* c, IMPAI_FSIDE* s)
+{
+    float area = 0.0f, n = 0.0f, d;
+    unsigned e;
+    for (e = 0; e < s->ne && e < IMPAI_FSIDE_TYPES; e++) {
+        const IMPAI_FTYPE* t;
+        float sp;
+        if (s->e[e].type >= c->nt) continue;
+        t = &c->t[s->e[e].type];
+        if (!(t->flags & IMPAI_FT_MOBILE)) continue;
+        sp = size_px(t) + SPACING_PAD;
+        area += (float)s->e[e].n * sp * sp;
+        n += (float)s->e[e].n;
+    }
+    d = n >= 2.0f ? sqrtf(area) - sqrtf(area / n) : 0.0f;
+    s->depth = d < 65535.0f ? (uint16_t)d : (uint16_t)65535u;
 }
 
 int impai_fight_predict(const IMPAI_FCONTENT* c, const IMPAI_FIT* p, const IMPAI_FSIDE* a,

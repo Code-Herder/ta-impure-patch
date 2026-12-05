@@ -84,9 +84,10 @@ def episode(squad, task, t0, t1, n=(1, 1), legs=None):
 def fake_sample(ticks):
     """thinkview.sample's answer: a structure of the seat's at (100, 200), its boat sailing east a px a tick, and
     the opponent's tower until tick 350."""
-    return (640, 480), {t: {"units": [(11, 100, 200, 1, 0), (12, 50 + t, 60, 0, 0)]
-                            + ([(21, 300, 300, 1, 0)] if t < 350 else []),
-                            "metal": {0: 0, 1: 5.0, 2: 1.0}} for t in ticks}
+    return (640, 480), {t: {"units": [(11, 100, 200, 1, 0, 0x8000), (12, 50 + t, 60, 0, 0, 0x4000)]
+                            + ([(21, 300, 300, 1, 0, 0x8000)] if t < 350 else []),
+                            "metal": {0: 0, 1: 5.0, 2: 1.0},
+                            "res": {1: [5.0, 40.5, t, 900, 1000, 2000], 2: [1.0, 20.0, 50, 60, 500, 600]}} for t in ticks}
 
 
 class Arithmetic(unittest.TestCase):
@@ -128,15 +129,20 @@ class Arithmetic(unittest.TestCase):
         self.assertFalse(thinkview.page([], bare=True).startswith("<!doctype"))
         self.assertTrue(thinkview.data_file("a", {"v": 1}).startswith('thinkviewData("a",{"v":1});'))
 
-    def test_the_transport_and_the_seats_stand_between_the_two_halves(self):
+    def test_the_map_is_the_window_and_the_play_bar_its_bottom(self):
         html = thinkview.TEMPLATE.read_text()
         at = lambda mark: html.index(mark)                                  # noqa: E731
-        deck, end = at('<div class="deck"'), at('<div class="now"')
-        self.assertLess(at('<canvas id="rec"'), deck)                       # under the flight recorder
-        self.assertLess(end, at('<canvas id="map"'))                        # above the war room
-        for ident in ("prev", "play", "next", "speed", "nowtick", "nowclock", "seats"):
-            self.assertTrue(deck < at(f'id="{ident}"') < end, ident)
+        viewer, mapwrap, deck = at('<div id="viewer"'), at('<div class="mapwrap"'), at('<div class="deck"')
+        self.assertTrue(viewer < mapwrap < at('<canvas id="map"') < deck)  # the bar along the map's bottom
+        for ident in ("prev", "play", "next", "speed", "scrub", "nowtick", "nowclock"):
+            self.assertGreater(at(f'id="{ident}"'), deck, ident)
             self.assertEqual(html.count(f'id="{ident}"'), 1, ident)
+        # the seats' chips float over the map; the rest is in the drawer, nothing of it lost
+        drawer = at('<aside class="drawer"')
+        self.assertTrue(mapwrap < at('id="seats"') < drawer < deck)
+        for ident in ("whose", "gist", "nowtext", "rec", "side", "layers", "maplegend", "groundnote", "foot"):
+            self.assertTrue(drawer < at(f'id="{ident}"') < deck, ident)
+        self.assertNotIn("grid:", html[at("const LAYERS"):at("const LAYERS") + 200])     # no grid layer
         self.assertNotIn("The seat's", html[at("function drawSide"):at("/* ---------- one clock")])   # a heading names its seat
 
     def test_a_place_is_a_compass_word_over_the_maps_thirds(self):
@@ -312,6 +318,8 @@ class View(Fixture):
         boat = d["lives"].index(lives[12])
         self.assertEqual(f["m"], [boat, 250, 60])                               # a mobile unit: a place a sample
         self.assertEqual((f["a"], f["i"]), ([0, 2, 1], [0, 5.0, 1.0]))
+        # THE ECONOMY a seat's chip shows, a row a seat in the seats' order; a seat the sample did not read is zeros
+        self.assertEqual(f["r"], [[0] * 6, [5.0, 40.5, f["t"], 900, 1000, 2000], [1.0, 20.0, 50, 60, 500, 600]])
         self.assertEqual(fr[390]["a"], [0, 2, 0])
         self.assertEqual({k: d["names"][k] for k in ("6", "7", "8")}, {"6": "TOWER", "7": "PLANT", "8": "BOAT"})
         self.assertEqual(d["known"]["now"], [[200, 300], [1, 0]])
@@ -432,7 +440,7 @@ def unchunk(blob: bytes) -> tuple:
     first sample from the chunk's, [x, ...], [z, ...]), ...])."""
     raw = zlib.decompress(blob)
     magic, k, _zero, s0, ns, n = struct.unpack_from("<4sHHIII", raw)
-    assert magic == b"TVD1"
+    assert magic == b"TVD2"
     at, runs = 20, []
     for _ in range(n):
         life, off, m, x, z = struct.unpack_from("<IHHhh", raw, at)
@@ -448,6 +456,7 @@ def unchunk(blob: bytes) -> tuple:
                 x, z = x + dx, z + dz
             xs.append(x)
             zs.append(z)
+        at += m                                     # a heading a sample
         runs.append((life, off, xs, zs))
     assert at == len(raw)
     return k, s0, ns, runs
@@ -530,7 +539,7 @@ class Library(unittest.TestCase):
         self.assertEqual({k: side[k] for k in ("label", "how", "tool", "command", "run", "game", "note", "source")},
                          {"label": "exp one", "how": "link", "tool": "session.py", "command": "session.py --label x",
                           "run": "r7", "game": "g1", "note": "why it was kept", "source": str(src.resolve())})
-        self.assertEqual(thinkview.result_of(dest), {"end_tick": 320, "outcome": "A", "winner": 1, "cap": None})
+        self.assertEqual(thinkview.result_of(dest), {"end_tick": 320, "outcome": "A", "winner": 1, "cap": None, "styles": {}})
         self.assertEqual(thinklib.sidecar(src), {})                         # a harness's own result is no sidecar
         # the same recording again is left as it is; another of its name gets the next free one
         self.assertEqual(self.add([src], "exp one"), [dest])
@@ -735,6 +744,21 @@ class Server(Fixture):
         _code, doc = self.api("/api/library")
         self.assertEqual(sorted((g["kind"], g["name"]) for g in doc["groups"]), [("label", "exp two"), ("played", "inst one")])
 
+    def test_a_server_removes_another_versions_cache_unless_a_server_serves_it(self):
+        cache = self.tmp / "cache"
+        live, dead, old = cache / "aaaa", cache / "bbbb", cache / "cccc"
+        for d in (live, dead, old):
+            d.mkdir(parents=True)
+        (live / thinkserve.LIVE).write_text(f"{os.getpid()}\n")         # another worktree's server, running
+        gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+        (dead / thinkserve.LIVE).write_text(gone.stdout)                 # a server that has stopped
+        b = thinkserve.Builder(cache)
+        said = []
+        b.prune(said.append)
+        self.assertEqual(sorted(p.name for p in cache.iterdir()), sorted(["aaaa", b.tool]))
+        self.assertEqual((b.root / thinkserve.LIVE).read_text().strip(), str(os.getpid()))
+        self.assertEqual(len(said), 3)
+
     def test_a_recording_is_built_when_it_is_opened_and_kept(self):
         seen, st = self.open("k=label&g=exp+one&r=a")
         self.assertEqual((st["state"], self.built), ("ready", ["a.imprec"]), st)
@@ -756,10 +780,14 @@ class Server(Fixture):
         self.assertEqual(self.open("k=played&g=inst+one&r=played+game")[1]["state"], "ready")
         self.assertEqual(sorted(p.name for p in self.played.parent.iterdir()), before)
         # another version of the tools trusts none of it: its own folder, and the old one removed at its start
+        # once no server serves it (the old one's LIVE file names a process that has ended)
+        gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True).stdout
+        for live in (self.lib / ".cache").glob(f"*/{thinkserve.LIVE}"):
+            live.write_text(gone)
         with mock.patch.object(thinkserve, "tool_digest", lambda: "0123456789ab"):
             self.serve()
-            self.assertTrue(any("another version" in line for line in self.said), self.said)
-            self.assertEqual([p.name for p in (self.lib / ".cache").iterdir()], [])
+            self.assertTrue(any("removed the cache of another version" in line for line in self.said), self.said)
+            self.assertEqual([p.name for p in (self.lib / ".cache").iterdir()], ["0123456789ab"])
             self.assertEqual((self.open("k=label&g=exp+one&r=a")[1]["state"], self.built.count("a.imprec")), ("ready", 2))
 
     def test_a_build_that_fails_says_why_and_is_made_again_when_asked(self):
@@ -920,7 +948,9 @@ class Ground(unittest.TestCase):
         tr.take(30, grid(self.heights, bytes(metal), {5: 0, 6: 0xFFFE, 20: 1}))
         tr.take(60, grid(self.heights, bytes(metal), {5: 0, 6: 0xFFFE, 33: 7}))    # the rock gone, a wreck made
         g = tr.ground(sea=40)
-        self.assertEqual(g["lives"], [[5, 0, 0, None], [20, 1, 0, 60], [33, 7, 60, None]])
+        # each life's fifth value is how far above its anchor's row the engine draws it: the four corners' heights >> 3
+        lift = lambda c: (sum(self.heights[c + d] for d in (0, 1, GW, GW + 1))) >> 3       # noqa: E731
+        self.assertEqual(g["lives"], [[5, 0, 0, None, lift(5)], [20, 1, 0, 60, lift(20)], [33, 7, 60, None, lift(33)]])
         self.assertEqual((g["gw"], g["gh"], g["at"], g["sea"], g["hstep"]), (GW, GH, 2, 40, 1))
         self.assertEqual(base64.b64decode(g["h"]), self.heights)
         cells = [v for v, n in zip(g["metal"]["rle"][::2], g["metal"]["rle"][1::2]) for _ in range(n)]
@@ -957,6 +987,45 @@ class Ground(unittest.TestCase):
         kinds = thinkmap.unit_kinds(self.source(), {1: "MEX", 2: "BOAT", 3: "NOFILE"})
         self.assertEqual(kinds, {1: thinkmap.F_EXTRACTS, 2: thinkmap.F_FLOATS})
 
+    def test_a_features_art_is_its_sequences_first_frame_with_its_hotspot(self):
+        (self.dir / "anims").mkdir()
+        (self.dir / "anims" / "rocks.gaf").write_bytes(gaf_bytes("rock1", [(6, 4, 9)]) )
+        (self.dir / "features" / "art.tdf").write_text(
+            "[Boulder1] { filename=rocks; seqname=rock1; seqnameshad=rock1shad; featuredead=Boulder1Crushed; footprintx=2; footprintz=1; }\n"
+            "[Boulder1Crushed] { filename=rocks; seqname=rock1; }\n[Wreck1] { object=wreck1; footprintx=2; footprintz=2; featuredead=Heap1; }\n")
+        src, sections = self.source(), {}
+        names = thinkmap.with_dead(src, ["Boulder1", "Tree1"], sections)
+        self.assertEqual(names, ["boulder1", "tree1", "boulder1crushed"])    # what a rock leaves is the map's art too
+        raw, looks, said = thinkmap.feature_atlas(src, sections, names, PALETTE)
+        img = Image.open(__import__("io").BytesIO(raw))
+        self.assertEqual(img.mode, "RGBA")
+        (x, y, w, h, hx, hy), shadow = looks["boulder1"]
+        self.assertEqual(((w, h, hx, hy), shadow, "tree1" in looks), ((6, 4, 0, 0), None, False))   # no shadow sequence in the GAF; no art for the tree
+        self.assertEqual(img.getpixel((x + 3, y + 2)), PALETTE[9] + (255,))   # the middle pixel, through the palette
+        self.assertEqual(img.getpixel((x, y)), PALETTE[1] + (255,))
+        self.assertEqual(said, [])
+
+    def test_a_feature_made_in_play_is_named_by_the_deaths_that_leave_it(self):
+        (self.dir / "features" / "wrecks.tdf").write_text(
+            "[Tank_Dead] { object=tank_dead; footprintx=2; footprintz=2; featuredead=Tank_Heap; metal=30; reclaimable=1; }\n"
+            "[Tank_Heap] { object=tank_heap; footprintx=2; footprintz=2; metal=10; reclaimable=1; }\n")
+        (self.dir / "units" / "TANK.fbi").write_text("[UNITINFO] { UnitName=TANK; Corpse=tank_dead; }")
+        src = self.source()
+        corpses = thinkmap.unit_corpses(src, {4: "TANK", 1: "MEX"})
+        self.assertEqual(corpses, {4: "tank_dead"})
+        gw, sections = 40, {}
+        # a tank dies at (200, 120) px at tick 150: its 2x2 corpse anchors at cell (11.5, 6.5) -> (12, 7) or about;
+        # def 31 appears there at the sample of 180, and when it goes at 300 def 32 takes its cell: the heap
+        lives = [[7 * gw + 12, 31, 180, 300, 0], [7 * gw + 12, 32, 300, None, 0], [20 * gw + 30, 33, 180, None, 0], [3, 0, 0, None, 0]]
+        deaths = [(150, 200, 120, 4, 0x4000), (170, 900, 900, 4, 0)]           # the second dies far from any feature
+        named, turned = thinkmap.made_defs(lives, gw, {0: "tree1"}, deaths, [0, 90, 180, 270, 300], corpses,
+                                           lambda n: thinkmap.feature_sections(src, n, sections))
+        self.assertEqual(named, {31: "tank_dead", 32: "tank_heap"})            # 33 appeared where no unit died: unnamed
+        self.assertEqual(turned, {0: 0x4000, 1: 0x4000})                       # the wreck and its heap keep the tank's heading
+        # a death outside the samples' stretch before the feature appears names nothing
+        self.assertEqual(thinkmap.made_defs(lives, gw, {}, [(80, 200, 120, 4, 0)], [0, 90, 180, 270, 300], corpses,
+                                            lambda n: thinkmap.feature_sections(src, n, sections))[0], {})
+
     def test_a_players_colour_is_its_logo_frames_middle_pixel(self):
         rgb, where = thinkmap.team_colours(self.source())
         self.assertEqual((rgb, where), ([PALETTE[7], PALETTE[9], None], "loose"))      # a frame past 64 px gives none
@@ -977,9 +1046,9 @@ class Ground(unittest.TestCase):
         pictures = {}
         out = thinkview.terrain(found, {1: "MEX", 4: "BOAT"}, [self.dir], pictures)
         again = thinkview.terrain(found, {}, [self.dir], pictures)
-        (raw, entry), = pictures.values()                                   # one picture a map file
+        (raw, entry), = [v for k, v in pictures.items() if isinstance(k, int)]     # one picture a map file
         self.assertEqual(Image.open(__import__("io").BytesIO(raw)).size, (entry["w"], entry["h"]))
-        self.assertEqual((entry["px"], entry["from"], entry["w"], entry["h"]), ([MW * 32, MH * 32], "loose", 128, 96))
+        self.assertEqual((entry["px"], entry["from"], entry["w"], entry["h"]), ([MW * 32, MH * 32], "loose", MW * 32 // thinkmap.MAP_SCALE, MH * 32 // thinkmap.MAP_SCALE))
         self.assertRegex(entry["file"], r"^Test-Map\.[0-9a-f]{8}\.map\.webp$")
         self.assertIs(again["map"], entry)
         self.assertEqual(out["kinds"], {"1": thinkmap.F_EXTRACTS, "4": thinkmap.F_FLOATS})
@@ -1009,37 +1078,70 @@ def view(calls: str, name="VIEW"):
 class ViewMaths(unittest.TestCase):
     PW, PH, W, H = 4000, 3000, 800, 600             # a map of 4000 x 3000 px on a canvas of its shape
 
-    def call(self, body: str):
-        return view(f"(() => {{ const [pw, ph, w, h] = [{self.PW}, {self.PH}, {self.W}, {self.H}]; {body} }})()")
+    def call(self, body: str, w=None, h=None):
+        return view(f"(() => {{ const [pw, ph, w, h] = [{self.PW}, {self.PH}, {w or self.W}, {h or self.H}]; {body} }})()")
 
     def test_the_fit_shows_the_whole_map(self):
-        got = self.call("const v = View.fit(pw, ph); return [v, View.to(v, pw, w, h, 0, 0), View.to(v, pw, w, h, pw, ph), View.scale(v, pw, w)];")
+        got = self.call("const v = View.fit(pw, ph); return [v, View.to(v, pw, ph, w, h, 0, 0), View.to(v, pw, ph, w, h, pw, ph), View.scale(v, pw, ph, w, h)];")
         self.assertEqual(got, [{"k": 1, "x": 2000, "z": 1500}, [0, 0], [800, 600], 0.2])
 
+    def test_a_window_of_another_shape_fits_the_map_in_its_middle(self):
+        # a window wider than the map: the fit is the height's and the map stands in the middle; a pan moves it
+        # even at the fit, and a corner can be brought to the centre
+        got = self.call("""const v = View.fit(pw, ph); return [View.scale(v, pw, ph, w, h), View.to(v, pw, ph, w, h, 0, 0), View.to(v, pw, ph, w, h, pw, ph),
+            View.pan(v, 300, 0, pw, ph, w, h), View.clamp({ k: 2, x: 0, z: 0 }, pw, ph, w, h)];""", 1200, 600)
+        self.assertEqual(got[:4], [0.2, [200, 0], [1000, 600], {"k": 1, "x": 500, "z": 1500}])
+        self.assertEqual(got[4], {"k": 2, "x": 0, "z": 0})
+
     def test_a_zoom_keeps_the_point_under_the_cursor(self):
-        got = self.call("""const v = { k: 2, x: 1800, z: 1400 }, at = View.from(v, pw, w, h, 300, 250);
-            const z = View.zoomAt(v, 1.5, 300, 250, pw, ph, w, h); return [z.k, at, View.from(z, pw, w, h, 300, 250), View.to(z, pw, w, h, at[0], at[1])];""")
+        got = self.call("""const v = { k: 2, x: 1800, z: 1400 }, at = View.from(v, pw, ph, w, h, 300, 250);
+            const z = View.zoomAt(v, 1.5, 300, 250, pw, ph, w, h); return [z.k, at, View.from(z, pw, ph, w, h, 300, 250), View.to(z, pw, ph, w, h, at[0], at[1])];""")
         self.assertEqual(got[0], 3)
         for a, b in zip(got[1], got[2]):
             self.assertAlmostEqual(a, b, places=6)
         for a, b in zip(got[3], (300, 250)):
             self.assertAlmostEqual(a, b, places=6)
 
-    def test_the_map_never_leaves_the_canvas(self):
-        got = self.call("""return [View.zoomAt(View.fit(pw, ph), .5, 10, 10, pw, ph, w, h), View.pan({ k: 2, x: 1000, z: 750 }, 5000, 5000, pw, ph, w),
-            View.pan({ k: 2, x: 2000, z: 1500 }, -40, 20, pw, ph, w), View.zoomAt(View.fit(pw, ph), 1e6, 400, 300, pw, ph, w, h).k, View.kmax(pw, w)];""")
+    def test_the_centre_never_leaves_the_map(self):
+        got = self.call("""return [View.zoomAt(View.fit(pw, ph), .5, 10, 10, pw, ph, w, h), View.pan({ k: 2, x: 1000, z: 750 }, 5000, 5000, pw, ph, w, h),
+            View.pan({ k: 2, x: 2000, z: 1500 }, -40, 20, pw, ph, w, h), View.zoomAt(View.fit(pw, ph), 1e6, 400, 300, pw, ph, w, h).k, View.kmax(pw, ph, w, h),
+            View.pan({ k: 2, x: 1000, z: 750 }, -1e6, -1e6, pw, ph, w, h), View.pan(View.fit(pw, ph), 1e6, -1e6, pw, ph, w, h)];""")
         self.assertEqual(got[0], {"k": 1, "x": 2000, "z": 1500})            # no zoom out past the fit
-        self.assertEqual(got[1], {"k": 2, "x": 1000, "z": 750})             # a drag past the edge stops at it
+        self.assertEqual(got[1], {"k": 2, "x": 0, "z": 0})                  # a drag past the top-left corner stops it at the centre
         self.assertEqual(got[2], {"k": 2, "x": 2100, "z": 1450})            # 40 px at 0.4 px a world px: 100 world px
         self.assertEqual((got[3], got[4]), (15, 15))                        # 3 canvas px a world px at the most
+        self.assertEqual(got[5], {"k": 2, "x": 4000, "z": 3000})            # and past the bottom-right one
+        self.assertEqual(got[6], {"k": 1, "x": 0, "z": 3000})               # at the fit as well
+
+    def test_a_zoom_at_an_edge_keeps_the_point_under_the_cursor(self):
+        # the centre on the map's corner: a zoom in about any canvas point over the map holds that point still
+        got = self.call("""const v = { k: 2, x: 0, z: 0 }, at = View.from(v, pw, ph, w, h, 600, 500), z = View.zoomAt(v, 2, 600, 500, pw, ph, w, h);
+            return [at, View.from(z, pw, ph, w, h, 600, 500)];""")
+        for a, b in zip(got[0], got[1]):
+            self.assertAlmostEqual(a, b, places=6)
 
     def test_the_ground_under_a_lifted_point(self):
         got = self.call("""const height = (x, z) => 100 + z / 10;            // a slope: the fixed point of z - height / 2 = zl
-            const z = View.ground(0, 900, height); return [z, z - height(0, z) / 2, View.ground(0, 500, () => 0),
-            View.gridStep(.2, 32, 58), View.gridStep(3, 32, 58), View.gridStep(.001, 32, 58)];""")
+            const z = View.ground(0, 900, height); return [z, z - height(0, z) / 2, View.ground(0, 500, () => 0)];""")
         self.assertAlmostEqual(got[0], 1000, places=2)
         self.assertAlmostEqual(got[1], 900, places=2)
-        self.assertEqual(got[2:], [500, 16, 1, 128])
+        self.assertEqual(got[2], 500)
+
+    def test_a_feature_is_drawn_with_its_hotspot_on_its_anchor(self):
+        # tagpu_feat.c, draw_feature: the anchor point (col x 16 + fx x 8, row x 16 + fz x 8 - lift); the frame's
+        # top left at the anchor less its hotspot. A 3x2 rock anchored at cell (5, 7) of a grid 40 wide, lifted 6
+        got = self.call("""const life = [7 * 40 + 5, 3, 0, 900, 6, 0x4000], a = Feat.anchor(life, 40, 3, 2);
+            return [a, Feat.box(a, [100, 20, 50, 30, 24, 18]), Feat.centre(life, 40, 3, 2), Feat.standing(life, 0), Feat.standing(life, 899), Feat.standing(life, 900)];""")
+        self.assertEqual(got, [[5 * 16 + 24, 7 * 16 + 16 - 6], [80 + 24 - 24, 128 - 6 - 18, 50, 30], [104, 128], True, True, False])
+
+    def test_a_chip_reads_the_seats_economy_at_the_sample_at_or_before_the_clock(self):
+        got = self.call("""const frames = [{ t: 0, r: [[1, 2, 3, 4, 5, 6], [0, 0, 0, 0, 0, 0]] }, { t: 90, r: [[10.25, 151.3, 1174, 618, 1250, 1250], [3, 4, 0, 0, 0, 0]] }, { t: 180 }];
+            return [Econ.row(frames, 89, 0), Econ.row(frames, 90, 0), Econ.row(frames, 200, 0), Econ.row([], 5, 0), Econ.rate(10.25), Econ.rate(151.3), Econ.rate(-2),
+              Econ.amount(1174), Econ.amount(100000), Econ.amount(12500), Econ.frac(618, 1250), Econ.frac(5, 0), Econ.frac(9, 4)];""")
+        self.assertEqual(got[0], {"t": 0, "mi": 1, "ei": 2, "ms": 3, "es": 4, "mx": 5, "ex": 6})
+        self.assertEqual(got[1], {"t": 90, "mi": 10.25, "ei": 151.3, "ms": 1174, "es": 618, "mx": 1250, "ex": 1250})
+        self.assertEqual(got[2:4], [None, None])                            # a sample that read no economy: none shown
+        self.assertEqual(got[4:], ["+10.3", "+151", "−2.0", "1174", "100k", "12.5k", 0.4944, 0, 1])
 
 
 if __name__ == "__main__":

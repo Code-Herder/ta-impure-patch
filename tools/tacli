@@ -723,13 +723,14 @@ HARNESS_FILES = ("tagpu_nowarp.on", "tagpu_shield.on", "tagpu_title.txt",
                  "tagpu_defaults.off", "totala.ini")
 # The store keys an ordinary launch writes: the placement (write_placement),
 # the size (ensure_store), the seats ImpAI plays (write_seatai, `none` unless the launch
-# names seats), the battle room's first computer step for the seats it adds in a network
+# names seats) and those of them in the RUSH style (write_seatai: `seatrush` always `none`, so
+# every harness seat plays ECONOMY unless the style lever says otherwise), the battle room's first computer step for the seats it adds in a network
 # game (write_netai, `ota` unless the launch says `--netai impai`) and the GPU memory cap
 # (write_gpumem, inside a run-lock hold only). A player's menu writes the same keys, so the store
 # has an OWNER (`meta["store"]`): "harness" after an ordinary launch, "player"
 # after a --shipped one. Each side's values are kept in the meta while the other
 # side owns the file, so neither kind of launch loses what the other chose.
-HARNESS_KEYS = ("display", "window", "vsync", "resolution", "seatai", "netai", "gpumem")
+HARNESS_KEYS = ("display", "window", "vsync", "resolution", "seatai", "seatrush", "netai", "gpumem")
 
 
 def _split_store(inst: Instance):
@@ -852,9 +853,12 @@ def seatai_type(text: str):
 
 def write_seatai(inst: Instance, seats) -> None:
     """The store's `seatai`: the computer seats ImpAI plays (tagpu_impai.c reads it at every
-    level init, under tagpu_defaults.off too), `none` for no seat (an empty list or None). Every
-    harness launch writes it, so no launch plays an earlier launch's seats."""
+    level init, under tagpu_defaults.off too), `none` for no seat (an empty list or None); and its
+    `seatrush` `none`, every one of them in the ECONOMY style (a test game's style is the style
+    lever's, tools/impai/bar.py). Every harness launch writes both, so no launch plays an earlier
+    launch's seats or a style a player's seat button left."""
     _store_set(inst, "seatai", ",".join(str(s) for s in sorted(seats or ())) or "none")
+    _store_set(inst, "seatrush", "none")
 
 
 NETAI = ("ota", "impai")

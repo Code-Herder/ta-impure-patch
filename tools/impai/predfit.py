@@ -45,14 +45,16 @@ THE PACING. `content`'s launch runs NO DRAW (tareplay.NODRAW_LEVER), as the AI t
 renders every frame. Its level stays held, so every frame draws either way.
 
 THE FIGHTS are the calibration references (tools/tasim/calibref.py, refs/) whose scenario is graded for the
-winner: C1's duels and A2a's group, naval and defence fights (tools/tasim/duelgen.py), each of the content's own
+winner: C1's duels and A2a's group, naval, defence and army fights (tools/tasim/duelgen.py), each of the content's own
 setup: `cv`, `fit` and `check` enter the content's calibration root (Content.enter_root) and refuse by name a
 reference another setup played (its `engine.mod`). A fight's sides are its
 scenario's owners 0 (A) and 1 (B), each type with its count and health; its distance the fronts' gap, as the
 military computes it (front_gap); its gravity the one its lanes read back, checked against the map gravity table
 (ref_gravity; a reference from before the reads takes the table's, and one on a map the table lacks is refused by
 name);
-a side closes when any of its units has an order. W is side A's wins (a draw a half) of its n usable runs, M
+a side closes when any of its units has an order; its depth is its units' extent along the line between the two
+sides' centroids (side_depths; impai_fight.c, THE DEPTH), so a fight in rows of four and the same fight in rows of
+twelve are two inputs. W is side A's wins (a draw a half) of its n usable runs, M
 the mean of the runs' `margin` (side A's value share kept less side B's, tools/tasim/metrics.py combat) when
 every run carries one.
 
@@ -74,15 +76,15 @@ unit dies whole, so the loss jumps where a coefficient crosses a kill), which is
 a bare search over-fits: it finds a deeper step, not a better model. A coefficient that moves no training
 fight's margin (a weapon kind no fight fires) is held at its start: it cannot be fitted.
 
-HELD BY DESIGN (HOLD): the homing kind's bias 2 and lead -1. A guided shot at a standing target flies to it as a
-direct shot does, so it shares the direct shot's prior hit probability, s(2) = 0.88; a shot launched within range
-lives for range / v_w, and a target fleeing straight away at v_t is caught if it started within
-range (1 - v_t / v_w), so for v_t / v_w <= 0.2 the catch rate stays at or above 0.8, which (2, -1) gives at a moved
-fraction of 0.2 (s(1.8) = 0.86) [INFERRED: a radial-flight bound, not a measurement]. The references cannot tell:
-on the 117 decisive training fights of 2026-11-13 the homing bias moves 25 margins and the lead 7, neither flips
-one, both profiles are flat, and holding them cost nothing in the cross-validation (validation loss 18590 held,
-18728 free). Revisit when the training half holds more than about 20 decisive fights in which a homing weapon
-fires at a moving target.
+HELD BY THE CROSS-VALIDATION'S CHOICE (HOLD_SETS): the homing kind's bias 2 and lead -1 (HOLD), those and splash,
+or nothing. The prior for the homing pair: a guided shot at a standing target flies to it as a direct shot does, so
+it shares the direct shot's prior hit probability, s(2) = 0.88; a shot launched within range lives for range / v_w,
+and a target fleeing straight away at v_t is caught if it started within range (1 - v_t / v_w), so for
+v_t / v_w <= 0.2 the catch rate stays at or above 0.8, which (2, -1) gives at a moved fraction of 0.2 (s(1.8) =
+0.86) [INFERRED: a radial-flight bound, not a measurement]. MEASURED 2026-12-02 on reference set 77dd59fcc18a (371
+fights, the army fights and the missile units' ground fights among them): the homing bias moves 56 margins by 0.02
+or more; on those the guided side's mean margin is +0.008 in the engine and -0.029 at bias 2, +0.051 at 4, +0.062 at
+6, and the cross-validation chose the pair held (validation loss 14 612 held, 14 835 free, at the chosen prior 30).
 
 THE CROSS-VALIDATION (`cv`) chooses the prior and the held set inside the training half, never reading the check
 half: each candidate of PRIORS x HOLD_SETS is fitted on 4 of CV_K folds and scored on the fifth by its data loss
@@ -106,7 +108,7 @@ THE CHECK: on the check half's DECISIVE fights (the engine's side-A win rate W/n
 sign(m) agrees with the engine's majority on at least 90 %, and there are at least 40 of them; fewer is
 "could not run" (the generators make more). The report gives the same on the training half and on all
 fights, the agreement by kind and role pair, and every disagreeing fight with its engine rate and m. EACH KIND
-(duel, group, defence, naval) with at least 20 decisive check-half fights must reach 90 % as well, so a weak
+(duel, group, defence, naval, army) with at least 20 decisive check-half fights must reach 90 % as well, so a weak
 kind cannot hide inside the total; a kind with fewer is reported as too few to judge and cannot fail the check
 on its own.
 The check judges coefficients only on the references and content they name. A file `emit --fit` wrote names
@@ -165,12 +167,12 @@ KINDS = ("straight", "ballistic", "homing", "dropped")      # IMPAI_FK_*, in ord
 HITS = ("bias", "lead")                                     # IMPAI_FH_*
 NAMES = [f"hit.{k}.{h}" for k in KINDS for h in HITS] + ["focus", "splash", "tau"]
 NCOEF = len(NAMES)                       # IMPAI_FIT_COEFFS
-TAU = NCOEF - 1
+TAU = NAMES.index("tau")
 START = [v for _k in KINDS for v in (2.0, -1.0)] + [0.5, 1.0, 0.2]
 LAMBDA = 4.0
 SEEDS = (1, 2, 3, 4, 5, 6)               # CMA-ES seeds of the final fit, the lowest penalised loss kept
 HOLD = {"hit.homing.bias": 2.0, "hit.homing.lead": -1.0}   # held by design (THE FIT, HELD BY DESIGN)
-HOLD_SETS = {"homing": HOLD, "homing+splash": {**HOLD, "splash": 1.0}}
+HOLD_SETS = {"homing": HOLD, "homing+splash": {**HOLD, "splash": 1.0}, "none": {}}
 PRIORS = (30.0, 100.0, 300.0, 1000.0, 3000.0)   # the cross-validation's prior pulls
 PRIOR_EXTENSIONS = 6                     # threefold extensions of PRIORS at most, before it could not run
 CV_K, CV_REPS, CV_SEEDS = 5, 4, (1, 2, 3)
@@ -181,9 +183,9 @@ PASS = 0.90
 MIN_DECISIVE = 40
 MIN_KIND_DECISIVE = 20
 FSIDE_TYPES = 16
-SIZES = [60, 36, 8, 130, 44, 16, 90408]  # IMPAI_FTYPE, FWEAPON, FDMG, FSIDE, FIT, FRESULT, FWORK
+SIZES = [60, 36, 8, 132, 44, 16, 90536]  # IMPAI_FTYPE, FWEAPON, FDMG, FSIDE, FIT, FRESULT, FWORK
 # an IMPAI_FENTRY is type, n, hp_frac and flags; a reference fight's entries carry no flag
-SIDE = struct.Struct("<" + "HHHH" * FSIDE_TYPES + "BB")
+SIDE = struct.Struct("<" + "HHHH" * FSIDE_TYPES + "BBH")     # the entries, ne, closes, depth
 RESULT = struct.Struct("<fffH2x")
 FIT = struct.Struct("<" + "f" * NCOEF)
 NM_FEV = 4000                            # evaluations a Nelder-Mead run
@@ -323,8 +325,8 @@ class Lib:
     def margins(self, content: Content, theta, fights, key=None):
         """[(rc, sa, sb, m, steps)] of the fights under theta; the packed fights are kept under `key`."""
         if key is None or key not in self.batches:
-            a = b"".join(pack_side(f["a"], f["a_closes"]) for f in fights)
-            b = b"".join(pack_side(f["b"], f["b_closes"]) for f in fights)
+            a = b"".join(pack_side(f["a"], f["a_closes"], f.get("a_depth", 0)) for f in fights)
+            b = b"".join(pack_side(f["b"], f["b_closes"], f.get("b_depth", 0)) for f in fights)
             gap = struct.pack(f"<{len(fights)}i", *(int(f["dist"]) for f in fights))
             grav = struct.pack(f"<{len(fights)}i", *(int(f["gravity"]) for f in fights))
             packed = (ctypes.create_string_buffer(a, len(a)), ctypes.create_string_buffer(b, len(b)),
@@ -343,14 +345,14 @@ class Lib:
         return [(rc[k],) + RESULT.unpack_from(out.raw, k * RESULT.size) for k in range(n)]
 
 
-def pack_side(entries, closes) -> bytes:
+def pack_side(entries, closes, depth=0) -> bytes:
     if len(entries) > FSIDE_TYPES:
         raise CouldNotRun(f"a side of {len(entries)} types: the fights here hold at most {FSIDE_TYPES}")
     flat = []
     for t, n, hp in entries:
         flat += [t, n, hp, 0]
     flat += [0, 0, 0, 0] * (FSIDE_TYPES - len(entries))
-    return SIDE.pack(*flat, len(entries), 1 if closes else 0)
+    return SIDE.pack(*flat, len(entries), 1 if closes else 0, max(0, min(65535, int(depth))))
 
 
 # ---- the fights, from the references ----
@@ -386,9 +388,27 @@ def scenario_fight(doc: dict, content: Content, label: str) -> dict:
         closes[o] |= bool(u.get("orders"))
     if not pos[0] or not pos[1]:
         raise CouldNotRun(f"{label}: a side has no unit")
-    return {"a": [(t, n, hp) for (t, hp), n in sorted(sides[0].items())], "a_closes": closes[0],
-            "b": [(t, n, hp) for (t, hp), n in sorted(sides[1].items())], "b_closes": closes[1],
+    da, db = side_depths(pos[0], pos[1])
+    return {"a": [(t, n, hp) for (t, hp), n in sorted(sides[0].items())], "a_closes": closes[0], "a_depth": da,
+            "b": [(t, n, hp) for (t, hp), n in sorted(sides[1].items())], "b_closes": closes[1], "b_depth": db,
             "dist": front_gap(pos[0], pos[1])}
+
+
+def side_depths(pa, pb):
+    """Each side's depth (impai_fight.h, IMPAI_FSIDE.depth), as the military measures it (impai_mil.c): along the
+    line from side A's centroid to side B's, how far behind its unit nearest the other side its farthest unit
+    stands; 0 for two sides on one point."""
+    ca = (sum(p[0] for p in pa) / len(pa), sum(p[1] for p in pa) / len(pa))
+    cb = (sum(p[0] for p in pb) / len(pb), sum(p[1] for p in pb) / len(pb))
+    ax, az = cb[0] - ca[0], cb[1] - ca[1]
+    n = math.hypot(ax, az)
+    if n <= 0.0:
+        return 0, 0
+    out = []
+    for ps in (pa, pb):
+        along = [(p[0] * ax + p[1] * az) / n for p in ps]
+        out.append(min(65535, round(max(along) - min(along))))
+    return out[0], out[1]
 
 
 def front_gap(pa, pb) -> int:
@@ -537,7 +557,7 @@ class Fitter:
         self.evals = 0
         base = self.ms(self.start)
         self.free = [TAU]
-        for k in range(NCOEF - 1):
+        for k in (k for k in range(NCOEF) if k != TAU):
             th = list(self.start)
             th[k] = th[k] * 1.5 if th[k] else 0.5
             if self.ms(th) != base:

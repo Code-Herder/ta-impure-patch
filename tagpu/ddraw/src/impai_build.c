@@ -2,6 +2,7 @@
    extractor, the base ring for everything else, a building to help. Every site is tested
    through the seat's own site test (WQ_SITE_SEAT) and every unit named by slot, the adapter re-deriving it
    before each command. Engine-free, no statics. */
+#include <float.h>
 #include <string.h>
 #include "impai_brain.h"
 #include "impai_mil.h"
@@ -720,8 +721,9 @@ static int site_within(const IMPAI_DEC* d, int type, int cx, int cz, uint32_t re
    resolver refuses (the site is then skipped as a refused site test) or the decision's commands are spent.
    THE COMMANDER'S REACH: a site for the commander whose footprint centre lies farther than `com_reach` from the
    anchor is refused here, so every economy build order to the commander has its site within comm_r of the
-   anchor -- the opening's far patch, both plus the snap's slack (impai_build_spot), and THE FINISH AT SEA's sea
-   plant (sea_radius) within FAR_PATCH_K x comm_r, the two radii THE LEASH allows it (impai_mil.c). Every build
+   anchor -- the far patch (THE OPENING'S FAR PATCH, THE COMMANDER WALKS OUT), both plus the snap's slack
+   (impai_build_spot), and THE FINISH AT SEA's sea plant (sea_radius) within FAR_PATCH_K x comm_r, the radius
+   THE LEASH allows it (impai_mil.c). Every build
    order passes here, so no build path, present or added, can send the commander past it. The ring and the sea
    plant's search hold their candidates to the radius they pass here, so it refuses nothing they offer.
    MEASURED in the bar's round 1 (153 recordings, the ImpAI commander's head order every 300 ticks): at the
@@ -1395,9 +1397,18 @@ int impai_mex_at(const IMPAI_DEC* d, const IMPAI_MEX* mex, int px, int pz)
    until about GameTime 13 800, and the seat sent no attack before 27 000. BOUND: the walk is at most
    FAR_PATCH_K x comm_r from the anchor (2048 px at every level's comm_r of 1024, past Trout Farm's 1353) and
    inside the build job's timeout; it orders open_mex extractors at most, and none once a factory has been
-   counted, so a seat that lost its factories keeps its commander home. The nearest, not the richest: past comm_r
-   every patch is a walk away from the base, and the shortest walk is the soonest income. A commander with no
-   maxvelocity takes no far patch. FAR_PATCH_K: impai.h. */
+   counted. The nearest, not the richest: past comm_r every patch is a walk away from the base, and the shortest
+   walk is the soonest income. A commander with no maxvelocity takes no far patch. FAR_PATCH_K: impai.h.
+   THE COMMANDER WALKS OUT: past the opening a commander with no patch within comm_r takes the nearest free patch
+   past it the same way -- within FAR_PATCH_K x comm_r of the anchor and its build job's walk of where it stands --
+   on THE HELD GROUND only, so it expands the base outward on the seat's side and never toward ground the enemy's
+   strength reaches first. It is the seat's fastest early builder, and a constructor is many minutes away in a
+   rush (THE RUSH's rush_first army units come first). Each patch taken moves it, and the next nearest is
+   measured from there, so it walks the patches outward one by one. WHY: the RUSH commander with no patch
+   within comm_r reclaimed or stood beside a full store while its third extractor waited for the first
+   constructor (MEASURED 2026-11-24, runs/engine-rush-prod1, Painted Desert ca-1 seat 4: the third at GameTime
+   8 853). With the walk, the extractors alive at 5 400 rose on all three maps of the early judge, both styles
+   (brain.md, The styles). */
 /* THE HELD GROUND: a constructor claims a patch, and a feature to reclaim (THE RECLAIM), only on a 256-px cell the
    seat holds now -- one its strength reaches before any known enemy strength does. Every decision of a seat with
    a unit judges it once, at its start (impai_held_judge), and walks the maps' grid twice in 8-neighbour steps,
@@ -1572,6 +1583,15 @@ void impai_held_judge(IMPAI_DEC* d)
     n = held_sources(d, d->held_foe, 0, HELD_ARMY);
     n = held_bases(d, d->held_foe, n);
     held_walk(d, d->held_foe, n);
+    /* THE REAR FIRST's two walks, the armies left out */
+    memset(d->rear_home, HELD_FAR, (size_t)gw * gh);
+    n = 0;
+    if (st->ax != IMPAI_NO_ANCHOR)
+        held_source(d, d->rear_home, impai_cell_of_px((int64_t)st->ax * 16 + 8),
+                    impai_cell_of_px((int64_t)st->az * 16 + 8), &n);
+    held_walk(d, d->rear_home, n);
+    memset(d->rear_foe, HELD_FAR, (size_t)gw * gh);
+    held_walk(d, d->rear_foe, held_bases(d, d->rear_foe, 0));
     for (gz = 0; gz < gh; gz++)
         for (gx = 0; gx < gw; gx++) {
             const int own = d->held_own[gz * gw + gx], foe = d->held_foe[gz * gw + gx];
@@ -1605,6 +1625,94 @@ int impai_patch_open_to(IMPAI_DEC* d, unsigned mclass, int label, const IMPAI_ME
     return n;
 }
 
+/* THE REAR FIRST (the owner's word, 2026-12-02: "con units build the safest spots first, those away from the enemy
+   known location"): the band of the cell of (px, pz) -- 0, the rear: at least twice as many steps from the
+   enemies' bases (held_bases: their known structures, else the starts that can hold one) as from the anchor; 1, the
+   seat's half: at least as many; 2, past it -- the steps counted with the armies left out, so ground held only by
+   the seat's army standing forward is past the half, not the rear. 0 unjudged, off the grid, or with no anchor.
+   spot_pick takes the patch of the lowest band that has one -- by its size and distance, or with a walk the nearest
+   within it (THE BUILDER AFIELD's, THE STARVED SEAT's) --: a builder fills the rear before the half, and the half
+   before what lies past it, which it still takes once the safer ground is built. WHY THE WALK TOO: a constructor
+   afield took the nearest patch nearer it than the anchor, so one that had built forward went on to the next patch
+   forward; with the bands on the size and distance pick alone the seats still started forward extractors while 20
+   to 40 patches on their own side of Painted Desert stood free (MEASURED 2026-12-02, runs/engine-rear1). WHY: the held ground
+   counts the army as the seat's strength, so with the army pushed forward the builders took the patches nearest
+   them up to the enemy's base; in 12 rush v base games the seats built 0-28 extractors nearer the enemy's start
+   than their own, 211 of 922, 140 of them lost; with the bands on both picks 90 of 891, 49 lost, ECONOMY's
+   extractors alive at GameTime 18 000 and 27 000 14.3 and 19.3 against 13.2 and 20.4, RUSH's 8.8 and 12.0 against
+   9.3 and 15.0, rush v base 8 : 4 ahead against 5 : 7 (MEASURED 2026-12-02, runs/engine-r10, runs/engine-rear4).
+   RESIDUAL: the forward extractors left are mostly far from the enemy's known base, on the far flank. */
+static int rear_band(const IMPAI_DEC* d, int px, int pz)
+{
+    const int64_t gx = impai_cell_of_px(px), gz = impai_cell_of_px(pz);
+    int h, f;
+    if (d->held_built <= 0 || gx < 0 || gz < 0 || gx >= d->maps.gw || gz >= d->maps.gh) return 0;
+    h = d->rear_home[gz * d->maps.gw + gx];
+    f = d->rear_foe[gz * d->maps.gw + gx];
+    return h == HELD_FAR || f >= 2 * h ? 0 : f >= h ? 1 : 2;
+}
+
+/* THE PATCH THAT PAYS: a free patch the seat has lost extractors on is open to a builder only while an
+   extractor there returns its cost as many times as the seat's other buy does:
+       lived / pay  >=  max(1, horizon / chain)
+   - lived: the life the seat expects of an extractor there, the larger of the mean life of those it lost on
+     the patch and the time since the last loss (THE PATCH'S RECORD, impai.h);
+   - pay: the lost extractor's cost in metal at THE CONTENT'S PRICE OF METAL over the metal a pass it made
+     there, measured (WQ_UNIT.made_m);
+   - horizon / chain: the times THE NEXT MAKER AND ITS ENERGY returns its cost over the time the game has run
+     (impai_econ.c, THE HORIZON; IMPAI_DEC.mk_pay), 1 with no chain -- an extractor must at least pay for itself.
+   A patch never lost is open: the seat expects of it what it expects of the game. WHY (the owner's rule,
+   2026-12-03): plain extractors are the best buy while patches can be taken, and a seat goes to the makers'
+   chain when they cannot; ground that is fought over keeps its patches free, so a rule that waits for the last
+   free patch never leaves them, and each extractor raised there is lost before it has paid. The test sends
+   the builder on down its ladder, to the energy and the makers, and the patch opens again when it has stood
+   quiet for as long as the test asks. THE UNIT DATA: retail's extractor costs 110 metal and makes about 2 a
+   pass, 55 passes; with a chain of 670 passes at GameTime 36 000 the patch needs 99 passes of life, at 54 000
+   148. RESIDUAL: the quiet time says nothing of who holds the ground, THE HELD GROUND and the threat tests
+   do; the builder's own risk on the walk is theirs too. BOUND: IMPAI_PATCH_MEM rows and one def read. */
+static int patch_pays(IMPAI_DEC* d, const SNAP_PATCH* p)
+{
+    const IMPAI_BRAIN* st = d->in->st;
+    const IMPAI_RECT box = patch_box(p);
+    const float horizon = (float)d->now / 30.0f;
+    WQ_DEF_ECON e;
+    float life = 0.0f, made = 0.0f, quiet = FLT_MAX, lived, pay;
+    unsigned n = 0, type = 0;
+    int k;
+    for (k = 0; k < IMPAI_PATCH_MEM; k++) {
+        const IMPAI_PATCHMEM* m = &st->patch_mem[k];
+        if (!m->type || !m->n || m->up || m->x0 > box.x1 || box.x0 > m->x1 || m->z0 > box.z1 || box.z0 > m->z1)
+            continue;
+        life += m->life;
+        n += m->n;
+        if (m->made > made) {
+            made = m->made;
+            type = m->type;
+        }
+        if ((float)(d->now - m->lost) < quiet) quiet = (float)(d->now - m->lost);
+    }
+    if (!n || !(made > 0.0f) || !(d->e_per_m > 0.0f) || !d->q->ops->def_econ(d->q, (int)type, &e) ||
+        !(e.cost_m >= 0.0f) || !(e.cost_e >= 0.0f))
+        return 1;
+    pay = (e.cost_m + e.cost_e / d->e_per_m) / made;
+    lived = (life / (float)n > quiet ? life / (float)n : quiet) / 30.0f;
+    return lived >= (d->mk_pay > 0.0f && horizon > d->mk_pay ? horizon / d->mk_pay : 1.0f) * pay;
+}
+
+/* THE OPEN METAL (impai_econ.c, gov_cons): the free patches on THE HELD GROUND in the rear or the seat's half
+   (rear_band 0 or 1) that pay (THE PATCH THAT PAYS). BOUND: the spots once, the record a free patch. */
+int impai_patch_safe_open(IMPAI_DEC* d)
+{
+    unsigned i;
+    int n = 0;
+    for (i = 0; i < d->in->nspots; i++) {
+        const SNAP_PATCH* p = &d->in->spots[i];
+        const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
+        if (p->cells && patch_free(d, p) && patch_held(d, px, pz) && rear_band(d, px, pz) <= 1 && patch_pays(d, p)) n++;
+    }
+    return n;
+}
+
 /* range: px from the anchor, -1 none; walk: the far patch's px from b, -1 for the best patch within range; held:
    THE HELD GROUND only; the best patch's extractor into *type when type is not NULL (-1 with mex NULL, 0 with no
    patch) */
@@ -1617,38 +1725,42 @@ static const SNAP_PATCH* spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const I
     const int commander = in->ti[b->type].cat == IMPAI_C_COMMANDER;
     const SNAP_PATCH* best = NULL;
     uint32_t best_d = 0;
-    int best_t = 0;
+    int best_t = 0, best_band = 0;
     unsigned i;
     for (i = 0; i < in->nspots; i++) {
         const SNAP_PATCH* p = &in->spots[i];
         const int px = (p->x0 + p->x1 + 1) * 8, pz = (p->z0 + p->z1 + 1) * 8;
         uint32_t dist;
-        int t;
-        if (!p->cells || !patch_free(d, p)) continue;
+        int t, band;
+        if (!p->cells || !patch_free(d, p) || !patch_pays(d, p)) continue;
         if (range >= 0 && impai_dist_px(apos, px, pz) > (uint32_t)range) continue;
         if (held && !patch_held(d, px, pz)) continue;
         if (!(t = mex ? impai_mex_at(d, mex, px, pz) : -1)) continue;
         {
             const IMPAI_RECT box = patch_box(p);
-            if (impai_far_in(d, b, &box) || impai_far_px(d, b, t, px, pz)) continue;
+            if (impai_far_in(d, b, &box) || impai_far_px(d, b, t, px, pz) || impai_far_shared(d, b, t, &box)) continue;
         }
         if (!reachable(d, b, p) || threatened(d, px, pz)) continue;
         dist = impai_dist_px(b->pos, px, pz);
-        if (walk >= 0) {
-            if (dist > (uint32_t)walk) continue;
-            if (best && (dist > best_d || (dist == best_d && (p->az > best->az ||
-                                                              (p->az == best->az && p->ax >= best->ax)))))
-                continue;
-        } else if (best) {
-            const uint64_t mine = (uint64_t)p->cells * (4096u + (uint64_t)best_d);
-            const uint64_t theirs = (uint64_t)best->cells * (4096u + (uint64_t)dist);
-            if (mine < theirs || (mine == theirs && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
-                continue;
+        if (walk >= 0 && dist > (uint32_t)walk) continue;
+        band = rear_band(d, px, pz);
+        if (best && band > best_band) continue;
+        if (best && band == best_band) {
+            if (walk >= 0) {
+                if (dist > best_d || (dist == best_d && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
+                    continue;
+            } else {
+                const uint64_t mine = (uint64_t)p->cells * (4096u + (uint64_t)best_d);
+                const uint64_t theirs = (uint64_t)best->cells * (4096u + (uint64_t)dist);
+                if (mine < theirs || (mine == theirs && (p->az > best->az || (p->az == best->az && p->ax >= best->ax))))
+                    continue;
+            }
         }
         if (route_threatened(d, b, px, pz) || (commander && cmd_refused(d, b, px, pz))) continue;
         best = p;
         best_d = dist;
         best_t = t;
+        best_band = band;
     }
     if (type) *type = best_t;
     return best;
@@ -1660,15 +1772,21 @@ const SNAP_PATCH* impai_spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IM
     const SNAP_PATCH* best;
     WQ_DEF def;
     int64_t walk;
+    int opening;
     if (type) *type = 0;
+    if (d->spot_near > 0) {
+        const int r = in->ti[b->type].cat == IMPAI_C_COMMANDER && d->spot_near > in->plan->comm_r ? in->plan->comm_r
+                                                                                                  : d->spot_near;
+        return spot_pick(d, b, mex, r, -1, 1, type);
+    }
     if (in->ti[b->type].cat != IMPAI_C_COMMANDER) return spot_pick(d, b, mex, -1, -1, 1, type);
     if ((best = spot_pick(d, b, mex, in->plan->comm_r, -1, 0, type))) return best;
-    if (in->st->opened || d->count[IMPAI_C_FACTORY] + d->pending[IMPAI_C_FACTORY] ||
-        d->count[IMPAI_C_MEX] + d->pending[IMPAI_C_MEX] >= in->plan->open_mex || !d->q->ops->def(d->q, b->type, &def) ||
-        def.speed <= 0)
-        return NULL;
+    if (!d->q->ops->def(d->q, b->type, &def) || def.speed <= 0) return NULL;
+    opening = !in->st->opened && !(d->count[IMPAI_C_FACTORY] + d->pending[IMPAI_C_FACTORY]) &&
+              d->count[IMPAI_C_MEX] + d->pending[IMPAI_C_MEX] < in->plan->open_mex;
     walk = ((int64_t)def.speed * in->plan->job_timeout) >> 16;
-    return spot_pick(d, b, mex, FAR_PATCH_K * in->plan->comm_r, walk < INT32_MAX ? (int)walk : INT32_MAX, 0, type);
+    return spot_pick(d, b, mex, FAR_PATCH_K * in->plan->comm_r, walk < INT32_MAX ? (int)walk : INT32_MAX, !opening,
+                     type);
 }
 
 /* The extractor on b's spot, the patch's own (THE EXTRACTOR FOR THE PATCH): the snap places it (tasim_snap_site, the build cursor's scorer: the footprint over
@@ -1678,11 +1796,9 @@ const SNAP_PATCH* impai_spot_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IM
    snap's candidates are centre cells within `radius` cells of the seed's on each axis (tasim_snap.c, THE SNAP
    SCORER) and a footprint's centre lies within a cell of its centre cell's, so the site's centre is at most
    (16 radius + 16) x sqrt 2 px off the patch's centre. */
-int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
+static int spot_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, const SNAP_PATCH* best, int type)
 {
     const IMPAI_BRAIN_IN* in = d->in;
-    int type;
-    const SNAP_PATCH* best = impai_spot_pick(d, b, mex, &type);
     const int32_t apos[3] = { (int32_t)((uint32_t)(in->st->ax * 16 + 8) << 16), 0,
                               (int32_t)((uint32_t)(in->st->az * 16 + 8) << 16) };
     SNAP_CHOICE c;
@@ -1716,6 +1832,188 @@ int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
         return 0;
     }
     return build_at(d, b, type, c.x, c.z, alt, com_reach);
+}
+
+/* THE VENT: a geothermal plant stands on a vent of the map (IMPAI_BRAIN_IN.vents, the scan's; impai_know.c,
+   THE VENTS), and a vent is open to the seat as a free patch is: no claim on its ground -- the census claims
+   a standing geothermal plant's footprint and a build head's --, no failure remembered there, on THE HELD
+   GROUND, no known ground threat at it. vent_px is its centre. */
+static void vent_px(const IMPAI_VENT* v, int* px, int* pz)
+{
+    *px = (2 * v->ax + v->fx) * 8;
+    *pz = (2 * v->az + v->fz) * 8;
+}
+
+static int vent_free(IMPAI_DEC* d, const IMPAI_VENT* v)
+{
+    IMPAI_RECT r;
+    int px, pz;
+    r.x0 = (int16_t)(v->ax - 1); r.z0 = (int16_t)(v->az - 1);
+    r.x1 = (int16_t)(v->ax + v->fx); r.z1 = (int16_t)(v->az + v->fz);
+    vent_px(v, &px, &pz);
+    return !impai_claimed(d, &r) && !impai_failed_in(d, &r) && patch_held(d, px, pz) && !threatened(d, px, pz);
+}
+
+/* the vent open to builder b nearest it: one its class reaches from where it stands, with no threat on the
+   way, within the commander's reach and safe distance for the commander; NULL for none. BOUND: IMPAI_VENTS. */
+static const IMPAI_VENT* vent_pick(IMPAI_DEC* d, const IMPAI_UNITREF* b)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const int32_t apos[3] = { (int32_t)((uint32_t)(in->st->ax * 16 + 8) << 16), 0,
+                              (int32_t)((uint32_t)(in->st->az * 16 + 8) << 16) };
+    const int commander = in->ti[b->type].cat == IMPAI_C_COMMANDER;
+    const IMPAI_VENT* best = NULL;
+    uint32_t best_d = 0;
+    unsigned i;
+    for (i = 0; in->vents && i < in->nvents && i < IMPAI_VENTS; i++) {
+        const IMPAI_VENT* v = &in->vents[i];
+        uint32_t dist;
+        int px, pz;
+        vent_px(v, &px, &pz);
+        if (!vent_free(d, v) || !reachable_block(d, b, px >> 5, pz >> 5)) continue;
+        if (commander && (impai_dist_px(apos, px, pz) > in->plan->comm_r || cmd_refused(d, b, px, pz))) continue;
+        dist = impai_dist_px(b->pos, px, pz);
+        if (best && dist >= best_d) continue;
+        if (route_threatened(d, b, px, pz)) continue;
+        best = v;
+        best_d = dist;
+    }
+    return best;
+}
+
+int impai_vent_for(IMPAI_DEC* d, const IMPAI_UNITREF* b) { return vent_pick(d, b) != NULL; }
+
+/* the geothermal plant `type` on b's nearest open vent: the snap places it over the vent (tasim_snap_site: the
+   nearest footprint whose G cells lie on the vent and whose site fits), the site test decides, and a vent
+   either refuses fails for fail_t, as a patch does (spot_build) */
+static int vent_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const IMPAI_VENT* v = vent_pick(d, b);
+    SNAP_CHOICE c;
+    int32_t seed[3];
+    int px, pz, alt = 0;
+    if (!v || d->snaps >= in->plan->snaps) return 0;
+    d->snaps++;
+    vent_px(v, &px, &pz);
+    seed[0] = (int32_t)((uint32_t)px << 16);
+    seed[1] = 0;
+    seed[2] = (int32_t)((uint32_t)pz << 16);
+    memset(&c, 0, sizeof c);
+    if (!tasim_snap_site(d->q, NULL, type, seed, seed, 4, 0, 0, &c, in->snap)) {
+        impai_fail_add(d, v->ax, v->az);
+        return 0;
+    }
+    if (impai_far_at(d, b, type, c.x, c.z)) return 0;
+    if (d->sites >= in->plan->site_tests) return 0;
+    d->sites++;
+    if (!d->q->ops->site_ok(d->q, type, c.x, c.z, 0, &alt)) {
+        impai_fail_add(d, v->ax, v->az);
+        return 0;
+    }
+    return build_at(d, b, type, c.x, c.z, alt, in->plan->comm_r + 128u);
+}
+
+/* 1 when a builder's job is a build of an extractor whose footprint meets r: THE UPGRADE under way there, or a
+   new extractor. BOUND: the census's jobbed list. */
+int impai_mex_job_at(const IMPAI_DEC* d, const IMPAI_RECT* r)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    int i;
+    for (i = 0; i < d->njobbed; i++) {
+        const IMPAI_JOB* j = &in->job[d->jobbed[i].slot];
+        IMPAI_RECT s;
+        if (j->kind != IMPAI_JOB_BUILD || j->build >= in->nti || in->ti[j->build].cat != IMPAI_C_MEX) continue;
+        s = impai_rect_at(d, j->build, j->cx, j->cz);
+        if (s.x0 <= r->x1 && r->x0 <= s.x1 && s.z0 <= r->z1 && r->z0 <= s.z1) return 1;
+    }
+    return 0;
+}
+
+/* THE UPGRADE's orders (impai_econ.c, THE UPGRADE): builder b replaces the seat's standing extractor s with
+   `type` -- the reclaim of s, then the build of `type` appended to it, on the footprint centred where s
+   stands. The two orders are Quick Build's upgrade (tasim_snap.c, tasim_snap_commit): the new-order root
+   with the unit for target, then the new-order root with Shift, which appends. The job is the build's, so
+   every rule of a build job holds it (the claim on the site, THE WALK CHECK, the timeout); a builder that
+   leaves it between the two orders leaves a free patch, which the extractor's rows take.
+   INVARIANTS: (an ordering) the build is tested before the reclaim is given (order_test), so a reclaim never
+   goes in without its build; (a bound) both orders fit the decision's roots or neither is given; (a lifetime)
+   the reclaim names s by slot and, where the world gives one, incarnation (WQ_INC_TARGET), so an order decided
+   on this census cannot reach a unit that took the slot since. The site is tested with s taken as gone (site_ok's ignore). Not on
+   ground the seat does not hold, nor with a threat at the site or on the way. */
+int impai_build_upgrade(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_STRUCT* s, int type)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    const IMPAI_TINFO* t = &in->ti[type];
+    const int px = (s->r.x0 + s->r.x1 + 1) * 8, pz = (s->r.z0 + s->r.z1 + 1) * 8;
+    const int cx = (s->r.x0 + s->r.x1 + 1 - t->fx) / 2, cz = (s->r.z0 + s->r.z1 + 1 - t->fz) / 2;
+    IMPAI_JOB* j = &in->job[b->slot];
+    IMPAI_RECT r;
+    WQ_OBS o;
+    WQ_CMD rc, bc;
+    int alt = 0, ar, ab;
+    if (d->roots + 2 > d->root_cap || t->fx < 1 || t->fz < 1) return 0;
+    if (!patch_held(d, px, pz) || threatened(d, px, pz) || route_threatened(d, b, px, pz) ||
+        cmd_refused(d, b, px, pz) || impai_far_at(d, b, type, cx, cz))
+        return 0;
+    if (!d->q->ops->site_ok(d->q, type, cx, cz, s->slot, &alt)) return 0;
+    if (!d->q->ops->observe(d->q, s->slot, 0, &o)) return 0;
+    memset(&rc, 0, sizeof rc);
+    rc.pos[0] = (int32_t)((uint32_t)(2 * cx + t->fx) << 19);
+    rc.pos[1] = (int32_t)((uint32_t)(alt & 255) << 16);
+    rc.pos[2] = (int32_t)((uint32_t)(2 * cz + t->fz) << 19);
+    if ((ar = d->q->ops->can(d->q, b->slot, WQ_CAN_RECLAIM, s->slot, rc.pos)) <= 0 ||
+        (ab = d->q->ops->can(d->q, b->slot, 14, (int)WQ_NONE, rc.pos)) <= 0)
+        return 0;
+    rc.verb = WQ_CMD_NEW;
+    rc.unit = b->slot;
+    bc = rc;
+    rc.action = (uint8_t)ar;
+    rc.target = s->slot;
+    if (o.birth_known) {
+        rc.inc = WQ_INC_TARGET;
+        rc.tbirth = o.birth;
+    }
+    bc.action = (uint8_t)ab;
+    bc.shift = 1;
+    bc.target = (uint16_t)WQ_NONE;
+    bc.type = (uint16_t)type;
+    if (d->q->ops->order_test(d->q, &bc) != WQ_OK || impai_give(d, &rc) != WQ_OK) return 0;
+    d->out->orders++;
+    impai_job_end(j);
+    if (impai_give(d, &bc) != WQ_OK) return 1;      /* the reclaim stands alone: its builder is busy, with no job */
+    d->out->orders++;
+    r = impai_rect_at(d, type, cx, cz);
+    j->type = b->type;
+    j->build = (uint16_t)type;
+    j->target = (uint16_t)WQ_NONE;
+    j->cx = (int16_t)cx;
+    j->cz = (int16_t)cz;
+    j->kind = IMPAI_JOB_BUILD;
+    j->since = d->now;
+    impai_claim_add(d, type, &r);
+    d->pending[IMPAI_C_MEX]++;
+    return 1;
+}
+
+int impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex)
+{
+    int type;
+    const SNAP_PATCH* best = impai_spot_pick(d, b, mex, &type);
+    return spot_build(d, b, best, type);
+}
+
+/* The nearest patch within `walk` px of b, on THE HELD GROUND, by every test of spot_pick's: the commander's within
+   comm_r of the anchor (THE COMMANDER'S REACH), any other builder's wherever it lies. The callers pass the walk
+   their rule replaces, so the order this gives is a shorter walk than the one the builder had. */
+int impai_build_spot_near(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex, int walk)
+{
+    const int commander = d->in->ti[b->type].cat == IMPAI_C_COMMANDER;
+    int type = 0;
+    const SNAP_PATCH* best;
+    if (walk <= 0) return 0;
+    best = spot_pick(d, b, mex, commander ? (int)d->in->plan->comm_r : -1, walk, 1, &type);
+    return spot_build(d, b, best, type);
 }
 
 /* ---- the base ring ---- */
@@ -1780,6 +2078,27 @@ static void ring_sift(PlaceCell* r, unsigned root, unsigned n, const RINGKEY* k)
     }
 }
 
+/* THE BACK OF THE BASE: an energy building or a metal maker -- a solar collector, a wind generator, a fusion
+   plant, a maker, IMPAI_C_ENERGY and IMPAI_C_MAKER: unarmed, fragile, and the raiders' targets with the extractors
+   (impai_mil.c, THE RAID'S TRADE) -- takes THE RING'S ORDER from its origin moved the plan's back_px away from the
+   military's estimate of the enemy base, along the line from the anchor to it, so its sites are taken on the
+   ring's far side first, the base standing between it and the enemy; with no estimate, or back_px 0, the origin
+   stays. A tower's and a sensor's origin is their caller's key, never moved. BOUND: one square root */
+static void ring_back(const IMPAI_DEC* d, const IMPAI_TINFO* t, int32_t* ox, int32_t* oz)
+{
+    const IMPAI_BRAIN_IN* in = d->in;
+    int64_t dx, dz;
+    uint32_t len;
+    if (!in->plan->back_px || (t->cat != IMPAI_C_ENERGY && t->cat != IMPAI_C_MAKER) || !in->mil ||
+        in->mil->ebx == IMPAI_NO_ANCHOR)
+        return;
+    dx = (int64_t)in->mil->ebx * 32 + 16 - (in->st->ax * 16 + 8);
+    dz = (int64_t)in->mil->ebz * 32 + 16 - (in->st->az * 16 + 8);
+    if (!(len = impai_isqrt((uint64_t)(dx * dx + dz * dz)))) return;
+    *ox -= (int32_t)(dx * in->plan->back_px / len);
+    *oz -= (int32_t)(dz * in->plan->back_px / len);
+}
+
 /* the n ring sites r, of footprint fx x fz with their origins gap / 2 short, put in THE RING'S ORDER from the
    origin (ox, oz), px */
 static void ring_order(const IMPAI_DEC* d, PlaceCell* r, unsigned n, int fx, int fz, int gap, int32_t ox, int32_t oz)
@@ -1837,6 +2156,19 @@ static void ring_order(const IMPAI_DEC* d, PlaceCell* r, unsigned n, int fx, int
    decision, so without the rule a ring whose nearest sites the site test refuses, more of them than the tests
    the decision has left, is tested at the same sites for good: it never reaches its end, never grows, and takes
    the decision's site tests from every builder asked after it (decisions.md, *The ring the budget cut*).
+   THE CUT RING GOES ON: a constructor's such walk of a type that is no plant is not exhausted at the cut. It
+   records where it was cut (IMPAI_BRAIN.ring_cur, a row a type), the type's next walk of the ring begins there,
+   and the ring is exhausted when a walk reaches its end; the commander's walk, ordered from where it stands, and
+   a type with no free row are exhausted at the cut. Every write of ring_grow frees the rows, so a cursor is
+   never read on another ring. WHY: growth at the cut leaves the sites past it untested on every ring, and where
+   the nearest of each ring are refused the type is never placed. MEASURED 2026-12-03, the coarse simulator,
+   retail on Comet Catcher, a diagnostic build: a seat asked a solar collector at every decision from GameTime
+   39 000 to 60 000, each walk cut at 31 or 32 tests of a ring of 86 to 130 sites with none passed, and built
+   none (and above, bar-hota-metalheck-aa-2: 46 to 50 of a ring's 126 to 134 sites pass the site test past the
+   cut). BOUND: a ring of n sites is exhausted within ceil(n / site_tests) cut walks of one type, the cursor
+   rising by the tests of each; IMPAI_RING_CURS rows. RESIDUAL: the base box moves the ring's sites under a
+   cursor when a building is finished, so a walk can begin a few sites off where the last one was cut; a build
+   puts the growth back to 0, and the walks after it take the rings from the base again, cut by cut.
    INVARIANT, an ordering:
    a base ring's walk that tests a site ends in an order, in a site that passed the site test (its way refused
    and recorded, its route or the resolver refusing it), in a site left for a cause that is no lack of room, or
@@ -1999,6 +2331,13 @@ static int ring_build(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int3
 }
 
 /* one ring of THE RING: 1 ordered, 0 the walk is over, below 0 a plant's ring exhausted and grown with tests left */
+/* a growth written; the base ring's frees THE RING'S CURSORS, which are that ring's */
+static void ring_set(IMPAI_BRAIN* st, uint8_t* grown, uint8_t v)
+{
+    *grown = v;
+    if (grown == &st->ring_grow) memset(st->ring_cur, 0, sizeof st->ring_cur);
+}
+
 static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32_t* key, const IMPAI_RECT* at,
                      uint32_t cover, int out)
 {
@@ -2022,6 +2361,9 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
                                                whether the budget ended it (THE CUT RING GROWS) */
     IMPAI_PLANTWALK unread = { 0 }, *const w = d->walk ? d->walk : &unread;     /* THE PLANT WALK'S TRACE: counts
                                                and the return taken, read by nothing here */
+    /* THE CUT RING GOES ON: the walk whose cut is kept, and its type's row or a free one */
+    const int goes_on = grown == &st->ring_grow && !key && !at && out < 0 && !commander;
+    IMPAI_RINGCUR* cur = NULL;
     if (at) box = *at;
     else if (d->has_bbox) box = d->bbox;
     else {
@@ -2035,12 +2377,29 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
                    box.z1 - box.z0 + 1 + 2 * grow, d->ring, PLACE_MAX_SITES);
     w->sites = (uint16_t)n;
     if (key) ring_order(d, d->ring, n, fx, fz, gap, key[0], key[1]);
-    else if (commander) ring_order(d, d->ring, n, fx, fz, gap, b->pos[0] >> 16, b->pos[2] >> 16);
-    else ring_order(d, d->ring, n, fx, fz, gap, st->ax * 16 + 8, st->az * 16 + 8);
-    for (k = 0; k < n; k++) {
+    else {
+        int32_t ox = commander ? b->pos[0] >> 16 : st->ax * 16 + 8, oz = commander ? b->pos[2] >> 16 : st->az * 16 + 8;
+        ring_back(d, t, &ox, &oz);
+        ring_order(d, d->ring, n, fx, fz, gap, ox, oz);
+    }
+    k = 0;
+    if (goes_on) {
+        int i;
+        for (i = 0; i < IMPAI_RING_CURS && st->ring_cur[i].type != type; i++) {}
+        if (i == IMPAI_RING_CURS) for (i = 0; i < IMPAI_RING_CURS && st->ring_cur[i].type; i++) {}
+        if (i < IMPAI_RING_CURS) {
+            cur = &st->ring_cur[i];
+            if (cur->type == type && cur->from < n) k = cur->from;
+        }
+    }
+    for (; k < n; k++) {
         const int cx = d->ring[k].cx + gap / 2, cz = d->ring[k].cz + gap / 2;
         IMPAI_RECT r = impai_rect_at(d, type, cx, cz), wide = r;
         int alt = 0;
+        if (d->ring_within && impai_dist_px(b->pos, (2 * cx + fx) * 8, (2 * cz + fz) * 8) >= d->ring_within) {
+            beyond++;
+            continue;
+        }
         if (cover && key) {
             const int64_t sx = (int64_t)(2 * cx + fx) * 8 - key[0], sz = (int64_t)(2 * cz + fz) * 8 - key[1];
             if (sx * sx + sz * sz > (int64_t)cover * cover) {
@@ -2115,7 +2474,7 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
             }
         }
         if (build_at(d, b, type, cx, cz, alt, in->plan->comm_r)) {
-            if (!at && out < 0) *grown = 0;
+            if (!at && out < 0) ring_set(st, grown, 0);
             return 1;
         }
         w->unbuilt++;
@@ -2131,19 +2490,26 @@ static int ring_walk(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const int32
     }
     w->exit = IMPAI_PW_CUT;
     if (cut && (key || !tested || passed)) return 0;
+    if (cut && cur) {       /* THE CUT RING GOES ON */
+        cur->type = (uint16_t)type;
+        cur->from = (uint16_t)k;
+        return 0;
+    }
     w->exit = *grown < IMPAI_RING_WIDEST ? IMPAI_PW_GREW : IMPAI_PW_WIDEST;
     if (*grown < IMPAI_RING_WIDEST) {
-        (*grown)++;
+        ring_set(st, grown, (uint8_t)(*grown + 1));
         if (plant && !d->way_waive && (!commander || lone_plant)) plants_keep_off(d);
         return plant && !cut ? -1 : 0;
     }
-    *grown = 0;     /* THE WIDEST RING STARTS OVER */
+    ring_set(st, grown, 0);     /* THE WIDEST RING STARTS OVER */
     if (plant && !d->way_waive) plant_pass_over(d, type);
     return 0;
 }
 
+/* A building of the base ring; a geothermal plant goes to a vent instead (THE VENT) */
 int impai_build_ring(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type)
 {
+    if (type > 0 && type < (int)d->in->nti && d->in->ti[type].cat == IMPAI_C_GEO) return vent_build(d, b, type);
     return ring_build(d, b, type, NULL, NULL, 0, -1);
 }
 
@@ -2883,16 +3249,63 @@ int impai_reclaim_arrived(IMPAI_DEC* d, const IMPAI_UNITREF* b, const WQ_FEAT* f
     return reclaim_order(d, b, &t);
 }
 
+/* NO RECLAIM ON A FULL STORE's test (below); a NaN store fails each compare and reads not full */
+int impai_store_full(const IMPAI_DEC* d)
+{
+    const WQ_ECON* e = &d->e;
+    return (e->metal_max > 0.0f && e->metal >= IMPAI_STORE_FULL * e->metal_max) ||
+           (e->energy_max > 0.0f && e->energy >= IMPAI_STORE_FULL * e->energy_max);
+}
+
+/* BUILD BEFORE RECLAIM (the plan's reclaim_store, impai.h): no reclaim starts while the metal store holds that
+   share of its storage or more -- a store that pays the next build is spent by building. A store with no maximum,
+   and a NaN store, which fails the compare, read as not paying */
+static int store_pays(const IMPAI_DEC* d)
+{
+    return d->e.metal_max > 0.0f && d->e.metal >= d->in->plan->reclaim_store * d->e.metal_max;
+}
+
+/* THE COMMANDER'S RECLAIM REACH: a feature within comm_r of the anchor and of the commander; or, past comm_r of
+   the anchor, one within IMPAI_CMD_RECLAIM_NEAR of the commander, within FAR_PATCH_K x comm_r of the anchor and on
+   THE HELD GROUND -- the ground THE COMMANDER WALKS OUT takes its extractors on and the military's leash allows
+   (impai_mil.c, THE LEASH).
+   WHY A WALK OF comm_r AT MOST: a commander out at an extractor THE COMMANDER WALKS OUT sent it to, with no feature
+   round it, took the nearest one inside comm_r of the anchor, across the base: on Full Moon ac-1 seat 3 at GameTime
+   15 922, standing 1 754 px from the anchor, it walked 1 573 px back for an 88-metal wreck, and the Full Moon
+   RUSH commanders' mean reclaim walk rose from 231 to 676 px, every walk past 1 024 px one of these -- four of
+   1 509-1 736 px, for 50-88 metal, each from 1 750-1 940 px out (MEASURED
+   2026-11-24, runs/engine-e4c against engine-pic2, e5meas.py). The best builder's time is worth more at the
+   extractors than a rock is: past comm_r of the commander nothing is worth the walk, and the ladder's lower rungs
+   take it.
+   WHY: a commander out at its far extractors was sent back inside comm_r for a feature, past the ones round it: on
+   Painted Desert ca-1 seat 4 at GameTime 10 618, building at cell (505, 373), 1 475 px from the anchor, the seven
+   nearest features (274-588 px) all lay past comm_r and it walked 859 px to a 100-metal rock (MEASURED 2026-11-24,
+   runs/engine-eco3, think.py state brain.fmem). WHY NEAR THE COMMANDER: with the whole held ground in reach the
+   commander at the base walked up to 1 432 px out to a feature past comm_r with none nearer, and its mean reclaim
+   walk on Full Moon rose from 231 to 569 px (MEASURED 2026-11-24, runs/engine-e4a, e5meas.py): past comm_r the
+   reach is for the features round a commander already out there. */
+static int cmd_reclaim_reach(IMPAI_DEC* d, const IMPAI_UNITREF* b, const int32_t apos[3], int32_t x, int32_t z)
+{
+    const uint32_t comm_r = d->in->plan->comm_r, r = impai_dist_px(apos, x, z), walk = impai_dist_px(b->pos, x, z);
+    if (r <= comm_r) return walk <= comm_r;
+    return r <= (uint32_t)FAR_PATCH_K * comm_r && walk <= IMPAI_CMD_RECLAIM_NEAR && patch_held(d, x, z);
+}
+
 /* THE RECLAIM for builder b (impai_econ.c, THE LADDER, says when it is asked): first a look round b (THE FEATURE
-   MEMORY), then of the remembered features whose centre lies within IMPAI_HARVEST_R of b, the one that pays b the
-   most metal a tick, if that is more than `min_rate`. THE REACH is the score's: a far field pays by its metal over
+   MEMORY), then of the remembered features whose centre lies within IMPAI_HARVEST_R of b and that are WORTHWHILE
+   -- pay b more than `min_rate` metal a tick by the score below --, THE NEAREST to b, ties to the higher score
+   (the owner's rule: distance first, value second). THE REACH is the score's: a far field pays by its metal over
    the walk, and a walk past job_timeout takes none (below); IMPAI_HARVEST_R holds the candidates to the ground a
-   walk inside job_timeout could cover at the speeds of TA's builders, 2700 ticks at under a px a tick. A wreck is a feature like any other: a unit's corpse is
+   walk inside job_timeout could cover at the speeds of TA's builders, 2700 ticks at under a px a tick. WHY NEAREST
+   AND NOT THE BEST SCORE: the score's confidence halves a feature out of sight for a game minute, so one lit
+   across the base outscored the unlit ones round the builder, and a richer one outscored a nearer one, and the
+   commander walked past the features round it (THE COMMANDER'S RECLAIM REACH has the game); the nearest's walk is
+   the builder's time back soonest. A wreck is a feature like any other: a unit's corpse is
    spawned on the feature grid (0x423C50, engine/map.md) and the handler reclaims it as any reclaimable feature.
    Each is passed over when the claims cover its footprint (another builder's reclaim, a site), when it holds the
    builder's own unreachable record or that record is live and it lies beyond the builder's reach (impai_brain.c,
    THE FAR RECORD), when the seat sees ground threat at its centre or on the straight way there (THE ROUTE), and
-   for the commander when its centre lies beyond comm_r of the anchor, where its assist ends too, or where THE
+   for the commander when its centre lies beyond THE COMMANDER'S RECLAIM REACH, or where THE
    COMMANDER'S SAFE DISTANCE refuses it, and for every other builder when its centre lies on ground the seat does
    not hold (patch_held, THE HELD GROUND: the rule the extractors' patches keep, since the wrecks the army's look
    finds lie where the armies fought, the contested band that rule exists for; the commander keeps comm_r, as its
@@ -2916,7 +3329,7 @@ int impai_reclaim_arrived(IMPAI_DEC* d, const IMPAI_UNITREF* b, const WQ_FEAT* f
    ordered rose from 533 to 1 146 and the builders lost on them from 7 to 20, 52 % of the reclaims paid against 71 %
    (MEASURED 2026-11-15). The decay prices the unknown: a rich
    feature long out of the seat's sight loses to a poorer one it sees.
-   In score order, ties to the lower anchor cell, each is tested for THE ROUTE and the first IMPAI_RECLAIM_TRIES
+   Nearest first, ties to the higher score and then the lower anchor cell, each is tested for THE ROUTE and the first IMPAI_RECLAIM_TRIES
    clear of it for b's reach (builder_near_side, the feature's larger side), and the first that passes is taken: a feature shown now is
    ordered to be reclaimed (reclaim_order); a belief is walked to (resolver mode 2 at its centre, the job
    RECLAIM_GO), since only the draw may say whether it is still there, and once the draw shows it the job's
@@ -2925,11 +3338,20 @@ int impai_reclaim_arrived(IMPAI_DEC* d, const IMPAI_UNITREF* b, const WQ_FEAT* f
    holds (impai_brain.c, the census).
    BOUND, a decision: IMPAI_RECLAIM_SCANS builders searched, each with one look (above) however often the ladder
    asks for it, each asking the claims test of at most IMPAI_FEATS features (IMPAI_CLAIM_MAX overlaps each), then
-   in score order a route for each candidate taken off the list (impai_route_threat: within IMPAI_HARVEST_R of the
+   nearest first a route for each candidate taken off the list (impai_route_threat: within IMPAI_HARVEST_R of the
    builder, at most 66 samples), IMPAI_FEATS at most, and a reach test of builder_near's bound for each of the first
    IMPAI_RECLAIM_TRIES whose route is clear -- a threatened route uses no try, so a far field behind known threat
    never hides a clear feature nearer; the ladder asks at most twice a builder. Never per
-   tick: only inside a decision. */
+   tick: only inside a decision.
+   NO RECLAIM ON A FULL STORE: with the metal or the energy store at IMPAI_STORE_FULL of its maximum or more no
+   builder reclaims, and the ladder's lower rungs -- energy, makers, the assist -- or THE COMMANDER WALKS OUT's
+   extractors take it instead. A store that full spends nothing a feature would add to: a rock's metal goes to a
+   store that is already paying every want, a tree's energy to one the economy pass is about to cap
+   (0x401AFE..0x401B27), and the builder's time is the scarce thing. A reclaim job already under way ends at the
+   first decision that finds the store full (impai_brain.c, THE RECLAIM'S CHECK, FULL). MEASURED 2026-11-24, the owner's game
+   (runs/engine-rush-prod1, Painted Desert ca-1, seat 4): the RUSH commander reclaimed from GameTime 4 874 to
+   8 384 with energy at 1 100 of 1 100 from 5 700 and metal rising to 1 100 of 1 100, its third extractor at
+   8 853. */
 int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
 {
     const IMPAI_BRAIN_IN* in = d->in;
@@ -2940,7 +3362,7 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
     const int32_t bx = b->pos[0] >> 16, bz = b->pos[2] >> 16;
     SweepBuilder sb;
     int k, tries;
-    if (d->roots >= d->root_cap || !(d->m_room > 0.0f)) return 0;
+    if (d->roots >= d->root_cap || !(d->m_room > 0.0f) || impai_store_full(d) || store_pays(d)) return 0;
     if (b->slot != d->rslot && d->reclaim_scans >= IMPAI_RECLAIM_SCANS) return 0;
     if (reclaim_act(d, b) <= 0 || !tasim_sweep_builder(d->q, b->slot, &sb)) return 0;
     if (b->slot != d->rslot) {
@@ -2957,13 +3379,14 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
         fmem_target(d, e, &t);
         if (!sweep_inside(bx, bz, IMPAI_HARVEST_R, t.cx, t.cz)) continue;
         if (impai_claimed(d, &r) || impai_far_feat(d, b, &r, t.cx, t.cz) || threatened(d, t.cx, t.cz)) continue;
-        if (commander && (impai_dist_px(apos, t.cx, t.cz) > in->plan->comm_r || cmd_refused(d, b, t.cx, t.cz))) continue;
+        if (commander && (!cmd_reclaim_reach(d, b, apos, t.cx, t.cz) || cmd_refused(d, b, t.cx, t.cz))) continue;
         if (!commander && !patch_held(d, t.cx, t.cz)) continue;
         ticks = tasim_sweep_ticks(sb.speed, sb.reach, sb.x, sb.z, t.cx, t.cz, t.energy, t.metal);
         if (!(ticks > 0.0) || ticks > (double)in->plan->job_timeout) continue;
         conf = e->lit == d->now ? 1.0
              : (double)IMPAI_RECLAIM_DECAY / ((double)IMPAI_RECLAIM_DECAY + (double)(d->now - e->lit));
         d->rscore[k] = (double)(t.metal < d->m_room ? t.metal : d->m_room) * conf / ticks;
+        d->rdist[k] = impai_dist_px(b->pos, t.cx, t.cz);
     }
     for (tries = 0; tries < IMPAI_RECLAIM_TRIES;) {
         const IMPAI_FMEM* e;
@@ -2971,12 +3394,14 @@ int impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate)
         IMPAI_RECT r;
         int best = -1;
         for (k = 0; k < st->nfmem; k++)
-            if (d->rscore[k] > 0.0 && (best < 0 || d->rscore[k] > d->rscore[best] ||
-                                       (d->rscore[k] == d->rscore[best] &&
-                                        st->fmem[k].az * d->m.w + st->fmem[k].ax <
-                                        st->fmem[best].az * d->m.w + st->fmem[best].ax)))
+            if (d->rscore[k] > min_rate &&
+                (best < 0 || d->rdist[k] < d->rdist[best] ||
+                 (d->rdist[k] == d->rdist[best] &&
+                  (d->rscore[k] > d->rscore[best] ||
+                   (d->rscore[k] == d->rscore[best] &&
+                    st->fmem[k].az * d->m.w + st->fmem[k].ax < st->fmem[best].az * d->m.w + st->fmem[best].ax)))))
                 best = k;
-        if (best < 0 || !(d->rscore[best] > min_rate)) return 0;
+        if (best < 0) return 0;
         e = &st->fmem[best];
         d->rscore[best] = -1.0;
         fmem_target(d, e, &t);

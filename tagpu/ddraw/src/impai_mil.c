@@ -28,7 +28,6 @@ SIM_FEATURE(impai_mil_decide, SIM_PUPPET_OWNER, "impai-fight stock-impai-fight i
 #define SPREAD_PX    64         /* members travel to a 5 x 5 grid of points this far apart                  */
 #define HEAD_NEAR_PX 128        /* a member already moving within this of its point gets no new order       */
 #define SAFE_TICKS   300        /* the commander is the military's this long after a move to safety         */
-#define RAID_MIN     3          /* a raid squad's least members [hand-written: the bar's to move]           */
 #define RAID_MAX     6
 #define SCOUT_LEGS   3
 #define TARGETS      32         /* the seen enemies of a contact a fighting squad chooses among             */
@@ -69,6 +68,7 @@ typedef struct MENEMY {         /* an enemy row of the seat's column            
                                    (base_threats)                                                          */
     uint8_t  under;             /* 1 under the sea as far as the seat knows: held by its sonar alone, or of a type
                                    the fight content holds submerged (IMPAI_FT_SUBMERGED); THE DRY HUNT        */
+    uint8_t  raid;              /* 1 when it raids an outlying structure (base_threats, THE OUTLYING DEFENCE) */
     int16_t  cnext, next;       /* the next enemy of its 256-px cell; of its contact                        */
 } MENEMY;
 
@@ -81,6 +81,9 @@ typedef struct MCONTACT {
     uint16_t n;
     int16_t  first;
     uint8_t  threat;            /* it threatens the base                                                    */
+    uint8_t  raid;              /* it raids an outlying structure (THE OUTLYING DEFENCE)                    */
+    int32_t  rx, rz;            /* a raid's: its raiding member nearest the anchor, px                      */
+    uint32_t raid_anchor;       /* that member's distance from the anchor                                   */
 } MCONTACT;
 
 typedef struct MSQ {            /* a squad's figures in this decision                                       */
@@ -90,6 +93,7 @@ typedef struct MSQ {            /* a squad's figures in this decision           
     float    value;
     int      contact;           /* the contact it fights, -1 none                                           */
     uint8_t  held;              /* 1 for a DEFEND THE RETREAT HOME held this decision: it travels home       */
+    uint8_t  trade;             /* 1 for a RAID under THE RAID'S TRADE: its fight's focus is the economy's    */
 } MSQ;
 
 typedef struct ETYPE { uint16_t type, n; float value; } ETYPE;
@@ -133,6 +137,7 @@ typedef struct MDEC {
     uint32_t            com_hp_max;
     OWNS                own[IMPAI_STRUCT_MAX];
     int                 nown, own_mex;
+    uint16_t            mex_type;           /* the seat's first finished extractor's type, 0 none (THE RAID'S ESTIMATE) */
     MTOWER              tower[IMPAI_STRUCT_MAX];    /* the finished own structures with a weapon the fight content
                                                        holds                                                  */
     int                 ntower;
@@ -192,19 +197,28 @@ typedef struct MDEC {
     float               own_sv;             /* of it, its structures' (THE BASE'S FLOOR)                      */
     float               raid_held;          /* THE LEAD's raid memory as this decision read it (lead): THE
                                                LEAD'S HOME FLOOR                                               */
+    int                 graves_on;          /* THE RAID'S GRAVES close places this decision (graves_hold)     */
+    /* THE RAID'S WAY (way_field): the decision's one field, from cell way_src for type way_type, -1 none */
+    uint32_t*           way_cost;
+    int16_t*            way_from;
+    int16_t*            way_heap;
+    int16_t*            way_pos;
+    int                 way_src;
+    unsigned            way_type;
 } MDEC;
 
 #define ALIGN16(n)  (((n) + 15u) & ~(size_t)15u)
 #define GRID_CELLS  ((size_t)IMPAI_GRID_MAX * IMPAI_GRID_MAX)
 #define GRID_BYTES  (2 * ALIGN16(GRID_CELLS * sizeof(int16_t)) + 2 * ALIGN16(GRID_CELLS) + \
                      ALIGN16(IMPAI_ENEMY_MAX * sizeof(int16_t)))
+#define WAY_BYTES   (ALIGN16(GRID_CELLS * sizeof(uint32_t)) + 3 * ALIGN16(GRID_CELLS * sizeof(int16_t)))
 #define MAPS_BYTES  (IMPAI_THREATS * ALIGN16(GRID_CELLS * sizeof(uint32_t)) + ALIGN16(GRID_CELLS * sizeof(int32_t)) + \
                      ALIGN16(GRID_CELLS * sizeof(uint16_t)) + \
                      ALIGN16((IMPAI_GRID_MAX + 1) * (size_t)IMPAI_GRID_MAX * sizeof(int32_t)))
-_Static_assert(ALIGN16(sizeof(MDEC)) + GRID_BYTES + MAPS_BYTES <= IMPAI_MIL_SCRATCH_MAX,
+_Static_assert(ALIGN16(sizeof(MDEC)) + GRID_BYTES + WAY_BYTES + MAPS_BYTES <= IMPAI_MIL_SCRATCH_MAX,
                "a military decision's scratch fits IMPAI_MIL_SCRATCH_MAX");
 
-size_t impai_mil_scratch_bytes(void) { return ALIGN16(sizeof(MDEC)) + GRID_BYTES + MAPS_BYTES; }
+size_t impai_mil_scratch_bytes(void) { return ALIGN16(sizeof(MDEC)) + GRID_BYTES + WAY_BYTES + MAPS_BYTES; }
 
 int impai_mil_due(unsigned gametime, unsigned seat, unsigned look)
 {
@@ -229,6 +243,11 @@ static MDEC* carve(const IMPAI_MIL_IN* in)
     d->ownnear = p; p += ALIGN16(GRID_CELLS);
     d->ownidx = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
     d->cells = (int16_t*)p; p += ALIGN16(IMPAI_ENEMY_MAX * sizeof(int16_t));
+    d->way_cost = (uint32_t*)p; p += ALIGN16(GRID_CELLS * sizeof(uint32_t));
+    d->way_from = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
+    d->way_heap = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
+    d->way_pos = (int16_t*)p; p += ALIGN16(GRID_CELLS * sizeof(int16_t));
+    d->way_src = -1;
     for (k = 0; k < IMPAI_THREATS; k++) {
         d->maps.threat[k] = (uint32_t*)p;
         p += ALIGN16(GRID_CELLS * sizeof(uint32_t));
@@ -595,6 +614,19 @@ static void sweep_centre(const MDEC* d, int c, int32_t* x, int32_t* z)
     *z = (int32_t)(((int64_t)(c / IMPAI_SWEEP_SIDE) * 2 + 1) * d->mh / (2 * IMPAI_SWEEP_SIDE));
 }
 
+#define SCOUT_EDGE 0x80         /* IMPAI_SQUAD.flags of a land or sea scout on THE BASE'S EDGE                */
+
+static int edge_leg(const IMPAI_SQUAD* q)
+{
+    return q->task == IMPAI_SQ_SCOUT && q->layer != TASIM_LAYER_AIR && q->flags == SCOUT_EDGE;
+}
+
+/* the leg of edge scout squad q ends: its goal's cell is looked at as far as the seat can look (THE BASE'S EDGE) */
+static void edge_stamp(MDEC* d, const IMPAI_SQUAD* q)
+{
+    d->st->swept[sweep_cell(d, q->tx * 32 + 16, q->tz * 32 + 16)] = sweep_stamp(d);
+}
+
 /* a type's maxvelocity: from an army unit of the type already listed, else its def */
 static int32_t type_speed(MDEC* d, unsigned type)
 {
@@ -648,7 +680,7 @@ static void census(MDEC* d)
                 w->hp_frac = hp_frac_of(u.hp, u.hp_max);
                 w->value = t->value;
             }
-            if (t->cat == IMPAI_C_MEX) d->own_mex++;
+            if (t->cat == IMPAI_C_MEX && !d->own_mex++) d->mex_type = u.type;
             if (t->cat == IMPAI_C_FACTORY && t->tech > d->tech) d->tech = t->tech;
             if (t->cat == IMPAI_C_FACTORY && d->nyard < YARDS_MAX) {
                 /* the footprint from the type's cells, held to 0..64 a side as data: fx x 8 px each way */
@@ -727,8 +759,67 @@ static void census(MDEC* d)
     }
 }
 
+/* THE RAID'S GRAVES (the owner's P2: the core's defenders too many, the raids harry the extractors round it): a RAID
+   squad that holds fewer members than at the last decision lost them where it stood then -- only death takes a
+   member from a RAID squad, whose other ends free it whole (merge) -- and that block is a grave, stamped now over
+   the oldest. Under a plan with raid_graves, for IMPAI_RAID_GRAVE_T ticks a place within IMPAI_RAID_GRAVE_PX of a
+   grave is defended as far as the seat knows (raid_closed): no raid takes a target there (raid_pick), one going
+   for such a target short of its push takes the next (raid_step), and THE DIVE passes it while another target is
+   let (raid_dive). After that the place is a target again, so the defence is tested again at the price of one
+   pack.
+   WHY THE SEAT'S OWN LOSSES: the picture holds an armed mobile only while it is seen, and a raid sees its target's
+   defenders only once it stands among them, so THE RAID'S ESTIMATE lets every raid go to the enemy's core, where
+   the home squad stands. MEASURED 2026-11-29 (the coarse simulator, 128 games, and 12 engine games,
+   runs/engine-long3; GameTime 9 000-18 000, a seat a game, .data/impai/early/r1-tools/zones.py): within 700 px of
+   the enemy's start 5.1-6.3 raiders die for 2.0-2.5 extractors (engine 5.0-5.2 for 2.3-3.5), 700-1 400 px from it
+   0.9-1.2 for 2.2-2.4 (0.8-1.4 for 2.2-2.5), farther 0.1-0.2 for 1.4-1.5 (none for 0.8-1.1).
+   THE GRAVES' ELSEWHERE (graves_hold): the graves turn the raids from the enemy's core to the extractors round it,
+   so they close a place only while the seat knows of such ground. While the rush is on no grave closes anything
+   (the owner's P1: very early the raids go for the core), and past it the graves close places only while the
+   seat's picture held, within the last IMPAI_RAID_GRAVE_T ticks, an enemy economy structure outside every live
+   grave (IMPAI_MIL.else_t). WHY: an enemy that holds only its core has every extractor inside one grave's circle,
+   and the raids the grave turns away go to ASSUMED EXTRACTORS on patches that enemy never took, while its core
+   rebuilds unraided. MEASURED 2026-11-30 (the coarse simulator; .data/impai/early/f1-tools/where.py, wins.py):
+   on Full Moon, RUSH against RUSH, the brain with the graves alone against the same brain without them, 96
+   games, from GameTime 6 000 to 9 000 the raids stood 4-14 % of their time at a point that held an enemy
+   extractor against 26-44 %, and the games went 31 : 54; with this rule 43 : 42. On four maps this rule against
+   the graves alone plays ECONOMY against ECONOMY 74 : 75 over 256 games, 8 of 128 seed pairs differing at 30 000, and
+   RUSH against ECONOMY wins 57 : 32 where the graves alone win 47 : 33 and no graves 46 : 39.
+   BOUND: IMPAI_RAID_GRAVES entries a stamp and a test; the picture's enemies once a decision (graves_hold). */
+static void grave_stamp(MDEC* d, int s)
+{
+    IMPAI_RAIDGRAVE* g = &d->st->grave[0];
+    int k;
+    for (k = 1; k < IMPAI_RAID_GRAVES; k++) {
+        const IMPAI_RAIDGRAVE* e = &d->st->grave[k];
+        if ((e->t > d->now ? 0 : e->t) < (g->t > d->now ? 0 : g->t)) g = &d->st->grave[k];
+    }
+    g->bx = d->st->raid_bx[s];
+    g->bz = d->st->raid_bz[s];
+    g->t = d->now ? d->now : 1;
+}
+
+/* 1 when (x, z) lies within IMPAI_RAID_GRAVE_PX of one of THE RAID'S GRAVES younger than IMPAI_RAID_GRAVE_T */
+static int grave_near(const MDEC* d, int32_t x, int32_t z)
+{
+    int k;
+    for (k = 0; k < IMPAI_RAID_GRAVES; k++) {
+        const IMPAI_RAIDGRAVE* g = &d->st->grave[k];
+        if (g->t && g->t <= d->now && d->now - g->t < IMPAI_RAID_GRAVE_T &&
+            dist(g->bx * 32 + 16, g->bz * 32 + 16, x, z) <= IMPAI_RAID_GRAVE_PX)
+            return 1;
+    }
+    return 0;
+}
+
+/* 1 when THE RAID'S GRAVES close places this decision (graves_hold) and (x, z) lies near one (grave_near) */
+static int raid_closed(const MDEC* d, int32_t x, int32_t z)
+{
+    return d->graves_on && grave_near(d, x, z);
+}
+
 /* each squad's members, value, centroid, range and speed; an army unit with no squad joins its layer's FORM
-   squad; a squad with no member is free */
+   squad; a squad with no member is free; a RAID squad that lost a member stamps its grave (THE RAID'S GRAVES) */
 static void squads(MDEC* d)
 {
     int k;
@@ -754,7 +845,10 @@ static void squads(MDEC* d)
         MSQ* s = &d->sq[k];
         IMPAI_SQUAD* q = &d->st->sq[k];
         s->contact = -1;
+        s->trade = 0;
         if (q->task == IMPAI_SQ_FREE) continue;
+        if (q->task == IMPAI_SQ_RAID && s->n < q->n) grave_stamp(d, k);
+        if (!s->n && edge_leg(q)) edge_stamp(d, q);     /* THE BASE'S EDGE: the scout died on this leg */
         if (!s->n) {
             memset(q, 0, sizeof *q);
             q->target = (uint16_t)WQ_NONE;
@@ -764,6 +858,8 @@ static void squads(MDEC* d)
         s->z = (int32_t)(s->sz / s->n);
         q->n = (uint8_t)(s->n < 255 ? s->n : 255);
         q->value = s->value;
+        d->st->raid_bx[k] = (int16_t)(s->x >> 5);
+        d->st->raid_bz[k] = (int16_t)(s->z >> 5);
     }
 }
 
@@ -1823,10 +1919,20 @@ static void base_threats(MDEC* d)
             uint32_t da;
             int base;
             m->threat = (uint8_t)threat_member(d, m, st, nst);
+            m->raid = 0;
             if (press_member(d, m, st, nst, &base)) {
                 const uint32_t pa = dist(m->x, m->z, d->ax, d->az);
                 P += m->value;
                 if (!base) Pout += m->value;
+                if (!base && nearer_anchor(d, m, pa, st, nst)) {
+                    m->raid = 1;
+                    if (!c->raid || pa < c->raid_anchor) {
+                        c->raid_anchor = pa;
+                        c->rx = m->x;
+                        c->rz = m->z;
+                    }
+                    c->raid = 1;
+                }
                 if (!pm || pa < pda) {
                     pm = m;
                     pda = pa;
@@ -1924,8 +2030,15 @@ static int predict(MDEC* d, const SIDEIN* a, const SIDEIN* b, int32_t gap_px, in
         return -1;
     d->predictions++;
     d->out->predictions++;
-    if (impai_fight_side(d->in->fc, a->e, a->n, ca, &sa) < 0 || impai_fight_side(d->in->fc, b->e, b->n, cb, &sb) < 0 ||
-        impai_fight_predict(d->in->fc, d->in->fit, &sa, &sb, gap_px, &d->fw, &r) < 0) {
+    if (impai_fight_side(d->in->fc, a->e, a->n, ca, &sa) < 0 || impai_fight_side(d->in->fc, b->e, b->n, cb, &sb) < 0) {
+        d->out->refused_predictions++;
+        return -1;
+    }
+    /* each side one block (impai_fight.h, THE BLOCK): the sides here are counts with no positions. RESIDUAL: a
+       squad strung out along its route is deeper than its block, and the prediction rates it above what it is */
+    impai_fight_side_block(d->in->fc, &sa);
+    impai_fight_side_block(d->in->fc, &sb);
+    if (impai_fight_predict(d->in->fc, d->in->fit, &sa, &sb, gap_px, &d->fw, &r) < 0) {
         d->out->refused_predictions++;
         return -1;
     }
@@ -2743,6 +2856,18 @@ static float wave_members(const MDEC* d, int s, uint8_t* go)
     for (k = 0; k < d->narmy; k++)
         if (d->army[k].sq == s && in_anchor_box(d, d->army[k].x, d->army[k].z)) in_box += d->army[k].value;
     if (d->st->lead) keep = d->raid_held - (d->home_v - in_box);
+    /* THE WAVE'S HOME GUARD: out of the lead a land wave leaves the home worth the plan's prod_home median land
+       units -- THE HOME RESERVE's number, here in value --, by the lead's floor's rule: of the FORM squad's
+       members in the anchor box, what the home (home_v) lacks of it besides them. A style with no reserve keeps
+       nothing. The members that go must still be worth the wave's base size (form_attack), so a wave leaves
+       later by what it leaves behind. WHY: a wave that takes the whole FORM squad takes the reserve with it, and
+       the other seat's raids of one or two meet an empty home until the plant's next unit. MEASURED 2026-11-29,
+       coarse simulator, the guard against none, both seats one style (128 games a style): RUSH's army alive at
+       27 000 11 against 8.7 and its metal income 8.5 against 6.8, wins 34 : 32 (RUSH) and 40 : 36 (ECONOMY); a
+       guard of 5 won 29 : 32 and 34 : 39. With THE HOME RESERVE past the rush and THE OPERATIONS ARE THE EYES
+       (256 games a style): wins 85 : 61 and 78 : 66, RUSH's army alive at 27 000 12 against 8.9. */
+    else if (d->st->sq[s].layer == TASIM_LAYER_LAND)
+        keep = (float)d->plan->prod_home * d->v[TASIM_LAYER_LAND] - (d->home_v - in_box);
     floor_on = keep > 0.0f;
     for (k = 0; k < d->narmy; k++) {
         const MUNIT* u = &d->army[k];
@@ -2834,6 +2959,43 @@ static void side_goal(const MDEC* d, MWEIGH* w, SIDEIN* b, int32_t tx, int32_t t
                    dist(e->x, e->z, goal_point(tx), goal_point(tz)) <= GOAL_SIDE_PX)
             side_add(b, t, 65535);
     }
+    /* THE COMMANDER AT THE GOAL: a foe's commander the seat has seen (IMPAI_MIL.foe) and does not see now is taken
+       to stand where it was last seen, and joins the side when that block lies within GOAL_SIDE_PX of the goal, at
+       its row's type while the row still names a commander and at the content's commander of most value
+       otherwise. A commander seen now is an enemy row above and is not added twice. WHY: the goal is the enemy's
+       plant or its commander's last block, and the commander stands within 1 000 px of its start 83-91 % of the
+       time, so a wave weighed against the structures alone meets the commander there: 74-82 % of the ATTACK
+       stints of a seat under 2.5 times the enemy's army value end in a retreat, 57-60 % of those within 800 px
+       of the commander, and 46-49 % of what a wave loses on the enemy's side falls there (MEASURED 2026-11-30,
+       coarse simulator, 128 games; the 12 engine games of runs/engine-long4: 73-88 %, 77-82 %, 49 %). With the
+       commander weighed the wave leaves when it is predicted to beat it too, later and larger. MEASURED
+       2026-11-30, coarse simulator, this rule against none, both seats one style, 256 games a style: a wave of
+       14.5 units against 12.6, what it loses on the enemy's side per value it kills there 0.39 against 0.44;
+       ECONOMY's army value alive at 27 000 1 977 against 1 817 and at 36 000 3 540 against 2 707 in the games
+       still open, its metal income there 30.7 against 25.8, wins 70 : 79; RUSH's wave 13.5 against 12.1, 0.35
+       against 0.45, its army value at 27 000 1 624 against 1 519, incomes level, wins 75 : 65. NO CHEATING: the memory is written
+       from the seat's own line of sight (picture). RESIDUAL: a commander that walked off unseen is weighed at
+       its last block until it is seen elsewhere, so a wave can wait for a commander that is not there; one never
+       seen is not weighed. BOUND: WQ_SEATS foes, each the enemy rows once and at most the content's nti types;
+       the row is read below nrows and its type below nti. */
+    for (k = 0; k < WQ_SEATS; k++) {
+        const IMPAI_VIEW* v = d->in->view;
+        const IMPAI_FOE* f = &d->st->foe[k];
+        unsigned t, i;
+        int j;
+        if (f->slot == WQ_NONE || !f->slot || !v || k == (int)v->seat || ((v->allies >> k) & 1u) ||
+            f->slot >= v->nrows || d->now < f->t ||
+            dist(f->bx * 32 + 16, f->bz * 32 + 16, goal_point(tx), goal_point(tz)) > GOAL_SIDE_PX)
+            continue;
+        for (j = 0; j < d->nen && !(d->en[j].slot == f->slot && d->en[j].now); j++) {}
+        if (j < d->nen) continue;
+        t = v->rows[f->slot].seat[v->seat].type;
+        if (!(t < d->in->nti && d->in->ti[t].cat == IMPAI_C_COMMANDER))
+            for (t = 0, i = 1; i < d->in->nti; i++)
+                if (d->in->ti[i].cat == IMPAI_C_COMMANDER && (!t || value_of(&d->in->ti[i]) > value_of(&d->in->ti[t])))
+                    t = i;
+        if (t && fc_type(d, t) && d->in->fc->t[t].hp) side_add(b, (uint16_t)t, 65535);
+    }
 }
 
 static void form_attack(MDEC* d, int s, MWEIGH* w)
@@ -2888,78 +3050,911 @@ static int mil_maps(MDEC* d)
     return d->maps_built > 0;
 }
 
-/* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of the
-   fastest type of a land FORM squad but its scouts, at least RAID_MIN, go for the seen or remembered enemy
-   extractor or energy building of least threat on its cell of the ground threat map (ties to the nearer, then the
-   lower slot) that the first listed unit of the type reaches (unit_reaches) */
+/* THE RUSH'S RAIDS (the RUSH style, impai.h THE PLAN), while GameTime is below the plan's rush_t (rush_on), and THE
+   PRODS past it (prods_on): together the raid rules (raid_rules), the owner's R1-R6 and P1-P3 (2026-11-24).
+   - THE PACK (R1): a raid takes prod_min..prod_max of the land FORM squad's raiders and armed scouts, one pack of the
+     types THE RUSH buys (impai_econ.c), moving at its slowest member's pace -- never more;
+   - THE RAID'S TARGET (raid_pick): an enemy extractor -- seen, remembered or assumed (THE ASSUMED EXTRACTORS) --
+     before an energy building or a geothermal, before a maker (R4: the economy, extractors first); among those the
+     nearest the enemy base's estimate first (P1: the core, where the extractors certainly are), ties to the nearer
+     the raid; and only one THE RAID'S ESTIMATE lets the pack take (R6). So where the core's defence is beyond the
+     estimate the raid takes the outlying extractors round the base (P2), and a patch whose rebuild is due is assumed
+     again and raided again (P3, IMPAI_REBUILD_T);
+   - a target lies at least RUSH_COM_KEEP_PX from every enemy commander the seat's picture holds -- the raiders kill
+     what cannot fight back and leave the commander, whose gun and D-gun end a raid of light units;
+   - a target lies more than IMPAI_RAID_GRAVE_PX from every place the seat lost a raider at within
+     IMPAI_RAID_GRAVE_T ticks while the graves close places (THE RAID'S GRAVES, THE GRAVES' ELSEWHERE,
+     raid_closed), which counts as refused, so with every target closed the pack waits in FORM as it does with
+     every target refused by the estimate;
+   - TWO DIRECTIONS: the second raid squad's target lies at least RUSH_SPLIT_PX from the first's while one such
+     target is known, so the defence answers two places at once;
+   - THE FLANK: with no target known at all, the raid goes to THE FLANK POINT, the enemy base's estimate moved
+     RUSH_FLANK_PX across the line from the anchor -- the side away from the other raid's point --, past the
+     extractors round the base, which it then sees. With targets known and every one refused by the estimate no raid
+     goes: the pack waits in FORM for the picture to change;
+   - THE HELD TARGET and THE DIVE (raid_step, R2-R4): a raid is never predicted against what it meets. It keeps its
+     target while the estimate holds it -- re-tested each decision until the raid stands within its range plus
+     RAID_PUSH_PX of the target, where it pushes through untested (R2) -- and takes another only when the estimate
+     turns against it (THE CHAIN), going back to FORM with none. Enemies that are not the target's defence are passed,
+     not fought (R3): it fights a contact only where the contact holds the enemy's economy, its focus the economy
+     (THE RAID'S TRADE). One caught short of the push by an armed enemy mobile dives for the nearest enemy resource
+     building and holds it, the estimate untested (R4): it never retreats piecemeal;
+   - THE CHAIN: a raid whose target is gone or whose point is reached with none takes the next target from where it
+     stands (raid_next). Each target is one become, which starts the task's lifetime again, so a chain ends at its
+     lifetime or with nothing left to take.
+   Past rush_t the raid is THE PRODS' when the plan has them (prod_min), else ECONOMY's: no scouts, no keep, one target
+   of least threat, home after it, predicted against what it meets.
+   THE PRODS (the plan's prod_min, prod_max; RUSH's row): past the rush -- from the start in a style with no rush_t
+   -- raids keep going all game under the rules above, so the enemy's defences are tested again as they grow. THE
+   PRODS' STOCK (impai_econ.c) keeps the raiders coming. */
+#define RUSH_COM_KEEP_PX 768        /* [hand-written: the early judge's to move] */
+#define RUSH_SPLIT_PX    1024
+#define RUSH_FLANK_PX    768
+
+static int rush_on(const MDEC* d) { return d->plan->rush_t && d->now < d->plan->rush_t; }
+static int prods_on(const MDEC* d) { return d->plan->prod_min && !rush_on(d); }
+/* the rush's raid rules hold: under THE RUSH'S RAIDS or THE PRODS */
+static int raid_rules(const MDEC* d) { return rush_on(d) || prods_on(d); }
+
+/* 1 when (x, z) lies within `keep` px of an enemy commander the seat's picture holds */
+static int near_foe_commander(const MDEC* d, int32_t x, int32_t z, uint32_t keep)
+{
+    int k;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* e = &d->en[k];
+        if (e->mobile && e->type != WQ_NONE && e->type < d->in->nti &&
+            d->in->ti[e->type].cat == IMPAI_C_COMMANDER && dist(e->x, e->z, x, z) <= keep)
+            return 1;
+    }
+    return 0;
+}
+
+/* the point of a RAID squad other than s into (*ox, *oz): 1, or 0 with none */
+static int other_raid(const MDEC* d, int s, int32_t* ox, int32_t* oz)
+{
+    int k;
+    for (k = 0; k < IMPAI_SQUADS; k++)
+        if (k != s && d->st->sq[k].task == IMPAI_SQ_RAID) {
+            *ox = d->st->sq[k].tx * 32 + 16;
+            *oz = d->st->sq[k].tz * 32 + 16;
+            return 1;
+        }
+    return 0;
+}
+
+/* THE ASSUMED EXTRACTORS (the owner's M1 and M2, 2026-11-24): every metal patch the seat knows (the view's
+   published patches) on THE ENEMY'S GROUND holds an enemy extractor as far as the seat assumes, seen or not, unless
+   the picture holds an enemy structure on it -- a known extractor is the picture's own row -- or the seat saw it
+   free within the last IMPAI_REBUILD_T ticks. The raid reads them (THE RAID'S TARGET); nothing else does.
+   - THE ENEMY'S GROUND: a patch whose centre lies strictly nearer an enemy base point than any of the seat's. The
+     enemy's points: each identified enemy structure the picture holds, seen now or a ghost, and each start that can
+     hold an enemy's base (THE FOE'S STARTS) -- a seated one always, its enemy started there; at random starts
+     (seated 0) one only while the picture holds no enemy structure, or when it is the only such start. The seat's:
+     its finished structures (census) and the anchor. WHY: an extractor goes where its owner's builders come first,
+     and they work outward from the owner's start and structures, the owner's rule's own terms.
+   - THE SPOTS SEEN FREE (M2): at every decision a patch on the enemy's ground with no enemy structure on it, whose
+     centre block the seat sees now (block_lit), is stamped at now (IMPAI_MIL.spot_seen): nothing stands there, or
+     what stood there died under the seat's eyes -- the knowledge drops a structure's row when it sees it gone
+     (impai_know.c, A UNIT SEEN GONE) --, so "killed" and "seen empty" are one stamp. IMPAI_REBUILD_T ticks after
+     its last stamp the patch holds an assumed extractor again: rebuilt, a target again. A patch the enemy builds on
+     again while the seat looks holds the frame's row, a structure, and no assumption.
+   BOUND: the view's patches, at most IMPAI_CLUSTERS_HALF, each against the picture's enemies, the seat's structures
+   (IMPAI_STRUCT_MAX), the starts (STARTS) and the IMPAI_SPOTS_SEEN entries. RESIDUAL: a patch's centre block lit
+   while its far cells are dark is seen whole; ground is straight distance, blind to water and cliffs. */
+static void spot_centre(const SNAP_PATCH* p, int32_t* x, int32_t* z)
+{
+    *x = ((int32_t)p->x0 + p->x1 + 1) * 8;
+    *z = ((int32_t)p->z0 + p->z1 + 1) * 8;
+}
+
+/* 1 when the picture holds an identified enemy structure on patch p -- its block's centre within the patch's cells
+   grown by a block --, its enemy index into *e */
+static int spot_struct(const MDEC* d, const SNAP_PATCH* p, int* e)
+{
+    const int32_t x0 = p->x0 * 16 - 32, z0 = p->z0 * 16 - 32, x1 = (p->x1 + 1) * 16 + 32, z1 = (p->z1 + 1) * 16 + 32;
+    int k;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* m = &d->en[k];
+        if (m->mobile || m->type == WQ_NONE || m->x < x0 || m->x >= x1 || m->z < z0 || m->z >= z1) continue;
+        *e = k;
+        return 1;
+    }
+    return 0;
+}
+
+/* THE ENEMY'S GROUND at (x, z) px */
+static int enemy_ground(const MDEC* d, int32_t x, int32_t z)
+{
+    uint32_t own = dist(d->ax, d->az, x, z), foe = UINT32_MAX, y;
+    int k, structs = 0, random = 0;
+    for (k = 0; k < d->nown; k++)
+        if ((y = dist(d->own[k].x, d->own[k].z, x, z)) < own) own = y;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* m = &d->en[k];
+        if (m->mobile || m->type == WQ_NONE) continue;
+        structs = 1;
+        if ((y = dist(m->x, m->z, x, z)) < foe) foe = y;
+    }
+    for (k = 0; k < d->nstarts; k++) random += start_foe(d, k) && !d->starts[k].seated;
+    for (k = 0; k < d->nstarts; k++)
+        if (start_foe(d, k) && (d->starts[k].seated || !structs || random == 1) &&
+            (y = dist(d->starts[k].x, d->starts[k].z, x, z)) < foe)
+            foe = y;
+    return foe < own;
+}
+
+/* the view's patches: their count, bounded by the published half */
+static int spots_known(const MDEC* d)
+{
+    const IMPAI_VIEW* v = d->in->view;
+    if (!v || !v->clusters || v->nclusters < 1) return 0;
+    return v->nclusters < IMPAI_CLUSTERS_HALF ? v->nclusters : IMPAI_CLUSTERS_HALF;
+}
+
+/* 1 when the patch at block (bx, bz) was seen free within IMPAI_REBUILD_T ticks */
+static int spot_free(const MDEC* d, int32_t bx, int32_t bz)
+{
+    int j;
+    for (j = 0; j < IMPAI_SPOTS_SEEN; j++) {
+        const IMPAI_SPOTSEEN* e = &d->st->spot_seen[j];
+        if (e->t && e->t <= d->now && d->now - e->t < IMPAI_REBUILD_T && e->bx == bx && e->bz == bz) return 1;
+    }
+    return 0;
+}
+
+/* THE SPOTS SEEN FREE, stamped at the decision's start, after the picture */
+static void spots_seen(MDEC* d)
+{
+    const int n = spots_known(d);
+    int k, j, e;
+    for (k = 0; k < n; k++) {
+        const SNAP_PATCH* p = &d->in->view->clusters[k];
+        IMPAI_SPOTSEEN* slot = NULL;
+        int32_t x, z;
+        spot_centre(p, &x, &z);
+        if (!d->q->ops->block_lit(d->q, x >> 5, z >> 5) || spot_struct(d, p, &e) || !enemy_ground(d, x, z)) continue;
+        for (j = 0; j < IMPAI_SPOTS_SEEN; j++) {
+            IMPAI_SPOTSEEN* s = &d->st->spot_seen[j];
+            const uint32_t t = s->t > d->now ? 0 : s->t;
+            if (s->t && s->bx == x >> 5 && s->bz == z >> 5) {
+                slot = s;
+                break;
+            }
+            if (!slot || t < (slot->t > d->now ? 0 : slot->t)) slot = s;
+        }
+        slot->bx = (int16_t)(x >> 5);
+        slot->bz = (int16_t)(z >> 5);
+        slot->t = d->now ? d->now : 1;
+    }
+}
+
+/* 1 when patch p holds an ASSUMED EXTRACTOR, its centre into (*x, *z) */
+static int spot_assumed(const MDEC* d, const SNAP_PATCH* p, int32_t* x, int32_t* z)
+{
+    int e;
+    spot_centre(p, x, z);
+    return !spot_struct(d, p, &e) && !spot_free(d, *x >> 5, *z >> 5) && enemy_ground(d, *x, *z);
+}
+
+/* THE SPOT FOUND: a RAID going for an assumed extractor -- no target slot, its point a patch's centre block -- whose
+   patch the picture now holds an enemy extractor on takes that extractor as its target, so it stays for what it
+   came for (THE CHAIN takes the next only once that one is gone) rather than reading the patch as a point reached */
+static void spot_found(MDEC* d, int s)
+{
+    IMPAI_SQUAD* q = &d->st->sq[s];
+    const int n = spots_known(d);
+    int k, e;
+    for (k = 0; k < n; k++) {
+        const SNAP_PATCH* p = &d->in->view->clusters[k];
+        int32_t x, z;
+        spot_centre(p, &x, &z);
+        if (x >> 5 != q->tx || z >> 5 != q->tz) continue;
+        if (spot_struct(d, p, &e) && d->en[e].type < d->in->nti && d->in->ti[d->en[e].type].cat == IMPAI_C_MEX)
+            q->target = d->en[e].slot;
+        return;
+    }
+}
+
+/* a raid's target: its point, px, its unit slot, WQ_NONE for an assumed extractor, and its type, WQ_NONE unknown */
+typedef struct RTARGET { int32_t x, z; uint16_t slot, type; } RTARGET;
+
+/* a raid's pack: its members' army indices, summed health, summed position, longest range and least speed (the
+   squad's own figures, squads(), for members not yet joined) */
+typedef struct RPACK { int k[RAID_MAX]; int n; float hp; int64_t sx, sz; int32_t range, speed; } RPACK;
+
+static void pack_add(const MDEC* d, RPACK* p, int k)
+{
+    const MUNIT* u = &d->army[k];
+    if (p->n >= RAID_MAX) return;
+    p->k[p->n] = k;
+    p->hp += (float)(u->hp > 0 ? u->hp : 0);
+    p->sx += u->x;
+    p->sz += u->z;
+    if (u->range > p->range) p->range = u->range;
+    if (!p->n || (u->speed > 0 && u->speed < p->speed)) p->speed = u->speed;
+    p->n++;
+}
+
+/* squad s's members as a pack, the first RAID_MAX */
+static void pack_of(const MDEC* d, int s, RPACK* p)
+{
+    int k;
+    memset(p, 0, sizeof *p);
+    for (k = 0; k < d->narmy; k++)
+        if (d->army[k].sq == s) pack_add(d, p, k);
+}
+
+/* the length, px, of the segment (ax, az)-(bx, bz) that lies within r of (cx, cz) */
+static uint32_t inside_px(int32_t ax, int32_t az, int32_t bx, int32_t bz, int32_t cx, int32_t cz, int32_t r)
+{
+    const int64_t dx = (int64_t)bx - ax, dz = (int64_t)bz - az, len = dist(ax, az, bx, bz);
+    const int64_t wx = (int64_t)cx - ax, wz = (int64_t)cz - az;
+    int64_t proj, perp2, h, lo, hi;
+    if (!len || r <= 0) return 0;
+    proj = (wx * dx + wz * dz) / len;
+    perp2 = wx * wx + wz * wz - proj * proj;
+    if (perp2 < 0) perp2 = 0;
+    if (perp2 >= (int64_t)r * r) return 0;
+    h = (int64_t)impai_isqrt((uint64_t)((int64_t)r * r - perp2));
+    lo = proj - h < 0 ? 0 : proj - h;
+    hi = proj + h > len ? len : proj + h;
+    return hi > lo ? (uint32_t)(hi - lo) : 0;
+}
+
+/* THE RAID'S WAY (the owner's O2, 2026-12-02: "it raided only in a straight line"): a raid goes round the enemy's
+   defence, not through it. The way is a least-cost path on the maps' 256-px cells (way_field, Dijkstra from the
+   pack's cell, 8 neighbours, a step 256 px straight and 362 px diagonal), a step into a cell holding ground threat
+   (the military's one threat map, mil_maps) costing WAY_THREAT_K times its length and a step into a cell whose
+   centre the unit's class does not reach (unit_reaches) WAY_OFF_K times, so a cell is never closed and every
+   target keeps a way. Of that path the raid reads two points:
+   - THE APPROACH (way_approach): the last cell clear of threat before the target, walking back from it -- where
+     the pack stands when it turns in, so THE RAID'S ESTIMATE counts the defence's fire on the walk from there;
+   - THE WAY POINT (way_point): the farthest cell of the path's clear start whose straight line from the pack
+     crosses no threat (impai_route_threat), where the pack is sent; with the next cell already in threat, the
+     target itself (the turn in).
+   WHY: the estimate walked the straight line from the pack to its target, so an extractor behind the tower line
+   was refused or the pack was sent through the towers. Against the owner's base (own-tools/ownerbase.py: 22
+   extractors off the line between the starts), the extractors off it killed by 20 min, six games each, went from
+   6.8 to 12.3 under RUSH and from 11.8 to 12.8 under ECONOMY with the way for raids and scouts (MEASURED 2026-12-02,
+   runs/ownerbase-edge4-*, runs/ownerbase-way2-*). COARSE: a 256-px cell is threatened when its centre lies in a
+   reach, so a way can graze a reach; the engine paths between the points. BOUND: one field a source and type,
+   gw x gh cells each popped once from an indexed heap, eight relaxations a cell; a path walk at most gw x gh
+   steps. */
+#define WAY_THREAT_K 8          /* [hand-written] a step into threat costs this many times its length          */
+#define WAY_OFF_K    3          /* [hand-written] a step to a cell whose centre the class does not reach       */
+
+static int way_less(const MDEC* d, int a, int b)
+{
+    const uint32_t ca = d->way_cost[a], cb = d->way_cost[b];
+    return ca < cb || (ca == cb && a < b);
+}
+
+static void way_up(MDEC* d, int i)
+{
+    while (i > 0) {
+        const int p = (i - 1) / 2;
+        const int16_t c = d->way_heap[i];
+        if (!way_less(d, c, d->way_heap[p])) break;
+        d->way_heap[i] = d->way_heap[p];
+        d->way_pos[d->way_heap[i]] = (int16_t)i;
+        d->way_heap[p] = c;
+        d->way_pos[c] = (int16_t)p;
+        i = p;
+    }
+}
+
+static void way_down(MDEC* d, int i, int n)
+{
+    for (;;) {
+        const int l = 2 * i + 1, r = l + 1;
+        int m = i;
+        int16_t c;
+        if (l < n && way_less(d, d->way_heap[l], d->way_heap[m])) m = l;
+        if (r < n && way_less(d, d->way_heap[r], d->way_heap[m])) m = r;
+        if (m == i) return;
+        c = d->way_heap[i];
+        d->way_heap[i] = d->way_heap[m];
+        d->way_pos[d->way_heap[i]] = (int16_t)i;
+        d->way_heap[m] = c;
+        d->way_pos[c] = (int16_t)m;
+        i = m;
+    }
+}
+
+/* the maps' cell of (x, z) px, held to the grid */
+static int way_cell(const MDEC* d, int32_t x, int32_t z)
+{
+    int cx = x < 0 ? 0 : x / IMPAI_CELL_PX, cz = z < 0 ? 0 : z / IMPAI_CELL_PX;
+    if (cx >= d->maps.gw) cx = d->maps.gw - 1;
+    if (cz >= d->maps.gh) cz = d->maps.gh - 1;
+    return cz * d->maps.gw + cx;
+}
+
+static int32_t way_cx(const MDEC* d, int c) { return (c % d->maps.gw) * IMPAI_CELL_PX + IMPAI_CELL_PX / 2; }
+static int32_t way_cz(const MDEC* d, int c) { return (c / d->maps.gw) * IMPAI_CELL_PX + IMPAI_CELL_PX / 2; }
+static int way_hot(const MDEC* d, int c) { return d->maps.threat[IMPAI_THREAT_GROUND][c] > 0; }
+
+/* THE RAID'S WAY's field from (x, z) for a unit of `type`: 1 built or already the decision's, 0 with no maps */
+static int way_field(MDEC* d, unsigned type, int32_t x, int32_t z)
+{
+    static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 }, DZ[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+    int n, c, k, src, heap = 0;
+    if (!mil_maps(d) || d->maps.gw < 1 || d->maps.gh < 1) return 0;
+    src = way_cell(d, x, z);
+    if (d->way_src == src && d->way_type == type) return 1;
+    n = d->maps.gw * d->maps.gh;
+    for (c = 0; c < n; c++) {
+        d->way_cost[c] = UINT32_MAX;
+        d->way_from[c] = -1;
+        d->way_pos[c] = -1;
+    }
+    d->way_cost[src] = 0;
+    d->way_heap[heap] = (int16_t)src;
+    d->way_pos[src] = (int16_t)heap++;
+    while (heap) {
+        const int u = d->way_heap[0];
+        const int ux = u % d->maps.gw, uz = u / d->maps.gw;
+        d->way_pos[u] = -2;                                     /* settled */
+        if (--heap) {
+            d->way_heap[0] = d->way_heap[heap];
+            d->way_pos[d->way_heap[0]] = 0;
+            way_down(d, 0, heap);
+        }
+        for (k = 0; k < 8; k++) {
+            const int vx = ux + DX[k], vz = uz + DZ[k];
+            int v;
+            uint32_t step, cost;
+            if (vx < 0 || vz < 0 || vx >= d->maps.gw || vz >= d->maps.gh) continue;
+            v = vz * d->maps.gw + vx;
+            if (d->way_pos[v] == -2) continue;
+            step = k < 4 ? 256u : 362u;
+            if (way_hot(d, v)) step *= WAY_THREAT_K;
+            if (!unit_reaches(d, type, x, z, way_cx(d, v), way_cz(d, v))) step *= WAY_OFF_K;
+            cost = d->way_cost[u] + step;
+            if (cost >= d->way_cost[v]) continue;
+            d->way_cost[v] = cost;
+            d->way_from[v] = (int16_t)u;
+            if (d->way_pos[v] < 0) {
+                d->way_heap[heap] = (int16_t)v;
+                d->way_pos[v] = (int16_t)heap++;
+            }
+            way_up(d, d->way_pos[v]);
+        }
+    }
+    d->way_src = src;
+    d->way_type = type;
+    return 1;
+}
+
+/* THE APPROACH to (tx, tz) on the decision's field (way_field first): the centre of the last cell clear of threat on
+   the path before the target's cell, the target's own cell when it is clear, into (*ax, *az): 1; 0 when every cell
+   back to the source's is in threat, which leaves the point unchanged */
+static int way_approach(const MDEC* d, int32_t tx, int32_t tz, int32_t* ax, int32_t* az)
+{
+    int c = way_cell(d, tx, tz), steps = d->maps.gw * d->maps.gh;
+    for (; c >= 0 && steps-- > 0; c = d->way_from[c])
+        if (!way_hot(d, c)) {
+            *ax = way_cx(d, c);
+            *az = way_cz(d, c);
+            if (c == way_cell(d, tx, tz)) {
+                *ax = tx;
+                *az = tz;
+            }
+            return 1;
+        }
+    return 0;
+}
+
+/* THE WAY POINT for a pack of `type` at (x, z) going to (tx, tz): into (*wx, *wz) the farthest cell of the path's
+   clear start the pack sees a clear straight line to, the target itself when that is the target's own cell or when
+   the path's first step is in threat; with no field, the target */
+static void way_point(MDEC* d, unsigned type, int32_t x, int32_t z, int32_t tx, int32_t tz, int32_t* wx, int32_t* wz)
+{
+    const int src = way_cell(d, x, z), dst = way_cell(d, tx, tz);
+    int c, first_hot = -1, steps;
+    *wx = tx;
+    *wz = tz;
+    if (src == dst || !way_field(d, type, x, z) || d->way_cost[dst] == UINT32_MAX) return;
+    /* the hot cell nearest the source on the path: the clear start ends before it */
+    for (c = dst, steps = d->maps.gw * d->maps.gh; c != src && c >= 0 && steps-- > 0; c = d->way_from[c])
+        if (way_hot(d, c)) first_hot = c;
+    for (c = first_hot >= 0 ? d->way_from[first_hot] : dst, steps = d->maps.gw * d->maps.gh;
+         c != src && c >= 0 && steps-- > 0; c = d->way_from[c]) {
+        const int32_t px = c == dst ? tx : way_cx(d, c), pz = c == dst ? tz : way_cz(d, c);
+        if (!impai_route_threat(&d->maps, x, z, px, pz)) {
+            *wx = px;
+            *wz = pz;
+            return;
+        }
+        if (d->way_from[c] == src) {            /* the first step: no straight line clear, go to it all the same */
+            *wx = px;
+            *wz = pz;
+            return;
+        }
+    }
+}
+
+/* THE RAID'S ESTIMATE (the owner's R6, with R3 and R5, 2026-11-24): can pack p kill the target at (tx, tz), of type
+   tt, before the target's defence kills the pack? From the fight content (impai_fight_rate: damage a tick, its hit
+   chance included; IMPAI_FTYPE.hp), in ticks:
+   - the kill: the target type's health over the members' summed rates on it; an unknown type (no extractor of either
+     side known for an assumed one) is no kill time;
+   - the defence, only what covers the target (R3): each armed enemy structure the picture holds, seen now or
+     remembered -- a tower stays in the picture as a ghost row until the seat sees it gone (impai_know.c, A UNIT SEEN
+     GONE), which is the owner's R5 -- whose reach on the members covers the target, and each armed enemy mobile seen
+     now within RAID_NEAR_PX of it; each deals its mean rate over the members' types;
+   - the exposure: a mobile fires through the kill; a structure through the walk inside its reach on the straight
+     line from THE APPROACH (THE RAID'S WAY: where the pack's way turns in; the pack's centroid with no clear cell)
+     to its firing point (the target less the pack's longest range) at the slowest
+     member's speed, and through the kill when that point lies in its reach.
+   GO when the defence's damage over its exposure stays below the members' summed health: one extractor killed is
+   worth the whole pack, raids being sacrificial. COARSE: every defender fires from the walk's first tick, no member's
+   death lowers the pack's rate, and the walk in is a straight line. No fight content: go. BOUND:
+   the picture's enemies once, a rate call a member each. */
+#define RAID_NEAR_PX 640        /* [hand-written] an armed mobile within this of a target defends it              */
+
+static int raid_estimate(MDEC* d, const RPACK* p, int32_t tx, int32_t tz, uint16_t tt)
+{
+    const IMPAI_FCONTENT* fc = d->in->fc;
+    float kill = 0.0f, dmg = 0.0f, rate;
+    int32_t px, pz, fx, fz, range;
+    uint32_t len;
+    int j, k;
+    if (!fc || !p->n) return 1;
+    px = (int32_t)(p->sx / p->n);
+    pz = (int32_t)(p->sz / p->n);
+    if (way_field(d, d->army[p->k[0]].type, px, pz)) way_approach(d, tx, tz, &px, &pz);    /* THE RAID'S WAY */
+    if (tt != WQ_NONE && fc_type(d, tt) && fc->t[tt].hp) {
+        float sum = 0.0f;
+        for (j = 0; j < p->n; j++)
+            if (fc_type(d, d->army[p->k[j]].type) &&
+                impai_fight_rate(fc, d->in->fit, d->army[p->k[j]].type, tt, &rate, &range) == 0)
+                sum += rate;
+        if (sum <= 0.0f) return 0;
+        kill = (float)fc->t[tt].hp / sum;
+    }
+    len = dist(px, pz, tx, tz);
+    fx = len > (uint32_t)p->range ? tx - (int32_t)((int64_t)(tx - px) * p->range / len) : px;
+    fz = len > (uint32_t)p->range ? tz - (int32_t)((int64_t)(tz - pz) * p->range / len) : pz;
+    for (k = 0; k < d->nen; k++) {
+        const MENEMY* m = &d->en[k];
+        const uint16_t t = member_type(d, m);
+        float fire = 0.0f, ticks;
+        int32_t reach = 0;
+        if (!m->armed || t == WQ_NONE || !fc_type(d, t)) continue;
+        if (m->mobile && (!m->now || dist(m->x, m->z, tx, tz) > RAID_NEAR_PX)) continue;
+        for (j = 0; j < p->n; j++)
+            if (fc_type(d, d->army[p->k[j]].type) &&
+                impai_fight_rate(fc, d->in->fit, t, d->army[p->k[j]].type, &rate, &range) == 0) {
+                fire += rate;
+                if (range > reach) reach = range;
+            }
+        if ((fire /= (float)p->n) <= 0.0f) continue;
+        if (m->mobile) {
+            ticks = kill;
+        } else {
+            if (dist(m->x, m->z, tx, tz) > (uint32_t)reach) continue;
+            ticks = (p->speed > 0 ? (float)inside_px(px, pz, fx, fz, m->x, m->z, reach) * 65536.0f / (float)p->speed
+                                  : 0.0f) +
+                    (dist(m->x, m->z, fx, fz) <= (uint32_t)reach ? kill : 0.0f);
+        }
+        dmg += fire * ticks;
+    }
+    return dmg < p->hp;
+}
+
+/* the type an assumed extractor is estimated as: an enemy extractor's the picture holds, else the seat's own */
+static uint16_t assumed_type(const MDEC* d)
+{
+    int k;
+    for (k = 0; k < d->nen; k++)
+        if (!d->en[k].mobile && d->en[k].type != WQ_NONE && d->in->ti[d->en[k].type].cat == IMPAI_C_MEX)
+            return d->en[k].type;
+    return d->mex_type ? d->mex_type : (uint16_t)WQ_NONE;
+}
+
+/* the type of a raid's target slot as the picture holds it; WQ_NONE (an assumed extractor) is assumed_type's */
+static uint16_t raid_target_type(const MDEC* d, uint16_t slot)
+{
+    int k;
+    if (slot == WQ_NONE) return assumed_type(d);
+    for (k = 0; k < d->nen; k++)
+        if (d->en[k].slot == slot) return d->en[k].type;
+    return (uint16_t)WQ_NONE;
+}
+
+/* R4's order of a structure category under the raid rules: an extractor 0, energy or a geothermal 1, a maker 2;
+   -1 for no economy */
+static int raid_class(unsigned cat)
+{
+    return cat == IMPAI_C_MEX ? 0 : cat == IMPAI_C_ENERGY || cat == IMPAI_C_GEO ? 1 : cat == IMPAI_C_MAKER ? 2 : -1;
+}
+
+/* 1 when (x, z) passes THE RUSH'S RAIDS' keep and split (raid_pick) */
+static int raid_point_ok(const MDEC* d, int pass, int32_t x, int32_t z, int32_t ox, int32_t oz)
+{
+    return !near_foe_commander(d, x, z, RUSH_COM_KEEP_PX) && (pass || dist(x, z, ox, oz) >= RUSH_SPLIT_PX);
+}
+
+/* the ground threat on the maps' cell of (x, z) */
+static uint64_t ground_threat(const MDEC* d, int32_t x, int32_t z)
+{
+    const int cx = x / IMPAI_CELL_PX, cz = z / IMPAI_CELL_PX;
+    return cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
+}
+
+/* the i-th candidate of a raid's targets into *t: the picture's enemies first (i < nen), then the view's patches; 1
+   when it is one -- an identified enemy structure of an economy category (raid_class), or a patch holding an assumed
+   extractor (spot_assumed) -- with its class into *cls */
+static int raid_candidate(const MDEC* d, int i, RTARGET* t, int* cls)
+{
+    if (i < d->nen) {
+        const MENEMY* e = &d->en[i];
+        if (e->mobile || e->type == WQ_NONE || (*cls = raid_class(d->in->ti[e->type].cat)) < 0) return 0;
+        t->x = e->x;
+        t->z = e->z;
+        t->slot = e->slot;
+        t->type = e->type;
+        return 1;
+    }
+    if (!spot_assumed(d, &d->in->view->clusters[i - d->nen], &t->x, &t->z)) return 0;
+    t->slot = (uint16_t)WQ_NONE;
+    t->type = assumed_type(d);
+    *cls = 0;
+    return 1;
+}
+
+/* THE GRAVES' ELSEWHERE (THE RAID'S GRAVES): 1 when the graves close places this decision -- the plan holds
+   raid_graves, the rush is over, and the picture holds an enemy economy structure (raid_candidate) outside every
+   live grave now, which stamps IMPAI_MIL.else_t, or held one within the last IMPAI_RAID_GRAVE_T ticks. The stamp
+   is not made while the rush is on, so the graves hold past it only on what the seat has known since.
+   BOUND: the picture's enemies once */
+static int graves_hold(MDEC* d)
+{
+    IMPAI_MIL* st = d->st;
+    RTARGET c;
+    int k, cls;
+    if (!d->plan->raid_graves || rush_on(d)) return 0;
+    for (k = 0; k < d->nen; k++)
+        if (raid_candidate(d, k, &c, &cls) && !grave_near(d, c.x, c.z)) {
+            st->else_t = d->now ? d->now : 1;
+            return 1;
+        }
+    return st->else_t && st->else_t <= d->now && d->now - st->else_t < IMPAI_RAID_GRAVE_T;
+}
+
+/* THE RAID'S TARGET for squad s (or the squad it is formed from), pack p whose raiders are of `type`, the first
+   standing at (ux, uz), measured from (fx, fz). Under the raid rules (THE RUSH'S RAIDS): by raid_class; within a
+   class THE KNOWN FIRST (the owner's rule, 2026-12-02: the raids take the extractors the base cannot guard) -- a
+   structure the picture holds, by the least ground threat on its cell, then nearest (fx, fz), before an assumed
+   extractor, by nearest the enemy base's estimate (P1; with none, nearest (fx, fz)), then nearest (fx, fz) --,
+   then the lower candidate,
+   passing the keep and the split (raid_point_ok), reached (unit_reaches), clear of THE RAID'S GRAVES (raid_closed)
+   and let by THE RAID'S ESTIMATE -- tested only
+   on a candidate that would be the best so far, so a decision makes as few estimates as it can. Else (ECONOMY's raid):
+   the seen or remembered extractor or energy building of least threat on its cell of the ground threat map (ties to
+   the nearer to (fx, fz), then the lower index), and AN ASSUMED EXTRACTOR, by the same order, only when no known
+   structure passes: a known target is always the better, since a raid sent to an assumed one found an extractor
+   there at 20-32 % of its goals when the two competed on threat alone (MEASURED 2026-11-24, runs/engine-pic1,
+   raidgoals.py: an extractor within 96 px of the goal at the goal's tick). Into *t: 1; 0 with no candidate; -1 under
+   the raid rules when candidates were there and the graves or the estimate refused every one */
+static int raid_pick(MDEC* d, int s, const RPACK* p, uint16_t type, int32_t ux, int32_t uz, int32_t fx, int32_t fz,
+                     RTARGET* t)
+{
+    const int n = spots_known(d);
+    RTARGET c;
+    int k, cls, best_cls = 3;
+    if (raid_rules(d)) {
+        int32_t ox = 0, oz = 0, cx = fx, cz = fz;
+        const int split = other_raid(d, s, &ox, &oz);
+        uint64_t best_key = 0, key;
+        uint32_t best_from = 0, from;
+        int pass, refused = 0, best_guess = 0;
+        if (d->st->ebx != IMPAI_NO_ANCHOR) {
+            cx = d->st->ebx * 32 + 16;
+            cz = d->st->ebz * 32 + 16;
+        }
+        for (pass = split ? 0 : 1; pass < 2 && best_cls > 2; pass++)
+            for (k = 0; k < d->nen + n; k++) {
+                const int guess = k >= d->nen;
+                if (!raid_candidate(d, k, &c, &cls) || cls > best_cls) continue;
+                /* THE KNOWN FIRST: a known target by the threat on its cell, an assumed one by the core */
+                key = guess ? dist(c.x, c.z, cx, cz) : ground_threat(d, c.x, c.z);
+                from = dist(c.x, c.z, fx, fz);
+                if (cls == best_cls &&
+                    (guess > best_guess ||
+                     (guess == best_guess && (key > best_key || (key == best_key && from >= best_from)))))
+                    continue;
+                if (!raid_point_ok(d, pass, c.x, c.z, ox, oz) || !unit_reaches(d, type, ux, uz, c.x, c.z)) continue;
+                if (raid_closed(d, c.x, c.z) || !raid_estimate(d, p, c.x, c.z, c.type)) {
+                    refused = 1;
+                    continue;
+                }
+                best_cls = cls;
+                best_guess = guess;
+                best_key = key;
+                best_from = from;
+                *t = c;
+            }
+        return best_cls <= 2 ? 1 : refused ? -1 : 0;
+    }
+    {
+        uint64_t best_threat = 0, th;
+        int known;
+        for (known = 1; known >= 0 && best_cls > 2; known--)
+            for (k = known ? 0 : d->nen; k < (known ? d->nen : d->nen + n); k++) {
+                if (!raid_candidate(d, k, &c, &cls) || cls > 1 || !unit_reaches(d, type, ux, uz, c.x, c.z)) continue;
+                th = ground_threat(d, c.x, c.z);
+                if (best_cls <= 2 &&
+                    (th > best_threat || (th == best_threat && dist(c.x, c.z, fx, fz) >= dist(t->x, t->z, fx, fz))))
+                    continue;
+                best_cls = cls;
+                best_threat = th;
+                *t = c;
+            }
+        return best_cls <= 2;
+    }
+}
+
+/* THE DIVE's target for pack p of raiders of `type`, the first at (ux, uz): the enemy economy's structure or assumed
+   extractor (raid_candidate) nearest the pack's centroid that the unit reaches, that lies clear of THE RAID'S GRAVES
+   (raid_closed) and that THE RAID'S ESTIMATE lets the pack
+   take, else with none such the nearest it reaches; ties to the lower candidate, no keep. Into *t: 1, or 0 with none.
+   BOUND: an estimate only on a candidate nearer than the best let so far */
+static int raid_dive(MDEC* d, const RPACK* p, uint16_t type, int32_t ux, int32_t uz, RTARGET* t)
+{
+    const int n = spots_known(d);
+    const int32_t px = p->n ? (int32_t)(p->sx / p->n) : ux, pz = p->n ? (int32_t)(p->sz / p->n) : uz;
+    RTARGET c, any;
+    uint32_t best = UINT32_MAX, near = UINT32_MAX, y;
+    int k, cls;
+    for (k = 0; k < d->nen + n; k++) {
+        if (!raid_candidate(d, k, &c, &cls) || (y = dist(c.x, c.z, px, pz)) >= best ||
+            !unit_reaches(d, type, ux, uz, c.x, c.z))
+            continue;
+        if (y < near) {
+            near = y;
+            any = c;
+        }
+        if (!raid_closed(d, c.x, c.z) && raid_estimate(d, p, c.x, c.z, c.type)) {
+            best = y;
+            *t = c;
+        }
+    }
+    if (best == UINT32_MAX && near != UINT32_MAX) *t = any;
+    return near != UINT32_MAX;
+}
+
+/* THE FLANK POINT for squad s, raiders of `type` with the first at (ux, uz): the estimate moved RUSH_FLANK_PX
+   across the line from the anchor, on the side away from (avx, avz) -- the other raid's point, or the squad's own
+   when it re-flanks --, else the other side; the first the unit reaches, into (*x, *z): 1, or 0 for none */
+static int raid_flank(MDEC* d, uint16_t type, int32_t ux, int32_t uz, int avoid, int32_t avx, int32_t avz,
+                      int32_t* x, int32_t* z)
+{
+    const IMPAI_MIL* st = d->st;
+    int64_t ex, ez, dx, dz, len, cross;
+    int side, pass;
+    if (st->ebx == IMPAI_NO_ANCHOR) return 0;
+    ex = st->ebx * 32 + 16;
+    ez = st->ebz * 32 + 16;
+    dx = ex - d->ax;
+    dz = ez - d->az;
+    if (!(len = dist(d->ax, d->az, (int32_t)ex, (int32_t)ez))) return 0;
+    cross = avoid ? dx * (avz - d->az) - dz * (avx - d->ax) : 0;
+    side = cross > 0 ? -1 : 1;
+    for (pass = 0; pass < 2; pass++, side = -side) {
+        const int32_t px = (int32_t)(ex - side * dz * RUSH_FLANK_PX / len);
+        const int32_t pz = (int32_t)(ez + side * dx * RUSH_FLANK_PX / len);
+        if (px >= 0 && pz >= 0 && unit_reaches(d, type, ux, uz, px, pz)) {
+            *x = px;
+            *z = pz;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* THE CHAIN (THE RUSH'S RAIDS): RAID squad s takes its next target from where it stands -- a target by raid_pick,
+   else with none known THE FLANK POINT away from its own point --, by become: 1; 0 with none, -1 with every target
+   refused by THE RAID'S ESTIMATE, the squad unchanged */
+static int raid_next(MDEC* d, int s)
+{
+    IMPAI_SQUAD* q = &d->st->sq[s];
+    RPACK p;
+    RTARGET t;
+    int k, r;
+    int32_t x, z;
+    for (k = 0; k < d->narmy && d->army[k].sq != s; k++) {}
+    if (k == d->narmy || !mil_maps(d)) return 0;
+    pack_of(d, s, &p);
+    if ((r = raid_pick(d, s, &p, d->army[k].type, d->army[k].x, d->army[k].z, d->sq[s].x, d->sq[s].z, &t)) != 0)
+        return r > 0 && become(d, s, IMPAI_SQ_RAID, t.x, t.z, t.slot) == s ? 1 : r;
+    if (!raid_flank(d, d->army[k].type, d->army[k].x, d->army[k].z, 1, q->tx * 32 + 16, q->tz * 32 + 16, &x, &z))
+        return 0;
+    return become(d, s, IMPAI_SQ_RAID, x, z, (uint16_t)WQ_NONE) == s;
+}
+
+/* THE RAID'S TRADE (the plan's raid_trade; RUSH's row): a raid's units are spent on the enemy's economy. Its fight
+   takes as focus the enemy extractor it kills soonest, then energy, then a maker (raid_class), never the commander
+   first (fight); whether it goes at all is THE RAID'S ESTIMATE's. */
+
+/* 1 when contact c holds an armed enemy mobile seen now: a raid in its reach is caught (THE DIVE) */
+static int contact_hunts(const MDEC* d, int c)
+{
+    int16_t e;
+    for (e = d->ct[c].first; e >= 0; e = d->en[e].next)
+        if (d->en[e].mobile && d->en[e].armed && d->en[e].now) return 1;
+    return 0;
+}
+
+/* 1 when contact c holds an enemy economy structure seen now (raid_class) */
+static int contact_economy(const MDEC* d, int c)
+{
+    int16_t e;
+    for (e = d->ct[c].first; e >= 0; e = d->en[e].next) {
+        const MENEMY* m = &d->en[e];
+        if (!m->mobile && m->now && m->type != WQ_NONE && raid_class(d->in->ti[m->type].cat) >= 0) return 1;
+    }
+    return 0;
+}
+
+/* THE HELD TARGET and THE DIVE (THE RUSH'S RAIDS): RAID squad s under the raid rules, after THE CHAIN's ends, best
+   the nearest contact in its reach that counts (tasks), -1 none, w the squad's types. Within its range plus
+   RAID_PUSH_PX of its point, or diving (IMPAI_SQUAD.flags RAID_DIVE), it pushes: nothing is tested. Short of that, a
+   raid whose contact holds an armed enemy mobile seen now and is predicted to beat it (below retreat_margin, the
+   stay-or-go's test) is caught and dives: THE DIVE's target, held to the end of the target (THE CHAIN). Else THE
+   RAID'S GRAVES and THE RAID'S ESTIMATE are tested again on its target with what the seat knows now, and a target
+   either turns against is left for the next (raid_next) or, with none, for FORM.
+   A contact that holds the enemy's economy is fought, its focus the
+   economy (THE RAID'S TRADE); any other contact is passed. WHY THE PREDICTION: an armed mobile the raid would beat
+   does not catch it -- the members' own fire answers it on the way --, and a dive at every passing Flash took the
+   raid off a target it could kill (MEASURED 2026-11-24, runs/engine-r1: 26 of the 35 goal stretches where raiders
+   died and nothing of the enemy's economy did were dives). BOUND: one prediction, the dive's estimates, one
+   estimate, at most one raid_pick. */
+#define RAID_TYPES 32           /* the distinct types of the FORM squad THE RAIDER'S PICK reads, the rest unread */
+#define RAID_PUSH_PX 512        /* [hand-written] R2: within its range plus this of its target a raid pushes   */
+#define RAID_DIVE    1          /* IMPAI_SQUAD.flags of a RAID that dives                                      */
+
+/* 1 when RAID squad s is predicted to lose to contact c (THE STAY-OR-GO's test), the loss stamped (lost) */
+static int raid_caught(MDEC* d, int s, int c, MWEIGH* w)
+{
+    const int16_t e = counting_nearest(d, c, w, d->sq[s].x, d->sq[s].z);
+    SIDEIN a, b;
+    int32_t gap;
+    float m;
+    if (e < 0) return 0;
+    side_engaged(d, s, e, &a, &gap);
+    side_contact_counts(d, c, w, &b);
+    if (predict(d, &a, &b, gap, squad_reaches(d, s, d->en[e].x, d->en[e].z), contact_closes(d, e, s), &m) != 0 ||
+        !(m < d->plan->retreat_margin))
+        return 0;
+    lost(d);
+    return 1;
+}
+
+static void raid_step(MDEC* d, int s, int best, MWEIGH* w)
+{
+    IMPAI_SQUAD* q = &d->st->sq[s];
+    const int push = (q->flags & RAID_DIVE) ||
+                     dist(d->sq[s].x, d->sq[s].z, q->tx * 32 + 16, q->tz * 32 + 16) <= (uint32_t)d->sq[s].range + RAID_PUSH_PX;
+    RPACK p;
+    RTARGET t = { 0, 0, (uint16_t)WQ_NONE, (uint16_t)WQ_NONE };
+    int k;
+    if (!push) {
+        pack_of(d, s, &p);
+        for (k = 0; k < d->narmy && d->army[k].sq != s; k++) {}
+        if (best >= 0 && contact_hunts(d, best) && raid_caught(d, s, best, w)) {
+            if (k < d->narmy && raid_dive(d, &p, d->army[k].type, d->army[k].x, d->army[k].z, &t)) {
+                if ((t.x >> 5 != q->tx || t.z >> 5 != q->tz || t.slot != q->target) &&
+                    become(d, s, IMPAI_SQ_RAID, t.x, t.z, t.slot) != s)
+                    return;
+                q->flags = RAID_DIVE;
+            }
+        } else if ((raid_closed(d, q->tx * 32 + 16, q->tz * 32 + 16) ||
+                    !raid_estimate(d, &p, q->tx * 32 + 16, q->tz * 32 + 16, raid_target_type(d, q->target))) &&
+                   raid_next(d, s) <= 0) {
+            back_to_form(d, s);
+            return;
+        }
+    }
+    if (best >= 0 && contact_economy(d, best)) {
+        d->sq[s].contact = best;
+        d->sq[s].trade = d->plan->raid_trade;
+    }
+}
+
+/* 1 when army unit k of FORM squad `form` raids: of the type `fast`, or under THE RUSH'S RAIDS (`rush`) of the
+   raider or the scout class as well (the rush's type, THE RAIDER'S PICK, may be of the assault class) */
+static int raider_of(const MDEC* d, int k, int form, uint16_t fast, int rush)
+{
+    const MUNIT* u = &d->army[k];
+    if (u->sq != form) return 0;
+    return u->type == fast || (rush && (u->klass == IMPAI_K_LRAIDER || u->klass == IMPAI_K_LSCOUT));
+}
+
+/* RAIDS: while fewer than IMPAI_RAIDS_MAX raid squads go, up to RAID_MAX units of one type of a land FORM squad --
+   THE RAIDER'S PICK (impai_tinfo.c) of its types, faster than THE LINE'S SPEED and then the strongest on the ground
+   for its cost, never the fastest whatever it deals: Escalation's Jethro outran its Warriors and hits the ground
+   for 31 --, at least the plan's raid_min, go for THE RAID'S TARGET (raid_pick) from the FORM squad's
+   centroid; under the raid rules (THE RUSH'S RAIDS) prod_min..prod_max of the raider and scout classes (THE PACK),
+   for THE FLANK POINT with no target known, and none while THE RAID'S ESTIMATE refuses every target */
 static void raid(MDEC* d)
 {
-    int k, raids = 0, form = -1, best = -1, s, n = 0, first = -1;
-    uint32_t best_threat = 0;
+    int k, raids = 0, form = -1, s, n = 0, first = -1, r;
+    const int rush = raid_rules(d), pack = rush && d->plan->prod_min;
+    RTARGET t;
+    RPACK p;
+    const int least = pack ? d->plan->prod_min : d->plan->raid_min;
+    const int most = pack && d->plan->prod_max && d->plan->prod_max < RAID_MAX ? d->plan->prod_max : RAID_MAX;
+    /* THE HOME RESERVE: the pack's raiders come from those past the plan's prod_home, which stay in FORM for THE
+       BASE'S DEFENCE. Past the rush only: the rush's packs take every raider (THE RUSH'S RAIDS), and a style with
+       no rush_t holds the reserve from the start */
+    const int home = pack && !rush_on(d) ? d->plan->prod_home : 0;
     uint16_t fast = 0;
-    int32_t fast_speed = 0;
+    int32_t x = 0, z = 0, ox = 0, oz = 0;
     for (k = 0; k < IMPAI_SQUADS; k++) {
         raids += d->st->sq[k].task == IMPAI_SQ_RAID;
         if (d->st->sq[k].task == IMPAI_SQ_FORM && d->st->sq[k].layer == TASIM_LAYER_LAND) form = k;
     }
     if (raids >= IMPAI_RAIDS_MAX || op_full(d) || form < 0 || !d->in->view || !d->in->view->threat)
         return;
-    for (k = 0; k < d->narmy; k++)
-        if (d->army[k].sq == form && d->army[k].klass != IMPAI_K_LSCOUT && d->army[k].speed > fast_speed) {
-            fast_speed = d->army[k].speed;
-            fast = d->army[k].type;
+    {
+        uint16_t types[RAID_TYPES];
+        int nt = 0, i;
+        for (k = 0; k < d->narmy; k++) {
+            if (d->army[k].sq != form || d->army[k].type >= d->in->nti) continue;
+            for (i = 0; i < nt && types[i] != d->army[k].type; i++) {}
+            if (i == nt && nt < RAID_TYPES) types[nt++] = d->army[k].type;
         }
+        if ((k = impai_raider_pick(d->q, d->in->ti, d->in->nti, types, nt,
+                                   impai_line_speed(d->q, d->in->ti, d->in->nti))) > 0)
+            fast = (uint16_t)k;
+    }
     for (k = 0; k < d->narmy; k++)
-        if (d->army[k].sq == form && d->army[k].type == fast) {
-            if (first < 0) first = k;
+        if (raider_of(d, k, form, fast, rush)) {
+            if (first < 0 || d->army[k].speed < d->army[first].speed) first = k;
             n++;
         }
-    if (n < RAID_MIN || !mil_maps(d)) return;
-    for (k = 0; k < d->nen; k++) {
-        const MENEMY* e = &d->en[k];
-        int cx, cz;
-        uint32_t th;
-        if (e->mobile || e->type == WQ_NONE) continue;
-        if (d->in->ti[e->type].cat != IMPAI_C_MEX && d->in->ti[e->type].cat != IMPAI_C_ENERGY &&
-            d->in->ti[e->type].cat != IMPAI_C_GEO)
-            continue;
-        if (!unit_reaches(d, fast, d->army[first].x, d->army[first].z, e->x, e->z)) continue;
-        cx = e->x / IMPAI_CELL_PX;
-        cz = e->z / IMPAI_CELL_PX;
-        th = cx < d->maps.gw && cz < d->maps.gh ? d->maps.threat[IMPAI_THREAT_GROUND][cz * d->maps.gw + cx] : 0;
-        if (best < 0 || th < best_threat ||
-            (th == best_threat && dist(e->x, e->z, d->sq[form].x, d->sq[form].z) <
-                                  dist(d->en[best].x, d->en[best].z, d->sq[form].x, d->sq[form].z))) {
-            best = k;
-            best_threat = th;
-        }
-    }
-    if (best < 0) return;
+    if (first >= 0) fast = d->army[first].type;
+    if (n - home < least || !mil_maps(d)) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
+    memset(&p, 0, sizeof p);
+    for (k = 0; k < d->narmy && p.n < most && p.n < n - home; k++)
+        if (raider_of(d, k, form, fast, rush)) pack_add(d, &p, k);
+    if ((r = raid_pick(d, s, &p, fast, d->army[first].x, d->army[first].z, d->sq[form].x, d->sq[form].z, &t)) > 0) {
+        x = t.x;
+        z = t.z;
+    } else if (r < 0 || !rush || !raid_flank(d, fast, d->army[first].x, d->army[first].z, other_raid(d, s, &ox, &oz), ox,
+                                             oz, &x, &z)) {
+        return;
+    } else {
+        t.slot = (uint16_t)WQ_NONE;
+    }
     d->st->sq[s].layer = TASIM_LAYER_LAND;
     /* never leaves members in a squad that holds no task: THE ATTENTION was tested above, and any refusal ends
        the raid before a member joins */
-    if (become(d, s, IMPAI_SQ_RAID, d->en[best].x, d->en[best].z, d->en[best].slot) != s) return;
-    for (k = 0, n = 0; k < d->narmy && n < RAID_MAX; k++)
-        if (d->army[k].sq == form && d->army[k].type == fast) {
-            d->sq[form].n--;
-            d->sq[form].value -= d->army[k].value;
-            d->sq[form].sx -= d->army[k].x;
-            d->sq[form].sz -= d->army[k].z;
-            join(d, &d->army[k], s);
-            d->sq[s].n++;
-            d->sq[s].value += d->army[k].value;
-            d->sq[s].sx += d->army[k].x;
-            d->sq[s].sz += d->army[k].z;
-            if (d->army[k].range > d->sq[s].range) d->sq[s].range = d->army[k].range;
-            d->sq[s].speed = d->army[k].speed;
-            n++;
-        }
+    if (become(d, s, IMPAI_SQ_RAID, x, z, t.slot) != s) return;
+    for (k = 0; k < p.n; k++) {
+        MUNIT* u = &d->army[p.k[k]];
+        d->sq[form].n--;
+        d->sq[form].value -= u->value;
+        d->sq[form].sx -= u->x;
+        d->sq[form].sz -= u->z;
+        join(d, u, s);
+        d->sq[s].n++;
+        d->sq[s].value += u->value;
+        d->sq[s].sx += u->x;
+        d->sq[s].sz += u->z;
+    }
+    d->sq[s].range = p.range;
+    d->sq[s].speed = p.speed;
     d->sq[s].x = (int32_t)(d->sq[s].sx / d->sq[s].n);
     d->sq[s].z = (int32_t)(d->sq[s].sz / d->sq[s].n);
     d->sq[s].contact = -1;
-    d->st->sq[s].n = (uint8_t)n;
+    d->st->sq[s].n = (uint8_t)p.n;
+    d->st->raid_bx[s] = (int16_t)(d->sq[s].x >> 5);
+    d->st->raid_bz[s] = (int16_t)(d->sq[s].z >> 5);
     d->out->raids++;
 }
 
@@ -3002,6 +3997,96 @@ static int starts_reached(MDEC* d, const MUNIT* u)
     for (k = 0; k < d->nstarts; k++)
         n += start_foe(d, k) && scout_reaches(d, u, d->starts[k].x, d->starts[k].z);
     return n;
+}
+
+/* THE BASE'S EDGE (the owner's rule, 2026-12-02: the scouting defines the shape of the enemy's whole base and
+   knows it). AN ENEMY CELL is a sweep cell holding an identified enemy structure of the picture, seen now or
+   remembered. AN EDGE CELL is a sweep cell that is none and touches one (its eight neighbours); A GUESSED CELL
+   is one that is none and holds an assumed extractor (THE ASSUMED EXTRACTORS), an outpost the ring would not
+   grow to. Either is OPEN until an army unit of the seat stood in it, or a leg to it ended, within IMPAI_EDGE_T
+   ticks (IMPAI_MIL.swept, whose readers take a given-up cell as looked at). While no cell is open every enemy
+   cell is ringed by cells the seat looked at lately and every guess was looked at: the shape is known. A
+   structure found in an open cell makes it an enemy cell and its own neighbours the edge, so the ring grows
+   until it closes round the whole base.
+   THE EDGE SCOUT: while the estimate rests on an enemy structure, a unit of the layer's scout class in a FORM
+   squad (edge_pick; land first, then sea) goes as a SCOUT squad of one to the open cell of least ground threat
+   that it reaches, the nearest of those (edge_goal), whatever operation is out -- the scout class is the seat's
+   one expendable unit (THE SCOUT IS ONE), no army unit --, and from each cell to the next, so it walks the ring
+   where the seat knows no defence before it tries the rest. Its legs are not counted (SCOUT_EDGE in the squad's
+   flags); each has the task's lifetime to itself.
+   INVARIANT, an ordering: every leg ends with its cell stamped -- on arrival (scout_step), when its lifetime
+   ends (tasks) and when the scout dies on it (squads) --, so no cell is a leg's goal twice within IMPAI_EDGE_T
+   and a scout makes at most IMPAI_SWEEP legs in that long. A cell the scout died for is known as far as the
+   seat can know it: something there kills scouts.
+   MEASURED 2026-12-02, engine, six twenty-minute games a row against a static base of 49 missile towers and 31
+   extractors, 22 of them off the straight line between the starts: of those the seat killed 4.5 (RUSH) and 5.7
+   (ECONOMY) before THE BASE'S EDGE, THE KNOWN FIRST (raid_pick) and THE SCOUT WITH THE PACK (impai_econ.c), and 6.8
+   and 11.8 with the three.
+   RESIDUAL: a cell whose centre block the scout's class does not reach stays open and is no leg's goal; standing
+   in a cell is taken for seeing it, which a cell wider than the scout's sight does not give; the way to a cell
+   goes round the ground threat the seat knows (way_travel) and none it has not seen, and a scout in a FORM squad
+   can be taken into a raid's pack first.
+   BOUND: the enemy rows once, IMPAI_SWEEP cells each with eight neighbours and one label read. */
+/* 1 when sweep cell c was looked at within IMPAI_EDGE_T: its stamp set, not past now (recorded data) */
+static int edge_known(const MDEC* d, int c)
+{
+    const uint32_t s = d->st->swept[c], now = sweep_stamp(d);
+    return s && s <= now && now - s <= IMPAI_EDGE_T / 64;
+}
+
+/* the edge scout's next cell (THE BASE'S EDGE): of the open cells -- an edge cell, or one holding an assumed
+   extractor -- that scout u reaches, the one of least ground threat at its centre, ties to the nearest u, then to
+   the lower cell: its centre into (*x, *z), 1; 0 for none */
+static int edge_goal(const MDEC* d, const MUNIT* u, int32_t* x, int32_t* z)
+{
+    uint8_t held[IMPAI_SWEEP], guess[IMPAI_SWEEP];
+    const int n = spots_known(d);
+    uint64_t bt = 0, th;
+    uint32_t bd = 0;
+    int k, c, found = 0;
+    memset(held, 0, sizeof held);
+    memset(guess, 0, sizeof guess);
+    for (k = 0; k < d->nen; k++)
+        if (!d->en[k].mobile && d->en[k].type != WQ_NONE) held[sweep_cell(d, d->en[k].x, d->en[k].z)] = 1;
+    for (k = 0; k < n; k++) {
+        int32_t px, pz;
+        if (spot_assumed(d, &d->in->view->clusters[k], &px, &pz)) guess[sweep_cell(d, px, pz)] = 1;
+    }
+    for (c = 0; c < IMPAI_SWEEP; c++) {
+        const int cx = c % IMPAI_SWEEP_SIDE, cz = c / IMPAI_SWEEP_SIDE;
+        int32_t px, pz;
+        uint32_t y;
+        int i, j, open = guess[c];
+        if (held[c] || edge_known(d, c)) continue;
+        for (j = cz > 0 ? cz - 1 : 0; j <= cz + 1 && j < IMPAI_SWEEP_SIDE; j++)
+            for (i = cx > 0 ? cx - 1 : 0; i <= cx + 1 && i < IMPAI_SWEEP_SIDE; i++)
+                open |= held[j * IMPAI_SWEEP_SIDE + i];
+        if (!open) continue;
+        sweep_centre(d, c, &px, &pz);
+        th = ground_threat(d, px, pz);
+        y = dist(px, pz, u->x, u->z);
+        if ((found && (th > bt || (th == bt && y >= bd))) || !unit_reaches(d, u->type, u->x, u->z, px, pz)) continue;
+        found = 1;
+        bt = th;
+        bd = y;
+        *x = px;
+        *z = pz;
+    }
+    return found;
+}
+
+/* THE EDGE SCOUT of layer L: the dearest unit of L's scout class in a FORM squad; -1 none. BOUND: the army */
+static int edge_pick(const MDEC* d, unsigned L)
+{
+    const unsigned sk = L == TASIM_LAYER_LAND ? IMPAI_K_LSCOUT : IMPAI_K_SSCOUT;
+    int k, pick = -1;
+    for (k = 0; k < d->narmy; k++) {
+        const MUNIT* u = &d->army[k];
+        if (u->layer != L || u->klass != sk || u->sq >= IMPAI_SQUADS || d->st->sq[u->sq].task != IMPAI_SQ_FORM)
+            continue;
+        if (pick < 0 || u->value > d->army[pick].value) pick = k;
+    }
+    return pick;
 }
 
 /* 1 when u is at least half its maximum health (THE LAYER'S LAST HEALTHY UNIT, scout_pick) */
@@ -3324,7 +4409,31 @@ static void scouting(MDEC* d)
             if (d->st->sq[s].layer != TASIM_LAYER_AIR) return;
             air_out = 1;
         }
+    if (d->est_struct) {                        /* THE BASE'S EDGE: the edge scout goes whatever else is out */
+        int32_t x, z;
+        for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
+        for (l = 0; l < 2 && s < IMPAI_SQUADS; l++)
+            if ((pick = edge_pick(d, LAYERS[l])) >= 0 && edge_goal(d, &d->army[pick], &x, &z)) {
+                send_scout(d, s, pick, x, z);
+                d->st->sq[s].flags = SCOUT_EDGE;
+                d->st->scout_t = d->now;
+                return;
+            }
+    }
     if (d->nstarts < 2 || (d->st->scout_t && d->now - d->st->scout_t < d->plan->scout_period && d->est_struct)) return;
+    /* THE OPERATIONS ARE THE EYES: while the estimate rests on an enemy structure and a RAID or an ATTACK the
+       attention counts is out (ops), no scout leaves -- the operation stands in the enemy's ground and sees it,
+       and the scout is a FORM unit the home then keeps. A scout already out ends its legs. In THE LEAD no
+       operation counts (finish_exempt), so the scout goes on looking for what is left. WHY: under the raid
+       rules a raid is out at almost every decision, and a scout every scout_period takes one unit of a FORM
+       squad of two -- 0.8-1.0 army units in a SCOUT squad at every sample from GameTime 6 000 to 36 000,
+       0.5-0.9 of them lost each 9 000 ticks (MEASURED 2026-11-29, coarse simulator, 128 games on four
+       two-seat land maps). With the rule against without it, both seats one style (128 games a style): wins
+       47 : 35 (RUSH) and 46 : 43 (ECONOMY); RUSH's extractors at 18 000 4.7 against 3.9, at 27 000 its army alive 11
+       against 8.5 and its metal income 9.0 against 7.1. RESIDUAL: a third seat's base, or an expansion no raid
+       passes, is found only when no operation is out or by THE SWEEP of an ATTACK; round a base the seat
+       knows, THE BASE'S EDGE sends the scout class all the same. */
+    if (d->est_struct && ops(d) > 0) return;
     for (s = 0; s < IMPAI_SQUADS && d->st->sq[s].task != IMPAI_SQ_FREE; s++) {}
     if (s == IMPAI_SQUADS) return;
     for (l = 0, pick = -1; l < (int)(sizeof LAYERS / sizeof LAYERS[0]) && k < 0; l++)
@@ -3347,6 +4456,17 @@ static void scout_step(MDEC* d, int s)
     int k, m;
     if (arrived(d, s, x, z, ARRIVE_PX, &at, &total) <= 0) return;
     for (m = 0; m < d->narmy && d->army[m].sq != s; m++) {}
+    if (edge_leg(q)) {                          /* THE BASE'S EDGE: this cell is looked at; on to the next */
+        edge_stamp(d, q);
+        if (m == d->narmy || !d->est_struct || !edge_goal(d, &d->army[m], &x, &z)) {
+            back_to_form(d, s);
+            return;
+        }
+        q->tx = (int16_t)(x >> 5);
+        q->tz = (int16_t)(z >> 5);
+        q->since = d->now;
+        return;
+    }
     if (++q->flags >= SCOUT_LEGS || d->nstarts < 2 || m == d->narmy) {
         back_to_form(d, s);
         return;
@@ -3522,7 +4642,7 @@ static int retreat_home(MDEC* d, int s)
 /* Each squad, round-robin from next_squad. AN ATTACK squad's goal is chosen again first (wave_goal), before and
    whatever the contact test finds, so the goal follows what the seat knows. A RAID ends first, before the
    contact test, at its lifetime (THE TASK'S LIFETIME), when its target is no longer known, or on arrival with
-   none; a SCOUT, a RETREAT and a DEFEND end at their lifetime too, a DEFEND with no contact in its reach, and a
+   none, and one under the raid rules is then never predicted: THE HELD TARGET and THE DIVE decide it (raid_step); a SCOUT, a RETREAT and a DEFEND end at their lifetime too, a DEFEND with no contact in its reach, and a
    RETREAT's members go back to FORM one by one as they arrive at the rally point (release_arrived). Then the
    nearest contact within the squad's reach that has a member entering its stay-or-go (THE STAY-OR-GO,
    member_counts) is predicted against those members and the defences near it -- below retreat_margin the squad
@@ -3569,11 +4689,15 @@ static void tasks(MDEC* d)
             goal_to(d, s, gx, gz);
             aim(d, s, gt);
         }
+        if (q->task == IMPAI_SQ_RAID && q->target == WQ_NONE) spot_found(d, s);
         if (q->task == IMPAI_SQ_RAID &&
             (task_over(d, s) || (q->target != WQ_NONE && !target_known(d, q->target)) ||
              (q->target == WQ_NONE && dist(d->sq[s].x, d->sq[s].z, q->tx * 32 + 16, q->tz * 32 + 16) <= ARRIVE_PX))) {
-            back_to_form(d, s);
-            continue;
+            /* THE CHAIN (THE RUSH'S RAIDS): a target gone or a point reached is the next target's start */
+            if (task_over(d, s) || !raid_rules(d) || raid_next(d, s) <= 0) {
+                back_to_form(d, s);
+                continue;
+            }
         }
         for (c = 0; c < d->nct; c++) {
             const uint32_t x = to_contact(d, s, c);
@@ -3582,10 +4706,18 @@ static void tasks(MDEC* d)
                 bd = x;
             }
         }
+        if (q->task == IMPAI_SQ_RAID && raid_rules(d)) {
+            raid_step(d, s, best, &w);
+            continue;
+        }
         if (q->task == IMPAI_SQ_SCOUT) {
             if (ascout_member(d, s) >= 0) continue;     /* THE AIR SCOUT'S TRIP: air_scout, in scouting */
-            if (task_over(d, s)) back_to_form(d, s);
-            else scout_step(d, s);
+            if (task_over(d, s)) {
+                if (edge_leg(q)) edge_stamp(d, q);      /* THE BASE'S EDGE: a leg outlived is a cell looked at */
+                back_to_form(d, s);
+            } else {
+                scout_step(d, s);
+            }
             continue;
         }
         if (q->task == IMPAI_SQ_RETREAT) {
@@ -3636,7 +4768,7 @@ static void tasks(MDEC* d)
    predictor's own rule (impai_fight.c, hurts: anti-air slots for flyers, waterweapons for the submerged), so a
    ground squad is not pinned by aircraft it cannot shoot. BOUND: at most FOCUS_TYPES types a side; a type past
    the content counts nothing, and with no content no squad can hurt anything. */
-static int squad_hurts(const MDEC* d, int s, int c)
+static int squad_hurts_set(const MDEC* d, int s, int c, int raid)
 {
     uint16_t sa[FOCUS_TYPES], sb[FOCUS_TYPES];
     int na = 0, nb = 0, i, j, k;
@@ -3650,7 +4782,7 @@ static int squad_hurts(const MDEC* d, int s, int c)
     }
     for (e = d->ct[c].first; e >= 0 && nb < FOCUS_TYPES; e = d->en[e].next) {
         const uint16_t t = d->en[e].type != WQ_NONE ? d->en[e].type : d->sub;
-        if (!d->en[e].threat || t == WQ_NONE || !fc_type(d, t)) continue;
+        if (!(raid ? d->en[e].raid : d->en[e].threat) || t == WQ_NONE || !fc_type(d, t)) continue;
         for (j = 0; j < nb && sb[j] != t; j++) {}
         if (j == nb) sb[nb++] = t;
     }
@@ -3662,6 +4794,8 @@ static int squad_hurts(const MDEC* d, int s, int c)
         }
     return sum > 0.0f;
 }
+
+static int squad_hurts(const MDEC* d, int s, int c) { return squad_hurts_set(d, s, c, 0); }
 
 /* THE HOME, once a decision after the defence and the commander's safety, before THE RECALL: what defends the base
    now, the one side THE RECALL predicts and THE PRESSURE weighs.
@@ -3928,32 +5062,55 @@ static void pressure(MDEC* d)
 /* THE BASE'S DEFENCE: a threat to the base (base_threats) that has persisted react_confirm decisions takes each
    layer's FORM squad, and every DEFEND squad, to the threat nearest the anchor that the squad can hurt
    (squad_hurts), at its threatening member nearest the anchor; a DEFEND squad with no such threat left goes back
-   to FORM. */
+   to FORM.
+   THE OUTLYING DEFENCE (the owner's rule: a raider seen at an outlying extractor is answered): with no base threat
+   the squad can hurt, the same squads go to the raid nearest the anchor they can hurt -- a contact with a member
+   that presses an outlying structure (press_member: armed, mobile, within BASE_PAD of an own structure outside THE
+   ANCHOR BOX and nearer it than its own side's base) and stands nearer the anchor than its own side's base
+   (nearer_anchor), so the answer never crosses to the enemy's half. A base threat always comes first. The squad
+   out there is a DEFEND like any other: outside the anchor box THE HOME HOLDS does not apply, so its fight is
+   predicted and a losing one retreats (tasks), and it comes back to FORM when the raid is dead or gone. WHY: the
+   raids of one or two killed the outer extractors beside a home squad that stood at the rally point -- ECONOMY lost
+   10-13 extractors by GameTime 18 000 against the rusher's 0-2 in both side orders (MEASURED 2026-11-24, Painted
+   Desert, runs/engine-r2). BOUND: one more walk of the contacts a squad. */
 static void defence(MDEC* d)
 {
     int k, c;
     for (k = 0; k < IMPAI_SQUADS; k++) {
         IMPAI_SQUAD* q = &d->st->sq[k];
-        int near = -1;
+        int near = -1, raid = 0;
+        int32_t x, z;
         if (q->task != IMPAI_SQ_FORM && q->task != IMPAI_SQ_DEFEND) continue;
         for (c = 0; c < d->nct; c++)
             if (d->ct[c].threat && (near < 0 || d->ct[c].near_anchor < d->ct[near].near_anchor) && squad_hurts(d, k, c))
                 near = c;
+        if (near < 0)
+            for (c = 0; c < d->nct; c++)
+                if (d->ct[c].raid && (near < 0 || d->ct[c].raid_anchor < d->ct[near].raid_anchor) &&
+                    squad_hurts_set(d, k, c, 1)) {
+                    near = c;
+                    raid = 1;
+                }
         if (near < 0) {
             q->seen = 0;
             if (q->task == IMPAI_SQ_DEFEND) back_to_form(d, k);
             continue;
         }
+        x = raid ? d->ct[near].rx : d->ct[near].tx;
+        z = raid ? d->ct[near].rz : d->ct[near].tz;
         if (q->seen < 0xFFFF) q->seen++;
         if (q->seen < d->plan->react_confirm) continue;
         if (q->task == IMPAI_SQ_FORM) {
             const uint16_t seen = q->seen;
-            const int r = become(d, k, IMPAI_SQ_DEFEND, d->ct[near].tx, d->ct[near].tz, (uint16_t)WQ_NONE);
+            const int r = become(d, k, IMPAI_SQ_DEFEND, x, z, (uint16_t)WQ_NONE);
             if (r == k) q->seen = seen;
-            if (r >= 0) d->out->defends++;
+            if (r >= 0) {
+                d->out->defends++;
+                if (raid && d->out->out_defends < 0xFF) d->out->out_defends++;
+            }
         } else {
-            q->tx = (int16_t)(d->ct[near].tx >> 5);
-            q->tz = (int16_t)(d->ct[near].tz >> 5);
+            q->tx = (int16_t)(x >> 5);
+            q->tz = (int16_t)(z >> 5);
         }
     }
 }
@@ -4144,6 +5301,7 @@ static int32_t ground_reach(const MDEC* d, unsigned t)
 
 /* 1 when a ground reach of `own` px outranges a defence's reach of r px (THE STAND-OFF) */
 static int outranges(int32_t own, int32_t r) { return r > 0 && r + STAND_PAD + STAND_HYST <= own; }
+_Static_assert(STAND_PAD + STAND_HYST == IMPAI_OUTRANGE_PX, "the economy's long reach is the stand-off's margin");
 
 /* 1 when the fight content gives own type a a rate on enemy type b */
 static int hurts_type(const MDEC* d, unsigned a, unsigned b)
@@ -4499,6 +5657,51 @@ static int target_of(const MDEC* d, const MUNIT* u, const int16_t* cand, const u
    when some member attacks. An enemy commander among the candidates is the focus before any quickest kill: it is
    the win condition (wave_goal). Only a unit the seat sees now is ever ordered at. Returns the members attacking:
    an attack order given now, or one the unit's head already holds. */
+/* THE KITE (the owner's rule, 2026-12-02: a group that outranges what charges it backs away from the charge and
+   kills it as it comes). Member u, in a fight with contact ct: when an armed mobile enemy of the contact, seen
+   now, that hurts u and that u outranges (outranges: its reach + STAND_PAD + STAND_HYST within u's) is within its
+   reach + KITE_PAD of u, u is moved straight away from the nearest such enemy to u's own reach of it, and fires
+   as it goes (the engine aims a moving unit's slots at what is in range, AutoAim 0x49E1A0). 1 when the move was
+   ordered; 0 otherwise -- no such enemy, no point (point_for), a point inside an enemy commander's reach
+   (com_near) -- and the member takes the fight's attack as before. No commander is kited: THE STAND and the
+   stand-off decide those. The trigger is inside u's reach by construction (outranges), so a kiting member has had
+   the enemy in range since before it moved, and one the enemy does not close on gets its attack order back at the
+   next decision. MEASURED 2026-12-02 (engine, 9 runs each, equal value, the trucks' margin): 24 Samsons that
+   walk away from 27 charging Flashes -0.28 against -0.45 standing to fight, 8 from 9 -0.57 against -0.59.
+   RESIDUAL: the point is tested against no other enemy's reach, so the move can back into a second group.
+   BOUND: the contact's members once a member. */
+#define KITE_PAD (STAND_PAD + STAND_HYST)   /* [hand-written] past the enemy's reach: where the backing off starts */
+static int kite(MDEC* d, const MCONTACT* ct, const MUNIT* u, const int16_t* com, int ncom)
+{
+    const int32_t own = ground_reach(d, u->type);
+    const MENEMY* near = NULL;
+    uint32_t best = 0;
+    int32_t px, pz;
+    int16_t e;
+    if (own <= 0) return 0;
+    for (e = ct->first; e >= 0; e = d->en[e].next) {
+        const MENEMY* m = &d->en[e];
+        int32_t re;
+        uint32_t y;
+        if (!m->now || !m->mobile || !m->armed || m->type == WQ_NONE || m->type >= d->in->nti ||
+            d->in->ti[m->type].cat == IMPAI_C_COMMANDER)
+            continue;
+        re = ground_reach(d, m->type);
+        if (!outranges(own, re)) continue;
+        y = dist(u->x, u->z, m->x, m->z);
+        if (y >= (uint32_t)(re + KITE_PAD) || (near && y >= best) || !hurts_type(d, m->type, u->type)) continue;
+        near = m;
+        best = y;
+    }
+    if (!near || !best) return 0;
+    px = near->x + (int32_t)((int64_t)(u->x - near->x) * own / (int64_t)best);
+    pz = near->z + (int32_t)((int64_t)(u->z - near->z) * own / (int64_t)best);
+    px = px < 0 ? 0 : px >= d->mw ? d->mw - 1 : px;
+    pz = pz < 0 ? 0 : pz >= d->mh ? d->mh - 1 : pz;
+    if (point_for(d, u->type, u->x, u->z, &px, &pz) <= 0 || com_near(d, u, com, ncom, px, pz)) return 0;
+    return order(d, u->slot, WQ_CAN_MOVE, (uint16_t)WQ_NONE, px, pz) > 0;
+}
+
 static int fight(MDEC* d, int s)
 {
     const MCONTACT* ct = &d->ct[d->sq[s].contact];
@@ -4523,6 +5726,31 @@ static int fight(MDEC* d, int s)
         caim[i] = aim;
     }
     if (!nc) return 0;
+    if (d->sq[s].trade && d->in->fc) {
+        float best = 0.0f;
+        int cls = 3;
+        for (k = 0; k < nc; k++) {
+            const uint16_t t = d->en[cand[k]].type;
+            float sum = 0.0f;
+            int j;
+            if (t == WQ_NONE || t >= d->in->nti || raid_class(d->in->ti[t].cat) < 0 || !fc_type(d, t)) continue;
+            for (j = 0; j < d->narmy; j++) {
+                float r;
+                int32_t range;
+                if (d->army[j].sq == s && fc_type(d, d->army[j].type) &&
+                    impai_fight_rate(d->in->fc, d->in->fit, d->army[j].type, t, &r, &range) == 0)
+                    sum += r;
+            }
+            /* R4's order first: an extractor before energy before a maker, the quickest kill within a class */
+            if (sum > 0.0f && (focus < 0 || raid_class(d->in->ti[t].cat) < cls ||
+                               (raid_class(d->in->ti[t].cat) == cls && (float)d->in->fc->t[t].hp / sum < best))) {
+                cls = raid_class(d->in->ti[t].cat);
+                best = (float)d->in->fc->t[t].hp / sum;
+                focus = cand[k];
+                fi = k;
+            }
+        }
+    }
     for (k = 0; k < nc && focus < 0; k++) {
         const uint16_t t = d->en[cand[k]].type;
         if (t != WQ_NONE && t < d->in->nti && d->in->ti[t].cat == IMPAI_C_COMMANDER) {
@@ -4563,6 +5791,10 @@ static int fight(MDEC* d, int s)
         const MUNIT* u = &d->army[k];
         int target;
         if (u->sq != s || u->stand) continue;
+        if (kite(d, ct, u, com, ncom)) {       /* THE KITE: it backs away firing, and counts as fighting */
+            attacking++;
+            continue;
+        }
         if ((target = target_of(d, u, cand, caim, nc, focus, fi, com, ncom)) >= 0 &&
             order(d, u->slot, WQ_CAN_ATTACK, d->en[target].slot, d->en[target].x, d->en[target].z) > 0)
             attacking++;
@@ -4591,6 +5823,24 @@ static void travel(MDEC* d, int s, int32_t x, int32_t z)
         travel_point(d, u, n++, x, z, &px, &pz);
         if (!u->stand) squad_move(d, u, com, nc, px, pz);
     }
+}
+
+/* A RAID or a land SCOUT squad's members on THE RAID'S WAY to its point (way_point); a RAID goes to the point
+   itself once it pushes or dives (THE HELD TARGET and THE DIVE: the turn in is made). WHY THE SCOUT: its goals lie
+   on the enemy base's edge (THE BASE'S EDGE), and the straight line there crossed the towers -- 5 to 8 of 6 to 9
+   FAVs lost a game against the owner's base (MEASURED 2026-12-02, runs/ownerbase-way1-*). */
+static void way_travel(MDEC* d, int s)
+{
+    const IMPAI_SQUAD* q = &d->st->sq[s];
+    const int32_t tx = q->tx * 32 + 16, tz = q->tz * 32 + 16;
+    int32_t wx = tx, wz = tz;
+    int k;
+    for (k = 0; k < d->narmy && d->army[k].sq != s; k++) {}
+    if (k < d->narmy &&
+        (q->task == IMPAI_SQ_SCOUT ||
+         (!(q->flags & RAID_DIVE) && dist(d->sq[s].x, d->sq[s].z, tx, tz) > (uint32_t)d->sq[s].range + RAID_PUSH_PX)))
+        way_point(d, d->army[k].type, d->sq[s].x, d->sq[s].z, tx, tz, &wx, &wz);
+    travel(d, s, wx, wz);
 }
 
 /* A STOP of army unit `slot`, standing at (x, z) px: the engine's Stop replaces its list and ends at once, leaving
@@ -4782,6 +6032,8 @@ static void orders(MDEC* d)
                 }
             }
             if (q->task == IMPAI_SQ_FORM || q->task == IMPAI_SQ_RETREAT || d->sq[s].held) travel_home(d, s);
+            else if (q->task == IMPAI_SQ_RAID || (q->task == IMPAI_SQ_SCOUT && q->layer == TASIM_LAYER_LAND))
+                way_travel(d, s);
             else if (q->task != IMPAI_SQ_FREE) travel(d, s, q->tx * 32 + 16, q->tz * 32 + 16);
         }
         if (d->roots > roots) d->acts--;
@@ -5037,10 +6289,9 @@ static int stands(MDEC* d, const SIDEIN* army, const SIDEIN* b, int c, int16_t e
       for 11 000 ticks while 78 constructor frames died on its factory's yard. The second prediction counts
       against predict_max as every prediction does, so a decision with none left flees.
    3. THE LEASH, a bound on where the commander stands, whatever moved it: farther than its reach + LEASH_PAD_PX
-      from the anchor -- the reach comm_r once the seat has had a factory (IMPAI_BRAIN.opened), FAR_PATCH_K x
-      comm_r before, the opening's far patch, and in THE DRY HUNT, THE FINISH AT SEA's sea plant (impai_build.c,
-      sea_radius) -- it moves to the anchor, which holds the window as the flight does. A dry hunt that ends with the
-      commander past comm_r + LEASH_PAD_PX brings it home at the next decision. The engine moves units between decisions
+      from the anchor -- the reach FAR_PATCH_K x comm_r, the farthest site any economy order gives it: THE
+      COMMANDER WALKS OUT's extractors and THE FINISH AT SEA's sea plant (impai_build.c, impai_spot_pick and
+      sea_radius) -- it moves to the anchor, which holds the window as the flight does. The engine moves units between decisions
       (defaults, pushes), so between two decisions the commander passes the leash by at most its speed
       x (look_mil + react). */
 static void commander(MDEC* d)
@@ -5099,7 +6350,7 @@ static void commander(MDEC* d)
             !stands(d, &a, &b, worst, e, gap) && flee(d, d->en[e].x, d->en[e].z, IMPAI_CMD_SAFE_PX) > 0)
             return;
     }
-    reach = (uint32_t)(d->in->brain->opened && !d->st->dry ? 1 : FAR_PATCH_K) * plan->comm_r;
+    reach = (uint32_t)FAR_PATCH_K * plan->comm_r;
     if (dist(d->com_x, d->com_z, d->ax, d->az) > reach + LEASH_PAD_PX && d->acts >= 1 &&
         (r = move_to(d, (uint16_t)d->com, d->com_type, d->com_x, d->com_z, d->ax, d->az)) > 0) {
         d->st->safe_until = d->now + SAFE_TICKS;
@@ -5367,6 +6618,7 @@ int impai_mil_decide(const IMPAI_MIL_IN* in, IMPAI_MIL_OUT* out)
     d->st->air_seen = 0.0f;
     census(d);
     picture(d);
+    spots_seen(d);
     naval(d);
     d->was_dry = d->st->dry;
     d->was_lead = d->st->lead;
@@ -5388,6 +6640,7 @@ int impai_mil_decide(const IMPAI_MIL_IN* in, IMPAI_MIL_OUT* out)
     out->enemies = (uint16_t)d->nen;
     normalise(d);
     squads(d);
+    d->graves_on = graves_hold(d);
     finish_end(d);
     contacts(d);
     base_threats(d);

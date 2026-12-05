@@ -162,6 +162,8 @@ static const Key s_key[TS_NKEYS] = {
     /* every seat ImpAI's: a skirmish's computer seats play ImpAI, OTA AI one click on (the seat
        button, tagpu_skirmish.c); a campaign mission's stay OTA AI (tagpu_impai.c, THE SEAT CHOICE) */
     { "seatai",      NULL,    0,          0x3FF },
+    /* ImpAI's first step is ImpAI:Economy, as the seat button gives it */
+    { "seatrush",    NULL,    0,          0 },
     /* ImpAI first in the battle room, as `seatai`'s default is */
     { "netai",       O_NETAI, N(O_NETAI), 1 },
     { "marklife",    O_MARKLIFE, N(O_MARKLIFE), 60 },
@@ -238,7 +240,7 @@ static int valid(TagpuSetting k, int v)
     if (k == TS_MONITOR) return v == -1 || (v >= 0 && v < s_monCount);
     if (k == TS_RESOLUTION) return res_ok(v);
     if (k == TS_RANGEALLY || k == TS_RANGEENEMY) return v >= 0 && v <= TS_RC_ALL;
-    if (k == TS_SEATAI) return v >= 0 && v < 1024;
+    if (k == TS_SEATAI || k == TS_SEATRUSH) return v >= 0 && v < 1024;
     if (k == TS_DRAWKEY) return tagpu_settings_drawkey_ok(v);
     for (i = 0; i < s_key[k].nopts; i++)
         if (s_key[k].opts[i].value == v) return 1;
@@ -307,13 +309,21 @@ int tagpu_settings_netai(void)
     return s_attached ? read_val(TS_NETAI) : 0;
 }
 
-void tagpu_settings_set_seatai(int mask)
+int tagpu_settings_seatrush(void)
 {
-    if (!s_attached || mask < 0 || mask >= 1024 || (int)s_val[TS_SEATAI] == mask) return;
-    InterlockedExchange(&s_val[TS_SEATAI], mask);
+    return s_attached ? read_val(TS_SEATRUSH) : 0;
+}
+
+static void set_seats(TagpuSetting key, int mask)
+{
+    if (!s_attached || mask < 0 || mask >= 1024 || (int)s_val[key] == mask) return;
+    InterlockedExchange(&s_val[key], mask);
     InterlockedIncrement(&s_gen);
     InterlockedIncrement(&s_dirty);
 }
+
+void tagpu_settings_set_seatai(int mask) { set_seats(TS_SEATAI, mask); }
+void tagpu_settings_set_seatrush(int mask) { set_seats(TS_SEATRUSH, mask); }
 
 long tagpu_settings_gen(void) { return (long)s_gen; }
 
@@ -368,9 +378,9 @@ static int serialise(char* b, int cap)
                 at += k;
             }
             k = _snprintf(b + at, cap - at, "%s\r\n", n ? "" : "none");
-        } else if (i == TS_SEATAI) {
-            int v = read_val(TS_SEATAI), c, n = 0;
-            k = _snprintf(b + at, cap - at, "seatai=");
+        } else if (i == TS_SEATAI || i == TS_SEATRUSH) {
+            int v = read_val((TagpuSetting)i), c, n = 0;
+            k = _snprintf(b + at, cap - at, "%s=", s_key[i].name);
             if (k < 0 || k >= cap - at) return -1;
             at += k;
             for (c = 0; c < 10; c++) {
@@ -771,12 +781,14 @@ static void parse_line(char* line)
                   "the default stands", s_key[t].name, v);
         return;
     }
-    if (!lstrcmpiA(k, "seatai")) {
+    if (!lstrcmpiA(k, "seatai") || !lstrcmpiA(k, "seatrush")) {
+        TagpuSetting t = !lstrcmpiA(k, "seatai") ? TS_SEATAI : TS_SEATRUSH;
         int m = parse_seats(v);
-        if (m >= 0) s_val[TS_SEATAI] = m;
+        if (m >= 0) s_val[t] = m;
         else {
-            s_val[TS_SEATAI] = 0;
-            slog("seatai: %s not understood - no seat plays ImpAI", v);
+            s_val[t] = 0;
+            slog("%s: %s not understood - %s", s_key[t].name, v,
+                 t == TS_SEATAI ? "no seat plays ImpAI" : "every ImpAI seat plays ECONOMY");
         }
         return;
     }
@@ -1060,7 +1072,7 @@ void tagpu_settings_attach(void)
     if (first && !s_ignored) flush(0);
 
     at = _snprintf(b, sizeof b, "%s%s:", STORE,
-                   s_ignored ? " IGNORED but for display, vsync, window, seatai, netai and gpumem (" MASTER_OFF
+                   s_ignored ? " IGNORED but for display, vsync, window, seatai, seatrush, netai and gpumem (" MASTER_OFF
                                " present: every other setting is the lever's or the compiled "
                                "default)" : "");
     for (i = 0; i < TS_NKEYS && at > 0 && at < (int)sizeof b; i++) {
@@ -1071,7 +1083,8 @@ void tagpu_settings_attach(void)
             int v = read_val(TS_RESOLUTION);
             k = v ? _snprintf(b + at, sizeof b - at, " resolution=%dx%d", TS_RES_W(v), TS_RES_H(v))
                   : _snprintf(b + at, sizeof b - at, " resolution=native");
-        } else if (i == TS_RANGEALLY || i == TS_RANGEENEMY || i == TS_SEATAI || i == TS_DRAWKEY)
+        } else if (i == TS_RANGEALLY || i == TS_RANGEENEMY || i == TS_SEATAI || i == TS_SEATRUSH ||
+                   i == TS_DRAWKEY)
             k = _snprintf(b + at, sizeof b - at, " %s=0x%x", s_key[i].name,
                           (unsigned)read_val((TagpuSetting)i));
         else

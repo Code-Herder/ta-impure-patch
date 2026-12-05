@@ -89,6 +89,80 @@ _Static_assert(IMPAI_GATED == (1u << IMPAI_GATE_K) - 1u, "the gated classes are 
 #define IMPAI_RECLAIM_SCANS 2        /* builders a decision searches for a feature, each with its own look      */
 #define IMPAI_RECLAIM_TRIES 4        /* reach tests a search                                                    */
 #define IMPAI_RECLAIM_DECAY 1800     /* ticks: a remembered feature's confidence is DECAY / (DECAY + its age)   */
+#define IMPAI_CMD_RECLAIM_NEAR 512  /* px: THE COMMANDER'S RECLAIM REACH past comm_r, round the commander     */
+#define IMPAI_STORE_FULL 0.9f        /* a full store: NO RECLAIM ON A FULL STORE (impai_build.c, THE RECLAIM)
+                                        at either store this full [the owner's rule], and THE ENERGY TERM
+                                        held by an energy store this full (impai_brain.c, economy)           */
+#define IMPAI_OPEN_E_MAX   6         /* energy buildings, counted and ordered, that meet THE OPENING'S DRAW
+                                        whatever the income (impai_econ.c): its bound [hand-written]          */
+#define IMPAI_OPEN_WAIT_T  900       /* ticks past open_t THE OPENING WAITS FOR ITS STORE at most
+                                        (impai_econ.c) [hand-written]                                         */
+#define IMPAI_OPEN_E_FLOOR 0.12f     /* the share of the energy storage THE OPENING WAITS FOR ITS STORE keeps
+                                        under the first plant's build, above the owner's 10 % [hand-written]   */
+#ifndef IMPAI_GROUND_ROUGH
+#define IMPAI_GROUND_ROUGH 0.60f     /* THE GROUND (impai_econ.c): the steep share above which the way is rough
+                                        and the plants are K-bots'. TUNED 2026-11-24 in the coarse simulator
+                                        (.data/impai/early/sweep.sh, 4 x 128 games): the ways measure Comet
+                                        Catcher 0.08-0.11, Full Moon 0.22-0.29, Wretched Ridges 0.22-0.29,
+                                        Painted Desert 0.50, and with either seat's plants switched from
+                                        vehicles to K-bots no map's showed the K-bots ahead -- the seat's
+                                        income and extractors at 18 000 fell on all four (Full Moon 17 -> 13,
+                                        Painted Desert 14 -> 11), the value it killed fell on three --, so the
+                                        line stands above the roughest way measured: the stock K-bots share
+                                        the tanks' class (TANKSH2, maxslope 15) but for CORTHUD and CORMORT */
+#endif
+#ifndef IMPAI_GROUND_BAND
+#define IMPAI_GROUND_BAND 0.05f      /* THE GROUND (impai_econ.c), THE BORDER: the steep share within this of
+                                        IMPAI_GROUND_ROUGH keeps both kinds of plant, the values deciding         */
+#endif
+#ifndef IMPAI_ASSIST_STORE
+#define IMPAI_ASSIST_STORE 0.35f     /* the share of its storage the metal store holds at which THE COMMANDER
+                                        SPENDS THE STORE (impai_econ.c) [hand-written]                        */
+#endif
+#ifndef IMPAI_PLANT_ECO_T
+#define IMPAI_PLANT_ECO_T 1800       /* ticks THE BUILDERS' ASK is smoothed over (impai_brain.c, THE PLANTS'
+                                        FORECAST): 60 passes, two to three of a builder's jobs with their walks
+                                        [hand-written; the one value tried]                                   */
+#endif
+#ifndef IMPAI_TECH_PAY_T
+#define IMPAI_TECH_PAY_T 60.0f       /* passes (game seconds) of the steady metal income the cheapest advanced plant
+                                        on the seat's menus may cost at the tech-up (impai_brain.c, THE TECH-UP'S
+                                        PRICE) [hand-written]                                                 */
+#endif
+#ifndef IMPAI_STARVE_PM
+#define IMPAI_STARVE_PM 200          /* thousandths of its storage: the metal store under which a seat in a metal
+                                        stall is starved (impai_econ.c, THE STARVED SEAT'S EXTRACTOR COMES FIRST);
+                                        0: never. At the plans' stall_pm, 200, the starved seat is the stalled
+                                        one. SWEPT 2026-11-29 in the coarse simulator (rush against base, 4 maps
+                                        x 64 games): at 20 the base seat's extractors over GameTime 6 000-18 000
+                                        rose by 0.05-0.45, at 200 by 0.67-1.10 and its metal made by 6-15 %    */
+#endif
+#ifndef IMPAI_NEAR_MEX_TAKE
+#define IMPAI_NEAR_MEX_TAKE 1        /* THE BASE'S PATCH TAKES A BUILDER (impai_econ.c): 1 from a build whose frame
+                                        has not begun, 0 idle builders only */
+#endif
+#ifndef IMPAI_STARVE_LEAVE
+#define IMPAI_STARVE_LEAVE 1         /* THE STARVED SEAT TAKES ITS BUILDERS (impai_econ.c): 0 none, 1 from a
+                                        build not begun, 2 from a frame too, but for a plant's                */
+#endif
+#ifndef IMPAI_STALL_CALL
+#define IMPAI_STALL_CALL 1           /* THE STALL'S CALL (impai_econ.c): 0 never, 1 the commander leaves a build
+                                        not begun for the stall's energy, 2 only for a site nearer to it than
+                                        that build's */
+#endif
+#ifndef IMPAI_STARVE_NEARER
+#define IMPAI_STARVE_NEARER 1        /* THE STARVED SEAT TAKES ITS BUILDERS (impai_econ.c): 1 for a patch nearer
+                                        the builder than the site it walks to, 0 for any patch */
+#endif
+#define IMPAI_COM_PLANT_T  600       /* ticks THE COMMANDER'S PLANT waits for the commander before any builder
+                                        takes the plant (impai_econ.c): two of the commander's usual jobs -- a
+                                        solar's buildtime 2 898 at its workertime 300 is 290 ticks (unit data) --
+                                        [hand-written] */
+#define IMPAI_FLOAT_FULL   0.9f      /* the share of its storage at which THE FLOAT reads the metal store as
+                                        climbing (impai_brain.c, economy): item 4a's own measure of a store
+                                        near full [hand-written]                                              */
+#define IMPAI_FLOAT_T      900       /* ticks between two reads of the metal store THE FLOAT compares
+                                        (impai_brain.c, economy) [hand-written]                               */
 #define IMPAI_CMD_FOES     64        /* the seen armed enemies near the commander's reach a decision lists
                                         (impai_build.c, THE COMMANDER'S SAFE DISTANCE)                        */
 
@@ -111,6 +185,20 @@ typedef struct IMPAI_EXITS {
    the blocker raster's sums over the box (impai_build.c, THE WAY OUT) */
 #define IMPAI_WAY_PASS_BYTES  WQ_PASS_CAP(IMPAI_WAY_BOX, IMPAI_WAY_BOX)
 #define IMPAI_WAY_BLOCK_CELLS ((size_t)(IMPAI_WAY_BOX + 2) * (size_t)(IMPAI_WAY_BOX + 2))
+
+/* THE ANTI-AIR A GROUND CLASS CARRIES: the anti-air class a surface fighting type of another class serves as well
+   -- IMPAI_K_LAA for a land raider, assault or artillery type with an anti-air slot (IMPAI_TF_HITAIR), IMPAI_K_SAA
+   for the sea's three --, IMPAI_K_NONE for every other type. WHY: a slot that prefers aircraft still fights the
+   ground (tasim_roles.c, AN ANTI-AIR SLOT STILL FIGHTS THE GROUND), so retail's missile trucks, missile kbots and
+   missile ships are ground classes, and they are still what a plant has against aircraft: the anti-air share buys
+   them (IMPAI_MENU_TYPE.also1) and counts the ones the seat holds (IMPAI_DEC.kalso). */
+static inline unsigned impai_also_aa(const IMPAI_TINFO* t)
+{
+    if (!(t->flags & IMPAI_TF_HITAIR)) return IMPAI_K_NONE;
+    if (t->klass <= IMPAI_K_LARTY) return IMPAI_K_LAA;
+    if (t->klass >= IMPAI_K_SRAIDER && t->klass <= IMPAI_K_SARTY) return IMPAI_K_SAA;
+    return IMPAI_K_NONE;
+}
 
 typedef struct IMPAI_DEC {
     const IMPAI_BRAIN_IN* in;
@@ -148,6 +236,8 @@ typedef struct IMPAI_DEC {
     int           way_ok;                       /* `way` is the proven way of its plant and site         */
     int32_t       way_work;                     /* the way out's work this decision, cells (impai_build.c,
                                                    THE WORK BUDGET)                                       */
+    uint32_t      ring_within;                  /* px, 0 none: the ring walk passes a site this far from its
+                                                   builder or farther (impai_econ.c, THE STALL'S CALL) */
     int           way_waive;                    /* 1: the plant ordered now goes without a way (THE PLANT'S
                                                    FALLBACK)                                              */
     IMPAI_PLANTWALK* walk;                      /* THE PLANT WALK'S TRACE of the base ring walked now: the
@@ -162,6 +252,11 @@ typedef struct IMPAI_DEC {
     IMPAI_UNITREF frames[IMPAI_NANO_MAX];       /* the seat's unfinished mobile units: a factory's products on
                                                    its yard (impai_build.c, THE COMMANDER HELPS AT HOME)   */
     int           nframes;
+    /* THE FAR RECORD SHARED (impai_brain.c): the builders whose far record is live, as the census found them and
+       as this decision's checks recorded them, the first IMPAI_IDLE_CAP; a record past them holds its own
+       builder only */
+    IMPAI_UNITREF far[IMPAI_IDLE_CAP];
+    int           nfar;
     /* THE GOVERNOR'S COUNTS (impai_econ.c, THE GOVERNOR). The seat's constructors and army units are each its
        finished units plus its factories' count nodes. A count node holds the unit in progress (worldq.h
        WQ_ORDER.count, +0x3A), so a frame is counted there and never again by the census. A frame whose factory is
@@ -169,11 +264,21 @@ typedef struct IMPAI_DEC {
        factory's walk at most 8 nodes of at most IMPAI_QCOUNT_HELD units each, so gov_c and gov_a stay below
        1 500 x 2 041 < 2^31. surplus and hold (THE HOLD): impai_brain.c, hold_read. */
     int32_t       gov_c, gov_a;
+    /* THE ADVANCED BUILDER (impai_econ.c, gov_cons): the highest build tech (IMPAI_TINFO.ctech) among the seat's
+       commander and constructors, finished, framed and in its factories' count nodes, and those this decision
+       queued; 0 none */
+    uint32_t      wt_seat;      /* THE SEAT BUILDS AS ONE (impai_econ.c): its finished constructors' and
+                                   commander's workertime, summed by the census */
+    uint8_t       cons_top;
     float         surplus_m;    /* the metal committed past the unit each factory makes: the busy factories'
                                    queued units at the census (impai_brain.c, THE QUEUED METAL) and this
                                    decision's surplus orders past their first (impai_econ.c, THE FIVE,
                                    bounded)                                                                  */
     int           surplus, hold;
+    int           fhold;        /* THE FACTORIES' HOLD (impai_brain.c, hold_read): the hold with the store below its
+                                   own line, which THE HOLD'S FLOOR reads (impai_econ.c, THE GOVERNOR)        */
+    int           spot_near;    /* THE BASE'S PATCH (impai_econ.c): while above 0, impai_spot_pick offers only patches
+                                   within this many px of the anchor                                         */
     IMPAI_POSTURE pos;          /* THE POSTURE, filled before anything reads it (impai_brain.c, posture_read)  */
     uint32_t      gates;        /* THE GATES: this decision's IMPAI_G_* bits (impai_brain.c, economy)          */
     /* THE GROUND DEFENCES (impai_econ.c): the seat's ground defences, built, frames and head orders; whether the
@@ -194,10 +299,47 @@ typedef struct IMPAI_DEC {
     IMPAI_UNITREF commander, lowest;            /* slot 0: none                                          */
     float         pe_extra;                     /* the energy the seat's frames and build heads will add,
                                                    each building once (THE HEADS' COUNTS)                 */
+    float         pe_claims;                    /* the part of pe_extra the claims' heads add: energy
+                                                   ordered that no frame answers yet                      */
+    float         e_expect;                     /* the seat's expected net energy a pass: each finished
+                                                   unit's egain, the makers' left to THE MAKERS            */
+    float         open_draw;                    /* THE OPENING'S DRAW (impai_econ.c), 0 past the opening   */
+    float         open_cost, open_passes;       /* THE OPENING WAITS FOR ITS STORE: the dearest first plant's
+                                                   energy and its build's passes by its builder             */
     int           has_bbox;
     IMPAI_RECT    bbox;
-    /* the economy: the plan's ratios (impai_brain_decide)                                              */
-    float         e_per_m, factory_per_m;
+    /* the economy: the plan's ratio (impai_brain_decide)                                               */
+    float         e_per_m;
+    /* THE SEAT'S BEST ENERGY (impai_econ.c, seat_energy), read for the want e_best_want (e_best_read): the least
+       payback among the energy buildings the seat's finished builders' menus offer and its type, and the
+       quickest of them (THE FIT)                                                                            */
+    float         e_best_pay, e_best_want;
+    float         e_best_wait, e_best_cost;     /* the best's lot: its build, passes, and its cost in metal  */
+    uint16_t      e_best_type, e_quick;
+    /* THE NEXT MAKER AND ITS ENERGY (impai_econ.c, seat_maker), read once (mk_next_read): the maker the seat
+       plans its energy for, 0 none; the energy building of its chain, 0 none or none asked; the chain's
+       payback, passes                                                                                       */
+    uint16_t      mk_next, mk_energy;
+    float         mk_pay;
+    int           mk_next_read;
+    int           e_best_read;
+    /* THE PLANTS' FORECAST (impai_brain.c, economy): the metal a pass the seat's plants draw making their army
+       non-stop, all of them (frames included); the next level-1 plant's draw (impai_econ.c, impai_econ_plant_draws);
+       what its finished constructors asked in the last pass; the income the next plant needs (all three); 1 while
+       the forecast income pays it (plant_room, P4), and while it pays the plants standing (plant_run, P5); 1 when
+       the decision's plant want is the forecast's, which THE CHOICE answers with a level-1 plant and the ladder
+       with the commander (plant_lv1) */
+    float         draw_m, draw_next_m, cons_m, plant_need_m;
+    /* THE TECH-UP'S PRICE (impai_brain.c, economy): the metal cost of the cheapest plant above the seat's highest
+       build tech on its finished builders' menus; 0 with none (impai_econ.c, impai_econ_plant_draws) */
+    float         tech_cost_m;
+    int           plant_room, plant_run, plant_lv1;
+    /* THE GROUND (impai_econ.c): the share of the way to the enemy base each movement class crosses on good
+       ground, -1 not yet read this decision; the choice's steep share (-1 unread) and the kind it kept (0 none,
+       1 vehicles, 2 K-bots) */
+    float         ground_good[WQ_MCLASSES];
+    float         ground_steep;
+    uint8_t       ground_keep;
     /* THE STEADY INCOME (impai_brain.c, economy): the census's one-off metal of the last pass -- each unit's
        but an extractor's, past its own make rate -- and the metal a pass less it, which every income gate reads */
     float         m_paid, m_steady;
@@ -230,8 +372,11 @@ typedef struct IMPAI_DEC {
        highest build tech (IMPAI_TINFO.ctech) of the seat's factories, frames included, and how many have it; its
        anti-air structures, built, building and ordered, each once (THE HEADS' COUNTS) */
     float         kspent[IMPAI_KS];
+    float         kalso[IMPAI_KS];        /* of kspent, the value in another class that also serves class k (impai_also_aa) */
     uint8_t       ftop;
     uint16_t      ftop_n, aa_n;
+    int32_t       line_speed;     /* THE LINE'S SPEED (impai_line_speed), read once a decision when line_read  */
+    int           line_read;
     int           want_tech, want_aa;
     float         pe_in, pm_in;
     /* the sea plant (impai_econ.c, impai_build.c): the seat's water factories, frames and head orders included;
@@ -278,6 +423,7 @@ typedef struct IMPAI_DEC {
        decision's own look goes round (the census: the first reclaimer past IMPAI_BRAIN.fscan, else the first) */
     SWEEP_TARGET  rt[IMPAI_RECLAIM_LOOK];
     double        rscore[IMPAI_FEATS];
+    uint32_t      rdist[IMPAI_FEATS];           /* THE NEAREST WORTHWHILE: each candidate's distance, px  */
     uint8_t       fheld[IMPAI_FEATS];           /* the memory's entries a reclaim job claims, for THE PLACE IN A
                                                    FULL MEMORY (impai_build.c), set by impai_fmem_observe  */
     IMPAI_UNITREF fobs, ffirst, aobs, afirst;
@@ -318,6 +464,9 @@ typedef struct IMPAI_DEC {
     /* THE HELD GROUND (impai_build.c): each 256-px cell's steps from the seat's strength and from the enemy's,
        the walk's queue, IMPAI_GRID_MAX^2 each; held_built 1 judged at the decision's start, -1 no maps or no rows */
     uint8_t      *held_own, *held_foe;
+    /* THE REAR FIRST (impai_build.c, rear_band): each cell's steps from the anchor and from the enemies' bases
+       alone, the armies left out; judged with the held ground */
+    uint8_t      *rear_home, *rear_foe;
     uint16_t*     held_q;
     int           held_built;
     /* THE PATCH ANOTHER PLAYER BUILT ON (impai_build.c): bit k set when a building of another player's the seat's
@@ -440,11 +589,17 @@ int  impai_econ_air_plant(IMPAI_DEC* d, unsigned type);
    one; judges mr_open, mr_units and mr_make on the way */
 int  impai_econ_metal_short(IMPAI_DEC* d);
 /* THE OPENING'S TERMS, the plan's for the first factory, each term read through its function alone: open_mex
-   extractors finished; open_energy energy buildings counted, frames included -- with `ordered`, the orders no
-   frame answers yet as well. THE OPENING'S FAR PATCH (impai_build.c) holds plan.open_mex against another count,
-   the extractors counted and ordered, which is no term of these */
+   extractors finished; the energy for THE OPENING'S DRAW -- the expected income of the finished units and of the
+   energy frames standing, and with `ordered` of the orders no frame answers yet as well, at least the draw.
+   THE OPENING'S FAR PATCH (impai_build.c) holds plan.open_mex against another count, the extractors counted and
+   ordered, which is no term of these. impai_econ_open_draw sets d->open_draw, once a decision, before either
+   energy term is read */
 int  impai_econ_open_mex(const IMPAI_DEC* d);
 int  impai_econ_open_energy(const IMPAI_DEC* d, int ordered);
+void impai_econ_open_draw(IMPAI_DEC* d);
+/* THE PLANTS' DRAWS (impai_econ.c), for THE PLANTS' FORECAST: d->draw_m, every plant of the census's, and
+   d->draw_next_m, the next level-1 plant's, from the unit data; and d->tech_cost_m, THE TECH-UP'S PRICE's plant */
+void impai_econ_plant_draws(IMPAI_DEC* d);
 /* 1 on A METAL MAP (impai_econ.c): the threshold 255, so no patch is ever published and the extractors stand on the
    base ring */
 int  impai_metal_map(const IMPAI_DEC* d);
@@ -465,10 +620,21 @@ typedef struct IMPAI_MEX { uint16_t dry, wet; int16_t wet_min; } IMPAI_MEX;
 /* impai_build.c: each 1 when the builder was given its order. impai_build_spot: the extractor of `mex` for the
    ground at the patch impai_spot_pick gives */
 int  impai_build_spot(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex);
+/* THE UPGRADE (impai_econ.c): its two orders for builder b, extractor s and the new type; a build job of an
+   extractor on r (impai_build.c) */
+int  impai_build_upgrade(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_STRUCT* s, int type);
+int  impai_mex_job_at(const IMPAI_DEC* d, const IMPAI_RECT* r);
+/* THE VENT (impai_build.c): 1 when a vent is open to builder b */
+int  impai_vent_for(IMPAI_DEC* d, const IMPAI_UNITREF* b);
+/* THE TECH-UP PAYS (impai_econ.c): 1 when the economy's own buys call for the seat's next build tech */
+int  impai_econ_tech_pays(IMPAI_DEC* d);
+/* the extractor on the nearest patch within `walk` px of the builder, by impai_build_spot's tests */
+int  impai_build_spot_near(IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_MEX* mex, int walk);
 /* impai_build.c: the published patches that are open -- free of claims, failures and other players' buildings, on
    held ground -- with their anchor's block on reach label `label` of class `mclass` (label -1: any) and, with mex,
    an extractor of mex for their ground (THE METAL'S REACH). BOUND: nspots patches */
 int  impai_patch_open_to(IMPAI_DEC* d, unsigned mclass, int label, const IMPAI_MEX* mex);
+int  impai_patch_safe_open(IMPAI_DEC* d);
 int  impai_build_ring(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type);
 /* `type` at the ring site nearest the defence's point (d->def_x, d->def_z; impai_econ.c, THE GROUND DEFENCES) */
 int  impai_build_def(IMPAI_DEC* d, const IMPAI_UNITREF* b, int type);
@@ -489,6 +655,7 @@ int  impai_ring_grown(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type);
 int  impai_plant_off(const IMPAI_DEC* d, int type);
 /* 1 when b is sent to a feature paying more than `min_rate` metal a tick (THE RECLAIM) */
 int  impai_build_reclaim(IMPAI_DEC* d, const IMPAI_UNITREF* b, double min_rate);
+int  impai_store_full(const IMPAI_DEC* d);
 /* THE FEATURE MEMORY (impai_build.c): the decision's refresh of what the seat is shown and its looks; the
    remembered feature anchored at (ax, az), its index or -1; its removal */
 void impai_fmem_refresh(IMPAI_DEC* d);
@@ -547,13 +714,18 @@ void impai_ways_keep(IMPAI_DEC* d);
 int  impai_help_refused(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const int32_t pos[3]);
 /* 1 while the builder's far record is live (impai_brain.c, THE FAR RECORD) */
 int  impai_far(const IMPAI_DEC* d, const IMPAI_UNITREF* b);
+/* 1 when a builder's job can be left without loss (impai_brain.c; impai_econ.c, THE PLANT'S CALL) */
+int  impai_job_leavable(const IMPAI_DEC* d, const IMPAI_JOB* j);
 /* 1 when the builder's far record is live and a site of `type` centred at px (pcx, pcz) lies beyond its reach from
    where it stands (THE REACH ABANDON's compare) */
 int  impai_far_px(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int pcx, int pcz);
 /* 1 while the builder's far record is live and its recorded spot (IMPAI_JOB.far_cx, far_cz) lies in r */
 int  impai_far_in(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_RECT* r);
+/* 1 when another builder's live far record, of builder b's class, region and no shorter reach, names a spot in r,
+   the footprint of a site of `type` (-1: a cell) (impai_brain.c, THE FAR RECORD SHARED) */
+int  impai_far_shared(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, const IMPAI_RECT* r);
 /* for the site of `type` at first cell (cx, cz): 1 while the record is live and the site holds the recorded spot
-   or lies beyond the builder's reach */
+   or lies beyond the builder's reach, or another builder's record holds the site for b (impai_far_shared) */
 int  impai_far_at(const IMPAI_DEC* d, const IMPAI_UNITREF* b, int type, int cx, int cz);
 /* the same for a feature of footprint r centred at px (pcx, pcz) */
 int  impai_far_feat(const IMPAI_DEC* d, const IMPAI_UNITREF* b, const IMPAI_RECT* r, int pcx, int pcz);

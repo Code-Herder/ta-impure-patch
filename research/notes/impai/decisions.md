@@ -123,7 +123,7 @@ Defaults set once the engine research (L0) was in ([ImpAI for the player](player
 - **A gap accepted for A4:** in a network game ImpAI runs on the peer that added its seat, as the engine's own AI seats do, and a multiplayer recording carries ImpAI's tables only as the recording peer held them: that peer's recorder images every `SIM_STATE` table whole, as it does in a skirmish, and the other peers' contributions carry no table, so another peer's ImpAI state is in no file but that peer's own. Its units' orders replay exactly; a replay or takeover on another peer cannot rebuild ImpAI's own state.
 - **The specs' smaller recommendations are accepted as written:** the stall rule, the bar's seating and settings and its five maps, the level lever, the always-on pulse line, the bench's game count, the tuning's machine-time budget, the network toggle and seat name, the network level, and the length of the suite's ImpAI stage.
 - **The network level is Hard on every peer** (A4-Q3, settled by the network level above): the host's own Start writes Difficulty 2 (`0x448A0B`) and nothing writes a joiner's on its way in, so ImpAI takes Hard in every network game by construction instead of a joiner's leftover value ([sim](../engine/sim.html), *Difficulty and the AI handicap*).
-- **One level rule for every ImpAI seat** (`impai_seats_level`, read by the seat line and the military's init): Hard in a network game, else the skirmish Difficulty, and a Difficulty past 2 plays Normal and is logged, because an unknown value plays the middle level and says so.
+- **One level rule for every ImpAI seat** (`impai_seats_level`, read by the seat line and the military's init): Hard in a network game, else the skirmish Difficulty, and a Difficulty past 2 plays Normal and is logged, because an unknown value plays the middle level and says so. In a skirmish the level is the one the SKIRMISH screen's label names for the value when the mod's labels name the three levels (the owner's rule, 2026-12-04: Escalation's screen shows Hard for the engine's 0, and its games had played ImpAI's Easy under that label; [ImpAI](../modules/impai.html), *The Difficulty's labels*).
 
 ## The owner reversed L0's stock weapon scan on 2026-11-12
 
@@ -1989,3 +1989,27 @@ Two of the four are won sooner and two later. In ca-2 the seat's metal income at
 The session tier against 913d8398: no game in a worse category, 13 the same in every decision line and 2 parted, both won sooner -- Metal Heck aa-2 at 54 084 for 71 733, parted at 12 224, and Core Prime cc-1 at 47 840 for 60 020, parted at 39 300 --, so every opening of the tier is equal line for line. The rule acts only where a walk exhausts ring 8: in thirteen of the fifteen games none does. The two Metal Heck games won later are whole games played beside the tier.
 
 **Gaps.** A walk that leaves its ring writes nothing, so a seat whose commander is the only builder asked keeps `ring_grow` at a ring wholly past `comm_r` until another builder's walk exhausts or orders on it. A builder under its far record that reaches no ring site moves `ring_grow` one ring a walk for as long as the record lives, so the other builders' walks meet the ring it left and not the base's nearest; a far record's sites still count as refusals, since that growth is how such a builder comes to the rings near it. The energy want itself is not bounded by what the seat uses (ac-1 above; the two fusion plants aa-2 bought at the base). The fixture (`impai_brain_test.c`, `check_ring_widest`) and `tools/impai/mutations/widest-ring.py` hold the rule.
+
+## The plants by the forecast and the ground (2026-11-24)
+
+The owner's P4-P6 for every style ([the brain](brain.html), *The military*: *The ground*, *The plants' forecast*).
+
+- **No count for level 1.** `factory_max` and `factory_per_m` are gone from the plan; `tech_plants` keeps only the
+  tech-up's and the sensors' count of plants of the top build tech. The income decides how many level-1 plants
+  stand, through draws taken from the unit data, so a mod's dearer army asks a richer economy without a knob.
+  **Why not a margin**: none was asked for, and the rule as written already lands later than the old pacing (the
+  rusher's second plant 1 000-2 100 ticks later in the engine games); a margin below 1 would build plants that
+  cannot run.
+- **The commander builds the forecast's plant, with a bounded wait.** Another builder passes it for at most
+  `IMPAI_COM_PLANT_T` (600 ticks), so a commander held by a long job or by the military never stops the plants.
+- **The kind is a threshold on one measure, not a score.** The first try ranked plants by speed times good share
+  and gave verdicts that depended on the side and the start: on Painted Desert Arm chose the vehicle plant and Core
+  the lab, and on Full Moon the kinds were within 1.5 %. A plant's kind (upright or not) and one steep share of the
+  way give one answer for both sides of a map.
+- **The commander leaves a job for the forecast's plant.** Waiting for a free commander was not enough: it was on
+  other jobs in the short spans the plant was wanted. It leaves only a job that costs nothing to leave -- a reclaim,
+  or a build whose frame has not started --, and only when a site takes the plant, so a started frame is never
+  abandoned and a commander with no site keeps its work. **Why not any job**: a started frame's metal is spent, and
+  leaving it half-built wastes what the forecast is trying to spend well.
+- **A full store reads as a float.** THE FLOAT compared the store with its last read, and a store held at its cap
+  reads no climb; at 0.9 of its storage or more it now counts as climbing.

@@ -284,13 +284,16 @@ unsigned impai_menu_classes(const IMPAI_MENU* m)
 {
     unsigned i, mask = 0;
     for (i = 0; i < m->n && i < IMPAI_MENU_MAX; i++)
-        if (m->t[i].klass < IMPAI_KS) mask |= 1u << m->t[i].klass;
+        if (m->t[i].klass < IMPAI_KS) {
+            mask |= 1u << m->t[i].klass;
+            if (m->t[i].also1 && m->t[i].also1 <= IMPAI_KS) mask |= 1u << (m->t[i].also1 - 1u);
+        }
     return mask;
 }
 
 static int usable(const IMPAI_MENU_TYPE* t, unsigned k)
 {
-    return t->klass == k && t->value > 0.0f && isfinite(t->value);
+    return (t->klass == k || (unsigned)t->also1 == k + 1u) && t->value > 0.0f && isfinite(t->value);
 }
 
 /* the rate of one unit of `type` against the picture's enemy mobile composition; a rate that is not a finite
