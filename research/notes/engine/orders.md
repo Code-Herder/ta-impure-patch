@@ -466,13 +466,20 @@ wrapper*). It scans weapon targets and invokes target setters/resetters
 jump table followed from `0x4089A0`]: the finder `0x40B7B0` with `0x4800C0`, can-engage `0x49ABB0`
 and its `0x49A890`, the range `0x49ADF0` and the random stream `0x4B6C30`; the candidates `0x40AD80`
 with its vector helpers `0x406C10`, `0x406C40`, `0x408F30`, `0x40C560`; the setters and queries above;
-the script start `0x4B07C0`, `0x4B0A70`, `0x4B0B00`, `0x4B08C0`; and the allocator. None stores at
+the script start `0x4B07C0`, `0x4B0A70`, `0x4B0B00`, `0x4B08C0`; the allocator `0x4B4F10` and its release `0x4B4F20`; and the
+CRT's `_hypot` `0x4FB440` (`0x49A8C0`), `0x4E67F0` (`0x49A9CE`, `0x49AA04`), `_ftol` `0x4E43A0` and
+the 64-bit multiply and shift `0x4E4400`, `0x4E43D0`. None stores at
 `+0x6A`, `+0x6E` or `+0x72` of anything (the four `lea` of `+0x6A`, at `0x40B816`, `0x40B845`,
 `0x49AD2E` and `0x49AD3E`, pass a point to read), and none is the seat's scan `0x40AA40`, the one
-writer of the acquisition vectors. Its one script start, ClearTarget's `TargetCleared` at `0x48A149`,
+writer of the acquisition vectors. Its one script start, ClearTarget's `TargetCleared` at `0x48A149`
+(a call of `0x4B0A70`, which forwards to `0x4B0B00` at `0x4B0AEE`),
 pushes 0 for `now` and 0 for the callback (`0x48A137..0x48A144`), so `0x4B0B00` runs no script
-(`0x4B0B82`) and calls through no pointer (`0x4B0B15`): **the scan makes no indirect call, and no unit
-moves and no seat's list changes inside one** (MEASURED 2026-12-05, 13 500 units: every seat's list
+(`0x4B0B82`) and calls no completion (`0x4B0B15`); under Impure that entry is the script VM's
+(`cg_start_idx`), whose start with `now` 0 takes a thread record and runs nothing
+(`tagpu_cobvm_start`, the `run_now` gate). The calls through a pointer that are left name no game
+object: the allocator's new handler when an allocation fails (`call eax`, `0x4D8412`), and under
+Impure the script host's trace and allocation notes. **No unit
+moves and no seat's list changes inside one scan call** (MEASURED 2026-12-05, 13 500 units: every seat's list
 and its units' x and z hashed before and after each of 37 500 scan calls, none changed). Impure's
 columns for `0x40AD80` rest on it (`tagpu_weapons.c`, *the weapon scan's columns*). **What one call
 scans** [DISASSEMBLED 2026-11-11,

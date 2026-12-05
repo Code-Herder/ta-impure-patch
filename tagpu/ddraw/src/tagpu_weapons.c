@@ -1303,15 +1303,22 @@ static void cand_walk(const char* acq, u32 off_begin, const int* point, int r2, 
    walking every direct call, jump and jump table from 0x4089A0: the finder 0x40B7B0 (with
    0x4800C0, can-engage 0x49ABB0 and its 0x49A890, the range 0x49ADF0, the random stream
    0x4B6C30), 0x40AD80 and its vector helpers (0x406C10, 0x406C40, 0x408F30, 0x40C560), the
-   setters and queries 0x48A060, 0x48A0A0, 0x48A0F0, 0x48A190 and 0x49D120, and the script start
-   0x4B07C0, 0x4B0A70, 0x4B0B00, 0x4B08C0, with the allocator. None has a store at +0x6A, +0x6E
-   or +0x72 of anything; the four `lea` of +0x6A among them (0x40B816, 0x40B845, 0x49AD2E,
-   0x49AD3E) pass a point to read. The one script start, ClearTarget's at 0x48A149, pushes 0 for
-   `now` and 0 for the callback, so 0x4B0B00 neither runs a script (0x4B0B82) nor calls through
-   a pointer (0x4B0B15): the scan makes no indirect call. The vectors are written by the seat's
-   scan 0x40AA40 alone, which is not among them. This module's own port of the scan
-   (my_Acquire_body) calls the same engine functions and its ports of the setters, which write
-   weapon slots and the unit's +0xBA.
+   setters and queries 0x48A060, 0x48A0A0, 0x48A0F0, 0x48A190 and 0x49D120, the script start
+   0x4B07C0, 0x4B0A70, 0x4B0B00, 0x4B08C0, the allocator 0x4B4F10 and its release 0x4B4F20, and
+   under 0x49A890 the CRT's 0x4FB440 (_hypot), 0x4E67F0 and 0x4E43A0 (_ftol). None has a store
+   at +0x6A, +0x6E or +0x72 of anything; the four `lea` of +0x6A among them (0x40B816, 0x40B845,
+   0x49AD2E, 0x49AD3E) pass a point to read. The vectors are written by the seat's scan 0x40AA40
+   alone, which is not among them.
+   THE ONE SCRIPT START, ClearTarget's at 0x48A149 (0x4B0A70, which forwards to 0x4B0B00 at
+   0x4B0AEE), pushes 0 for `now` and 0 for the callback: the engine's 0x4B0B00 then runs no
+   script (0x4B0B82) and calls no completion (0x4B0B15). That entry is Impure's (cg_start_idx,
+   tagpu_patches.c), and tagpu_cobvm_start with run_now 0 takes a thread record and nothing
+   else: no thread runs and no animation steps before the unit's own slice. A start that ran
+   script code here could move a unit under the columns.
+   The calls through a pointer that are left name no game object: the allocator's new handler
+   when an allocation fails (0x4D8412) and the script host's trace and allocation notes.
+   This module's own port of the scan (my_Acquire_body) calls the same engine functions and its
+   ports of the setters, which write weapon slots and the unit's +0xBA.
 
    The columns therefore live from the first request of a scan call to that call's return and
    are never read outside one: s_cand_scan is 0 there and the request walks the records.
@@ -1338,8 +1345,11 @@ static void cand_scan_open(int open)
 }
 
 /* The x column of vector `v` of `acq` (its z column s_cand_words / 4 further), read now unless
-   this scan call has read it; NULL when there is no room, and the caller walks the records. A
-   snapshot's reset of the count (it is TRANSIENT) only makes the next request allocate again. */
+   this scan call has read it; NULL when there is no room, and the caller walks the records.
+   THE COUNT NEVER EXCEEDS THE BLOCK: the block is replaced only by a larger one and freed
+   nowhere else, so a snapshot's reset, which puts s_cand_words back to an earlier value of its
+   own and leaves the pointer, leaves a count at or under the block's size (0 only makes the
+   next request allocate again). The count with no block walks the records. */
 static const short* cand_columns(const char* acq, u32 v, u32 off_begin, u32* n_out)
 {
     char** const begin = *(char** const*)(acq + off_begin);

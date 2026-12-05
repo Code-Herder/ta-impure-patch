@@ -812,6 +812,8 @@ int tagpu_cobvm_start(TAGPU_COBVM* vm, TAGPU_COBVM_RUN* run, int script, uint32_
         for (i = 0; i < 4; ++i) tagpu_cobvm_stack(vm, (unsigned)slot)[i] = args[i];
         r->sp = argc - 1;
     }
+    /* a start with run_now 0 runs no script code: the weapon scan's columns rest on it
+       (tagpu_weapons.c, THE ONE SCRIPT START) */
     if (run_now) {
         unsigned s;
         if (tagpu_cobvm_running(vm))        /* 0x4B0B86 */
