@@ -957,7 +957,7 @@ them runs below UNITINFOCount `main+0x1438F`, the count the engine's own loops o
 | read | what | established by |
 |---|---|---|
 | `main+0x14263`, i32 | gravity | read by the bank `0x43D186` and 13 other instructions in `.text`, stored by none by displacement (`replay-globals.tsv`, a `leave` row). The air war's 8155 was also fitted from its banks by the size research (unique: 588,252 exact against about 503,000 for 8154 or 8156) |
-| `main+0x1427F`, u8 | sea level | `mov al, [ecx+0x1427F]` at `0x48280D` after `xor eax, eax` at `0x48280B`, a zero-extended byte, in the sight emit (below); 70 byte accesses in `.text`, one of them a store (`0x416AA3`) |
+| `main+0x1427F`, u8 | sea level | `mov al, [ecx+0x1427F]` at `0x48280D` after `xor eax, eax` at `0x48280B`, a zero-extended byte, in the sight emit (below); 70 byte accesses in `.text`, one of them a store (`0x416AA3`, the console's `SeaLevel` `0x416A90`, a cheat of mask 4); LoadMap writes it through `[ebp+0x84]` at `0x483877` ([map](map.md), *The two lookups bound themselves*) |
 | `main+0x14281` bit 2 | LosType's ray fan: which sight path a unit takes | the emitter's test `0x4825BA..0x4825CE`; RT_PHYSICS stores the bit as it stands at the segment's start, since the typed command LOSType can change it during a game |
 | def `+0x241` bit 11 | the unit moves by the air step | the movement pass `0x43DD36..0x43DD44` (below) |
 | def `+0x170`, u8 | the sight emit's height term | `mov cl, byte [def+0x170]` at `0x4827FB`. The water state reads the same offset as a signed **word** (`movsx` at `0x43DBBA`); the sight emit's byte is the one RT_AIR carries |
@@ -1724,6 +1724,31 @@ Layer-1 units (ground, hover, ships, structures) keep an altitude within about �
 terrain and sea-level fits `0x48A490`/`0x48A870` [the scout's reading, not re-read here]; the cases
 above are the ones without a bound. How far past
 the map's edge an aircraft can fly was not derived [not established].
+
+### Giving units away — the SHARE dialog's `0x4933E0` and GiveUnit `0x488570` [DISASSEMBLED + MEASURED 2026-11-14]
+
+- **Opening it.** `SHARE.GUI` is pushed by `0x4936F0`, called from the TAB menu's SHARE button
+  (`0x4947B4`) and from the TAB key's path at `0x4964C8`, taken only when `0x435100(main+0x391E9)`
+  returns 3: a network game. A skirmish's TAB raises `ARMOPT.GUI`, which has no SHARE (MEASURED: a
+  skirmish's TAB menu lists OPTIONS, SAVEGAME, PREFS, EXIT, MISSION, LOADGAME, HELP).
+- **The give.** The dialog's handler `0x4934B0` calls `0x4933E0(target index)` (stdcall, `ret 4`,
+  the one call at `0x493673`) when `SHARUNIT` is on. It builds the selection's list with
+  `0x48CA20` at `0x493401`, takes the player record `main+0x1B63 + k·0x14B` and the `"Commander"`
+  category (`0x49342D`), and for each unit not in state 2 (`+0x110 & 3`), not carried (`+0x8A`), not
+  carrying (`+0x86`) and not a commander calls GiveUnit `0x488570(unit, player, NULL)` at `0x493486`.
+  It frees the list with `0x4B4F20` (cdecl, `ret`) at `0x49349C` on every path, the empty list's
+  included (`0x49343C` jumps to `0x49349B`), just before its epilogue.
+- **GiveUnit** (stdcall, `ret 0xC`, returns nothing the callers read) does nothing when the target is
+  the owner (`0x48857F`), the unit is not alive (`0x488591`) or is pending death (`0x48859C`). When
+  the giver's record is active with `+0x73` 1 or 2 and the target's `+0x73` is 3
+  (`0x4885BE..0x4885E3`) it sends `0x14` (`0x488693`) and kills the unit (`0x4886A4`); otherwise,
+  for a target whose `+0x73` is 1 or 2 (`0x4886B3..0x4886C5`), it creates a new unit at `0x488700`
+  and then kills the old one (`0x4887D0`); a create that returns NULL (the cap, `0x488709`) leaves
+  the unit with its owner. Its other callers: the capture order (`0x4046C5`, the unit tick)
+  and the network `0x14`'s receiver (`0x45577B`). No dword holds its address.
+- MEASURED in a two-peer network game, 2026-11-14: twelve structures given by the host to its
+  ally showed the same owner for every slot on both peers. Impure's share guard takes `0x493486`
+  and `0x49349C` when a mod's rules turn it on ([mod rules](../modules/mod-rules.html)).
 
 ### Kill-all for a player — `0x486F10(player)`, stdcall, `ret 4`
 

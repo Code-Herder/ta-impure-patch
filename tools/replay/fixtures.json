@@ -130,6 +130,60 @@
              [120, "run", ["tools/tacli", "ui", "{instance}", "click", "ARMPW"]]],
    "end": 900
   },
+  "cob-verify": {
+   "load": "replay-slice-walkers.json",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_cobverify.on"], "files": ["tagpu_cobverify.on"]},
+   "steps": [[1, "apply", "replay-slice-walkers-wave.json"],
+             [601, "apply", "replay-slice-walkers-wave.json"],
+             [1201, "apply", "replay-slice-walkers-wave.json"],
+             [1801, "apply", "replay-slice-walkers-wave.json"],
+             [2401, "apply", "replay-slice-walkers-wave.json"],
+             [2900, "run", ["tools/replay/cobverify_check.py", "{gamedir}"]]],
+   "end": 3000,
+   "cob": "exact"
+  },
+  "fp-verify": {
+   "load": "replay-battle-load.json",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_fpverify.on"], "files": ["tagpu_fpverify.on"]},
+   "steps": [[1, "apply", "replay-battle-units.json"],
+             [850, "run", ["tools/replay/fpverify_check.py", "{gamedir}"]]],
+   "end": 900
+  },
+  "particle-check": {
+   "load": "replay-battle-load.json",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_particlecheck.on"], "files": ["tagpu_particlecheck.on"]},
+   "steps": [[1, "apply", "replay-battle-units.json"],
+             [850, "run", ["tools/replay/particlecheck_check.py", "{gamedir}", "--classes", "fire"]]],
+   "end": 900
+  },
+  "stock-particle-check": {
+   "load": "replay-battle-load.json",
+   "dll": "stock",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_particlecheck.on"], "files": ["tagpu_particlecheck.on"]},
+   "steps": [[1, "apply", "replay-battle-units.json"],
+             [850, "run", ["tools/replay/particlecheck_check.py", "{gamedir}", "--classes", "fire"]]],
+   "end": 900
+  },
+  "particle-check-sea": {
+   "load": "replay-wake-shore.json",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_particlecheck.on"], "files": ["tagpu_particlecheck.on"]},
+   "steps": [[1150, "run", ["tools/replay/particlecheck_check.py", "{gamedir}", "--classes", "wake"]]],
+   "end": 1200
+  },
+  "particle-check-smoke": {
+   "load": "replay-smoke.json",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_particlecheck.on"], "files": ["tagpu_particlecheck.on"]},
+   "steps": [[1400, "run", ["tools/replay/particlecheck_check.py", "{gamedir}", "--classes", "smoke2,smoke1"]]],
+   "end": 1450
+  },
+  "stock-fp-verify": {
+   "load": "replay-battle-load.json",
+   "dll": "stock",
+   "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_fpverify.on"], "files": ["tagpu_fpverify.on"]},
+   "steps": [[1, "apply", "replay-battle-units.json"],
+             [850, "run", ["tools/replay/fpverify_check.py", "{gamedir}"]]],
+   "end": 900
+  },
   "path-verify": {
    "load": "replay-battle-load.json",
    "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_pathverify.on"], "files": ["tagpu_pathverify.on"]},
@@ -333,6 +387,31 @@
    "load": "c3-reclaim-bound.json",
    "content": {"run": ["tools/datakeys_fixture.py", "{gamedir}/zzkeys.ufo"], "files": ["zzkeys.ufo"]},
    "end": 1800
+  },
+  "rules-wreck": {
+   "load": "rules-wreck.json",
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "air_wrecks_fall=1"], "files": ["tagpu_rules.on"]},
+   "end": 1500
+  },
+  "rules-share": {
+   "load": "rules-repair.json",
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "share_guard=1"], "files": ["tagpu_rules.on"]},
+   "end": 900
+  },
+  "rules-repair": {
+   "load": "rules-repair.json",
+   "sources": ["tagpu/ddraw/src/tagpu_profiles.c", "tagpu/ddraw/src/tagpu_profiles.h", "tagpu/ddraw/src/tagpu_modcat.c",
+               "tagpu/ddraw/src/tagpu_modcat.h", "tools/rules_fixture.py"],
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "proportional_repair=1"], "files": ["tagpu_rules.on"]},
+   "end": 1800
+  },
+  "stock-rules-repair": {
+   "load": "rules-repair.json",
+   "sources": ["tagpu/ddraw/src/tagpu_profiles.c", "tagpu/ddraw/src/tagpu_profiles.h", "tagpu/ddraw/src/tagpu_modcat.c",
+               "tagpu/ddraw/src/tagpu_modcat.h", "tools/rules_fixture.py"],
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "proportional_repair=1"], "files": ["tagpu_rules.on"]},
+   "end": 1800,
+   "dll": "stock"
   },
   "c3-veterancy": {
    "load": "c3-veterancy.json",

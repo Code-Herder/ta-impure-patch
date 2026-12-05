@@ -68,8 +68,9 @@
    before entering the stock text case. The host's extended start retains the engine's
    original start action (mp_start_send / mp_start_receive). Native CreatePlayer receives
    the original 21-byte prefix plus a public key and the fingerprint through the redirect at
-   0x4CA762; the host's native-create size branch at 0x454315 takes only data that carries
-   both (mp_join_admit), and sends any other joiner to the engine's own refusal. The event
+   0x4CA762, with this build's play revision in the prefix's WORD +0x11; the host's
+   native-create size branch at 0x454315 takes only data that carries both at that revision
+   (mp_join_admit), and sends any other joiner to the engine's own refusal. The event
    hooks write nothing the simulation reads; the one site that changes a path, the network tests
    of the five fire functions, builds a packet on the fire function's own stack while a skirmish
    is recorded (*The events*). */
@@ -335,6 +336,8 @@ static unsigned s_smarks, s_sfulls;      /* script slices marked, and steps that
 static unsigned s_queries;               /* the owner's queries recorded (THE OWNER'S QUERIES) */
 
 static unsigned char s_mp_sites, s_mp_tried;
+static unsigned char s_mp_as_stock;      /* the test's lever tagpu_modprint_stock.on, read at attach: this process's players carry
+                                            stock's data and it sends as stock does (tools/mods/modmp.py, tools/mp_agree.py) */
 static RecMpChatInbox* s_mp_chat_inbox;
 static GUID s_mp_active_match;
 static DWORD s_mp_local;
@@ -612,15 +615,29 @@ static void __cdecl mp_start_receive(void* frame)
 }
 
 /* The native player data: the engine's 21 bytes, the key, then Impure's tail. Stock takes exactly 21 at 0x454315, so a stock host refuses this. A
-   host of this build takes the key with a tail up to the bound, so a later build's longer tail stays welcome, and refuses the rest (mp_join_admit). */
+   host of this build takes the key with a tail up to the bound, so a tail's length is free to grow, and refuses the rest (mp_join_admit). */
 #define MP_DATA_BASE     (RECMP_PRIMARY_BYTES + sizeof(RecMpPublic))
 #define MP_DATA_TAIL_MAX 1024
 
+/* The engine's 21 bytes end in two WORDs, +0x11 and +0x13, which stock sends as 0 and 0x50 (the pushes at 0x451375 and 0x45135F, stored at
+   0x4CA740 and 0x4CA74B) and whose host takes no others (0x45435B, 0x454362). Impure sends in the first the revision of what its peers send
+   each other in play, and its host takes only its own (mp_join_admit). A change to what a message carries, or to how a receiver acts on one,
+   raises the number, and then neither build plays in the other's game: a host that knows no revision still tests the WORD for stock's 0.
+   1: a tick's units arrive in up to four 0x2C messages and the receiver steps them on the last (tagpu_patches.c, unit_stream). */
+#define MP_PLAY_REVISION    1u
+#define MP_PLAY_REVISION_AT 0x11
+
 /* DISASSEMBLED: native CreatePlayer at 0x4CA762 receives the engine's 21-byte
-   initial data. Preserve that prefix (including its password/version) and add
-   a public key and the fingerprint. The primary SDK binds the data to the actual
-   native owner; a private peer cannot replace another owner's key. Private bindings
-   are signed off-thread and require no extra primary-session send during play. */
+   initial data. Keep its password (bytes 0..0x10) and its WORD +0x13, put the play
+   revision in its WORD +0x11, and add a public key and the fingerprint. The primary SDK
+   binds the data to the actual native owner; a private peer cannot replace another
+   owner's key. Private bindings are signed off-thread and require no extra
+   primary-session send during play.
+
+   THE REVISION IS IN EVERY PLAYER THIS PROCESS MAKES, or the process sends as stock does
+   (tagpu_rec_mp_revision_held): under the lever the data is stock's own, and a player
+   whose key could not be made still sends the 21 bytes at this revision, which every
+   host refuses -- a current one by their size, any other by its test of the WORD for 0. */
 static HRESULT __stdcall mp_create_player(IDirectPlay2A* dp, DWORD* id, DPNAME* name,
                                            HANDLE event, const void* data,
                                            DWORD bytes, DWORD flags)
@@ -629,16 +646,22 @@ static HRESULT __stdcall mp_create_player(IDirectPlay2A* dp, DWORD* id, DPNAME* 
     const MODPRINT* print;
     unsigned char extended[MP_DATA_BASE + MODPRINT_TAIL];
     RecMpPublic public;
-    /* The test's lever: this player's data as stock sends it (tools/mods/modmp.py). */
-    if (GetFileAttributesA("tagpu_modprint_stock.on") != INVALID_FILE_ATTRIBUTES) {
+    if (s_mp_as_stock) {
         tagpu_logf("recmp: tagpu_modprint_stock.on: stock's player data, no key and no fingerprint");
         return IDirectPlay2_CreatePlayer(dp, id, name, event, (void*)data, bytes, flags);
     }
-    if (!data || bytes != RECMP_PRIMARY_BYTES || !(key = tagpu_recmp_key())) {
-        tagpu_logf("recmp: primary identity unavailable: this player sends stock's data, which a current host refuses as not running Impure");
-        return IDirectPlay2_CreatePlayer(dp, id, name, event, (void*)data, bytes, flags);
+    /* the call's arguments are the frame's buffer and 0x15, in the bytes mp_init matched at 0x4CA749: anything else makes no player */
+    if (!data || bytes != RECMP_PRIMARY_BYTES) {
+        tagpu_logf("recmp: CreatePlayer with %lu bytes of data: refused, no player made", (unsigned long)bytes);
+        return DPERR_INVALIDPARAMS;
     }
     memcpy(extended, data, RECMP_PRIMARY_BYTES);
+    extended[MP_PLAY_REVISION_AT] = (unsigned char)MP_PLAY_REVISION;
+    extended[MP_PLAY_REVISION_AT + 1] = (unsigned char)(MP_PLAY_REVISION >> 8);
+    if (!(key = tagpu_recmp_key())) {
+        tagpu_logf("recmp: primary identity unavailable: this player sends the engine's 21 bytes at this play revision, which every host refuses");
+        return IDirectPlay2_CreatePlayer(dp, id, name, event, extended, bytes, flags);
+    }
     tagpu_recmp_public(key, &public);
     memcpy(extended + RECMP_PRIMARY_BYTES, &public, sizeof public);
     /* The print follows the key, so a peer reads both from one record, and a process's print never changes, so this one send serves the session.
@@ -674,18 +697,44 @@ static void mp_join_name(DWORD id, char* out, size_t cap)
 
 /* Call-entered at 0x454315 inside the pump, so on the thread that pumps and under s_mp_rx_lock. The engine reaches it on the host alone: the
    host's row is one this peer controls (0x456030 at 0x454289; the host row is the first with PlayerInfo +0x97 bit 0, 0x454240 [INFERRED: bit 0
-   is the host's]) and the game has not begun (0x4542C6) [INFERRED]. 1 takes the joiner (0x45435B, stock's own version test); 0 refuses it through the
-   engine's refusal 0x45431B, whose 0x453010(id, 8) sends the joiner back to Select Game. Every player of a network game runs Impure of this build
-   or a later one: the rules it plays (the share module's, the recorder's channel) assume it (research/notes/modules/mods.md *The gate*). */
+   is the host's]) and the game has not begun (0x4542C6) [INFERRED]. It stands for the engine's size test and for the first of its two version
+   tests, the WORD +0x11 at 0x45435B: 1 takes the joiner on to the second (0x454362, the WORD +0x13); 0 refuses it through the engine's refusal
+   0x45431B, whose 0x453010(id, 8) sends the joiner back to Select Game. Every player of a network game runs Impure at this build's play
+   revision: the rules it plays (the share module's, the recorder's channel, the unit stream) assume it (research/notes/modules/mods.md
+   *The gate*).
+
+   THE READ is one the engine makes itself: stock's test at 0x45435B reads the same two bytes through edi, which 0x4542B2 loads from the
+   same message's +0x10, for a size of 21, and the size admitted here is over MP_DATA_BASE. Nothing is read that stock does not read. */
 static int __cdecl mp_join_admit(const DPMSG_CREATEPLAYERORGROUP* m)
 {
     char name[32];
-    if (m->dwDataSize > MP_DATA_BASE && m->dwDataSize <= MP_DATA_BASE + MP_DATA_TAIL_MAX) return 1;
+    const unsigned char* data = m->lpData;
+    unsigned revision = 0;
+    MODGATE_REFUSAL why;
+    if (data && m->dwDataSize > MP_DATA_BASE && m->dwDataSize <= MP_DATA_BASE + MP_DATA_TAIL_MAX) {
+        revision = data[MP_PLAY_REVISION_AT] | (unsigned)data[MP_PLAY_REVISION_AT + 1] << 8;
+        if (revision == MP_PLAY_REVISION) return 1;
+        why = revision < MP_PLAY_REVISION ? MODGATE_OLDER : MODGATE_NEWER;
+    } else {
+        why = m->dwDataSize == MP_DATA_BASE ? MODGATE_OLDER : MODGATE_NOT_IMPURE;
+    }
     mp_join_name(m->dpId, name, sizeof name);
-    tagpu_logf("recmp: refused %s: %lu bytes of player data, %s", name, (unsigned long)m->dwDataSize,
-               m->dwDataSize == MP_DATA_BASE ? "an older Impure's (no fingerprint)" : "not Impure's");
-    tagpu_modgate_refused(name, m->dwDataSize == MP_DATA_BASE);
+    if (why == MODGATE_NOT_IMPURE)
+        tagpu_logf("recmp: refused %s: %lu bytes of player data, not Impure's", name, (unsigned long)m->dwDataSize);
+    else if (m->dwDataSize == MP_DATA_BASE)
+        tagpu_logf("recmp: refused %s: %lu bytes of player data, an older Impure's (no fingerprint)", name, (unsigned long)m->dwDataSize);
+    else
+        tagpu_logf("recmp: refused %s: play revision %u, this build's is %u: %s Impure", name, revision, MP_PLAY_REVISION,
+                   why == MODGATE_OLDER ? "an older" : "a newer");
+    tagpu_modgate_refused(name, why);
     return 0;
+}
+
+/* 1 while every player this process makes carries the play revision and its host takes no joiner without it: the sites are in and the lever
+   is off, both settled at attach. What only a peer of this revision reads right is sent under it alone (tagpu_patches.c, unit_stream). */
+int tagpu_rec_mp_revision_held(void)
+{
+    return s_mp_sites && !s_mp_as_stock;
 }
 
 static int mp_public_key(IDirectPlay2A* dp, DWORD origin, RecMpPublic* public)
@@ -903,6 +952,8 @@ static void mp_init(void)
         0x56,0xFF,0x51,0x18,0x33,0xC9
     };
     static const unsigned char data_size[] = { 0x83,0x7D,0x14,0x15,0x74,0x40 };
+    /* cmp word [edi+0x11],0; jne 0x4543DD; cmp word [edi+0x13],0x50; jne 0x4543DD: the admit stub stands for the first and resumes at the second */
+    static const unsigned char data_version[] = { 0x66,0x83,0x7F,0x11,0x00,0x75,0x7B,0x66,0x83,0x7F,0x13,0x50,0x75,0x74 };
     static const struct { unsigned va; unsigned char stock[5]; } chat_call[] = {
         { 0x493FAF, {0xE8,0x9C,0xFE,0xFC,0xFF} },
         { 0x463E9F, {0xE8,0xBC,0xF4,0xFE,0xFF} },
@@ -926,6 +977,7 @@ static void mp_init(void)
         memcmp((const void*)(size_t)0x4520BE, length, sizeof length) ||
         memcmp((const void*)(size_t)0x4CA749, created, sizeof created) ||
         memcmp((const void*)(size_t)0x454315, data_size, sizeof data_size) ||
+        memcmp((const void*)(size_t)0x45435B, data_version, sizeof data_version) ||
         *(const unsigned*)(size_t)0x456028!=0x455F50 ||
         tagpu_detour_landed(0x453D40,NULL,NULL) ||
         memcmp((const void*)0x453D40,pump_entry,sizeof pump_entry) ||
@@ -1014,7 +1066,7 @@ static void mp_init(void)
     *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04;
     *p++ = 0x85; *p++ = 0xC0; *p++ = 0x61;
     *p++ = 0x74; *p++ = 0x06;
-    *p++ = 0x9D; *p++ = 0xE9; tagpu_detour_rel(p, 0x45435B); p += 4;
+    *p++ = 0x9D; *p++ = 0xE9; tagpu_detour_rel(p, 0x454362); p += 4;
     *p++ = 0x9D; *p++ = 0xE9; tagpu_detour_rel(p, 0x45431B);
     p=chat;
     *p++=0x9C; *p++=0x60;
@@ -1058,6 +1110,7 @@ static void mp_init(void)
         DWORD ignored;
         VirtualProtect((void*)(size_t)site[i].va, site[i].n, site[i].protection, &ignored);
     }
+    s_mp_as_stock = GetFileAttributesA("tagpu_modprint_stock.on") != INVALID_FILE_ATTRIBUTES;
     s_mp_sites = 1;
     tagpu_modgate_install();
     tagpu_logf("recmp: ARMED %u-byte fresh start and %u-byte native player identity",
@@ -5294,6 +5347,7 @@ static int slice_has(const char* cob)
     return 1;
 }
 
+#ifdef TAGPU_LIMITS_STOCK
 /* 0x4B0B00 and 0x4B0940's entries: their ecx is the COB object a start is made on, a key here,
    never dereferenced */
 static int __cdecl ob_cob_start(void* E)
@@ -5301,6 +5355,7 @@ static int __cdecl ob_cob_start(void* E)
     if (ev_rec()) slice_note(PTR(REG_ECX(E)));
     return 0;
 }
+#endif
 
 int tagpu_rec_slice(const char* unit, const char* cob)
 {
@@ -7165,10 +7220,13 @@ static const ObserveSite OBSERVE_SITES[] = {
     /* the attach's `mov edx,[0x511DE8]`: no rel8/rel32 in the file branches into
        0x48AB71..0x48AB75 (DISASSEMBLED) */
     { 0x0048AB70u, 6, { 0x8B, 0x15, 0xE8, 0x1D, 0x51, 0x00 }, ob_link, NULL },
+#ifdef TAGPU_LIMITS_STOCK
     /* the COB start entries (THE SLICE MARKERS): no relative instruction in either span, and no
-       branch into bytes 1-4 of either (DISASSEMBLED, a rel8/rel32 scan of the whole file) */
+       branch into bytes 1-4 of either (DISASSEMBLED, a rel8/rel32 scan of the whole file). The
+       raised build's entries are the COB host's, which calls tagpu_rec_cob_started itself. */
     { 0x004B0B00u, 5, { 0x8B, 0x44, 0x24, 0x04, 0x57 }, ob_cob_start, NULL },
     { 0x004B0940u, 5, { 0x51, 0x53, 0x55, 0x56, 0x57 }, ob_cob_start, NULL },
+#endif
 };
 #define OBSERVE_SITE_COUNT (sizeof OBSERVE_SITES / sizeof OBSERVE_SITES[0])
 
@@ -7198,14 +7256,11 @@ static void cnt_name(unsigned aux, const char* name, unsigned n)
    The engine's own reads, no further, on the unit's live COB object inside the engine's call on
    it: idx bounded by the header's count as the function bounds it (0x4B08C5..0x4B08D0), the name
    at [[hdr+0x1C] + 4 idx] as Name2Index reads it (0x4B07C0..0x4B07D3), to its NUL, at most 31 bytes. */
-static int __cdecl sink_cob(void* E)
+static void cob_alloc_count(const char* cob, int idx, unsigned caller)
 {
-    const char* cob = PTR(REG_ECX(E));
     const char* hdr;
     const char* name;
-    int idx = (int)ARG(E, 4);
     unsigned h = 0x811C9DC5u, n = 0;
-    if (!cnt_on()) return 0;
     if (cob && (hdr = *(const char* const*)(cob + 8)) != NULL && idx >= 0 &&
         idx < *(const int*)(hdr + 4) &&
         (name = (*(const char* const* const*)(hdr + 0x1C))[idx]) != NULL) {
@@ -7214,9 +7269,33 @@ static int __cdecl sink_cob(void* E)
     } else {
         h = 0;
     }
-    cnt_add(0x004B08C0u, s_cnt.child_caller ? s_cnt.child_caller : cnt_caller(ARG(E, 0)), h);
+    cnt_add(0x004B08C0u, caller, h);
+}
+
+static int __cdecl sink_cob(void* E)
+{
+    if (!cnt_on()) return 0;
+    cob_alloc_count(PTR(REG_ECX(E)), (int)ARG(E, 4),
+                    s_cnt.child_caller ? s_cnt.child_caller : cnt_caller(ARG(E, 0)));
     return 0;
 }
+
+#ifndef TAGPU_LIMITS_STOCK
+/* The game's COB host (tagpu_patches.c, THE GAME'S COB INTERPRETER) allocates in tagpu_cobvm.c, where 0x4B08C0's sink never
+   runs: it reports each allocation here with the key the sink would have counted -- the START and
+   CALL keys, or the return address of the entry's own call of the allocator. */
+void tagpu_rec_cob_alloc(const char* cob, int script, unsigned caller)
+{
+    if (cnt_on()) cob_alloc_count(cob, script, caller);
+}
+
+/* The host's 0x4B0B00 and 0x4B0940 entries, whose bytes the observers below take in the stock
+   build: the same note of a start on `cob`, a key, never dereferenced. */
+void tagpu_rec_cob_started(const char* cob)
+{
+    if (ev_rec()) slice_note(cob);
+}
+#endif
 
 static int __cdecl sink_420A30(void* E) { return sink_count(E, 0x00420A30u, 0); }
 /* 0x47F1A0 calls 0x47F0C0 at 0x47F1FA on every call, so that call is the same sound counted once */
@@ -7258,16 +7337,18 @@ void tagpu_rec_teleport_flare(const int32_t from[3], const int32_t to[3])
 static int __cdecl sink_472330(void* E) { return sink_count(E, 0x00472330u, 0); }
 static int __cdecl sink_472430(void* E) { return sink_count(E, 0x00472430u, 0); }
 static int __cdecl sink_472530(void* E) { return sink_count(E, 0x00472530u, 0); }
-/* The flare, keyed by the caller of the explosion add 0x420A30 that emits it. The add emits it at
+/* 0x472630, the explosion's smoke: a Smoke2 object (constructor 0x474CD0, "smoke 1"), three puffs
+   seven ticks apart (interval 7, life 15) -- not a flare, though the counts' tools and logs say
+   "flare" for it. Keyed by the caller of the explosion add 0x420A30 that emits it. The add emits it at
    0x420AE1 when its 4th argument is 0 and the point's y word +6 is above the sea level byte
-   main+0x1427F (0x420ABE..0x420AD8), so each add's flares are compared beside the add itself and
-   replay-absent.tsv's rows for the flying pieces' adds reach their flares and no other add's.
-   THE BOUND on what the key means: a return to 0x420AE6 is the add's one call of the flare, and
+   main+0x1427F (0x420ABE..0x420AD8), so each add's smoke is compared beside the add itself and
+   replay-absent.tsv's rows for the flying pieces' adds reach their smoke and no other add's.
+   THE BOUND on what the key means: a return to 0x420AE6 is the add's one call of 0x472630, and
    the add's frame there is fixed by its code (DISASSEMBLED): push edi 0x420A35, push esi 0x420A55,
    push ebx 0x420A58, the four arguments 0x420ADA..0x420AE0, and between them only 0x4B8B30, which
    returns `ret 0xC` on both exits (0x4B8B6B, 0x4B8B7E), and the sequence stub at 0x420AA2
    (tagpu_patches.c, which pushes and pops edx), so [esp+0x20] is the add's return address.
-   cnt_sinks_init matches those bytes (s_flareAux); on a mismatch the flare is counted with aux 0.
+   cnt_sinks_init matches those bytes (s_flareAux); on a mismatch the smoke is counted with aux 0.
    The word is a count key read from this thread's own stack, never dereferenced. */
 static const unsigned char ADD_EDI[1] = { 0x57 };                       /* 0x420A35 push edi */
 static const unsigned char ADD_A[77] = {                                /* 0x420A55..0x420AA1 */
@@ -7301,7 +7382,7 @@ static int __cdecl sink_472C50(void* E) { return sink_count(E, 0x00472C50u, 0); 
    0x47F202, then padding to 0x47F20F) and 0x47F300; 0x47F210 and 0x47F300 call 0x47F0C0 too
    (returning to 0x47F279, 0x47F31F), so one sound is counted under both keys, on both machines; the projectile init 0x49C740 and the three shot paths
    0x49CDE0, 0x49CC20, 0x49C9C0; the impact 0x499EB0; and the ten particle emitters with a caller
-   besides the two nano emitters (roots above), keyed by their callers (the flare 0x472630 from the
+   besides the two nano emitters (roots above), keyed by their callers (the smoke 0x472630 from the
    add also by the add's caller, as aux): each makes exactly one pool
    allocation 0x470EB0 a call while the console's SFX byte 0x51E608 is clear (the only branch
    before it), so the emitters account for the pool's allocations call for call */

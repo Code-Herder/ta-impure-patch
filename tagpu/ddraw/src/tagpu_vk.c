@@ -583,6 +583,9 @@ typedef struct {
     int              devIndex;             /* into the cached name table, or -1 */
     int              flipok;               /* VK_KHR_maintenance1 was enabled   */
     int              budgetok;             /* VK_EXT_memory_budget is offered   */
+    int              pixlock;              /* the ordered pixel interlock        */
+    int              props2;               /* the instance has VK_KHR_get_physical_device_properties2 */
+    int              fmt3;                 /* VK_KHR_format_feature_flags2 is offered */
     /* the budget query's entry point, from THIS lane's instance, NULL where
        VK_KHR_get_physical_device_properties2 is not offered: lane state, so it
        is written before ST_READY and cleared with the rest at teardown */
@@ -1106,8 +1109,10 @@ static void va_log(const char* when)
 /* The address space as VirtualQuery tells it, when a pass is refused: how much is free and in
    what pieces, how much is reserved with nothing committed in it, and the largest reserved
    runs by where they start. A refusal with free space left is a different fault from one with
-   none, and "reserved" is where the space of a process that commits little has gone. */
-static void va_map_log(const char* when)
+   none, and "reserved" is where the space of a process that commits little has gone. MEM_IMAGE
+   is the exe and every DLL mapped into the process -- the driver's above all -- not a GPU
+   image: device memory takes no address space until it is mapped. */
+void tagpu_vk_va_map_log(const char* when)
 {
     enum { TOP = 6 };
     MEMORY_BASIC_INFORMATION mbi;
@@ -1153,7 +1158,7 @@ static void va_map_log(const char* when)
         n += _snprintf(rb + n, sizeof rb - n, " %.1f@%08X", (double)rsz[i] / 1048576.0, (unsigned)rat[i]);
     rb[n < (int)sizeof rb ? n : (int)sizeof rb - 1] = 0;
     vklog("VA map %s: of %.0f MB, free %.1f MB in %u block(s), reserved and uncommitted %.1f MB, "
-          "committed %.1f MB private + %.1f MB mapped + %.1f MB of images",
+          "committed %.1f MB private + %.1f MB mapped + %.1f MB of loaded modules",
           when, (double)(SIZE_T)si.lpMaximumApplicationAddress / 1048576.0,
           (double)freetotal / 1048576.0, nfree, (double)reserved / 1048576.0,
           (double)priv / 1048576.0, (double)mapped / 1048576.0, (double)image / 1048576.0);
@@ -1191,8 +1196,9 @@ static int vk_load(void)
    and the bring-up worker; each destroys its own. */
 /* A new instance, and in `*mp2` (when asked) the memory-budget query's entry
    point resolved from THAT instance, or NULL where the loader does not offer
-   VK_KHR_get_physical_device_properties2. */
-static VkInstance vk_instance(PFN_vkGetPhysicalDeviceMemoryProperties2KHR* mp2)
+   VK_KHR_get_physical_device_properties2, and in `*p2` (when asked) whether the
+   instance has that extension. */
+static VkInstance vk_instance(PFN_vkGetPhysicalDeviceMemoryProperties2KHR* mp2, int* p2)
 {
     const char* iexts[3] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME, NULL };
     uint32_t niext = 2;
@@ -1241,6 +1247,7 @@ static VkInstance vk_instance(PFN_vkGetPhysicalDeviceMemoryProperties2KHR* mp2)
         r = vkCreateInstance(&ici, NULL, &inst);
     }
     if (r != VK_SUCCESS) { vklog("vkCreateInstance: %s (%d)", res_name(r), (int)r); return VK_NULL_HANDLE; }
+    if (p2) *p2 = props2;
     if (mp2)
         *mp2 = props2 ? (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)
                         s_gipa(inst, "vkGetPhysicalDeviceMemoryProperties2KHR")
@@ -1471,7 +1478,7 @@ static DWORD WINAPI enum_worker(LPVOID arg)
 
     (void)arg;
     if (!vk_load())            { lane_release(); return 0; }
-    inst = vk_instance(NULL);
+    inst = vk_instance(NULL, NULL);
     if (!inst)                 { lane_release(); return 0; }
 
     /* A FAILED OR EMPTY ENUMERATION LEAVES THE CACHE ALONE. Unchecked, `n = 0`
@@ -2373,7 +2380,7 @@ static DWORD WINAPI up_worker(LPVOID arg)
     if (!vk_load()) goto fail;
     va_log("before bring-up");
 
-    s_vk.inst = vk_instance(&s_vk.mp2);
+    s_vk.inst = vk_instance(&s_vk.mp2, &s_vk.props2);
     if (!s_vk.inst) goto fail;
 
     {
@@ -2386,9 +2393,8 @@ static DWORD WINAPI up_worker(LPVOID arg)
                game's, so a refusal here is a surface on the game window
                being refused -- measured to work on wine 9.0 and Proton 11
                (roadmap §G19a), which makes a driver that refuses it new
-               information. The backend then falls back to GDI, which route F
-               measured as still reaching the screen after a surface has been
-               attempted here. */
+               information, and a lane that cannot come up ends the session
+               (render_vk.c). */
             vklog("vkCreateWin32SurfaceKHR on the game window: %s (%d) - the "
                   "lane stays down", res_name(r), (int)r);
             goto fail;
@@ -2415,8 +2421,20 @@ static DWORD WINAPI up_worker(LPVOID arg)
 
     {
         float prio = 1.0f;
-        const char* dexts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL };
+        const char* dexts[3] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL, NULL };
         uint32_t ndext = 1;
+        /* THE ORDERED PIXEL INTERLOCK, for the one blend whose rule reads the pixel underneath:
+           the engine's ALP table (tagpu_vk_fx.c, *The ALP blend*). VK_EXT_fragment_shader_interlock
+           with its pixel-interlock feature, and reading and writing a storage image without a
+           format (the world target is the swapchain's format, which no GLSL format qualifier
+           names): asked for together where the device offers all three, and a device that refuses
+           them is created again without. Without them the effects' translucent sprites keep a
+           50 % mix in RGB. */
+        int ilOffer = 0;
+        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT il;
+        memset(&il, 0, sizeof il);
+        il.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
+        il.fragmentShaderPixelInterlock = VK_TRUE;
         VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
         VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
         VkPhysicalDeviceFeatures feat;      /* must outlive every vkCreateDevice below */
@@ -2474,6 +2492,11 @@ static DWORD WINAPI up_worker(LPVOID arg)
                            enabled: the device needs nothing for it */
                         if (!strcmp(ext[k].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
                             s_vk.budgetok = 1;
+                        if (!strcmp(ext[k].extensionName, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME))
+                            ilOffer = 1;
+                        /* a physical-device query too: the format's own storage-read bit */
+                        if (!strcmp(ext[k].extensionName, VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME))
+                            s_vk.fmt3 = 1;
                     }
                 free(ext);
             }
@@ -2511,7 +2534,38 @@ static DWORD WINAPI up_worker(LPVOID arg)
         qci.queueFamilyIndex = s_vk.qfam; qci.queueCount = 1; qci.pQueuePriorities = &prio;
         dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci;
         dci.enabledExtensionCount = ndext; dci.ppEnabledExtensionNames = dexts;
-        r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+        /* a 1.0 instance enables a device extension's feature structure only with
+           VK_KHR_get_physical_device_properties2 */
+        if (!s_vk.props2) ilOffer = 0;
+        if (ilOffer) {
+            VkPhysicalDeviceFeatures have;
+            memset(&have, 0, sizeof have);
+            vkGetPhysicalDeviceFeatures(s_vk.pd, &have);
+            if (!have.shaderStorageImageReadWithoutFormat || !have.shaderStorageImageWriteWithoutFormat)
+                ilOffer = 0;
+        }
+        if (ilOffer) {
+            dexts[ndext] = VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME;
+            dci.enabledExtensionCount = ndext + 1;
+            dci.pNext = &il;
+            feat.shaderStorageImageReadWithoutFormat = VK_TRUE;
+            feat.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+            r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+            if (r == VK_SUCCESS) s_vk.pixlock = 1;
+            else {
+                vklog("vkCreateDevice refused the pixel interlock (%s) - retrying without it",
+                      res_name(r));
+                dci.pNext = NULL;
+                dci.enabledExtensionCount = ndext;
+                feat.shaderStorageImageReadWithoutFormat = VK_FALSE;
+                feat.shaderStorageImageWriteWithoutFormat = VK_FALSE;
+                r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+            }
+        } else
+            r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+        vklog("the effects' ALP blend: %s", s_vk.pixlock
+              ? "the engine's table against the pixel underneath, in the ordered pixel interlock"
+              : "a 50 % mix in RGB (no fragment shader pixel interlock on this device)");
         if (r != VK_SUCCESS && s_vk.flipok) {
             /* THE ONE RUNG: the flip, which costs every ported pass. One retry, so
                this is a real fallback and not a loop. */
@@ -2581,13 +2635,17 @@ static DWORD WINAPI up_worker(LPVOID arg)
     s_pass.slots = s_vk.nimg;
     s_pass.flipok = s_vk.flipok;
     s_pass.anisook = s_vk.anisook;
+    s_pass.pixlock = s_vk.pixlock;
+    s_pass.fmtProps2 = s_vk.pixlock && s_vk.fmt3
+        ? (PFN_vkGetPhysicalDeviceFormatProperties2KHR)s_gipa(s_vk.inst, "vkGetPhysicalDeviceFormatProperties2KHR")
+        : NULL;
     s_pass.maxAniso = s_vk.maxAniso;
     s_pass.gipa = s_gipa;
     s_pass.gdpa = full_gdpa;
     s_pass.log = passlog;
 
     va_log("with Vulkan up");
-    va_map_log("with Vulkan up");
+    tagpu_vk_va_map_log("with Vulkan up");
     /* ONE HANDLE: there is one window and it is the game's. */
     vklog("up in %lu ms on \"%s\" (row %d), the game window %p, %ux%u, vsync %d "
           "- the surface is on the game window",
@@ -2758,8 +2816,8 @@ static int vk_present(void)
        features, and nothing recovers it: the driver has said no once, and a pass that
        asked again every frame would stall every frame. So the lane comes down, which
        gives back this process's device memory, and the retry rebuilds every pass on the
-       new device. render_vk.c bounds the retries and then hands the session to GDI, whose
-       picture is whole. So every frame after this is one of two complete pictures.
+       new device. render_vk.c bounds the retries and then ends the session, so no frame
+       after this is a picture with a hole in it.
        The drain is vk_down's own, and no command names anything yet: `cb` is reset below.
        ASKED, because a lost device can answer a signalled fence with success and show itself
        first as a refused allocation: the wait vk_down's caller makes tells a lost device from a
@@ -2768,7 +2826,7 @@ static int vk_present(void)
         tagpu_vk_feat_down_owed()) {
         vklog("a pass the picture cannot do without was refused its resources - "
               "the lane comes down and back");
-        va_map_log("at the refusal");
+        tagpu_vk_va_map_log("at the refusal");
         s_lostLike = LL_ASK;
         return -2;
     }
@@ -3483,7 +3541,9 @@ static int vk_present(void)
    dropping them safe. (Their PIPELINES could have survived -- the render pass
    does -- but a pass that rebuilds everything has one path instead of two, and
    a resize is a window drag, not a frame.) */
-static void passes_down(void)
+/* `idle`: the device was waited idle for this rebuild, so what a pass keeps across it is named
+   by no command buffer -- the terrain's base atlas is kept then, and only then. */
+static void passes_down(int idle)
 {
     tagpu_vk_mark_down(&s_pass);
     tagpu_vk_range_down(&s_pass);
@@ -3491,7 +3551,7 @@ static void passes_down(void)
     tagpu_vk_hud_down(&s_pass);
     tagpu_vk_scaffold_down(&s_pass);
     tagpu_vk_feat_down(&s_pass);
-    tagpu_vk_terr_down(&s_pass);
+    if (idle) tagpu_vk_terr_down_keep_atlas(&s_pass); else tagpu_vk_terr_down(&s_pass);
     tagpu_vk_fx_down(&s_pass);
     tagpu_vk_shadow_down(&s_pass);
     tagpu_vk_unit_down(&s_pass);
@@ -3501,7 +3561,7 @@ static void passes_down(void)
     tagpu_vk_fog_down(&s_pass);
     tagpu_vkw_unit_down(&s_pass);
     tagpu_vkw_feat_down(&s_pass);
-    tagpu_vkw_terr_down(&s_pass);
+    if (idle) tagpu_vkw_terr_down_keep_atlas(&s_pass); else tagpu_vkw_terr_down(&s_pass);
     tagpu_vkw_world_down(&s_pass);
     tagpu_vkw_fog_down(&s_pass);
     tagpu_vk_wikiview_down(&s_pass);
@@ -3550,7 +3610,7 @@ static int vk_resize(int w, int h)
         vklog("swapchain rebuilt in place (%u images %ux%u) - the passes kept",
               s_vk.nimg, s_vk.ext.width, s_vk.ext.height);
     else
-        passes_down();
+        passes_down(idle);
     if (r <= 0) return r;
     if (!vk_perimage()) return 0;
     s_pass.slots = s_vk.nimg;

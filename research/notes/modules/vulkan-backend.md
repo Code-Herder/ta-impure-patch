@@ -367,7 +367,8 @@ more at 1920 × 1080. The world target at `ss=2` is 3840 × 2160 in three frame 
 pixels, plus the seam's attachment at the swapchain's size; 121 MiB over those is about four
 more bytes a pixel, so the driver lays `D32_SFLOAT_S8_UINT` out at eight bytes a pixel where
 `D24_UNORM_S8_UINT` takes four [INFERRED from the total]. It scales with the target: a 3840 ×
-2160 game at `ss=2` would hold about 380 MiB more for the world target alone. Since the two
+2160 game at `ss=2` holds about 127 MiB more for its world target, which is one depth image for
+every frame slot (it was one a slot when this was measured, three times that). Since the two
 formats draw the same picture (above), what float buys is the one format on every GPU, and the
 price is this memory where D24 exists.
 
@@ -406,7 +407,7 @@ the map of what implements it.
 | `tagpu_line.h` `tagpu_line_nudge` | an end moved by whole game pixels of the ZOOMED frame, `n·ss` line-grid pixels, after `tagpu_line_px` has placed it; re-bounded to `TAGPU_LINE_FAR` after the move. For a line the engine draws a fixed pixel beside another, whose offset belongs to the screen: an end nudged by one and its neighbour differ by exactly `ss` = `w`, so the two bands abut at every zoom, and at 1× `floor(ss·(k + 0.5)) − ss = floor(ss·(k − 0.5))` is the engine's own offset |
 | `tagpu_order.c` `draw_build` | `0x438C00`'s eight lines in integers, in its order (exe-reverse-engineering.md). The colour-B lines are the engine's ends; the colour-A lines are those same ends nudged by the engine's `±1` in zoomed game pixels (`tagpu_mark_emit_line`'s `nudge`), where the engine takes it in 1× pixels. Taken in the 1× frame, that pixel is `zoom` screen pixels, and the pair drew `zoom − 1` pixels apart at a zoom-in (3 px at 4×; at a fractional wheel level the gap differs from edge to edge with each end's own rounding) and on one pixel at a zoom-out. MEASURED 2026-09-25 on `marker-mix` with a queued ARMSOLAR, `ss = 2`, 1024×768: the frame at 1× byte-identical to the build before (0 px in the viewport); at 0.5, 0.8, 1.5, 2, 2.37, 3 and 4 the two lines one contiguous run across every edge, where the build before had a gap of 1–3 px from 2× up |
 | `tagpu_fx.c` `LVS`/`LFS`; `tagpu_vk_fx.c` | the `LINES` bucket holds one record a line at the bucket stride, drawn `vkCmdDraw(6, n, 0, first)`; `uGrid` at 64 of the 80-byte fragment block, `ss` from the hand-over |
-| `tagpu_vk_unit.c` `wire_records`; `tagpu_posedraw.c` `WVS` | the wire posed on the CPU (the body's 16.16 rounding and projection, key + 0.15) into three-vec4 records after the pose words and before the effects runs, each end put on the line grid by `tagpu_line_px`; `WVS` mixes the per-end key, height and world point along `t`; `uGrid` at 256 of `tagpu_native::FS`'s 272-byte block |
+| `tagpu_posedraw.c` `WVS`; `tagpu_vk_unit.c` `wire_layout`, `wire_anchor`, `wire_ref` | the wire posed on the device, one instance an edge out of the unit's own geometry and material streams bound at instance rate, two vertices a step: the body's 16.16 rounding and projection, key + 0.15, each end put on the line grid as `uWireKi + floor(uWireKf + q·uLineS)` — the anchor's `ss·Z(anchor)` split in double once a unit, every step after it `precise` and rounded once (units.md, *The nanoframe wire*); `WVS` mixes the per-end key, height and world point along `t`; `uGrid` at 208 of `tagpu_native::FS`'s 224-byte block. `wire_ref` places the same ends on the CPU for the A/B frame's list alone |
 | `tagpu_native.c` FS | `vLineOn`/`vLine`: the line test for the wire; 0 from `VS` and `FXVS` |
 
 **The invariant, and why each part holds by construction.** The pixel decision takes only
@@ -447,16 +448,27 @@ visible pixels stay where the unclipped line puts them.
 `VK_EXT_line_rasterization` and without `wideLines`; `lineok`, `wideok`, `maxLineWidth`,
 `vkCmdSetLineWidth` and `tagpu_vk_world_scale` are gone, and nothing logs a line refusal. Every
 pipeline keeps `lineWidth = 1.0`, which the specification requires without `wideLines`. With
-G21a's depth clip control also gone, the device asks for no optional extension but
-`VK_KHR_maintenance1`, its retry ladder is that one rung, and the instance no longer asks for
-`VK_KHR_get_physical_device_properties2`, which only those two extensions depended on.
+G21a's depth clip control also gone, the device asks for two optional extensions:
+`VK_KHR_maintenance1`, and `VK_EXT_fragment_shader_interlock` with its pixel-interlock feature
+chained in and `shaderStorageImageReadWithoutFormat`/`WriteWithoutFormat`, which only the effects
+pass's ALP blend uses ([effects](../effects.html) §7.5, *The ALP blend*) and which is asked for
+only where the device lists the extension and both features. Each has its rung on the retry
+ladder: a device that refuses the interlock is created again without it, and the log names the
+blend's path (`vk: the effects' ALP blend: …`). The interlock is asked for only where the instance
+has `VK_KHR_get_physical_device_properties2` (enabled when the loader offers it, for the memory
+budget's query), which a 1.0 instance needs to take a device extension's feature structure; the
+feature is asked for, not queried, and a refusal is the answer. Where the device also offers
+`VK_KHR_format_feature_flags2`, the world target's colour format must report reading and writing a
+storage image without a format (`VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT` and its write
+twin), or the blend falls back (`tagpu_vk_world.c`).
 
 **The A/B's line list.** A frame claimed by `tagpu_mark.ab`, `tagpu_fx.ab` or `tagpu_posedraw.ab`
 also writes `tagpu_<pass>_lines.txt` — `# <pass> <grid w> <grid h> <w>`, then `ax ay bx by col`
 a line, the ends as integer LINE-GRID pixels. The marker and effects lists carry the clip rect as
 well (`# <pass> <grid w> <grid h> <w> <L> <T> <R> <B>`, line-grid pixels) and the ends BEFORE
-the clip, collected where each record is built (`TAGPU_LINE_AB`); the wire's list is its records
-as drawn. `tools/line-oracle.py CAPTURE LINES` compares a capture holding only lines with its own
+the clip, collected where each record is built (`TAGPU_LINE_AB`); the wire's list is its ends as
+`tagpu_vk_unit.c` `wire_ref` places them on the CPU, by the float operations `WVS` performs on the
+device, so the oracle holds the device's ends to a reference computed apart from them. `tools/line-oracle.py CAPTURE LINES` compares a capture holding only lines with its own
 walk of that list, clipping first — with `line-band-check.py`'s transcription, not the C —
 thickening to `w`, and dropping what lies outside the rect, as the viewport scissor does. It
 refuses a capture that is not the line grid rather than resampling it.
@@ -699,7 +711,7 @@ every frame, so a refusal is settled once. How depends on what the picture loses
 
 | the pass | what its refusal does | when it comes back |
 |---|---|---|
-| `gui`, `terr`, `unit`, `feat` | the frame would have no UI, ground, units or features, so the seam returns `-2` at the top of the next frame: `vk_down`, `ST_FAILED`, and `render_vk.c` retries | at once, on the rebuilt lane. `VK_RETRY_BUDGET` (3 per render thread) then hands the session to GDI, whose picture is whole. `VK_RETRY_EARNED_FRAMES` (18 000 presented frames since the last failure, five minutes at 60 Hz) earns the spent retries back, so the budget bounds a lane that keeps failing and not the failures of a long session |
+| `gui`, `terr`, `unit`, `feat` | the frame would have no UI, ground, units or features, so the seam returns `-2` at the top of the next frame: `vk_down`, `ST_FAILED`, and `render_vk.c` retries | at once, on the rebuilt lane. `VK_RETRY_BUDGET` (3 per render thread) then ends the session: `vk: the lane cannot draw - the session ends`, a box saying so, and the process terminated (`vk_give_up`). Nothing hands a Vulkan session to GDI; GDI is `tagpu_gdi.on`'s, at launch. `VK_RETRY_EARNED_FRAMES` (18 000 presented frames since the last failure, five minutes at 60 Hz) earns the spent retries back, so the budget bounds a lane that keeps failing and not the failures of a long session |
 | `fx`, `shadow`, `mark`, `scaffold` | the seam drains the device, tears that pass down and it stays off | the next `vk_down`, or a swapchain rebuild that changes the extent, image count or format |
 | `world`'s target | the world draws on the swapchain image at 1×, with its own Gamma path | the same |
 | the HUD and the wiki | `tagpu_hudstate_refuse` | the same (`tagpu_vk_hud_down` forgives), and a cause that remains refuses again |
@@ -715,9 +727,9 @@ atlas.
 
 **What a refusal logs.** The unit pass names the request that was refused — `vk: unit: the refused
 request: <call> of N KB answered R`, or that it was no buffer's — and the lane logs the address
-space as `VirtualQuery` tells it, at bring-up and at each refusal (`va_map_log`): `vk: VA map
+space as `VirtualQuery` tells it, at bring-up and at each refusal (`tagpu_vk_va_map_log`): `vk: VA map
 <when>: of … MB, free … MB in N block(s), reserved and uncommitted …, committed … private + …
-mapped + … of images`, then the largest free blocks and the largest reserved runs by base. Read
+mapped + … of loaded modules`, then the largest free blocks and the largest reserved runs by base. Read
 the request first: a refusal with free space left is a different fault from one with none. The
 first refusal met in a ten-seat battle was one staging buffer of 1.04 GB, a request no 32-bit
 process grants, not a full address space ([units](units.html), *Vertex streams*). **On Wine the
@@ -729,7 +741,7 @@ there; on Windows the same line read 1 326 MB free at start.
 
 `vk_down` gives back everything the process holds on the device, which is the only memory the lane
 can answer for. A GPU that something else has filled stays full: the retries then spend their
-budget in about a second and the session is on GDI, with its slow-renderer warning on screen.
+budget in about a second and the session ends with the box.
 
 **What the lane's return costs the UI.** The store starts empty, and the producer re-seeds it
 empty, since composed pixels do not cross. What the engine redraws comes back at once; the chrome,
@@ -741,13 +753,14 @@ row: `HELP.GUI` open across the reset, 18.2 % of the view changed by opening it 
 closed.
 
 `tagpu_passrefuse.on` refuses the UI pass in a live game, once or with `keep` every time; the compat
-suite's `pass-refused` and `pass-refused-gdi` rows drive it in a battle. `tagpu_vkfull.on` is the driver's
+suite's `pass-refused` (the lane comes back) and `pass-refused-ends` (every rebuild refused: the line, the
+box, the process gone) rows drive it in a battle. `tagpu_vkfull.on` is the driver's
 own no: it sits on the device's `vkAllocateMemory` and on what `gdpa` hands the passes, and refuses with
 `VK_ERROR_OUT_OF_DEVICE_MEMORY` after the file's K allocations (the file is consumed), every one with
-`keep`, or only while the wiki's stage is being prepared with `wiki`. The `pass-full`, `pass-full-gdi` and
+`keep`, or only while the wiki's stage is being prepared with `wiki`. The `pass-full`, `pass-full-ends` and
 `wiki-stage-refused` rows use it, so the rebuilt lane's real road has been run: an allocation refused on
-it costs another retry, and the retries end on GDI. MEASURED 2026-11-07: one refusal, the line after
-18 000 presented frames (478 s under Xvfb), then three more refusals and no GDI. Filling the card is how the
+it costs another retry, and the spent retries end the session. MEASURED 2026-11-07: one refusal, the line
+after 18 000 presented frames (478 s under Xvfb), then three more refusals and the lane still up. Filling the card is how the
 real refusal was first met: 18 games at about 900 MiB each reached 11 824 of 12 282 MiB on an RTX 4070
 (MEASURED 2026-11-06, 4 setups of 32 with no UI, 2 on the next run, each from a real refusal). One game
 alone peaks at 917-921 MiB, before and after the mod manager's landings.
@@ -764,7 +777,7 @@ drives the desktop, so the suite never fills it (`fill_device` rows run on Windo
 camera's range past the map's edge lasts only while the terrain skip does ([map edge](map-edge.md)). So
 from the start of any rebuild, a failure's or the one a changed GPU row or window lifetime asks for, until a
 frame reaches the screen or `LIVE_HELD_FRAMES` (600) have passed, the world stays live and the skip stays
-(`tagpu_zoom_lane_retrying`, `tagpu_zoom_live_held`); the road to GDI ends the hold first. MEASURED
+(`tagpu_zoom_lane_retrying`, `tagpu_zoom_live_held`). MEASURED
 2026-11-07: with the eye at x −206 under the mirror, no `terrain restored` line and the same eye across the
 rebuild; without the hold the eye went to 0 on the one draw the skip lapsed, and stayed there. That was
 measured on a failure's rebuild. The other two cannot start one in a battle: the GPU row is on the front-end's
@@ -828,7 +841,7 @@ loaded or by the window, each with a bound of its own and none tied to free memo
 
 | consumer | sized by | bound |
 |---|---|---|
-| the swapchain's depth, the world target (`tagpu_vk_world.c`) | the window, `ss`², one a frame slot; colour 4 B and `D32_SFLOAT_S8_UINT` about 8 B a pixel | `WORLD_MAXDIM` 8192 |
+| the swapchain's depth, the world target (`tagpu_vk_world.c`) | the window, `ss`²; the world target is ONE colour + depth pair for every frame slot (its render pass's entry dependency orders each frame's writes after the earlier frames' reads, and a resize drains the device first); on a device with the pixel interlock the colour is also a storage image, which the effects pass reads and writes between the world's two halves ([effects](../effects.html) §7.5, *The ALP blend*); colour 4 B and `D32_SFLOAT_S8_UINT` about 8 B a pixel, about 380 MiB for a 3840 × 2160 game at `ss=2` | `WORLD_MAXDIM` 8192 |
 | the sun-shadow map | `shadowres`², one a slot (16 MB a slot at 2048) | `RES_MAX` 4096 |
 | the unit, feature and effects base atlases, their restored twins and mip chains | the art the level uses | 2048² RGBA8 a page (`TAGPU_GAF_DIMMAX`); the feature chains 2 × 11.2 MB |
 | the terrain's base atlas, height grid, tile map and keys | the map | `ATLAS_MAXDIM` 16384, `HEIGHT_MAXDIM` 4096, `TILEMAP_MAXDIM` 2048 |
@@ -847,7 +860,7 @@ neighbourhood atlas in (2026-11-06).
 **What a capped game does.** The neighbourhood atlas falls back to per tile, the log saying `does not
 fit: … left under the … MB cap (impure.cfg gpumem=)`. An allocation refused at the door is logged
 (`vk: gpumem: the cap refuses …`) and takes the road a full device takes (*A pass refused its memory*,
-above): a pass of the first row costs the lane a retry and in the end the session's GDI, any other
+above): a pass of the first row costs the lane a retry and in the end the session, any other
 stays off. Every suite fails the game that logs one, by name -- tareplay (`Log.read`), the wiki
 gate (each mode, its mods and mp lanes), the compatibility suite (`tacompat.py` `DEVICE_REFUSED`)
 and `tools/vramproof.py` -- since it means the cap is too small for that game. The
@@ -940,14 +953,25 @@ map's *DirectDraw recreation and the borderless handoff* establishes the calls a
 **MEASURED**, Wine on isolated Xvfb, 1280×1024 borderless, logical 1024×768, Classic++, Vsync:
 repeated Two Continents shell/game transitions and final Greenhaven entry expose no desktop
 pixels and have no handoff window/surface-child recreation. The initial device comes up once,
-and actual main-menu Exit tears it down. Fullscreen/windowed toggles rebuild the swapchain.
+and actual main-menu Exit tears it down. Fullscreen/windowed toggles rebuild the swapchain on
+Wine; on Windows they do not (below).
 The real Win32 subclass test passes restoration, scoped teardown, join ordering, thread
 ownership, replacement-object/no-renderer cleanup and 256 new lifetime IDs. A deterministic
 test of the production observer/predicate reproduces the old delayed-notification failure and
 passes with the generation marker. Normal and stock-limits builds pass.
 
 **Still open:** brief blank frames (0.117 s at end of loading in the Greenhaven
-capture), live compositor timing and Windows presentation verification. Cold start and failed
+capture), live compositor timing and Windows presentation. **MEASURED 2026-12-03, Windows 10 on
+the AMD R9 200 test card, TA Zero on 6P Wild Hunt, 1024×768 logical, fullscreen 1920×1080:** a
+toggle to windowed (`WM_TOGGLE_FULLSCREEN`), resizes to 1280×800 and 1600×900 and a 30-step drag
+rebuild NO swapchain — the log has one `vk: swapchain:` line for the session, 1920×1080 — and
+the windowed frame is drawn shrunk into the client's top-left with the top bar across its middle;
+the same on the base commit `c7e47077`, so it predates the terrain bands. Minimize and restore
+pause the render thread and resume it (`render thread paused - ready presentation retained`)
+with nothing rebuilt. In each of three runs one window event made `vkAcquireNextImageKHR` return
+`VK_TIMEOUT` (2), which takes the lane down and brings it back up (3.5 s), at a different event
+each run. A desktop capture of a fullscreen game while a console window has the focus reads black
+and is no evidence; `PrintWindow(…, PW_RENDERFULLCONTENT)` reads the game's own frame. Cold start and failed
 or invalidated lanes still initialize a device. No engine/simulation state is written here.
 
 ### The mip chains' reducer (`tagpu_vk_chain.c`, `src/tagpu_chain_comp.h`, `inc/tagpu_chain.h`, `src/tagpu_chain_ref.c`)

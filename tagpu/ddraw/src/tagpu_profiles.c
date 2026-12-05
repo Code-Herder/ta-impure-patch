@@ -16,6 +16,9 @@
    catalog, whether it runs from a folder or from mods\<id>\; and the player's changes in
    profiles\<id>.ini, where a missing key means the mod's default.
 
+   A mod's game rules (MODGAME) come from the same two layers, all off in the built-in one; no player
+   chooses them, so the third layer has none.
+
    tagpu_rules.on replaces the rules of the first two layers, for a test: read_rules' keys.
    It is read as often as the player's file, so a test can change the rules at the main menu. */
 #define PROFILE_CAP 16384
@@ -31,6 +34,7 @@ static int s_attached, s_mod, s_match;
 static char s_version[64], s_path[64];
 static char s_error[240], s_refused[400];
 static TagpuResourcePolicy s_policy, s_base;
+static MODGAME s_game, s_gameBase;
 static int s_choice[TAGPU_CHOICES];     /* the player's, -1 where the file has no key */
 static const char* const s_choiceKey[TAGPU_CHOICES] = { "resource_radius", "quick_build", "mega_map_wheel" };
 /* the wheel's two values as its key spells them, by value: 0 Ctrl+wheel, 1 the plain wheel */
@@ -42,6 +46,10 @@ static const char* const s_wheelWord[2] = { "ctrl+wheel", "wheel" };
    message thread at every notch, and takes bit 0 alone. */
 static volatile LONG s_megaWheel;
 static void publish_wheel(void);
+/* THE RULES ANOTHER THREAD READS: s_game packed into one word, published whole by set_game. Bits 0..2 the three switches,
+   8..15 the margin (MODRULES_MARGIN_MAX fits). */
+static volatile LONG s_gameWord;
+static void set_game(const MODGAME* g);
 static DWORD s_poll;
 
 /* THE PLAYER'S FILE IS WRITTEN OFF THE GAME THREAD. TA is lockstep and a disk write inside a click is
@@ -65,7 +73,7 @@ static int s_failing;                   /* writers only, under s_io */
 static MODRULES s_cache[MOD_N];
 static signed char s_state[MOD_N];      /* 0 unread, 1 from the catalog, -1 none */
 
-static TagpuResourcePolicy mod_rules(int mod)
+static TagpuResourcePolicy mod_rules(int mod, MODGAME* game)
 {
     /* the wheel is the player's to choose and Ctrl+wheel engages the mega map, unless a mod says otherwise */
     TagpuResourcePolicy off = { 0, 0, 0, 0, 0, 1, 0 }, on = { 1, 1, 3, 3, 1, 1, 0 };
@@ -76,6 +84,10 @@ static TagpuResourcePolicy mod_rules(int mod)
         int got = cat ? tagpu_modcat_rules(cat, n, names[mod], &s_cache[mod], err, sizeof err) : -1;
         if (got < 0) tagpu_logf("profiles: %s", cat ? err : "no catalog in this DLL");
         s_state[mod] = got == 1 ? 1 : -1;
+    }
+    if (game) {
+        if (s_state[mod] == 1) *game = s_cache[mod].game;
+        else memset(game, 0, sizeof *game);
     }
     if (s_state[mod] == 1) {
         TagpuResourcePolicy p;
@@ -178,7 +190,7 @@ static int file_has_rules(const char* path)
    again, and a choice the player removed from a file already written comes back. */
 static void migrate_wheel(int mod, const char* path, int global, int can_write, int* moved)
 {
-    TagpuResourcePolicy p = mod_rules(mod);
+    TagpuResourcePolicy p = mod_rules(mod, NULL);
     int have[TAGPU_CHOICES], got;
     char why[160] = "";
     if (global != 1 || !p.wheel || p.wheel_default == 1) return;
@@ -208,7 +220,7 @@ static void migrate(void)
         FindClose(h);
     }
     for (i = 0; i < MOD_N; i++) {
-        TagpuResourcePolicy p = mod_rules(i);
+        TagpuResourcePolicy p = mod_rules(i, NULL);
         char path[64];
         int can_write;
         snprintf(path, sizeof path, "profiles/%s.ini", names[i]);
@@ -256,7 +268,8 @@ void tagpu_profiles_attach(void)
     s_attached = 1;
     InitializeCriticalSection(&s_io);
     for (i = 0; i < MOD_N * TAGPU_CHOICES; i++) s_pending[i / TAGPU_CHOICES][i % TAGPU_CHOICES] = PENDING_NONE;
-    s_policy = s_base = mod_rules(MOD_UNKNOWN);
+    s_policy = s_base = mod_rules(MOD_UNKNOWN, &s_gameBase);
+    set_game(&s_gameBase);
     for (i = 0; i < TAGPU_CHOICES; i++) s_choice[i] = -1;
     publish_wheel();
     if (!CreateDirectoryA("profiles", NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
@@ -275,8 +288,8 @@ static char* trim(char* p)
     return p;
 }
 
-/* The test lever's rules over `p`; the candidate stays private until the caller validated it. */
-static int read_rules(const char* path, TagpuResourcePolicy* p, char* error, unsigned cap)
+/* The test lever's rules over `p` and `g`; the candidates stay private until the caller validated them. */
+static int read_rules(const char* path, TagpuResourcePolicy* p, MODGAME* g, char* error, unsigned cap)
 {
     char data[PROFILE_CAP + 1], *line, *next;
     unsigned seen = 0, number = 0;
@@ -285,7 +298,8 @@ static int read_rules(const char* path, TagpuResourcePolicy* p, char* error, uns
     for (line = data; line; line = next) {
         static const char* const keys[] = {
             "manual_snapping", "quick_build", "default_radius", "max_radius", "quick_build_default",
-            "mega_map_wheel", "mega_map_wheel_default"
+            "mega_map_wheel", "mega_map_wheel_default",
+            "proportional_repair", "share_guard", "air_wrecks_fall", "offmap_air_margin"
         };
         enum { NKEYS = sizeof keys / sizeof *keys };
         char *key, *value, *eq, *end;
@@ -309,7 +323,7 @@ static int read_rules(const char* path, TagpuResourcePolicy* p, char* error, uns
             v = strtol(value, &end, 10);
             if (!*value || *end) goto invalid;
         }
-        if (v < 0 || v > ((k == 2 || k == 3) ? RADIUS_MAX : 1)) goto invalid;
+        if (v < 0 || v > ((k == 2 || k == 3) ? RADIUS_MAX : k == 10 ? MODRULES_MARGIN_MAX : 1)) goto invalid;
         seen |= 1u << k;
         switch (k) {
         case 0: p->manual = (int)v; break;
@@ -319,6 +333,10 @@ static int read_rules(const char* path, TagpuResourcePolicy* p, char* error, uns
         case 4: p->quick_default = (int)v; break;
         case 5: p->wheel = (int)v; break;
         case 6: p->wheel_default = (int)v; break;
+        case 7: g->proportional_repair = (int)v; break;
+        case 8: g->share_guard = (int)v; break;
+        case 9: g->air_wrecks_fall = (int)v; break;
+        case 10: g->offmap_air_margin = (int)v; break;
         }
         continue;
 invalid:
@@ -499,16 +517,40 @@ static void publish_wheel(void)
     InterlockedExchange(&s_megaWheel, v == 1);
 }
 
+static void set_game(const MODGAME* g)
+{
+    s_game = *g;
+    InterlockedExchange(&s_gameWord, (LONG)((g->proportional_repair & 1) | (g->share_guard & 1) << 1 |
+                                            (g->air_wrecks_fall & 1) << 2 | (g->offmap_air_margin & 0xFF) << 8));
+}
+
+void tagpu_profiles_game_any(MODGAME* out)
+{
+    LONG w = InterlockedCompareExchange(&s_gameWord, 0, 0);
+    out->proportional_repair = w & 1;
+    out->share_guard = w >> 1 & 1;
+    out->air_wrecks_fall = w >> 2 & 1;
+    out->offmap_air_margin = w >> 8 & 0xFF;
+}
+
+static void log_game(const MODGAME* g)
+{
+    tagpu_logf("profiles: %s %s: rules proportional_repair=%d share_guard=%d air_wrecks_fall=%d offmap_air_margin=%d",
+               names[s_mod], s_version, g->proportional_repair, g->share_guard, g->air_wrecks_fall, g->offmap_air_margin);
+}
+
 void tagpu_profiles_menu_tick(void)
 {
     TagpuResourcePolicy p;
+    MODGAME g;
     char error[sizeof s_error] = "";
     int choice[TAGPU_CHOICES], lever;
     DWORD now = GetTickCount();
     if (s_match || !s_path[0] || (s_poll && now - s_poll < 500)) return;
     s_poll = now;
     p = s_base;
-    lever = read_rules(RULES_LEVER, &p, error, sizeof error);
+    g = s_gameBase;
+    lever = read_rules(RULES_LEVER, &p, &g, error, sizeof error);
     if (lever >= 0 && p.radius > p.maximum)
         snprintf(error, sizeof error, RULES_LEVER ": default_radius exceeds max_radius");
     memcpy(choice, s_choice, sizeof choice);
@@ -522,7 +564,9 @@ void tagpu_profiles_menu_tick(void)
     if (memcmp(&p, &s_policy, sizeof p) || s_error[0])
         tagpu_logf("profiles: %s %s: manual=%d quick=%d default=%d maximum=%d wheel=%d/%s",
                    names[s_mod], s_version, p.manual, p.quick, p.radius, p.maximum, p.wheel, s_wheelWord[p.wheel_default & 1]);
+    if (memcmp(&g, &s_game, sizeof g)) log_game(&g);
     s_policy = p;
+    set_game(&g);
     s_error[0] = 0;
     memcpy(s_choice, choice, sizeof choice);
     publish_wheel();
@@ -541,9 +585,11 @@ void tagpu_profiles_select(int mod, const char* version)
     s_mod = mod;
     if (n) memcpy(s_version, version, n);
     s_version[n] = 0;
-    s_base = mod_rules(mod);
+    s_base = mod_rules(mod, &s_gameBase);
     if (different) {
         s_policy = s_base;
+        set_game(&s_gameBase);
+        log_game(&s_game);
         for (i = 0; i < TAGPU_CHOICES; i++) s_choice[i] = -1;
         tagpu_logf("profiles: %s %s: manual=%d quick=%d default=%d maximum=%d wheel=%d/%s",
                    names[s_mod], s_version, s_base.manual, s_base.quick, s_base.radius, s_base.maximum,
@@ -557,6 +603,7 @@ void tagpu_profiles_select(int mod, const char* version)
 
 void tagpu_profiles_begin_match(void) { s_match = 1; }
 const TagpuResourcePolicy* tagpu_profiles_policy(void) { return &s_policy; }
+const MODGAME* tagpu_profiles_game(void) { return &s_game; }
 int tagpu_profiles_mod(void) { return s_mod; }
 
 int tagpu_profiles_radius(void)

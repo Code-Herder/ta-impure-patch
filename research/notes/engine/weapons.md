@@ -24,8 +24,22 @@ box to the point (`0x472203..0x4722A9`). Neither makes a particle while the byte
 nonzero (`0x472112..0x47211D`) or when the pool `0x470EB0(0x51E610, 0x4C)` is empty
 (`0x472126`). The object's vtable is `0x4FD5B8`. Its init, slot `+0x18` = `0x473B50`, copies the
 two boxes to `obj+0x1C` and `obj+0x34`, sets its end tick to GameTime + 1 and spawns at once
-(`0x473D50`, called at `0x473D39`). The spawn draws the CRT `rand 0x4E4870`, never the sim RNG
-`0x4B6C30`, so an emission changes no simulation state. `0x4732E0` appends the object to the
+(`0x473D50`, called at `0x473D39`). The spawn's six draws a particle were the CRT's `rand 0x4E4870`
+in stock; under Impure they come from the particles' own keyed rule ([effects](../effects.md) §7.7),
+never from a CRT stream or the sim RNG `0x4B6C30`, so an emission writes no simulation state and
+moves no stream a meteor shower or a start reads ([sim](sim.md), *The two random streams*). **The
+emitters' alloc and their frame** [DISASSEMBLED 2026-11-22]: the pool alloc is called at
+`0x472126` / `0x472256` (`mov ecx,0x51E610`, `push 0x4C`) and returns to `0x47212B` / `0x47225B`,
+which is how Impure's alloc stub tells a nano emission from any other. A NULL answer (`0x47213E` /
+`0x47226E`, `cmp eax,ebx`) jumps past the init, the layer's trim and the append (`0x472163` /
+`0x472293 je`), so an emitter whose pool gave nothing makes no object and leaves no trace. At the
+alloc the emitter's esp is the alloc's esp + 8: its arguments at `+0x2C` and `+0x30`, the layer's
+word at `+0x34` (read `movsx` at `0x47217C`, unbounded; the bytes from each entry to that read end
+at `0x472187` / `0x4722B7`), and the degenerate box at `+0x10`
+(`0x4720E1..0x472108`; `0x472211..0x472238`). The forward emitter inits box1 = that box, box2 = its
+box argument (`0x472169..0x472179`); the reverse box1 = its box argument, box2 = that box
+(`0x472299..0x4722A9`). On a Vulkan launch Impure answers NULL here and records an emitter event
+instead ([effects](../effects.md) §7.8). `0x4732E0` appends the object to the
 layer's vector at `[main+0x38D77] + layer·16` (`0x4721EA`, reverse `0x47231A`); before it, an
 emitter whose layer already holds more than its cap (`0x190` = 400 in stock, the operand the raised
 limits rewrite: *The raised effect pools*) destroys the vector's front object through its vtable
@@ -143,13 +157,30 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
   toward the def's `+0x1FA`, lowers its remaining fraction `+0x104` and sets `+0x110` bit
   `0x2000`. It returns 0 when `+0x104` is already 0.0, when work is 0, when the request fails
   (nothing applied), and on the unbuild path (work < 0, from `0x41BCD0`, which GetBuilt calls at
-  `0x402F6B`), which applies progress in reverse. `0x41BD10(repairer, target, work)` returns 0
-  at or above the target def's max HP (`0x41BD33`); otherwise it computes the HP to add,
-  ⌊(`+0x1FA` · work − 1) / buildtime `+0x1EA` + 1⌋, and the energy, ⌊(`+0x186` · work − 1) / buildtime + 1⌋
-  (the constants `0x4FCC8C` = 1.0 and `0x4FCCA0` = −1.0, `_ftol 0x4E43A0`), and caps both at 1 a call
-  (`0x41BD87..0x41BDA3`) -- so a call adds at most 1 HP, and none when work is below 1 for a buildtime
-  above 1 --, asks `0x401180` on the repairer's ledger and,
-  when that succeeds, applies `0x489BB0(repairer, target, hp, 0xA, 0)` and returns 1. `0x489960`
+  `0x402F6B`), which applies progress in reverse. `0x41BD10(repairer, target, work)` (stdcall, `ret 0xC`) returns 0
+  at or above the target def's max HP (`0x41BD33`, a signed compare of the `movsx` HP `+0x108`
+  with the dword `+0x1FA`). Otherwise it computes ceil(maxHP·t/BuildTime) for the HP
+  (`0x41BD48..0x41BD63`: `fild` BuildTime `+0x1EA`, `fild` maxHP, `fmul t`, `fsub 1.0` at
+  `0x4FCC8C`, `fdiv st,st(1)`, `fsub -1.0` at `0x4FCCA0`, `_ftol 0x4E43A0`) and the same with the
+  float BuildCostEnergy `+0x186` for the energy (`0x41BD68..0x41BD82`, its divide at `0x41BD7A`),
+  pops BuildTime (`0x41BD8E`) and then caps both at 1 a call (`0x41BD87..0x41BDA3`: `jl` over
+  `mov 1`, so every repairer heals 1 HP a call whatever its WorkerTime, and none when t is below 1
+  for a BuildTime above 1; MEASURED on
+  `scenarios/rules-repair.json`, gamespeed 10: an ARMCOM and an ARMCK each heal their ARMLLT 1.05 HP
+  a tick). It asks `0x401180` on the repairer's ledger and, when that succeeds, applies
+  `0x489BB0(repairer, target, hp, 0xA, 0)` and returns 1. Its five callers (an `E8`/`E9` scan of the
+  file; no dword holds the address): SelfRepair `0x402518`, RepairUnit `0x40561A`,
+  RepairUnitNoMove `0x40583F` and VTOL_RepairUnit `0x41513D`, each with t = floor(WorkerTime/30),
+  and the unit tick's HealTime regeneration `0x48AF92` with the unit as both and
+  t = floor(8·HealTime/30), every 8th tick. All five run inside the unit tick's owner-type-1/2
+  block (`0x48AEB5..0x48AECD`), so a puppet seat never repairs. Escalation's exe turns both caps'
+  `jl` into `jge` (at least 1, the ceiling) and rewrites the regeneration site 4 bytes longer: no
+  regeneration while the unit's `+0x104` is not 0 (`0x48AF57..0x48AF5F`), a tick when
+  `GameTime & (HealTime & 0xFF)` is 0 (`0x48AF67`) in place of every 8th, and t =
+  floor(16·HealTime/15) (`sar edx,2` at `0x48AF7F` where stock has `sar 4`); it still calls
+  `0x41BD10`, at `0x48AF96`, inside the owner-type block (whose `jne` at `0x48AECD` is
+  re-targeted). Its first 8 bytes at `0x41BD10` are stock's. Impure replaces the entry when a mod's
+  rules turn proportional repair on ([mod rules](../modules/mod-rules.html)). [DISASSEMBLED 2026-11-14] `0x489960`
   (thiscall, `ret 4`, writes nothing) is an eligibility test, not a step: the reclaimer's def
   `+0x245` bit `0x400`, the target's `+0x110 & 3` ≠ 2 and its def's `+0x245` bit `0x1000` clear
   (`0x489960..0x48999E`). ReclaimUnit's progress is a kind-5 hit `0x489BB0` once `order+0x3A`
@@ -364,11 +395,13 @@ whose seven slots read from `.rdata` are `0x471560` destroy, `0x472EB0` update, 
   kept as {base x, y, z, extent x, y, z}; the spawn follows (`call [vt+0x10]` at `0x473D39`). A
   degenerate box (the forward emitter's point) keeps base = the point and extent 0.
 - **The spawn `0x473D50`**: five particles a call (`[esp+0x18] = 5` at `0x473DA5`, the loop back
-  at `0x474109`); for each, six draws of the CRT `rand 0x4E4870` in the order start x, y, z (box1)
-  and end x, y, z (box2), each `base + rand·extent / 0x8000`, the product 64-bit (`imul`) and the
-  division `_alldiv 0x4E4440`, toward zero (`0x473DAD..0x473E54`). The six draws are made whatever
+  at `0x474109`); for each, six draws of the CRT `rand 0x4E4870` (Impure's keyed rule instead, above: the
+  particle's draws 0 to 5) in the order start x, y, z (box1) and end x, y, z (box2), each `base + rand·extent / 0x8000`, the product 64-bit (`imul`) and the
+  division `_alldiv 0x4E4440`, toward zero, then a 32-bit add of the base (`0x473DB2..0x473DC3`
+  for the first; `0x473DAD..0x473E54` all six). The six draws are made whatever
   the extents. Then d = end − start, len = `_ftol` (`0x4E43A0`) of the x87 `fsqrt` of the sum of
-  the squares (`0x473E6D..0x473EB1`), and **steps = the high word, as int16, of (len << 16) /
+  the squares (`0x473E6D..0x473EB1`; the x87 sequence from `fild` at `0x473E75` to `_ftol`, which
+  Impure's event recorder runs as is on the game thread), and **steps = the high word, as int16, of (len << 16) /
   0x40000** (`_allshl 0x4E44F0` by 16, `_alldiv` by `0x40000`, the word at `[esp+0x16]`;
   `0x473EB6..0x473ED9`), which for len ≥ 0 is `(int16)(len >> 18)`: a quarter of the length in
   world units. **A particle of 0 steps is not made** (`0x473EDE..0x473EE1 je 0x4740F7`), its draws
@@ -397,7 +430,8 @@ whose seven slots read from `.rdata` are `0x471560` destroy, `0x472EB0` update, 
   `0x471FD9`..`0x472C58`. None of those functions is reached by direct calls from slots 0, 1, 3,
   4 or 5 of the seven vtables, and the indirect calls inside the classes are those vtables' own
   slots: an object's methods never see the layer they are in. Impure calls its own walker from
-  `0x4955BF` instead (`tagpu_patches.c`, `particle_walk`; [engine patches](../modules/engine-patches.md)).
+  `0x4955BF` instead (`tagpu_patches.c`, `particle_walk`; [engine patches](../modules/engine-patches.md)),
+  which on a Vulkan launch walks no layer: the pool holds no object there (*The pool*).
 - **Two bursts an emission.** At tick T the handler's emitter makes burst 1 in the unit's turn; the
   walker of the same tick moves it (the update) and the spawn-again test fails (`+0x08` = T + 1 >
   T). At T + 1 the object is not empty (a particle of burst 1 has steps ≥ 1 and so dies at T +
@@ -439,6 +473,174 @@ whose seven slots read from `.rdata` are `0x471560` destroy, `0x472EB0` update, 
   231, 127), (131, 211, 91), (103, 191, 63), (75, 171, 43), (67, 151, 43), (55, 135, 39), (47, 119,
   27), a light-to-dark green ramp. Whether the palette in play equals the file at those indices was
   not checked.
+
+### Fire and the teleport flare: emitters, inits, spawns, updates, draws [DISASSEMBLED 2026-11-22]
+
+Two particle classes drawn as sprites of the flare sequence `*(main+0x147F3)`: fire (vtable
+`0x4FD5D8`, sub-particle stride `0x3C`) and the teleport flare (`0x4FD588`, stride `0x34`). The
+slots in order: destroy, update, draw, empty?, spawn, again?, init ([effects](../effects.md) §7.2).
+
+- **The emitters**, stdcall, each `push ebx; push ebp; push esi; push edi` and the SFX test
+  `0x51E608` before `push 0x44; call 0x470EB0`: the flare's `0x471FD0(from, to, life, layer)` `ret
+  0x10` (the alloc at `0x471FF5`), COB fire's `0x472330(from, to, period, life, layer)` `ret 0x14`
+  (`0x472355`), and the flying pieces' fire `0x472AB0(pos, layer)` `ret 8` (`0x472B7A`), which
+  first copies the point into a local L (`sub esp,0xC`, `0x472AB3..0x472ACB`) and jitters it with
+  its four draws. From the alloc's return to the init's call (`0x471FFA..0x47204D`,
+  `0x47235A..0x4723B2`, `0x472B7F..0x472BCE`) each skips everything on NULL, zeroes `0x11` dwords,
+  stores 0 at `+4`, **the layer argument's low byte at `+0xC`** (`0x472018`, `0x472378`,
+  `0x472B9D`), 0 at `+0x10..+0x18` and the class's vtable, and calls the init through slot 6
+  (`call [edx+0x18]` at `0x47204B`, `0x4723B0`; `call [eax+0x18]` at `0x472BCC`) with (from, to,
+  life), (from, to, period, life) and (&L, &L, 1, life), pushed last argument first from `0x472042`,
+  `0x4723A2` and `0x472BBD` (`push ebp`, the life) — the pieces' life in ebp, `rand·3/0x8000 +
+  1` (`0x472B5D`, `0x472B64`). Then the layer's cap (`0x472071`, `0x4723D6`, `0x472BF2`: past it the
+  front object's slot 0 with 1, the rest shifted down) and the append `0x4732E0`.
+- **Two dead copies of the emitters.** `0x471340` (flare, `ret 0x10`) and `0x4715A0` (COB fire,
+  `ret 0x14`) are the same alloc (`0x47135C`, `0x4715BC`), vtable store (`0x47138B` `0x4FD588`,
+  `0x4715EB` `0x4FD5D8`), init call through slot 6 (`0x4713B2`, `0x471617`), trim and append
+  (`0x471423`, `0x471688`) as `0x471FD0` and `0x472330`, but thiscall (`mov ebp,ecx` at `0x47134D`).
+  No call, jump or stored pointer names either: no `0x471340` or `0x4715A0` operand in a full
+  disassembly of the exe and no little-endian dword of either anywhere in the file (DISASSEMBLED
+  2026-11-22). Impure leaves them alone.
+- **Fire's init `0x4742C0(from, to, period, life)`**, thiscall `ret 0x10`: `0x471D70(this, life)`
+  (`0x4742CB`), so `+4` = T + life; `+0x1C` period (`0x4742D8`); `+0x20` from, `+0x2C` to, `+0x38` d = to − from;
+  q = the low dword, sign-extended, of `_alldiv 0x4E4440`(2^32, (int64)(life << 16))
+  (`0x47432C..0x47433E`); each axis's step = the low dword of `_allshr 0x4E43D0`(`_allmul
+  0x4E4400`(d, q), 16) (`0x474340..0x47438B`), over `+0x38..+0x40`; the spawn through slot 4
+  (`0x474392`). A life of 0 divides by zero; every caller passes 1 or more (COB 6 and 7, the pieces
+  1..3).
+- **Fire's spawn `0x4743A0`**: reserves room for (`+4` − T + 1) records (`MEM_Alloc 0x4B4F10`,
+  the old ones copied, `0x4B4F20`), builds one record — `+0` the flare sequence, `+4` pos = from,
+  `+0x10` to, `+0x1C` step, `+0x28` the sequence's count − 1 (`0x4B7F60`, `0x474537..0x474544`),
+  `+0x2C` frame 0, `+0x30` counter 0, `+0x34` period, `+0x38` end = the object's `+4` (`0x47454A`) — appends it
+  (`0x475BD0` at `0x474556`) and sets `+8` = T + 1 (`0x47456A..0x474571`). No draw.
+- **Fire's again `0x4730C0`**: `+8 <= +4` (signed, `jg` at `0x4730C8`) and `+8 <= T` (unsigned,
+  `ja` at `0x4730D6`). So a particle a tick, from the spawns of T + 1 … T + life: life + 1 in all.
+- **Fire's update `0x473010`** (slot 1): for each record, the move `0x474130` (`0x473030`), then
+  the death test `0x4742A0`(T) (`0x473043`: `T > +0x38`, signed `setg`); a dead record is removed
+  by shifting the rest down `0xF` dwords at a time (`0x473055..0x473069`); after the walk, again →
+  spawn (`0x47309C..0x4730A8`). **The move `0x474130`**: pos += step on each axis; counter =
+  (counter + 1) % period (`idiv [+0x34]`, `0x474156`); at 0, frame = (frame + 1) % count−1
+  (`idiv [+0x28]`, `0x474165`). **Empty `0x473130`** (slot 3): no record ((end − begin) / `0x3C`
+  by `0x88888889`). **The draw** (slot 2) `0x4730F0(ctx)` `ret 4` calls the leaf `0x474170(ctx,
+  eyeX, eyeY)` per record with the words `main+0x1431F`, `main+0x14323` (`0x47311B`); the leaf
+  projects and tests sight as the nano's `0x473A00` does, then `0x4B8500(ctx, 0x4B7F30(seq, frame),
+  sx, sy)` (`0x474286..0x474291`). **Destroy** (slot 0) `0x4716A0(flags)` `ret 4`: `MEM_Free [+0x10]`
+  (`0x4716AC`), `+0x10..+0x18` zeroed, the base vtable `0x4FD5A8`, and with flag 1 `0x470ED0(0x51E610,
+  this)` back to the pool.
+- **The flare's init `0x4736E0(from, to, life)`**, thiscall `ret 0xC`: `+4` = T + life; `+0x20`
+  from, `+0x2C` to, `+0x38` d; the length `_ftol 0x4E43A0`(√(dx² + dalt² + dy²)) by the x87
+  (`0x473744..0x47375E`, the nano spawn's sequence), `cdq`, `_allshl 0x4E44F0` by 16, `_alldiv` by
+  `0x50000`; the step count is the int16 at `[esp+0x1A]`, the quotient's high word (`0x473788`),
+  stored at `+0x1C` (`0x473790`); each axis's step d / count by `idiv` (`0x47378E`, `0x473799`,
+  `0x4737A2`, the last stored at `0x4737A8`); the spawn through slot 4 (`0x4737AB`). (A count of 0 divides by zero: *the particle
+  pool* below.)
+- **The flare's spawn `0x4737C0`**: reserves ((`+4` − T) + 10) / 10 records (`0x4737C3..0x4737EE`),
+  builds one — `+0` the sequence, `+4` from, `+0x10` to, `+0x1C` step, `+0x28` count − 1, `+0x2C`
+  frame = rand · (count − 1) / `0x8000` (`0x47395F..0x473971`; the product at `0x473964`), `+0x30` end = T + the step count
+  (`0x473937..0x473940`) — appends it (`0x4758C0` at `0x473987`) and sets `+8` = T + 10
+  (`0x473999..0x4739A4`). **Again `0x472E00`** is fire's test. **Update `0x472D50`**: fire's shape
+  with the move `0x473560` (`0x472D70`; pos += step; frame = (frame + 1) % count−1, `0x473586`), the death
+  `0x4736C0` (`0x472D83`; `T > +0x30`, signed) and stride `0x34` (`0xD` dwords). **Empty `0x472E70`** ((end −
+  begin) / `0x34` by `0x4EC4EC4F`), **draw** `0x472E30` → leaf `0x473590`, which draws the
+  frame `0x4B7F30(seq, frame)` at `0x4736A6`, **destroy** `0x471430`
+  (fire's, with `MEM_Free [+0x10]` at `0x47143C`).
+- **What an emission makes**, from these and the walker (LIVE-VERIFIED 2026-11-22 by Impure's oracle,
+  [effects](../effects.md) §7.8): fire's particle k is spawned by the update of T + k, k = 0 …
+  life (particle 0 by the init); every one ends at T + life and is removed by the update of T +
+  life + 1; the object is destroyed by the walk of T + life + 2. The flare's particle k is spawned
+  by the update of T + 10k while 10k ≤ life — but the walk of T + 10k first destroys an object with
+  no record, so particle k exists only when particle k − 1, born at T + 10(k − 1) and removed by the
+  update past its end, is alive after the walk of T + 10k − 1: a step count of **9 or more**. The
+  teleport's life is 30, so up to four, ten ticks apart; a shorter jump makes one. Each record moves
+  from the update after its birth (particle 0 from the update of T, or of T + 1 when emitted after
+  that tick's walk, as the pieces' fire is from the explosion draw).
+- **Impure**: on a Vulkan launch the pool holds no object, and the alloc's stub reads each emission
+  out of the emitter's frame instead of the init's arguments. With f the emitter's `esp` once the
+  alloc has returned (`ret 4`), which is also its `esp` at the layer's `movsx` after the init (the
+  init pops its own arguments): the flare's from\* `f+0x14`, to\* `f+0x18`, life `f+0x1C`, layer
+  `f+0x20` (`0x47204E`); COB fire's from\*, to\*, period, life `f+0x14..f+0x20`, layer `f+0x24`
+  (`0x4723B3`); the pieces' fire's jittered point L on the emitter's own stack at `f+0x10` (from =
+  to = &L), period 1, life in `ebp`, layer `f+0x24` (`0x472BCF`). The three `movsx` end at `0x472052`,
+  `0x4723B7` and `0x472BD3`, so the bytes held to stock run from the alloc's return to there. The
+  pieces' fire's NULL path jumps to its epilogue `0x472C43` (`pop edi; pop esi; pop ebp; pop ebx; add
+  esp,0xC; ret 8`), which drops L with the frame [DISASSEMBLED 2026-11-22]
+  ([effects](../effects.md) §7.8, [hook map](../modules/hook-map.md)).
+
+### The wake and the bubbles: emitters, init, spawn, update, death, draw [DISASSEMBLED 2026-11-22]
+
+One particle class (vtable `0x4FD5F8`: destroy `0x4717E0`, update `0x473170`, draw `0x473250`,
+empty `0x473290`, spawn `0x474880`, again `0x473220`, init `0x474760`; object `0x48` bytes,
+sub-particle stride `0x44`) drawn as 2×2 dots. Read for Impure's events ([effects](../effects.md) §7.8).
+
+- **The emitters**, stdcall `ret 0x10`, `(a*, b*, period, layer)`: the wake's `0x472430` and the
+  bubbles' `0x472530`, the same code but for the init's last argument. `push ebx; push ebp; push
+  esi; push edi`, the layer table `main+0x38D77` into ebp, the SFX test `0x51E608`, `push 0x48; call
+  0x470EB0` (`0x472455`, `0x472555`; the returns `0x47245A`, `0x47255A`); on NULL nothing else
+  (`0x47245C`, `0x47255C`); else `0x12`
+  dwords zeroed, `+4` 0, the layer's low byte at `+0xC` (`0x472478`, `0x472578`), `+0x10..+0x18` 0,
+  the vtable, and the init through slot 6 (`call [edx+0x18]` at `0x4724AF`, `0x4725AE`, its last
+  byte `0x4725B0`; the pushes from `0x472498`) with (a, b,
+  period, 1, 1) and (a, b, period, 1, 0): the wake's dir 1 (`push 1; push 1` at `0x4724A2`), the
+  bubbles' 0 (`push ebx`, `0x4725A2`). Then the layer's word (`movsx ecx,word [esp+0x20]`,
+  `0x4724B2`, `0x4725B1`; the wake's ends at `0x4724B6`), the cap (`0x4724D5`, `0x4725D4`) and the append `0x4732E0`. **Callers**:
+  COB `EMIT_SFX 0x480EB0`, types 2–5 to `0x472430` at `0x48104C` (period 16), `0x481069` (8),
+  `0x481086` (16, the points swapped), `0x4810A3` (8, swapped), each after `push 2`
+  (`0x48103E`, `0x48105B`, `0x481078`, `0x481095`); type `0x103` to `0x472530` at `0x481102` with b
+  = a at the sea level, `main+0x1427F << 16` in its altitude (`0x4810E7..0x4810F0`), period 8 and
+  `push 7` (`0x4810F4`). So layer 2 holds the wake alone and layer 7 the bubbles beside COB fire.
+  `0x4716E0` is a third copy with no caller (*Eight of the twenty compares*, below).
+- **The init `0x474760(a, b, period, life, dir)`**, thiscall `ret 0x14`: `0x471D70(this, life)`
+  (`0x47476B`), so `+4` = T + life; `+0x1C` period; `+0x20` a, `+0x2C` b (`0x474778..0x47478D`),
+  `+0x38` d = b − a; len =
+  `_ftol 0x4E43A0`(√(dx² + dalt² + dy²)) by the x87 (`0x4747CC..0x4747E6`, the nano spawn's
+  sequence); `_allmul 0x4E4400`(len, `0x20000`) and `_allshr 0x4E43D0` by 16 (`0x4747FB`,
+  `0x474805`), i.e. len · 2, whose low dword, sign-extended (`cdq` at `0x47480A`), divides 2^32
+  (`_alldiv 0x4E4440`, `0x474811`); the quotient's low dword, sign-extended, is q; each axis's step
+  = the low dword of `_allshr`(`_allmul`(d, q), 16) (`0x474822..0x474868`) over `+0x38..+0x40`: half a
+  world unit a tick toward b. `+0x44` = dir (`0x47486D`), then the spawn through slot 4
+  (`0x474872`). A zero divisor faults in stock (*Two inits divide by zero*, below).
+- **The spawn `0x474880`**: reserves room (`MEM_Alloc 0x4B4F10`, the old records copied, `0x4B4F20`),
+  builds one record from a copy on its stack — `+0` "smoke 1" `*(main+0x147CF)` (read by nothing of
+  this class), `+4` pos = a with the three draws `0x4749D9`, `0x474A00`, `0x474A27` each adding
+  `rand · 7 / 0x8000 − 3` (`_allmul`, `_alldiv`) to the x, altitude and y high words by a 16-bit add
+  (`add word [esp+0x1E/0x22/0x26],ax`, the last at `0x474A4B`), `+0x10` b, `+0x1C` step, `+0x28` 0x61
+  (`0x474A8C`) and `+0x2C` 0x67 (`0x474A91`) (the
+  colour's range), `+0x30` the colour and `+0x34` its step: 0x61 and +1 when `+0x44` is set, 0x67 and
+  −1 when not (`0x474A85..0x474AB4`), `+0x38` counter 0, `+0x3C` period, `+0x40` end = T + 6 ·
+  period (`0x4749AE..0x4749C3`) — appends it (`0x475EF0` at `0x474ACA`) and sets `+8` = T + 1
+  (`0x474AE7..0x474AEE`). One record a call (the loop count `[esp+0x10]` is 1, `0x474997`).
+- **Again `0x473220`**: `+8 <= +4` (signed, `jg`) and `+8 <= T` (unsigned, `ja`): with the life of 1
+  both emitters pass, the update of T + 1 spawns a second dot and none after.
+- **The update `0x473170`** (slot 1): for each record the move `0x474580` (`0x473190`), then the death
+  `0x474720(T)` (`0x4731A3`); a dead record is removed by shifting the rest down `0x11` dwords
+  (`0x4731B5..0x4731CB`); after the walk, again → spawn (`0x4731F7..0x473208`). **The move
+  `0x474580`**: pos += step on each axis; counter = (counter + 1) % period (`idiv [+0x3C]`,
+  `0x4745A7`: a period of 0 divides by zero); at 0, colour += its step, and past `+0x2C` it becomes
+  `+0x28`, under `+0x28` it becomes `+0x2C` (`0x4745B1..0x4745D5`): the colour cycles 0x61..0x67,
+  one step every `period` moves. **The death `0x474720(T)`** `ret 4`, on the record: 1 when T > the
+  end `+0x40` (signed `jg`, `0x474729`); else 1 when the ground's height `0x485070(&pos)`
+  (`0x47472F`, pos the record's `+4`) is at or above the sea level, the byte `main+0x1427F`
+  zero-extended (`cmp eax,ecx; jge`, `0x474742`): a dot over ground at sea level or higher dies. Off
+  the grid the height is −1 ([map](map.md), *The two lookups bound themselves*), so such a dot dies
+  only by its end. **Empty `0x473290`**: no record ((end − begin) / `0x44` by `0x78787879`).
+- **The draw** (slot 2) `0x473250(ctx)` `ret 4` calls the leaf `0x4745E0(ctx, eyeX, eyeY)` per record
+  with the words `main+0x1431F`, `main+0x14323` (`0x47327B`); the leaf projects sx = (int16)(hi(x) −
+  eyeX) + 0x80, sy = (int16)(hi(y) − eyeY) − (hi(alt) >> 1) + 0x20, tests sight at the tile (hi(x) >>
+  5, (hi(y) − (hi(alt) >> 1)) >> 5) as the nano's `0x473A00` does (`0x47462C..0x4746EF`), and calls
+  `DrawBar 0x4BF6F0(ctx, {sx, sy, sx + 1, sy + 1}, colour +0x30)` (`0x474703`). **Destroy** `0x4717E0`:
+  fire's (`MEM_Free [+0x10]` at `0x4717EC`, `+0x10..+0x18` zeroed, the base vtable, `0x470ED0` with
+  flag 1: `0x4717E4..0x471813`).
+- **What an emission makes** (LIVE-VERIFIED 2026-11-22 by Impure's oracle, [effects](../effects.md)
+  §7.8): dot 0 at T, moved from the update of T (T + 1 when emitted after that tick's walk); dot 1 at
+  the update of T + 1, after that update's moves, and only when the walk of T left dot 0 (else the
+  walk of T + 1 destroys the empty object first) or the emission was late; each removed by the first
+  update past its birth + 6 · period, or by the first whose move leaves it over ground at sea level;
+  the object destroyed by the walk after its last dot's removal.
+- **Impure**: on a Vulkan launch both emitters' allocs answer NULL; each emission is an event whose
+  dots' death walks are found on the game thread at emission. The bubbles' emitter is read at the
+  alloc's return (f its `esp` then, as at the layer's `movsx` `0x4725B1..0x4725B5`): a\* `f+0x14`, b\* `f+0x18`,
+  period `f+0x1C`, layer `f+0x20`; the init's life is the constant 1 and its direction 0
+  [DISASSEMBLED 2026-11-22] ([effects](../effects.md) §7.8, [hook map](../modules/hook-map.md)).
 
 ### The projectile tick's steps: a burst parent, guidance, steer and the wind [DISASSEMBLED 2026-11-12]
 
@@ -529,6 +731,72 @@ in [the recorder's globals, projectiles and seek](recorder.md#the-demo-recorders
   at a ground point lives its whole range and detonates on the first step whose altitude is below
   the ground past the point: up to `weaponvelocity / 30` along its line past it, and that far below
   the ground times the line's slope [DISASSEMBLED 2026-11-13].
+### Smoke2 and Smoke1: emitters, inits, spawns, updates, draws [DISASSEMBLED 2026-11-22]
+
+Two particle classes of the same shape, object `0x38` (Smoke2) / `0x34` (Smoke1) bytes, puff stride
+`0x20` (`seq*`, x, alt, y, nframes, frame, reset, countdown). Smoke2 vtable `0x4FD618`: destroy
+`0x474D10`, update `0x475340`, draw `0x475470`, empty `0x474F80`, spawn `0x474DF0`, again
+`0x475440`, init `0x474D50`. Smoke1 `0x4FD638`: `0x475110`, `0x475600`, `0x475700`, `0x475330`,
+`0x4751C0`, `0x4750F0`, `0x475150`. Read for Impure's events ([effects](../effects.md) §7.8).
+
+- **The emitters**, stdcall, `push ebx; push esi; push edi`, the layer table into ebx, the SFX test,
+  `push 0x38` (`0x34`); `call 0x470EB0`, whose return (`0x472657`, `0x472837`, `0x472917`,
+  `0x4729F7`, `0x472C77`) starts the bytes Impure holds to stock: on NULL nothing; else `0xE` (`0xD`)
+  dwords zeroed, the constructor (`0x474CD0` / `0x4750B0`), the init through slot 6 (`call [edx+0x18]` at
+  `0x47269A`, `0x472874`, `0x472954`, `0x472A34`, `0x472CB3`), then `movsx ecx,word [esp+N]`, the
+  layer's word, at the init's return (`0x47269D`, `0x472877`, `0x472957`, `0x472A37`, `0x472CB6`;
+  the movsx ends `0x4726A1`, `0x47287B`, `0x47295B`, `0x472A3B`, `0x472CBA`), the cap and the
+  append. `0x472630(pos, interval, life, layer)` `ret 0x10` inits (pos, 0, interval, 0, life, 0);
+  `0x472810(pos, layer)` (pos, 0, 1, 0, 0, 0), `0x4728F0` (pos, 0, 1, 0, 0, 1), `0x4729D0` (pos, 3, 1,
+  30, 0, 0), all `ret 8`; `0x472C50(pos, layer)` `ret 8` inits Smoke1 (pos, 5, 0, 150). Seen from the
+  init's entry the layer's word is at `[esp+0x38]` for `0x472630`, `[esp+0x30]` for the three
+  one-puff emitters and `[esp+0x28]` for `0x472C50`; at the alloc's return (`esp` then f, the same as
+  at the movsx) `0x472630`'s pos\* is `f+0x10`, interval `f+0x14`, life `f+0x18`, layer `f+0x1C`, and
+  the other four's pos\* `f+0x10`, layer `f+0x14`, which is where Impure reads a Vulkan emission (the
+  pool holds no object there). `0x472720` is a dead copy of `0x472630` with
+  seqsel 1 (*Eight of the twenty compares*, below), `0x471820` and `0x471A50` call the constructors
+  from dead copies too.
+- **The constructors** `0x474CD0` / `0x4750B0` set the vtable, `+0x10..+0x18` 0 and `+8` = GameTime,
+  and store `[esp+7]` at `+0xC` (`0x474CD9`, `0x4750B9`): a byte of the spilled object pointer, not
+  the layer, so the smoke objects carry no layer of their own.
+- **The inits.** `0x474D50(pos, fcap, interval, countdown, life, seqsel)` thiscall `ret 0x18`:
+  `0x471D70(this, life)`, so `+4` = T + life; `+0x2C..+0x34` pos; `+0x1C` interval; `+0x28` seqsel;
+  the sequence `*(main+0x147D3)` ("smoke 2") when seqsel, else `*(main+0x147CF)` ("smoke 1")
+  (`0x474D7F..0x474DA0`); `+0x24` = `0x4B7F60(seq)` − 1, capped by fcap when fcap is nonzero and
+  smaller (`cmp ecx,eax; jge`, `0x474DA1..0x474DB8`); `+0x20` = countdown, or 7 when it is 0
+  (`0x474DC7`, `0x474DD5`); then the spawn through slot 4. `0x475150(pos, interval, countdown,
+  life)` `ret 0x10`: the same with the point at `+0x28` and always "smoke 1", no cap.
+- **The spawns** `0x474DF0` / `0x4751C0`: `(+4 − T + interval) / interval` by `idiv` (`0x474E10`; an
+  interval of 0 divides by zero) sizes a reserve of the puff vector; one puff `{seq, pos, nframes =
+  rand · (+0x24 − 2) / 0x8000 + 2 (0x474F1C..0x474F3A, 0x4752D4..0x4752EF), frame 0, reset =
+  countdown = +0x20}` inserted at the end (`0x476210`, `0x476490`); `+8` = T + interval
+  (`0x474F71`, `0x475327`).
+- **The again tests**: Smoke2's `0x475440` is `+8 <= +4` signed (`0x475446`, `jg`) and `+8 <=
+  GameTime` unsigned (`ja`); Smoke1's `0x4750F0` is `GameTime >= +8` unsigned with no end test.
+  **The empties**: Smoke2's `0x474F80` is "the puff vector empty and `+4` < GameTime" (`jae`);
+  Smoke1's `0x475330` is `xor eax,eax; ret`. So Smoke2 makes a puff at T and one at every T + k ·
+  interval up to T + life, and Smoke1 one every 5 ticks for the rest of the level.
+- **The updates** `0x475340` / `0x475600`, each puff in turn: `x += main+0x37ECC << 3`, `alt +=
+  main+0x14263 << 2` (`<< 4` for Smoke1), `y += main+0x37ED4 << 3`; `--countdown`, and at 0 `frame++`
+  and countdown = h + rand · h / 0x8000, h = reset / 2 toward zero (`cdq; sub eax,edx; sar`,
+  `0x4753A6..0x4753D0`, `0x475668..0x475690`); then `frame >= nframes` (`0x4753D3`, `jl` keeps)
+  removes the puff by shifting the rest down without advancing. After the loop, slot 5 then slot 4
+  (`0x475422`): a puff spawned there is first moved at the next walk. The wind and the rise are
+  read at every puff from the main block; nothing the walker reaches writes them.
+- **The draws**: Smoke2's `0x475470` is LOS-gated at the puff's exact tile (the projectile's rule)
+  and blits `0x4B7F30(seq, frame)` (`0x4755BB`) with `0x4B8500`; Smoke1's `0x475700` has no gate
+  (`0x475750`).
+- **The destroys** `0x474D10` / `0x475110`: `MEM_Free 0x4B4F20`(`+0x10`), `+0x10..+0x18` zeroed
+  (`0x474D14..0x474D3E`, `0x475114..0x47513E`), the base vtable through `0x471D00` (`mov dword
+  [ecx],0x4FD5A8; ret`), and with flag 1 the object back to the pool through `0x471D50(obj)`
+  (stdcall, `0x470ED0(0x51E610, obj)`).
+- **Where the emitters run**: see [effects](../effects.md) §7.4. `0x472C50` is also called on the
+  loader thread at the map's load (`SpawnFeatureOnMap 0x423FE3`): the loader body `0x497180` zeroes
+  esi (`0x4971A2`) and stores it as GameTime (`0x4971BB`, [map](map.md)) before it calls `0x4917D0`
+  (`0x497581`), whose map load `0x4918C0` reaches SpawnFeatureOnMap. So such an emission sees
+  GameTime 0 (its `+8` is 5), and its object's first walk is the level's first, after the load and
+  the catch-up ticks; the level init's store of 0 at `0x491979` comes after the map load too.
+
 ### The demo recorder's pool frame: the engine facts it predicts from [DISASSEMBLED + MEASURED 2026-10-08]
 
 Recording format 25 carries a stream block's projectile records as the *pool frame*
@@ -1808,8 +2076,9 @@ anywhere in the image; nor do `0x421150`, `0x421170` and `0x4211A0`, three slot 
 operands are patched with the rest.
 
 **Particles, 400 → 20 480 a layer and 1000 → 204 800 objects.** Two ceilings, both visual: the
-emitter range `0x470F00..0x472F00` draws the C runtime's `rand` (`0x4E4870`) and never the
-simulation's generator.
+emitter range `0x470F00..0x472F00` never draws the simulation's generator; its random values,
+the C runtime's `rand` (`0x4E4870`) in stock, come from Impure's keyed particle rule
+([effects](../effects.md) §7.7).
 
 - **The layer cap is twenty operands**, every `0x190` compare in the emitters: nineteen
   `cmp eax,0x190` (`3D imm32`, operand at +1) at `0x471183`, `0x4713D8`, `0x471508`, `0x47163D`,
@@ -1828,6 +2097,65 @@ simulation's generator.
   the particle (`0x471FFC..0x47202E`). DllMain runs before that initializer, so writing the operand
   is enough; TADR hooks `0x471C87` and rewrites the pushed value instead. At 204 800 the block is
   15.6 MB and the stack 0.8 MB, once a process.
+- **A capacity of 0 is safe and allocates nothing** [DISASSEMBLED 2026-11-22]. The constructor
+  `0x470A90(cap, size)` zeroes `+8..+0x20` and, when cap or size is 0, skips `0x470C10` (`cmp
+  edx,eax; je 0x470AD0` at `0x470AA9`, the size's at `0x470ABD`): no `realloc`, no `malloc`, the
+  stack `+0x14` NULL, the capacity `+0x1C` 0. The alloc `0x470EB0` then fails `used < cap` (`jge`
+  at `0x470EBB`) and returns 0, so every emitter skips its init and append (e.g. `0x47200D`,
+  `0x47285B`) and the free `0x470ED0` is never reached. At exit `0x471CA0` → `0x470B80` skips the
+  NULL stack (`0x470B92`) and frees NULL, which the engine's free `0x4B4F20 → 0x4D8670 → 0x4D85A0 →
+  0x4D85B0` tests (`0x4D85B5`). Nothing divides by the capacity (`0x470C10` uses `imul` and
+  compares). An emitter that finds the pool empty has still run up to the alloc: `0x472AB0` has
+  drawn its four `rand`s. Order: the DLL's attach, which writes `0x471C83` (a row of the fail-closed
+  table, `fix_particle_rand`), runs before the exe's entry `0x4E6FA0` → `_cinit 0x4E45D0` →
+  `_initterm(0x501000, 0x50104C)` at `0x4E45F7`, whose table holds `0x471C80` at `0x501024`.
+  **Impure writes 0 there on a Vulkan launch** without `tagpu_particlecheck.on`, in both builds, and
+  records every emission as an event at the alloc instead ([effects](../effects.md) §7.8); otherwise
+  204 800 in the raised build, and the stock-limits build leaves stock's 1000. MEASURED 2026-11-22
+  with the pool at 0: games, saves and loads, live rewinds and the replay test groups play on, every
+  emitter's NULL path taken.
+- **Every other particle allocation is the object's own.** Each object's sub-vector
+  (`+0x10/+0x14/+0x18`) comes from the engine heap (`MEM_Alloc 0x4B4F10` in the spawns' reserve
+  and the inserts `0x476210`, `0x476490`, `0x4758C0`, `0x475BD0`, `0x475EF0`) and is freed by the
+  class destructor, slot 0 (`MEM_Free [+0x10]`: `0x47143C` flare, `0x47156C` nano, `0x474D1C`
+  Smoke2, `0x47511C` Smoke1), which then returns the object to the pool when its flag is 1. Slot 0
+  with 1 is called by the walker for an empty object, by every emitter's cap trim, by the teardown
+  `0x471DE0` (`0x471E0B..0x471E5A`) and by Impure's `tagpu_effects_clear`. The ten layer vectors
+  and the `0xA0` table are freed only in the teardown (`0x471E74` a layer, `0x471E88` the table,
+  `0x471E97` nulls `main+0x38D77`), and the table is allocated each level at `0x4918B1`: no leak a
+  level.
+- **Two inits divide by zero** [DISASSEMBLED 2026-11-22]. The flare's `0x4736E0` divides each
+  axis by its step count, the length / 5 world units, with `idiv` and no guard: `0x473788`
+  (`movsx ecx,word [esp+0x1A]; cdq; idiv ecx`, the x axis, ending at `0x47378E`; `0x473790` stores
+  the count), then
+  `0x473799` and `0x4737A2` for the other two, the spawn's call at `0x4737AB` and the epilogue
+  `0x4737AE` (`pop edi; pop esi; pop ebx; ret 0xC`): a teleport shorter than 5 world units faults.
+  The wake's `0x474760` divides 2^32 by twice the length through `_alldiv`: `0x47480A` (`cdq; push
+  edx; push eax; push 1; push 0`, the divisor the sign-extended low dword of len · 2, then `call
+  0x4E4440` at `0x474811`), rejoining at `0x474816`; its epilogue is `0x474875` (`ret 0x14`). A wake
+  or bubbles call whose two points are equal faults, as `EMIT_SFX 0x103` from a piece exactly at sea
+  level would. In both the stack and the x87 stack at the divide are those of the epilogue: every
+  call between is callee-cleaned or takes registers (both: `0x471D70` `ret 4` and `_ftol`
+  `0x4E43A0`, which pops the x87 top; the flare: `_allshl 0x4E44F0` and `_alldiv` `ret 0x10`; the
+  wake: `_allmul 0x4E4400` `ret 0x10` and `_allshr 0x4E43D0`) and three `fstp` empty the x87 stack. **Impure** tests each divisor first and on zero jumps
+  to the epilogue, so the init spawns nothing and the walk destroys the empty object
+  ([engine patches](../modules/engine-patches.md), *two particle divides*).
+- **The particle code draws the C runtime's per-thread `rand` at twenty sites** in stock
+  ([effects](../effects.md) §7.3–§7.4, and the feature tick's two, `0x424345`, `0x424379`): the
+  fire emitter's `0x472ACF`, `0x472AF4`, `0x472B17`, `0x472B3A`; the flare spawn's `0x47395F`; the
+  nano spawn's six `0x473DAD`, `0x473DCA`, `0x473DE7`, `0x473E04`, `0x473E21`, `0x473E3E`; the
+  wake spawn's three `0x4749D9`, `0x474A00`, `0x474A27`; the smoke spawns' `0x474F1C`, `0x4752D4`;
+  the smoke updates' `0x4753B9`, `0x475679`. Their game-thread stream is the meteor shower's and
+  their loader-thread stream the skirmish start positions' ([sim](sim.md), *The two random
+  streams*). **Impure** redirects all twenty to its own keyed rule ([effects](../effects.md) §7.7),
+  counting emissions at the alloc `0x470EB0`, whose body it runs through a trampoline back to
+  `0x470EB7`, and indexing its seed table by pool slot from the block vector's begin and end
+  `0x51E618`/`0x51E61C` and the capacity `0x51E62C`, all written once by the constructor. Nothing
+  else reads particle state: the pool's 28 references are its own code; its fields `0x51E618..0x51E630` have no
+  absolute reference; the layer table `main+0x38D77` has 19 references by displacement, all in the
+  particle code (the alloc `0x471DCB`, the teardown `0x471DEC`/`0x471E97`, the walker `0x471EBB`,
+  the draws `0x471F4B`/`0x471F9C`, thirteen in the emitters `0x471FD9..0x472C58`); and the particle
+  range `0x470A90..0x475800` calls no sound, unit, network or simulation-RNG function.
 - **Eight of the twenty compares are in code nothing reaches.** The emitters at `0x471160`,
   `0x471340`, `0x471470`, `0x4715A0`, `0x4716E0`, `0x471820`, `0x471A50` and `0x472720` (the compares
   `0x471183` … `0x471AD7` and `0x4727B0`) have no call, jump or pointer anywhere in the image, nor

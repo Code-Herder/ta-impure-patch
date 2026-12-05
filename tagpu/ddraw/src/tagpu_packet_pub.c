@@ -109,6 +109,7 @@
 #include "tagpu_zoom.h"      /* tagpu_zoom_pub_window: the rect the tables cover */
 #include "tagpu_model3do.h"  /* TAGPU_PBMAXPIECE, to assert the packet's copy of it */
 #include "tagpu_gaf.h"       /* the GAF resolvers: pure reads, taken on THIS thread */
+#include "tagpu_turn3.h"     /* the effect models turned as ROTATE3_VA turns them */
 #include "tagpu_fxown.h"     /* whether the render thread wants the effect tables */
 #include "tagpu_fogwide.h"   /* the fog source, packed in THIS draw on this thread */
 #include "tagpu_terrown.h"   /* whether the fog site ran in this draw */
@@ -837,9 +838,8 @@ static void fill_unit(TAGPU_PK_UNIT* e, const char* ta, const char* u,
        HAND. `tagpu_native_owns_unit` reads the def's three name fields and the
        build fraction, so the unit pass takes the answer from the packet rather
        than calling it from the render thread. It is the same predicate the
-       marker pass, the composite wipe and the owndraw classifier ask on the
-       game thread, so all four agree by construction rather than by two
-       threads reading the same bytes. */
+       marker pass and the zoom's pick ask on the game thread, so they agree by
+       construction rather than by two threads reading the same bytes. */
     if (tagpu_native_owns_unit(u)) e->flags |= TAGPU_PK_U_NATIVE;
     (void)ta;
 }
@@ -2138,9 +2138,7 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
 static TAGPU_PK_PROJ   s_pScratch[TAGPU_PK_MAX_PROJ];
 static TAGPU_PK_EXPL   s_eScratch[TAGPU_PK_MAX_EXPL];
 static TAGPU_PK_DEBRIS s_dScratch[TAGPU_PK_MAX_DEBRIS];
-static TAGPU_PK_PART   s_partScratch[TAGPU_PK_MAX_PART];
-static unsigned s_nProj, s_nExpl, s_nDebris, s_nPart;
-static unsigned s_partN[TAGPU_PK_NLAYER], s_partObj[TAGPU_PK_NLAYER];
+static unsigned s_nProj, s_nExpl, s_nDebris;
 /* THE WORLD RECT THE MODELS' CULL KEEPS: the tables' reach (table_reach) of the
    packet being filled -- every world point a frame drawn from it can gather
    in, x across and `y - altitude / 2` down, the space the effects pass
@@ -2148,16 +2146,21 @@ static unsigned s_partN[TAGPU_PK_NLAYER], s_partObj[TAGPU_PK_NLAYER];
 typedef struct { int l, r, t, b; } FXREACH;
 static unsigned s_fxTick, s_fxGen, s_fxLevel, s_fxWant;
 static FXREACH  s_fxReach;
-static int      s_fxHave, s_fxPartTrunc;
-static volatile unsigned s_cFxScan, s_cFxReuse, s_cPartTrunc, s_cPartMax, s_cLayerBad, s_cSubBad;
-#define PART_SUBCAP 4096u   /* sub-particles per object: a containment filter */
-static volatile unsigned s_cLastProj, s_cLastExpl, s_cLastDebris, s_cLastPart;
+static int      s_fxHave;
+static volatile unsigned s_cFxScan, s_cFxReuse;
+static volatile unsigned s_cLastProj, s_cLastExpl, s_cLastDebris;
+/* the particle events (fill_pevt): last copied, most copied, slots too small for all that met it */
+static volatile unsigned s_cLastPevt, s_cPevtMax, s_cPevtTrunc;
 
 /* the LHT lighten table, latched exactly like the shade table */
 static unsigned char s_lht[TAGPU_PK_LHT_BYTES];
 static const unsigned char* s_lhtPtr;
 static int s_lhtOk;
 static volatile unsigned s_cLhtCopies;
+/* the ALP blend table, latched the same way */
+static unsigned char s_alp[TAGPU_PK_ALP_BYTES];
+static const unsigned char* s_alpPtr;
+static int s_alpOk;
 
 typedef char pk_proj_size  [(sizeof(TAGPU_PK_PROJ)   == 44) ? 1 : -1];
 typedef char pk_expl_size  [(sizeof(TAGPU_PK_EXPL)   == 24) ? 1 : -1];
@@ -2166,7 +2169,6 @@ typedef char pk_fxvert_size [(sizeof(TAGPU_PK_FXVERT)  == 12) ? 1 : -1];
 typedef char pk_fxface_size [(sizeof(TAGPU_PK_FXFACE)  == 12) ? 1 : -1];
 typedef char pk_fxshape_size[(sizeof(TAGPU_PK_FXSHAPE) ==  8) ? 1 : -1];
 typedef char pk_fxmodel_size[(sizeof(TAGPU_PK_FXMODEL) ==  8) ? 1 : -1];
-typedef char pk_part_size  [(sizeof(TAGPU_PK_PART)   == 16) ? 1 : -1];
 
 static void lht_snapshot(void)
 {
@@ -2184,157 +2186,23 @@ static void lht_snapshot(void)
     s_lhtPtr = t; s_lhtOk = 1; s_cLhtCopies++;
 }
 
-/* the particle class, by vtable — the engine's own dispatch, as a row number */
-static int part_kind(unsigned vt)
+/* THE ALP BLEND TABLE, latched like the lighten table: once a pointer. Its bytes
+   are written once a process, by 0x42E140 (the file) or the generator 0x4BA750,
+   both from UIPipelinesInit before the first level (engine/ui.md, *The colour
+   tables a mod brings*), so a table seen in play is final. THE BOUND IS THE
+   FORMAT: 0x4B8500 indexes it with two bytes, so the table is exactly 256 x 256
+   and a copy of that size reads what the blit reads. */
+static void alp_snapshot(void)
 {
-    switch (vt) {
-    case VT_SMOKE1: return (int)TAGPU_PK_PK_SMOKE1;
-    case VT_SMOKE2: return (int)TAGPU_PK_PK_SMOKE2;
-    case VT_FIRE:   return (int)TAGPU_PK_PK_FIRE;
-    case VT_FLARE:  return (int)TAGPU_PK_PK_FLARE;
-    case VT_WAKE:   return (int)TAGPU_PK_PK_WAKE;
-    case VT_NANO:   return (int)TAGPU_PK_PK_NANO;
-    default:        return -1;                 /* VT_BASE and anything else */
-    }
-}
-
-/* each class's sub-particle record, from the engine's own draw leaves:
-   stride, the 16.16 triple's offset, the frame index's (sprites) or the
-   colour byte's (dots), and whether the engine LOS-gates the class */
-static const struct { short stride, pos, frame, col; char sprite; }
-PART_FMT[TAGPU_PK_NPARTKIND] = {
-    { 0x20, 4, 0x14,    0, 1 },   /* smoke 1 */
-    { 0x20, 4, 0x14,    0, 1 },   /* smoke 2 */
-    { 0x3C, 4, 0x2C,    0, 1 },   /* fire    */
-    { 0x34, 4, 0x2C,    0, 1 },   /* flare   */
-    { 0x44, 4,    0, 0x30, 0 },   /* wake    */
-    { 0x30, 0,    0, 0x28, 0 }    /* nano    */
-};
-
-/* One layer's object vector, [*b, *b + n): 0 when the layer is empty, and
-   `*bad` when it is larger than the engine's own rule allows. */
-static unsigned layer_objs(const char* layers, int L, const char* const** b, int* bad)
-{
-    const char* lay = layers + (size_t)L * LAYER_STRIDE;
-    const char* const* e = *(const char* const* const*)(lay + LAYER_END);
-    unsigned n;
-    *b = *(const char* const* const*)(lay + LAYER_BEGIN);
-    *bad = 0;
-    if (!ptr_ok(*b) || !ptr_ok(e) || e <= *b) return 0;
-    /* THE BOUND IS THE ENGINE'S OWN RULE, not a probe, and the rule is the cap
-       plus ONE. Every emitter reads the layer's size and `cmp eax,cap / jbe
-       append` (0x472071 and nineteen more across 0x471183..0x472CD9; 0x472BF2
-       compares ecx), the cap being TAGPU_LIM_SFX, which the limits write into
-       all twenty: at the cap or fewer it appends, and past that it destroys the
-       FRONT object, shifts the vector down by one and appends anyway. So a
-       layer at cap + 1 is the engine's steady state, and a walk that stopped at
-       the cap would drop the whole layer every time it filled — measured
-       2026-09-12 at stock's 400: that bound refused 86 layers in one fx-mix
-       run. The pair itself is sound because this thread is the one that runs
-       those emitters; a count past cap + 1 is a fact worth counting, not a walk
-       worth attempting. */
-    n = (unsigned)(e - *b);
-    if (n > (unsigned)TAGPU_LIM_SFX + 1u) { *bad = 1; return 0; }
-    return n;
-}
-
-/* One object's drawable sub-particles: their count, 0 when the object draws
-   nothing, with its class and vector. `*bad` when the count fails the filter. */
-static unsigned obj_subs(const char* o, int* kind, const char** sb, int* bad)
-{
-    const char* se;
-    unsigned ns;
-    *bad = 0;
-    if (!ptr_ok(o)) return 0;
-    *kind = part_kind(*(const unsigned*)o);
-    if (*kind < 0) return 0;                   /* the base class draws nothing */
-    *sb = *(const char* const*)(o + PO_SUB0);
-    se = *(const char* const*)(o + PO_SUB1);
-    if (!ptr_ok(*sb) || !ptr_ok(se) || se <= *sb) return 0;
-    ns = (unsigned)(se - *sb) / (unsigned)PART_FMT[*kind].stride;
-    /* A SANITY FILTER ON A VALUE, not the safety argument — the argument is
-       that this thread is the one that grows these vectors. What it buys is
-       containment: without it one object with a wild `end` fills the whole
-       table and truncates every layer after it, and with it that object is
-       skipped and the frame is otherwise complete. */
-    if (ns > PART_SUBCAP) { *bad = 1; return 0; }
-    return ns;
-}
-
-/* Every layer's drawable sub-particles, counted by the walk's own rules. */
-static unsigned count_subs(const char* layers)
-{
-    unsigned total = 0, n, i;
-    const char* const* b;
-    const char* sb;
-    int L, k, bad;
-    for (L = 0; L < (int)TAGPU_PK_NLAYER; L++) {
-        n = layer_objs(layers, L, &b, &bad);
-        for (i = 0; i < n; i++) total += obj_subs(b[i], &k, &sb, &bad);
-    }
-    return total;
-}
-
-/* THINNED, NOT TRUNCATED. The layers are walked bottom to top, so a table
-   that simply filled would lose the TOP layers whole — the trails and smoke
-   the engine draws last, layer 9 among them. When the frame holds more than
-   the table, every layer keeps the same share instead: the sub-particles are
-   counted first, and a 16.16 accumulator keeps `s_partKeep` of each run,
-   which by construction totals at most TAGPU_PK_MAX_PART. The table's own
-   check stays as the bound; the share is only what makes it rare. */
-static unsigned s_partKeep, s_partAcc;
-static volatile unsigned s_cPartThin;
-
-/* one layer's objects into the particle table */
-static void gather_layer(const char* layers, int L)
-{
-    const char* const* b;
-    unsigned n, i;
-    int bad;
-    n = layer_objs(layers, L, &b, &bad);
-    if (bad) { s_cLayerBad++; return; }
-    s_partObj[L] = n;
-    for (i = 0; i < n; i++) {
-        int k, sub;
-        unsigned ns, j;
-        const char* sb;
-        ns = obj_subs(b[i], &k, &sb, &bad);
-        if (bad) s_cSubBad++;
-        if (!ns) continue;
-        sub = PART_FMT[k].sprite;
-        for (j = 0; j < ns; j++) {
-            const char* q = sb + (size_t)j * (size_t)PART_FMT[k].stride;
-            TAGPU_PK_PART* pe;
-            int X, A, Y;
-            if (s_partKeep < 0x10000u) {
-                s_partAcc += s_partKeep;
-                if (s_partAcc < 0x10000u) continue;
-                s_partAcc -= 0x10000u;
-            }
-            if (s_nPart >= TAGPU_PK_MAX_PART) { s_fxPartTrunc = 1; return; }
-            X = *(const int*)(q + PART_FMT[k].pos);
-            A = *(const int*)(q + PART_FMT[k].pos + 4);
-            Y = *(const int*)(q + PART_FMT[k].pos + 8);
-            pe = &s_partScratch[s_nPart];
-            pe->x  = X >> 16;
-            pe->zp = (Y >> 16) - ((A >> 16) >> 1);
-            pe->layer = (unsigned char)L;
-            pe->kind  = (unsigned char)k;
-            pe->col   = 0;
-            pe->pad   = 0;
-            if (sub) {
-                /* the sequence the sub-particle names, indexed by its own
-                   frame number: resolved HERE, where the object is live */
-                pe->frame = (unsigned)(size_t)tagpu_gaf_seq_frame(
-                    *(const char* const*)q, *(const int*)(q + PART_FMT[k].frame));
-                if (!pe->frame) continue;          /* nothing to draw: drop it */
-            } else {
-                pe->frame = 0;
-                pe->col = *(const unsigned char*)(q + PART_FMT[k].col);
-            }
-            s_nPart++; s_partN[L]++;
-        }
-    }
+    const char* g = *(const char* const*)TA_GFX_PP;
+    const unsigned char* t;
+    if (!ptr_ok(g)) return;
+    if (!(RDU16(g, PROG_CAPS) & 0x20u)) return;        /* no table: no ALP blit draws */
+    t = *(const unsigned char* const*)(g + PROG_ALP);
+    if (!ptr_ok(t)) return;
+    if (t == s_alpPtr && s_alpOk) return;
+    tagpu_pk_copy(s_alp, t, sizeof s_alp);
+    s_alpPtr = t; s_alpOk = 1;
 }
 
 /* THE TEAM COLOUR OF A DEBRIS PIECE, as 0x4211D0 takes it: the piece's unit
@@ -2643,12 +2511,14 @@ static int fx_in_reach(const int32_t pos[3], int rad, const FXREACH* rc)
     return hx + m >= rc->l && hx - m <= rc->r && pz + m >= rc->t && pz - m <= rc->b;
 }
 
-/* ONE POSED MODEL: every vertex of the node through the engine's own
-   rotation (ROTATE3_VA, called here as 0x46BB1A and 0x4215EE call it), then
-   offset by the effect's 16.16 position the way the draw offsets it before
-   its shifts: rotated x + X, rotated y + altitude, Y - rotated z. This is the
-   engine's arithmetic on the engine's thread, so it is the engine's answer
-   bit for bit -- the x87 precision it runs at is this thread's own. The eye
+/* ONE POSED MODEL: every vertex of the node turned as the engine's rotation
+   ROTATE3_VA turns it (0x46BB1A and 0x4215EE call it), through tagpu_turn3.h,
+   which takes the triple's sines and cosines once a model and writes what
+   ROTATE3_VA writes bit for bit, then offset by the effect's 16.16 position
+   the way the draw offsets it before its shifts: rotated x + X, rotated y +
+   altitude, Y - rotated z. This is the engine's arithmetic on the engine's
+   thread, so it is the engine's answer bit for bit -- the x87 precision it
+   runs at is this thread's own. The eye
    is NOT taken off here: the consumer projects with the eye it draws with,
    and `(v + X - (eye << 16)) >> 16` is `((v + X) >> 16) - eye` exactly.
 
@@ -2664,8 +2534,7 @@ static int fx_in_reach(const int32_t pos[3], int rad, const FXREACH* rc)
 static unsigned fx_model(const char* node, const short turn[3], const int32_t pos[3],
                          int debris, int logo, const FXREACH* rc)
 {
-    typedef void (__stdcall *ROTATE3)(const int* src, int* dst, const short* turn);
-    const ROTATE3 rot = (ROTATE3)(size_t)ROTATE3_VA;
+    TAGPU_TURN3 t;
     const int* vb;
     int shape, nvert, rad, i;
     if (!ptr_ok(node)) { s_cFxLost++; return FX_LOST; }
@@ -2680,10 +2549,11 @@ static unsigned fx_model(const char* node, const short turn[3], const int32_t po
         !fx_room((void**)&s_fmScratch, &s_fmCap, s_nFm + 1u, sizeof *s_fmScratch) ||
         !fx_room((void**)&s_fvScratch, &s_fvCap, s_nFv + (unsigned)nvert, sizeof *s_fvScratch))
         { s_cFxLost++; return FX_LOST; }
+    if (nvert > 0) tagpu_turn3_prepare(&t, turn);
     for (i = 0; i < nvert; i++) {
         int r[3];
         TAGPU_PK_FXVERT* o = &s_fvScratch[s_nFv + (unsigned)i];
-        rot(vb + i * 3, r, turn);
+        tagpu_turn3_apply(&t, vb + i * 3, r);
         o->x   = (int32_t)((uint32_t)r[0] + (uint32_t)pos[0]);
         o->alt = (int32_t)((uint32_t)r[1] + (uint32_t)pos[1]);
         o->y   = (int32_t)((uint32_t)pos[2] - (uint32_t)r[2]);
@@ -2879,9 +2749,7 @@ static void gather_effects(const char* ta, int tick, const unsigned char* coltab
 static void fx_gather(const char* ta, unsigned tick, unsigned level, const FXREACH* rc)
 {
     FXREACH grown;
-    const char* layers;
     unsigned want = (tagpu_fxown_want_fx() ? 1u : 0u) | (tagpu_fxown_want_sfx() ? 2u : 0u);
-    int L;
     /* THE KEY IS (LEVEL, TICK), not the tick alone. A new level restarts
        GameTime, and some of the GAF frames in the tables belong to the level
        that produced them (an explosion's sprite and flash, below): a cache
@@ -2902,37 +2770,79 @@ static void fx_gather(const char* ta, unsigned tick, unsigned level, const FXREA
         { if (!s_fillAgain) s_cFxReuse++; return; }
     grown.l = rc->l - FX_REACH_SLACK; grown.r = rc->r + FX_REACH_SLACK;
     grown.t = rc->t - FX_REACH_SLACK; grown.b = rc->b + FX_REACH_SLACK;
-    s_nProj = s_nExpl = s_nDebris = s_nPart = 0;
+    s_nProj = s_nExpl = s_nDebris = 0;
     fx_models_reset();
-    s_fxPartTrunc = 0;
-    tagpu_pk_fill(s_partN, 0, (unsigned)sizeof s_partN);
-    tagpu_pk_fill(s_partObj, 0, (unsigned)sizeof s_partObj);
-    if (want & 2u) {
-        /* the layer TABLE is per game (0x471D90 allocates it, 0x471DE0 frees
-           and NULLS it in the teardown), which is the refusal after a level
-           ends; the vectors inside it are this thread's own */
-        layers = *(const char* const*)(ta + OFF_LAYERS);
-        if (ptr_ok(layers)) {
-            unsigned total = count_subs(layers);
-            s_partKeep = total > TAGPU_PK_MAX_PART
-                ? (unsigned)(((unsigned long long)TAGPU_PK_MAX_PART << 16) / total) : 0x10000u;
-            s_partAcc = 0;
-            if (s_partKeep < 0x10000u) s_cPartThin++;
-            for (L = 0; L < (int)TAGPU_PK_NLAYER; L++) gather_layer(layers, L);
-        }
-    }
     if (want & 1u) {
         const unsigned char* coltab = (const unsigned char*)(ta + OFF_GUICOL);
         gather_effects(ta, (int)tick, coltab, &grown);
     }
-    if (s_fxPartTrunc) s_cPartTrunc++;
-    if (s_nPart > s_cPartMax) s_cPartMax = s_nPart;
     s_fxTick = tick; s_fxLevel = level; s_fxWant = want; s_fxReach = grown;
     s_fxHave = 1; s_fxGen++;
     s_cFxScan++;
 }
 
-/* the four tables into the record, after the world's; the models' five go
+/* THE PARTICLES' EVENTS (tagpu_patches.c, *The particles as events*): the live ones whose
+   particles can reach the packet's reach, grown as the models' cull grows it, written straight
+   into the slot. The list is this thread's, read here between two of its walks. A slot that holds
+   fewer than met the reach takes the newest ones, says so in its truncation bit and the
+   heartbeat's count, and grows by the shortfall for the next fill, as every table's does. */
+static unsigned fill_pevt(TAGPU_PACKET* p, unsigned* cursor, const FXREACH* rc)
+{
+    unsigned at = PKT_ALIGN4(*cursor), room, met, wrote, wneed = 0;
+    p->n_pevt = 0; p->off_pevt = 0; p->n_pwind = 0; p->off_pwind = 0; p->pwind_base = 0;
+    memset(p->pevt_nframe, 0, sizeof p->pevt_nframe);
+    p->pevt_on = tagpu_pevt_on() ? 1u : 0u;
+    if (!p->pevt_on || !(s_fxWant & 2u)) return *cursor;
+    {
+        /* the sprite sequences' frames, as the classes' draw leaves index them (0x474286,
+           0x4736A6, 0x4755BB, 0x475750: 0x4B7F30 of the frame): the flare sequence, "smoke 1",
+           "smoke 2" (tagpu_pevt.h), session assets resolved once a frame */
+        static const unsigned offs[TAGPU_PEVT_NSEQ] = { OFF_FLARESEQ, 0x147CFu, 0x147D3u };
+        const char* ta = *(const char* const*)TA_MAIN_PP;
+        unsigned s;
+        for (s = 0; s < TAGPU_PEVT_NSEQ; s++) {
+            const char* seq = ta ? *(const char* const*)(ta + offs[s]) : NULL;
+            int nf = tagpu_gaf_seq_nframes(seq), i;
+            if (nf > (int)TAGPU_PEVT_NFRAME) nf = (int)TAGPU_PEVT_NFRAME;
+            for (i = 0; i < nf; i++)
+                p->pevt_frame[s * TAGPU_PEVT_NFRAME + (unsigned)i] =
+                    (unsigned)(size_t)tagpu_gaf_seq_frame(seq, i);
+            p->pevt_nframe[s] = nf > 0 ? (unsigned)nf : 0u;
+        }
+    }
+    room = at < p->cap_bytes ? (p->cap_bytes - at) / (unsigned)sizeof(TAGPU_PEVT) : 0u;
+    if (room > TAGPU_PK_MAX_PEVT) room = TAGPU_PK_MAX_PEVT;
+    met = tagpu_pevt_copy((TAGPU_PEVT*)(void*)((unsigned char*)p + at), room,
+                          rc->l - FX_REACH_SLACK, rc->t - FX_REACH_SLACK,
+                          rc->r + FX_REACH_SLACK, rc->b + FX_REACH_SLACK, &wrote);
+    if (wrote) {
+        p->off_pevt = at; p->n_pevt = wrote;
+        *cursor = at + wrote * (unsigned)sizeof(TAGPU_PEVT);
+        /* the wind's rows the smoke events just copied reach back to, after them. A row the
+           slot's room cuts leaves the older puffs that need it undrawn, so a cut is a
+           truncation like a cut event: flagged, and its bytes counted in the short so the
+           slot grows and the refill fits them. */
+        const unsigned wat = PKT_ALIGN4(*cursor);
+        unsigned wroom = wat < p->cap_bytes ? (p->cap_bytes - wat) / 16u : 0u;
+        if (wroom > TAGPU_PEVT_WIND) wroom = TAGPU_PEVT_WIND;
+        p->n_pwind = tagpu_pevt_wind((int*)(void*)((unsigned char*)p + wat), wroom, &p->pwind_base,
+                                     &wneed);
+        if (p->n_pwind) {
+            p->off_pwind = wat;
+            *cursor = wat + p->n_pwind * 16u;
+        }
+    }
+    if (met > wrote || wneed > p->n_pwind) {
+        p->truncated |= TAGPU_PK_TRUNC_PEVT;
+        s_fillShort += (met - wrote) * (unsigned)sizeof(TAGPU_PEVT) + (wneed - p->n_pwind) * 16u;
+        s_cPevtTrunc++;
+    }
+    s_cLastPevt = wrote;
+    if (wrote > s_cPevtMax) s_cPevtMax = wrote;
+    return PKT_ALIGN4(at + met * (unsigned)sizeof(TAGPU_PEVT)) + wneed * 16u;
+}
+
+/* the three tables and the particle events into the record, after the world's; the models' five go
    last of the fill (fill_fxmodels) */
 static unsigned fill_fx(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
 {
@@ -2949,7 +2859,6 @@ static unsigned fill_fx(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
        a frame rather than once a projectile */
     p->shadow_frame = (unsigned)(size_t)tagpu_gaf_seq_frame(
         *(const char* const*)(ta + OFF_SHADOWSEQ), 0);
-    if (s_fxPartTrunc) p->truncated |= TAGPU_PK_TRUNC_PART;
     e = append_table(p, cursor, s_pScratch, s_nProj, (unsigned)sizeof(TAGPU_PK_PROJ),
                      &p->off_proj, &p->n_proj, TAGPU_PK_TRUNC_PROJ);
     if (e > need) need = e;
@@ -2959,25 +2868,23 @@ static unsigned fill_fx(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
     e = append_table(p, cursor, s_dScratch, s_nDebris, (unsigned)sizeof(TAGPU_PK_DEBRIS),
                      &p->off_debris, &p->n_debris, TAGPU_PK_TRUNC_DEBRIS);
     if (e > need) need = e;
-    e = append_table(p, cursor, s_partScratch, s_nPart, (unsigned)sizeof(TAGPU_PK_PART),
-                     &p->off_part, &p->n_part, TAGPU_PK_TRUNC_PART);
+    e = fill_pevt(p, cursor, &rc);
     if (e > need) need = e;
-    /* the per-layer counts describe the table that LANDED: a truncated
-       particle table carries none of them, because the consumer walks the
-       layers by these counts and a stale set would name another layer's rows */
-    if (p->n_part) {
-        tagpu_pk_copy(p->part_n, s_partN, (unsigned)sizeof p->part_n);
-        tagpu_pk_copy(p->part_obj, s_partObj, (unsigned)sizeof p->part_obj);
-    }
     lht_snapshot();
     if (s_lhtOk) {
         e = append_area(p, cursor, s_lht, (unsigned)sizeof s_lht, &p->lht_off, &p->lht_len,
                         TAGPU_PK_TRUNC_LHT);
         if (e > need) need = e;
     }
+    alp_snapshot();
+    if (s_alpOk) {
+        e = append_area(p, cursor, s_alp, (unsigned)sizeof s_alp, &p->alp_off, &p->alp_len,
+                        TAGPU_PK_TRUNC_ALP);
+        if (e > need) need = e;
+    }
     s_cLastProj = s_nProj; s_cLastExpl = s_nExpl;
     s_cLastFm = s_nFm; s_cLastFv = s_nFv;
-    s_cLastDebris = s_nDebris; s_cLastPart = s_nPart;
+    s_cLastDebris = s_nDebris;
     return need;
 }
 
@@ -3114,8 +3021,8 @@ static void fog_rec_after(const char* ta)
    Vulkan lane; on the GDI lane nothing reads it, and a pack per sim tick there
    is paid for nothing. The renderer is a property of the session, not of a
    frame: `dd_CreateEx` stores `g_ddraw.renderer` on the game thread before the
-   first draw, and its one later store is render_vk.c's hand-over to GDI, after
-   which no frame is drawn from a packet at all.
+   first draw, and nothing stores it again (a Vulkan lane that cannot draw ends
+   the session, render_vk.c).
 
    WHAT IT READS IS SAFE HERE FOR THE SAME REASON AS AT THE FOG SITE: every
    in-play draw falls inside the lifetimes of both maps, and each index the
@@ -4138,7 +4045,7 @@ void tagpu_packet_pub_level_end(unsigned level_gen)
     /* the anchor cache names cells of the level that is going away, and the
        effect cache names its model templates */
     s_aHave = 0; s_aN = 0; s_aTrunc = 0;
-    s_fxHave = 0; s_nProj = s_nExpl = s_nDebris = s_nPart = 0;
+    s_fxHave = 0; s_nProj = s_nExpl = s_nDebris = 0;
     /* the next level's picture is a different picture, and it has not been sent */
     s_mmPicGen = -1; s_mmPicW = s_mmPicH = 0;
     /* and its features are a different map's (keyed on the level either way) */
@@ -4675,13 +4582,13 @@ static void extra(char* buf, unsigned cap, double secs)
         unsigned n = 0;
         while (n < cap && buf[n]) n++;
         _snprintf(buf + n, cap > n ? cap - n : 0,
-                  " | fx: proj=%u expl=%u deb=%u models=%u/%uv lost=%u part=%u/%u scan=%u/%u trunc=%u thin=%u layerbad=%u subbad=%u lht=%u want=%d/%d"
+                  " | fx: proj=%u expl=%u deb=%u models=%u/%uv lost=%u pevt=%u/%u/%u scan=%u/%u lht=%u want=%d/%d"
                   " | fog: %dx%d/%u recodd=%u"
                   " | gui: mm=%dx%d/%u refused=%u pic=%dx%d/%u"
                   " | mapfeat=%u%s carried=%u",
                   s_cLastProj, s_cLastExpl, s_cLastDebris, s_cLastFm, s_cLastFv, s_cFxLost,
-                  s_cLastPart, s_cPartMax,
-                  s_cFxScan, s_cFxReuse, s_cPartTrunc, s_cPartThin, s_cLayerBad, s_cSubBad, s_cLhtCopies,
+                  s_cLastPevt, s_cPevtMax, s_cPevtTrunc,
+                  s_cFxScan, s_cFxReuse, s_cLhtCopies,
                   tagpu_fxown_want_fx(), tagpu_fxown_want_sfx(),
                   s_lastFogW, s_lastFogH, s_cFogSeen, s_cFogRecOdd,
                   s_lastMmW, s_lastMmH, s_cMmCopies, s_cMmRefused,

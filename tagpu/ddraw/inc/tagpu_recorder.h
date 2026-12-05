@@ -13,6 +13,10 @@
 
 /* Game-thread VM allocation with a stable START/CALL counter key. */
 int tagpu_rec_cob_child(char* cob, unsigned script, int call);
+/* The game's COB host's (tagpu_patches.c, THE GAME'S COB INTERPRETER): an allocation the core attempted, counted as 0x4B08C0's sink
+   would count it with `caller` its key; and a start on `cob` at its 0x4B0B00 or 0x4B0940 entry. */
+void tagpu_rec_cob_alloc(const char* cob, int script, unsigned caller);
+void tagpu_rec_cob_started(const char* cob);
 
 /* B2's stub at the sim step's call of the unit tick (0x4954ED) calls this on the game thread,
    between two iterations, after the replay's capture-point write (tagpu_replay_capture), so that a
@@ -77,6 +81,9 @@ void tagpu_rec_level_end(void);
    explosion and the footprint writers' undo at them. tagpu_rec_hooks_in: all of them are in. */
 void tagpu_rec_init(void);
 int tagpu_rec_hooks_in(void);
+/* 1 while this process joins and hosts network games at its play revision alone (tagpu_recorder.c, MP_PLAY_REVISION): a sender may then
+   use what only that revision's receivers read right. Settled at attach. */
+int tagpu_rec_mp_revision_held(void);
 /* DllMain's attach, before tagpu_simreg_attach closes the lever list, so a recording's header
    names them: THE TEST LEVERS, honoured only in a test launch (tagpu_regstore_active) and refused
    with a line otherwise.

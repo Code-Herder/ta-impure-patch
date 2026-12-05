@@ -160,6 +160,8 @@ static int                s_nwreck;
 static unsigned char*     s_tatlas;     /* s_tatlasW x s_tatlasH palette indices                  */
 static int                s_tatlasW, s_tatlasH, s_tatlasPageH;
 static unsigned           s_tatlasSerial;
+static unsigned           s_twantSerial;  /* the Vulkan pass's ask (tagpu_terr_atlas_want) */
+static int                s_twantRow = -1;
 /* THE STAGE'S TILE MAP, the terrain draw's: every 32-px cell's tile index (the scene's cells,
    WSCENECELL), `s_tmW` x `s_tmH`, and the serial the Vulkan lane re-uploads it on */
 static unsigned short     s_tmap[WIKISCENE_TILES];
@@ -968,9 +970,19 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
         s_terr.fog = s_fogHave;
         s_terr.norm = 1.0f;
         s_terr.mapPxW = (float)((v->w / 2) * 32); s_terr.mapPxH = (float)((v->h / 2) * 32);
-        s_terr.atlas = s_tatlas; s_terr.atlasW = s_tatlasW; s_terr.atlasH = s_tatlasH;
+        s_terr.atlasW = s_tatlasW; s_terr.atlasH = s_tatlasH;
         s_terr.atlasPageH = s_tatlasPageH;
-        s_terr.atlasSerial = s_tatlasSerial;
+        s_terr.atlasSerial = s_tatlas ? s_tatlasSerial : 0;
+        /* THE BAND ASKED FOR, out of the stage's whole atlas, which is ours and
+           a stage's size; the band is the game's (tagpu_terr.h `band`) only so
+           that one consumer serves both producers */
+        if (s_tatlas && s_twantRow >= 0 && s_twantSerial == s_tatlasSerial &&
+            s_twantRow < s_tatlasH / CELL_PITCH) {
+            const int left = s_tatlasH / CELL_PITCH - s_twantRow;
+            s_terr.band = s_tatlas + (size_t)s_twantRow * CELL_PITCH * s_tatlasW;
+            s_terr.bandRow = s_twantRow;
+            s_terr.bandRows = left < TAGPU_TERR_BAND_ROWS ? left : TAGPU_TERR_BAND_ROWS;
+        }
         s_terr.pal = tagpu_pal_engine(); s_terr.palSerial = tagpu_pal_engine_serial();
         s_terr.vpL = 0; s_terr.vpT = 0; s_terr.vw = s_scene.gw; s_terr.vh = s_scene.gh;
         s_terr.scissorOn = 1;
@@ -1078,6 +1090,12 @@ void tagpu_wikiworld_shot_armed(unsigned frame, unsigned w, unsigned h)
 
 /* EACH ONCE, AND ONLY ON ITS OWN FRAME: the rule tagpu_terr_handover states, and the reason is the
    same -- the pointers name this module's buffers as of the frame that published them */
+void tagpu_wikiworld_terr_atlas_want(unsigned serial, int row)
+{
+    s_twantSerial = serial;
+    s_twantRow = row;
+}
+
 int tagpu_wikiworld_terr_handover(TAGPU_TERRHAND* out, unsigned now)
 {
     if (!s_terrHave || !out) return 0;

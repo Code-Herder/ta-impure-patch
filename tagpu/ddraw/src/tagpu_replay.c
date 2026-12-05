@@ -3196,7 +3196,7 @@ static int ev_create(const Lv* L, const unsigned char* b, unsigned len)
    destructor reads it only at 0x486D55..0x486D69, to call the corpse helper 0x486360 at 0x486D6F
    (its only caller); its other reads of +0xA take the high nibble (0x4867DA, 0x486880, 0x486CA2,
    0x486D42), and the record reaches no callee (DISASSEMBLED 0x4866D0..0x486E60). So 0 removes
-   the corpse and its flare and nothing else. */
+   the corpse and its smoke 0x472630 and nothing else. */
 static int ev_death(const Lv* L, const unsigned char* b, unsigned len, int corpse)
 {
     uint32_t id, kid, netid = 0xFFFFFFFFu;
@@ -3624,8 +3624,9 @@ static void slice_finish(unsigned now)
 
 /* RK_EV_START: the 0x10 case's call (0x455528..0x455551), made here rather than through the case,
    which scales the unit's u16 unbounded. 0x4B0B00 bounds the index itself (0x4B08C5..0x4B08D0)
-   but not argc: its thread's stack pointer becomes argc - 1 (0x4B0B76), so argc is at most the
-   four arguments there are. */
+   but not argc: the engine's thread's stack pointer becomes argc - 1 (0x4B0B76), so the
+   stock-limits build plays at most the four arguments there are; the raised build's entry
+   (tagpu_patches.c, cg_start_idx) refuses any other count as a full pool, as the owner's did. */
 static int ev_start(const Lv* L, const unsigned char* b, unsigned len)
 {
     uint32_t id;
@@ -3637,7 +3638,10 @@ static int ev_start(const Lv* L, const unsigned char* b, unsigned len)
     memcpy(&idx, b + 4, 4);
     memcpy(&argc, b + 8, 4);
     memcpy(a, b + 12, 16);
-    if (!(u = live_unit(L, id)) || argc < 0 || argc > 4 || !(cob = cob_of(u))) return 0;
+#ifdef TAGPU_LIMITS_STOCK
+    if (argc < 0 || argc > 4) return 0;
+#endif
+    if (!(u = live_unit(L, id)) || !(cob = cob_of(u))) return 0;
     E_StartIdx(cob, idx, NULL, 0, argc, a[0], a[1], a[2], a[3]);
     return 1;
 }
@@ -4213,10 +4217,11 @@ static int root_call(const Lv* L, unsigned root, const unsigned char* a, uint32_
            (0x486368, 0x486404), +0x76 and +0x78 (0x4863B7, 0x4863BB), the position +0x6A and the
            turn +0x64 by address (0x4863D0, 0x4863F1, 0x48642C), and +0xFF (0x4863EB, 0x486426).
            It writes none of them, and every callee copies what it takes: the spawn the position
-           and the turn (0x423E28..0x423E38, 0x423E9B..0x423EA6), the smoke's and the flare's
-           inits 12 bytes of the point (0x47515D..0x475178, 0x474D5D..0x474D7C). So nothing keeps
+           and the turn (0x423E28..0x423E38, 0x423E9B..0x423EA6), the two smoke inits (Smoke1's
+           0x475150, Smoke2's 0x474D50) 12 bytes of the point (0x47515D..0x475178,
+           0x474D5D..0x474D7C). So nothing keeps
            a pointer into the record past the call (DISASSEMBLED). The effect is the helper's
-           own: the spawn, the underwater velocity (0x486416) and the flare, as on the recording
+           own: the spawn, the underwater velocity (0x486416) and the smoke, as on the recording
            machine. Bounds: the type by the unit types' count (addr_of); the level 1..15 and the
            smoke 0..1, as 0x486D58..0x486D69 pass them; the corpse defs (corpse_def_ok); the cell
            by 0x481550 itself (0x481551..0x481593), the height by 0x485070 itself
@@ -6336,8 +6341,8 @@ static int book_stamp(const Lv* L, char* u, const unsigned char* ib, uint16_t lo
    the unit; the water state is the create's (ev_create) and, for a unit with a mover, each
    image's (unit_put), since a puppet never runs 0x43DB50. The recording machine makes a
    unit where its own code does: in the unit tick, or after the players phase, as the scenario
-   applier does at 0x4969D2, after the in-play draw, and as the SHARE dialog's give does in a stock
-   skirmish (its handler 0x4934B0 -> 0x4933E0 -> GiveUnit 0x488570, whose local create is the
+   applier does at 0x4969D2, after the in-play draw, and as the SHARE dialog's give does in a network
+   game, the only one whose TAB menu opens it (its handler 0x4934B0 -> 0x4933E0 -> GiveUnit 0x488570, whose local create is the
    call of 0x485F50 at 0x488700, from the GUI dispatch 0x4A9FD0 in IdleTick, between two steps;
    DISASSEMBLED). The
    recorder takes every create at the create's own exit, whoever called it, so each such unit is

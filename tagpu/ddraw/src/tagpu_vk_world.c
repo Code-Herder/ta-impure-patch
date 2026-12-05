@@ -34,6 +34,7 @@
     X(vkCreateRenderPass) X(vkDestroyRenderPass) \
     X(vkCreateFramebuffer) X(vkDestroyFramebuffer) \
     X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) \
+    X(vkDeviceWaitIdle) \
     X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) \
     X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) X(vkCmdBindDescriptorSets) \
     X(vkCmdDraw) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants) \
@@ -96,6 +97,26 @@ static int s_lastW, s_lastH, s_lastSS, s_lastDevres;
 static VkFormat              s_colFmt = VK_FORMAT_UNDEFINED;
 
 static VkRenderPass          s_rp;      /* the OFFSCREEN pass, not the seam's */
+/* THE ORDERED PASS AND THE RESUMING ONE (`build_ordered`): the effects pass's ALP sprites
+   read the pixel they draw over, so it suspends the world pass, draws in `s_rpO` -- the depth
+   attachment alone, the colour image read and written as a storage image inside the pixel
+   interlock -- and the rest of the world resumes in `s_rpR`, compatible with `s_rp`. The
+   game's instance only, and only on a device with the interlock whose colour format takes
+   storage (`s_ordFmt`). */
+static VkRenderPass          s_rpO, s_rpR;
+static int                   s_ordOpen;   /* `s_rpO` is the open pass */
+/* `s_rp` (and `s_rpR`) leave the colour in COLOR_ATTACHMENT_OPTIMAL, and `tagpu_vk_world_end`
+   moves it to what the composite samples in an explicit barrier: set where the world may be
+   suspended (`build_ordered`, *THE TRANSITIONS*), so no layout change between `s_rp`'s end and
+   that barrier is made by a render pass. `s_rp`'s own entry from UNDEFINED is ordered by its
+   `dep[0]`, which keeps the previous frame's composite read before this frame's clear */
+static int                   s_endBarrier;
+#ifdef TAGPU_SCENE_WIKI
+#define WORLD_ORDERED(d) 0
+#else
+static int                   s_ordFmt;    /* the colour format takes storage */
+#define WORLD_ORDERED(d) ((d)->pixlock && s_ordFmt)
+#endif
 static VkDescriptorSetLayout s_dsl;
 static VkPipelineLayout      s_plo;
 static VkPipeline            s_pipe;    /* the composite, built against d->rp */
@@ -105,24 +126,29 @@ static VkSampler             s_samp;
 static VkBuffer              s_vbuf;
 static VkDeviceMemory        s_vmem;
 
+/* THE TARGET, ONE FOR EVERY SLOT (tagpu_vk_world.h, *ONE TARGET*): every
+   frame in flight may be writing or sampling it, so it is replaced only behind
+   a drain of the device (`tgt_size`). */
 typedef struct {
     VkImage         col,  dep;
     VkDeviceMemory  cmem, dmem;
     VkImageView     cview, dview;
     VkFramebuffer   fb;
-    VkDescriptorSet dset;
-    int             w, h;               /* what this slot is sized for, 0 = nothing */
-} SLOT;
-static SLOT s_slot[TAGPU_VK_SLOTS];
+    VkFramebuffer   fbO;                /* the same two views, for `s_rpO`   */
+    int             w, h;               /* what it is sized for, 0 = nothing */
+} TARGET;
+static TARGET s_tgt;
+/* ONE DESCRIPTOR SET A SLOT, because binding 41 is the slot's own Gamma curve
+   (below); binding 40 of every set names the one target. */
+static VkDescriptorSet s_dset[TAGPU_VK_SLOTS];
 
-/* THE GAMMA CURVE, ONE PER SLOT, and that is the same lifetime argument as the
-   target's: the composite of frame N samples slot N's curve while frame N+1
-   may be uploading a new one, so a shared image would be rewritten under a
-   read. Slot `i`'s curve is rewritten only in slot `i`'s `prepare`, behind the
+/* THE GAMMA CURVE, ONE PER SLOT, because the CPU writes it: the composite of
+   frame N samples slot N's curve while frame N+1 may be uploading a new one, so
+   a shared image would be rewritten under a read. Slot `i`'s curve is rewritten only in slot `i`'s `prepare`, behind the
    seam's fence wait on that slot, and only when the factor it holds is not
    this frame's -- so a change of Gamma reaches the screen on the frame that
    carries it, and a steady factor costs nothing. They live as long as the
-   module, not as long as a target size: `slot_size` never touches them. */
+   module, not as long as a target size: `tgt_size` never touches them. */
 typedef struct {
     VkImage         img;                /* 256 x 1 R8: texel e = the engine's output for e */
     VkDeviceMemory  mem;
@@ -251,6 +277,8 @@ static int mk_att(const TAGPU_VKPASS* d, int w, int h, VkFormat fmt, int depth,
                       : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                          VK_IMAGE_USAGE_SAMPLED_BIT |
                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    /* the ordered pass reads and writes the colour image as a storage image */
+    if (!depth && WORLD_ORDERED(d)) ici.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(d->dev, &ici, NULL, img) != VK_SUCCESS) return 0;
@@ -282,10 +310,12 @@ static int mk_att(const TAGPU_VKPASS* d, int w, int h, VkFormat fmt, int depth,
     return 1;
 }
 
-static void slot_free(const TAGPU_VKPASS* d, SLOT* s)
+static void tgt_free(const TAGPU_VKPASS* d)
 {
     VkDevice dev = d->dev;
+    TARGET* s = &s_tgt;
     if (s->fb)    { vkDestroyFramebuffer(dev, s->fb, NULL); s->fb = VK_NULL_HANDLE; }
+    if (s->fbO)   { vkDestroyFramebuffer(dev, s->fbO, NULL); s->fbO = VK_NULL_HANDLE; }
     if (s->cview) { vkDestroyImageView(dev, s->cview, NULL); s->cview = VK_NULL_HANDLE; }
     if (s->col)   { vkDestroyImage(dev, s->col, NULL); s->col = VK_NULL_HANDLE; }
     if (s->cmem)  { vkFreeMemory(dev, s->cmem, NULL); s->cmem = VK_NULL_HANDLE; }
@@ -295,22 +325,38 @@ static void slot_free(const TAGPU_VKPASS* d, SLOT* s)
     s->w = s->h = 0;
 }
 
-/* Make slot `s` carry a `w` x `h` target. Safe because the caller owns this
-   slot: the seam waited on fence[slot] at the top of the frame, so the submit
-   that last drew into these images and sampled them has completed. */
-static int slot_size(const TAGPU_VKPASS* d, SLOT* s, int w, int h)
+/* Make the target `w` x `h`.
+
+   THE DRAIN IS THE LIFETIME ARGUMENT. Every frame still in flight may be
+   writing the target or sampling it, and the seam's fence wait at the top of
+   this frame proves only this slot's last submit complete, so the images are
+   given back only once `vkDeviceWaitIdle` has said no submit names them. It
+   runs only when the size changes, and not at all for the first build, when
+   nothing has been submitted against a target. The game's instance changes
+   size with the resolution, the Supersampling row and, under
+   `tagpu_devres.on`, the window's width (tagpu_native.c); the in-game wiki's
+   instance of this file (TAGPU_SCENE_WIKI) with the map size of the scene a
+   page shows (tagpu_wikiworld.c), so a page whose map differs from the last
+   one drains. A zoom never resizes either. Its cost is tagpu_vk_fps.c's:
+   the render thread stalls for the frames in flight, unbounded on a wedged
+   device. A failed drain is not a resize: the old images stay, and the frame
+   reports a refusal. */
+static int tgt_size(const TAGPU_VKPASS* d, int w, int h)
 {
     VkFramebufferCreateInfo fci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     VkImageView att[2];
     VkDescriptorImageInfo ii;
     VkWriteDescriptorSet wr;
+    TARGET* s = &s_tgt;
+    uint32_t i;
 
     if (s->w == w && s->h == h) return 1;
-    slot_free(d, s);
+    if (s->w && vkDeviceWaitIdle(d->dev) != VK_SUCCESS) return 0;
+    tgt_free(d);
 
-    if (!mk_att(d, w, h, d->fmt, 0, &s->col, &s->cmem, &s->cview)) { slot_free(d, s); return 0; }
+    if (!mk_att(d, w, h, d->fmt, 0, &s->col, &s->cmem, &s->cview)) { tgt_free(d); return 0; }
     s_colFmt = d->fmt;
-    if (!mk_att(d, w, h, d->dfmt, 1, &s->dep, &s->dmem, &s->dview)) { slot_free(d, s); return 0; }
+    if (!mk_att(d, w, h, d->dfmt, 1, &s->dep, &s->dmem, &s->dview)) { tgt_free(d); return 0; }
 
     att[0] = s->cview; att[1] = s->dview;
     fci.renderPass = s_rp;
@@ -319,22 +365,39 @@ static int slot_size(const TAGPU_VKPASS* d, SLOT* s, int w, int h)
     fci.width = (uint32_t)w;
     fci.height = (uint32_t)h;
     fci.layers = 1;
-    if (vkCreateFramebuffer(d->dev, &fci, NULL, &s->fb) != VK_SUCCESS) { slot_free(d, s); return 0; }
+    if (vkCreateFramebuffer(d->dev, &fci, NULL, &s->fb) != VK_SUCCESS) { tgt_free(d); return 0; }
+    /* THE ORDERED PASS'S FRAMEBUFFER: the depth view alone. Refused, the effects keep their
+       50 % mix. */
+    if (s_rpO) {
+        fci.renderPass = s_rpO;
+        fci.attachmentCount = 1;
+        fci.pAttachments = &att[1];
+        if (vkCreateFramebuffer(d->dev, &fci, NULL, &s->fbO) != VK_SUCCESS) s->fbO = VK_NULL_HANDLE;
+        fci.renderPass = s_rp;
+        fci.attachmentCount = 2;
+        fci.pAttachments = att;
+    }
 
-    /* THE COMPOSITE'S DESCRIPTOR FOLLOWS THE IMAGE, written here and nowhere
-       else: the set is allocated once and re-pointed whenever the image behind
-       it is replaced, so a set in hand always names the CURRENT image. A resize
-       that rebuilt the image and left the set is how a pass samples freed
-       memory, and it is the one thing this function exists to make impossible. */
-    memset(&ii, 0, sizeof ii); memset(&wr, 0, sizeof wr);
-    ii.sampler = s_samp;
-    ii.imageView = s->cview;
-    ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = s->dset; wr.dstBinding = 40; wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    wr.pImageInfo = &ii;
-    vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
+    /* THE COMPOSITE'S DESCRIPTORS FOLLOW THE IMAGE, written here and nowhere
+       else: the sets are allocated once and re-pointed whenever the image behind
+       them is replaced, so a set in hand always names the CURRENT image. A resize
+       that rebuilt the image and left a set is how a pass samples freed memory,
+       and it is the one thing this function exists to make impossible. No
+       pending submit binds a set here: after the drain none is pending, and
+       before the first build no submit has bound one. This frame's command
+       buffer binds its set only in `record`, after this. */
+    for (i = 0; i < TAGPU_VK_SLOTS; i++) {
+        if (!s_dset[i]) continue;
+        memset(&ii, 0, sizeof ii); memset(&wr, 0, sizeof wr);
+        ii.sampler = s_samp;
+        ii.imageView = s->cview;
+        ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr.dstSet = s_dset[i]; wr.dstBinding = 40; wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        wr.pImageInfo = &ii;
+        vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
+    }
 
     s->w = w; s->h = h;
     s_nBuilds++;
@@ -366,6 +429,8 @@ static int build_renderpass(const TAGPU_VKPASS* d)
     at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     at[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     at[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    s_endBarrier = WORLD_ORDERED(d);
+    if (s_endBarrier) at[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     at[1].format = d->dfmt;
     at[1].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -377,6 +442,12 @@ static int build_renderpass(const TAGPU_VKPASS* d)
     at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     at[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     at[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    /* ...EXCEPT WHEN THE PASS MAY BE SUSPENDED: the ordered pass and the resuming one go on
+       testing against what this one wrote (`build_ordered`). */
+    if (WORLD_ORDERED(d)) {
+        at[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        at[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
     at[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
@@ -400,20 +471,21 @@ static int build_renderpass(const TAGPU_VKPASS* d)
     memset(dep, 0, sizeof dep);
     dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     dep[0].dstSubpass = 0;
-    /* THE SOURCE SCOPE IS EVERY WAY THIS SLOT'S IMAGES WERE LAST USED, not
-       just the sampling. The previous frame in this slot ended its colour
-       writes at COLOR_ATTACHMENT_OUTPUT and its depth writes at
-       LATE_FRAGMENT_TESTS, and this frame's LOAD_OP_CLEAR -- which the
-       destination scope below DOES name -- is a write-after-write against both.
-       Between two submits on one queue the ordering is submission order, but
-       the ACCESS still has to be made visible. tagpu_vk.c's own render pass
-       states this argument in terms and carries these masks; leaving them off
-       here is the class of omission a validation layer catches and a correct
-       picture does not -- and the fence wait making it work in practice is
-       safety by timing, which CLAUDE.md refuses as an argument. */
+    /* THE SOURCE SCOPE IS EVERY WAY THE TARGET WAS LAST USED, and this is the
+       ordering that lets one target serve every frame in flight. An external
+       dependency's first scope is every command submitted before this one on
+       the queue -- the previous frames' too -- so this frame's LOAD_OP_CLEAR
+       and its writes wait for: the previous frame's composite sampling the
+       colour (FRAGMENT_SHADER, a write-after-read), its colour and depth writes
+       (COLOR_ATTACHMENT_OUTPUT, LATE_FRAGMENT_TESTS, write-after-write, made
+       visible by the access masks), and a capture's copy out of the colour and
+       its layout transition back (TRANSFER: tagpu_vk_shot.c ends that barrier
+       at TRANSFER so the transition chains into this scope). tagpu_vk.c's own
+       render pass states the same argument for the swapchain images. */
     dep[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                          VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                          VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                          VK_PIPELINE_STAGE_TRANSFER_BIT;
     dep[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -454,6 +526,106 @@ static int build_renderpass(const TAGPU_VKPASS* d)
     rpi.dependencyCount = 2;
     rpi.pDependencies = dep;
     return vkCreateRenderPass(d->dev, &rpi, NULL, &s_rp) == VK_SUCCESS;
+}
+
+/* THE ORDERED PASS AND THE RESUMING ONE.
+
+   `s_rpO` is `s_rp`'s depth attachment LOADED and nothing else: its pipelines (the effects
+   pass's ordered set, tagpu_vk_fx.c) test depth early and read and write the world target's
+   colour as a storage image, in GENERAL, each fragment's read and write inside the ordered
+   pixel interlock -- the extension's guarantee that the critical sections on one pixel run in
+   primitive order, within one draw, which is what makes a stack of overlapping sprites apply
+   the table one after another as the engine's blits do. A colour attachment of its own would
+   be the same image written two ways in one subpass, which Vulkan leaves undefined, so there
+   is none. `s_rpR` loads both again and ends as `s_rp` ends; its subpass is `s_rp`'s, so
+   `s_tgt.fb` and every world pipeline serve it.
+
+   THE TRANSITIONS BETWEEN THE THREE ARE EXPLICIT BARRIERS (`tagpu_vk_world_order_open`,
+   `_close`), not only these external dependencies: hardware-portability.md §3 found a driver
+   that dropped render-pass dependencies between passes; a barrier recorded between them is
+   ordering no render pass can drop. Every colour layout change of the three is in a barrier:
+   `s_rp` ends in COLOR_ATTACHMENT_OPTIMAL (`s_endBarrier`), `_open` moves it to GENERAL, `_close`
+   back to COLOR_ATTACHMENT_OPTIMAL, `s_rpR` starts and ends there, and `tagpu_vk_world_end` moves
+   it to SHADER_READ_ONLY_OPTIMAL for the composite. The depth attachment stays in
+   DEPTH_STENCIL_ATTACHMENT_OPTIMAL from `s_rp`'s end to `s_rpR`'s. Each pass starts and ends in
+   the layouts its subpass uses, so none makes a transition of its own between `s_rp`'s end and
+   that last barrier; `s_rp`'s entry from UNDEFINED stays its `dep[0]`'s. 1 built, 0 not (the effects keep their 50 % mix). */
+static int build_ordered(const TAGPU_VKPASS* d)
+{
+    VkAttachmentDescription at[2];
+    VkAttachmentReference cr, dr;
+    VkSubpassDescription sp;
+    VkSubpassDependency dep[2];
+    VkRenderPassCreateInfo rpi = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+    const VkPipelineStageFlags fragAll = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    const VkAccessFlags rwAll = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+    if (!WORLD_ORDERED(d)) return 0;
+    memset(at, 0, sizeof at);
+    at[0].format = d->dfmt;
+    at[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    at[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    at[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at[0].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    at[0].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    memset(&cr, 0, sizeof cr); memset(&dr, 0, sizeof dr);
+    dr.attachment = 0; dr.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    memset(&sp, 0, sizeof sp);
+    sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sp.pDepthStencilAttachment = &dr;
+    /* GLOBAL, NOT BY-REGION: `build_renderpass` has the argument, and these sit beside barriers
+       of the same scope */
+    memset(dep, 0, sizeof dep);
+    dep[0].srcSubpass = VK_SUBPASS_EXTERNAL; dep[0].dstSubpass = 0;
+    dep[0].srcStageMask = fragAll; dep[0].srcAccessMask = rwAll;
+    dep[0].dstStageMask = fragAll; dep[0].dstAccessMask = rwAll;
+    dep[1].srcSubpass = 0; dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dep[1].srcStageMask = fragAll; dep[1].srcAccessMask = rwAll;
+    dep[1].dstStageMask = fragAll; dep[1].dstAccessMask = rwAll;
+    rpi.attachmentCount = 1; rpi.pAttachments = at;
+    rpi.subpassCount = 1; rpi.pSubpasses = &sp;
+    rpi.dependencyCount = 2; rpi.pDependencies = dep;
+    if (vkCreateRenderPass(d->dev, &rpi, NULL, &s_rpO) != VK_SUCCESS) { s_rpO = VK_NULL_HANDLE; return 0; }
+
+    /* the resuming pass: `s_rp`'s two attachments and subpass, loaded, the colour one in
+       COLOR_ATTACHMENT_OPTIMAL at both ends, as `s_rp` leaves it when it may be suspended */
+    at[0].format = d->fmt;
+    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    at[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    at[1].format = d->dfmt;
+    at[1].samples = VK_SAMPLE_COUNT_1_BIT;
+    at[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    at[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    cr.attachment = 0; cr.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    dr.attachment = 1;
+    sp.colorAttachmentCount = 1;
+    sp.pColorAttachments = &cr;
+    /* and its way out is `s_rp`'s, which `tagpu_vk_world_end`'s barrier repeats */
+    dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                          VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    rpi.attachmentCount = 2;
+    if (vkCreateRenderPass(d->dev, &rpi, NULL, &s_rpR) != VK_SUCCESS) {
+        vkDestroyRenderPass(d->dev, s_rpO, NULL);
+        s_rpO = s_rpR = VK_NULL_HANDLE;
+        return 0;
+    }
+    return 1;
 }
 
 static int build_sampler(const TAGPU_VKPASS* d)
@@ -709,10 +881,10 @@ static int build_descriptors(const TAGPU_VKPASS* d)
     dai.descriptorSetCount = d->slots;
     dai.pSetLayouts = lay;
     if (vkAllocateDescriptorSets(d->dev, &dai, sets) != VK_SUCCESS) return 0;
-    /* THE SETS ARE ALLOCATED HERE AND POINTED AT AN IMAGE IN `slot_size`. They
+    /* THE SETS ARE ALLOCATED HERE AND POINTED AT THE TARGET IN `tgt_size`. They
        are deliberately left UNWRITTEN until then: there is no image yet, and a
-       set written with a stale view is exactly the fault `slot_size` closes. */
-    for (i = 0; i < d->slots; i++) s_slot[i].dset = sets[i];
+       set written with a stale view is exactly the fault `tgt_size` closes. */
+    for (i = 0; i < d->slots; i++) s_dset[i] = sets[i];
     return 1;
 }
 
@@ -794,7 +966,7 @@ static int build_gamma(const TAGPU_VKPASS* d)
         ii.imageView = g->view;
         ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wr.dstSet = s_slot[i].dset; wr.dstBinding = 41; wr.descriptorCount = 1;
+        wr.dstSet = s_dset[i]; wr.dstBinding = 41; wr.descriptorCount = 1;
         wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         wr.pImageInfo = &ii;
         vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
@@ -874,7 +1046,33 @@ static int build(const TAGPU_VKPASS* d)
         return 0;
     }
     if (!resolve(d)) { plog(d, "world: an entry point is missing"); return 0; }
+#ifndef TAGPU_SCENE_WIKI
+    /* THE ORDERED PASS WRITES THE COLOUR AS A STORAGE IMAGE, which the swapchain's format must
+       take; asked before anything is made, since the colour image's usage follows the answer */
+    {
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(d->pd, d->fmt, &fp);
+        s_ordFmt = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+        /* ...and reads one without a format, where the device can say so per format
+           (VK_KHR_format_feature_flags2); elsewhere the feature bit the device was created
+           with is the answer for every storage format */
+        if (s_ordFmt && d->fmtProps2) {
+            VkFormatProperties3 f3 = { VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3 };
+            VkFormatProperties2 f2 = { VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2 };
+            f2.pNext = &f3;
+            d->fmtProps2(d->pd, d->fmt, &f2);
+            s_ordFmt = (f3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT) &&
+                       (f3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
+        }
+        if (d->pixlock && !s_ordFmt)
+            plog(d, "world: colour format %d takes no storage read and written without a format - "
+                    "the effects' ALP sprites keep a 50 %% mix in RGB", (int)d->fmt);
+    }
+#endif
     if (!build_renderpass(d)) { plog(d, "world: the offscreen render pass was refused"); return 0; }
+    if (WORLD_ORDERED(d) && !build_ordered(d))
+        plog(d, "world: the ordered render passes were refused - the effects' ALP sprites "
+                "keep a 50 %% mix in RGB");
     if (!build_sampler(d)) return 0;
     if (!build_pipeline(d)) return 0;
     if (!build_descriptors(d)) return 0;
@@ -1016,10 +1214,9 @@ int tagpu_vk_world_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t s
         }
         s_state = ST_READY;
     }
-    if (!slot_size(d, &s_slot[slot], w, h)) {
-        plog(d, "world: slot %u would not take a %dx%d target - the world stays "
-                "on the swapchain image and the seam tears this down",
-             (unsigned)slot, w, h);
+    if (!tgt_size(d, w, h)) {
+        plog(d, "world: the device would not take a %dx%d target - the world stays "
+                "on the swapchain image and the seam tears this down", w, h);
         /* LATCHED, for tagpu_vk_surf.c's reason: a slot that will not size is a
            device that will not give us the memory, and retrying it every frame
            is a stall per frame rather than a recovery. */
@@ -1065,7 +1262,7 @@ void tagpu_vk_world_begin(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     VkClearValue cv[2];
 
     if (s_state != ST_READY || !s_drawThis) return;
-    if (slot >= TAGPU_VK_SLOTS || !s_slot[slot].fb) return;
+    if (slot >= TAGPU_VK_SLOTS || !s_tgt.fb) return;
 
     memset(cv, 0, sizeof cv);
     /* TRANSPARENT, and the header says why: the composite blends this over TA's
@@ -1076,9 +1273,9 @@ void tagpu_vk_world_begin(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     cv[1].depthStencil.stencil = 0;
 
     rbi.renderPass = s_rp;
-    rbi.framebuffer = s_slot[slot].fb;
-    rbi.renderArea.extent.width = (uint32_t)s_slot[slot].w;
-    rbi.renderArea.extent.height = (uint32_t)s_slot[slot].h;
+    rbi.framebuffer = s_tgt.fb;
+    rbi.renderArea.extent.width = (uint32_t)s_tgt.w;
+    rbi.renderArea.extent.height = (uint32_t)s_tgt.h;
     rbi.clearValueCount = 2;
     rbi.pClearValues = cv;
     vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
@@ -1086,6 +1283,77 @@ void tagpu_vk_world_begin(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     s_drewSlot = (int)slot;
     (void)d;
 }
+
+#ifndef TAGPU_SCENE_WIKI
+VkRenderPass tagpu_vk_world_order_rp(void)
+{
+    return s_rpO;
+}
+
+int tagpu_vk_world_order_view(VkImageView* view, unsigned* gen)
+{
+    if (!s_tgt.fbO) return 0;
+    *view = s_tgt.cview;
+    *gen = s_nBuilds;
+    return 1;
+}
+
+/* THE BARRIER BETWEEN TWO OF THE THREE PASSES: every fragment-stage access of the one before
+   (colour and depth writes, storage reads and writes) before every one of the next. The colour image moves
+   from `from` to `to` here, so the pass after it starts in its subpass's layout. */
+static void order_barrier(VkCommandBuffer cb, VkImageLayout from, VkImageLayout to)
+{
+    const VkPipelineStageFlags fragAll = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    const VkAccessFlags rwAll = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    VkImageMemoryBarrier ib = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    mb.srcAccessMask = rwAll; mb.dstAccessMask = rwAll;
+    ib.srcAccessMask = rwAll; ib.dstAccessMask = rwAll;
+    ib.oldLayout = from; ib.newLayout = to;
+    ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = s_tgt.col;
+    ib.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    ib.subresourceRange.levelCount = 1;
+    ib.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(cb, fragAll, fragAll, 0, 1, &mb, 0, NULL, 1, &ib);
+}
+
+static void order_begin(VkCommandBuffer cb, VkRenderPass rp, VkFramebuffer fb)
+{
+    VkRenderPassBeginInfo rbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rbi.renderPass = rp;
+    rbi.framebuffer = fb;
+    rbi.renderArea.extent.width = (uint32_t)s_tgt.w;
+    rbi.renderArea.extent.height = (uint32_t)s_tgt.h;
+    vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+}
+
+int tagpu_vk_world_order_open(const TAGPU_VKPASS* d, VkCommandBuffer cb)
+{
+    (void)d;
+    if (s_openSlot < 0 || s_ordOpen || !s_rpO || !s_rpR || !s_tgt.fbO) return 0;
+    vkCmdEndRenderPass(cb);
+    order_barrier(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    order_begin(cb, s_rpO, s_tgt.fbO);
+    s_ordOpen = 1;
+    return 1;
+}
+
+void tagpu_vk_world_order_close(const TAGPU_VKPASS* d, VkCommandBuffer cb)
+{
+    (void)d;
+    if (!s_ordOpen) return;
+    s_ordOpen = 0;
+    vkCmdEndRenderPass(cb);
+    order_barrier(cb, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    order_begin(cb, s_rpR, s_tgt.fb);
+}
+#endif
 
 void tagpu_vk_world_end(const TAGPU_VKPASS* d, VkCommandBuffer cb)
 {
@@ -1096,6 +1364,25 @@ void tagpu_vk_world_end(const TAGPU_VKPASS* d, VkCommandBuffer cb)
     if (s_openSlot < 0) return;
     s_openSlot = -1;
     vkCmdEndRenderPass(cb);
+    /* THE COMPOSITE'S LAYOUT, where the world pass may have been suspended (`s_endBarrier`):
+       `s_rp`'s own exit dependency, as a barrier -- this frame's colour writes before the
+       composite's sample, the colour into SHADER_READ_ONLY_OPTIMAL */
+    if (s_endBarrier) {
+        VkImageMemoryBarrier ib = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        ib.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = s_tgt.col;
+        ib.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ib.subresourceRange.levelCount = 1;
+        ib.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
+    }
 }
 
 void tagpu_vk_world_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
@@ -1109,7 +1396,7 @@ void tagpu_vk_world_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t s
     (void)d;
     if (s_state != ST_READY || !s_drawThis) return;
     s_drawThis = 0;
-    if (slot >= TAGPU_VK_SLOTS || !s_slot[slot].w) return;
+    if (slot >= TAGPU_VK_SLOTS || !s_tgt.w || !s_dset[slot]) return;
 
     /* THE SCISSOR IS CLAMPED TO THE RENDER AREA WE ARE HANDED, for
        tagpu_vk_surf.c's reason: the rect was published by the gather at the top
@@ -1169,7 +1456,7 @@ void tagpu_vk_world_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t s
 
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_gamOn ? s_pipeG : s_pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_plo, 0, 1,
-                            &s_slot[slot].dset, 0, NULL);
+                            &s_dset[slot], 0, NULL);
     vkCmdBindVertexBuffers(cb, 0, 1, &s_vbuf, &off);
     vkCmdDraw(cb, NV, 1, 0, 0);
 }
@@ -1245,7 +1532,8 @@ static void target_down(const TAGPU_VKPASS* d)
     uint32_t i;
     if (!d || !d->dev) return;
     if (!vkDestroyImageView) return;        /* never resolved: nothing was made */
-    for (i = 0; i < TAGPU_VK_SLOTS; i++) slot_free(d, &s_slot[i]);
+    tgt_free(d);
+    memset(s_dset, 0, sizeof s_dset);       /* freed with the pool below */
     for (i = 0; i < TAGPU_VK_SLOTS; i++) gamma_free(d, &s_gam[i]);
     if (s_dpool) { vkDestroyDescriptorPool(d->dev, s_dpool, NULL); s_dpool = VK_NULL_HANDLE; }
     if (s_pipe)  { vkDestroyPipeline(d->dev, s_pipe, NULL); s_pipe = VK_NULL_HANDLE; }
@@ -1254,6 +1542,9 @@ static void target_down(const TAGPU_VKPASS* d)
     if (s_dsl)   { vkDestroyDescriptorSetLayout(d->dev, s_dsl, NULL); s_dsl = VK_NULL_HANDLE; }
     if (s_samp)  { vkDestroySampler(d->dev, s_samp, NULL); s_samp = VK_NULL_HANDLE; }
     if (s_rp)    { vkDestroyRenderPass(d->dev, s_rp, NULL); s_rp = VK_NULL_HANDLE; }
+    if (s_rpO)   { vkDestroyRenderPass(d->dev, s_rpO, NULL); s_rpO = VK_NULL_HANDLE; }
+    if (s_rpR)   { vkDestroyRenderPass(d->dev, s_rpR, NULL); s_rpR = VK_NULL_HANDLE; }
+    s_ordOpen = 0;
     if (s_vbuf)  { vkDestroyBuffer(d->dev, s_vbuf, NULL); s_vbuf = VK_NULL_HANDLE; }
     if (s_vmem)  { vkFreeMemory(d->dev, s_vmem, NULL); s_vmem = VK_NULL_HANDLE; }
     s_drawThis = 0;
@@ -1290,19 +1581,18 @@ int tagpu_vk_world_shot(uint32_t slot, VkImage* img, uint32_t* w, uint32_t* h,
                         VkFormat* fmt)
 {
     if (!img || !w || !h || !fmt) return 0;
-    /* THE SLOT THE WORLD WENT INTO, AND NO OTHER. Every other slot's image is
-       an earlier frame's picture, still allocated because the slots are
-       long-lived -- so a capture read out of one would be a real image of the
-       wrong frame, which is the single worst thing an oracle can hand back.
-       `s_drewSlot` is set where the render pass is opened, so this is a
-       question about the command buffer. */
+    /* ONLY WHEN THIS FRAME'S COMMAND BUFFER DREW THE WORLD INTO THE TARGET.
+       The target outlives the frames that draw into it, so on a frame whose
+       world went to the swapchain image it still holds an earlier frame's
+       picture -- a real image of the wrong frame, which is the single worst
+       thing an oracle can hand back. `s_drewSlot` is set where the render pass
+       is opened, so this is a question about the command buffer. */
     if (s_drewSlot < 0 || (uint32_t)s_drewSlot != slot) return 0;
-    if (slot >= TAGPU_VK_SLOTS || !s_slot[slot].col ||
-        s_slot[slot].w <= 0 || s_slot[slot].h <= 0) return 0;
+    if (slot >= TAGPU_VK_SLOTS || !s_tgt.col || s_tgt.w <= 0 || s_tgt.h <= 0) return 0;
     if (s_colFmt == VK_FORMAT_UNDEFINED) return 0;
-    *img = s_slot[slot].col;
-    *w = (uint32_t)s_slot[slot].w;
-    *h = (uint32_t)s_slot[slot].h;
+    *img = s_tgt.col;
+    *w = (uint32_t)s_tgt.w;
+    *h = (uint32_t)s_tgt.h;
     *fmt = s_colFmt;
     return 1;
 }
