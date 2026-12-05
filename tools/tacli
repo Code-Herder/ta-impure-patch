@@ -445,7 +445,7 @@ class Instance:
         # that plays nothing, as tacompat's games have (asound-null.conf says why a device must exist). totala.ini's
         # NoDirectSound reaches only an exe that reads totala.ini, and a mod's exe names its own options file, whose
         # Sound Mode plays through the speakers (MEASURED 2026-11-06: ProTA at its menu, on a private display).
-        # The environment also reaches the process the Mods screen's Confirm restarts.
+        # The environment also reaches the process the Mods screen's Activate restarts.
         if not meta.get("sound"):
             overrides.append("winepulse.drv=d")
             e["ALSA_CONFIG_PATH"] = str(Path(__file__).resolve().parent / "compat" / "asound-null.conf")
@@ -8317,6 +8317,10 @@ OWN_RUN_VERBS = ("cmd_launch", "cmd_remote_launch", "cmd_stop", "cmd_rm", "cmd_c
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["tadr"]:        # a TADR game, no Impure: tools/tadrcli.py
+        import tadrcli
+        sys.exit(tadrcli.main(argv[1:]))
     args = build_parser().parse_args(argv)
     if not hasattr(args, "json"):
         args.json = False

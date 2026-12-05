@@ -21,6 +21,11 @@ the research notes and in `git log`, not here (*Maintaining this skill*, at the 
 | `references/ui-layer.md` | the question is the HUD, the shell, the cursor, text, the minimap, HUD scale or a windowed `k` |
 | `references/modules.md` | extra weapons, the COB trace, multiplayer, many unit types (the synthetic mod), weapons past 256, the new data keys (their fixtures), the render-options screen and the GPU row, a remote Windows machine, a mod that loads Impure from its own ddraw proxy (TA Zero), the demo recorder's recordings and dumps |
 
+**A TADR game, no Impure: `tools/tacli tadr`** (`create`, `launch [--headless]`, `skirmish`, `pipe`,
+`log`, `status`, `stop`; `tools/tadrcli.py`'s docstring is its manual). It is an ordinary instance
+with TADR's exe and `tdraw.dll` in place of Impure's, driven through TADR's own debug pipe, which
+any number of clients share a line at a time. None of the levers below applies to it.
+
 Design and mechanism: `research/notes/tacli-design.md` (the tool), `input-firewall.md` (input
 isolation), `windowed-mode.md` (display bugs), `cmdline-options.md` (every launch knob),
 `scenario-format.md` (scenarios). Capture and video: the **ta-capture** skill.

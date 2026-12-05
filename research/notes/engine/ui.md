@@ -366,7 +366,11 @@ and ARMCK's order chain read back after every step.
   minimap, located*): its long side is 126 pixels and its short side `trunc(126 · short / long)`,
   centred on the short axis, over the scroll extent `main+0x1422B`/`+0x1422F`. For a map with no
   TNT picture, `0x466780` generates one: a 2w × 2h surface sampled from the tiles, shrunk 2:1 by
-  `0x4B95A0`. The shrink computes `out = T[T[a][b]][T[c][d]]`, with a, b the top pair and c, d
+  `0x4B95A0`. **The tiles are read only then**: when `main+0x1426B`, the TNT's picture, is not
+  NULL it shrinks that and returns (`0x46684F..0x46686B`); otherwise each sample's id is checked
+  against the set's count, an id at or past it becoming tile 0 (`0x466900..0x46690D`), and read
+  from `pix` with no length (`0x466939`/`0x466940`) [DISASSEMBLED 2026-12-03]. On Vulkan the
+  engine's set holds no tile for a map that has its picture ([map](map.html), *The map file*). The shrink computes `out = T[T[a][b]][T[c][d]]`, with a, b the top pair and c, d
   the bottom pair and the first index the row (`0x4B9604..0x4B9657`). T is the 64 KB table at
   `globals+0xC0`.
     - **Fog**, `0x466C20`: an unexplored cell takes GUI colour 0. An explored cell out of sight

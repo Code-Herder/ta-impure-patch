@@ -16,9 +16,9 @@
 
 /* the kit's parts the rules draw, by name; the load refuses a kit without one */
 enum { P_WINDOW, P_CLOSE, P_CLOSE_DOWN, P_ICON_CLOSE, P_PANEL, P_ROW, P_ROW_SEL, P_BUTTON, P_BUTTON_DOWN, P_TAB, P_TAB_SEL, P_TAB_DOWN, P_CHECK_OFF, P_CHECK_ON,
-       P_RADIO_OFF, P_RADIO_ON, P_TRACK, P_FILL, P_BADGE_ACTIVE, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT, P_DOT, P_N };
+       P_TRACK, P_FILL, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT, P_DOT, P_N };
 static const char* const PART[P_N] = { "window", "close", "close_down", "i_close", "panel", "row", "row_selected", "button", "button_down", "tab", "tab_selected",
-    "tab_down", "check_off", "check_on", "radio_off", "radio_on", "progress_track", "progress_fill", "badge_active",
+    "tab_down", "check_off", "check_on", "progress_track", "progress_fill",
     "badge_update", "badge_grey", "badge_conflict", "i_dot" };
 
 /* layout.json `roles`, the text of each element */
@@ -31,10 +31,10 @@ static const char* const ROLE[R_N] = { "window_title", "tab", "name", "detail", 
    compares every text, dot and solid, so one that drifts from the mockup's is named there. */
 #define S_TITLE     "Mods"
 #define S_BACK      "Back"
-#define S_CONFIRM   "Confirm"
 #define S_UPDATEALL "Update all"
 #define S_INSTALL   "Install"
 #define S_UPDATE    "Update"
+#define S_ACTIVATE  "Activate"
 #define S_OPTIONS   "Play options"
 static const char* const TAB_LABEL[MODS_NTAB] = { "Manage", "Explore", "Updates" };
 #define BACK_RGB    0x0B0C0Au       /* the backdrop: opaque, the engine's menu is under it */
@@ -97,20 +97,22 @@ static void page_bound(MODSPAGE* s)
     int i;
     s->tab = s->tab >= 0 && s->tab < MODS_NTAB ? s->tab : MODS_TAB_MANAGE;
     s->nrow = clampi(s->nrow, 0, MODS_MAXROW);
+    s->nmods = clampi(s->nmods, 0, s->nrow);
+    TERM(s->mutempty);
     s->nopt = clampi(s->nopt, 0, MODS_MAXOPT);
     if (s->selected < 0 || s->selected >= s->nrow) s->selected = -1;
     for (i = 0; i < s->nrow; i++) {
         MODSROW* r = &s->row[i];
         TERM(r->name); TERM(r->detail); TERM(r->badge_text);
         if (r->badge > MODS_BADGE_CONFLICT) r->badge = MODS_BADGE_NONE;
-        if (r->act > MODS_ACT_CHECK_ON) r->act = MODS_ACT_NONE;
+        if (r->act > MODS_ACT_ACTIVATE) r->act = MODS_ACT_NONE;
         r->progress = (int16_t)clampi(r->progress, -1, 1000);
     }
     for (i = 0; i < s->nopt; i++) {
         MODSOPT* o = &s->opt[i];
         TERM(o->label); TERM(o->value); TERM(o->reason);
     }
-    TERM(s->empty); TERM(s->title); TERM(s->meta); TERM(s->summary); TERM(s->note); TERM(s->held); TERM(s->confirm);
+    TERM(s->empty); TERM(s->title); TERM(s->meta); TERM(s->summary); TERM(s->note); TERM(s->held);
     /* a block's offsets each name a NUL-terminated string inside the text, the text's last byte being a NUL */
     TERM(s->show.id); TERM(s->show.name); TERM(s->show.version); TERM(s->show.by); TERM(s->show.site); TERM(s->show.text);
     s->show.nblock = clampi(s->show.nblock, 0, MODS_MAXBLOCK);
@@ -176,7 +178,7 @@ static double text2(C* c, int r1, const char* s1, int r2, const char* s2, double
 
 /* ---- the list (#list): a row is the name over its detail, the badge and the action's box -------- */
 
-static const int BADGE_PART[] = { -1, P_BADGE_ACTIVE, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT };
+static const int BADGE_PART[] = { -1, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT };
 
 static double badge_w(C* c, const MODSROW* r)
 {
@@ -188,15 +190,15 @@ static double act_h(const C* c, const MODSROW* r)
 {
     const MG* g = &c->l->g;
     switch (r->act) {
-    case MODS_ACT_RADIO: case MODS_ACT_RADIO_ON: case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: return U(c, g->radio);
-    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: return U(c, g->act.h);
+    case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: return U(c, g->radio);
+    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: case MODS_ACT_ACTIVATE: return U(c, g->act.h);
     case MODS_ACT_BUSY: return r->progress >= 0 ? U(c, g->prog_h) : 0;
     default: return 0;
     }
 }
 
 /* The action at the right of its box, which ends at x1, and centred in the row's inner height `ih` from
-   `top`: every row's badge stands in one column whichever action it has. A held radio shows on, the kit
+   `top`: every row's badge stands in one column whichever action it has. A held check shows on, the kit
    having no pressed face for it. */
 static void action(C* c, const MODSROW* r, int i, double x1, double top, double ih, const UIR* clip)
 {
@@ -205,13 +207,6 @@ static void action(C* c, const MODSROW* r, int i, double x1, double top, double 
     char key[MODS_KEY];
     snprintf(key, sizeof key, "act:%d", i);
     switch (r->act) {
-    case MODS_ACT_RADIO: case MODS_ACT_RADIO_ON: {
-        const double d = U(c, g->radio);
-        const UIR b = ui_rect(x1 - d, y, d, d);
-        art(c, part(c, r->act == MODS_ACT_RADIO_ON || held(c, key) ? P_RADIO_ON : P_RADIO_OFF), b, clip);
-        ui_hot(&c->u, b, clip, key);
-        break;
-    }
     case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: {
         const double d = U(c, g->radio);
         const UIR b = ui_rect(x1 - d, y, d, d);
@@ -219,8 +214,8 @@ static void action(C* c, const MODSROW* r, int i, double x1, double top, double 
         ui_hot(&c->u, b, clip, key);
         break;
     }
-    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: {
-        const char* s = r->act == MODS_ACT_INSTALL ? S_INSTALL : S_UPDATE;
+    case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: case MODS_ACT_ACTIVATE: {
+        const char* s = r->act == MODS_ACT_INSTALL ? S_INSTALL : r->act == MODS_ACT_UPDATE ? S_UPDATE : S_ACTIVATE;
         button(c, &g->act, x1 - ui_button_w(&c->u, &g->act, s), y, key, s, clip);
         break;
     }
@@ -268,35 +263,37 @@ static double list_row(C* c, const UIPANEL* p, int i, double y0, double w, int e
     return h + U(c, g->row_after);
 }
 
-/* `empty` centred in the scroller's content box: each line in the box's width, the lines in its height */
-static double list_empty(C* c, const UIPANEL* p, double w, int emit)
+static double header(C* c, const UIPANEL* p, const char* s, double y, double w, int emit);
+
+/* #list .empty: a section with no row says so where its rows would be, padded as a row */
+static double list_none(C* c, const UIPANEL* p, const char* s, double y, double w, int emit)
 {
-    UITS t = ts(c, R_EMPTY);
-    const char* s = c->st.empty;
-    const int n = ui_pens(&c->u, &t, s, strlen(s)), ink = light(c, P_PANEL);
-    int nl, i;
-    double th, top;
-    if (!n) return 0;
-    nl = ui_wrap(&c->u, n, w);
-    th = nl * t.L;
-    if (!emit) return th;
-    top = p->cy + ui_half(p->scr.h - 2 * U(c, c->l->g.pnl.pad[0]) - th);
-    for (i = 0; i < nl; i++) {
-        const double lw = ui_ceil64(c->u.pen[c->u.le[i]] - c->u.pen[c->u.ls[i]]);
-        ui_line(&c->u, &t, s, c->u.ls[i], c->u.le[i], p->cx + ui_half(w - lw), top + i * t.L, ink, &p->view);
-    }
-    return th;
+    const MG* g = &c->l->g;
+    const double py = U(c, g->row_py), px = U(c, g->row_px);
+    if (!s[0]) return 0;
+    return 2 * py + block(c, R_EMPTY, g->line, s, p->cx + px, p->cy + y + py, fmax(0, w - 2 * px), light(c, P_PANEL), &p->view, emit)
+         + U(c, g->row_after);
 }
 
+/* one section: its header, then its rows [i0, i1) or its line when it has none */
+static double list_section(C* c, const UIPANEL* p, const char* title, int i0, int i1, const char* none, double y, double w, int emit)
+{
+    const double y0 = y;
+    int i;
+    y += header(c, p, title, y, w, emit);
+    if (i1 <= i0) y += list_none(c, p, none, y, w, emit);
+    for (i = i0; i < i1; i++) y += list_row(c, p, i, y, w, emit);
+    return y - y0;
+}
+
+/* the list: its mods, then its mutators, each section always shown */
 static double list_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
 {
     C* c = (C*)user;
-    double y = 0;
-    int i;
+    double y;
     (void)u;
-    if (!c->st.nrow) return list_empty(c, p, w, emit);
-    for (i = 0; i < c->st.nrow; i++) y += list_row(c, p, i, y, w, emit);
-    return y;
+    y = list_section(c, p, "Mods", 0, c->st.nmods, c->st.empty, 0, w, emit);
+    return y + list_section(c, p, "Mutators", c->st.nmods, c->st.nrow, c->st.mutempty, y, w, emit);
 }
 
 /* ---- the pane's rows (.opt): the text and the value ------------------------------------------- */
@@ -651,18 +648,14 @@ static void tabs(C* c, double x, double y)
     }
 }
 
-/* Back at the left; at the right Confirm, greyed and no control with no label given, Update all before it */
+/* Back at the left; Update all at the right when it has something to do. A mod starts from its row's Activate. */
 static void footer(C* c, UIR body, double y)
 {
     const MG* g = &c->l->g;
-    const int off = !c->st.confirm[0];
-    const char* cs = off ? S_CONFIRM : c->st.confirm;
-    const double cw = ui_button_w(&c->u, &g->foot, cs), cx = body.x + body.w - cw;
     ui_button(&c->u, &g->foot, body.x, y, "back", S_BACK, -1, part(c, held(c, "back") ? P_BUTTON_DOWN : P_BUTTON), 0);
     if (c->st.update_all)
-        ui_button(&c->u, &g->foot, cx - U(c, g->foot_gap) - ui_button_w(&c->u, &g->foot, S_UPDATEALL), y, "updateall", S_UPDATEALL, -1,
+        ui_button(&c->u, &g->foot, body.x + body.w - ui_button_w(&c->u, &g->foot, S_UPDATEALL), y, "updateall", S_UPDATEALL, -1,
                   part(c, held(c, "updateall") ? P_BUTTON_DOWN : P_BUTTON), 0);
-    ui_button(&c->u, &g->foot, cx, y, "confirm", cs, -1, part(c, !off && held(c, "confirm") ? P_BUTTON_DOWN : P_BUTTON), off);
 }
 
 static void window_(C* c)
@@ -698,7 +691,7 @@ static void window_(C* c)
 /* MODS_MAXHOT, the bound: an option of the pane has no hit, so every hit is the list's, a showcase
    link's or the window's. The list holds MODS_MAXROW rows of 2 hits, a row and its action, 32; a
    showcase its website and at most one link a block, 1 + MODS_MAXBLOCK, 65; the tabs, the close
-   button, the footer's three buttons and the two scrollers are 9. 106, under MODS_MAXHOT, so no
+   button, the footer's two buttons and the two scrollers are 8. 105, under MODS_MAXHOT, so no
    control on screen goes without its hit; tagpu_modslay_check builds that page at every scroll. */
 static int build(const MODSLAY* l, const UIFACES* f, const MODSPAGE* st, HUDOPS* out, MODSFRAME* fr, int* cut, char* err, size_t errn)
 {
@@ -785,15 +778,18 @@ static void fullest(MODSPAGE* s, float W, float H, int broken, int locked)
     s->tab = MODS_TAB_UPDATES;
     s->updates = 999;
     s->nrow = MODS_MAXROW;
+    /* every row a mutator with the mods' line at its longest, or all locked every row a mod with the mutators' */
+    s->nmods = locked ? MODS_MAXROW : 0;
+    WORST(s->empty, broken); WORST(s->mutempty, broken);
     s->selected = 0;
     s->nopt = MODS_MAXOPT;
     s->update_all = 1;
-    WORST(s->title, broken); WORST(s->meta, broken); WORST(s->summary, broken); WORST(s->note, broken); WORST(s->confirm, broken);
+    WORST(s->title, broken); WORST(s->meta, broken); WORST(s->summary, broken); WORST(s->note, broken);
     for (i = 0; i < MODS_MAXROW; i++) {
         MODSROW* r = &s->row[i];
         WORST(r->name, broken); WORST(r->detail, broken); WORST(r->badge_text, broken);
         r->badge = (uint8_t)(1 + i % MODS_BADGE_CONFLICT);
-        r->act = (uint8_t)(1 + i % MODS_ACT_CHECK_ON);
+        r->act = (uint8_t)(1 + i % MODS_ACT_ACTIVATE);
         r->progress = 500;
     }
     for (i = 0; i < MODS_MAXOPT; i++) {

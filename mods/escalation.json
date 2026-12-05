@@ -28,6 +28,12 @@
       "default": "ctrl+wheel"
     }
   },
+  "rules": {
+    "proportional_repair": true,
+    "share_guard": true,
+    "air_wrecks_fall": false,
+    "offmap_air_margin": 0
+  },
   "show": {
     "by": "By Wotan and the Escalation team",
     "site": "https://taesc.tauniverse.com/",
