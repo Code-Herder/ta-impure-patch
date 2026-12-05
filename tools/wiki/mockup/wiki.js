@@ -1,6 +1,6 @@
 /* wiki.js -- the in-game wiki's mockup: the game frame and Impure's top bar, the wiki window with its tree, demo list and
-   entry, and the stage, where stage.js draws what sim.js's view() says. The content is art/wiki/ (tree.json,
-   entries/<id>.json) and the behaviour is sim.js's; this file lays out, draws and forwards input. research/notes/ingame-wiki.md is the
+   entry, and the stage, where stage.js draws what the simulation's view() says. The content is art/wiki/ (tree.json,
+   entries/<id>.json) and the behaviour is the simulation host's (simhost.js); this file lays out, draws and forwards input. research/notes/ingame-wiki.md is the
    specification the game copies. An entry with "frame": "game" plays its demos through replay.js on the whole game
    frame (frame.js), with the replay HUD (tools/hudart/mockup/hud.js) on it. */
 (async () => {
@@ -25,7 +25,8 @@ const SIDEBARS = ['mod', 'fixture', 'tall', 'off'];
    theatre layout forced on whichever entry is open, for viewing it before an entry declares "frame": "game"; about: the
    theatre's About panel */
 const S = { res: '1920x1080', size: LAY.window.share, mode: 'sp', mod: 'stock', side: null, iface: 1, skin: 'kit', sidebar: 'mod', rewind: true,
-  open: false, entry: null, demo: 0, try: false, playing: true, speed: 1, fold: new Set(), theatre: false, about: false };
+  open: false, entry: null, demo: 0, try: false, playing: true, speed: 1, fold: new Set(), theatre: false, about: false,
+  unit: null, links: false };
 { const q = new URLSearchParams(location.search);
   if (RES.includes(q.get('res'))) S.res = q.get('res');
   if (q.get('size')) S.size = clamp(Math.round(+q.get('size')) || LAY.window.share, 50, 100);
@@ -38,14 +39,21 @@ const S = { res: '1920x1080', size: LAY.window.share, mode: 'sp', mod: 'stock', 
   if (SIDEBARS.includes(q.get('sidebar'))) S.sidebar = q.get('sidebar');
   S.open = q.has('open'); S.entry = q.get('entry'); S.try = q.has('try');
   S.theatre = q.has('theatre'); S.about = q.has('about');
-  if (q.get('demo')) S.demo = Math.max(0, (+q.get('demo') || 1) - 1); }
+  // the tech tree entry's unit picked (its panel open) and its All links switch
+  if (/^[a-z0-9_]+$/i.test(q.get('unit') || '')) S.unit = q.get('unit').toLowerCase();
+  S.links = q.has('links');
+  if (q.get('demo')) S.demo = Math.max(0, (+q.get('demo') || 1) - 1);
+  if (/^[-0-9.,e]+$/i.test(q.get('ucam') || '')) S.ucam = q.get('ucam'); }
 function syncURL() {
   const q = new URLSearchParams({ res: S.res, size: S.size, mode: S.mode, mod: S.mod });
   if (S.side) q.set('side', S.side);
   for (const [k, v] of Object.entries({ iface: S.iface, skin: S.skin, sidebar: S.sidebar, rewind: +S.rewind })) q.set(k, v);
   if (S.theatre) q.set('theatre', '');
   if (S.open) { q.set('open', ''); if (S.entry) { q.set('entry', S.entry); q.set('demo', S.demo + 1); } if (S.try) q.set('try', '');
-    if (theatre() && S.about) q.set('about', ''); }
+    if (theatre() && S.about) q.set('about', '');
+    if (techEntry() && S.unit) q.set('unit', S.unit);
+    if (techEntry() && S.unit && S.ucam) q.set('ucam', S.ucam);   // the check's camera (unitview.js), kept
+    if (techEntry() && S.links) q.set('links', ''); }
   if (window.WikiGfx) WikiGfx.url(q);
   history.replaceState(null, '', '?' + q.toString().replace(/=(?=&|$)/g, ''));
 }
@@ -142,7 +150,8 @@ async function loadFixtures() {
 /* a mod's pack, once: a sim started before it arrived restarts on it, and the page's text and side list follow it.
    The layout and the casting are one source: a casting list that is not index-aligned with the layout's
    sides, or one side's casting the sim's bounds refuse, refuses the pack whole, as a refused layout does. The mod's
-   stage packs (gfx.py --stages) are optional: without them a bound demo draws from the entry's own pack */
+   stage packs (gfx.py --stages) are optional: without them a bound demo draws from the entry's own pack. Whatever
+   fails on the way, the load or the checks after it, leaves the pack an error, never 'loading' (settled) */
 function loadPack(mod) {
   if (PACKS[mod] || mod === 'unknown') return;
   PACKS[mod] = 'loading';
@@ -157,7 +166,7 @@ function loadPack(mod) {
     p.stages = await fetch(`gfx/side/${mod}/stage/index.json`).then(r => r.ok ? r.json() : null, () => null)
       .then(j => j && j.entries ? j.entries : {}, () => ({}));
     PACKS[mod] = p;
-  }, x => { PACKS[mod] = { error: x.message }; }).then(() => {
+  }).catch(x => { PACKS[mod] = { error: x && x.message || String(x) }; }).then(() => {
     sideNote();
     if (mod !== S.mod) return;
     sideControl(); renderTree(); renderEntry();
@@ -273,8 +282,8 @@ function render() { renderTree(); renderEntry(); controls(); syncURL(); }
    follows it, the controls join the row (#t-row), and the title, subtitle, badge and text go into About (#about). The
    row carries a badge of its own (#t-badge), as the layout's row does. Leaving the theatre puts every node back in the
    normal page's order. ---- */
-function theatre() { const e = entry(); return !!e && (e.frame === 'game' || S.theatre); }
-/* a text entry (sim.js checkText): a page entry with no demos, laid out with no stage (wiki.css #entry.text) */
+function theatre() { const e = entry(); return !!e && (e.frame === 'game' || e.frame === 'techtree' || S.theatre); }
+/* a text entry (tagpu_wikidata_entry): a page entry with no demos, laid out with no stage (wiki.css #entry.text) */
 const isText = e => !!e && !e.frame && !(Array.isArray(e.demos) && e.demos.length);
 function arrange() {
   const on = theatre(), win = $('#win'), wb = $('#win .wb'), sbox = $('#sbox'), row = $('#t-row');
@@ -290,11 +299,13 @@ function arrange() {
     wb.append(row);
   }
   win.classList.toggle('theatre', on);
+  win.classList.toggle('techtree', techEntry());
   $('#entry').classList.toggle('text', isText(entry()));
   $('#about').hidden = !(on && S.about);
+  techPanel();
   sizeStage();
 }
-$('#c-about').onclick = () => { buttonSound(); S.about = !S.about; arrange(); controls(); syncURL(); };
+$('#c-about').onclick = () => { buttonSound(); S.about = !S.about; if (S.about) S.unit = null; arrange(); controls(); syncURL(); };
 
 /* ---- the window ---- */
 function setOpen(o) {
@@ -335,56 +346,57 @@ $('#demos').onclick = e => { const d = e.target.closest('[data-demo]'); if (d) {
 let sim = null, simErr = null, acc = 0, simLayout = null, simCtx = null;
 let rep = null, repTry = false;
 const frameEntry = () => { const e = entry(); return !!e && e.frame === 'game'; };
-/* THE SOUND (sound.js): the sim's events played after each frame's steps, `heard` of them so far; the root of the stage
-   pack's folder holds the sounds.json the sim takes its source from, as the game's sim takes it from the 3D load that
-   gives the scripts */
+/* THE SOUND (sound.js): the sim's events played after each frame's steps, `heard` of them so far; the sim takes its
+   units' sound categories from the stage pack it takes their scripts from (the host's `packs`), as the game's sim takes
+   them from the 3D load that gives the scripts, and the root of the stage pack's folder holds the sounds.json that
+   names each category's WAVs */
 let heard = 0;
 // the sounds of the pack the stage draws from; with no stage (no entry, or a text entry) the gfx root, which holds none
 const soundRoot = () => { const d = stageDir() || ''; return `gfx/${d.slice(0, d.lastIndexOf('/') + 1)}`; };
 // a press on one of the page's controls: the engine's in-game menu controls say `Options` (tagpu_wiki.c button_sound)
 const buttonSound = () => { if (typeof WikiSound !== 'undefined') WikiSound.named(soundRoot(), 'Options'); };
-/* THE REPLAY'S LIFETIME (replay.js): it owns its simulations and their COB worlds, so it is freed whenever it is
-   dropped -- a new start, a failure -- and nothing keeps it after */
+/* THE SIMULATIONS' LIFETIME: the demo's sim and the replay (replay.js, which owns its simulations) are freed in the
+   host whenever they are dropped -- a new start, a failure -- and nothing keeps them after; a sim the page never
+   freed would hold a slot of the host's table until the table evicted it */
 function dropReplay() { if (rep) rep.free(); rep = null; }
-function fail(x) { simErr = x && x.message || String(x); console.error('wiki sim:', x); sim = null; dropReplay(); }
+function dropSim() { if (sim) sim.free(); sim = null; }
+function fail(x) { simErr = x && x.message || String(x); console.error('wiki sim:', x); dropSim(); dropReplay(); }
 function start() {
-  sim = null; simErr = null; acc = 0; heard = 0; releaseAll(); dropReplay(); frameReset();
+  dropSim(); simErr = null; acc = 0; heard = 0; releaseAll(); dropReplay(); frameReset();
   const e = entry(), d = demo();
   if (!d) return;
-  if (typeof WikiSim === 'undefined') { simErr = 'sim.js is not loaded'; return; }
+  if (typeof WikiSim === 'undefined' || typeof WikiReplay === 'undefined') {
+    simErr = 'no simulation: the wiki plays through tools/wiki/serve.py';
+    return;
+  }
   // a demo the layout refuses (an input inside a build's trip, say) shows why on the stage, as a broken entry does
   simLayout = sideLayout(); simCtx = context();
   const replay = frameEntry();
   repTry = replay && S.try;
   const make = ctx => replay ? (S.try ? WikiReplay.create : WikiReplay.play)(e, d, simLayout, ctx)
     : S.try ? WikiSim.create(e, d, simLayout, ctx) : WikiSim.play(e, d, simLayout, ctx);
-  /* THE UNITS' SCRIPTS run on tools/wiki/serve.py's host, from the gfx pack the stage draws (cob.js). Served any other
-     way, or with no pack built, the page plays without them and says why in the console. */
-  const cob = typeof WikiCob !== 'undefined' ? WikiCob.cobPage(`tools/wiki/mockup/gfx/${stageDir()}`) : null;
-  const snd = cob && typeof WikiSound !== 'undefined' ? WikiSound.source(soundRoot()) : null;
-  const made = r => { if (replay) rep = r; else sim = r; };
-  try { made(make(cob ? { ...simCtx, cob, snd } : simCtx)); }
-  catch (x) {
-    if (!cob || !/COB host/.test(x && x.message)) fail(x);
-    else {
-      console.warn('wiki sim: playing without the units\' scripts:', x.message);
-      try { made(make(simCtx)); } catch (y) { fail(y); }
-    }
-  }
+  /* THE UNITS' SCRIPTS AND SOUNDS are the gfx pack's the stage draws, read by tools/wiki/serve.py's host; with no pack
+     built the units play at rest and silent, as a type the pack does not name does */
+  try {
+    const r = make({ ...simCtx, packs: [`tools/wiki/mockup/gfx/${stageDir()}`] });
+    if (replay) rep = r; else sim = r;
+  } catch (x) { fail(x); }
   // a type whose script the host refused plays at rest, its gates open (tagpu_wikicob.h)
   const shown = sim || (rep && rep.game);
   for (const n of shown ? shown.cobNotes() : []) if (n) console.warn('wiki sim: a script is quarantined:', n);
   controls(); syncURL();
 }
 /* a demo holds its last frame once done. A Try-it sim is never done but by a lock -- its scene holds a unit whose cast
-   the side leaves unbound (sim.js, decision 12) -- and then holds the same way: the frame under the entry's badge, no
+   the side leaves unbound (decision 12) -- and then holds the same way: the frame under the entry's badge, no
    tick and no input, as a demo stopped at a build the mod cannot reach does */
 const held = () => rep ? rep.view().done : !!sim && sim.done;
 function advance(dt) {
   if (!S.open || !(sim || rep) || !S.playing || held()) { acc = 0; return; }
   acc = Math.min(acc + dt * TICK * S.speed, 8);       // a stalled tab catches up a few ticks, not seconds of them
   if (rep) return advanceReplay();
-  while (acc >= 1 && sim && !held()) { try { sim.step(); } catch (x) { fail(x); } acc--; }
+  // the frame's whole ticks in one request (the host's `steps`), which stops at the demo's end as the held test would
+  const n = Math.floor(acc);
+  if (n >= 1) { try { sim.steps(n); } catch (x) { fail(x); } acc -= n; }
 }
 /* THE REPLAY'S PACING, the DLL's rule: a frame runs whole steps while their summed cost() -- never fewer than the game
    ticks each runs -- stays within WikiReplay.FILL, always at least one, and the demo ticks left over are owed to the
@@ -415,6 +427,7 @@ function controls() {
   $('#c-x1').classList.toggle('on', S.speed === 1); $('#c-x2').classList.toggle('on', S.speed === 2);
   $('#c-try').classList.toggle('on', S.try);
   $('#c-about').classList.toggle('on', S.about);
+  $('#c-links').classList.toggle('on', S.links);
 }
 
 /* ---- the stage: a canvas at the resolution's pixels; the map fitted inside it, letterboxed ---- */
@@ -436,7 +449,7 @@ function view() {
   if (!sim) return null;
   try { return sim.view(); } catch (x) { fail(x); return null; }
 }
-// the units' poses for the 3D stage (sim.js `poses`): one request to the COB host after each tick
+// the units' poses for the 3D stage (the drop-in's `poses`), kept beside the view the host answered
 function poses() {
   if (!sim) return null;
   try { return sim.poses(); } catch (x) { fail(x); return null; }
@@ -456,6 +469,7 @@ const CURSORS = WikiStage.loadCursors('gfx/');
 let IMG = null;                       // the last frame's 3D answer, for scripted checks
 function draw() {
   if (rep) return drawReplay();
+  if (techEntry()) return drawTech();
   frameClear();
   const g = stage.getContext('2d'), v = view();
   if (v && typeof WikiSound !== 'undefined') heard = WikiSound.drain(soundRoot(), v, heard, sim && sim.types);
@@ -479,6 +493,206 @@ function draw() {
   return v;
 }
 
+/* ---- the tech tree entry ("frame": "techtree"; research/notes/ingame-wiki.md, *The tech tree entry*): the theatre with
+   the running mod's build tree for the player's side on the stage, drawn by techtree.js from the mod's pack
+   (gfx/side/<mod>/techtree/, gfx.py `tech_pack`). The tree opens fitted -- the whole tree as large as the stage's
+   uncovered width allows -- and stays fitted while the stage or a panel changes its room, until the player drags or
+   zooms. A unit picked (a card, an icon, a chip in its panel) lights the way to it and opens its panel over the bezel's
+   right, where About opens; the two never show together. ---- */
+const techEntry = () => { const e = entry(); return !!e && e.frame === 'techtree'; };
+const TECH = {};                      // mod -> 'loading', the pack's tree.json, or { error }
+const TT = { key: null, M: null, L: null, cam: null, fitted: true, drag: null, view: null, panel: null, pics: {} };
+const techBase = () => `gfx/side/${S.mod}/techtree/`;
+function techData() {
+  const mod = S.mod;
+  if (!(mod in TECH)) {
+    TECH[mod] = 'loading';
+    fetch(techBase() + 'tree.json').then(r => r.ok ? r.json() : Promise.reject(new Error(`gfx/side/${mod}/techtree/tree.json: ${r.status}`)))
+      .then(d => { TECH[mod] = d; techPanel(); }, x => { TECH[mod] = { error: x.message }; });
+  }
+  return TECH[mod];
+}
+// the player's side: the side asked for by name without case, else the first (sideIndex's rule)
+const techSide = d => Math.max(0, d.sides.findIndex(s => S.side && s.name.toLowerCase() === String(S.side).toLowerCase()));
+function techModel() {
+  const d = techData();
+  if (!d || d === 'loading' || d.error) return null;
+  const si = techSide(d), key = `${S.mod}|${si}`;
+  if (TT.key !== key) {
+    TT.key = key; TT.M = WikiTech.model(d, si); TT.L = WikiTech.layout(TT.M); TT.fitted = true; TT.cam = null;
+    if (S.unit && !TT.M.units[S.unit]) S.unit = null;
+  }
+  return TT.M;
+}
+function techReset() { TT.key = null; techPanel(); }
+function techPic(k) {
+  const id = `${S.mod}/${k}`, u = TT.M && TT.M.units[k];
+  if (!(id in TT.pics)) {
+    TT.pics[id] = null;
+    if (u && u.pic) { const im = new Image(); im.onload = () => { TT.pics[id] = im; }; im.src = techBase() + u.pic; }
+  }
+  return TT.pics[id];
+}
+// the canvas pixels a panel covers at the stage's right, which the fit leaves out
+function techCovered() {
+  const p = !$('#unit').hidden ? $('#unit') : !$('#about').hidden ? $('#about') : null;
+  if (!p) return 0;
+  const r = stage.getBoundingClientRect();
+  return r.width ? Math.max(0, r.right - p.getBoundingClientRect().left) * stage.width / r.width : 0;
+}
+const techU = () => G.gh / 720;       // canvas pixels a unit
+function techFit() {
+  TT.cam = WikiTech.fit(TT.L, Math.max(1, stage.width - techCovered()), stage.height, techU());
+  TT.fitted = true;
+}
+// the canvas fonts of the card's text roles, from the replay HUD's styles (art/hud/layout.json) the window's roles name
+let HUDSTYLES = null;
+// the tree's own plain styles (art/hud/layout.json tech_*): the face alone, as the game measures and draws it
+const techFont = role => {
+  const s = HUDSTYLES && HUDSTYLES[`tech_${role}`];
+  return s ? `${s.weight} 1px '${s.font}', sans-serif` : '600 1px sans-serif';
+};
+function drawTech() {
+  frameClear();
+  const g = stage.getContext('2d'), W = stage.width, H = stage.height;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  WikiTech.ground(g, W, H, techU());
+  const d = techData(), M = techModel();
+  const say = t => { g.fillStyle = '#b7b7ae'; g.font = `${(9 * techU()).toFixed(1)}px sans-serif`; g.textAlign = 'center';
+    g.fillText(t, W / 2, H / 2); g.textAlign = 'start'; };
+  if (!M) {
+    say(d && d.error ? 'No tech tree: this mod has no pack (tools/wiki/sidepacks.py writes it from your install)' : 'loading…');
+    $('#t-title').textContent = '';
+    return null;
+  }
+  if (TT.fitted || !TT.cam) techFit();
+  WikiTech.draw(g, M, TT.L, { cam: TT.cam, s: techU(), sel: S.unit, all: S.links, pic: techPic, font: techFont });
+  /* FOR THE CHECK (tools/wiki/treecheck.py), which sees the page's DOM and not its script: the camera drawn, and the
+     pictures still loading (a unit with no picture waits for none) */
+  const wait = Object.entries(TT.pics).filter(([id, im]) => !im && (M.units[id.slice(id.indexOf('/') + 1)] || {}).pic).length;
+  stage.dataset.tech = `${TT.cam.z},${TT.cam.x},${TT.cam.y},${wait}`;
+  const n = M.order.length, nb = M.spine.length, nu = M.order.filter(k => M.units[k].upgrade).length;
+  const t = `${M.side.name} · ${n} units · ${nb} builders and factories${nu ? ` · ${nu} upgrades` : ''}`;
+  if ($('#t-title').textContent !== t) $('#t-title').textContent = t;
+  for (const b of ['#badge', '#t-badge']) if (!$(b).hidden) $(b).hidden = true;
+  return null;
+}
+// a canvas point of the stage from a pointer event, and the tree point under it
+const techPx = e => { const r = stage.getBoundingClientRect(); return [(e.clientX - r.left) * stage.width / r.width, (e.clientY - r.top) * stage.height / r.height]; };
+const techAt = ([px, py]) => [TT.cam.x + px / TT.cam.z, TT.cam.y + py / TT.cam.z];
+// the zoom's range: from the fitted scale (or a fifth of 1:1, the smaller) to four times 1:1
+function techZoom(z, px, py) {
+  const lo = Math.min(WikiTech.fit(TT.L, Math.max(1, stage.width - techCovered()), stage.height, techU()).z, 0.2 * techU());
+  const nz = clamp(z, lo, 4 * techU()), [ux, uy] = techAt([px, py]);
+  TT.cam = { z: nz, x: ux - px / nz, y: uy - py / nz }; TT.fitted = false;
+}
+function techPick(k, centre) {
+  S.unit = k; if (k) S.about = false;
+  if (k && centre && TT.L) {
+    const h = WikiTech.home(TT.M, k), [x, y, w] = TT.L.pos[h], z = Math.max(TT.cam.z, techU());
+    const cw = stage.width - techCovered();
+    TT.cam = { z, x: x + w / 2 - cw / 2 / z, y: y + 20 - stage.height / 2 / z }; TT.fitted = false;
+  }
+  arrange(); controls(); syncURL();
+}
+stage.addEventListener('pointerdown', e => {
+  if (!techEntry() || !TT.cam || e.button !== 0) return;
+  TT.drag = { at: techPx(e), cam: { ...TT.cam }, moved: false }; stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener('pointermove', e => {
+  if (!TT.drag) return;
+  const [px, py] = techPx(e), [ox, oy] = TT.drag.at, k = stage.width / stage.getBoundingClientRect().width;
+  if (!TT.drag.moved && Math.hypot(px - ox, py - oy) < 4 * k) return;
+  TT.drag.moved = true; stage.classList.add('drag');
+  TT.cam = { ...TT.drag.cam, x: TT.drag.cam.x - (px - ox) / TT.drag.cam.z, y: TT.drag.cam.y - (py - oy) / TT.drag.cam.z }; TT.fitted = false;
+});
+stage.addEventListener('pointerup', e => {
+  const d = TT.drag; TT.drag = null; stage.classList.remove('drag');
+  if (!d || d.moved || !techEntry() || !TT.M) return;
+  const [ux, uy] = techAt(techPx(e)), h = WikiTech.hit(TT.M, TT.L, ux, uy);
+  buttonSound(); techPick(h ? h.key : null, false);
+});
+stage.addEventListener('wheel', e => {
+  if (!techEntry() || !TT.cam) return;
+  e.preventDefault();
+  const [px, py] = techPx(e); techZoom(TT.cam.z * Math.exp(-e.deltaY * 0.0015), px, py);
+}, { passive: false });
+$('#c-fit').onclick = () => { buttonSound(); if (TT.L) techFit(); };
+for (const [id, f] of [['#c-zin', 1.25], ['#c-zout', 0.8]])
+  $(id).onclick = () => { buttonSound(); if (TT.cam) techZoom(TT.cam.z * f, (stage.width - techCovered()) / 2, stage.height / 2); };
+$('#c-links').onclick = () => { buttonSound(); S.links = !S.links; controls(); syncURL(); };
+
+/* THE UNIT'S PANEL: its picture, name and description; the model in 3D with the actions its script plays (unitview.js);
+   its figures and weapons; the walk from the commander to it; who builds it; its upgrades; what it builds, by kind. A
+   chip picks its unit and brings its card to the middle. Built again only when the unit, the mod or the side changes. */
+function techPanel() {
+  const el = $('#unit'), M = techEntry() ? techModel() : null, u = M && S.unit ? M.units[S.unit] : null;
+  const key = u ? `${TT.key}|${S.unit}` : null;
+  el.hidden = !u;
+  if (TT.panel === key) return;
+  TT.panel = key;
+  if (TT.view) { TT.view.dispose(); TT.view = null; }
+  // the panel's own children are the kit's painted part and the scrolling column: only the column is written
+  const box = el.querySelector('.scr');
+  if (!u) { box.innerHTML = ''; return; }
+  const pic = k => M.units[k].pic ? techBase() + M.units[k].pic : 'data:,';
+  const chip = k => { const v = M.units[k];
+    return `<span class="chip${v.upgrade ? ' up' : v.upgrades.length ? ' has' : ''}${k === S.unit ? ' sel' : ''}" data-unit="${k}" title="${esc(v.title)} — ${esc(v.description)}">`
+      + `<img src="${pic(k)}" alt=""><span>${esc(v.title)}</span></span>`; };
+  const groups = ks => { const g = {}; for (const k of ks) (g[M.units[k].kind] ||= []).push(k);
+    return WikiTech.KINDS.filter(n => g[n]).map(n => `<h4>${n}</h4><div class="chips">${g[n].map(chip).join('')}</div>`).join(''); };
+  const f = v => v >= 10000 ? `${Math.round(v / 1000)}k` : Math.round(v).toLocaleString('en');
+  const rows = [['Metal', f(u.metal)], ['Energy', f(u.energy)], ['Build time', f(u.buildtime)], ['Health', f(u.health)],
+    u.speed && ['Speed', u.speed.toFixed(2)], ['Sight', u.sight], u.radar && ['Radar', u.radar],
+    u.workertime && ['Build power', f(u.workertime)], u.energymake && ['Energy +', u.energymake.toFixed(1)],
+    u.extracts && ['Extracts', u.extracts.toFixed(4)], u.metalmake && ['Metal +', u.metalmake.toFixed(2)],
+    (u.storage[0] || u.storage[1]) && ['Storage', `${f(u.storage[0])} / ${f(u.storage[1])}`],
+    ['Footprint', u.fp.join(' × ')], ['Tier', u.tier]].filter(Boolean);
+  const flags = [[u.kind, u.upgrade ? ' up' : ''], u.upgradable && ['Upgradable', ' up'], u.cloaked && ['Cloaked', ''],
+    u.canfly && ['Flies', ''], u.water && ['Naval', '']].filter(Boolean);
+  const sec = (t, html) => `<section><h4>${t}</h4>${html}</section>`;
+  /* THE BODY SHOWN: the unit's own model, but for an upgrade the first builder's, which it is built onto -- an
+     upgrade's script hides every piece that has faces (MEASURED 2026-11-16: Escalation's ARMHLT_UPGRADE shows only its
+     empty base after Create, flags 7, 2, 2, 6), and Escalation's abilities (XOMNI, XHACK) have no faces at all */
+  const body = u.upgrade && u.parents.length ? M.units[u.parents[0]] : u;
+  box.innerHTML = `
+    <div class="uh"><img src="${pic(S.unit)}" alt=""><div><span class="ut">${esc(u.title)}</span><span class="us">${esc(u.description)}</span>
+      <div class="flags">${flags.map(([t, c]) => `<span class="flag${c}">${t}</span>`).join('')}</div></div>
+      <button class="ux" data-part="button" data-glyph="i_close i_x" data-close title="Close"><i class="gl">&#10005;</i></button></div>
+    ${body !== u ? `<div class="vnote">An upgrade has no body of its own. Shown is the ${esc(body.title)} that builds it.</div>` : ''}
+    <div class="view"></div><div class="acts"></div>
+    ${sec('Figures', `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`)}
+    ${u.weapons.length ? sec('Weapons', u.weapons.map(w => `<div class="weap"><span>${esc(w.name)}</span><span>${w.range != null ? `range ${w.range} · damage ${w.damage}` : ''}</span></div>`).join('')) : ''}
+    ${sec('How to get it', `<div class="chips">${WikiTech.pathTo(M, S.unit).map(chip).join('<span class="sep">»</span>')}</div>`)}
+    ${u.parents.length ? sec(`Built by (${u.parents.length})`, `<div class="chips">${u.parents.map(chip).join('')}</div>`) : ''}
+    ${u.upgrades.length ? sec(`Upgrades (${u.upgrades.length})`, `<div class="chips">${u.upgrades.map(chip).join('')}</div>`) : ''}
+    ${u.builds.length ? sec(`Builds (${u.builds.length})`, groups(u.builds)) : ''}`;
+  chipCut(box);
+  TT.view = WikiUnitView.mount(el.querySelector('.view'), el.querySelector('.acts'), body, techBase(), `tools/wiki/mockup/${techBase().replace(/\/$/, '')}`);
+}
+/* A CHIP'S LABEL CUT TO ITS WIDTH with three periods, as the game cuts it (the HUD faces have no ellipsis character): the
+   most characters that fit with them. Again once the faces have loaded and the text styles are set, since a label
+   measured in another face or size is cut elsewhere. */
+function chipCut(box) {
+  const rg = document.createRange();
+  for (const s of box.querySelectorAll('.chip span')) {
+    const full = s.dataset.full || (s.dataset.full = s.textContent), ch = s.parentElement, cs = getComputedStyle(ch);
+    const avail = ch.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const width = t => { s.textContent = t; rg.selectNodeContents(s); return rg.getBoundingClientRect().width; };
+    if (width(full) <= avail) continue;
+    let n = full.length - 1;
+    while (n > 0 && width(full.slice(0, n) + '...') > avail) n--;
+    s.textContent = full.slice(0, n) + '...';
+  }
+}
+// every face that finishes loading: `fonts.ready` can resolve before a text has asked for the faces at all
+document.fonts.addEventListener('loadingdone', () => { const b = $('#unit .scr'); if (b) chipCut(b); });
+$('#unit').addEventListener('click', e => {
+  if (e.target.closest('[data-close]')) { buttonSound(); techPick(null, false); return; }
+  const c = e.target.closest('[data-unit]');
+  if (c) { buttonSound(); techPick(c.dataset.unit, true); }
+});
+
 /* ---- the frame: a frame:game entry's replay on the whole game frame (frame.js), its HUD and Leave's question ----
    One frame of the page is, in order: the replay's view; the world shown, copied only while no seek is pending (a
    seek's ticks are never shown: the stage holds the last world drawn) -- a replay's game, a live replay's live
@@ -500,7 +714,8 @@ const hudSnap = v => Math.floor(v + 0.5 + 1 / 64);   // hud.js snapPx: a box's e
 let FR = null, PRESS = null, PTR = null, liveMove = null;
 function frameReset() {
   FR = { gv: null, lside: null, poses: null, tick: 0, gen: -1, quiet: -1, rec: null, hud: null, boxes: [] };
-  PRESS = WikiFrame.Press(); liveMove = null;
+  // frame.js reads the host's constants as it loads, so without serve.py there is no WikiFrame, and no replay to press
+  PRESS = typeof WikiFrame !== 'undefined' ? WikiFrame.Press() : null; liveMove = null;
 }
 frameReset();
 function frameClear() {
@@ -832,27 +1047,34 @@ function paintParts() {
 }
 /* ---- text: the elements of each of the wiki's text roles (uikit.js roleStyles) ---- */
 const ROLE = {
-  window_title: ['#win .wt'], entry_title: ['#e-title'],
-  category: ['#tree .cat'], entry: ['#tree .leaf'], demo: ['#demos li', '#tree [data-demo]', '#t-title'], demo_num: ['#demos li .n'],
-  subtitle: ['#e-sub'], text: ['#text'], caption: ['#caption'],
-  control: ['#ctl button', '#t-row button'], badge: ['#badge', '#t-badge'], keycap: ['.kc'], keys: ['#keys'],
+  window_title: ['#win .wt'], entry_title: ['#e-title', '#unit .ut'],
+  category: ['#tree .cat', '#unit h4'], entry: ['#tree .leaf'], demo: ['#demos li', '#tree [data-demo]', '#t-title'], demo_num: ['#demos li .n'],
+  subtitle: ['#e-sub', '#unit .us'], text: ['#text', '#unit .scr'], chip: ['#unit .chip span'], caption: ['#caption'],
+  control: ['#ctl button', '#t-row button', '#unit button'], badge: ['#badge', '#t-badge'], keycap: ['.kc'], keys: ['#keys'],
 };
 UIKit.layoutVars(frame, LAY);
-fetch('../../../art/hud/layout.json').then(r => r.json()).then(L => UIKit.roleStyles(ROLE, LAY.roles, L.styles)).catch(x => console.error('wiki styles:', x));
+fetch('../../../art/hud/layout.json').then(r => r.json()).then(L => {
+  HUDSTYLES = L.styles; UIKit.roleStyles(ROLE, LAY.roles, L.styles);
+  const b = $('#unit .scr'); if (b) chipCut(b);
+}).catch(x => console.error('wiki styles:', x));
 
-/* ---- the frame loop ---- */
-let last = 0;
+/* ---- the frame loop: the next frame asked for first, so a frame that throws does not end the loop -- the stage's
+   pack is asked for by a drawn frame, and a loop that ended would leave it unasked for good. The first error a frame
+   threw is kept for settled(), which names it ---- */
+let last = 0, frameErr = null;
 function loop(t) {
-  const dt = last ? Math.min(.25, (t - last) / 1000) : 0; last = t;
-  gameTick(dt);
-  if (S.open) {
-    frameDrag();
-    advance(dt);
-    const v = draw(); strip(v);
-    if (held() !== loop.held) { loop.held = held(); controls(); }
-  }
-  paintParts();                       // last, so a keycap or button made this frame shows its part in it
   requestAnimationFrame(loop);
+  try {
+    const dt = last ? Math.min(.25, (t - last) / 1000) : 0; last = t;
+    gameTick(dt);
+    if (S.open) {
+      frameDrag();
+      advance(dt);
+      const v = draw(); strip(v);
+      if (held() !== loop.held) { loop.held = held(); controls(); }
+    }
+    paintParts();                     // last, so a keycap or button made this frame shows its part in it
+  } catch (x) { if (!frameErr) frameErr = x && x.message || String(x); console.error('wiki frame:', x); }
 }
 
 /* ---- the controls strip ---- */
@@ -863,24 +1085,66 @@ $('#mode').value = S.mode; $('#mode').onchange = e => { S.mode = e.target.value;
 $('#rewind').value = +S.rewind; $('#rewind').onchange = e => { S.rewind = e.target.value === '1'; frame.classList.toggle('norewind', !S.rewind); syncURL(); };
 frame.classList.toggle('norewind', !S.rewind);
 $('#skin').value = S.skin; $('#skin').onchange = e => { S.skin = e.target.value; applySkin(); syncURL(); };
-$('#mod').value = S.mod; $('#mod').onchange = e => { S.mod = e.target.value; loadPack(S.mod); sideNote(); sideControl(); renderTree(); renderEntry(); start(); syncURL(); };
+$('#mod').value = S.mod; $('#mod').onchange = e => { S.mod = e.target.value; loadPack(S.mod); techReset(); sideNote(); sideControl(); renderTree(); renderEntry(); start(); syncURL(); };
 $('#sidebar').value = S.sidebar; $('#sidebar').onchange = e => { S.sidebar = e.target.value; sideNote(); sideControl(); renderTree(); renderEntry(); start(); syncURL(); };
-$('#side').onchange = e => { S.side = e.target.value; renderTree(); renderEntry(); start(); syncURL(); };
+$('#side').onchange = e => { S.side = e.target.value; techReset(); renderTree(); renderEntry(); start(); syncURL(); };
 $('#iface').value = S.iface; $('#iface').onchange = e => { S.iface = +e.target.value; renderTree(); renderEntry(); start(); syncURL(); };
 window.addEventListener('resize', layout);
 
 applySkin(); layout(); renderTree(); renderEntry(); controls(); loadPack(S.mod); sideNote(); sideControl();
+// the content's arrival and the demo's start on it, which settled() waits for: done once, or failed with why
+let contentLoaded = false, startErr = null;
 Promise.all([load(), loadFixtures()]).then(() => {
   sideControl();
   if (S.entry && !(S.entry in ENT)) S.entry = null;
   if (S.open && !S.entry && TREE) S.entry = leaves(TREE.tree)[0] || null;
   const d = entry() && entry().demos; if (d && S.demo >= d.length) S.demo = 0;
   setOpen(S.open); start(); render();
-});
+}).catch(x => { startErr = x && x.message || String(x); console.error('wiki:', x); }).finally(() => { contentLoaded = true; });
 requestAnimationFrame(loop);
+
+/* THE PAGE SETTLED, what a scripted picture of it waits for (tools/wiki_regression.py mockup_shot): 'pending: <what>'
+   only while a load the page waits on is in flight -- the content, the skin's kit and its first paint, the mod's
+   sidebar pack, the fonts, and in the game look the stage's pack (gfx.js settled) -- each of which resolves or fails;
+   'ready' once the demo's simulation or replay runs on what arrived; otherwise why it never will. Every state that
+   cannot change by itself -- a demo whose sim failed (fail() leaves no sim and no replay), an entry or a demo that is
+   not there, a kit that did not load, a frame that threw -- answers its reason and never 'pending', so a waiter ends
+   on it. The stage's pack is asked for by the first frame drawn with a view (gfx.js frame), which every animation
+   frame draws while the sim or the replay runs. */
+function settled() {
+  if (!contentLoaded) return 'pending: the tree, its entries and the sidebar fixtures';
+  if (startErr) return `the page did not start the demo: ${startErr}`;
+  if (frameErr) return `a frame threw: ${frameErr}`;
+  if (treeErr) return `the tree did not load: ${treeErr}`;
+  if (S.entry && ENT[S.entry] && ENT[S.entry].error) return ENT[S.entry].error;
+  if (!demo()) return `no demo ${S.demo + 1} in entry ${S.entry}`;
+  // first, as the pack's arrival starts the demo again on its layout (loadPack)
+  if (S.sidebar === 'mod' && PACKS[S.mod] === 'loading') return `pending: the ${S.mod} sidebar pack`;
+  if (simErr) return `the demo failed: ${simErr}`;
+  if (!(sim || rep)) return 'the demo has no simulation and no replay';
+  if (S.skin !== 'whitebox') {
+    const K = KITS[S.skin];
+    if (K && K.error) return `the ${S.skin} kit did not load: ${K.error}`;
+    if (!K || K.loading) return `pending: the ${S.skin} kit`;
+    if (!$('#win canvas.skin')) return `pending: the ${S.skin} kit's first paint`;
+  }
+  if (document.fonts.status !== 'loaded') return 'pending: the fonts';
+  if (gameLook()) {
+    if (!window.WikiGfx) return 'gfx.js is not loaded';
+    const g = WikiGfx.settled(stageId());
+    return g === 'pending' ? `pending: the stage ${stageId()} in the game's graphics (${WikiGfx.state()})` : g;
+  }
+  return 'ready';
+}
 // the page's state, its running simulation and the sidebar layout it runs on, for scripted checks of the mockup
 // and a frame:game entry's replay, its frame record, and the frame as drawn: its corner and the stage HUD's unit in canvas
 // pixels, its size in game pixels, Leave's question's rects, the viewer's cursor and the emblems' boxes, in canvas pixels
 window.WikiPage = { state: S, sim: () => sim, replay: () => rep, frame: () => FR && FR.rec, frameDrawn: () => FR && FR.hud,
-  stageId, image: () => IMG, layout: () => simLayout, context: () => simCtx };
-})();
+  stageId, image: () => IMG, layout: () => simLayout, context: () => simCtx, settled, tech: () => TT.M,
+  techSide: () => { const d = techData(); return d && d.sides ? techSide(d) : 0; } };
+})().catch(x => {
+  // the page's own start failed (layout.json, say): settled() will never be there to ask, so the failure is kept for a
+  // scripted check to read instead of waiting on it
+  window.WikiPageFailed = x && x.message || String(x);
+  console.error('wiki:', x);
+});

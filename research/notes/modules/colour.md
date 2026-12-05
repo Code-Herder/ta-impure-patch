@@ -66,8 +66,9 @@ supersample box filter's average at an edge) takes the line between their output
 premultiplied, so the curve is applied to the un-premultiplied colour and the coverage put back;
 a texel with no coverage is additive light (the effects' flashes) and takes the curve as it is.
 
-- **One curve per slot, for the target's own reason**: the composite of frame N samples slot N's
-  curve while frame N+1 may be writing one. Slot `i`'s is rewritten only in slot `i`'s `prepare`,
+- **One curve per slot, because the CPU writes it** (the world target itself is one image, which
+  only the GPU writes): the composite of frame N samples slot N's curve while frame N+1 may be
+  writing one. Slot `i`'s is rewritten only in slot `i`'s `prepare`,
   behind the seam's fence wait on that slot and a write-after-read barrier, and only when the
   factor it holds is not this frame's — a Gamma change reaches the screen on the frame that
   carries it, and a steady factor costs nothing.
@@ -159,7 +160,7 @@ as they are, looked up in the same table by every reader:
 
 | atlas | base | built by | alpha |
 |---|---|---|---|
-| terrain | R8, a 2D array of `atlasW × atlasPageH` layers: 34 × `cols` wide, `cols` = min(256, the device's 2D limit / 34), each layer a page of at most ⌊limit / 34⌋ rows of 34, as many layers as ⌈tiles / `cols`⌉ rows need — one layer on a device of 8704 or more (8704 × 680 on Two Continents, 8704 × 8670 on 6P Wild Hunt, at most 8704 × 8704), 5 at most at Vulkan's floor ([terrain-depth](../terrain-depth.html) §7.1) | `tagpu_vk_terr.c`, the tile atlas copied as it is, a page into each layer (`tagpu_vk_stage_copy_layer`); the fragment stage's `taBase` reads index → `uPal`, the base chain index → table form 2 | none: the colour is the table's entry, alpha 255 (a tile has no hole) |
+| terrain | R8, a 2D array of `atlasW × atlasPageH` layers: 34 × `cols` wide, `cols` = min(256, the device's 2D limit / 34), each layer a page of at most ⌊limit / 34⌋ rows of 34, as many layers as ⌈tiles / `cols`⌉ rows need — one layer on a device of 8704 or more (8704 × 680 on Two Continents, 8704 × 8670 on 6P Wild Hunt, at most 8704 × 8704), 5 at most at Vulkan's floor ([terrain-depth](../terrain-depth.html) §7.1) | `tagpu_vk_terr.c`, the tile atlas copied as it is, a band of 16 atlas rows a frame into its pages (`tagpu_vk_stage_copy_rows`); the fragment stage's `taBase` reads index → `uPal`, the base chain index → table form 2 | none: the colour is the table's entry, alpha 255 (a tile has no hole) |
 | features | RGBA8 2048² | `tagpu_vk_feat.c` `base_upload` | 0 at the frame's key, else 255 |
 | effects | RGBA8 2048² | `tagpu_vk_fx.c` `base_upload` | 0 at the key, else the flash level (below) |
 | units | RGBA8 2048² | `tagpu_vk_unit.c` `base_upload` | 0 at the key, else 255 |
@@ -321,9 +322,9 @@ chain are asked of the restorer's memory rule ([restorer](restorer.html) §2.103
 are made; the per-tile atlas the terrain falls back to, the base's size × 4, is not asked, only
 refused by the device or not. The small per-slot images removed at 2d come
 to about 10 KiB a slot. The unit pass's transient staging no longer reserves up to 4 MiB a frame
-for an R8 upload. Its fragment-stage uniform block is 256 bytes, down from 272 now that `uLit`
-is gone. At the reference device's 64-byte alignment that is 1 536 bytes a unit instead of
-1 728, so the design point's blocks come to 23.0 MB a frame slot (§2.86).
+for an R8 upload. A unit's uniforms are one 112-byte block, 128 bytes at the reference device's
+64-byte alignment, so the design point's blocks come to 1.9 MB a frame slot
+([units](units.html), *A unit's block, and the frame's*).
 
 **The staging: host-visible memory, bounded by a constant** (`tagpu_vk_stage.c`, the header
 carries the argument). Every upload into a shared image — the base atlases of the feature, effect
@@ -333,14 +334,17 @@ and unit passes, the terrain's base atlas and height grid — goes through it.
   unit atlas's used rows × 2048 × 4, up to 16 MiB. The terrain's was its whole atlas, then
   RGBA8: 2176 × 5338 × 4 = 46 461 952 bytes on Town & Country, plus the height grid, all in one
   mapping. A refused allocation took the pass down for the session. (The terrain's base is R8
-  now, at most 8704 × 8704 = 75.8 MB on one layer, and goes in bands, a layer at a time.)
+  now, at most 8704 × 8704 = 75.8 MB, and is never whole in RAM: it streams in bands of 16 atlas
+  rows, one a frame, each staged here — [terrain-depth](../terrain-depth.html) §7.1.)
 - **Now each slot keeps one `TAGPU_VKSTAGE` of at most `TAGPU_VK_STAGE_CAP`, 2 MiB**, made on a
   frame that uploads and given back on the slot's next frame with nothing to send. 2 MiB is the
   atlases' allowance, 1 024 tiles of RGBA8 (below), and `tagpu_vk_stage.c` asserts that the two
   agree. **The address-space bound** is a constant whatever the atlas: one buffer per slot per
   pass, and only on a frame that sends. The four world passes map at most **24 MiB** at the three
   frame slots the swapchain gives on the reference setup, and **64 MiB** at the `TAGPU_VK_SLOTS`
-  ceiling of eight.
+  ceiling of eight. The unit pass has a second one a slot for its vertex streams, and one band
+  buffer for the pass of at most 16 MiB, held only while a frame's bands are waited on
+  ([units](units.html), *Vertex streams*).
     - **In play an upload is in the frame's own command buffer, or it is not made.** The tiles an
       atlas painted since the device's copy go as one copy when they fit what the slot mapped
       (`tagpu_vk_stage_expand_rects`). The atlas's allowance is what makes them fit. When they do

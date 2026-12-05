@@ -50,7 +50,6 @@
 #include "tagpu_terrown.h"
 #include "tagpu_zoom.h"
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
-#include "tagpu_owndraw.h"
 #include "tagpu_opt.h"
 #include "tagpu_terr.h"
 #include "tagpu_detour.h"
@@ -58,6 +57,9 @@
 #include "tagpu_fogwide.h"
 #include "tagpu_packet_pub.h"
 #include "tagpu_log.h"
+#include "tagpu_tilespool.h"
+#include "tagpu_patches.h"   /* tagpu_patches_terrain_window_armed */
+#include "config.h"          /* g_config.gdi: the renderer chosen at attach */
 
 #define TERRAIN_VA   0x00483FA0u   /* stdcall(ctx), ret 4  */
 #define FOG_VA       0x004848E0u   /* stdcall(ctx), ret 4  */
@@ -271,28 +273,14 @@ void tagpu_terrown_set_skip(int on)
 {
     /* A LANE BEING REBUILT STILL OWNS THE GROUND. The camera's range past the map's edge holds only
        while this skip does (tagpu_zoom.c, "the camera's range"), and the frames in the gap reach no
-       screen, so the engine's terrain would be drawn for nobody and the eye moved for everybody.
-       `tagpu_zoom_render_gone` ends the hold on the road to GDI, before the overlay comes here. */
+       screen, so the engine's terrain would be drawn for nobody and the eye moved for everybody. */
     if (!on && tagpu_zoom_live_held()) return;
     unsigned char v = (unsigned char)(on && g_installed);
     if (v != g_terrown_skip) {
-        /* THE STRUCTURE-SHADOW GATE GOES UP BEFORE THE SKIP, AND DOWN AFTER IT.
-           Once the skip is visible the GAME thread key-fills the viewport, and
-           from that moment anything the engine blits into its own surface --
-           its cached slant shadow above all -- reaches the screen as opaque
-           teal through the composite's inversion. Raising the gate first is an
-           ordering (x86 does not reorder these two stores, and the game
-           thread's unit blits come after its own terrain blit), so no draw can
-           key-fill under a lowered gate. Lowering it after the skip is the
-           benign direction: one frame of a missing shadow rather than one of
-           teal. (The unit pass publishing `tagpu_terrown_filled()` a frame
-           later instead gives up to two teal frames on every acquisition.) */
-        if (v) tagpu_owndraw_set_structshadow_terr(1);
         /* the engine's surface still holds a real terrain blit at this instant;
            the composite must not invert until a filled frame has gone through */
         g_filled = 0;
         g_terrown_skip = v;
-        if (!v) tagpu_owndraw_set_structshadow_terr(0);
         flog(v ? "terrown: engine terrain + fog overlay SKIPPED (ours live)"
                : "terrown: engine terrain + fog overlay restored");
     }
@@ -329,4 +317,251 @@ void tagpu_terrown_flush(unsigned int frame_counter)
                   (unsigned)g_terrown_skip, g_filled);
         flog(b);
     }
+}
+
+/* ---- THE TILE SPOOL: the engine holds no tile pixels on Vulkan --------------
+
+   LoadTNTFile 0x429660(path), stdcall `ret 4`, one caller (0x483633 in LoadMap 0x483610, on the
+   LOADER thread), reads the whole .tnt into one MEM_Alloc block (0x42969E, tagged with the path)
+   in ten sequential reads 0x4BB7C0 of size/10, writing the loading byte main+0x38D70 = 9, 18,
+   ..., 90 after each (0x4296C5), then one of the remainder (0x4296DB), and returns it; LoadMap frees it at 0x483BA6 [DISASSEMBLED]. LoadMap
+   then allocates the tile set, count * 1024 + 8 (0x483B5A/0x483B63), and copies every tile into
+   it (0x483B9C/0x483BA4) -- a map's tiles, up to 64 MB, held twice during the load and once
+   for the level, in a 2 GB process whose own draw of them reaches no screen on this backend.
+
+   ON A VULKAN LAUNCH tnt_load replaces it, on the same thread through the same file layer: the
+   file is read sequentially as stock reads it, but its tile range [+0x14, +0x14 + count*1024)
+   goes into a tile spool (tagpu_tilespool.h) instead of the block, and the block holds the rest
+   of the file with its header rewritten to match -- every section offset past the tiles moved
+   down by their size, and the count +0x18 set to 0. LoadMap then makes a tile set of no tiles
+   (an 8-byte block, count 0) and copies nothing, and the terrain pass reads the spool
+   (tagpu_terr.c).
+
+   EVERY SECTION LOADMAP READS IS IN THE BLOCK [the reads, DISASSEMBLED, 0x48363A..0x483784]:
+   the offsets are +0x0C (mapdata, (pxW/32)*(pxH/32)*2 bytes), +0x10 (mapattr, W*H*4 bytes in v2
+   0x2000 and *8 in v1 0x1020), +0x20 (the feature names, +0x1C records of 0x84 bytes, 0x421F20)
+   and the minimap, v2 +0x28 / v1 +0x38 ({u32 w, u32 h, w*h pixels}); W and H are +0x04/+0x08
+   in 16-px cells. Each must lie inside the file and outside the tile range, and the minimap's
+   picture flag (bit 0 of v2 +0x2C / v1 +0x3C) must be set; anything else is handed to the stock
+   function, which reads the file again and leaves the tiles in the engine.
+
+   WHO READS A SET OF NO TILES, and why each is safe [DISASSEMBLED]:
+   - the stock terrain body 0x483FA0, reached only through the 0x484057 stub, which never hands
+     a set of no tiles to it (tagpu_patches.c, terrain_window_on_map) -- so the spool is armed
+     only when that stub is (tagpu_patches_terrain_window_armed, decided at attach);
+   - the minimap build 0x466780, which reads tiles only when main+0x1426B, the map's picture,
+     is NULL (0x46684F..0x466857). With the flag set, LoadMap stores 0x4B8DA0's result there
+     (0x483900) and passes it to 0x4B8A80, whose first act is to read it (0x4B8A8B): the level
+     either has a picture or faults before the minimap build runs. Only the teardown 0x483DD0
+     writes it otherwise (0x483E0B);
+   - our own readers, which take the pixels from the spool (tagpu_terr.c).
+
+   A FALLBACK PUBLISHES NO SPOOL, so the spool the terrain pass sees is this map's or none:
+   tnt_load publishes on every call, NULL when the map's tiles stay the engine's. A fallback
+   after some tiles were read has moved the loading bar, and the stock function starts it again
+   from 9: the bar steps back once, here and on the peers the load-progress packet tells. */
+
+#define LOADTNT_VA    0x00429660u      /* stdcall(path), ret 4 */
+#define TNT_HDR       0x40u            /* v1's header ends at +0x40, v2's at +0x30 */
+#define TNT_CHUNK     1024             /* tiles a read: 1 MB, one view of the spool */
+#define OFF_LOADBYTE  0x38D70
+static const unsigned char LOADTNT_STOLEN[8] = {
+    0x51, 0x53, 0x55, 0x56,             /* push ecx; push ebx; push ebp; push esi */
+    0x8B, 0x74, 0x24, 0x14,             /* mov esi,[esp+0x14]                     */
+};
+/* THE READERS THE BLOCK IS SHAPED FOR. What tnt_load hands back is safe only for the code that
+   reads it as retail 3.1 does: LoadMap's call and header reads (0x483633..0x483784), its tile-set
+   build (0x483B5A..0x483BA6, after the map-feature join tagpu_packet_pub.c lands at 0x483B53),
+   and the minimap build's early-out on the picture (0x46684F..0x466859), which is what keeps it
+   off the set's missing pixels. An image that differs in any of them -- a patched exe, a mod's
+   own image -- keeps its tiles in the engine. Each range's FNV-1a over the pristine exe's bytes,
+   DISASSEMBLED and hashed 2026-12-03. */
+static const struct { unsigned va, len, fnv; } TNT_READERS[] = {
+    { 0x00483633u, 0x151u, 0x629F80DAu },
+    { 0x00483B5Au, 0x04Cu, 0x98CE7A72u },
+    { 0x0046684Fu, 0x00Au, 0xADF62CEAu },
+};
+static unsigned fnv1a(const unsigned char* p, unsigned n)
+{
+    unsigned h = 0x811C9DC5u;
+    while (n--) h = (h ^ *p++) * 0x01000193u;
+    return h;
+}
+typedef void* (__stdcall *tnt_load_fn)(const char*);
+/* the file layer as 0x429660 calls it (stdcall; tagpu_resource.c names the `ret` sizes) */
+typedef void* (__stdcall *eng_open_fn)(const char*);          /* 0x4BB5B0: handle or NULL */
+typedef int   (__stdcall *eng_length_fn)(void*);              /* 0x4BBD00 */
+typedef int   (__stdcall *eng_read_fn)(void*, void*, int);    /* 0x4BB7C0: bytes read */
+typedef int   (__stdcall *eng_close_fn)(void*);               /* 0x4BB5D0 */
+typedef void* (__cdecl *eng_alloc_fn)(const char*, unsigned); /* 0x4D83B0 MEM_Alloc */
+typedef void  (__cdecl *eng_free_fn)(void*);                  /* 0x4D85A0 MEM_Free */
+#define ENG_OPEN   ((eng_open_fn)(size_t)0x004BB5B0u)
+#define ENG_LENGTH ((eng_length_fn)(size_t)0x004BBD00u)
+#define ENG_READ   ((eng_read_fn)(size_t)0x004BB7C0u)
+#define ENG_CLOSE  ((eng_close_fn)(size_t)0x004BB5D0u)
+#define ENG_ALLOC  ((eng_alloc_fn)(size_t)0x004D83B0u)
+#define ENG_FREE   ((eng_free_fn)(size_t)0x004D85A0u)
+
+/* the stolen prologue, then 0x429668: the stock function. Written once at attach. */
+static tnt_load_fn s_tntStock;
+
+/* [off, off + len) inside [0, size) and outside the tiles [g0, g1) */
+static int tnt_section_ok(unsigned long long off, unsigned long long len,
+                          unsigned long long size, unsigned long long g0, unsigned long long g1)
+{
+    if (off > size || len > size - off) return 0;
+    return off + len <= g0 || off >= g1;
+}
+
+/* the loading bar, as 0x4296C5 writes it: 9 after the first read, 90 after the last */
+static void tnt_progress(int done, int total)
+{
+    char* ta = *(char**)(size_t)TA_MAINPP;
+    if (ptr_ok(ta) && total > 0)
+        *(unsigned char*)(ta + OFF_LOADBYTE) = (unsigned char)(9 + (81 * done) / total);
+}
+
+/* The rest of the file after `h`'s header, read into `buf` and the spool as the header says.
+   1 when every read returned what it asked for and the minimap lies where the header says. */
+static int tnt_fill(void* h, unsigned char* buf, TAGPU_TILESPOOL* spool, const unsigned* hdr,
+                    unsigned size, unsigned mmIdx)
+{
+    const unsigned gfx = hdr[5], count = hdr[6], tiles = count * 1024u;
+    const unsigned rest = size - gfx - tiles;
+    unsigned mm, w, hh;
+    int t;
+    if (gfx > TNT_HDR && ENG_READ(h, buf + TNT_HDR, (int)(gfx - TNT_HDR)) != (int)(gfx - TNT_HDR))
+        return 0;
+    for (t = 0; t < (int)count; t += TNT_CHUNK) {
+        const int n = (int)count - t < TNT_CHUNK ? (int)count - t : TNT_CHUNK;
+        void* view;
+        unsigned char* p = tagpu_tilespool_map_write(spool, t, n, &view);
+        int got;
+        if (!p) return 0;
+        got = ENG_READ(h, p, n * 1024);
+        tagpu_tilespool_unmap(view);
+        if (got != n * 1024) return 0;
+        tnt_progress(t + n, (int)count);
+    }
+    if (rest && ENG_READ(h, buf + gfx, (int)rest) != (int)rest) return 0;
+    /* the minimap's size is in the file: its offset was checked against the tiles with the 8
+       bytes of its header, and now its pixels are */
+    mm = hdr[mmIdx] >= gfx + tiles ? hdr[mmIdx] - tiles : hdr[mmIdx];
+    memcpy(&w, buf + mm, 4);
+    memcpy(&hh, buf + mm + 4, 4);
+    if (w > 0x10000u || hh > 0x10000u) return 0;
+    return tnt_section_ok(hdr[mmIdx], 8ull + (unsigned long long)w * hh, size, gfx,
+                          (unsigned long long)gfx + tiles);
+}
+
+/* LOADER THREAD, in place of 0x429660: see THE TILE SPOOL above. */
+static void* __stdcall tnt_load(const char* path)
+{
+    unsigned hdr[TNT_HDR / 4];
+    unsigned size, gfx, count, tiles, mmIdx, flags, i;
+    unsigned long long g1, W, H;
+    unsigned char* buf = NULL;
+    TAGPU_TILESPOOL* spool = NULL;
+    void* h = ENG_OPEN(path);
+    char b[224];
+
+    if (!h) goto stock;                 /* the stock function reports the missing file */
+    {
+        const int len = ENG_LENGTH(h);
+        size = len > 0 ? (unsigned)len : 0u;
+    }
+    if (size < TNT_HDR || ENG_READ(h, hdr, (int)TNT_HDR) != (int)TNT_HDR) goto stock;
+    if (hdr[0] == 0x2000u)      { mmIdx = 0x28 / 4; flags = hdr[0x2C / 4]; }
+    else if (hdr[0] == 0x1020u) { mmIdx = 0x38 / 4; flags = hdr[0x3C / 4]; }
+    else goto stock;
+    W = hdr[1]; H = hdr[2]; gfx = hdr[5]; count = hdr[6];
+    if (!(flags & 1u) || W == 0 || H == 0 || W > 0x10000u || H > 0x10000u) goto stock;
+    if (count < 1 || count > TAGPU_TILESPOOL_MAX || gfx < TNT_HDR) goto stock;
+    tiles = count * 1024u;
+    g1 = (unsigned long long)gfx + tiles;
+    if (g1 > size) goto stock;
+    if (!tnt_section_ok(hdr[3], (W * 16 / 32) * (H * 16 / 32) * 2, size, gfx, g1) ||
+        !tnt_section_ok(hdr[4], W * H * (hdr[0] == 0x2000u ? 4u : 8u), size, gfx, g1) ||
+        !tnt_section_ok(hdr[8], (unsigned long long)hdr[7] * 0x84u, size, gfx, g1) ||
+        !tnt_section_ok(hdr[mmIdx], 8, size, gfx, g1))
+        goto stock;
+
+    spool = tagpu_tilespool_make((int)count);
+    if (!spool) goto stock;
+    buf = (unsigned char*)ENG_ALLOC(path, size - tiles);
+    if (!buf) goto stock;
+    memcpy(buf, hdr, TNT_HDR);
+    if (!tnt_fill(h, buf, spool, hdr, size, mmIdx)) goto stock;
+    ENG_CLOSE(h);
+
+    /* the block's header, as LoadMap will read it: no tiles, and every offset past them moved
+       down by their size (each was checked to lie before or after them) */
+    {
+        static const unsigned moved[4] = { 0x0C / 4, 0x10 / 4, 0x20 / 4, 0 };
+        unsigned* bh = (unsigned*)buf;
+        for (i = 0; i < 4; i++) {
+            const unsigned k = moved[i] ? moved[i] : mmIdx;
+            if (bh[k] >= g1) bh[k] -= tiles;
+        }
+        bh[6] = 0;
+    }
+    tagpu_tilespool_publish(spool);
+    _snprintf(b, sizeof b, "terrown: %u tiles (%u KB) held outside the process; LoadMap reads "
+                           "%u KB of %s", count, tiles >> 10, (size - tiles) >> 10, path);
+    b[sizeof b - 1] = 0;                /* msvcrt's _snprintf leaves a cut line unterminated */
+    flog(b);
+    return buf;
+
+stock:
+    tagpu_tilespool_publish(NULL);
+    tagpu_tilespool_drop(spool);
+    if (buf) ENG_FREE(buf);
+    if (h) ENG_CLOSE(h);
+    return s_tntStock(path);
+}
+
+void tagpu_terrown_tiles_init(void)
+{
+    unsigned char* tr;
+    int i;
+    if (g_config.gdi) return;
+    if (!tagpu_patches_terrain_window_armed()) {
+        flog("terrown: the map's tiles stay in the engine -- the terrain window bound 0x484057 "
+             "is not installed");
+        return;
+    }
+    if (memcmp((const void*)(size_t)LOADTNT_VA, LOADTNT_STOLEN, sizeof LOADTNT_STOLEN) != 0) {
+        flog("terrown: the map's tiles stay in the engine -- engine bytes differ at 0x429660");
+        return;
+    }
+    for (i = 0; i < (int)(sizeof TNT_READERS / sizeof TNT_READERS[0]); i++) {
+        if (fnv1a((const unsigned char*)(size_t)TNT_READERS[i].va, TNT_READERS[i].len) !=
+            TNT_READERS[i].fnv) {
+            char b[160];
+            _snprintf(b, sizeof b, "terrown: the map's tiles stay in the engine -- engine bytes "
+                      "differ in 0x%06X..0x%06X", TNT_READERS[i].va,
+                      TNT_READERS[i].va + TNT_READERS[i].len);
+            b[sizeof b - 1] = 0;
+            flog(b);
+            return;
+        }
+    }
+    tr = tagpu_detour_stub();
+    if (!tr) {
+        flog("terrown: the map's tiles stay in the engine -- no stub for 0x429660");
+        return;
+    }
+    memcpy(tr, LOADTNT_STOLEN, sizeof LOADTNT_STOLEN);
+    tr[8] = 0xE9;
+    tagpu_detour_rel(tr + 9, LOADTNT_VA + sizeof LOADTNT_STOLEN);
+    s_tntStock = (tnt_load_fn)(void*)tr;
+    if (!tagpu_detour_land(LOADTNT_VA, (const unsigned char*)(size_t)tnt_load,
+                           (int)sizeof LOADTNT_STOLEN)) {
+        tagpu_detour_stub_free(tr);
+        s_tntStock = NULL;
+        flog("terrown: the map's tiles stay in the engine -- 0x429660 could not be written");
+        return;
+    }
+    flog("terrown: LoadTNTFile 0x429660 replaced -- a map's tiles are held outside the process "
+         "(Vulkan)");
 }

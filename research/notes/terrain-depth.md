@@ -715,10 +715,91 @@ one of Vulkan's floor, 4096, holds 120 × 120 = 14,400 and puts it on 5, and 5 i
 takes at the floor (547 rows of 120), under `TAGPU_TERR_MAX_PAGES`' 8. A device under the floor
 is not a conformant Vulkan device and gets no atlas (`terr: a 2D image limit of L is under
 Vulkan's floor of 4096 - no terrain atlas for N tiles`).
-**The CPU atlas is one tall image whatever the device** — the virtual atlas, `cols` wide and every
-row tall — and only the device's copy is paged: the upload sends each page's band of rows into
-its layer (`tagpu_vk_stage_copy_layer`), so the producer, the restore frames and the dump checker
-keep one coordinate system, and a row's page is arithmetic on its `y`. **There is no fallback to
+**The atlas is one tall image in its coordinates whatever the device** — the virtual atlas, `cols`
+wide and every row tall — and only the device's copy is paged, so the producer, the restore frames
+and the dump checker keep one coordinate system, and a row's page is arithmetic on its `y`.
+**The atlas is never whole in RAM: it streams to the device in bands.** A whole copy would be one
+contiguous block of the atlas's size — 75.5 MB for Wild Hunt — after the map's own load, in a
+2 GB process; on a player's TA Zero game that block was refused and the terrain drew black. So
+`ensure_atlas` only lays the atlas out: its columns and pages, a serial (never 0) for every new
+layout, and copies of 16 tiles for the mip chain's oracle (`TAGPU_TERR_SAMPLES`, at the cells
+`c_j = j · cells / 16` the oracle reads back). The Vulkan pass asks for the band it needs next
+(`tagpu_terr_atlas_want(serial, row)`); the producer cuts **16 atlas rows** (`TAGPU_TERR_BAND_ROWS`)
+out of the engine's tile set, guard rings included, into one fixed buffer of
+`16 · 34 · 8704` bytes (4.7 MB, allocated once when the Vulkan lane arms), and publishes it with
+the hand-over; the pass copies it into its pages the same frame (`tagpu_vk_stage_copy_rows`, a band
+that crosses a page boundary being two copies), a band a frame. Both halves run on the render
+thread in one iteration: the cut inside the reclaim fence, on a frame whose gather passed
+`ensure_atlas` for the packet's level; the upload after the fence, from our buffer only. **What
+makes the cut's reads reads of live memory is a bound and a lifetime.** The bound: LoadMap makes
+the set ONE block of `count · 1024 + 8` (`0x483B63`) whose pixels start at `set + 8` (`0x483B80`),
+and `ensure_atlas` refuses, every frame and before its identity test, a set whose second word is
+not `set + 8` or whose count does not fit the block the allocator says it is (`MEM_Size 0x4D8360`
+under the allocator's section, as `0x4D85B0` asks it) — so every tile index under the count
+passed this frame is inside the allocation the live pointer names, even in the instructions
+between LoadMap's store of a new block's pointer (`0x483B68`) and of its count (`0x483B72`). The
+lifetime: the block's free (`0x483E5C`) is inside the level teardown the fence keeps out of the
+pass ([cross-thread engine reads](cross-thread-engine-reads.html) §2, with the fence's residuals).
+An ask is served once: the pass asks again on every frame it reaches its fill, so a pass that
+stops (a refused lane, an early return) stops the cutting. A band of 8704 texels is past the
+staging's 2 MiB, so each fill frame takes the banded path, a few waited submits.
+**The image is sampled by nothing until its last band lands** — the draw, the mip chain and a new
+restore job wait for its `have`, and a restore job still running when a fill starts is sent back
+there — and **any loss of it is a fill from row 0**: a refused pass, a lost device, a new layout or
+level each leave an image with no fill, and the next frame starts one, so there is no reload to
+detect. **A swapchain rebuild keeps it**: the seam waits the device idle before the passes come
+down, and on that wait the terrain pass keeps its base image and its fill
+(`tagpu_vk_terr_down_keep_atlas`) — the image has no part the swapchain sizes — so a resize, and a
+drag's every frame of them, re-sends nothing; a rebuild whose wait failed, or a pass that refused and
+still owes its teardown, gives everything back. The wiki's stage serves the same asks out of its own atlas.
+MEASURED 2026-12-02 on the reference setup (Wine, 6P Wild Hunt under the play defaults): 255 rows in
+16 bands over 17 frames, 542 rows in 34 bands at `maxdim=4096` (5 pages); against the whole-copy
+build the low 2 GB 76.6 MB less mapped and its largest free block 75.7 MB larger; five camera views
+from corner to corner pixel-identical in terrain, one page and five; three window resizes, three
+swapchain rebuilds and no fill; a refused pass one fill; the chain oracle `cpu-differ=0
+gpu-differ=0` after each and after a map change. Native Windows (MEASURED 2026-12-03, the AMD R9
+200 test card, the compat row `tazero-wildhunt` and a window-event run): the same 255 rows in 16
+bands over 17 frames; minimize/restore, deactivation, a windowed toggle, resizes and a drag with
+no fill (that driver rebuilds no swapchain for them, so the kept-atlas path is Wine's evidence
+alone); the lane restarted by an acquire timeout filled again from row 0, and the chain oracle
+read 0 throughout.
+**On Vulkan the engine holds no tile: the bands are cut from the tile spool.** The map file's
+loader `LoadTNTFile 0x429660` is replaced on the loader thread (`tagpu_terrown.c`, *THE TILE
+SPOOL*; [engine/map](engine/map.html), *The map file*): the file is read through the engine's file
+layer in stock's order, its tiles go to a section backed by the paging file
+(`tagpu_tilespool.c`), and LoadMap is handed the rest with a count of 0, so its tile set is 8
+bytes and the file's block 1.2 MB where stock's were 66.6 MB and 67.8 MB on Wild Hunt. The
+section is mapped into the process only as a view of the tiles being read, so the map's tiles
+cost the 2 GB address space nothing between reads. MEASURED 2026-12-03 on the reference setup,
+6P Wild Hunt in the TA Zero setup, 20 s after the atlas filled, two runs each: on Windows the
+game's virtual size is 1,339 MB against 1,402 MB with the engine holding its tiles, and its
+private bytes 899 MB against 962 MB -- the tile set's 63 MB. On Wine the low 2 GB is no measure
+of it: one build's two runs mapped 1,311 MB and 1,803 MB. `ensure_atlas` takes a set of no
+tiles as the spool's map: it lays the atlas out for the spool's own count, copies the oracle's
+16 samples out of it, and holds a reference to it until another layout; `terr_band` reads each
+atlas row's tiles, consecutive in the spool, in one read into a 256 KB row buffer carved from the
+band buffer's allocation, and the restore's tileability is computed a row at a time the same way.
+**What makes every read safe is a bound and a lifetime, both ours.** The bound: every tile index
+read is under the spool's count, and every read is of a view of the spool's own section, checked
+against its size before it is opened. The lifetime: the spool is reference-counted under one SRW
+lock — the loader's publish holds one reference, the render thread's atlas another, and a newer
+publish frees an old spool only when nobody holds it, so a band cut mid-load of the next map reads
+the old one to the end. **The spool is this map's or none, by two orderings**: the replacement
+publishes on every call (NULL when a map's tiles stay the engine's), on the loader thread, before
+LoadMap stores the set's pointer (`0x483B68`), and the render thread reads that pointer before it
+takes the spool; and the level teardown frees the previous set (`0x483E5C`) and clears its pointer
+(`0x483ECA`) inside the reclaim fence, so no pass sees an old set while a new spool stands. The
+residual is the fence's own: a pass past its timeout can pair an old set with the next map's spool
+for one layout ([cross-thread engine reads](cross-thread-engine-reads.html) §2, Hole 1), its reads
+still bounded by the spool it holds. A set of no tiles with no spool draws nothing. The engine also
+reads only the code it was shaped for: the replacement installs only when LoadMap's header reads,
+its tile-set build and the minimap build's early-out hash to their retail bytes. The engine's own readers of a set of no tiles are closed by construction: the stock
+terrain body is reached only through the `0x484057` stub, which draws a set of no tiles itself
+(the replacement is installed only when that stub is, decided at attach), and the minimap build
+`0x466780` reads tiles only for a map without its picture, which the replacement refuses. A map
+it refuses — a version it does not know, a section that overlaps the tiles or leaves the file, no
+minimap picture — loads as stock loads it, and its bands are cut from the engine's set as above.
+GDI launches never install it. **There is no fallback to
 the engine's terrain on Vulkan**: the Vulkan renderer never presents the engine's 8bpp frame, so a
 terrain pass that draws nothing leaves the viewport black (MEASURED 2026-11-14 on the reference
 setup: 6P Wild Hunt with the atlas refused, 88.5 % of the viewport black), which is why every map
@@ -745,9 +826,9 @@ at `0x483B72`, `0x483B80` and `0x483B9C`/`0x483BA4`, and the map free frees it
 (`0x483E5C`) and nulls it (`0x483ECA`), with no other store [DISASSEMBLED]. But the
 next level's `MEM_Alloc` can hand a set of the same count the same address, so pointer
 and count alone would keep the previous level's atlas; the height grid and the
-restorer's keys are keyed on the level for the same reason. Within a level the pointer
-test still tells a rebuild of the same set (a device limit, a mirror asked for late),
-which keeps the restore, from a new set, which drops it. Measured live (before the
+restorer's keys are keyed on the level for the same reason. The pointer and count tests
+stay beside the level for a new set within one; a new set and a new layout of the same
+set (a device limit) each drop the running restore. Measured live (before the
 pitch changed), switching Two Continents → Anteer Strait **in the same process**
 rebuilt it for 7051 tiles.
 

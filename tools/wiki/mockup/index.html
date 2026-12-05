@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>In-game wiki mockup</title>
-<!-- The in-game wiki drawn from art/wiki/ (tree.json, entries/<id>.json) and played by sim.js. Serve the repository root
-     with python3 tools/hudart/serve.py and open /tools/wiki/mockup/. research/notes/ingame-wiki.md is the specification:
+<!-- The in-game wiki drawn from art/wiki/ (tree.json, entries/<id>.json) and played by the DLL's own simulation, which
+     tools/wiki/serve.py runs as a host process (simhost.js). Serve the repository root with python3 tools/wiki/serve.py
+     and open /tools/wiki/mockup/. research/notes/ingame-wiki.md is the specification:
      the game copies this page, so a change to the wiki is made here first. -->
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="../../uikit/uikit.css">
@@ -53,7 +54,7 @@
           <div id="e-sub"></div>
           <div id="badge" hidden data-part="badge"><i></i>Turned off in this mod</div>
           <div class="srow">
-            <div id="sbox" data-part="bezel"><canvas id="stage"></canvas><div id="stagehud" class="hud" hidden></div><canvas id="stagetop"></canvas><div id="about" data-part="panel" hidden></div></div>
+            <div id="sbox" data-part="bezel"><canvas id="stage"></canvas><div id="stagehud" class="hud" hidden></div><canvas id="stagetop"></canvas><div id="about" data-part="panel" hidden></div><div id="unit" data-part="panel" hidden><div class="scr"></div></div></div>
           </div>
           <div id="caption"></div>
           <div id="keys"></div>
@@ -62,6 +63,7 @@
             <button id="c-replay" title="Replay" data-part="button" data-glyph="i_replay"><i class="gl">&#10226;</i></button>
             <span class="sp"><button id="c-x1" data-part="button">1&times;</button><button id="c-x2" data-part="button">2&times;</button></span>
             <button id="c-try" data-part="button"></button>
+            <span class="tt" id="tt-ctl"><button id="c-fit" data-part="button">Fit</button><button id="c-zout" data-part="button">&minus;</button><button id="c-zin" data-part="button">+</button><button id="c-links" data-part="button">All links</button></span>
             <button id="c-about" data-part="button">About</button>
           </div>
           <div class="pnl" id="p-text" data-part="panel"><div id="text" class="scr"></div></div>
@@ -76,7 +78,7 @@
 </div>
 <p class="note">The game frame is the chosen resolution fitted into the browser, its canvases drawn at the resolution's own pixels; every
 length in the window is in units of the frame's height / 720. The window, its tree, the entry and its demos come from <code>art/wiki/</code>;
-what the stage shows comes from <code>sim.js</code>; the kit's parts from <code>art/wiki/kit/</code>, the text styles from the replay
+what the stage shows comes from the simulation host (<code>simhost.js</code>, served by <code>tools/wiki/serve.py</code>); the kit's parts from <code>art/wiki/kit/</code>, the text styles from the replay
 HUD's <code>art/hud/layout.json</code>. URL switches: <code>res=</code>, <code>size=</code>, <code>mode=sp|mp</code>,
 <code>mod=</code>, <code>side=</code> (the side the tutorial plays, by name without case: the sidebar layout's first side when
 it names none of them), <code>iface=1|0</code> (the Interface Type: 1 right-click, the default, or 0 left-click),
@@ -89,10 +91,9 @@ whichever entry is open: the tree, its entry's demos under it, beside the stage;
 <code>entry=</code> before the tree lists it), <code>about</code> (the
 theatre's About panel open), <code>gfx=whitebox|game</code> (the stage in 3D, as the game draws it, from the packs <code>tools/wiki/gfx.py</code>
 resolves from the local install into the gitignored <code>gfx/</code>), <code>ss=</code> (its supersampling, default 2).</p>
-<script src="sim.js"></script>
+<script src="simhost.js"></script>
 <script src="replay.js"></script>
 <script src="pose.js"></script>
-<script src="cob.js"></script>
 <script src="text.js"></script>
 <script src="../../tascene-render.js"></script>
 <script src="scene.js"></script>
@@ -103,6 +104,8 @@ resolves from the local install into the gitignored <code>gfx/</code>), <code>ss
 <script src="stage.js"></script>
 <script src="../../hudart/mockup/hud.js"></script>
 <script src="sound.js"></script>
+<script src="techtree.js"></script>
+<script src="unitview.js"></script>
 <script src="../../uikit/uikit.js"></script>
 <script src="wiki.js"></script>
 </body>

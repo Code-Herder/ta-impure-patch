@@ -498,6 +498,16 @@ static int table_ok(const TAGPU_PACKET* p, unsigned off, unsigned n, unsigned st
     if (n > TAGPU_PK_TABLE_MAX) return 0;        /* a count is a loop bound      */
     return area_ok(p, off, n * stride);
 }
+static int board_coord(int32_t v) { return v >= -TAGPU_PK_PLACE_COORD && v <= TAGPU_PK_PLACE_COORD; }
+/* a board text: `len` glyphs of the engine font's range, then a NUL */
+static int board_text_ok(const char* t, unsigned len)
+{
+    unsigned k;
+    if (len > TAGPU_PK_BD_TEXT || t[len]) return 0;
+    for (k = 0; k < len; k++)
+        if ((unsigned char)t[k] < TAGPU_PK_GLYPH_LO || (unsigned char)t[k] > TAGPU_PK_GLYPH_HI) return 0;
+    return 1;
+}
 /* one unit's or wreck's piece run, inside the PIECES TABLE rather than merely
    inside the record: a run that pointed at the units table would read a unit's
    bytes as a pose */
@@ -572,6 +582,16 @@ static const char* frame_valid(const void* rec)
        it bounds by `utype_n` */
     if (!table_ok(p, p->utype_off, p->utype_n, sizeof(TAGPU_PK_UTYPE))) return "unit type table";
     if (p->utype_n > (unsigned)TAGPU_LIM_TYPES) return "more unit types than the table holds";
+    /* the animated-face table: the bake binary-searches it by state, so the
+       order it rests on is checked here with the extent */
+    if (!table_ok(p, p->anim_off, p->anim_n, sizeof(TAGPU_PK_ANIM))) return "animated face table";
+    if (p->anim_n > TAGPU_PK_MAX_ANIM) return "more animated faces than the table holds";
+    {
+        const TAGPU_PK_ANIM* a = tagpu_pk_anims(p);
+        unsigned i;
+        for (i = 1; i < p->anim_n; i++)
+            if (a[i].state <= a[i - 1].state) return "animated face table out of order";
+    }
     /* the build-orders table (the build ghost). Its consumer walks it with the
        raw pointer and no cap of its own, which is this line's whole point:
        every table a consumer indexes by `n_` alone is checked HERE. */
@@ -699,6 +719,61 @@ static const char* frame_valid(const void* rec)
             }
         }
     }
+    /* ImpAI's overlay: the marker pass walks the count, picks a colour by the kind, the layer and the
+       shade from fixed tables, and projects every point with arithmetic the coordinate bound keeps from
+       overflowing */
+    if (!table_ok(p, p->off_impaihdr, p->n_impaihdr, sizeof(TAGPU_PK_IMPAIHDR))) return "impai header";
+    if (p->n_impaihdr > 1u) return "more than one impai header";
+    if (!table_ok(p, p->off_impai, p->n_impai, sizeof(TAGPU_PK_IMPAI))) return "impai table";
+    if (p->n_impai > TAGPU_PK_MAX_IMPAI) return "more impai items than the table holds";
+    if (p->n_impai && !p->n_impaihdr) return "impai items without their header";
+    if (p->n_impaihdr) {
+        const TAGPU_PK_IMPAIHDR* h = tagpu_pk_impaihdr(p);
+        const TAGPU_PK_IMPAI* it = tagpu_pk_impai(p);
+        unsigned k;
+        if (h->seat >= 10u || h->layer > TAGPU_PK_IL_LAST) return "impai header seat or layer";
+        for (k = 0; k < p->n_impai; k++) {
+            const TAGPU_PK_IMPAI* e = &it[k];
+            if (e->kind > TAGPU_PK_IM_LAST || e->seat >= 10u) return "impai item kind or seat";
+            if (e->x < -TAGPU_PK_PLACE_COORD || e->x > TAGPU_PK_PLACE_COORD ||
+                e->h < -TAGPU_PK_PLACE_COORD || e->h > TAGPU_PK_PLACE_COORD ||
+                e->z < -TAGPU_PK_PLACE_COORD || e->z > TAGPU_PK_PLACE_COORD)
+                return "impai item coordinate";
+            if (e->kind == TAGPU_PK_IM_CELL &&
+                ((e->level & 0x7Fu) < 1u || (e->level & 0x7Fu) > 15u || e->size < 1u ||
+                 e->size > TAGPU_PK_IMPAI_SIDE))
+                return "impai cell shade or side";
+        }
+    }
+    /* the drawing board: the marker pass walks both counts, projects every point with arithmetic
+       the coordinate bound keeps from overflowing, and draws each text glyph by glyph up to its
+       length */
+    if (!table_ok(p, p->off_board, p->n_board, sizeof(TAGPU_PK_BOARD))) return "board header";
+    if (!table_ok(p, p->off_bdseg, p->n_bdseg, sizeof(TAGPU_PK_BDSEG))) return "board segments";
+    if (!table_ok(p, p->off_bdmark, p->n_bdmark, sizeof(TAGPU_PK_BDMARK))) return "board markers";
+    if (p->n_board > 1u || p->n_bdseg > TAGPU_PK_MAX_BDSEG || p->n_bdmark > TAGPU_PK_MAX_BDMARK ||
+        ((p->n_bdseg || p->n_bdmark) && !p->n_board))
+        return "board counts";
+    if (p->n_board) {
+        const TAGPU_PK_BOARD* h = tagpu_pk_board(p);
+        const TAGPU_PK_BDSEG* s = tagpu_pk_bdsegs(p);
+        const TAGPU_PK_BDMARK* m = tagpu_pk_bdmarks(p);
+        unsigned k, c;
+        if (h->flags > 15u || !board_text_ok(h->text, h->len)) return "board header fields";
+        if (h->erase < 0 || h->erase > TAGPU_PK_PLACE_COORD) return "board eraser";
+        for (c = 0; c < 3; c++)
+            if (!board_coord(h->pen[c]) || !board_coord(h->box[c])) return "board pen or box";
+        for (k = 0; k < p->n_bdseg; k++)
+            for (c = 0; c < 3; c++)
+                if (!board_coord(s[k].a[c]) || !board_coord(s[k].b[c])) return "board segment end";
+        for (k = 0; k < p->n_bdmark; k++)
+            if (!board_coord(m[k].x) || !board_coord(m[k].h) || !board_coord(m[k].z) ||
+                (m[k].flags != 0u && m[k].flags != TAGPU_PK_BDM_EDIT &&
+                 m[k].flags != TAGPU_PK_BDM_CURSOR && m[k].flags != TAGPU_PK_BDM_EDGE) ||
+                m[k].ping > TAGPU_PK_BD_PING || (m[k].ping && m[k].flags > TAGPU_PK_BDM_EDIT) ||
+                !board_text_ok(m[k].text, m[k].len))
+                return "board marker";
+    }
     if (p->n_units && p->unit_slots && p->n_units > p->unit_slots) return "more units than slots";
     /* the publisher's own table caps, which the render thread sizes its
        per-frame arrays from -- a count past them is not a packet it wrote */
@@ -736,22 +811,57 @@ static const char* frame_valid(const void* rec)
             if (w[k].base_piece != 0xFFFFu && w[k].base_piece >= w[k].nparts) return "wreck base piece";
         }
     }
-    /* THE FOUR EFFECT TABLES. Each count is bounded by what the
+    /* THE THREE EFFECT TABLES. Each count is bounded by what the
        ENGINE's own array allows — 300 projectile slots, 300 explosion records,
        100 debris slots — so a consumer's loop can never run past the array the
-       publisher walked even if the record were corrupt. The particle table's
-       cap is ours, and its per-layer counts have to add up to it or the
-       consumer's layer walk would read another layer's entries. */
+       publisher walked even if the record were corrupt. */
     if (!table_ok(p, p->off_proj,   p->n_proj,   sizeof(TAGPU_PK_PROJ)))   return "projectiles table";
     if (!table_ok(p, p->off_expl,   p->n_expl,   sizeof(TAGPU_PK_EXPL)))   return "explosions table";
     if (!table_ok(p, p->off_debris, p->n_debris, sizeof(TAGPU_PK_DEBRIS))) return "debris table";
-    if (!table_ok(p, p->off_part,   p->n_part,   sizeof(TAGPU_PK_PART)))   return "particles table";
     if (p->n_proj   > TAGPU_PK_MAX_PROJ)   return "more projectiles than slots";
     if (p->n_expl   > TAGPU_PK_MAX_EXPL)   return "more explosions than records";
     if (p->n_debris > TAGPU_PK_MAX_DEBRIS) return "more debris than slots";
-    if (p->n_part   > TAGPU_PK_MAX_PART)   return "more particles than the cap";
+    /* THE PARTICLE EVENTS: whole records, at most the packet's cap; every value in one is used
+       as data by the shader (tagpu_pevt.h), and what it indexes or divides by is bounded here:
+       the layer, the class, a sprite event's particle count, frame modulus and period (its
+       frame then lies in 0..nseq1-1, which the shader bounds again by the frame table), a
+       wake event's dot count and period (its death walks are data the shader compares), and a
+       smoke event's interval (a divisor), reset, frame cap, sequence and puff count, which bound
+       the shader's frame walk; the wind's rows are whole and at most the ring */
+    if (!table_ok(p, p->off_pevt, p->n_pevt, sizeof(TAGPU_PEVT))) return "particle event table";
+    if (p->n_pevt > TAGPU_PK_MAX_PEVT) return "more particle events than the cap";
+    if (!table_ok(p, p->off_pwind, p->n_pwind, 16u)) return "particle wind table";
+    if (p->n_pwind > TAGPU_PEVT_WIND) return "more wind rows than the ring";
+    {
+        unsigned s;
+        for (s = 0; s < TAGPU_PEVT_NSEQ; s++)
+            if (p->pevt_nframe[s] > TAGPU_PEVT_NFRAME) return "more sprite frames than the table";
+    }
+    {
+        const TAGPU_PEVT* q = tagpu_pk_pevt(p);
+        unsigned k;
+        for (k = 0; k < p->n_pevt; k++) {
+            const unsigned c = TAGPU_PEVT_CLASS(q[k].flags);
+            if (TAGPU_PEVT_LAYER(q[k].flags) >= TAGPU_PK_NLAYER) return "particle event layer";
+            if (c >= TAGPU_PEVT_NCLASS) return "particle event class";
+            if (TAGPU_PEVT_SMOKE(c)) {
+                if (q[k].ival < 1 || q[k].reset < 2 || q[k].ncap > TAGPU_PEVT_SMOKE_NCAP ||
+                    q[k].seqsel < 0 || q[k].seqsel > 1 || q[k].npuff < 1)
+                    return "smoke event fields";
+            } else if (c == TAGPU_PEVT_C_WAKE) {
+                if (q[k].nsub < 0 || q[k].nsub > 2 || q[k].period < 1 ||
+                    q[k].period > TAGPU_PEVT_WAKE_PERIOD)
+                    return "wake event fields";
+            } else if (c != TAGPU_PEVT_C_NANO &&
+                (q[k].nsub < 0 || q[k].nsub > (int)TAGPU_PEVT_NPART || q[k].nseq1 < 1 ||
+                 (c == TAGPU_PEVT_C_FIRE && q[k].period < 1)))
+                return "sprite event fields";
+        }
+    }
     if (p->lht_len && (p->lht_len != TAGPU_PK_LHT_BYTES || !area_ok(p, p->lht_off, p->lht_len)))
         return "lighten table area";
+    if (p->alp_len && (p->alp_len != TAGPU_PK_ALP_BYTES || !area_ok(p, p->alp_off, p->alp_len)))
+        return "blend table area";
     /* THE EFFECTS MODELS. Every index the rasteriser follows out of them is
        bounded here -- a model's vertex run and its shape, a shape's face run,
        a face's index run and every index against its shape's vertex count --
@@ -790,25 +900,6 @@ static const char* frame_valid(const void* rec)
             if (m[k].shape >= p->n_fxshape) return "fx model shape";
             if (m[k].vert > p->n_fxvert || sh[m[k].shape].nvert > p->n_fxvert - m[k].vert)
                 return "fx model vertex run";
-        }
-    }
-    {
-        unsigned k, sum = 0;
-        for (k = 0; k < TAGPU_PK_NLAYER; k++) {
-            if (p->part_n[k] > p->n_part) return "particle layer count";
-            sum += p->part_n[k];
-        }
-        if (sum != p->n_part) return "particle layer counts do not sum";
-    }
-    /* THE PARTICLE TABLE'S TWO INDEX BYTES. `kind` indexes a consumer's
-       six-row class table and `layer` a ten-row one; every index a consumer
-       forms out of this packet is bounded here, these two included. */
-    {
-        const TAGPU_PK_PART* q = tagpu_pk_part(p);
-        unsigned k;
-        for (k = 0; k < p->n_part; k++) {
-            if (q[k].kind >= TAGPU_PK_NPARTKIND) return "particle kind";
-            if (q[k].layer >= TAGPU_PK_NLAYER) return "particle layer";
         }
     }
     /* THE FOG SOURCE. The bound a consumer needs is that every word it can

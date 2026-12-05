@@ -126,7 +126,7 @@ A separate producer/writer-thread control copies and validates 15,000 alternatin
 
 ### Contribution file container
 
-The recorder writes format 28 and the readers take formats 26, 27 and 28, which differ only in the camera sample's zoom minimum and its `REC_POV_CUT` flag ([perspective streams](demo-recorder-perspective-streams.md)); the start message carries `RECMP_START_VERSION` (3), raised for format 28, because the envelopes and public keys stored in recording files keep `RECMP_VERSION` (2) and `recmp_file.py` reads it. A peer on an older build refuses the start: it logs `recmp: start metadata refused: no contributions`, the host's binding fails (`transmit queue full: binding never completed`, or `stopped before binding completed` in a short game) and its recording ends `INCOMPLETE`, so the match has no complete recording while the game plays on. MEASURED 2026-11-05 with this build against the build before the raise, in each role: both games passed tick 2,000 after the refusal, and two peers on one build bound 2/2 with nothing lost. A multiplayer header carries
+The recorder writes format 29 and the readers take formats 26 to 29: 27 lowers the camera sample's zoom minimum, 28 adds its `REC_POV_CUT` flag ([perspective streams](demo-recorder-perspective-streams.md)), and 29 adds the drawing board's `RECMP_MARK` contributions ([board](../modules/board.html)). The start message carries `RECMP_START_VERSION` (4), raised for format 29 (and before it for 28), because the envelopes and public keys stored in recording files keep `RECMP_VERSION` (2) and `recmp_file.py` reads it. A peer on an older build refuses the start: it logs `recmp: start metadata refused: no contributions`, the host's binding fails (`transmit queue full: binding never completed`, or `stopped before binding completed` in a short game) and its recording ends `INCOMPLETE`, so the match has no complete recording while the game plays on. MEASURED 2026-11-05 with this build against the build before the raise, in each role: both games passed tick 2,000 after the refusal, and two peers on one build bound 2/2 with nothing lost. A multiplayer header carries
 no `RT_HOLD`, so its stream holds nothing, and a reader refuses one that does. Without `RT_HOLD`
 the orders frame writes scheme 1, each list against the same list's last image node by node:
 scheme 2's nodes matched by action and issue time cost size on an exact stream. `RT_MULTIPLAYER` carries the copied 112-byte roster in a mode-3 header; both writer and readers refuse a network mode without that roster or a roster in another mode. `RB_CONTRIBUTIONS` carries consecutive 16-byte application metadata plus exact source packets, with no ring padding. Its block timestamps are zero: packet metadata retains application/source clocks, and these blocks are not world seek snapshots. After game hand-over, proof-tail records use phase 3, zero application ordinal and zero application tick. They enter the persisted source ledgers without entering the world copy or extending application cuts.
@@ -166,6 +166,8 @@ The entire copied packet, masks, reconstructed images and distinct slots validat
 The game adapter copies only frozen local type-1/2 human or hosted-AI blocks. A live slot's bounded owner pointer must agree with that actor before following its mover. Birth is read from the existing declared `tagpu_patches.c:s_hitStamp` table, bounded by its own row count; live unknown births refuse capture. A cleared alive bit proves absence even when a never-created slot's raw stamp is `HIT_UNKNOWN`; the absence record then uses birth metadata zero. This does not change, omit or record the raw Impure table, whose complete authority is still outstanding. Accepted packets populate owned caches and the existing isolated contribution channel. No engine field write or byte patch is added.
 
 This carrier covers the unit record and mover. It does not yet carry its COB/model instance, order-owned objects, effects/projectiles, AI planner or complete declared Impure state. It supplies copied authority queries separately from `RecWorld` and engine application. Native file capture retains both namespaces; faithful engine materialization remains unfinished.
+
+**ImpAI's tables in a multiplayer recording.** A recording peer's per-tick capture images every recorded declared table (`SIM_STATE`, none of the engine, TLS, lock, code or guard kinds) whole, as a skirmish's does, so the file carries ImpAI's tables as that peer held them: its own marked seats' rows, and zeros in the rows of seats it does not run. The contributions carry no declared table, so a seat another peer ran with ImpAI has its state in no file but that peer's own, and declared rows keyed by player stay in the recording peer's row coordinates (`tagpu_recmp_player_map` maps player images, not declared rows). A playing and a seek restore the tables from the primary stream, the recording peer's. This is the gap accepted for A4 ([ImpAI decisions](../impai/decisions.html)): the units ImpAI ran replay exactly through their owners' streams; ImpAI's own state cannot be rebuilt for another peer's seats.
 
 ### Semantic application authority
 
@@ -474,13 +476,16 @@ opens returned zero. This is local discovery evidence, not a cross-address test.
 
 ### Native player keys and signed private bindings
 
-The primary session's native CreatePlayer initial data now preserves the
-engine's 21-byte prefix and appends a 280-byte public-key record, for exactly
-301 bytes. This reaches every native human and hosted-AI creation through the
-same wrapper. The branch redirects `0x4CA762` to a stdcall helper and `0x454315`
-to accept exactly 21 or 301 bytes. The original password/version tests and
-HRESULT-to-BOOL conversion remain. Key creation failure forwards the original
-21 bytes and refuses faithful contributions; it does not prevent ordinary play.
+The primary session's native CreatePlayer initial data is the engine's 21-byte
+prefix, its WORD `+0x11` carrying the play revision, with a 280-byte public-key
+record after it: 301 bytes before the fingerprint's tail. This reaches every native human and hosted-AI creation through the
+same wrapper. The fingerprint's tail follows the key (research/notes/modules/mods.md). The branch
+redirects `0x4CA762` to a stdcall helper and `0x454315` to `mp_join_admit`, which takes
+only the key with a tail at this build's play revision (the prefix's WORD `+0x11`, the first
+of the engine's two version tests, made in the stub) and refuses the rest. The original
+password test, the second version test and the HRESULT-to-BOOL conversion remain. Key creation failure sends the 21 bytes
+at the play revision, which a current host refuses by their size as not running Impure and any
+other host by its test of the WORD: every player of a network game contributes, or does not play.
 All five start/player-data redirects share one preflight and installation.
 
 `tagpu_recmp_auth.c` creates one temporary RSA-2048 signing key per process at
@@ -596,6 +601,7 @@ MEASURED 2026-10-06 on the reference setup under Wine, five Impure peers each se
 - The game thread's refusal of a remote packet calls `tagpu_recmp_relinquish` (`tagpu_recorder.c:mp_relinquish`) instead of aborting the channel. It takes nothing more and ends its own recording (`tagpu_recmp_file_end` with `channel_ended` 0). Its sends, seals, final seals and receipts continue, so the other recorders' completeness does not depend on it. A failure of this peer's own production still aborts the channel, since a source that cannot produce must not seal successfully.
 - Consumption is a one-way latch on the channel with three reasons: the consumer relinquished it, the worker found the 256-slot receive queue full, or the game ended with no recording attached (a failed journal detaches itself and counts as none). A full receive queue ends consumption, never the channel. At stop with no recording attached, nothing would read the queue again, and the packets still-playing peers send used to fill it in about 24 ticks and fail the channel.
 - **The ordering** that keeps what was consumed a contiguous prefix of every source: the worker is the receive queue's only producer, tests the latch before every publication, and the latch never clears. Once one packet goes unpublished, no later packet is published. The worker still validates every packet against its source's ledger, and still counts seals and sends receipts: those are this peer's contributions to the other recorders.
+- **A source's liveness.** After each receive pass the worker publishes which remote sources still contribute (`live_mask`, `tagpu_recmp_source_live`): bound, its final prefix not sealed, and the private player its binding names still in the session (`tagpu_recmp_net_present`, cleared for good by that player's `DPSYS_DESTROYPLAYERORGROUP`: a packet of the player's dequeued after the notice does not bring it back). The mask is 0 once the worker has ended. A peer that reaches its level's end seals its final prefix; a peer whose own channel fails closes its session, which destroys its private player [INFERRED: the others receive that destroy; when the failing peer hosts the private session it rests on host migration, which is not verified, and the others may instead lose the session, which fails their channels]. Each source that drops out is logged (`recmp: source ID … no longer contributes: …`). The allies' ribbon reads a source's numbers only while it is live ([share](../modules/share.md)). MEASURED 2026-11-14 for a surrender (both other peers logged the final seal); a channel failing on a peer that stays in the game was not forced.
 - `tagpu_recmp_take` answers `-2` once consumption has ended. `tagpu_recmp_cut` and `tagpu_recmp_file_complete` refuse, and the end-of-game check stops requiring cuts, since no recording takes this channel's cut any more. Seals and receipts still gate this peer's finish.
 - Every refusal names its reason in the log: the worker's refused packet (malformed, unauthorized, out of sequence, a receipt for no final seal), the end of consumption with its reason, the recorder's refused remote packet (`mp_refuse`: the packet's origin, kind, sequence and what refused it), a refused local production at a capture point or at the level's end, the unbound primary IDs, and each lost port race.
 
@@ -1396,7 +1402,11 @@ the unit off the grid (`0x48682D`) before it clears the alive bit (`0x486DCE`).
 compare-dumps --seek` in a multiplayer segment check the slots, the yard bits and
 the marks instead of comparing them, by THE OCCUPANCY RULE (`tarec.occupancy`):
 the stamp's own checks layer by layer, a loser's cell naming the holder that took
-it, every named slot a live unit whose footprint holds the cell, and every set
+it -- or, inside the footprint of a structure whose yard is open, empty or naming
+a unit that took the freed cell unmarked, since an open yard gives nothing back
+(the engine map's *An open yard gives nothing back*; a loosening the owner approved
+on 2026-11-17) -- every named slot a live
+unit whose footprint holds the cell, and every set
 yard bit inside a live structure's footprint (`+0x76`/`+0x78` by `+0x7E`/`+0x80`,
 `+0x110` bit 29); the dump's marks are then taken into the expected world. The
 owner approved the slot and yard-bit check on 2026-10-06 and its contest form, a
@@ -2005,10 +2015,10 @@ Owner decisions, 2026-10-06: 4a, each player's explored map (above); 4b,
 chat played back with its audiences, every message in full-map mode and only
 what a player received in that player's view, with a hide-chat toggle; 4c,
 every player's camera, cursor, clicks and selections recorded and shown as
-overlays, in skirmish recordings too (the human seat). Pings and drawings are
-dropped until Impure has such a feature: stock TA has none [INFERRED: no ping
-or marker message found; TADR's markers are not ported], and a future one
-follows chat's audience rules.
+overlays, in skirmish recordings too (the human seat). Stock TA has no ping or
+drawing [INFERRED: no ping or marker message found]; Impure's drawing board
+([board](../modules/board.html)) contributes its operations as kind 16 below.
+A playback does not show them yet.
 
 4c is its own plan, [demo-recorder-perspective-streams.md](demo-recorder-perspective-streams.md).
 Its skirmish landings 4c-1 to 4c-3 record the human seat in the primary stream
@@ -2021,6 +2031,7 @@ run between two peers ([4c-4 as built](demo-recorder-perspective-streams.md#4c-4
 | 13 | `RECMP_POV` | one `RecPov`, 32 bytes: view, applied zoom, camera centre, cursor | at most every 6 ticks (5 Hz), when it changed and the transmit queue has 64 free slots |
 | 14 | `RECMP_CLICK` | one `RecClick`, 20 bytes | from the click redirects, at the channel's capture tick |
 | 15 | `RECMP_SELECT` | a `RecSel` head and at most 670 `(slot, birth)` entries | the whole selection, BEGIN to END, when it changed other than by a death |
+| 16 | `RECMP_MARK` | the drawing board's operations, `tagpu_boardwire.h`: a version, the sender's seat, then POINT, EDIT, MOVE, DELETE, LINE and ERASE in the sender's numbering of the seats | every frame the player has drawn, at the channel's capture tick; taken at the capture point or, at the head of the queue, between two (format 29) |
 
 Every payload's player byte is 0xFF, since the origin names the actor. A
 selection's slots lie in the actor's roster block. A seal is refused while a

@@ -17,9 +17,10 @@
    clients are the cursor and the minimap. Nothing of the engine's own frame
    is beneath it: `LAY_FS` declares no sampler for TA's surface.
 
-   THE HOOK ALSO HOSTS THE HARNESS. `tagpu_gui_hook.c`'s `before_flip` is the
-   only host of `tagpu_triggers_frame`, so every `tacli` verb in the fork is
-   dispatched from inside it. The golden source -- the engine's own composed
+   THE HOOK ALSO HOSTS THE HARNESS. `tagpu_gui_hook.c`'s `before_flip` hosts
+   `tagpu_triggers_frame`, so every `tacli` verb in the fork is dispatched from
+   inside it -- or, on an undrawn frame of a no-draw test, from the same
+   function's other caller, tagpu_gui_nodraw_frame. The golden source -- the engine's own composed
    frame, captured by `tagpu_surf_capture` on the game thread -- is not this
    module's and is drawn nowhere (tagpu_vk_surf.c).
 
@@ -47,6 +48,10 @@ void tagpu_gui_init(void);                          /* DllMain                */
 void tagpu_gui_flush(unsigned int frame_counter);   /* render thread: the heartbeat line */
 int  tagpu_gui_installed(void);
 unsigned tagpu_gui_flips(void);                     /* the publisher's flip count, game thread */
+/* GAME THREAD, a game frame that is not drawn (tagpu_nodraw.c, NO DRAW): the flip's game-frame
+   work such a frame still needs -- the profiles' match latch and the trigger family, under the
+   flip's own 16 ms gate (tagpu_gui_hook.c, triggers_tick). */
+void tagpu_gui_nodraw_frame(void);
 /* WINDOW PROCEDURE: a WM_MOUSEWHEEL the zoom did not take, lParam in the
    engine's space. It only queues the notch; the game thread scrolls the list
    under its point at the next GUI pump (tagpu_gui_hook.c, "the list wheel"). */
@@ -309,7 +314,10 @@ typedef struct TAGPU_GUISDRAW {
 /* 2 harness quads + 1 cursor + 1 minimap base + 4 view-box edges + the reclaim
    popup's 8 (plate, tongue, three bars, three labels) and its tag = 17. Nearly
    doubled, because a bound wants room and this one is carried BY VALUE. */
-#define TAGPU_GUI_SDRAW_MAX 32
+#define TAGPU_GUI_SDRAW_BOARD 640   /* the drawing board's minimap quads: two a marker
+                                       or pointer record and four a ping, counted where
+                                       they are drawn (tagpu_gui_surf.c)            */
+#define TAGPU_GUI_SDRAW_MAX (32 + TAGPU_GUI_SDRAW_BOARD)
 
 typedef struct TAGPU_GUIHAND {
     /* THE FRAME THIS WAS PUBLISHED ON. `tagpu_gui_handover` refuses any other:
@@ -363,9 +371,10 @@ typedef struct TAGPU_GUIHAND {
        reset. */
     unsigned             colRearm;
 
-    /* ---- the sharp layer's draws, BY VALUE. 16 x 60 bytes is small enough
-       to copy and it retires the whole question of what they point into: the
-       op arena is reallocated per present, and this list is not in it. */
+    /* ---- the sharp layer's draws, BY VALUE: the producer fills only the
+       `nsdraw` used, and the hand-over copies the whole struct, which retires
+       the whole question of what they point into: the op arena is
+       reallocated per present, and this list is not in it. */
     int                  sharpW, sharpH;   /* 0 = no layer this frame        */
     int                  nsdraw;
     TAGPU_GUISDRAW       sdraw[TAGPU_GUI_SDRAW_MAX];

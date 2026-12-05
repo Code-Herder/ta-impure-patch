@@ -160,6 +160,8 @@ static int                s_nwreck;
 static unsigned char*     s_tatlas;     /* s_tatlasW x s_tatlasH palette indices                  */
 static int                s_tatlasW, s_tatlasH, s_tatlasPageH;
 static unsigned           s_tatlasSerial;
+static unsigned           s_twantSerial;  /* the Vulkan pass's ask (tagpu_terr_atlas_want) */
+static int                s_twantRow = -1;
 /* THE STAGE'S TILE MAP, the terrain draw's: every 32-px cell's tile index (the scene's cells,
    WSCENECELL), `s_tmW` x `s_tmH`, and the serial the Vulkan lane re-uploads it on */
 static unsigned short     s_tmap[WIKISCENE_TILES];
@@ -533,9 +535,9 @@ static unsigned s_gfx;
    hold, keeps the rest pose turned onto the facing. Each piece's matrix, shade and visibility word
    in posed_pose's words: hidden (flag bit 0 clear) all zeros and 0, visible and cached 3, visible
    dont-cache 1; shaded by bit 2 once any visible piece carries it. */
-static void pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const WIKISTAGEPIECE* pose,
-                         int npose, const float* rot, float* out, unsigned char* shaded,
-                         unsigned char* pvis)
+void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const WIKISTAGEPIECE* pose,
+                                  int npose, const float* rot, float* out, unsigned char* shaded,
+                                  unsigned char* pvis)
 {
     static float acc[TAGPU_PBMAXPIECE][12];   /* render thread only */
     static unsigned char done[TAGPU_PBMAXPIECE];
@@ -645,7 +647,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
        run: every run this bake is handed is the readers' walk of a model, so the units and the
        ghosts of a type share one geometry entry. The owner keys the material: its team faces'
        logo frame. */
-    if (!tagpu_posebake_unit(s_pc, r->np, m->owner, 1, &bg, &bm) || bg->nparts != r->np ||
+    if (!tagpu_posebake_unit(s_pc, r->np, m->owner, 1, NULL, &bg, &bm) || bg->nparts != r->np ||
         bg->count[TAGPU_PB_BODY] <= 0)
         return 0;
     /* THE REST POSE TURNED ONTO THE FACING: ghost_one's arithmetic with the record's yaw (cs, sn)
@@ -659,7 +661,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     rot[5] = 1.0f;
     rot[8] = -m->sn; rot[10] = m->cs;
     pose = u ? pose_of(v, m, u, r, &npose) : NULL;
-    if (pose) pose_compose(u, bg, pose, npose, rot, s_pose, s_shaded, s_pvis);
+    if (pose) tagpu_wikiworld_pose_compose(u, bg, pose, npose, rot, s_pose, s_shaded, s_pvis);
     else for (i = 0; i < bg->nparts; i++) {
         float* o = s_pose + (size_t)i * 12;
         const float* r0 = bg->restOff[0];
@@ -715,22 +717,38 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     return 1;
 }
 
-/* THE UNITS' FRAME, every call in tagpu_native.c's order: the atlas's level and recycle before
-   the bake latches its generation, the bake's and the posed program's frame, the atlas's
-   allowance frame and the shade calibration, then the two windows -- the units', the ghosts'.
-   Returns 1 when every record was handed over, 0 when the bake refused one (its texels not yet
-   painted): the seam then does not draw this frame's hand-over (tagpu_wikiworld_wants). */
-static int units_frame(const TAGPU_FRAME* f, const WIKISTAGEVIEW* v, int nrec, int nunit, int gw, int gh, int ss)
+/* THE UNITS' FRAME'S START, in tagpu_native.c's order: the atlas's level and recycle before the
+   bake latches its generation, the bake's and the posed program's frame, then the atlas's
+   allowance frame and the shade calibration (tagpu_wikiworld.h). */
+static unsigned s_ubFrame;
+static int s_ubHave, s_ubOk;
+int tagpu_wikiworld_units_begin(const TAGPU_FRAME* f)
 {
-    TAGPU_PDVIEW pv;
-    int i, refused = 0;
+    /* ONCE A FRAME BY CONSTRUCTION: the bake's frame advances its own counter and the atlas's ages
+       what waits on the frame before (tagpu_gaf_atlas_frame), so a second call in one frame would
+       expire deferred paints; the stage and the tech tree's unit view both begin here */
+    if (s_ubHave && s_ubFrame == f->frame_counter) return s_ubOk;
+    s_ubHave = 1;
+    s_ubFrame = f->frame_counter;
     tagpu_r3d_atlas_level(WIKI_LEVEL_GEN);
     tagpu_r3d_atlas_recycle();
     tagpu_posebake_frame(f->frame_counter, WIKI_LEVEL_GEN);
     tagpu_posedraw_frame(f->frame_counter);
-    if (!tagpu_r3d_ensure()) return 0;
+    s_ubOk = tagpu_r3d_ensure();
+    if (!s_ubOk) return 0;
     tagpu_r3d_atlas_frame();
     tagpu_r3d_shade_want(f->packet ? tagpu_pk_shd(f->packet) : NULL);
+    return 1;
+}
+
+/* THE UNITS' FRAME: its start, then the two windows -- the units', the ghosts'. Returns 1 when
+   every record was handed over, 0 when the bake refused one (its texels not yet painted): the seam
+   then does not draw this frame's hand-over (tagpu_wikiworld_wants). */
+static int units_frame(const TAGPU_FRAME* f, const WIKISTAGEVIEW* v, int nrec, int nunit, int gw, int gh, int ss)
+{
+    TAGPU_PDVIEW pv;
+    int i, refused = 0;
+    if (!tagpu_wikiworld_units_begin(f)) return 0;
     if (!nrec) return 1;
     if (!tagpu_posedraw_ready()) return 0;
     memset(&pv, 0, sizeof pv);
@@ -952,9 +970,19 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
         s_terr.fog = s_fogHave;
         s_terr.norm = 1.0f;
         s_terr.mapPxW = (float)((v->w / 2) * 32); s_terr.mapPxH = (float)((v->h / 2) * 32);
-        s_terr.atlas = s_tatlas; s_terr.atlasW = s_tatlasW; s_terr.atlasH = s_tatlasH;
+        s_terr.atlasW = s_tatlasW; s_terr.atlasH = s_tatlasH;
         s_terr.atlasPageH = s_tatlasPageH;
-        s_terr.atlasSerial = s_tatlasSerial;
+        s_terr.atlasSerial = s_tatlas ? s_tatlasSerial : 0;
+        /* THE BAND ASKED FOR, out of the stage's whole atlas, which is ours and
+           a stage's size; the band is the game's (tagpu_terr.h `band`) only so
+           that one consumer serves both producers */
+        if (s_tatlas && s_twantRow >= 0 && s_twantSerial == s_tatlasSerial &&
+            s_twantRow < s_tatlasH / CELL_PITCH) {
+            const int left = s_tatlasH / CELL_PITCH - s_twantRow;
+            s_terr.band = s_tatlas + (size_t)s_twantRow * CELL_PITCH * s_tatlasW;
+            s_terr.bandRow = s_twantRow;
+            s_terr.bandRows = left < TAGPU_TERR_BAND_ROWS ? left : TAGPU_TERR_BAND_ROWS;
+        }
         s_terr.pal = tagpu_pal_engine(); s_terr.palSerial = tagpu_pal_engine_serial();
         s_terr.vpL = 0; s_terr.vpT = 0; s_terr.vw = s_scene.gw; s_terr.vh = s_scene.gh;
         s_terr.scissorOn = 1;
@@ -1062,6 +1090,12 @@ void tagpu_wikiworld_shot_armed(unsigned frame, unsigned w, unsigned h)
 
 /* EACH ONCE, AND ONLY ON ITS OWN FRAME: the rule tagpu_terr_handover states, and the reason is the
    same -- the pointers name this module's buffers as of the frame that published them */
+void tagpu_wikiworld_terr_atlas_want(unsigned serial, int row)
+{
+    s_twantSerial = serial;
+    s_twantRow = row;
+}
+
 int tagpu_wikiworld_terr_handover(TAGPU_TERRHAND* out, unsigned now)
 {
     if (!s_terrHave || !out) return 0;

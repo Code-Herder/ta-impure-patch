@@ -431,8 +431,11 @@ L2 comes before L3 because the particle measurement needs the raised unit limit.
 - The explosion tick's compaction at its 3000-record cap: tier 2 held 2936–2966 explosions on
   every peer at the full 30 ticks a second of a network game's speed 10; at single player's speed
   20 (60 ticks) that count is not measured.
-- How far a remote unit lags its owner at stock's 500 a player: tier 2's up-to-40-ticks at 1500 is
-  measured, stock's is not, so whether the raise stretches the update interval is open.
+- How far a remote unit lags its owner at stock's 500 a player. At 1500 the dirty list's walk from
+  the block's first unit made the wait unbounded (up to 5266 ticks, measured 2026-11-20 with
+  `tagpu_netlog.on`); Impure walks it in turn, in up to four messages a tick (`unit_stream`), which
+  bounds a unit's wait by one turn of its block, about n / 250 ticks for n dirty ground units: at
+  most 4 measured at 1500. At 500 the same bound is 2 ticks; not measured.
 - How the game thread's frame at 6000 units splits between the engine and our publisher.
 - A unit's own frame taller than 800 rows (landing 7): the 1× bakes draw it through the same
   800-row span tables, in stock and with the fix alike. A solar scaled ×22 (1544 rows) faults at
@@ -480,5 +483,6 @@ L2 comes before L3 because the particle measurement needs the raised unit limit.
   had measured it; its 2× paragraph still said nanoframes).
 - **TADR's 128 sounds is past the engine's table** (landing 4).
 - The engine map said the effect arrays are simulation state that the draw passes only read, and
-  did not record that the explosion cap and the debris records' fullness gate synced random-number
-  draws. It does now (landing 1).
+  did not record that the explosion cap gates synced random-number draws. It does now (landing 1).
+  The debris records' fullness gates none while they number the explosion cap (the engine map's
+  weapons page, *The shatter and the effect pools' bounds*).

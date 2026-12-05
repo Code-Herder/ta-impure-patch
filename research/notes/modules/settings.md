@@ -34,9 +34,10 @@ the parsers, the polls, the `*own` install-at-attach rule.
 Nothing on it changes the simulation: the extra weapons are always on, in the fail-closed table
 ([extra weapons](../extra-weapons.html), *Layer 1*). The formation move is input: it chooses where
 each selected unit is sent and gives those orders through the engine's own roots, as a click does
-([formation](formation.html)). `tagpu_owndraw`, `tagpu_featown` and
-`tagpu_fxown` are not on it either: each stops the engine drawing something, which holes the
-reference frame the golden source is taken from (`tagpu_opt.c` has the argument and the numbers).
+([formation](formation.html)). The engine's units, features and effects are not levers at all:
+a Vulkan launch removes their draws outright (`tagpu_owndraw.c`, `tagpu_featown.c`,
+`tagpu_fxown.c`; [units](units.html), *The engine draws no unit on a Vulkan launch*), and the
+reference with them in it is GDI's, under `tagpu_gdi.on`.
 
 The rules, in precedence: a `tagpu_<x>.on` that exists wins, tokens and all, as ever; a
 `tagpu_<x>.off` (and no `.on`) turns a default-on pass off; `tagpu_defaults.off` turns the table
@@ -47,7 +48,7 @@ the zoom cannot go live without (§2.3b). Everything off the table — the instr
 the knob files `tagpu_restoreglsl.on` / `tagpu_classicpp.cfg` (and `tagpu_hires.on`, read by nothing since the replacement pipeline's deletion), the `.off`
 levers of §2.7 and the render passes — reads its file exactly as before. The module is stateless
 (the readers poll on their own cadence) and reads nothing until asked; one line at attach,
-`opt: play defaults ON (no tagpu_defaults.off): native=all wrecks owndraw=all terr …`, or
+`opt: play defaults ON (no tagpu_defaults.off): native=all wrecks terr feat …`, or
 `opt: play defaults OFF (tagpu_defaults.off present)`, says which applied.
 
 **tacli opts its instances out.** An instance is a lab bench: a bare launch has to stay the stock
@@ -55,6 +56,17 @@ control and a measurement has to arm exactly the passes it names, so `launch` an
 `scenario load` write `tagpu_defaults.off` into the gamedir unless given `--defaults` (sticky per
 instance, `--no-defaults` back). Every arm-set recipe in the skill therefore still holds; under
 `--defaults` a pass is turned off with `tacli arm <i> <pass>.off`.
+
+**What the store says under `tagpu_defaults.off`.** Nothing, but for five keys it answers under
+every launch: `display`, `vsync` and `window`, which place the window; `gpumem`, the GPU memory cap
+tacli writes for a launch inside a run-lock hold and nothing else writes, written back only while
+it is set ([the Vulkan backend](vulkan-backend.html), *The GPU memory cap*); `seatai`, the computer
+seats ImpAI plays in a skirmish (`tagpu_settings_seatai`), and `netai`, the battle room's first
+computer step for the seats this peer adds in a network game (`tagpu_settings_netai`; both [ImpAI in the
+engine](impai.html)) — setup choices like the engine's own SKIRMISH registry keys. The DLL writes
+`seatai` only from the SKIRMISH seat button and never writes `netai`. Every tacli launch writes
+both — the seats a scenario names `impai` or `none`, and `ota` or `launch --netai impai` — so no
+launch inherits an earlier launch's choice.
 
 **Measured 2026-09-08** (Two Continents, 1024×768, `scenario load … one-unit --defaults`, no arm
 file in the gamedir): the `opt:` line listed all seventeen; `owndraw`, `fxown`, `featown`,
@@ -246,32 +258,56 @@ Renderer read `Custom`. For the same reason it is the one row **not** greyed und
 `tagpu_defaults.off`: there it plates the engine's bit 2 and sets bits 2–4 directly, the stock
 `BSHADOWS` write, and Restore and Undo are forwarded to the engine's branches again.
 
-The in-game panel is 496×388: **two columns of `COL_W` 248** (`PANEL_W` = 2·`COL_W`), twenty-five
+The in-game panel is 496×412: **two columns of `COL_W` 248** (`PANEL_W` = 2·`COL_W`), twenty-seven
 rows on a 24 px pitch filling the left column first (`row_pos`: `COL_ROWS` = `(R_COUNT + 1)/2` =
-13 on the left, 12 on the right), each row a label at `x0 + 12` (112 wide) beside a control at
-`x0 + 128` (108 wide), `x0` its column's left edge. The left column's last row (Mega map wheel)
-starts at `ROW_Y0 34 + ROW_PITCH 24 × 12 = 322` and ends at 340; a row's recess is
+14 on the left, 13 on the right), each row a label at `x0 + 12` (112 wide) beside a control at
+`x0 + 128` (108 wide), `x0` its column's left edge. The left column's last row (Mega map zoom in)
+starts at `ROW_Y0 34 + ROW_PITCH 24 × 13 = 346` and ends at 364; a row's recess is
 `ROW_H + 2·PAD` = 22 px, leaving 2 px of face between two. The floor rule `DIV_BOT` sits 8 px
-under the last row, at 348, the Resource profile caption under it at 356, and the bottom bolts at
+under the last row, at 372, the Resource profile caption under it at 380, and the bottom bolts at
 `PANEL_H − 10`. **The height follows the left column's count**: `DIV_BOT` is
 `ROW_Y0 + ROW_PITCH·(COL_ROWS − 1) + ROW_H + 8` and `PANEL_H` is `DIV_BOT + 40`, and a
 compile-time check (`menu_panel_fits_480`) refuses a build whose panel, hanging from engine row
-`BAR_H` 32, would end past row 480 — thirteen rows a column end at 420, fifteen would end at 468.
+`BAR_H` 32, would end past row 480 — fourteen rows a column end at 444, fifteen would end at 468.
 **The width keeps it off the side bar**: a second check, `menu_panel_clears_side`, requires
-`SIDE_W 128 + PANEL_W + MARGIN ≤ 640`, so at 640×480 the panel covers x 128..623 and rows 32..419
+`SIDE_W 128 + PANEL_W + MARGIN ≤ 640`, so at 640×480 the panel covers x 128..623 and rows 32..443
 and never reaches the side bar. The reason is a strip of the side bar, between the minimap and the
 ORDERS buttons, that belongs to no GUI window: the engine draws it once a level and never again,
 so a panel over it leaves its pixels there after it closes — MEASURED 2026-11-09 at 640×480 with
 304-px columns, two labels stayed through the close, a select and a deselect, and the engine's
 own surface (`tacli shot`) showed them too. The generated `.GUI` is written into a 24 KB buffer;
-the twenty-five rows take 16 190 bytes (the log's `rows=25 gui=16190`, 2026-11-11). *Formation move*, *Mega map zoom
-in*, *Radar dots* and the ten range-ring rows are this panel's alone: the front-end screen's two
+the twenty-seven rows take 17 384 bytes (the log's `rows=27 gui=17384`, 2026-11-16). *Formation move*, *Mega map zoom
+in*, *Radar dots*, *Board marks*, *Draw key* and the ten range-ring rows are this panel's alone: the front-end screen's two
 columns are full (`vis_shown`), so a player sets them in game or in `impure.cfg`. *Radar dots* (Zoomed out \|
 Always) is `radardots=` (`TS_RADARDOTS`, `zoomed` or `always`, default `always`): a radar
 contact's dot in the world view at every level, or only where the strategic icons come in
 ([strategic icons](icons.html), *Radar dots*); read every frame by the render thread and every
 hover query by the game thread, never greyed with the lane, held under `tagpu_defaults.off`,
-where it reads Zoomed out, and set to Always by Restore defaults.
+where it reads Zoomed out, and set to Always by Restore defaults. *Board marks* (Fade 60 s \|
+Until erased) is `marklife=` (`TS_MARKLIFE`, `60` or `erased`, default `60`): how long the drawing
+board's lines and markers stay, in seconds of game time ([board](board.html)); read every frame by
+the board on the game thread, greyed only under `tagpu_defaults.off`, where it reads 60, and set to
+Fade 60 s by Restore defaults. It is each player's own: nothing sends it.
+*Draw key* is `drawkey=` (`TS_DRAWKEY`, a virtual key written `0x51`, read as `0x`-prefixed hex or
+as decimal, a leading 0 not octal; default `0xDC`, the key that types `\` on a US layout): the
+drawing board's key. It is the panel's one plain button (`stages=0`), whose caption is the key's
+name as the keyboard layout gives it (`GetKeyNameTextA`, the engine font's printable glyphs, `?`
+for `;` and `|`, at most 13 characters: the plate is drawn 120 px wide whatever the button's
+width). The generated `.GUI` carries the caption at attach; while the panel is up the menu's tick
+rewrites it through the engine's label setter `0x4A07D0` whenever the key or the binding changes
+(`drawkey_tick`). **The row has no accelerator**: the engine gives a plain button one from its
+caption (`0x4A05E0`, [UI](../engine/ui.html)), so a caption of `\` or `Q` would make that key arm a
+binding; the menu zeroes the gadget's quickkey `+0x13A` after the panel's load, after each caption
+and at every frame the panel is up. A click arms the board's binding (`tagpu_board_bind`) and the
+caption reads *Press a key*; the next key pressed — not one already held when the binding was
+armed, whose repeats and release go on as before — that `tagpu_settings_drawkey_ok` takes is
+stored, and that key's press, repeats and release reach nothing else (a release the board does
+not see, under Alt or in the wiki, ends that from the key's state). Esc ends the binding with the
+key unchanged, as do a second click, the panel closing, the window losing the keyboard and the
+level's end; any other key the rule refuses goes on as without a binding: Tab, Return, Backspace,
+the modifiers, Caps, Num and Scroll Lock, F10 (a `WM_SYSKEYDOWN`) and Print Screen (no key-down).
+Greyed only under `tagpu_defaults.off`, where the key is 0xDC, and set back to 0xDC by Restore
+defaults.
 `PANEL_W` and `PANEL_H` size the GAF frame header, the ground, the ramp, the border and the corner
 bolts, and the panel is **composed at runtime** from the player's install rather than shipped, so
 no art is regenerated. `tools/guipanel.py` draws a six-row panel 304×212; the columns, the row
@@ -350,8 +386,8 @@ and writes, is [exe reverse engineering](../exe-reverse-engineering.html) §"The
 **Every tacli launch of a DLL that has this module runs in test mode, local ones included** (a
 `--keep-dll` build from before it runs on the shared registry, and tacli warns). A remote
 instance's test folder holds `tacli-state\registry.txt` so the player's key is never written; a
-local instance's gamedir holds `tacli-state/registry.txt` because every local prefix's
-`user.reg` is one inode, so the store is what makes TA's key the instance's own ([tacli design](../tacli-design.html) §"The
+local instance's gamedir holds it too, so a test launch reads the instance's key from the file the
+harness writes rather than from Wine's hives ([tacli design](../tacli-design.html) §"The
 registry: a store per instance"). Under wine `GetModuleFileNameW(NULL)` names the gamedir,
 although `TotalA.exe` there is a symlink into the Steam install: a local launch logs `entered by
 the -xtacli-test token and the tacli-state folder beside TotalA.exe` [MEASURED 2026-09-26, wine
@@ -457,6 +493,34 @@ Zero, and TADR's `DllMain` ran on.
 **What the hooks do.** `HKCU\Software\Cavedog Entertainment` and every key below it are served
 from the store in memory; each change rewrites the file whole (a temporary file, flushed, moved
 over it with `MoveFileExW`). `HKCU` and `HKCU\Software` get store handles that hold no values.
+
+**TA's key wherever the exe names it.** `HKCU\Software\<R>` and every key below it are served from
+the same store, as `HKCU\Software\Cavedog Entertainment\…`, when R is the root the running exe's
+settings accessor names: the string at `0x509EB8`. The accessor `0x4B6880` opens every level of its
+key with `RegCreateKeyExA`, create even to read, so under a moved root -- Escalation's exe names
+`TA Esc`, TA Zero's `TA Zero`, the Patch Loaders of Total Mayhem and ProTA write `TotalM` and `ProTA`
+there in their `DllMain` -- the refused create left the game reading no setting at all
+([the registry](../engine/process.html), *The six sites*). R is read at every path the store
+composes, and taken only within a bound; past it no root is named and a moved root's create is
+refused as before:
+- the main module at `0x400000` with a PE header whose `e_lfanew` and section table lie within the
+  header page, and `SizeOfImage` at least `0x10A000`;
+- each range read -- 5 bytes at `0x4B68B1`, 5 at `0x4B68E8`, `0x18` at `0x509EB8` -- inside one
+  section's `[VirtualAddress, VirtualAddress + VirtualSize)` that has `IMAGE_SCN_MEM_READ`;
+- the accessor's two pushes the stock bytes, `68 D0 9E 50 00` at `0x4B68B1` (`Software`) and
+  `68 B8 9E 50 00` at `0x4B68E8` (the root), so the code reads its root from `0x509EB8` and nothing
+  else;
+- R copied a byte at a time into the store's buffer and checked there: a NUL within its `0x18`
+  bytes, not empty, no `\`. It is used as a name, never as an address.
+
+The first alias logs `registry: TA's key is HKCU\Software\<R> (named at 0x509EB8 by the accessor
+0x4B6880): served as the store's HKCU\Software\Cavedog Entertainment`. `RegEnumKeyA` on
+`HKCU\Software` still lists the real registry's keys, read-only, never the alias: the alias serves
+a path the game names and adds no key to a listing. Real mode installs no hook, so a player's launch
+is untouched. The second reader of the root, `0x4E2BE0`'s `RegCreateKeyA`/`RegOpenKeyA` of `0x50DDF4`
+(`Software\Cavedog Entertainment`), is served the same while its root is `0x509EB8`'s, as in every
+exe read (the seven fixture exes of the compatibility setups).
+
 Every other key is read-only: an open asking for any right beyond reading, a create and a value
 write are refused with `ERROR_ACCESS_DENIED`, and a read-only open, a query and a close go to
 the real registry. No hook calls a registry function that writes. A store handle is
@@ -470,8 +534,13 @@ the real registry. No hook calls a registry function that writes. A store handle
 (the game plays Smacker and loads no Video for Windows codec). `debug.c` and `utils.c` only read,
 and only in a `make DEBUG=1` build or under `age.dll`.
 
-**State and threads.** No engine memory is read or written, so `tagpu_regstore.c` is not on
-`thread-split.allow`. The store's keys and values sit under one critical section, which any
+**State and threads.** No engine memory is written. The one read is the alias's (above): the main
+image's header, the accessor's two pushes and the root string, on whichever thread makes the registry
+call, which is why `tagpu_regstore.c` is on `thread-split.allow` (class `publisher presentation`). The
+bytes lie inside the main image, mapped for the process's life; the code bytes are written by us only
+before the entry point (`tagpu_modload` `put_image`, under `mod=`) and are compared with the stock bytes
+at every read, and the string, which a Patch Loader writes in its `DllMain`, is copied and checked as
+data. The store's keys and values sit under one critical section, which any
 thread calling the registry may take. Under it run only this module, kernel32 file calls and
 `tagpu_log`, whose own lock is a leaf. Real registry calls run outside it. A change of value
 rewrites the file under that lock, on the calling thread: the game's saver writes about fifty

@@ -22,7 +22,7 @@
     X(vkGetFenceStatus) \
     X(vkQueueSubmit) \
     X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) \
-    X(vkCmdClearColorImage)
+    X(vkCmdClearColorImage) X(vkCmdCopyBuffer)
 
 #define DECL(n) static PFN_##n n;
 IFNS(DECL)
@@ -55,6 +55,10 @@ static VkFence         s_fence;
    that submit done (`banded_ready`). */
 static int             s_inflight;
 static int             s_saidRefused;      /* the halving reached the floor    */
+/* THE BUFFERS' BAND (tagpu_vk_stage_bufs_*): whether `s_cb` is recording one, and the bytes
+   of the slot's buffer its copies read. Both are zero between a flush and the next put. */
+static int             s_bufsOpen;
+static VkDeviceSize    s_bufsUsed;
 
 static void slog(const TAGPU_VKPASS* d, const char* fmt, ...)
 {
@@ -118,7 +122,9 @@ static int mk_stage(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st, VkDeviceSize size)
     if (type < 0 || vkAllocateMemory(d->dev, &mai, NULL, &st->mem) != VK_SUCCESS ||
         vkBindBufferMemory(d->dev, st->buf, st->mem, 0) != VK_SUCCESS ||
         vkMapMemory(d->dev, st->mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS ||
-        /* on Wine on llvmpipe a call with no address space left is a success with (void*)-1: MEASURED, tagpu_vk_hud.c */
+        /* A SUCCESS IS NOT A POINTER: on Wine on llvmpipe, whose device memory is mapped into the
+           process, a call with no run of this size left returned VK_SUCCESS and (void*)-1 (MEASURED
+           for a 12 MB map with the restorer on: research/notes/modules/mods.md) */
         !p || p == (void*)-1) {
         tagpu_vk_stage_drop(d, st);
         return 0;
@@ -143,15 +149,21 @@ void tagpu_vk_stage_drop(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st)
 int tagpu_vk_stage_begin(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
                          VkDeviceSize want, VkDeviceSize floor)
 {
+    return tagpu_vk_stage_begin_to(d, st, want, floor, TAGPU_VK_STAGE_CAP);
+}
+
+int tagpu_vk_stage_begin_to(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
+                            VkDeviceSize want, VkDeviceSize floor, VkDeviceSize cap)
+{
     VkDeviceSize size;
 
     if (!resolve(d)) return 0;
     st->used = 0;
     floor = ALIGN4(floor);
     if (floor < 4) floor = 4;
-    if (floor > TAGPU_VK_STAGE_CAP) return 0;   /* a row wider than the cap */
+    if (floor > cap) return 0;                  /* a row wider than the cap */
     size = ALIGN4(want);
-    if (size > TAGPU_VK_STAGE_CAP) size = TAGPU_VK_STAGE_CAP;
+    if (size > cap) size = cap;
     if (size < floor) size = floor;
     if (st->buf && st->cap >= size) return 1;
     tagpu_vk_stage_drop(d, st);
@@ -305,8 +317,10 @@ static int banded_one(const TAGPU_VKPASS* d, const TAGPU_VKSTAGE* st, VkDeviceSi
     return 1;
 }
 
-/* A whole page: in the frame's command buffer when it fits and `banded` is 0,
-   banded otherwise. Only the whole-page callers reach it (tagpu_vk_stage.h). */
+/* Rows [y, y + h) of one layer, `w` wide from `x`: in the frame's command buffer when they fit
+   and `banded` is 0, banded otherwise. The whole-page callers and `copy_rows` reach it
+   (tagpu_vk_stage.h); `had` 0 discards the rest of the layer, so a partial caller passes 1 for a
+   layer it has written before. */
 static int upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, TAGPU_VKSTAGE* st,
                   VkImage img, int layer, int had, int x, int y, int w, int h, int bpp,
                   FILL fill, void* ctx, int banded)
@@ -446,6 +460,50 @@ int tagpu_vk_stage_expand_rects(const TAGPU_VKPASS* d, VkCommandBuffer cb,
     return 1;
 }
 
+int tagpu_vk_stage_copy_rects(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                              TAGPU_VKSTAGE* st, VkImage img, int had,
+                              const unsigned char* src, int pitch, const int (*r)[4], int n,
+                              int bpp)
+{
+    VkDeviceSize o, total = 0;
+    int i, m = 0, y;
+
+    (void)d;
+    if (!src || bpp < 1 || n < 0 || n > TAGPU_VK_STAGE_MAXRECT) return 0;
+    if (!st->buf || !st->map || !img) return 0;
+    for (i = 0; i < n; i++) {
+        const int w = r[i][2] - r[i][0], h = r[i][3] - r[i][1];
+        if (w > 0 && h > 0) total += ALIGN4((VkDeviceSize)w * (VkDeviceSize)h * (VkDeviceSize)bpp);
+    }
+    if (total == 0) return 1;
+    if (!tagpu_vk_stage_fits(st, total)) return 0;
+    o = ALIGN4(st->used);
+    for (i = 0; i < n; i++) {
+        const int x = r[i][0], y0 = r[i][1], w = r[i][2] - x, h = r[i][3] - y0;
+        VkBufferImageCopy* rg = &s_reg[m];
+        if (w <= 0 || h <= 0) continue;
+        for (y = 0; y < h; y++)
+            memcpy(st->map + o + (size_t)y * (size_t)w * (size_t)bpp,
+                   src + (size_t)(y0 + y) * (size_t)pitch + (size_t)x * (size_t)bpp,
+                   (size_t)w * (size_t)bpp);
+        memset(rg, 0, sizeof *rg);
+        rg->bufferOffset = o;
+        rg->imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        rg->imageSubresource.layerCount = 1;
+        rg->imageOffset.x = x; rg->imageOffset.y = y0;
+        rg->imageExtent.width = (uint32_t)w; rg->imageExtent.height = (uint32_t)h;
+        rg->imageExtent.depth = 1;
+        o += ALIGN4((VkDeviceSize)w * (VkDeviceSize)h * (VkDeviceSize)bpp);
+        m++;
+    }
+    barrier_in(cb, img, 0, had);
+    vkCmdCopyBufferToImage(cb, st->buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           (uint32_t)m, s_reg);
+    barrier_out(cb, img, 0);
+    st->used = o;
+    return 1;
+}
+
 int tagpu_vk_stage_fits(const TAGPU_VKSTAGE* st, VkDeviceSize bytes)
 {
     return st->buf && st->map && ALIGN4(st->used) + bytes <= st->cap;
@@ -461,6 +519,74 @@ unsigned char* tagpu_vk_stage_take(TAGPU_VKSTAGE* st, VkDeviceSize bytes, VkDevi
     st->used = o + bytes;
     *off = o;
     return st->map + o;
+}
+
+/* ---- host bytes into buffers, in bands ------------------------------------ */
+
+/* The open band, submitted and waited on. The wait is the ordering the buffer's reuse rests
+   on, as in `banded_one`: the next band's bytes are written only after this fence says the
+   copies that read these have completed. 1 done (or nothing was open), -1 the device failed. */
+static int bufs_flush(const TAGPU_VKPASS* d)
+{
+    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+
+    if (!s_bufsOpen) return 1;
+    s_bufsOpen = 0;
+    s_bufsUsed = 0;
+    if (vkEndCommandBuffer(s_cb) != VK_SUCCESS) return -1;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &s_cb;
+    if (vkQueueSubmit(d->queue, 1, &si, s_fence) != VK_SUCCESS) return -1;
+    s_inflight = 1;
+    if (vkWaitForFences(d->dev, 1, &s_fence, VK_TRUE, 1000000000ull) != VK_SUCCESS) return -1;
+    if (vkResetFences(d->dev, 1, &s_fence) != VK_SUCCESS) return -1;
+    s_inflight = 0;
+    return 1;
+}
+
+int tagpu_vk_stage_bufs_begin(const TAGPU_VKPASS* d, const TAGPU_VKSTAGE* st)
+{
+    /* the whole of the slot's buffer is the band: an in-frame copy holding part of it until
+       the frame's submit would be overwritten by the second band */
+    if (!resolve(d) || !st->buf || !st->map || !st->cap || st->used) return 0;
+    if (!banded_ready(d)) return 0;
+    s_bufsOpen = 0;
+    s_bufsUsed = 0;
+    return 1;
+}
+
+int tagpu_vk_stage_bufs_put(const TAGPU_VKPASS* d, const TAGPU_VKSTAGE* st, VkBuffer dst,
+                            const void* src, VkDeviceSize bytes)
+{
+    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    VkDeviceSize done = 0;
+
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    while (done < bytes) {
+        VkDeviceSize room = st->cap - s_bufsUsed;
+        VkDeviceSize n = bytes - done < room ? bytes - done : room;
+        VkBufferCopy cp;
+        if (!n) {                           /* the band is full: it goes, and the next starts */
+            if (bufs_flush(d) < 0) return -1;
+            continue;
+        }
+        if (!s_bufsOpen) {
+            if (vkResetCommandBuffer(s_cb, 0) != VK_SUCCESS ||
+                vkBeginCommandBuffer(s_cb, &bi) != VK_SUCCESS) return -1;
+            s_bufsOpen = 1;
+        }
+        memcpy(st->map + s_bufsUsed, (const unsigned char*)src + done, (size_t)n);
+        cp.srcOffset = s_bufsUsed; cp.dstOffset = done; cp.size = n;
+        vkCmdCopyBuffer(s_cb, st->buf, dst, 1, &cp);
+        s_bufsUsed += n;
+        done += n;
+    }
+    return 1;
+}
+
+int tagpu_vk_stage_bufs_end(const TAGPU_VKPASS* d)
+{
+    return bufs_flush(d);
 }
 
 /* ---- the move ------------------------------------------------------------ */
@@ -642,6 +768,16 @@ int tagpu_vk_stage_copy_layer(const TAGPU_VKPASS* d, VkCommandBuffer cb,
     return upload(d, cb, st, img, layer, had, 0, 0, w, h, bpp, fill_copy, &c, 0);
 }
 
+int tagpu_vk_stage_copy_rows(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                             TAGPU_VKSTAGE* st, VkImage img, int layer, int had,
+                             const unsigned char* src, int pitch, int y, int w, int h, int bpp)
+{
+    COPY c;
+    if (!src || layer < 0 || y < 0) return 0;
+    c.src = src; c.pitch = pitch; c.rowBytes = w * bpp;
+    return upload(d, cb, st, img, layer, had, 0, y, w, h, bpp, fill_copy, &c, 0);
+}
+
 int tagpu_vk_stage_copy(const TAGPU_VKPASS* d, VkCommandBuffer cb,
                         TAGPU_VKSTAGE* st, VkImage img, int had,
                         const unsigned char* src, int pitch, int w, int h, int bpp)
@@ -678,4 +814,6 @@ void tagpu_vk_stage_down(const TAGPU_VKPASS* d)
     s_dev = VK_NULL_HANDLE;
     s_inflight = 0;
     s_saidRefused = 0;
+    s_bufsOpen = 0;
+    s_bufsUsed = 0;
 }

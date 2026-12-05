@@ -7,10 +7,10 @@
 
    IT IS NOT A SECOND IMPLEMENTATION OF THE PASS. Everything arrives through
    `tagpu_terr_handover` (tagpu_terr.h): the grid and the uniforms are the
-   numbers the gather computed, the texels are tagpu_terr.c's CPU mirrors of
-   the tile atlas, the height grid, the level's tile map and the neighbourhood
-   keys -- the atlas's palette indices expanded here into the RGBA8 base atlas
-   the shader samples -- and the shader is tagpu_terr.c's GLSL through
+   numbers the gather computed, the texels are tagpu_terr.c's: the tile atlas
+   a band at a time, and the height grid, the level's tile map and the
+   neighbourhood keys whole -- the atlas's palette indices, which the shader
+   expands through the palette -- and the shader is tagpu_terr.c's GLSL through
    tools/spirv-gen.py.
 
    ---- THE DESIGN, ITEM BY ITEM ----
@@ -24,11 +24,12 @@
       9), which it texelFetches. So what crosses the seam a frame is the
       grid's numbers, whatever the zoom.
 
-   2. THE TEXELS, AND WHY THIS PASS NEEDS NO MIRROR MECHANISM. Terrain's
-      textures are built WHOLE, once per map or level, so the mirror is simply
-      the build buffer kept rather than freed (tagpu_terr.c `s_mirrorWant`) --
-      unlike §2.29's GAF atlas, which is painted incrementally and needs a
-      mirror that is correct from the instant it exists.
+   2. THE TEXELS. The height grid, the tile map and the keys are built WHOLE,
+      once per map or level, and their mirror is the build buffer kept rather
+      than freed (tagpu_terr.c `s_mirrorWant`). The tile atlas is never whole
+      in RAM: this pass fills its image a band of atlas rows a frame, asking
+      the producer for each (tagpu_terr.h `band`, `tagpu_terr_atlas_want`), and
+      samples it only once the last band has landed.
 
    3. SHARED IMAGES, AND SO A LIFETIME QUESTION §2.28 NAMED AND §2.29 DID
       NOT HAVE TO ANSWER. The base atlas is ~24 MB and the height grid up to a few;
@@ -231,8 +232,18 @@ typedef struct {
        2D view. */
     int            layers, array;
     VkImageView    lview[TAGPU_TERR_MAX_PAGES];
-    unsigned       serial;                 /* the mirror serial it holds       */
+    unsigned       serial;                 /* the producer's serial it holds   */
     int            have;                   /* a copy has been recorded into it */
+    /* THE BASE ATLAS'S FILL, a band at a time (tagpu_terr.h `band`): the atlas
+       serial being filled and the next atlas row it needs. `have` is 0 from
+       the first band of a fill until its last, so nothing that samples the
+       image -- the draw, the restorer, the reducer -- reads a half-filled one. */
+    unsigned       filling;
+    int            next;
+    /* the layers a copy has left in SHADER_READ_ONLY_OPTIMAL, a bit each: a
+       copy into one of them keeps its contents and waits for the reads still
+       in flight; a layer never written comes in UNDEFINED */
+    unsigned       laid;
 
     VkImage        oldImg;
     VkDeviceMemory oldMem;
@@ -269,15 +280,18 @@ static SHARED s_keys;
    is that entry exactly. It is what the terrain is drawn from, the restored
    atlas over it where that has been painted, the restorer's source (its R8
    form, `srcBase` 0) and the base chain's (the chain's table form 2).
-   Binding 46. `serial` is the tile atlas's serial it was copied from, and a
-   move of it re-sends the whole image -- the tile atlas is rebuilt whole or
-   not at all, so there is no smaller rect to send. */
+   Binding 46. `serial` is the tile atlas's serial it was filled for, and a
+   move of it fills the whole image again, a band a frame from row 0 -- a new
+   serial is a new layout, so no row of the old one stands. */
 static SHARED   s_base;
 /* THE HAND-OVER'S PAGES (tagpu_terr.h): `s_pageRows` rows of 34-texel cells a
    page, `s_atlasRows` rows in all, so `s_pages` layers; page p holds rows
    [p * s_pageRows, min((p + 1) * s_pageRows, s_atlasRows)). Set by `prepare`
    from the hand-over it bounded, before any image is sized from them. */
 static int      s_pages = 1, s_pageRows = 1, s_atlasRows = 1;
+/* the fill in progress, for its one log line: the frame it began and its bands */
+static unsigned s_baseFillFrame;
+static int      s_baseFillBands;
 
 /* the rows page `p` of a chain of `c->rows` rows a page really holds, out of
    `total`: a whole page but the last, and never below 0 */
@@ -785,6 +799,7 @@ static int shared_resize(const TAGPU_VKPASS* d, SHARED* sh, int w, int h, int la
         sh->pending = d->slots >= 32 ? 0xFFFFFFFFu : ((1u << d->slots) - 1u);
     }
     sh->w = sh->h = 0; sh->layers = 0; sh->array = 0; sh->serial = 0; sh->have = 0;
+    sh->filling = 0; sh->next = 0; sh->laid = 0;
     if (!mk_image(d, w, h, fmt, VK_IMAGE_ASPECT_COLOR_BIT, usage, 1, layers, array,
                   &sh->img, &sh->mem, &sh->view) ||
         (array && !mk_lviews(d, sh->img, fmt, 1, layers, sh->lview))) {
@@ -2029,6 +2044,10 @@ static int       s_rcCap;
    with tagpu_chain_ref over the same cells, from the hand-over's atlas expanded through its
    palette as the reducer's table form 2 reads it -- only while the atlas and the palette are
    still the ones the chain was reduced from. */
+/* the GPU side packs 16 cells (below and at the record); the producer copies
+   TAGPU_TERR_SAMPLES tiles for them, at the same c_j */
+typedef char chain_samples_are_16[TAGPU_TERR_SAMPLES == 16 ? 1 : -1];
+
 static void chain_check_read(const TAGPU_VKPASS* d, SLOT* s, const TAGPU_TERRHAND* t)
 {
     const uint32_t* n = (const uint32_t*)s->cntMap;
@@ -2036,7 +2055,8 @@ static void chain_check_read(const TAGPU_VKPASS* d, SLOT* s, const TAGPU_TERRHAN
     if (!s->chkOwed) return;
     s->chkOwed = 0;
     if (!n || !s->chkMap) return;
-    if (t->atlas && t->pal && t->atlasSerial == s->chkSerial && t->palSerial == s->chkPal) {
+    if (t->samples && t->sampleCells == s->chkCells && t->pal &&
+        t->atlasSerial == s->chkSerial && t->palSerial == s->chkPal) {
         unsigned char tile[32 * 32 * 4], ref[TAGPU_CHAIN_TEXELS * 4];
         int j, i, bad = 0;
         for (j = 0; j < 16; j++) {
@@ -2044,8 +2064,7 @@ static void chain_check_read(const TAGPU_VKPASS* d, SLOT* s, const TAGPU_TERRHAN
             int cx = c % s->chkCols, cy = c / s->chkCols;
             const unsigned char* got = s->chkMap + (size_t)j * TAGPU_CHAIN_TEXELS * 4;
             if ((cx + 1) * CELL_PITCH > t->atlasW || (cy + 1) * CELL_PITCH > t->atlasH) { bad = -1; break; }
-            tagpu_pal_expand(tile, t->atlas, NULL, t->atlasW, cx * CELL_PITCH + CELL_BORDER,
-                             cy * CELL_PITCH + CELL_BORDER, 32, 32, t->pal, NULL);
+            tagpu_pal_expand(tile, t->samples + (size_t)j * 1024, NULL, 32, 0, 0, 32, 32, t->pal, NULL);
             tagpu_chain_ref(tile, 32 * 4, 0, 0, 32, 32, ref);
             for (i = 0; i < TAGPU_CHAIN_TEXELS; i++)
                 if (memcmp(ref + i * 4, got + i * 4, 4)) bad++;
@@ -2407,15 +2426,13 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     /* THE BOUNDS, RE-CHECKED. Every one of these sizes an allocation or a
        memcpy, and a bound that lives in the file that produced the number is a
        bound only while both files are read together. */
-    if (!t.atlas) {
-        /* SAID ONCE. The mirrors are asked for on tagpu_terr.c's 30-frame
-           poll and cannot be had before the tile set is loaded, so the first frames
-           of a session legitimately arrive without one. */
+    if (!t.atlasSerial) {
+        /* SAID ONCE. The hand-over is published on tagpu_terr.c's 30-frame
+           poll and the atlas cannot be laid out before the tile set is loaded,
+           so the first frames of a session legitimately arrive without one. */
         if (!s_saidNoMirror) {
             s_saidNoMirror = 1;
-            plog(d, "terr: the tile atlas has no CPU mirror yet - nothing "
-                    "drawn until it does (the twin asks for one on its 30-frame "
-                    "poll, and the first one costs a rebuild of the atlas)");
+            plog(d, "terr: no tile atlas laid out yet - nothing drawn until there is");
         }
         return 0;
     }
@@ -2456,6 +2473,14 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     s_pageRows = t.atlasPageH / CELL_PITCH;
     s_atlasRows = t.atlasH / CELL_PITCH;
     s_pages = (s_atlasRows + s_pageRows - 1) / s_pageRows;   /* 1..MAX_PAGES, above */
+    /* A BAND IS ROWS OF THE ATLAS ABOVE, at most the band buffer's: what the
+       copy below reads is bandRows * 34 rows of atlasW, inside both */
+    if (t.band && (t.bandRows < 1 || t.bandRows > TAGPU_TERR_BAND_ROWS || t.bandRow < 0 ||
+                   t.bandRow > s_atlasRows - t.bandRows)) {
+        plog(d, "terr: a band of %d rows from row %d is outside the %d-row atlas - not taken",
+             t.bandRows, t.bandRow, s_atlasRows);
+        t.band = NULL;
+    }
     if (t.height) {
         if (t.hW < 1 || t.hH < 1 || t.hW > HEIGHT_MAXDIM || t.hH > HEIGHT_MAXDIM) {
             plog(d, "terr: a %dx%d height grid is outside what this pass carries - nothing drawn",
@@ -2564,20 +2589,47 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
        (tagpu_vk_stage.h), allocated on the frame one of them is due and GIVEN
        BACK at this slot's next prepare on which none is -- the same fence,
        one turn of the slots later -- so a settled map holds none of it. The
-       base atlas is a whole map's tiles, far past the cap on a large map, so it
-       goes out in bands, complete before this frame draws.
+       base atlas comes a band of atlas rows a frame, each past the cap on a wide
+       atlas, so each goes through the staging's banded path.
        A FRAME WITH NO STAGING IS SKIPPED, NOT REFUSED: the serials are not
        advanced, and the next frame sends what this one could not. */
     doHeight = t.height ? (!s_height.have || s_height.serial != t.heightSerial)
                         : !s_height.have;
-    doBase = !s_base.have || s_base.serial != t.atlasSerial;
+    /* THE BASE ATLAS COMES A BAND A FRAME (tagpu_terr.h `band`). A fill
+       starts when the image does not hold this atlas and is not already being
+       filled with it: an image `shared_resize` made or this pass's `down`
+       zeroed has no fill, so a lost image is filled again from row 0 with
+       nothing to detect but that. `have` drops for the whole fill. */
+    if (!(s_base.have && s_base.serial == t.atlasSerial) && s_base.filling != t.atlasSerial) {
+        /* A RESTORE JOB STILL RUNNING samples the image the bands are about
+           to overwrite, and `tagpu_vk_restore_step` steps it every frame
+           whatever this returns: it goes back here, as `rjob_release_for`
+           sends one back for a resized image, and the next request after
+           the fill starts a new one on the whole atlas. */
+        if (s_rjN) {
+            rjobs_free(d);
+            s_rjSerial = 0; s_rjPainted = 0;
+            s_rgbAtlas.have = 0;
+        }
+        s_base.filling = t.atlasSerial;
+        s_base.next = 0;
+        s_base.have = 0; s_base.serial = 0;
+        s_baseFillFrame = d->frame;
+        s_baseFillBands = 0;
+    }
+    doBase = !s_base.have && s_base.filling == t.atlasSerial && t.band &&
+             t.bandRow == s_base.next;
+    /* THE ASK FOR THE NEXT FRAME'S BAND, made here so that a frame which
+       returns before its upload still leaves one standing, and made again
+       below once this frame's band has moved `next` */
+    tagpu_terr_atlas_want(t.atlasSerial, s_base.have ? -1 : s_base.next);
     doMap = !s_tmap.have || s_tmap.serial != t.mapSerial;
     doKeys = keysIn ? (!s_keys.have || s_keys.serial != t.keySerial) : !s_keys.have;
     if (doHeight || doBase || doMap || doKeys) {
         VkDeviceSize row = (VkDeviceSize)t.atlasW;
         if ((VkDeviceSize)t.mapW * 4 > row) row = (VkDeviceSize)t.mapW * 4;
         heightBytes = doHeight ? (VkDeviceSize)hW * hH : 0;
-        baseBytes = doBase ? (VkDeviceSize)t.atlasW * t.atlasH : 0;
+        baseBytes = doBase ? (VkDeviceSize)t.atlasW * t.bandRows * CELL_PITCH : 0;
         mapBytes = doMap ? (VkDeviceSize)t.mapW * t.mapH * 2 : 0;
         keyBytes = doKeys ? (keysIn ? (VkDeviceSize)t.mapW * t.mapH * 4 : 4) : 0;
         if (!tagpu_vk_stage_begin(d, &s->stage, ALIGN4(heightBytes) + ALIGN4(baseBytes) +
@@ -2586,13 +2638,16 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
         /* ALL ARE WAITS (tagpu_vk_stage.h), so each says why it is here: a
            level's new atlas, grid, tile map or keys, or the pass's first
            upload -- none of them a frame of play */
-        plog(d, "terr: %s%s%s%s, %u KB, through the banded path - %s",
-             doBase ? "the base atlas " : "", doHeight ? "the height grid " : "",
-             doMap ? "the tile map " : "", doKeys ? "the keys " : "",
-             (unsigned)((ALIGN4(heightBytes) + ALIGN4(baseBytes) + ALIGN4(mapBytes) + keyBytes) >> 10),
-             !s_base.have || !s_height.have || !s_tmap.have || !s_keys.have
-                 ? "the first upload since the images were made"
-             : "a new level's atlas, height grid, tile map or keys");
+        if (doHeight || doMap || doKeys || (doBase && s_base.next == 0))
+            plog(d, "terr: %s%s%s%s, %u KB, through the banded path - %s",
+                 doBase ? "the base atlas's first band " : "", doHeight ? "the height grid " : "",
+                 doMap ? "the tile map " : "", doKeys ? "the keys " : "",
+                 (unsigned)((ALIGN4(heightBytes) + ALIGN4(baseBytes) + ALIGN4(mapBytes) + keyBytes) >> 10),
+                 !s_height.have || !s_tmap.have || !s_keys.have
+                     ? "the first upload since the images were made"
+                 : doHeight || doMap || doKeys
+                     ? "a new level's atlas, height grid, tile map or keys"
+                 : "the base atlas from row 0: a new level's, or its image was made again");
         if (doHeight) {
             /* no grid: one zero texel, which the shader never reads */
             static const unsigned char zero = 0;
@@ -2607,20 +2662,33 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
             s_height.serial = t.height ? t.heightSerial : 0;
         }
         if (doBase) {
-            /* PAGE BY PAGE, each its band of the tall atlas into its own layer. A frame that
-               could not send them all returns with `have` unset, and the next sends every page
-               again, each layer's earlier contents discarded rather than kept. */
-            int pg;
-            for (pg = 0; pg < s_pages; pg++) {
-                const int rows = PAGE_ROWS(s_pageRows, pg, s_atlasRows);
-                rc = tagpu_vk_stage_copy_layer(d, cb, &s->stage, s_base.img, pg, s_base.have,
-                                               t.atlas + (size_t)pg * t.atlasPageH * t.atlasW,
-                                               t.atlasW, t.atlasW, rows * CELL_PITCH, 1);
+            /* THE BAND INTO ITS PAGES: atlas row r is row r % pageRows of
+               layer r / pageRows, so a band crossing a page boundary is two
+               copies. A frame that could not send the whole band leaves `next`
+               where it was, and the band is asked for and sent again. */
+            int r = t.bandRow, left = t.bandRows;
+            while (left > 0) {
+                const int pg = r / s_pageRows, inPage = r % s_pageRows;
+                const int k = left < s_pageRows - inPage ? left : s_pageRows - inPage;
+                rc = tagpu_vk_stage_copy_rows(d, cb, &s->stage, s_base.img, pg,
+                                              (int)((s_base.laid >> pg) & 1u),
+                                              t.band + (size_t)(r - t.bandRow) * CELL_PITCH * t.atlasW,
+                                              t.atlasW, inPage * CELL_PITCH, t.atlasW,
+                                              k * CELL_PITCH, 1);
                 if (rc < 0) goto refuse;
-                if (rc == 0) { s_base.have = 0; return 0; }
+                if (rc == 0) return 0;
+                s_base.laid |= 1u << pg;
+                r += k; left -= k;
             }
-            s_base.have = 1;
-            s_base.serial = t.atlasSerial;
+            s_base.next = r;
+            s_baseFillBands++;
+            if (s_base.next >= s_atlasRows) {
+                s_base.have = 1;
+                s_base.serial = t.atlasSerial;
+                plog(d, "terr: the base atlas filled - %d rows in %d band(s) over %u frame(s)",
+                     s_atlasRows, s_baseFillBands, d->frame - s_baseFillFrame + 1);
+            }
+            tagpu_terr_atlas_want(t.atlasSerial, s_base.have ? -1 : s_base.next);
         }
         /* THE TWO THE VERTEX STAGE READS. Each copy is ordered after every
            earlier frame's reads of the same image by the stage's own barrier:
@@ -2683,6 +2751,11 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
                              VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         s_vsOwed = 0;
     }
+
+    /* A FILL STILL IN PROGRESS DRAWS NOTHING: rows not yet sent are another
+       map's or nothing, and the frames it takes are few (at most 35 bands, one a
+       frame: tagpu_terr.h `TAGPU_TERR_BAND_ROWS`). */
+    if (!s_base.have || s_base.serial != t.atlasSerial) return 0;
 
     /* AND THE REQUEST, if the producer published one --
        after the uploads for the reason stated at `restore_want`, and before
@@ -3028,6 +3101,34 @@ void tagpu_vk_terr_down(const TAGPU_VKPASS* d)
     /* ST_UNBUILT, always: this runs behind the device's drain, and a pass refused its
        resources comes back with the lane that replaces this one (tagpu_vk.c, the seam). */
     s_state = ST_UNBUILT;
+}
+
+/* EVERYTHING BUT THE BASE ATLAS, for a swapchain rebuild the seam has waited the device idle
+   for. The base atlas is a device image of the map's, with no part sized by the swapchain or
+   the slot count; re-sending it would cost a fill of up to 35 frames of no terrain on every
+   resize, a drag's every frame. It is kept whole: the image, its views and its fill
+   (`have`, `serial`, `filling`, `next`, `laid`), so a fill in progress goes on from its row.
+   Nothing names it any more once `down` has run -- every descriptor set that did went back
+   with the pool, the restore jobs and the chains with their own `down` -- and nothing reads it
+   in the meantime, by the drain. A retired image still pending (`oldImg`) is destroyed with
+   the rest: the drain is what its pending mask was waiting for.
+   ONLY A PASS IN GOOD STANDING KEEPS IT. A pass that refused -- a banded copy whose wait failed
+   after a band was submitted leaves a layer in TRANSFER_DST while its `laid` bit says it is
+   sampled -- owes the whole teardown (`s_downOwed`, ST_REFUSED), and a resize that comes before
+   the seam pays it pays it in full. */
+void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d)
+{
+    SHARED keep;
+    if (s_downOwed || s_state == ST_REFUSED) { tagpu_vk_terr_down(d); return; }
+    keep = s_base;
+    memset(s_base.lview, 0, sizeof s_base.lview);
+    s_base.img = VK_NULL_HANDLE; s_base.mem = VK_NULL_HANDLE; s_base.view = VK_NULL_HANDLE;
+    tagpu_vk_terr_down(d);
+    if (!keep.img) return;
+    s_base = keep;
+    s_base.oldImg = VK_NULL_HANDLE; s_base.oldMem = VK_NULL_HANDLE; s_base.oldView = VK_NULL_HANDLE;
+    memset(s_base.oldLview, 0, sizeof s_base.oldLview);
+    s_base.pending = 0;
 }
 
 #ifdef TAGPU_SCENE_WIKI

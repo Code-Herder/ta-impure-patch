@@ -163,6 +163,12 @@ int tagpu_vk_ab_arm(const char* tag);
    again rather than treat 0 as a bound. */
 int tagpu_vk_max_image_dim(void);
 
+/* The process's address space as VirtualQuery tells it, logged as two `vk: VA map <when>` lines:
+   the free total and its block count, what is reserved, what is committed (private, mapped, and
+   the exe's and DLLs' images), the largest free blocks and the largest reserved runs. Any
+   thread. On Wine the free figure under-reports (research/notes/modules/vulkan-backend.md). */
+void tagpu_vk_va_map_log(const char* when);
+
 /* The bound device's `maxStorageBufferRange` (capped at INT_MAX), or 0 while
    no device is up. 0 means "not yet", never a limit. */
 int tagpu_vk_max_storage_range(void);
@@ -173,20 +179,23 @@ int tagpu_vk_max_storage_range(void);
    does not offer the query. */
 int tagpu_vk_mem_free(unsigned long long* freeBytes, unsigned long long* heapBytes);
 
+/* 1 with what may still be allocated under the GPU memory cap and the cap itself, in bytes, while
+   the device is capped (`gpumem=`, tagpu_vk.c's allocation door); 0 with no cap. Any thread. */
+int tagpu_vk_mem_cap(unsigned long long* headroom, unsigned long long* cap);
+
 /* 1 when the lane has given up (ST_FAILED) -- a fact the backend can act on
    rather than a frame count it has to guess.
 
    NOT the same question as `tagpu_vk_gpu_active() < 0`, which reads -1 for a
    lane that is still starting too.
 
-   AND NOT THE SAME QUESTION AS "THE BRING-UP CANNOT WORK", which is the one a
-   fallback wants. ST_FAILED is also published when a swapchain REBUILD is
+   AND NOT THE SAME QUESTION AS "THE BRING-UP CANNOT WORK", which is the one
+   that ends a session. ST_FAILED is also published when a swapchain REBUILD is
    refused and when a present goes fatal -- a one-second fence or acquire
    timeout, an allocation refused. The caller must therefore decide whether
    this lane had ever come up, and use `tagpu_vk_retry` for the case where it
-   had: handing the session to GDI on any ST_FAILED would turn one hiccup
-   after ten minutes of play into software rendering for the rest of the
-   process. */
+   had: ending the session on any ST_FAILED would turn one hiccup after ten
+   minutes of play into a lost game. */
 int tagpu_vk_failed(void);
 
 /* Put a lane that failed back to ST_OFF, so the next frame brings it up again;

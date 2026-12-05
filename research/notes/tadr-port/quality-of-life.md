@@ -62,7 +62,7 @@ TADR's separate view: Impure's mega map is the world zoom repurposed as a strate
 | Configurable assist-only construction patrol | **No by default** | E/P/T offer it; defaults are reclaim-only or both | E/P/T; absent M/Z |
 | Constructors stay put/scatter while guarding factories | **No by default** | E/P/T offer choices; defaults remain Cavedog behavior | E/P/T; absent M/Z |
 | Build beneath own mobile units; automatically move blockers | **Yes** | E/P/T | E/P/T; absent M/Z |
-| Live game-time clock and wind/tidal HUD | **Yes** † | All, by code/defaults; older rendering caveat below | All; bundled Z predates later wind/tidal removal |
+| Live game-time clock and wind/tidal HUD — **covered**: the top bar's weather report, in TADR's look and place, with the lines a mod has generators for ([top bar](../modules/topbar.md)) | **Yes** † | All, by code/defaults; older rendering caveat below | All; bundled Z predates later wind/tidal removal |
 | Map-owned DTs/fort walls visible independently of LOS | **Yes** | P only; loader supplies required owner markers | All contain the hook; only P's bundle makes it effective |
 | Shared whiteboard drawings and labelled map markers | **Yes** | All, with allies | All, including the bundled recorder transport |
 | Allies' minimap camera rectangles / camera sharing | **Yes** | All; `.sharemappos` defaults on | All, including the bundled recorder transport |
@@ -201,7 +201,7 @@ site's action, and both the colours and the commit read its result, so for the s
 preview shows what the release does. That function, `place_take_offs_one` in `tagpu_placegeo.c`,
 reads only its arguments (one builder's orders and the sites, each with its order position), and
 the in-game wiki's simulation calls the same one, so the wiki in the DLL plays the game's own
-rule; the browser mockup's `sim.js` ports it, and `tools/wiki/simparity.mjs` holds the port to it. With Shift released mid-drag
+rule, and so does the browser mockup, which runs the same C through its simulation host. With Shift released mid-drag
 nothing previews, since the release then orders nothing. A site the engine's own test refuses is red and skipped: the module calls the
 call the build cursor judges its site with, so a gesture's site is refused exactly when a single
 click there would be, queued sites included. One stock *ok* sound plays per gesture that changed a

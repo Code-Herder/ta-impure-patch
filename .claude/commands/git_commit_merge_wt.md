@@ -205,8 +205,8 @@ There is no test suite; the gate is that the DLL compiles cleanly.
 - **Skip entirely only if nothing changed**: if Step 1 committed nothing AND Step 2 merged nothing AND `git log main..HEAD` is empty, there is nothing new to gate.
 - **Skip when the landing changes no file under `tagpu/ddraw/**`** (`git diff --name-only main...HEAD`). Call out the skip in the summary.
 
-Run the build in the foreground, both variants: **ddraw.dll** — `make -C tagpu/ddraw -j$(nproc)`
-— and the stock-limits comparison build, `make -C tagpu/ddraw -j$(nproc) LIMITS=stock`. The
+Run the build in the foreground, under the run lock, both variants: **ddraw.dll** — `tools/runlock.py make -- -C tagpu/ddraw`
+— and the stock-limits comparison build, `tools/runlock.py make -- -C tagpu/ddraw LIMITS=stock`. The
 simulation files differ between the two by `#ifdef`, and each build checks only its own objects.
 
 Each build runs its source checks before it links, among them `tools/thread-split-check.sh` (no
@@ -392,13 +392,17 @@ once, when the finished feature lands on main, over everything it changed (`main
 It applies when `git diff --name-only main...HEAD` touches a gated file (a `sim` file of
 `thread-split.allow`, the recorder's own files or its multiplayer half, a replay TSV, a test group or a
 scenario a test group names; `tools/replay/tareplay.py landing --check` lists them). It passes when that
-command exits 0: a passing `replay-roundtrip:` note on a commit R, and nothing gated changed in
-`R..HEAD`. Otherwise run `tools/replay/tareplay.py landing` on HEAD; a recorder change also plays its
-two-player game on both coverage builds, so both must be built. A failure is the change's own, a
+command exits 0: a `replay-roundtrip:` note on a commit R whose result is `pass` or
+`uncovered-accepted-by-owner`, and nothing gated changed in `R..HEAD`. Otherwise run
+`tools/replay/tareplay.py landing` on HEAD; it builds each DLL it plays that is missing or older than
+its sources (the coverage builds among them) through the run lock before its first game. An owner's
+decision to land a run's named `UNCOVERED` is recorded by hand as a `replay-roundtrip:` note on the
+graded commit with `result=uncovered-accepted-by-owner`, the run's folder and the names. A failure is the change's own, a
 `MULTIPLAYER <build>:` line included: fix it in a new commit and re-run, three attempts. A game that
 cannot start at all (no X server, Wine, an instance) is escalation reason 3. An `UNFEATURED` line or an
 `UNCOVERED` function is fixed with a declaration or a test group that reaches it; landing without one
-is the owner's decision. Run it
+is the owner's decision, and so is a `SIM_UNTESTED` mark on a function no game can be made to reach
+(`inc/tagpu_simreg.h`), which is then asked no reach. Run it
 before Step 5; a review fix that touches a gated file runs it again.
 
 ## Step 5 — Review gate: check it, then run it if it is missing

@@ -63,8 +63,8 @@ device space where the dump said it was drawn, through `tacli hud`):
 - pause and resume; the speed through every preset and the wrap from 8× to ½×; ±10 s; a bookmark
   added and removed, with `replays\index.dat` changed each time; the scale button through 100,
   125, 150, 75 and back to 100, written to `impure.cfg`; a team folded and unfolded;
-- the four switches, each logging its line (`replay: overlay cursors off` … `replay: chat
-  hidden`);
+- the switches, each logging its line (`replay: overlay cursors off` … `replay: chat
+  hidden`; `replay: overlay marks off` for Marks);
 - hover showing a row's Jump, Sight and Follow; Sight on seat 2, then Sight again (record 10, the
   full map); Follow, then Follow again (`follow ended: free cam`); Jump; on a seat whose camera
   was not recorded, the toast "Camera was not recorded" (seen in a capture);
@@ -135,9 +135,10 @@ The owner's decisions:
   up to a game second. After a paused seek, a takeover that leaves the game paused or a return to
   now the rates stay the earlier ones until the game runs: the same engine rule, left for a later
   landing by the owner's choice of 2026-11-01.
-- **The foot plate's five buttons:** game stats, which opens and closes the stats window, then
-  Cursors, Clicks, Selections and Chat, the four switches of the dock's old Overlays menu. The
-  map button and the capture button are removed (2026-10-08).
+- **The foot plate's six buttons:** game stats, which opens and closes the stats window, then
+  Cursors, Clicks, Selections, Marks and Chat. Marks shows or hides the drawing board's lines and
+  markers in a multiplayer recording ([board](modules/board.html)). The map button and the
+  capture button are removed (2026-10-08).
 - **The army value is every finished unit that can move, at its type's metal cost, the commander
   excluded** (2026-10-09).
 - **The stats window keeps its measure, its split and its place for the session**, never in
@@ -163,10 +164,13 @@ The owner's decisions:
   after that frame's step and its capture point `0x4954ED` have started the recording. The open is
   refused, as one with no recording is ("Rewind refused"), only if the arm still stands at that
   visit, as it does while a test's pause holds the level; **else the replay HUD**
-  while the playback is live (`tagpu_replay_live`) and its span is known; else nothing. The
+  while the playback is live (`tagpu_replay_live`) and its span is known; **else the allies'
+  ribbon** in a network game while the player in play has a mutual ally (`tagpu_share_allies`,
+  [share](modules/share.md), *The allies' ribbon*); else nothing. The
   rewind is asked first because a rewind into the past plays the recording as puppets, where
-  `tagpu_replay_live` is true. `tagpu_hudstate_fill` fills the packet's record in either mode, its
-  `mode` saying which.
+  `tagpu_replay_live` is true. `tagpu_hudstate_fill` fills the packet's record in each mode, its
+  `mode` saying which (`TAGPU_PK_HUD_REPLAY`, `_LIVE`, `_ALLIES`); the allies' record carries the
+  clock, the scale and the allies as its seats, each `seat` the player's record index.
 - **On GDI, or once the Vulkan lane has handed the session to it, a replay has no on-screen
   controls**: no record is filled, the marker walker never starts (it starts from the fill), so
   there is no stats window either, the engine's `PAUSED` icon shows while paused, and the
@@ -308,6 +312,18 @@ The owner's decisions:
   level down from the one above with `vkCmdBlitImage` and a linear filter, in the frame's command
   buffer. The parts are premultiplied, so a linear average is the right one.
 - **The HUD draws once every part is on the device** and the atlas has a generation there.
+- **The instances are never in mapped memory between frames.** A frame builds them into the
+  render thread's scratch (`HUD_MAXINST`, 16 384 quads, 1.5 MB), hides there what the device
+  cannot draw yet, points the groups' composites into the layer, and copies them through the
+  slot's staging into the slot's range of a device-local buffer, behind barriers, before
+  anything of the frame draws. They take their bytes of the staging first, so no upload can
+  leave a frame without them; a staging that cannot be mapped even that large draws nothing
+  and refuses the pass, as a refused build does. The staging is mapped only while the pass has
+  something to send -- while the HUD or the wiki draws, at least the instances -- at most 2 MiB a
+  slot; after 30 of a slot's frames with no upload due it is mapped at the instances' size rounded
+  up to 256 KB, when it was more than twice that. The log
+  tells the most the slots held mapped at once, with the wiki's peaks and when the pass comes
+  down. The tech tree's instances live on the device across frames (*the in-game wiki*).
 - **The glyph atlas** is one 2048 × 2048 R8 image. It goes whole once after a build, as the
   frame's first copy, 4 MiB, banded. After that only the rows that changed go, in the frame's own
   command buffer, as many as the slot's buffer has room for, the rest on the next frames; nothing
@@ -419,7 +435,7 @@ The owner's decisions:
   replay's speed and pause, the HUD's scale, up to ten seats (each with `pov`, its camera
   recorded) and up to 320 markers, and the HUD's own state as its input keeps it
   (`tagpu_hudinput_fill`): the pointer in client pixels (`px`, `py`; -1 when not known), the
-  folded teams, the four switches (`toggles`), the column's scroll as asked, the recorded seats
+  folded teams, the five switches (`toggles`), the column's scroll as asked, the recorded seats
   Sight and Follow are set to (-1: the full map, the free camera), the key held down and the
   toast. The render thread turns the pointer into HUD units for the hover, and Sight's and
   Follow's seats into rows.
@@ -495,8 +511,8 @@ The owner's decisions:
   In a skirmish the alliances are the SKIRMISH screen's: the seat fill `0x47A760` marks allied
   every human or AI seat that shares an alliance group other than 5 (the store at `0x47A890`;
   [engine map](exe-reverse-engineering.md), *The seat fill*). The group is saved in the registry as
-  `Skirmish\Player<N>AllyGroup` ([command-line options](cmdline-options.md)) [INFERRED: the
-  registry value reaching the settings entry's `+8` is not traced].
+  `Skirmish\Player<N>AllyGroup` ([command-line options](cmdline-options.md)), which the settings
+  load reads into the settings entry's `+8` (`0x430D03`, DISASSEMBLED 2026-11-11).
 - **The rates** — a row's income and spending — read one decimal below 100 in magnitude and whole
   numbers from 100, rounded half up as JavaScript's `Math.round` rounds (`rate` and `js_round`,
   `tagpu_hudlay.c`; `rate`, `hud.js`). A resource bar whose storage is 0 is empty.
@@ -564,7 +580,15 @@ the recorder writes nothing for it.
   do ([The replay HUD's layout](hud-layout.md), *The stats window*, *The chart*). Four new kinds
   of op: `HOP_LINE`, an antialiased stroke with butt ends; `HOP_CHART`, the chart's lines;
   `HOPF_DROP` on a solid, a CSS outer box shadow; and `HOPF_BASE` on a text, an SVG `<text>` on
-  its baseline at its anchor.
+  its baseline at its anchor. The tech tree adds three more, each one instance drawn per pixel: a
+  solid's corner radius (`HOP_RADIUS`, a canvas `roundRect`, the drop shadow's too), `HOP_CURVE`
+  (the tree's S-curve, dashed per pixel; its instance is a strip of `2 (HUD_CURVE_SEG + 1)`
+  vertices the vertex stage lays along the cubic, so its batch carries that count, `HUDBATCH.nv`)
+  and `HOP_GRID` (the tree's dot grid) -- [the in-game wiki](ingame-wiki.html), *The look*. The
+  wiki stage's map adds `HOP_CELLS`: its cells' ground, grid or fog, one instance, each pixel's
+  cell found by arithmetic and read texel for texel from `HUD_TEX_CELLS` (128 × 128 RGBA8, the
+  shade in rgb and the fog in alpha), which the pass sends whole when its generation moves and
+  hides the instances of until it holds it.
 - **The chart's lines are data**, one RGBA32F image a chart slot (`tagpu_huddraw_chart(slot, …)`,
   `HUD_CHART_SLOTS` 2: slot 0 this HUD's, `HUD_TEX_CHART`, slot 1 the in-game wiki's stage HUD's,
   `HUD_TEX_CHART_WIKI`; a list's `chart_slot` picks the image its `HOP_CHART` reads, so two stats

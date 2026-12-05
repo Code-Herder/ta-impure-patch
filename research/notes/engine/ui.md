@@ -113,6 +113,71 @@ is absent at launch (an archive installed only some of the time) is replaced in 
 the options load, where stock kept it and fell back in memory when the SKIRMISH screen could not
 load its `.ota` (`0x47BCD7`).
 
+### The SKIRMISH screen's handler `0x47AE60`: the seat button `Player<N>`, its cycle `0x4797E0` and the Difficulty gadget [DISASSEMBLED 2026-11-11]
+
+**The handler** `0x47AE60`, `stdcall(gui)`, `ret 4`, serves the screen loaded from `SKIRMISH.GUI`
+(`0x5084AC`, at `0x47BBC2`). It takes the actuated gadget's index `gui+0x60` (−1: nothing), copies
+that gadget's name (`0x49FED0`), stores **`atoi` of the name's last character** into the settings'
+`+0x224`, the clicked seat (`0x47AE80..0x47AEC0`), and strips that character. Whole names are tested
+through `0x49FD60(gui, name)`: `Start`, `PrevMenu`, `CommanderDeath`, `StartLocation`, `Mapping`,
+`LineOfSight`, `SelectMap`, `Difficulty`; the stripped names by an inline compare: `Player`, `Side`,
+`Allies`, `Color`, `Energy`, `Metal`. The Start branch and the seat fill it calls: [sim](sim.html),
+*Seating a level*.
+
+**The seat's controller button is the gadget `Player<N>`** (`0x47B133..0x47B191`): it plays the
+sound `Skirmish` (`0x507CCC`) and calls **`0x4797E0(seat)`** (`stdcall`, `ret 4`), whose one caller is
+`0x47B178` (`E8 63 E6 FF FF`, after `push ebx`, the seat). The `Player` branch does not look at which mouse button was pressed.
+
+**The cycle `0x4797E0`** reads the seat's entry `+0x00` in the settings `[main+0x29A0]`
+(`0x47981D..0x47982D`) and writes the next value and the button's label:
+
+- 0, Open → **2**, label `Computer` (`0x5080DC`, `0x4798C2..0x4798C9`);
+- 1, Player → **0**, label `Open` (`0x5056F8`, `0x47989A..0x4798A1`);
+- 2, Computer → **1**, label `Player` (`0x504F6C`), when no seat among the first `main+0x38D81`
+  holds 1 (`0x479833..0x47985E`), else **0**, `Open`.
+
+So a seat cycles **Open → Computer → Player (when no seat is the player) → Open**. The label goes
+through the translator `0x4C5740` (`stdcall(text)`, `ret 4`) and **`0x4A0BF0(gui, "Player<N>", text,
+0)`** — four arguments, `ret 0x10`: the `push 0` before the translator's own `push` stays on the
+stack as the setter's fourth (`0x479855..0x479889`, `0x4798C2..0x4798E8`) — on `gui = main+0x519`,
+the name formatted from `Player%d` (`0x5080E8`) [DISASSEMBLED 2026-11-12]. An Open seat greys `Side<N>`, `Allies<N>`, `Metal<N>`, `Energy<N>` and
+`Color<N>` through `0x4A0570(gui, name, 0)`; otherwise they are enabled and a colour shared with
+another seat is changed (`0x4799F9..0x479ADB`). The screen's init `0x47A0E0` writes the same three
+labels from `+0x00` (`0x47A1DF..0x47A23F`), the Computer one by the call at **`0x47A1FC`** (`E8 EF 69
+02 00`, the branch `0x47A1DD..0x47A201` alone), each seat's name from its loop index `esi`.
+
+**Impure's change**: with ImpAI available, both calls are redirected (`tagpu_skirmish.c`) so a Computer
+seat takes two steps, `OTA AI` then `ImpAI`, the engine's value staying 2 and `impure.cfg`'s `seatai`
+bit saying which ([ImpAI in the engine](../modules/impai.html), *The seat choice*).
+
+**The other per-seat buttons** step the entry's other fields: `Side<N>` `+0x04` modulo the side
+count `main+0x37F39` (`0x47B1D3..0x47B1F6`); `Allies<N>` `+0x08` modulo 6 (`0x47B24E..0x47B271`;
+[sim](sim.html) shows equal groups start allied and group 5 allies nobody [INFERRED: 5 is "no
+alliance"]); `Metal<N>` `+0x0C` and `Energy<N>` `+0x10` in steps of 500 up to 10000
+(`0x47B510..0x47B5F4` for metal) [the lower bounds by mouse button, 500 and 200, not each traced].
+
+**The settings block's fields this screen owns** — `+0x00` the controller (0 Open, 1 Player, 2
+Computer), copied to the record's `+0x73` verbatim by the seat fill through `0x464290`, so the
+entry can hold no fourth value (3 is a replay puppet's type); `+0x224` the clicked seat; `+0x228`
+`SkirmishDifficulty`. **The registry** keeps `+0x00` as `Player%dController` (`0x5043F8`) in
+`Total Annihilation\Skirmish` (`0x503300`) for seats 0 to `main+0x38D81` − 1: loaded at
+`0x430C21..0x430C40` (`0x4B69D0`) and saved at `0x4315F1..0x43161B` (`0x4B6A50`).
+
+**The Difficulty gadget** is one global, not per seat. A click (`0x47B939..0x47B9C6`) steps
+`main+0x37EEE` 0 → 1 → 2 → 0 and writes the settings' `+0x228` with it; the sound is `SKirmish`
+(`0x502A6C`). The screen's init copies `+0x228` into `main+0x37EEE` (`0x47BBF7..0x47BC03`), then
+for the value v writes the gadget's byte `+0x137` = v and calls `0x4A1110(main+0x519, name, 1)` with
+0 `Easy` (`0x504EA8`), 1 `Medium` (`0x504EA0`), 2 `Hard` (`0x504E98`) (`0x47BC26..0x47BCAA`)
+[INFERRED: `+0x137` is the button's stage and the call shows its name]. What the value scales, and its other writers: [sim](sim.html),
+*Difficulty and the AI handicap*.
+
+**The CommanderDeath button** (`0x47B656..0x47B6D6`): a click plays `Skirmish` (`0x507CCC`), toggles
+the settings' dword `+0x108` (`xor [[main+0x29A0]+0x108], 1` at `0x47B690`) and relabels the button
+through `0x49FDF0`: "Game ends when commander is destroyed." (`0x5082A4`) when it is now non-zero,
+"Game continues after Commander is destroyed." (`0x508274`) when it is 0. The skirmish load copies
+the dword into ActiveCommanderDeath `main+0x37EF6` (`0x4973ED`, [sim](sim.html), *Seating a
+level*). DIS. `tacli scenario load` sets it from `setup.commander_death` and reads both back.
+
 ### The in-game wiki's engine questions: the four input channels, the network bit `main+0x2A44` and the pause [DISASSEMBLED 2026-10-25]
 
 The in-game wiki (`tagpu_wiki.c`, [the plan](../ingame-wiki-plan.html), landing 2) holds every input
@@ -183,18 +248,65 @@ while the window is open. MEASURED 2026-10-25 on the Vulkan lane at 1920 × 1080
 **The key ring's indices** `0x51F48E` (enqueue) and `0x51F492` (dequeue) are what the game test
 reads to show no key reached the engine while the window was open (`tools/wiki_regression.py`).
 
+### The in-game ALLIES dialog: Tab, TABMENU, `LIVEALLY<i>` [DISASSEMBLED + MEASURED 2026-11-15]
+
+**The path is Tab → `TABMENU.GUI` → `ALLIES` → `ALLIES.GUI`, in a network game only.** The in-game
+key dispatcher's Tab case (`0x49615B`) calls `0x495010`, which loads `TABMENU.GUI` (`0x5094B0`,
+`0x495099`) and installs its handler `0x494740` (`0x4950A4`); with the menu already up it closes
+it. Tab reaches `0x495010` only when GetGameingType `0x435100(main+0x391E9)` is 3, a network game
+(`0x496144`), and `main+0x37EBE` bit 2 is clear (`0x49614E`); any other game type opens the game options `0x460CC0` instead (`0x4961B7`), so a
+skirmish's Tab is `ARMOPT.GUI`. `0x494740` compares the pressed gadget's name exactly
+(`0x49FD60`): `OPTIONS` → `0x460CC0`, `SHARE` → `0x4936F0`, `CONTROL` → `0x4466B0`, `ALLIES`
+(`0x509490`, `0x4947ED`) → the dialog's loader `0x4478B0` (`0x494808`, its one caller). `ALLIES`
+and `SHARE` are active only in a network game (`0x4950FA`), for a player who is not a watcher
+(PlayerInfo `+0x9B` bit 6), with another player present (`0x4950C6..0x495127`); otherwise
+inactive (`0x49518C..0x4951CC`). The dialog's own code tests no game type: a direct call of
+`0x4478B0` would build it in a skirmish [INFERRED].
+
+**The loader `0x4478B0`** loads `ALLIES.GUI` (`0x505CA4`, `0x4478C9`), installs the handler
+`0x447150`, renames each gadget `ALLYx`/`TEAMICONSx` to `ALLY0..`/`TEAMICONS0..` in file order
+(`0x4478E3..0x447993`) and calls the row builder `0x447380(0)`, the refresh `0x446FB0` (its other
+callers are the handler, `0x447285`, and the `0x23` receiver, `0x454CF8`) and `0x446A50`.
+**`0x447380`** lists each record 0..9 that is active, not a watcher, of type 1..3, `+0x146` ≠ 10
+and PlayerInfo `+0x96` ≠ 0xFF (the controlled player too, for argument 0), in compacted rows, and
+renames row r's `PLAYER<r>` to `LIVEPLYR<i>` and `ALLY<r>` to **`LIVEALLY<i>`, i the player
+record's index** (`0x4476A3`, `0x4477A4`); it greys `LIVEALLY<i>` when the record's lobby team
+`+0x13F` equals the controlled player's and is not 5 (`0x4477A9..0x4477D1`). **The handler
+`0x447150`** finds the `LIVEALLY<i>` pressed (`0x4471AF..0x4471D7`), requires record i active,
+type 1..3, `+0x146` ≠ 10, flips the controlled record's byte `+0x108 + i` (`0x447225`), calls the
+setter `0x452960(me DPID, i DPID, new, 0)` (`0x447235`) and posts "allied with" / "broke alliance
+with" (`0x505CD4`, `0x505CC0`). Nothing excludes i = the controlled player, whose row is greyed
+unless it has no team. `VICTORY` (`0x505CB0`) and `OK` (`0x502AE8`, which writes the allied
+victory to PlayerInfo `+0x9D` bit 1) are the dialog's other gadgets. MEASURED 2026-11-15 (a
+two-peer game, `tools/mp_allysight.py`): on the joiner, Tab put `TABMENU.GUI` on top with `OPTIONS`,
+`SHARE`, `ALLIES`, `CANCEL` and `CONTROL`; `ALLIES` put `ALLIES.GUI` up with `LIVEALLY0..2` and
+`ALLY3..9`; `LIVEALLY1` (the host, record 1 on the joiner) then `OK` broke the alliance, and the
+host's allied sight followed at its next players phase. The other `xor 1` of a row, `0x447F7E`, is
+the battle room's (`LOUNGE2.GUI`, handler `0x447B10`), not this dialog.
+
 ### The download menus' records — `0x42DCF0` [DISASSEMBLED + MEASURED 2026-09-24]
 
 **The records.** `0x42DCF0` (tag `DOWNLOADMENU`, loader thread) makes one 0xBD-byte record per
 `download\*.tdf` file: a dword entry count and five 0x25-byte entries (`u16` builder type, `u8`
 `MENU`, `u8` `BUTTON`, the buildee's name in 32 bytes, entry `k` at `+4 + k·0x25`). The block,
 `files · 0xBD` bytes from `0x4D83B0` at `0x42DD74`, is at `[main+0x391CB]`, the record count at
-`[main+0x391C7]`. The section loop `0x42DDD5..0x42DF0C` writes the count `k + 1` for section `k`
-(`0x42DE12`) and fills entry `k` with no cap, so a file of six or more entries writes past its
-record and the last file's past the block. The readers walk the records to `[main+0x391C7]` — the
+`[main+0x391C7]`. The section loop `0x42DDD5..0x42DF0C` takes section `k` by position,
+`0x4C3490(k)` after `0x4C3E10` resets the cursor: the file's `k`-th top-level section in file
+order, whatever its name. It writes the count `k + 1` (`0x42DE12`) and fills entry `k` with no
+cap, so a file of six or more entries writes past its record and the last file's past the block.
+The entry is filled only when the section's `UNITMENU` (`0x4C48C0` into 0x20 bytes) equals, by
+`_stricmp`, the name `+0x20` of a def, type 0 `None` included (`0x42DE3C..0x42DE7D`); the builder's
+type, `MENU`, `BUTTON` and `UNITNAME` (default `""`) are then written (`0x42DE89..0x42DF02`).
+Otherwise the entry keeps what the block held. `MENU` and `BUTTON` are `0x4C46C0` with default 0, stored as
+bytes. The files are those `0x4BCA30(<download>\*.TDF)` lists (`0x42DCFE..0x42DD34`), each opened as
+`0x4290F0(<download>, the listed name, TDF)` (`0x42DDA3..0x42DDB6`) and loaded by `0x4C2F60`. **The sections
+are taken by position, never by name**: TA Zero's files number theirs from `MenuEntry0`, and the offline
+loader's former probe from `MENUENTRY1` missed every file's first entry, which with the side rule below left
+108 of TA Zero's types at tech 0 where the engine has 1 or 2 (MEASURED 2026-11-13, `roles_check --setup
+tazero-alpha5`; `tools/tasim/tasim_load.c`, `each_download`, now reads them as this loop does). The readers walk the records to `[main+0x391C7]` — the
 build menu `0x41AE0F`, the downloadable check `0x42E04B`, the appender `0x42BE30` — except the page
 count `0x42DF60`, inside `0x42DCF0`, which walks its local file count `[esp+0x10]`. The downloadable
-check, later in `0x42DCF0`, compares each def's name with each record's first entry only and, when
+check, later in `0x42DCF0` (`0x42E031..0x42E0C1`, the record loop's back edge at `0x42E0BF`), compares each def's name with each record's first entry only and, when
 the def lacks the flag, sets `+0x241 |= 0x20` (the FBI's `downloadable`; the text it formats is
 "Hey!  Somebody forgot to set downloadable=1 for %s", `0x503944`), which the AI's pick skips
 (`0x40BBA0`, only when `0x435100` answers 1 for `[main+0x391E9]`, a mode whose meaning is not
@@ -209,7 +321,13 @@ the string `DOWNLOADMENU` at `0x503F7C`), and writes the record's count; stock's
 `0x42DE12` is NOPped; `0x42DF23` becomes `imul esi,edi,0xBD` (the next file's own record);
 `0x42DF35` hands the page count the record count; and `0x42E0B9` bounds the downloadable check by
 the file count `dl_alloc` noted (`cmp ebp,[s_dlFiles]`), so it reads the files' own records and flags
-a file's first unit only, as stock does, not the 6th, 11th, … of a long file.
+a file's first unit only, as stock does, not the 6th, 11th, … of a long file. So under the fix a type
+is flagged exactly when a download file's first section in file order names a def as `UNITMENU` and
+the type as `UNITNAME`; an unfilled first entry names `""` in the zeroed block. The offline loader
+models this rule (`tools/tasim/tasim_load.c`, `flag_downloadable`). MEASURED 2026-11-13 (`defcheck
+--setup`): the types flagged by the check alone, 34 on Escalation, 3 on Twilight and 116 on TA Zero,
+are exactly the rule's. Of Escalation's other 135 files, 90 open with `UNITMENU=BLANK`, which names
+no def, 42 name types whose FBI already sets the bit and 3 name no type.
 
 **MEASURED**, one download file of 12 entries for one builder: the previous build dies during the
 load in the C runtime's heap (`0x7BD35C8C`, an illegal read at `0xD9330004`, from `0x4E8952` under
@@ -248,7 +366,11 @@ and ARMCK's order chain read back after every step.
   minimap, located*): its long side is 126 pixels and its short side `trunc(126 · short / long)`,
   centred on the short axis, over the scroll extent `main+0x1422B`/`+0x1422F`. For a map with no
   TNT picture, `0x466780` generates one: a 2w × 2h surface sampled from the tiles, shrunk 2:1 by
-  `0x4B95A0`. The shrink computes `out = T[T[a][b]][T[c][d]]`, with a, b the top pair and c, d
+  `0x4B95A0`. **The tiles are read only then**: when `main+0x1426B`, the TNT's picture, is not
+  NULL it shrinks that and returns (`0x46684F..0x46686B`); otherwise each sample's id is checked
+  against the set's count, an id at or past it becoming tile 0 (`0x466900..0x46690D`), and read
+  from `pix` with no length (`0x466939`/`0x466940`) [DISASSEMBLED 2026-12-03]. On Vulkan the
+  engine's set holds no tile for a map that has its picture ([map](map.html), *The map file*). The shrink computes `out = T[T[a][b]][T[c][d]]`, with a, b the top pair and c, d
   the bottom pair and the first index the row (`0x4B9604..0x4B9657`). T is the 64 KB table at
   `globals+0xC0`.
     - **Fog**, `0x466C20`: an unexplored cell takes GUI colour 0. An explored cell out of sight
@@ -359,8 +481,9 @@ when `main+0x37EBE` bit 4 asks. A selection sets that bit (`0x41C110`).
 - **The page count.** The def load probes `<gui>\<NAME>0.GUI`, `1`, `2` … (`0x42D800..0x42D8CB`;
   the folder `0x502820` is pushed at `0x42D82A`) through the path builder `0x4290F0` and the open
   test `0x4BBC40`, which answers the file's size. `<NAME>0.GUI` answering sets `def+0x241` bit 31,
-  the orders page, and its absence clears it (`0x42D830..0x42D855`). `def+0x22E`, a byte, is then
-  (`0x42D85B..0x42D8CB`):
+  the orders page, and its absence clears it (`0x42D830..0x42D855`). The names are `%s0` (`0x503F18`) and
+  `%s%d` (`0x502B30`), and the probe has no bound of its own. `def+0x22E`, a byte, is then
+  (`0x42D85B..0x42D8CB`; the counted case stored at `0x42D8AD`):
     - when `<NAME>1.GUI` answers, the first index of 1, 2, … that does not;
     - else 1 when `<NAME>0.GUI` answers;
     - else 0.
@@ -379,6 +502,15 @@ when `main+0x37EBE` bit 4 asks. A selection sets that bit (`0x41C110`).
   `main+0x1B63 + main[0x2A42] · 0x14B` (its `+0x27`, `0x41AD61..0x41AD94`; the PlayerInfo pointer and
   its side byte are read at `0x41AD61..0x41AD66`, with no NULL test and no bound on the side). Either name goes to
   GUI_Load `0x4AA8F0(main+0x519, name, 0)` (`0x41ADD9`).
+- **The side records** the prefix comes from are the side loader `0x431A60`'s (called once, at
+  `0x491481`). It opens `<gamedata>\sidedata.TDF` (`0x431A73..0x431A87`) and loads it (`0x431A95`, the
+  result not tested; the def load opens the same file at `0x42D937..0x42D959` and exits the game through
+  `0x4B6290` when it does not load), finds `[SIDE0]`,
+  `[SIDE1]`, … by name (`0x4C3410`) until one is missing, stores their count at `main+0x37F39`
+  (`0x4324FB`), and reads each `nameprefix` into 4 bytes, so cut at 3 characters, copied into the record
+  only when the key is there (`0x431B26..0x431B66`, the test at `0x431B42`). The prefix is the seat's
+  side's, never a unit's: a type's own `side` key plays no part, so TA Zero's `NotForAI_Arm` builders,
+  which name no side record, read ARM's `DL` page in an ARM seat and CORE's in a CORE seat.
 - **GUI_Load's file is not the probe's.** GUI_Load builds its path as `strncpy(path, gi+0x9B6,
   0x100)` (gi = `main+0x519`, so the prefix is `main+0xECF`, `guis\` from `0x502820`, set at
   `0x4914CE`) followed by the name (`0x4AA989..0x4AA9DF`), then `0x4BAFF0(path, path, "GUI")`
@@ -615,6 +747,47 @@ type, which `0x41AB5D` tests whatever the gadget's commonattribs:
   `0x4AB6B0` (`return gi+0x58`) chooses the sign, +1 for the left button and −1 for the right,
   and Shift (`0x4C1B80(0xF9)`) makes it ±5, for `0x419B00` (`0x41AC3C`).
 
+**The factory branch, byte for byte** [DISASSEMBLED 2026-11-15]:
+
+```
+0x41ABFA  68 F9 00 00 00   push 0xF9               ; Shift, 0x4C1B80's id
+0x41ABFF  E8 <rel32>       call 0x4C1B80
+0x41AC04  85 C0            test eax,eax
+0x41AC06  57               push edi
+0x41AC07  74 18            je 0x41AC21             ; no Shift
+0x41AC09  E8 <rel32>       call 0x4AB6B0           ; rel32 at 0x41AC0A; 1 = left button
+0x41AC0E  83 F8 01         cmp eax,1
+0x41AC11  75 04            jne 0x41AC17
+0x41AC13  6A 05            push 5                  ; Shift + left
+0x41AC15  EB 1F            jmp 0x41AC36
+0x41AC17  6A FB            push -5                 ; Shift + right
+0x41AC19  8D 54 24 48      lea edx,[esp+0x48]      ; the name
+0x41AC1D  55 52            push ebp; push edx
+0x41AC1F  EB 1B            jmp 0x41AC3C
+0x41AC21  E8 <rel32>       call 0x4AB6B0           ; rel32 at 0x41AC22
+0x41AC26  83 F8 01         cmp eax,1
+0x41AC29  75 09            jne 0x41AC34
+0x41AC2B  50               push eax                ; 1, the left button
+0x41AC2C  8D 44 24 48      lea eax,[esp+0x48]
+0x41AC30  55 50            push ebp; push eax
+0x41AC32  EB 08            jmp 0x41AC3C
+0x41AC34  6A FF            push -1                 ; the right button
+0x41AC36  8D 4C 24 48      lea ecx,[esp+0x48]
+0x41AC3A  55               push ebp
+0x41AC3B  51               push ecx
+0x41AC3C  E8 <rel32>       call 0x419B00           ; (name, unit, amount), stdcall, ret 0xC
+```
+
+After it the
+handler reads only `ebp` and `edi` (`0x41AC41..0x41AC74`: the structure test on `[ebp+0x110]`,
+the label refresh `0x4199B0(edi, ebp)`, the redraw `0x49FA90`, `0x4AB0A0(edi)`) and never `eax`.
+**The amounts are the two immediates `0x41AC14` and `0x41AC18`**, which TADR's keyboard hook
+rewrites to 100 and −100 while Ctrl is down. Impure redirects the call instead
+([factory queue](../modules/factory-queue.html)). The count has no bound to raise: it is the dword
+`+0x3A` of a count node, which `0x43B0B0` adds to unchecked ([recorder](recorder.html)), and the
+label `0x4199B0` writes is the button's `text[128]` at `+0xB6`
+([gadgets](../gui-gadgets.html)), which any count fits.
+
 **Negative result: `0x4AB6B0` has exactly two callers,** `0x41AC09` and `0x41AC21`, both in this
 factory branch. The structure arm, STOP, PREV, NEXT, ORDERS and BUILD read no button, and **no
 GUI code reads `main+0x37EFA`**: its 19 references all lie outside `0x4A0000..0x4AFFFF`. `tagpu_place.c`
@@ -806,6 +979,13 @@ the files:
 - `0x55554F` in `tagpu_wikistage.c` is the whitebox button colour `SIDE_BUTTON`.
 - `0x502823` and `0x505FEB` in `tools/wiki/sidepacks.py` are the single bytes Mayhem's loader
   patches inside `guis` and `unitpics`.
+- `0x401004` and `0x51FC8D` in `tools/replay/test_tareplay.py` are a test's edits to its own fixture
+  rows of the replay lists: the first into a layout column that must leave the lists' hash alone, the
+  second a globals row's address, which must move it.
+- `0x00512345` in the `peek:` lines of `tools/replay/test_tareplay.py`, `tools/test_stall.py` and
+  `tools/test_logwaits.py` is a placeholder address in a faked log.
+- `0x503921` in `tools/wiki/test_tavfs_profile.py` is a wrong immediate the test plants at `0x42AA26`,
+  inside the `units` push at `0x42AA25`, so the profile refuses the site.
 
 ### The wiki's per-mod tutorials: the controlled player's side, the Interface Type, a unit's display name, the G cells and the type-0 clicks [DISASSEMBLED + MEASURED 2026-10-28]
 
@@ -813,8 +993,8 @@ The in-game wiki plays its demos with the player's own side's units and in the p
 Interface Type ([the in-game wiki](../ingame-wiki.html), *The per-mod tutorials*). Two of the facts
 below are read live, by `tagpu_packet_pub.c` (`wiki_side`, `wiki_iface`) at every packet fill, on
 the game thread, in game. The rest are rules the wiki repeats from the mod's files on the asset
-loader's thread (`tagpu_wikiasset.c`, mirrored by `tools/wiki/gfx.py`) or in its two simulations
-(`tagpu_wikisim.c`, `tools/wiki/mockup/sim.js`), which call none of these functions.
+loader's thread (`tagpu_wikiasset.c`, mirrored by `tools/wiki/gfx.py`) or in its simulation
+(`tagpu_wikisim.c` over `tasim_*.c`), which calls none of these functions.
 Disassembled from `pristine/TotalA.exe.pristine` (`objdump -d -M intel`). The live rows were
 MEASURED 2026-10-28 under Wine through `tacli peek`, on scripted skirmishes under retail, TA Zero
 alpha 5, Total Mayhem 11.3.0 and Twilight 2.0b98 and on two Impure replays.
@@ -925,8 +1105,7 @@ that is not G does not count.
 - **MEASURED offline** over the six compatibility setups' FBIs: every geothermal plant outside
   retail has G only inside its yard (4 × 4 with 4 G cells in Mayhem, ProTA, Twilight and
   Escalation; TA Zero 5 × 5 with 9), retail's all 16 cells.
-- **The wiki's rule**: a geothermal plant needs a vent under a G cell (`sim.js` `siteOk`,
-  `tagpu_wikisim.c`), and the vent it anchors to is the one under a G cell, as Impure's
+- **The wiki's rule**: a geothermal plant needs a vent under a G cell (`tasim_world.c` `tasim_site_ok`), and the vent it anchors to is the one under a G cell, as Impure's
   `geo_anchor` (`tagpu_resource.c`) reads it.
 
 **The type-0 clicks** (the table above, its type-0 column).
@@ -975,7 +1154,7 @@ that is not G does not count.
   `main+0x2CDF` 0. A Ctrl + right press kept the selection, and `main+0x2CC7` held the mouse
   record's point (292, 644), but `main+0x2CDF` read 0 after the press, after the release with Ctrl
   held and after Ctrl's release, in two runs; why it was never seen at 1 is not established.
-- **The wiki's rows** (`sim.js` `leftClick`, `rightPress0`; `tagpu_wikisim.c` the same): a type-0
+- **The wiki's rows** (`tagpu_wikisim.c` `left_click`, `right_press0`): a type-0
   left click on the map with nothing armed is Quick Build's choice first, else over a unit of the
   player's the assist (an unfinished building, a builder selected) or a select, else a move of the
   selected mobile units, at the release; a right press deselects, and with Ctrl does nothing.
@@ -2015,7 +2194,7 @@ not establish the cause of its empty field.
 | `0x4A9FD0`, `0x4A9B90` | GUI pump peeks or pops one character according to GUI object `+0x18` (`0x4AA019..0x4AA039`), calls the key dispatcher, then takes the type-3 arm at `0x4AA2A6 → 0x4A7290`. Key dispatch uses GUI object `+0x20` as focus and GUIInfo `+0x64` to recognize an active edit; `0x4A9C80..0x4A9CA0` skips the shortcut branch for an active type-3 gadget. `0x4A9BF5` also calls the mapped SHIFT sampler `0x4C1B80(0xF9)`. `0x499890` also peeks for special in-game keys before the GUI pump. |
 | `0x49FC50(gi,index)` | `ret 8`. Ends a previous type-3 edit by setting `gi+0x64` to −1 without clearing its text, then sets GUIInfo `+0x64` to the new index, and, for type 3, sets caret `gi+0x74` to inline text length (`0x49FCC5..0x49FCD5`). GUI object `+0x20` and this edit index are distinct fields. |
 | `0x4A0BF0`, `0x4A09C0` | Named setter calls indexed setter at `0x4A0C58`. The type-3 arm copies a NUL-terminated string into gadget `+0xB6`, updates the caret if this gadget is edited, and sets `+0x138` only when the fourth argument is nonzero (`0x4A0A61..0x4A0AD4`). The field text is inline, not a pointer to `0x51E788`. |
-| `0x4A7290`, `0x4AB6C0`, `0x4AB720` | Textfield click sets focus and edit index, initializes the inline buffer/caret through `0x4AB6C0` (ret 20; preserves text within its character limit when flag is zero, otherwise clears it, and calls the painter), then resets the character ring (`0x4A7434..0x4A7439`, also the second mouse arm). An edited field runs `0x4AB720`; Return completes it and Esc clears it. The latter routine edits `+0xB6`, drains queued characters, and invokes the painter only after handling input. Printable range is `0x20..0x7F`; attrib bit 1 restricts it to alphanumeric, `_`, space or apostrophe (`0x4AB942..0x4AB972`). TALK's measured attrib 1 has that restriction clear. |
+| `0x4A7290`, `0x4AB6C0`, `0x4AB720` | Textfield click sets focus and edit index, initializes the inline buffer/caret through `0x4AB6C0` (ret 20; preserves text within its character limit when flag is zero, otherwise clears it, and calls the painter; it stores the text's length, the caret, at its GUI's `+0x74` — `0x4AB6E3`, or 0 at `0x4AB702` when it clears — and `0x4AB720`'s edits move it, `0x4AB7B0`, `0x4AB7B8`, `0x4AB7D9`, `0x4AB9CC`; for the desktop GUI `main+0x519` that is `main+0x58D`, MEASURED 2026-11-13 at 17 = `+give 2 100 metal`'s length after `impai-handicap`'s typed lines, on the recording machine alone), then resets the character ring (`0x4A7434..0x4A7439`, also the second mouse arm). An edited field runs `0x4AB720`; Return completes it and Esc clears it. The latter routine edits `+0xB6`, drains queued characters, and invokes the painter only after handling input. Printable range is `0x20..0x7F`; attrib bit 1 restricts it to alphanumeric, `_`, space or apostrophe (`0x4AB942..0x4AB972`). TALK's measured attrib 1 has that restriction clear. |
 | `0x4A4440`, `0x4A716A` | Button/shortcut handlers can consume characters through the same pop. They do not establish a textfield edit; focus, active edit index and accepted inline text remain the required observations. |
 
 `tagpu_shield.c` delivers `WM_TAGPU_CHAR` as `WM_CHAR` directly to the game;
@@ -2151,7 +2330,7 @@ PANELBOT[0]. The other art and the block's rules:
   bits 0 and 1 are both set (`0x46A88F..0x46A8A0`) it tiles **PANELBOT of the viewed side** (the
   side byte at `0x46A8A6..0x46A8D5`, the slot `main+0x14833 + 4s`) from x `0x81` at y
   `0x4B6710() − 0x20`, each frame's hotspot added, until x reaches the screen width
-  (`0x46A8E0..0x46A929`); then its own readouts, which this map has not read. **After a replay
+  (`0x46A8E0..0x46A929`); then the readouts of the hovered unit `main+0x2CBA` (next item). **After a replay
   takeover of a seat of the other side the strip stays the load's** while the top bar takes the
   taken seat's side (MEASURED 2026-11-01 on the reference setup, Impure's Vulkan lane: a CORE seat
   taken over on an ARM load, `main+0x2A42` = `+0x2A43` = 1 after it; against the takeover of the
@@ -2160,6 +2339,26 @@ PANELBOT[0]. The other art and the block's rules:
   45 056 and 16 128). Why the strip does not follow the viewed side is not read [INFERRED: `main+0x3923B` bits 0
   and 1 are not both set in that frame, so `0x46A860` tiles nothing and the strip is the chrome
   painted at the load; the bits were not read].
+- **The hovered unit's readouts and their five owner tests** [DISASSEMBLED 2026-11-15]. Each
+  compares an owner with the viewed player `main+0x2A43` and shows more for the viewer's own unit:
+  `0x46AC85` (27 bytes, the unit's `+0xFF`): the unit's order target (`0x439DD0`) goes into the
+  memo `main+0x37E60`, else word `[esp+0x5A]` stays 0 (exits `0x46ACA0` / `0x46ACC8`, which reads
+  `edx` as main); `0x46B013` (32, the owner record's `+0x146`): the health bar even when the def
+  hides damage (`+0x241 & 0x4000`), `esi` loaded with the unit `[esp+0x24]` first (exits
+  `0x46B048` / `0x46B033`); `0x46B10E` (32, the unit's `+0xFF`, or the debug bit `main+0x3923B & 2`):
+  the four resource numbers `+0xCC +0xD0 +0xE4 +0xE8` (`0x46B12E..0x46B2B3`), the kills line
+  (from `0x46B2B8`, whose first test is `+0x110` bit 31) and the status text (`0x46B3B3`), else none of them (`0x46B445`);
+  `0x46B457` (32, the owner record's `+0x146`): the stockpile bar and the target block, else the
+  panel returns (`0x46B8EA`); `0x46B611` (28, the TARGET's owner record, `esi` the target): its
+  health bar when its def hides damage (exits `0x46B642` / `0x46B62D`). The resource block's
+  calls leave the stack as they found it (`sprintf` cleaned by the caller, `0x4C13A0` `ret 8`,
+  `0x4C14F0` `ret 0x14`) and it writes no local read after it, and the kills line and the status
+  text each set their own colours (`0x4C13F0`, then `0x4C13A0`) before they draw
+  (`0x46B37F..0x46B394`, `0x46B40C..0x46B414`), so `0x46B2B8` can be entered past it. **A remote unit's resource numbers are 0**: only the owner's
+  economy pass `0x401360` fills them (its settle `0x401B37..0x401BAC`; its one caller `0x46555A`
+  runs for records of type 1 or 2), and every create zeroes them (`0x401070` at `0x485D0A`).
+  Impure passes the tests for an ally (`tagpu_allypanel.c`, [allied
+  sharing](../modules/allied-sharing.md), *The unit panel*).
 - **The in-game wiki composes both bars by these rules** (`tagpu_wikibar.c`, `tools/wiki/mockup/bar.js`,
   held equal byte for byte by `tools/wiki/barcheck.mjs` and pixel-exact against a capture of the
   game's frame); [the in-game wiki](../ingame-wiki.html), *The game frame on the stage*.
@@ -2179,7 +2378,7 @@ call order, with each gate (`ebx` is the function's `drawUnits` argument):
 
 | site | gate | draws |
 |---|---|---|
-| `0x469F65` `DrawPopupF4Dialog 0x4948E0` | `0x435100([main+0x391E9]) == 2` [INFERRED: a mode query; 2 while the F4 popup is up] | the Kills/Losses box top-right of the viewport; the draw context is re-seeded from `main+0x37E27` after it (`0x4C6B10` at `0x469F95`) |
+| `0x469F65` `DrawPopupF4Dialog 0x4948E0` | `0x435100([main+0x391E9])`, GameingState's mode, is 3 (a network game, `0x469F3B`) or 2 (a skirmish, `0x469F51`; [sim](sim.html), the loader's new-skirmish test `0x4978DA`) | the Kills/Losses box top-right of the viewport; the draw context is re-seeded from `main+0x37E27` after it (`0x4C6B10` at `0x469F95`) |
 | `0x469F9F` `DrawPopupButtomDialog 0x4689C0` | called every frame; inside, throttled to one pass per 15 ms by **`GetTickCount`** (`0x4B6560` is `jmp [0x4FC0DC]`, the KERNEL32 import; next time in `0x51E544`), then **`0x4C1B80(0x20)`** — TA's key-id poll: id `0x20` → `GetAsyncKeyState(VK_SPACE)` (index table `0x4C1C6C`, jump table `0x4C1C48`, the case at `0x4C1C2D`; the same switch resolves the SHIFT hotkey `0xF9`) | **the same Kills/Losses box as F4, held while SPACE is down** — MEASURED: 21 382 non-key pixels in the viewport with F4, 21 382 with SPACE held over the commander, 0 with it released. "Buttom" in the corpus symbol is the space *button*, not the bottom of the screen |
 | `0x469FB8` `0x468380` | `[main+0x391C3] != 0` — the **`+bps`** cheat's flag (handler `0x419540`: `xor [main+0x391C3],1`) | `"Receive - %1.1f K/s"` / `"Send - %1.1f K/s"` (`0x5076A4`, `0x5076B8`), two `DrawTextCustomFont` lines at x `0x81`, y `[main+0x37E23] − 0x5F` and `+8` (the prologue). **Not `+netstats`**: its handler `0x417570` only zeroes the counters `0x511A60..0x511C64` |
 | `0x469FCB` `DrawChatText 0x464060` | `ebx` | the chat lines |
@@ -2325,7 +2524,9 @@ unit array `[main+0x14357, main+0x1435B]` (inclusive, stride `0x118`). A unit ge
 model `+0xA6` is not 0 (`0x466E4E`) **and** one of: no LOS mode (`main+0x14281 & 3` clear,
 `0x466E14..0x466E1D`), the watcher bit 9 of `main+0x37F2F` (`0x466E23..0x466E32`), a radar or
 sonar contact (`+0x110 & 0x300`, `0x466E64..0x466E6A`), or an owner byte `+0xFF` equal to the
-viewed record `main+0x2A43` (`0x466E6F..0x466E7D`). The dot is frame PlayerInfo `+0x96` (the
+viewed record `main+0x2A43` (`0x466E6F..0x466E7D`; under Impure's allied sharing also an owner the
+snapshot S shares with the viewed record, the site's `jne 0x46718C` the only exit to the next
+unit and both earlier tests jumping past it to `0x466E83` from `0x466E62` and `0x466E6D`; eax, ecx and edx are rewritten past it, at `0x466E83`, `0x466E87` and `0x466E91`, [allied sharing](../modules/allied-sharing.html)). The dot is frame PlayerInfo `+0x96` (the
 owner's logo colour) of `radlogo` `main+0x147DF`, fetched by `0x4B7F30` at `0x466EFB` and blitted
 by `0x4B7F90`; the unit whose `+0xA8` equals the hovered id `main+0x2CBA` also gets frame 0 of
 `radlogohigh` `main+0x147E3` (`0x466F11..0x466F37`). Each dot is appended to the **radar list**
@@ -2406,7 +2607,7 @@ the disassembly (`ret`/`ret n` boundaries):
 
 | range | what | its leaf calls (return address = call + 5) | ends |
 |---|---|---|---|
-| `0x459200..0x459800` | the unit composite blit (`0x459200`, [GPU status](../gpu-status.html) §2.4) — the engine still calls it while `owndraw` skips the rasterisers, and the composites it blits are all key | `0x4B8500` at `0x459319`, `0x459353`, `0x4593BA`, `0x4595E9`, `0x4597D3`; `0x4B7F90` at `0x4593A4`, `0x4597AB` | `ret` at `0x4597DF`; `0x45982A` is the next function |
+| `0x459200..0x459800` | the unit composite blit (`0x459200`, [GPU status](../gpu-status.html) §2.4) — not reached on a Vulkan launch, which removes the composite call `0x45AE73` that reaches it ([hook map](../modules/hook-map.html) §2.1) | `0x4B8500` at `0x459319`, `0x459353`, `0x4593BA`, `0x4595E9`, `0x4597D3`; `0x4B7F90` at `0x4593A4`, `0x4597AB` | `ret` at `0x4597DF`; `0x45982A` is the next function |
 | `0x4C2380..0x4C2A00` | the cursor code — `0x4C2380` (dead), `0x4C24B0`, `0x4C25E0`, `0x4C2870` and the `SAVEMOUSE` copies (§ "The mouse object") | `0x4B7F90` ×4 (`0x4C23C9`, `0x4C258C`, `0x4C2732`, `0x4C297E`), `0x4C6B70` ×2 (`0x4C24A8`, `0x4C2937`), `0x4CBBE0` ×9 (`0x4C241B`..`0x4C2835`) | `0x4C2870` ends at `0x4C2989`; the last function in the range at `0x4C2A74` |
 | `0x4C6300..0x4C6890` | the flip `0x4C63A0` — **three exits**, each `pop edi/esi/ebp/ebx; add esp,0xF4; ret` at `0x4C6669`, `0x4C668F` and `0x4C67BA` (a backward `jne 0x4C66EB` at `0x4C67AA` keeps the last arm inside), so it spans `0x4C63A0..0x4C67BA` — and the in-flip cursor draw `0x4C67C0` (ends `0x4C6884`) | the flip: `0x4C6B70` at `0x4C6414`, `0x4C6585`, `0x4CBBE0` at `0x4C6553`, `0x4C65F3`, `0x4C6769`; `0x4C67C0`: `0x4C6B70` at `0x4C6862`, `0x4B7F90` at `0x4C687D` | — |
 
@@ -2788,7 +2989,18 @@ records 1 to the count `+0xB6` of `[top+4]`, `0x15B` bytes apart, comparing each
 bytes (`0x4E4760`, `0x4A0850`), into that record's `+0xB6`, sets `gi+0xCCA = 1` (`0x4A085E`) and
 calls `0x4A05E0(gi, index)` (`0x4A0868`). It never searches below the top screen, so it is called
 right after the opener has pushed YESORNO. One direct call in the image: `0x4265C9`. Impure calls
-it with `"TITLE"` to retitle Leave's question.
+it with `"TITLE"` to retitle Leave's question, and with `"DRAWKEY"` for the in-game panel's Draw
+key caption ([settings](../modules/settings.html)).
+
+**`0x4A05E0(gi, index)`: a button's accelerator from its caption** [DISASSEMBLED 2026-11-16,
+`0x4A05E0..0x4A07C4`]. Called by the label setter (`0x4A0868`), GUI_Load's build (`0x4A8B83`, and
+`0x4A9038` in the stage-1 build of `GUI_StageUpdateDraw`) and two setters at `0x4A09C0`/`0x4A09EB`
+(`0x4A0A57`, `0x4A0AF8`). For a type-1 button (none with `+0x1B` bit `0x10000`) whose stages
+`+0x136` are not 0 it clears the quickkey `+0x13A` (`0x4A065E..0x4A0668`); for a plain button
+(stages 0) it stores the first non-space character of the caption that no other button of the
+screen holds as its quickkey, compared through `tolower` (`0x4A06DA..0x4A07A2`). The button handler
+acts on a typed character matching it as on a click's release (`0x4A70FB..0x4A7129`), so a plain
+button whose caption changes gets a new key each time.
 
 **A screen's name, and a walk of the stack by name.** A screen's name is its record 0's,
 `[gm+4]+2`, 16 bytes: the field `GUICONTROL_IsOnTop 0x4AB060` compares, and `0x4A07D0` reads at
@@ -3020,10 +3232,12 @@ entry, on the game thread ([GUI gadgets](../gui-gadgets.html) §2.4.1).*
   `id == 2` record whose `assoc` equals the slider's (`0x4A3F37..0x4A3F4A`), tests no active
   flag, and returns 0 on a miss. The arrows' scan for their slider (`0x4A6FA4`) is the same
   shape for `id == 4`, and `GUI_FindGadgetByName 0x49FE60` loops to the same count.
-- **The engine has no wheel of its own.** Its window procedure dispatches `0x200..0x206` only
-  (the table at `0x4B5E3B`, the bound at `0x4B5E41`), so `WM_MOUSEWHEEL` falls to
-  `DefWindowProcA` ([gpu-status](../gpu-status.html) §2.3). Both wheels — the zoom's and the
-  list's — live in our window procedure.
+- **The engine has no wheel and no middle button of its own.** Its window procedure dispatches
+  `0x200..0x206` only: `lea eax,[esi-0x200]` at `0x4B5E3B`, the bound `cmp eax,6` at `0x4B5E41`
+  with `ja 0x4B5FA8` past it, and the jump through the table at `0x4B60F4` at `0x4B5E4A`
+  [DISASSEMBLED]. So `WM_MOUSEWHEEL` and the middle button's `0x207..0x209` fall to the default
+  arm ([gpu-status](../gpu-status.html) §2.3). Both wheels — the zoom's and the list's — and the
+  drawing board's middle click ([board](../modules/board.html)) live in our window procedure.
 
 ### SELMAP's map preview — `0x444A20` [DISASSEMBLED + MEASURED 2026-09-26]
 
@@ -3358,8 +3572,10 @@ cnc-ddraw's `ddp_SetEntries`. Returns 1, or 0 when `SetEntries` failed.
   `0x4301C0`'s default of 12 applies only when the registry value is absent, and it is not
   absent. But it is also **not a property of the template prefix**: `wineprefix/user.reg` and all
   58 `tagpu/instances/*/prefix/user.reg` are **one inode with 59 hard links** (`tacli`'s
-  `clone_prefix` is `cp -al`), and wine rewrites that file **in place at every launch**, so there
-  is a single `Gamma` for the template and every instance and it is whatever TA last stored.
+  `clone_prefix` was `cp -al` then), and wine rewrote that file **in place at every launch**, so
+  there was a single `Gamma` for the template and every instance, whatever TA last stored. Each
+  prefix now has hives of its own ([tacli design](../tacli-design.html), *Every prefix owns its
+  registry hives*), and TA's key is the instance's store.
   Both values have been read hours apart on the same day, on the same DLLs:
   **at 15** the presented factor is `0.5 + 15/24 = 1.125`, applied by **truncation** — the
   presented palette reproduces exactly as `min(255, (int)(entry × 1.125))` in all 256 entries,

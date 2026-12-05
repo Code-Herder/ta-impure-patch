@@ -6,6 +6,12 @@
    left untouched. The exe on disk is never modified. */
 void tagpu_apply_patches(void);
 
+#ifndef TAGPU_LIMITS_STOCK
+/* Where a COB object keeps its model pointer this session: the block's +0x20, or the engine's
+   TAGPU_COB_MODEL_OFFSET with the COB oracle armed (tagpu_patches.c, THE BLOCK). */
+unsigned tagpu_cob_model_offset(void);
+#endif
+
 /* The wire-robustness landing's heartbeat section (sim-fixes.md B3): records accepted per
    receiver, drops, the morph/recreate/ghost oracles (evidence §10) and the sender-block observe.
    DLL counters only; returns _snprintf's count. */
@@ -70,6 +76,24 @@ int tagpu_wpn_replay_intercept(const unsigned char* point, unsigned int weapon);
      triple, the hit delay queue's bounds and the ghost sweep's count. Nothing but C code may run
      between the two (the air pool's lock is held). It returns what it repaired. */
 int tagpu_effects_clear(void);
+
+/* THE PARTICLES' EMITTER EVENTS (tagpu_patches.c, THE PARTICLES AS EVENTS; inc/tagpu_pevt.h),
+   game thread only. tagpu_pevt_on: 1 on a launch that draws the particles from events (Vulkan,
+   the particle walk and the pool's alloc stub in). tagpu_pevt_copy: the live events whose reach
+   box meets [l, r] x [t, b] (world x, y - alt / 2), in emission order, the newest `max` of them
+   when more meet it, into `dst`; answers how many met it, `*wrote` how many were copied. */
+struct TAGPU_PEVT;
+int tagpu_pevt_on(void);
+unsigned tagpu_pevt_copy(struct TAGPU_PEVT* dst, unsigned max, int l, int t, int r, int b,
+                         unsigned* wrote);
+/* the wind's prefix-sum rows the last copy's smoke events reach back to, 4 words a row, from
+   *base on, the newest `max`: answers how many, *need how many they reach (tagpu_pevt.h
+   TAGPU_PEVT_WIND) */
+unsigned tagpu_pevt_wind(int* dst, unsigned max, unsigned* base, unsigned* need);
+/* 1 once the terrain window bound at 0x484057 is landed, decided at attach: every path into the
+   stock terrain body then passes it, and it never hands that body a tile set of no tiles -- the
+   precondition of LoadMap being given a map whose tiles are ours (tagpu_terrown.h) */
+int tagpu_patches_terrain_window_armed(void);
 void tagpu_patches_restore_begin(void);
 unsigned int tagpu_patches_restored(void);
 
@@ -86,4 +110,25 @@ void tagpu_slice_give(char* cob, unsigned where);
    then the recording's (tagpu_patches.c, *The playback's seed*). */
 const char* tagpu_wind_state_name(void);
 void tagpu_wind_state_set(unsigned long long state);
+
+/* A harness's run seeds (tagpu_patches.c, A RUN'S SEEDS): with the lever tagpu_seeds.on in force,
+   every random stream a level starts with is seeded from `seed` alone and the wind's and the
+   meteors' schedules restart from the current GameTime; without it, nothing. The game thread,
+   between two steps, on a level that is not a puppet. */
+void tagpu_seed_run(unsigned int seed);
+
+/* The temporary sight records' cap in force (tagpu_patches.c, fix_sight_cap): the engine's 20, or
+   the N of a test launch's tagpu_sightcap.on. Whenever it returns N, the add 0x482910 refuses a
+   record past N (`cmp eax,N; jge` at 0x48292C) and every level's block 0x483D88 holds N records
+   of 36 bytes, the three sites being rows of the fail-closed table, which ends the process at the
+   report rather than play with other bytes. Set once at install; read anywhere after. */
+#define TAGPU_SIGHTCAP_STOCK 20u
+unsigned int tagpu_sightcap(void);
+
+/* The validated program of unit def `def`'s script: the blob at def +0x18E that the COB load bound to the def's
+   model (cob_bind_loaded_model), found in the validated files the read hook keeps; NULL for none -- a scriptless
+   type, or a build whose read hook is not installed. It lives as long as the blob: the level, freed only by the
+   teardown on the game thread (cob_free_blob). */
+struct TagpuCobProgram;
+const struct TagpuCobProgram* tagpu_cob_def_program(const char* def);
 #endif

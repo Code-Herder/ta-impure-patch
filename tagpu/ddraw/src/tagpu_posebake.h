@@ -14,7 +14,7 @@
        of the vertex's faces' normals, at rest), its piece index, and a flags word. Static: it survives a team
        change and an atlas recycle, and it dies only with the LEVEL or when the
        cache evicts it.
-     MATERIAL, per (type, owner, atlas generation) — the UV, the flat colour
+     MATERIAL, per (type, owner, atlas generation, animated frames) — the UV, the flat colour
        and colour key, a SKIP flag, and a textured quad's shape and frame
        rect. `face_texframe` picks
        `tab + owner*0x18` for team-coloured faces, and every UV in the atlas
@@ -72,9 +72,22 @@
    keep, until the level change drops it: the recycling is what stops a scene
    larger than the keep from re-baking every frame. A geometry entry is one
    MODEL, not one type: a wreck's model and a ghost's split entry take slots of
-   their own, which is why the keep is twice stock's 279 types; a material
-   stream is one (type, owner). Here as well as in tagpu_posebake.c because
-   tagpu_vk_unit.c sizes its vertex-buffer table from them.
+   their own; a material stream is one (type, owner, frames its animated faces
+   show). Here as well as in tagpu_posebake.c because tagpu_vk_unit.c sizes its
+   vertex-buffer table from them.
+
+   THE KEEPS COVER WHAT A VIEW ASKS FOR OVER ITS ANIMATIONS' CYCLES, NOT ONE
+   FRAME OF IT. A stream evicted while its animation frame is a few ticks from
+   coming round again is baked and sent again each time it does. MEASURED, a
+   ten-seat Total Mayhem battle with the whole map in view
+   (scenarios/zombie-kingdom-13k): at 512 and 1 024 both caches stood at their
+   keeps and baked 9 409 entries in two minutes, dropping 7 959; with room they
+   settle at 490 models and 1 760 streams, 941 of those an animation frame's,
+   and bake 2 266. A kept entry costs the process its side blocks -- some 19 KB
+   a model and 5 KB a stream there -- and the device one buffer and one
+   allocation. The two keeps sum to 3 072; a device that counts its
+   allocations is given a smaller keep by tagpu_vk_unit.c (`s_vbKeep`), 2 432
+   at the 4 096 a device must allow.
 
    THE WIKI'S INSTANCE SETS ALL THREE BEFORE THIS HEADER (tagpu_scene.h), from the
    stage's own bounds; the game's takes the values below.
@@ -84,9 +97,18 @@
    evict nor a free slot. Hence the assertion. */
 #ifndef TAGPU_PB_FRAMEMAX
 #define TAGPU_PB_FRAMEMAX (TAGPU_PK_MAX_UNITS + TAGPU_PK_MAX_WRECKS + TAGPU_PK_MAX_BUILDS + 1u)
-#define TAGPU_PB_KEEPGEOM  512
-#define TAGPU_PB_KEEPMAT  1024
+#define TAGPU_PB_KEEPGEOM   768
+#define TAGPU_PB_KEEPMAT   2304
+/* 0: a stream is held until its consumer has sent it (A STREAM IS HELD UNTIL IT IS SENT,
+   below). The wiki's instance sets 1: the tech tree's view poses its picture from the
+   streams every frame (tagpu_wikiview.c), and its stage bounds how many there are. */
+#define TAGPU_PB_KEEPSTREAMS 0
 #endif
+/* The streams the consumer may owe before the bake waits for it: what one frame can add to
+   the process over what it holds. A stream past it is one more frame away, so a view of
+   many types seen for the first time fills in over the frames this divides it into
+   (MEASURED: a ten-seat map zoomed out whole is 108 MB of streams, paused). */
+#define TAGPU_PB_OWEMAX ((size_t)32 << 20)
 #define TAGPU_PB_MAXGEOM  ((int)TAGPU_PB_FRAMEMAX)   /* models cached at once        */
 #define TAGPU_PB_MAXMAT   ((int)TAGPU_PB_FRAMEMAX)   /* (type, owner) streams        */
 typedef char pb_keep_within_table[(TAGPU_PB_KEEPGEOM <= TAGPU_PB_MAXGEOM &&
@@ -159,8 +181,18 @@ typedef struct TAGPU_PBGEOM {
     int          orphan;       /* a piece whose parent link never resolved        */
     int          oddFace;      /* a face the emitters skip: fvc outside [3,32],
                                   or indices that do not read                    */
+    /* THE ANIMATED FACES: every body face whose texture is a sequence of more
+       than one frame and no team colour (FF_ANIM set, FF_TEAM clear), in walk
+       order, with its piece. Their frames are the only part of a material that
+       changes while a level runs, so they are what a material's `akey` names
+       (TAGPU_PBMAT). At most TAGPU_PB_MAXANIM a model; a face past it keeps
+       frame 0, and the model says so once. One block the entry owns. */
+    int          nanim;
+    const char** animFace;
+    unsigned char* animPiece;
     unsigned     lastFrame;                   /* for eviction                 */
 } TAGPU_PBGEOM;
+#define TAGPU_PB_MAXANIM 128
 
 typedef struct TAGPU_PBMAT {
     const TAGPU_PBGEOM* geom;
@@ -172,8 +204,28 @@ typedef struct TAGPU_PBMAT {
     unsigned     serial;         /* as the geometry entry's, and for the same
                                     reason: `mat_slot` recycles slots too      */
     int          nvert, nskip;   /* nskip: vertices the skip flag collapses    */
+    /* WHICH FRAME EACH ANIMATED FACE SHOWS: `geom->nanim` bytes, one per
+       entry of the geometry's animated-face list -- the frame (0..254), or
+       TAGPU_PB_ANIM_NONE for a face the engine paints nothing for. NULL is
+       every face at frame 0, the stream a unit takes when none of its
+       animated faces is drawn live, so a model with none keys exactly as
+       (type, owner, atlas) alone. Compared whole in the lookup; `akeyHash`
+       only picks the chain. */
+    unsigned char* akey;
+    unsigned     akeyHash;
     unsigned     lastFrame;
 } TAGPU_PBMAT;
+#define TAGPU_PB_ANIM_NONE 0xFFu
+
+/* What a unit's animated faces show this frame: the unit's
+   TAGPU_PK_U_ANIMDC / TAGPU_PK_U_ANIMALL bits and the packet's animated-face
+   table (tagpu_packet.h). A NULL source, or a unit with neither bit, takes
+   frame 0 on every face. */
+typedef struct TAGPU_PBANIM {
+    unsigned                    flags;
+    const struct TAGPU_PK_ANIM* tab;
+    unsigned                    n;
+} TAGPU_PBANIM;
 
 /* Render thread, once per frame, before any tagpu_posebake_unit: drops every
    entry whose level generation or atlas generation has moved, freeing its
@@ -197,10 +249,12 @@ void tagpu_posebake_work(unsigned* baked, unsigned* dropped);
    run and keys the geometry entry APART from the units' (see the field).
    Returns 0 when the template could not be read or the unit atlas is not
    ready (tagpu_r3d_ready); a caller that gets 0 keeps whatever it was
-   doing. */
+   doing. `anim` says which frame each animated face shows (TAGPU_PBANIM);
+   NULL is frame 0 everywhere. A stream whose new frame waits for the atlas
+   allowance falls back to the frame-0 stream, so the unit is drawn. */
 struct TAGPU_PK_PIECE;
 int  tagpu_posebake_unit(const struct TAGPU_PK_PIECE* pc, int nparts, int owner,
-                         int ghost,
+                         int ghost, const TAGPU_PBANIM* anim,
                          const TAGPU_PBGEOM** geom, const TAGPU_PBMAT** mat);
 
 /* ---- THE VULKAN LANE'S MIRRORS (Phase G, the UNIT pass) -----------------
@@ -224,11 +278,44 @@ int  tagpu_posebake_unit(const struct TAGPU_PK_PIECE* pc, int nparts, int owner,
    deduction about which functions have run since.
 
    NULL when the lane never asked for mirrors, when the entry has been
-   re-baked, or when the malloc was refused -- and a refused malloc is not an
-   error here: the caller draws nothing for that unit, which is a frame the
-   Vulkan lane stands down on rather than a frame it draws wrong. */
+   re-baked, when the stream has been sent (below), or when the malloc was
+   refused -- and a refused malloc is not an error here: the caller draws
+   nothing for that unit, which is a frame the Vulkan lane stands down on
+   rather than a frame it draws wrong. */
 const float* tagpu_posebake_geom_mirror(const TAGPU_PBGEOM* g, unsigned serial,
                                         int* nvert);
 const float* tagpu_posebake_mat_mirror(const TAGPU_PBMAT* m, unsigned serial,
                                        int* nvert);
+
+/* A STREAM IS HELD UNTIL IT IS SENT. A stream is some 200 KB of a large model, and a ten-seat
+   battle asks for 1 500 of them: kept beside the device's copies they were 300 MB of a 32-bit
+   process (MEASURED, scenarios/zombie-kingdom-13k). So the consumer says when a stream is in
+   a buffer of its own (`_sent`) and the bake frees it; the entry stays, and answers every
+   later frame with the same serial.
+
+   THE INVARIANT IS THE CONSUMER'S TO KEEP: for a live entry, the stream is here or the
+   consumer holds its buffer. It says `_sent` only once the bytes are copied out; `_lost` when
+   it gives one buffer up; and `_lost_all` when it starts from an empty table, before it reads
+   any entry -- which is every entry it was ever sent, the ones no frame is asking for
+   included. A lost entry whose stream is not here is dropped, so the next frame that asks
+   bakes it again under a new serial; one whose stream is here has lost nothing. `_sent` and
+   `_lost` check the pointer and the serial as the accessors above do; a stale one does nothing.
+
+   WHAT THE BAKE KEEPS FOR ITSELF is what is read every frame rather than once: a geometry
+   stream's WIRE range, four floats a vertex (x, y, z, piece), and a material stream's skip
+   flags, a byte a vertex -- the nanoframe wire's records are posed from the two.
+
+   Render thread, like everything here. */
+void tagpu_posebake_geom_sent(const TAGPU_PBGEOM* g, unsigned serial);
+void tagpu_posebake_mat_sent(const TAGPU_PBMAT* m, unsigned serial);
+void tagpu_posebake_geom_lost(const TAGPU_PBGEOM* g, unsigned serial);
+void tagpu_posebake_mat_lost(const TAGPU_PBMAT* m, unsigned serial);
+void tagpu_posebake_lost_all(void);
+/* How many more buffers the consumer can make: the bake owes it no more streams than that,
+   so a consumer whose device bounds its allocations is never handed a frame it must refuse.
+   It says so whenever the figure moves; until it has, nothing bounds the count. */
+void tagpu_posebake_room(unsigned streams);
+/* `*nvert` is the WIRE range's length; vertex v of it is the stream's `first[WIRE] + v` */
+const float* tagpu_posebake_geom_wire(const TAGPU_PBGEOM* g, unsigned serial, int* nvert);
+const unsigned char* tagpu_posebake_mat_skip(const TAGPU_PBMAT* m, unsigned serial, int* nvert);
 #endif

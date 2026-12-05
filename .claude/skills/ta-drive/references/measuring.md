@@ -85,7 +85,7 @@ something that does not touch the code it is named for.
 | `selbox-facings`, `selbox-slope` | frozen frames without pausing: still tanks, a 0-px floor within seconds, the same md5 across relaunches | the cursor sprite and, at zoom < 1, a stray animating feature |
 | `static-terrain` | terrain and the cast-shadow map: its two towers sit in opposite corners, so one caster is in view from either | the default sun elevation makes ground self-shadowing nearly invisible; `shadowsun=225,8` is the fixture for the map |
 | `feat-forest` | features; `tacli eye <i> 1400 1600` puts the map's one 3D wreck off screen with features still in view | a walking commander gives it a ~4 000 px cross-launch floor |
-| `nanoframe-ladder` | every build-state stage at once: solars at 5/25/50/75/95 %, a lab at 40 %, a Stumpy at 60 % | the units are created finished and then have `+0x104` written, so a mobile one never gets the engine's depth-plane bake and the golden source draws it textured; watch a real build (a commander placing a solar, a lab building a kbot) for the engine's mobile nanoframe |
+| `nanoframe-ladder` | every build-state stage at once: solars at 5/25/50/75/95 %, a lab at 40 %, a Stumpy at 60 % | the units are created finished and then have `+0x104` written, so a mobile one never gets the engine's depth-plane bake and GDI (`tagpu_gdi.on`) draws it textured; watch a real build (a commander placing a solar, a lab building a kbot) for the engine's mobile nanoframe |
 | `exit-sort` | the one scene that reproduces across **boots**: 0–1 px below y = 130 | the message band above it differs by ~5 200 px of random wording |
 | `fx-rockets` | effects that stay alive for minutes | `fx-lasers` burns out in tens of seconds: `fx: proj=0 … lines=0` means nothing to capture |
 | `pose-inventory`, `pose-inventory-sea` | 69 units in four clusters covering every pose class, all owned by player 0 so nothing fires; camera stops `tacli eye <i> 1716 806` (ground), `2716 806` (structures), `3616 806` (the extremes), `2216 1606` (air) | — |
@@ -118,7 +118,7 @@ scores 0 magenta and shows no game.
   overwritten), or `cp` it over `<gamedir>/ddraw.dll` and launch with `--keep-dll`. `md5sum` the
   gamedir copy in the script's own output: that line says the run tested what you think. A build
   that still reads `ddraw.ini` is refused: run it with a tree of its own age.
-- **The stock engine limits are a second build of the same tree**: `make -C tagpu/ddraw -j$(nproc)
+- **The stock engine limits are a second build of the same tree**: `tools/runlock.py make -- -C tagpu/ddraw
   LIMITS=stock` writes `ddraw-stocklimits.dll` beside `ddraw.dll`, from objects of its own, so the
   two never mix. `cp` it over `<gamedir>/ddraw.dll`, launch with `--keep-dll`, and read
   `limits: stock build -- nothing raised` in the log before believing the run.
@@ -148,9 +148,11 @@ scores 0 magenta and shows no game.
   is a function of the build (a static frame, a pose, a table), or two peers of one network game.
 - **A foreign tree's `tacli` cannot make instances** (no wine prefix template outside a real
   checkout). Make the instance from a real checkout and swap the DLL as above. If you do set up a
-  second tree, `wineprefix` there must be a `cp -al` clone and not a symlink — `cp -al` on a
-  symlink copies the symlink, every instance then points at the shared template, and the game
-  exits during launch with no `ErrorLog.txt` and a healthy-looking `tagpu.log`.
+  second tree, `wineprefix` there must be a real folder, not a symlink — `cp -al` on a symlink
+  copies the symlink, every instance then points at the shared template, and the game exits
+  during launch with no `ErrorLog.txt` and a healthy-looking `tagpu.log` — and its three hives
+  (`user.reg`, `system.reg`, `userdef.reg`) copies, not links: `cp -al` the rest, then `cp` the
+  hives over. A hive linked from another tree makes every `tacli create` refuse.
 - **The `*own` levers are written by `scenario load`** from the passes already armed, and it
   prints `auto-armed …` for each. An instance armed by hand with the same pass list and a plain
   `tacli launch` also gets them. Compare a build against itself in the same instance rather than
@@ -254,6 +256,30 @@ capture time out; it never returns a stale file.
   A/B is `terrown.off`, and that costs the zoomed-out fog rather than the picture
   (`references/levers.md`, the play defaults).
 
+## Where a frame's time goes: the frame profiler
+
+`tagpu_prof.on`, **present at launch**, times every frame of the game thread and of the render
+thread, cut into spans (the tick's phases, the draw's sections, the render loop's stages), and
+writes one row a frame to `tagpu_prof_game.csv` and `tagpu_prof_render.csv` in the instance's
+`log\`. The lever is polled: removing it closes the files and re-creating it **overwrites** them, so copy
+a window's files out before starting the next;
+the game thread's phase marks need it at attach, and `scenario load --restart` relaunches, so it
+must be there before the load. `tools/profsum.py <csv>` prints the table: ms a frame, share,
+median, p99 and, for the game thread, ms a tick. **Read ms a tick** for the simulation: a frame
+runs up to five ticks.
+
+`tagpu_prof_sample.on` beside it adds samples of the game thread (`tagpu_prof_samples.bin`):
+`tools/profsample.py <samples> --csv <game csv>` says which call of the unit tick, the players
+phase or the particle walk the thread was inside, and in which function. `--dll <ddraw.dll>` names
+our own functions, from a DLL linked with symbols (`tools/runlock.py make -- -C tagpu/ddraw
+LDFLAGS='-Wl,--enable-stdcall-fixup -static -shared -Wl,--file-alignment,4096'`); keep the DLL
+that ran beside its samples.
+
+**Comparing two builds' tick times needs a quiet machine or one game.** Two runs see different
+battles and different loads. Alternate the two code paths every 64 ticks inside one game with a
+test-only switch and compare neighbouring blocks by the rows' GameTime tag, then remove the
+switch ([the profiler](../../../../research/notes/modules/profiler.md), *Measuring a change*).
+
 ## Movies
 
 - **Only an `--intro` instance has one.** `tacli create <i> --intro` keeps `Data/1.ZRB`/`2.zrb` in
@@ -305,6 +331,39 @@ capture time out; it never returns a stale file.
 - **Slice the log with a cursor** to attribute a run: `M=$(tools/talog.py mark <gamedir>)`
   before, `tools/talog.py since <gamedir> "$M"` after. A byte offset breaks at the first
   rotation, and a grep over the whole run can hand you the previous game's lines after a reload.
+
+## A player's game as a scenario, and the process's memory
+
+**A `tagpu.log` holds enough of a game to stand it up again.** The DLL logs every living unit
+every 5 s (type, seat, world position, build fraction), and `tools/roster2scenario.py` turns one
+dump into a `tacli scenario` file:
+
+```bash
+tools/roster2scenario.py tagpu.3.log tagpu.2.log tagpu.1.log --list        # the dumps: index, units, units a seat
+tools/roster2scenario.py tagpu.1.log --map "[M] Zombie Kingdom" \
+    --catalogue tagpu/instances/<i>/catalogue.json -o scenarios/<name>.json   # the last dump (--dump N for another)
+tools/tacli scenario load <i> <name> --restart
+```
+
+It is the situation, not the game: health, facing, orders, wrecks and resources are not in the
+log, a unit in flight is created on the ground, and a seat past its 1 499 free slots or a type
+the instance's catalogue lacks is left out and counted. Files a player sends are untrusted: keep
+them in a folder of their own and read them with the tool, never run anything from there.
+`scenarios/zombie-kingdom-13k.json` is one such, 13 526 units of ten seats on Total Mayhem.
+
+**The process's memory is read from the host, not from the DLL's line.** For a 32-bit game under
+Wine, `vk: VA map` under-reports the free space (*A pass refused its memory*, the Vulkan backend
+note); read `/proc/<pid>/smaps` of `TotalA.exe` (pid from `tacli ls --json`) and sum what is
+committed. Three log lines say what the unit pass and the bake hold and move:
+
+| line | says |
+|---|---|
+| `posebake: holding N geometry entries, X KB, and M material streams, Y KB (…), and Z KB of streams not yet sent - B baked and D dropped since the start` | the two caches; `dropped` climbing through a steady view is churn |
+| `vk: unit: N vertex stream(s), X MB, came into view on one frame and went up in bands through K KB of staging - a wait of T ms in this frame` | a frame that waited on its uploads |
+| `vk: unit: the refused request: <call> of N KB answered R` | what the device or the process would not give, before the lane restarts |
+
+`tagpu_passrefuse.on` forces a lane restart (`references/levers.md`): every bake entry is dropped
+and baked again, which is the road a real refusal takes.
 
 ## The restore-dump byte oracle
 

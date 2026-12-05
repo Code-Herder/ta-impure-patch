@@ -26,6 +26,17 @@ void tagpu_wikistate_present(const struct TAGPU_FRAME* f);
    stage lies inside the page's bezel where no later op of the page's base layer reaches. */
 typedef struct {
     HUDOPLIST     page, stage, over, top;   /* the wiki's kit: page, stage under, stage over, TOP */
+    int           page_cut;                 /* the page's first op over the unit view's 3D picture
+                                               (tagpu_wikistate_uview): its top layer is drawn in
+                                               two, [0, page_cut) under the picture and the rest
+                                               over it; page.n when no view is drawn          */
+    /* THE TECH TREE, kept on the device (tagpu_vk_hud.c): its ops, drawn at a pan of 0 and moved by
+       (tree_dx, tree_dy) whole device pixels after the stage's (tagpu_wikitech.h WTSHIFT); `tree_gen`
+       moves exactly when the ops do -- the arguments of the pure tagpu_wikitech_stage but the pan.
+       n 0 when the stage is not the tree's. The wiki's kit, in the stage's unit and corner. */
+    HUDOPLIST     tree;
+    int           tree_dx, tree_dy;
+    unsigned      tree_gen;
     const HUDOPS* hud;                      /* the stage HUD, NULL none: the HUD's art (tagpu_hudart_get) */
     float         px;                       /* the wiki's unit and the game screen's corner        */
     int           ox, oy;
@@ -40,6 +51,11 @@ typedef struct {
    there is nothing to draw, or when `present` did not run in that frame. The lists point into this
    module's buffers, which hold until the next `present`. */
 int  tagpu_wikistate_frame(unsigned frame, WIKILISTS* out);
+
+/* THE TECH TREE'S UNIT VIEW frame `frame` draws: 1 with its rect and the clip of the panel it lies
+   in, each x0 y0 x1 y1 in device pixels on the attachment, the rect where the view's ground is
+   drawn; 0 when the frame draws none. */
+int  tagpu_wikistate_uview(unsigned frame, int r[4], int clip[4]);
 
 /* THE STAGE THIS FRAME DRAWS, for the 3D stage's producer (tagpu_wikiworld.h): 1 when frame
    `frame` draws a demo's view -- the record's copy, bounded (`*v`, which holds until the next
@@ -60,9 +76,12 @@ void tagpu_wikistate_image(unsigned frame, int image, int ground, const uint32_t
    (tagpu_wikistate.c, THE HIT ORDER) -- and the page's scrolls and scrollbars and the stage HUD's
    playhead run the command record's; `cursor` 1
    when the stage's cursor is among what it draws -- its op (the list's `watch`) was given
-   instances and none of them is hidden. 0: this frame draws no wiki, and the map is empty. After
-   tagpu_wikistate_frame answered 1 for the same frame, or with 0 on any frame. */
-void tagpu_wikistate_drawn(int drew, int cursor);
+   instances and none of them is hidden; `tree_sent` the times the pass has sent the tech tree's
+   instances to the device (tagpu_vk_hud.c), carried to the hit map's `tech_sent`, and `tree_dev` 1
+   when this frame drew the tree from the device's copy (`tech_dev`). 0: this frame
+   draws no wiki, and the map is empty. After tagpu_wikistate_frame answered 1 for the same frame,
+   or with 0 on any frame. */
+void tagpu_wikistate_drawn(int drew, int cursor, unsigned tree_sent, int tree_dev);
 
 /* The cursor goes back over the wiki layer this frame (tagpu_vk_gui_record_cursor): the layer drew,
    and either the window is closed -- the cursor is where the engine's own would be, which the
@@ -98,11 +117,22 @@ const unsigned char* tagpu_wikistate_sprites(unsigned* gen);
    next `present`: RENDER THREAD ONLY, as the composition is. */
 const unsigned char* tagpu_wikistate_side(unsigned* gen);
 
+/* THE STAGE'S MAP CELLS the stage's HOP_CELLS ops draw from (tagpu_wikistage_cells): HUD_CELLS x
+   HUD_CELLS texels, R8G8B8A8, a cell's shade in rgb and its fog in alpha, and in `*gen` its
+   generation, which moves whenever its texels do; 0 while none has been made (the stage then has
+   no HOP_CELLS op). The texels hold until the next `present`: RENDER THREAD ONLY. */
+const unsigned char* tagpu_wikistate_cells(unsigned* gen);
+
 /* THE FRAME'S BARS the stage's HOP_BAR ops draw from (tagpu_wikibar.h): HUD_BAR_W x HUD_BAR_H texels,
    R8G8B8A8, the top bar's rows then the bottom bar's, and in `*gen` its generation, which moves
    whenever its texels do; 0 while none has been composed (the stage then draws the whitebox
    strips). The texels hold until the next `present`: RENDER THREAD ONLY, as the composition is. */
 const unsigned char* tagpu_wikistate_bar(unsigned* gen);
+
+/* The tech tree's picture sheet (HUD_TEX_TECH): HUD_TECH_W x HUD_TECH_H RGBA8 of which rows
+   [0, *rows) hold pictures, the rest transparent (zeroed when made, and each new side clears the rows the last one used), with its generation, 0 while none was made, and
+   bumped at every new sheet; NULL before the first. Render thread only, as the sidebar column's. */
+const unsigned char* tagpu_wikistate_tech(unsigned* gen, int* rows);
 
 /* The command record's wiki part: what the last frame drawn answered. */
 void tagpu_wikistate_cmd(TAGPU_CMD_WIKI* out);

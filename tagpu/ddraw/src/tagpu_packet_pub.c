@@ -87,7 +87,9 @@
 #include "render_vk.h"     /* vk_render_main: whether the session draws from packets */
 #include "tagpu_engine.h"
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
+#include "tagpu_scatter.h"
 #include "tagpu_packet.h"
+#include "tagpu_nodraw.h"
 #include "tagpu_packet_pub.h"
 #include "tagpu_detour.h"
 #include "tagpu_reclaim.h"
@@ -95,7 +97,9 @@
 #include "tagpu_resource.h"
 #include "tagpu_place.h"
 #include "tagpu_sweep.h"
+#include "tagpu_board.h"
 #include "tagpu_rangeown.h"
+#include "tagpu_impai.h"
 #include "tagpu_formation.h"  /* the formation move's dots, copied in THIS draw */
 #include "tagpu_profiles.h"
 #include "tagpu_zoom.h"
@@ -105,6 +109,7 @@
 #include "tagpu_zoom.h"      /* tagpu_zoom_pub_window: the rect the tables cover */
 #include "tagpu_model3do.h"  /* TAGPU_PBMAXPIECE, to assert the packet's copy of it */
 #include "tagpu_gaf.h"       /* the GAF resolvers: pure reads, taken on THIS thread */
+#include "tagpu_turn3.h"     /* the effect models turned as ROTATE3_VA turns them */
 #include "tagpu_fxown.h"     /* whether the render thread wants the effect tables */
 #include "tagpu_fogwide.h"   /* the fog source, packed in THIS draw on this thread */
 #include "tagpu_terrown.h"   /* whether the fog site ran in this draw */
@@ -124,6 +129,7 @@
 #include "tagpu_replay.h"    /* the replay's overlays, built at its frame visit on THIS thread */
 #include "tagpu_icontype.h"  /* the icons' type table, built here at the in-play fill */
 #include "tagpu_iconset.h"   /* a mod's icon set: its files' parsers, pure */
+#include "tagpu_prof.h"      /* the frame profiler: the game lane's frame and phase marks */
 
 /* DrawGameScreen's prologue, `sub esp,0x214` — the same six bytes
    tagpu_menu.c observes */
@@ -419,6 +425,10 @@ typedef char pk_form_size  [(sizeof(TAGPU_PK_FORMDOT) == 12 &&
 typedef char pk_form_layout[(offsetof(TagpuFormDot, x) == offsetof(TAGPU_PK_FORMDOT, x) &&
                              offsetof(TagpuFormDot, alt) == offsetof(TAGPU_PK_FORMDOT, alt) &&
                              offsetof(TagpuFormDot, z) == offsetof(TAGPU_PK_FORMDOT, z)) ? 1 : -1];
+/* the drawing board's three records: tagpu_board.c fills them by name and the marker pass reads
+   them by name, so only the sizes the acquire's strides assume are pinned */
+typedef char pk_board_size[(sizeof(TAGPU_PK_BOARD) == 96 && sizeof(TAGPU_PK_BDSEG) == 28 &&
+                            sizeof(TAGPU_PK_BDMARK) == 80) ? 1 : -1];
 typedef char pk_piece_size [(sizeof(TAGPU_PK_PIECE)  ==  24) ? 1 : -1];
 typedef char pk_wreck_size [(sizeof(TAGPU_PK_WRECK)  ==  44) ? 1 : -1];
 typedef char pk_anchor_size[(sizeof(TAGPU_PK_ANCHOR) ==  16) ? 1 : -1];
@@ -630,6 +640,112 @@ static int wiki_iface(const char* ta)
     return RD32(ta, OFF_IFACE) == 1;
 }
 
+/* WHICH OF A UNIT'S PIECES THE ENGINE JUST DREW WITH MODE 0 -- the mode in
+   which an animated face shows its anim state's current frame rather than
+   frame 0 (tagpu_packet.h, TAGPU_PK_U_ANIMDC). Read after DrawGameScreen
+   returned, so the composite is the one this frame's draw left. The draw
+   0x458810 computes `still` first: for a structure the unit is NOT activated
+   (`not al; and 1` over unit+0x10E, 0x45884C..0x45885C), for anything else
+   its move object's speed is 0 (`cmp [mover+0x20],0; sete`, 0x458862..
+   0x45886C). It bakes a composite at a unit's first draw (0x458870..0x458875,
+   0x4588FE..0x45890C), mobile units included, so a unit has one from then on
+   unless that bake failed:
+
+     composite, a depth  the composite holds the cached pieces, baked with
+     plane               mode 1 (0x4586A0's calls), and the blit 0x459200
+                         redraws the visible dont-cache ones with mode 0
+                         (0x459641), unless the unit is a structure with any
+                         build fraction left (0x45960D..0x45962D)
+     composite, no       the blit draws the visible dont-cache pieces itself
+     depth plane         (0x4593D4..0x4593FF) with `still` as the mode
+     no composite        every visible piece, directly (0x4584D0 from
+                         0x458997), with `still` as the mode
+
+   A CARRIED UNIT is not drawn by its own call: DrawUnit returns at 0x45AC29
+   when unit+0x86 is set, and its carrier's blit draws it -- with a depth
+   plane through 0x4586A0(cargo, 1, -1) (0x459669..0x459670), whose mode -1
+   takes every piece (0x459963) at frame 0 (0x459B67); without one, its
+   visible pieces through 0x4584D0 with the CARRIER's `still`
+   (0x459423..0x459476). So it is 0 here, and `*cargo` is the class this unit's
+   blit gives each member of its cargo chain (fill_world sets them).
+
+   So a finished energy storage's dont-cache glow cycles while its cached
+   body holds frame 0, and a walking unit cycles only its dont-cache pieces.
+   DISASSEMBLED 2026-11-18. */
+/* the class the unit fill_unit last filled gives its cargo (anim_class), and
+   each packet unit's, for fill_world's cargo pass */
+static unsigned      s_fillCargoCls;
+static unsigned char s_uCargoCls[TAGPU_PK_MAX_UNITS];
+
+static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
+{
+    const unsigned st = RDU32(u, U_STATE);
+    const char* comp = ptr_ok(o3) ? *(const char* const*)(o3 + O3_COMPOSITE) : NULL;
+    int still;
+    if (st & ST_STRUCTURE) {
+        still = !(RDU8(u, U_CLOAKF) & UA_ACTIVE);
+    } else {
+        const char* mv = *(const char* const*)(u + U_MOVER);
+        still = !ptr_ok(mv) || RD32(mv, MV_SPEED) == 0;
+    }
+    *cargo = 0u;
+    if (!ptr_ok(comp)) return *(const char* const*)(u + U_CARRIER) ? 0u
+                            : still ? 0u : TAGPU_PK_U_ANIMALL;
+    if (!RDU32(comp, GF_PTRDEPTH)) *cargo = still ? 0u : TAGPU_PK_U_ANIMALL;
+    if (*(const char* const*)(u + U_CARRIER)) return 0u;
+    if (RDU32(comp, GF_PTRDEPTH)) {
+        /* the engine's `fcomp 0.0; test ah,0x40`: equal, and a NaN alike, redraws */
+        const float nano = *(const float*)(u + U_NANO);
+        if ((st & ST_STRUCTURE) && nano != 0.0f && nano == nano) return 0u;
+        return TAGPU_PK_U_ANIMDC;
+    }
+    return still ? 0u : TAGPU_PK_U_ANIMDC;
+}
+
+/* THE ANIMATED-FACE TABLE (tagpu_packet.h, TAGPU_PK_ANIM): the engine's list
+   copied as values. The list is built while the level's models load, on the
+   loader thread, and freed by the level's teardown; the in-play fill runs on
+   the game thread between the two, after the load (the publish point's gate
+   excludes every loading-screen draw). Each frame is bounded below its own
+   sequence's count here, where the sequence is the game thread's to read. */
+static TAGPU_PK_ANIM s_animScratch[TAGPU_PK_MAX_ANIM];
+
+static int anim_cmp(const void* a, const void* b)
+{
+    const uint32_t x = ((const TAGPU_PK_ANIM*)a)->state, y = ((const TAGPU_PK_ANIM*)b)->state;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static unsigned fill_anims(const char* ta, int* over)
+{
+    const int n = RD32(ta, OFF_ANIMLIST_N);
+    const unsigned* list = *(const unsigned* const*)(ta + OFF_ANIMLIST);
+    unsigned k = 0, w, i;
+    *over = 0;
+    if (n <= 0 || !ptr_ok(list)) return 0;
+    if ((unsigned)n > TAGPU_PK_MAX_ANIM) { *over = 1; return 0; }
+    for (i = 0; i < (unsigned)n; i++) {
+        const char* s = (const char*)(size_t)list[i];
+        const char* seq;
+        unsigned fr, cnt;
+        if (!ptr_ok(s)) continue;
+        fr  = RDU16(s, AS_FRAME);
+        seq = *(const char* const*)(s + AS_SEQ);
+        cnt = ptr_ok(seq) ? RDU16(seq, 0) : 0u;
+        s_animScratch[k].state = (uint32_t)(size_t)s;
+        s_animScratch[k].frame = (uint16_t)(fr < cnt ? fr : TAGPU_PK_ANIM_NONE);
+        s_animScratch[k].pad = 0;
+        k++;
+    }
+    qsort(s_animScratch, k, sizeof s_animScratch[0], anim_cmp);
+    /* one entry a state: the binder registers each face once, and a repeat
+       would break the strict order the acquire checks */
+    for (w = 0, i = 0; i < k; i++)
+        if (!w || s_animScratch[i].state != s_animScratch[w - 1].state)
+            s_animScratch[w++] = s_animScratch[i];
+    return w;
+}
+
 /* One live unit's entry. `ta` and `u` are the game thread's own; every value
    that leaves here is either a copy of a field or an index this function has
    already bounded. */
@@ -717,13 +833,13 @@ static void fill_unit(TAGPU_PK_UNIT* e, const char* ta, const char* u,
             if (RDU32(fr, GF_PTRDEPTH)) e->flags |= TAGPU_PK_U_DEPTHPLANE;
         }
     }
+    e->flags |= (unsigned char)anim_class(u, o3, &s_fillCargoCls);
     /* THE OWNERSHIP ANSWER IS TAKEN HERE, ON THIS THREAD, WITH THE DEF IN
        HAND. `tagpu_native_owns_unit` reads the def's three name fields and the
        build fraction, so the unit pass takes the answer from the packet rather
        than calling it from the render thread. It is the same predicate the
-       marker pass, the composite wipe and the owndraw classifier ask on the
-       game thread, so all four agree by construction rather than by two
-       threads reading the same bytes. */
+       marker pass and the zoom's pick ask on the game thread, so they agree by
+       construction rather than by two threads reading the same bytes. */
     if (tagpu_native_owns_unit(u)) e->flags |= TAGPU_PK_U_NATIVE;
     (void)ta;
 }
@@ -1639,6 +1755,7 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
             if (!(st & ST_ALIVE) || (st & ST_EXCLUDED)) continue;
             ue = &s_uScratch[nu];
             fill_unit(ue, ta, u, i, udefCount, udefs);
+            s_uCargoCls[nu] = (unsigned char)s_fillCargoCls;
             /* what the engine's draw list would leave out for the viewed player:
                the unit pass draws none of it (tagpu_native.c, the refusals) */
             if (!tagpu_packet_pub_unit_seen(ta, u)) ue->flags |= TAGPU_PK_U_UNSEEN;
@@ -1736,6 +1853,21 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
                                         ? (short)s_slotIdx[s1] : (short)-1;
             s_uScratch[i].cargo_next  = (s2 >= 0 && (unsigned)s2 < walk && s_slotIdx[s2] != 0xFFFFu)
                                         ? (short)s_slotIdx[s2] : (short)-1;
+        }
+        /* THE CARGO'S ANIM CLASS IS ITS CARRIER'S BLIT'S (anim_class): each member
+           of a chain the blit walks, every one but a ST_NOCARGO member, which
+           both of its loops skip (0x459657, 0x459423). A chain is followed at
+           most `nu` links, so a cycle in the engine's links ends. */
+        for (i = 0; i < nu; i++) {
+            int c = s_uScratch[i].cargo_first;
+            unsigned hop = 0;
+            while (c >= 0 && (unsigned)c < nu && hop++ < nu) {
+                TAGPU_PK_UNIT* m = &s_uScratch[c];
+                if (!(m->state & ST_NOCARGO))
+                    m->flags = (unsigned char)((m->flags & ~(TAGPU_PK_U_ANIMDC | TAGPU_PK_U_ANIMALL)) |
+                                               s_uCargoCls[i]);
+                c = m->cargo_next;
+            }
         }
         /* the oracle's bitmap, cleared only where it was set */
         for (i = 0; i < nu; i++) s_idSeen[s_idUsed[i] >> 3] = 0;
@@ -1914,6 +2046,14 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
     e = append_table(p, cursor, s_utype, s_utypeN, (unsigned)sizeof(TAGPU_PK_UTYPE),
                      &p->utype_off, &p->utype_n, TAGPU_PK_TRUNC_UTYPE);
     if (e > need) need = e;
+    {
+        int over;
+        const unsigned nanim = fill_anims(ta, &over);
+        if (over) p->truncated |= TAGPU_PK_TRUNC_ANIM;
+        e = append_table(p, cursor, s_animScratch, nanim, (unsigned)sizeof(TAGPU_PK_ANIM),
+                         &p->anim_off, &p->anim_n, TAGPU_PK_TRUNC_ANIM);
+        if (e > need) need = e;
+    }
     e = append_table(p, cursor, s_wScratch, nw, (unsigned)sizeof(TAGPU_PK_WRECK),
                      &p->off_wrecks, &p->n_wrecks, TAGPU_PK_TRUNC_WRECKS);
     if (e > need) need = e;
@@ -1945,9 +2085,11 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
    because only the tick writes it. These four are not: **the engine's own
    explosion DRAW emits particles** — 0x420B00's debris loop calls 0x421550
    (0x420B18), which calls the grey-smoke emitter 0x472810 (0x421583) and the
-   fire emitter 0x472AB0 (0x4215AA), and both append to a layer. So a second
-   draw of one tick can find a layer the first did not
-   produce.
+   fire emitter 0x472AB0 (0x4215AA), and both append to a layer. Those two
+   emit only in the first explosion draw after GameTime moves
+   (tagpu_patches.c, fix_debris_emission), so they land in the tick's first
+   draw, before the gather of the tick's first publish. The cache does not rest on that: the argument below holds
+   for any append after the gather.
 
    What actually licenses the cache is weaker and is enough:
 
@@ -1959,11 +2101,11 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
        and debris piece once per tick, so what a reused table gets WRONG is
        confined to objects created between two publishes of one tick — never a
        stale position for an object that was already there.
-     * WHAT THAT COSTS is that the newest smoke or fire of a tick can land one
-       publish late: under 4 ms of wall time at the publish rates the reference
-       setup reaches, on a sprite that is one frame old. It is a quality trade, taken
-       deliberately, and the alternative is the whole gather at the DRAW rate —
-       measured at 6 to 7 % of the game thread.
+     * WHAT THAT COSTS is that an object made by a later draw of the tick can
+       land one publish late: under 4 ms of wall time at the publish rates the
+       reference setup reaches, on a sprite that is one frame old. It is a quality
+       trade, taken deliberately, and the alternative is the whole gather at the
+       DRAW rate — measured at 6 to 7 % of the game thread.
 
    At the 250-odd publishes a second the reference setup reaches against a
    60 Hz sim, four publishes in five reuse.
@@ -1996,9 +2138,7 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
 static TAGPU_PK_PROJ   s_pScratch[TAGPU_PK_MAX_PROJ];
 static TAGPU_PK_EXPL   s_eScratch[TAGPU_PK_MAX_EXPL];
 static TAGPU_PK_DEBRIS s_dScratch[TAGPU_PK_MAX_DEBRIS];
-static TAGPU_PK_PART   s_partScratch[TAGPU_PK_MAX_PART];
-static unsigned s_nProj, s_nExpl, s_nDebris, s_nPart;
-static unsigned s_partN[TAGPU_PK_NLAYER], s_partObj[TAGPU_PK_NLAYER];
+static unsigned s_nProj, s_nExpl, s_nDebris;
 /* THE WORLD RECT THE MODELS' CULL KEEPS: the tables' reach (table_reach) of the
    packet being filled -- every world point a frame drawn from it can gather
    in, x across and `y - altitude / 2` down, the space the effects pass
@@ -2006,16 +2146,21 @@ static unsigned s_partN[TAGPU_PK_NLAYER], s_partObj[TAGPU_PK_NLAYER];
 typedef struct { int l, r, t, b; } FXREACH;
 static unsigned s_fxTick, s_fxGen, s_fxLevel, s_fxWant;
 static FXREACH  s_fxReach;
-static int      s_fxHave, s_fxPartTrunc;
-static volatile unsigned s_cFxScan, s_cFxReuse, s_cPartTrunc, s_cPartMax, s_cLayerBad, s_cSubBad;
-#define PART_SUBCAP 4096u   /* sub-particles per object: a containment filter */
-static volatile unsigned s_cLastProj, s_cLastExpl, s_cLastDebris, s_cLastPart;
+static int      s_fxHave;
+static volatile unsigned s_cFxScan, s_cFxReuse;
+static volatile unsigned s_cLastProj, s_cLastExpl, s_cLastDebris;
+/* the particle events (fill_pevt): last copied, most copied, slots too small for all that met it */
+static volatile unsigned s_cLastPevt, s_cPevtMax, s_cPevtTrunc;
 
 /* the LHT lighten table, latched exactly like the shade table */
 static unsigned char s_lht[TAGPU_PK_LHT_BYTES];
 static const unsigned char* s_lhtPtr;
 static int s_lhtOk;
 static volatile unsigned s_cLhtCopies;
+/* the ALP blend table, latched the same way */
+static unsigned char s_alp[TAGPU_PK_ALP_BYTES];
+static const unsigned char* s_alpPtr;
+static int s_alpOk;
 
 typedef char pk_proj_size  [(sizeof(TAGPU_PK_PROJ)   == 44) ? 1 : -1];
 typedef char pk_expl_size  [(sizeof(TAGPU_PK_EXPL)   == 24) ? 1 : -1];
@@ -2024,7 +2169,6 @@ typedef char pk_fxvert_size [(sizeof(TAGPU_PK_FXVERT)  == 12) ? 1 : -1];
 typedef char pk_fxface_size [(sizeof(TAGPU_PK_FXFACE)  == 12) ? 1 : -1];
 typedef char pk_fxshape_size[(sizeof(TAGPU_PK_FXSHAPE) ==  8) ? 1 : -1];
 typedef char pk_fxmodel_size[(sizeof(TAGPU_PK_FXMODEL) ==  8) ? 1 : -1];
-typedef char pk_part_size  [(sizeof(TAGPU_PK_PART)   == 16) ? 1 : -1];
 
 static void lht_snapshot(void)
 {
@@ -2042,157 +2186,23 @@ static void lht_snapshot(void)
     s_lhtPtr = t; s_lhtOk = 1; s_cLhtCopies++;
 }
 
-/* the particle class, by vtable — the engine's own dispatch, as a row number */
-static int part_kind(unsigned vt)
+/* THE ALP BLEND TABLE, latched like the lighten table: once a pointer. Its bytes
+   are written once a process, by 0x42E140 (the file) or the generator 0x4BA750,
+   both from UIPipelinesInit before the first level (engine/ui.md, *The colour
+   tables a mod brings*), so a table seen in play is final. THE BOUND IS THE
+   FORMAT: 0x4B8500 indexes it with two bytes, so the table is exactly 256 x 256
+   and a copy of that size reads what the blit reads. */
+static void alp_snapshot(void)
 {
-    switch (vt) {
-    case VT_SMOKE1: return (int)TAGPU_PK_PK_SMOKE1;
-    case VT_SMOKE2: return (int)TAGPU_PK_PK_SMOKE2;
-    case VT_FIRE:   return (int)TAGPU_PK_PK_FIRE;
-    case VT_FLARE:  return (int)TAGPU_PK_PK_FLARE;
-    case VT_WAKE:   return (int)TAGPU_PK_PK_WAKE;
-    case VT_NANO:   return (int)TAGPU_PK_PK_NANO;
-    default:        return -1;                 /* VT_BASE and anything else */
-    }
-}
-
-/* each class's sub-particle record, from the engine's own draw leaves:
-   stride, the 16.16 triple's offset, the frame index's (sprites) or the
-   colour byte's (dots), and whether the engine LOS-gates the class */
-static const struct { short stride, pos, frame, col; char sprite; }
-PART_FMT[TAGPU_PK_NPARTKIND] = {
-    { 0x20, 4, 0x14,    0, 1 },   /* smoke 1 */
-    { 0x20, 4, 0x14,    0, 1 },   /* smoke 2 */
-    { 0x3C, 4, 0x2C,    0, 1 },   /* fire    */
-    { 0x34, 4, 0x2C,    0, 1 },   /* flare   */
-    { 0x44, 4,    0, 0x30, 0 },   /* wake    */
-    { 0x30, 0,    0, 0x28, 0 }    /* nano    */
-};
-
-/* One layer's object vector, [*b, *b + n): 0 when the layer is empty, and
-   `*bad` when it is larger than the engine's own rule allows. */
-static unsigned layer_objs(const char* layers, int L, const char* const** b, int* bad)
-{
-    const char* lay = layers + (size_t)L * LAYER_STRIDE;
-    const char* const* e = *(const char* const* const*)(lay + LAYER_END);
-    unsigned n;
-    *b = *(const char* const* const*)(lay + LAYER_BEGIN);
-    *bad = 0;
-    if (!ptr_ok(*b) || !ptr_ok(e) || e <= *b) return 0;
-    /* THE BOUND IS THE ENGINE'S OWN RULE, not a probe, and the rule is the cap
-       plus ONE. Every emitter reads the layer's size and `cmp eax,cap / jbe
-       append` (0x472071 and nineteen more across 0x471183..0x472CD9; 0x472BF2
-       compares ecx), the cap being TAGPU_LIM_SFX, which the limits write into
-       all twenty: at the cap or fewer it appends, and past that it destroys the
-       FRONT object, shifts the vector down by one and appends anyway. So a
-       layer at cap + 1 is the engine's steady state, and a walk that stopped at
-       the cap would drop the whole layer every time it filled — measured
-       2026-09-12 at stock's 400: that bound refused 86 layers in one fx-mix
-       run. The pair itself is sound because this thread is the one that runs
-       those emitters; a count past cap + 1 is a fact worth counting, not a walk
-       worth attempting. */
-    n = (unsigned)(e - *b);
-    if (n > (unsigned)TAGPU_LIM_SFX + 1u) { *bad = 1; return 0; }
-    return n;
-}
-
-/* One object's drawable sub-particles: their count, 0 when the object draws
-   nothing, with its class and vector. `*bad` when the count fails the filter. */
-static unsigned obj_subs(const char* o, int* kind, const char** sb, int* bad)
-{
-    const char* se;
-    unsigned ns;
-    *bad = 0;
-    if (!ptr_ok(o)) return 0;
-    *kind = part_kind(*(const unsigned*)o);
-    if (*kind < 0) return 0;                   /* the base class draws nothing */
-    *sb = *(const char* const*)(o + PO_SUB0);
-    se = *(const char* const*)(o + PO_SUB1);
-    if (!ptr_ok(*sb) || !ptr_ok(se) || se <= *sb) return 0;
-    ns = (unsigned)(se - *sb) / (unsigned)PART_FMT[*kind].stride;
-    /* A SANITY FILTER ON A VALUE, not the safety argument — the argument is
-       that this thread is the one that grows these vectors. What it buys is
-       containment: without it one object with a wild `end` fills the whole
-       table and truncates every layer after it, and with it that object is
-       skipped and the frame is otherwise complete. */
-    if (ns > PART_SUBCAP) { *bad = 1; return 0; }
-    return ns;
-}
-
-/* Every layer's drawable sub-particles, counted by the walk's own rules. */
-static unsigned count_subs(const char* layers)
-{
-    unsigned total = 0, n, i;
-    const char* const* b;
-    const char* sb;
-    int L, k, bad;
-    for (L = 0; L < (int)TAGPU_PK_NLAYER; L++) {
-        n = layer_objs(layers, L, &b, &bad);
-        for (i = 0; i < n; i++) total += obj_subs(b[i], &k, &sb, &bad);
-    }
-    return total;
-}
-
-/* THINNED, NOT TRUNCATED. The layers are walked bottom to top, so a table
-   that simply filled would lose the TOP layers whole — the trails and smoke
-   the engine draws last, layer 9 among them. When the frame holds more than
-   the table, every layer keeps the same share instead: the sub-particles are
-   counted first, and a 16.16 accumulator keeps `s_partKeep` of each run,
-   which by construction totals at most TAGPU_PK_MAX_PART. The table's own
-   check stays as the bound; the share is only what makes it rare. */
-static unsigned s_partKeep, s_partAcc;
-static volatile unsigned s_cPartThin;
-
-/* one layer's objects into the particle table */
-static void gather_layer(const char* layers, int L)
-{
-    const char* const* b;
-    unsigned n, i;
-    int bad;
-    n = layer_objs(layers, L, &b, &bad);
-    if (bad) { s_cLayerBad++; return; }
-    s_partObj[L] = n;
-    for (i = 0; i < n; i++) {
-        int k, sub;
-        unsigned ns, j;
-        const char* sb;
-        ns = obj_subs(b[i], &k, &sb, &bad);
-        if (bad) s_cSubBad++;
-        if (!ns) continue;
-        sub = PART_FMT[k].sprite;
-        for (j = 0; j < ns; j++) {
-            const char* q = sb + (size_t)j * (size_t)PART_FMT[k].stride;
-            TAGPU_PK_PART* pe;
-            int X, A, Y;
-            if (s_partKeep < 0x10000u) {
-                s_partAcc += s_partKeep;
-                if (s_partAcc < 0x10000u) continue;
-                s_partAcc -= 0x10000u;
-            }
-            if (s_nPart >= TAGPU_PK_MAX_PART) { s_fxPartTrunc = 1; return; }
-            X = *(const int*)(q + PART_FMT[k].pos);
-            A = *(const int*)(q + PART_FMT[k].pos + 4);
-            Y = *(const int*)(q + PART_FMT[k].pos + 8);
-            pe = &s_partScratch[s_nPart];
-            pe->x  = X >> 16;
-            pe->zp = (Y >> 16) - ((A >> 16) >> 1);
-            pe->layer = (unsigned char)L;
-            pe->kind  = (unsigned char)k;
-            pe->col   = 0;
-            pe->pad   = 0;
-            if (sub) {
-                /* the sequence the sub-particle names, indexed by its own
-                   frame number: resolved HERE, where the object is live */
-                pe->frame = (unsigned)(size_t)tagpu_gaf_seq_frame(
-                    *(const char* const*)q, *(const int*)(q + PART_FMT[k].frame));
-                if (!pe->frame) continue;          /* nothing to draw: drop it */
-            } else {
-                pe->frame = 0;
-                pe->col = *(const unsigned char*)(q + PART_FMT[k].col);
-            }
-            s_nPart++; s_partN[L]++;
-        }
-    }
+    const char* g = *(const char* const*)TA_GFX_PP;
+    const unsigned char* t;
+    if (!ptr_ok(g)) return;
+    if (!(RDU16(g, PROG_CAPS) & 0x20u)) return;        /* no table: no ALP blit draws */
+    t = *(const unsigned char* const*)(g + PROG_ALP);
+    if (!ptr_ok(t)) return;
+    if (t == s_alpPtr && s_alpOk) return;
+    tagpu_pk_copy(s_alp, t, sizeof s_alp);
+    s_alpPtr = t; s_alpOk = 1;
 }
 
 /* THE TEAM COLOUR OF A DEBRIS PIECE, as 0x4211D0 takes it: the piece's unit
@@ -2501,12 +2511,14 @@ static int fx_in_reach(const int32_t pos[3], int rad, const FXREACH* rc)
     return hx + m >= rc->l && hx - m <= rc->r && pz + m >= rc->t && pz - m <= rc->b;
 }
 
-/* ONE POSED MODEL: every vertex of the node through the engine's own
-   rotation (ROTATE3_VA, called here as 0x46BB1A and 0x4215EE call it), then
-   offset by the effect's 16.16 position the way the draw offsets it before
-   its shifts: rotated x + X, rotated y + altitude, Y - rotated z. This is the
-   engine's arithmetic on the engine's thread, so it is the engine's answer
-   bit for bit -- the x87 precision it runs at is this thread's own. The eye
+/* ONE POSED MODEL: every vertex of the node turned as the engine's rotation
+   ROTATE3_VA turns it (0x46BB1A and 0x4215EE call it), through tagpu_turn3.h,
+   which takes the triple's sines and cosines once a model and writes what
+   ROTATE3_VA writes bit for bit, then offset by the effect's 16.16 position
+   the way the draw offsets it before its shifts: rotated x + X, rotated y +
+   altitude, Y - rotated z. This is the engine's arithmetic on the engine's
+   thread, so it is the engine's answer bit for bit -- the x87 precision it
+   runs at is this thread's own. The eye
    is NOT taken off here: the consumer projects with the eye it draws with,
    and `(v + X - (eye << 16)) >> 16` is `((v + X) >> 16) - eye` exactly.
 
@@ -2522,8 +2534,7 @@ static int fx_in_reach(const int32_t pos[3], int rad, const FXREACH* rc)
 static unsigned fx_model(const char* node, const short turn[3], const int32_t pos[3],
                          int debris, int logo, const FXREACH* rc)
 {
-    typedef void (__stdcall *ROTATE3)(const int* src, int* dst, const short* turn);
-    const ROTATE3 rot = (ROTATE3)(size_t)ROTATE3_VA;
+    TAGPU_TURN3 t;
     const int* vb;
     int shape, nvert, rad, i;
     if (!ptr_ok(node)) { s_cFxLost++; return FX_LOST; }
@@ -2538,10 +2549,11 @@ static unsigned fx_model(const char* node, const short turn[3], const int32_t po
         !fx_room((void**)&s_fmScratch, &s_fmCap, s_nFm + 1u, sizeof *s_fmScratch) ||
         !fx_room((void**)&s_fvScratch, &s_fvCap, s_nFv + (unsigned)nvert, sizeof *s_fvScratch))
         { s_cFxLost++; return FX_LOST; }
+    if (nvert > 0) tagpu_turn3_prepare(&t, turn);
     for (i = 0; i < nvert; i++) {
         int r[3];
         TAGPU_PK_FXVERT* o = &s_fvScratch[s_nFv + (unsigned)i];
-        rot(vb + i * 3, r, turn);
+        tagpu_turn3_apply(&t, vb + i * 3, r);
         o->x   = (int32_t)((uint32_t)r[0] + (uint32_t)pos[0]);
         o->alt = (int32_t)((uint32_t)r[1] + (uint32_t)pos[1]);
         o->y   = (int32_t)((uint32_t)pos[2] - (uint32_t)r[2]);
@@ -2737,9 +2749,7 @@ static void gather_effects(const char* ta, int tick, const unsigned char* coltab
 static void fx_gather(const char* ta, unsigned tick, unsigned level, const FXREACH* rc)
 {
     FXREACH grown;
-    const char* layers;
     unsigned want = (tagpu_fxown_want_fx() ? 1u : 0u) | (tagpu_fxown_want_sfx() ? 2u : 0u);
-    int L;
     /* THE KEY IS (LEVEL, TICK), not the tick alone. A new level restarts
        GameTime, and some of the GAF frames in the tables belong to the level
        that produced them (an explosion's sprite and flash, below): a cache
@@ -2760,37 +2770,79 @@ static void fx_gather(const char* ta, unsigned tick, unsigned level, const FXREA
         { if (!s_fillAgain) s_cFxReuse++; return; }
     grown.l = rc->l - FX_REACH_SLACK; grown.r = rc->r + FX_REACH_SLACK;
     grown.t = rc->t - FX_REACH_SLACK; grown.b = rc->b + FX_REACH_SLACK;
-    s_nProj = s_nExpl = s_nDebris = s_nPart = 0;
+    s_nProj = s_nExpl = s_nDebris = 0;
     fx_models_reset();
-    s_fxPartTrunc = 0;
-    tagpu_pk_fill(s_partN, 0, (unsigned)sizeof s_partN);
-    tagpu_pk_fill(s_partObj, 0, (unsigned)sizeof s_partObj);
-    if (want & 2u) {
-        /* the layer TABLE is per game (0x471D90 allocates it, 0x471DE0 frees
-           and NULLS it in the teardown), which is the refusal after a level
-           ends; the vectors inside it are this thread's own */
-        layers = *(const char* const*)(ta + OFF_LAYERS);
-        if (ptr_ok(layers)) {
-            unsigned total = count_subs(layers);
-            s_partKeep = total > TAGPU_PK_MAX_PART
-                ? (unsigned)(((unsigned long long)TAGPU_PK_MAX_PART << 16) / total) : 0x10000u;
-            s_partAcc = 0;
-            if (s_partKeep < 0x10000u) s_cPartThin++;
-            for (L = 0; L < (int)TAGPU_PK_NLAYER; L++) gather_layer(layers, L);
-        }
-    }
     if (want & 1u) {
         const unsigned char* coltab = (const unsigned char*)(ta + OFF_GUICOL);
         gather_effects(ta, (int)tick, coltab, &grown);
     }
-    if (s_fxPartTrunc) s_cPartTrunc++;
-    if (s_nPart > s_cPartMax) s_cPartMax = s_nPart;
     s_fxTick = tick; s_fxLevel = level; s_fxWant = want; s_fxReach = grown;
     s_fxHave = 1; s_fxGen++;
     s_cFxScan++;
 }
 
-/* the four tables into the record, after the world's; the models' five go
+/* THE PARTICLES' EVENTS (tagpu_patches.c, *The particles as events*): the live ones whose
+   particles can reach the packet's reach, grown as the models' cull grows it, written straight
+   into the slot. The list is this thread's, read here between two of its walks. A slot that holds
+   fewer than met the reach takes the newest ones, says so in its truncation bit and the
+   heartbeat's count, and grows by the shortfall for the next fill, as every table's does. */
+static unsigned fill_pevt(TAGPU_PACKET* p, unsigned* cursor, const FXREACH* rc)
+{
+    unsigned at = PKT_ALIGN4(*cursor), room, met, wrote, wneed = 0;
+    p->n_pevt = 0; p->off_pevt = 0; p->n_pwind = 0; p->off_pwind = 0; p->pwind_base = 0;
+    memset(p->pevt_nframe, 0, sizeof p->pevt_nframe);
+    p->pevt_on = tagpu_pevt_on() ? 1u : 0u;
+    if (!p->pevt_on || !(s_fxWant & 2u)) return *cursor;
+    {
+        /* the sprite sequences' frames, as the classes' draw leaves index them (0x474286,
+           0x4736A6, 0x4755BB, 0x475750: 0x4B7F30 of the frame): the flare sequence, "smoke 1",
+           "smoke 2" (tagpu_pevt.h), session assets resolved once a frame */
+        static const unsigned offs[TAGPU_PEVT_NSEQ] = { OFF_FLARESEQ, 0x147CFu, 0x147D3u };
+        const char* ta = *(const char* const*)TA_MAIN_PP;
+        unsigned s;
+        for (s = 0; s < TAGPU_PEVT_NSEQ; s++) {
+            const char* seq = ta ? *(const char* const*)(ta + offs[s]) : NULL;
+            int nf = tagpu_gaf_seq_nframes(seq), i;
+            if (nf > (int)TAGPU_PEVT_NFRAME) nf = (int)TAGPU_PEVT_NFRAME;
+            for (i = 0; i < nf; i++)
+                p->pevt_frame[s * TAGPU_PEVT_NFRAME + (unsigned)i] =
+                    (unsigned)(size_t)tagpu_gaf_seq_frame(seq, i);
+            p->pevt_nframe[s] = nf > 0 ? (unsigned)nf : 0u;
+        }
+    }
+    room = at < p->cap_bytes ? (p->cap_bytes - at) / (unsigned)sizeof(TAGPU_PEVT) : 0u;
+    if (room > TAGPU_PK_MAX_PEVT) room = TAGPU_PK_MAX_PEVT;
+    met = tagpu_pevt_copy((TAGPU_PEVT*)(void*)((unsigned char*)p + at), room,
+                          rc->l - FX_REACH_SLACK, rc->t - FX_REACH_SLACK,
+                          rc->r + FX_REACH_SLACK, rc->b + FX_REACH_SLACK, &wrote);
+    if (wrote) {
+        p->off_pevt = at; p->n_pevt = wrote;
+        *cursor = at + wrote * (unsigned)sizeof(TAGPU_PEVT);
+        /* the wind's rows the smoke events just copied reach back to, after them. A row the
+           slot's room cuts leaves the older puffs that need it undrawn, so a cut is a
+           truncation like a cut event: flagged, and its bytes counted in the short so the
+           slot grows and the refill fits them. */
+        const unsigned wat = PKT_ALIGN4(*cursor);
+        unsigned wroom = wat < p->cap_bytes ? (p->cap_bytes - wat) / 16u : 0u;
+        if (wroom > TAGPU_PEVT_WIND) wroom = TAGPU_PEVT_WIND;
+        p->n_pwind = tagpu_pevt_wind((int*)(void*)((unsigned char*)p + wat), wroom, &p->pwind_base,
+                                     &wneed);
+        if (p->n_pwind) {
+            p->off_pwind = wat;
+            *cursor = wat + p->n_pwind * 16u;
+        }
+    }
+    if (met > wrote || wneed > p->n_pwind) {
+        p->truncated |= TAGPU_PK_TRUNC_PEVT;
+        s_fillShort += (met - wrote) * (unsigned)sizeof(TAGPU_PEVT) + (wneed - p->n_pwind) * 16u;
+        s_cPevtTrunc++;
+    }
+    s_cLastPevt = wrote;
+    if (wrote > s_cPevtMax) s_cPevtMax = wrote;
+    return PKT_ALIGN4(at + met * (unsigned)sizeof(TAGPU_PEVT)) + wneed * 16u;
+}
+
+/* the three tables and the particle events into the record, after the world's; the models' five go
    last of the fill (fill_fxmodels) */
 static unsigned fill_fx(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
 {
@@ -2807,7 +2859,6 @@ static unsigned fill_fx(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
        a frame rather than once a projectile */
     p->shadow_frame = (unsigned)(size_t)tagpu_gaf_seq_frame(
         *(const char* const*)(ta + OFF_SHADOWSEQ), 0);
-    if (s_fxPartTrunc) p->truncated |= TAGPU_PK_TRUNC_PART;
     e = append_table(p, cursor, s_pScratch, s_nProj, (unsigned)sizeof(TAGPU_PK_PROJ),
                      &p->off_proj, &p->n_proj, TAGPU_PK_TRUNC_PROJ);
     if (e > need) need = e;
@@ -2817,25 +2868,23 @@ static unsigned fill_fx(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
     e = append_table(p, cursor, s_dScratch, s_nDebris, (unsigned)sizeof(TAGPU_PK_DEBRIS),
                      &p->off_debris, &p->n_debris, TAGPU_PK_TRUNC_DEBRIS);
     if (e > need) need = e;
-    e = append_table(p, cursor, s_partScratch, s_nPart, (unsigned)sizeof(TAGPU_PK_PART),
-                     &p->off_part, &p->n_part, TAGPU_PK_TRUNC_PART);
+    e = fill_pevt(p, cursor, &rc);
     if (e > need) need = e;
-    /* the per-layer counts describe the table that LANDED: a truncated
-       particle table carries none of them, because the consumer walks the
-       layers by these counts and a stale set would name another layer's rows */
-    if (p->n_part) {
-        tagpu_pk_copy(p->part_n, s_partN, (unsigned)sizeof p->part_n);
-        tagpu_pk_copy(p->part_obj, s_partObj, (unsigned)sizeof p->part_obj);
-    }
     lht_snapshot();
     if (s_lhtOk) {
         e = append_area(p, cursor, s_lht, (unsigned)sizeof s_lht, &p->lht_off, &p->lht_len,
                         TAGPU_PK_TRUNC_LHT);
         if (e > need) need = e;
     }
+    alp_snapshot();
+    if (s_alpOk) {
+        e = append_area(p, cursor, s_alp, (unsigned)sizeof s_alp, &p->alp_off, &p->alp_len,
+                        TAGPU_PK_TRUNC_ALP);
+        if (e > need) need = e;
+    }
     s_cLastProj = s_nProj; s_cLastExpl = s_nExpl;
     s_cLastFm = s_nFm; s_cLastFv = s_nFv;
-    s_cLastDebris = s_nDebris; s_cLastPart = s_nPart;
+    s_cLastDebris = s_nDebris;
     return need;
 }
 
@@ -2972,8 +3021,8 @@ static void fog_rec_after(const char* ta)
    Vulkan lane; on the GDI lane nothing reads it, and a pack per sim tick there
    is paid for nothing. The renderer is a property of the session, not of a
    frame: `dd_CreateEx` stores `g_ddraw.renderer` on the game thread before the
-   first draw, and its one later store is render_vk.c's hand-over to GDI, after
-   which no frame is drawn from a packet at all.
+   first draw, and nothing stores it again (a Vulkan lane that cannot draw ends
+   the session, render_vk.c).
 
    WHAT IT READS IS SAFE HERE FOR THE SAME REASON AS AT THE FOG SITE: every
    in-play draw falls inside the lifetimes of both maps, and each index the
@@ -3164,6 +3213,36 @@ static unsigned fill_sweep(TAGPU_PACKET* p, unsigned* cursor)
     return need;
 }
 
+/* THE DRAWING BOARD, COPIED BY VALUE: tagpu_board.c answers on this game thread from its own
+   game-thread store (tagpu_board.h). The header and at most TAGPU_PK_MAX_BDSEG segments and
+   TAGPU_PK_MAX_BDMARK markers, the caps the acquire checks again with every field; what the caps
+   or the packet's room cut sets the table's bit, and the marker pass then draws what arrived. */
+static TAGPU_PK_BOARD  s_bdHead;
+static TAGPU_PK_BDSEG  s_bdSegs[TAGPU_PK_MAX_BDSEG];
+static TAGPU_PK_BDMARK s_bdMarks[TAGPU_PK_MAX_BDMARK];
+
+static unsigned fill_board(TAGPU_PACKET* p, unsigned* cursor)
+{
+    unsigned ns = 0, nm = 0, need = *cursor, e;
+    int cut = 0;
+    if (!tagpu_board_fill(&s_bdHead, s_bdSegs, TAGPU_PK_MAX_BDSEG, &ns, s_bdMarks,
+                          TAGPU_PK_MAX_BDMARK, &nm, &cut)) return need;
+    if (ns > TAGPU_PK_MAX_BDSEG) ns = TAGPU_PK_MAX_BDSEG;
+    if (nm > TAGPU_PK_MAX_BDMARK) nm = TAGPU_PK_MAX_BDMARK;
+    if (cut) p->truncated |= TAGPU_PK_TRUNC_BOARD;
+    e = append_table(p, cursor, &s_bdHead, 1u, (unsigned)sizeof(TAGPU_PK_BOARD),
+                     &p->off_board, &p->n_board, TAGPU_PK_TRUNC_BOARD);
+    if (e > need) need = e;
+    if (!p->n_board) return need;      /* no tables without their header */
+    e = append_table(p, cursor, s_bdSegs, ns, (unsigned)sizeof(TAGPU_PK_BDSEG),
+                     &p->off_bdseg, &p->n_bdseg, TAGPU_PK_TRUNC_BOARD);
+    if (e > need) need = e;
+    e = append_table(p, cursor, s_bdMarks, nm, (unsigned)sizeof(TAGPU_PK_BDMARK),
+                     &p->off_bdmark, &p->n_bdmark, TAGPU_PK_TRUNC_BOARD);
+    if (e > need) need = e;
+    return need;
+}
+
 /* THE FORMATION MOVE'S DOTS, COPIED BY VALUE: tagpu_formation.c answers on this game thread from
    its own game-thread gesture state (tagpu_formation.h). At most TAGPU_PK_MAX_FORM, the cap the
    acquire checks again with every coordinate; dots cut by the cap or by the packet's room set the
@@ -3209,6 +3288,30 @@ static unsigned fill_range(TAGPU_PACKET* p, unsigned* cursor)
     if (!p->n_range) return need;      /* no rings without their header */
     e = append_table(p, cursor, s_rgRings, n, (unsigned)sizeof(TAGPU_PK_RING),
                      &p->off_ring, &p->n_ring, TAGPU_PK_TRUNC_RING);
+    if (e > need) need = e;
+    return need;
+}
+
+/* IMPAI'S DEBUG OVERLAY, COPIED BY VALUE: tagpu_impai.c answers on this game thread from ImpAI's declared
+   state and content (tagpu_impai.h, THE OVERLAY). The header and at most TAGPU_PK_MAX_IMPAI items, the cap
+   the acquire checks again with every field; items cut by the cap or by the packet's room set the table's
+   bit, and the marker pass draws what arrived. */
+static TAGPU_PK_IMPAIHDR s_imHead;
+static TAGPU_PK_IMPAI    s_imItems[TAGPU_PK_MAX_IMPAI];
+
+static unsigned fill_impai(TAGPU_PACKET* p, unsigned* cursor)
+{
+    unsigned n = 0, need = *cursor, e;
+    int cut = 0;
+    if (!tagpu_impai_overlay(&s_imHead, s_imItems, TAGPU_PK_MAX_IMPAI, &n, &cut)) return need;
+    if (n > TAGPU_PK_MAX_IMPAI) n = TAGPU_PK_MAX_IMPAI;
+    if (cut) p->truncated |= TAGPU_PK_TRUNC_IMPAI;
+    e = append_table(p, cursor, &s_imHead, 1u, (unsigned)sizeof(TAGPU_PK_IMPAIHDR),
+                     &p->off_impaihdr, &p->n_impaihdr, TAGPU_PK_TRUNC_IMPAI);
+    if (e > need) need = e;
+    if (!p->n_impaihdr) return need;   /* no items without their header */
+    e = append_table(p, cursor, s_imItems, n, (unsigned)sizeof(TAGPU_PK_IMPAI),
+                     &p->off_impai, &p->n_impai, TAGPU_PK_TRUNC_IMPAI);
     if (e > need) need = e;
     return need;
 }
@@ -3548,6 +3651,7 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     p->hovered_id   = RDU16(ta, OFF_HOVERED);
     p->game_opt     = RDU8(ta, OFF_GFXOPT);
     p->resource_queued = 0;
+    p->site_moves   = (uint8_t)tagpu_scatter_cursor_moves();
     tagpu_profiles_begin_match();
     tagpu_resource_packet(p);
 
@@ -3578,7 +3682,9 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
         if (e > need) need = e;
     }
     /* ---- the world tables ---- */
+    tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_PUB_WORLD);
     e = fill_world(p, ta, &cursor);
+    tagpu_prof_leave(TAGPU_PROF_GAME);
     if (e > need) need = e;
     /* ---- the map's own features, until the mirror holds them: inside the
        reserve's design point with the world tables (tagpu_packet.c), so a cut
@@ -3597,11 +3703,18 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     /* ---- the reclaim sweep: 26 KB at most (the header and 1281 items of 20 B) ---- */
     e = fill_sweep(p, &cursor);
     if (e > need) need = e;
+    /* ---- the drawing board: 136 KB at most (the header, 4096 segments of 28 B and 256
+       markers of 80 B) ---- */
+    e = fill_board(p, &cursor);
+    if (e > need) need = e;
     /* ---- the formation move's dots: 18 KB at most (1500 of 12 B) ---- */
     e = fill_form(p, &cursor);
     if (e > need) need = e;
     /* ---- the weapon range rings: 128 KB at most (4096 of 32 B) ---- */
     e = fill_range(p, &cursor);
+    if (e > need) need = e;
+    /* ---- ImpAI's debug overlay, under its test lever alone: 256 KB at most (16384 of 16 B) ---- */
+    e = fill_impai(p, &cursor);
     if (e > need) need = e;
     /* ---- the build-orders table (the ghost pass) ---- */
     e = fill_builds(p, &cursor, nplace);
@@ -3913,6 +4026,7 @@ void tagpu_packet_pub_level_end(unsigned level_gen)
         tagpu_resource_level_end();
         tagpu_place_level_end();
         tagpu_sweep_level_end();
+        tagpu_board_level_end();
         tagpu_formation_level_end();
         tagpu_rangeown_level_end();
         if (ta) { tagpu_zoom_level_end(ta); tagpu_vpwide_level_end(ta); }
@@ -3931,7 +4045,7 @@ void tagpu_packet_pub_level_end(unsigned level_gen)
     /* the anchor cache names cells of the level that is going away, and the
        effect cache names its model templates */
     s_aHave = 0; s_aN = 0; s_aTrunc = 0;
-    s_fxHave = 0; s_nProj = s_nExpl = s_nDebris = s_nPart = 0;
+    s_fxHave = 0; s_nProj = s_nExpl = s_nDebris = 0;
     /* the next level's picture is a different picture, and it has not been sent */
     s_mmPicGen = -1; s_mmPicW = s_mmPicH = 0;
     /* and its features are a different map's (keyed on the level either way) */
@@ -3942,27 +4056,10 @@ void tagpu_packet_pub_level_end(unsigned level_gen)
 
 /* ---- the observers ------------------------------------------------------- */
 
-static int __cdecl before_draw(void* entry_esp)
+/* The draw's commands -- before_draw's, and an undrawn frame's (tagpu_packet_nodraw_top) -- with
+   the fog grid's build record only where a draw follows to build it. */
+static void draw_commands(int fog)
 {
-    unsigned ret = ((unsigned*)entry_esp)[0];
-    if (!on_game_thread()) { s_cForeign++; return 0; }
-    s_cDrawsAll++;
-    if (ret != VA_DRAW_RET_INPLAY) {
-        /* the shell, the loading screen, the screenshot sweep: never publish,
-           never apply. Record the loader's flag word once per level for the
-           log — the first such draw after a teardown is the loading screen. */
-        if (!s_levelOpen && !s_shellSeen) { s_shellFlags = load_flags(); s_shellSeen = 1; }
-        /* a draw we do not track may rebuild the engine's fog grid at an eye
-           of its own (the screenshot sweep drives the eye): the record goes,
-           and so does a "before" reading a tracked draw around it took */
-        fog_rec_drop();
-        return 0;
-    }
-    s_cDraws++;
-    s_levelDraws++;
-    if (s_countOnly) { fog_rec_drop(); return 0; }
-    if (s_retDepth >= RET_DEPTH) { s_cDeep++; fog_rec_drop(); return 0; }
-    s_retStack[s_retDepth++] = (void*)(size_t)ret;
     /* THE COMMANDS, on the thread that owns every word they write. This
        runs after whichever of the frame callback's own camera writers ran
        this frame — the stepper 0x41CA10 (0x495599 inside 0x495490, called at
@@ -4011,7 +4108,7 @@ static int __cdecl before_draw(void* entry_esp)
             tagpu_terrown_latch(terr || tagpu_vpwide_wide());
             /* LAST, after every write of the eye and of LosType this draw
                makes before it draws: the engine fog grid's build record */
-            if (ta) fog_rec_before(ta);
+            if (ta && fog) fog_rec_before(ta);
         }
         tagpu_cmd_done();
         QueryPerformanceCounter(&t1);
@@ -4019,50 +4116,113 @@ static int __cdecl before_draw(void* entry_esp)
              ? (unsigned)(((t1.QuadPart - t0.QuadPart) * 1000000LL) / s_freq.QuadPart) / 2u : 0u;
         s_applyHist[us < APPLY_HIST_N ? us : APPLY_HIST_N]++;
     }
+}
+
+static int __cdecl before_draw(void* entry_esp)
+{
+    unsigned ret = ((unsigned*)entry_esp)[0];
+    if (!on_game_thread()) { s_cForeign++; return 0; }
+    s_cDrawsAll++;
+    if (ret != VA_DRAW_RET_INPLAY) {
+        /* the shell, the loading screen, the screenshot sweep: never publish,
+           never apply. Record the loader's flag word once per level for the
+           log — the first such draw after a teardown is the loading screen. */
+        if (!s_levelOpen && !s_shellSeen) { s_shellFlags = load_flags(); s_shellSeen = 1; }
+        /* a draw we do not track may rebuild the engine's fog grid at an eye
+           of its own (the screenshot sweep drives the eye): the record goes,
+           and so does a "before" reading a tracked draw around it took */
+        fog_rec_drop();
+        return 0;
+    }
+    s_cDraws++;
+    s_levelDraws++;
+    if (s_countOnly) { fog_rec_drop(); return 0; }
+    if (s_retDepth >= RET_DEPTH) { s_cDeep++; fog_rec_drop(); return 0; }
+    s_retStack[s_retDepth++] = (void*)(size_t)ret;
+    draw_commands(1);
+    /* THE SHADOW's selection where an undrawn frame would make its own, after the commands */
+    tagpu_nodraw_shadow_select();
     return 1;
+}
+
+/* post-flip: the packet, and the live-state log from it. The FRESH gate inside makes most of these
+   a load. FORCED WHILE THE LEVEL HAS NO PACKET YET: the shell's cursor
+   channel publishes through the load, so the FRESH gate can be set at the
+   instant this draw runs — and a first packet the gate dropped would leave
+   the renderer on an in_game = 0 packet, with no world, until the render
+   thread happened to take one in between. One forced publish per level for
+   THAT reason, counted as an overrun exactly like the level-end packet's.
+
+   IT IS NOT THE ONLY FORCED ONE. roster_wants_fill()
+   forces a fill whenever none has happened for ROSTER_HDR_MS, so on a lane
+   with no consumer -- the GDI backend, where nothing calls
+   tagpu_packet_acquire -- this forces about twice a second and `overrun`
+   counts every one; gpu-status.md's exchange health rule says so.
+
+   TWO HOSTS: after_draw, and an undrawn frame's tagpu_packet_nodraw_frame. The first packet's
+   "draw #" is s_cDraws, which counts draws, so on an undrawn frame it names the last real one. */
+static void publish_and_log(void)
+{
+    const int pub = tagpu_packet_publish(fill_frame, NULL,
+                                         !s_levelOpen || roster_wants_fill());
+    if (pub && !s_levelOpen) {
+        char b[260];
+        s_levelOpen = 1;
+        _snprintf(b, sizeof b,
+                  "packet: level gen %u: first in-play packet at draw #%u (tick %u, load flags now 0x%04X, at the first non-in-play draw after the teardown 0x%04X, loader thread %u entered %u time(s), game thread %u)",
+                  s_levelGen, s_cDraws, s_lastTick, load_flags(), s_shellFlags,
+                  (unsigned)s_loaderTid, s_loaderEntries, (unsigned)s_gameTid);
+        b[sizeof b - 1] = 0; plog(b);
+    }
+    /* the live-state log tacli reads, from the packet just filled */
+    if (pub) roster_log(s_lastFilled);
+}
+
+/* A game frame that is not drawn (tagpu_nodraw.c, NO DRAW), where DrawGameScreen would have been
+   entered: before_draw's commands, which may move the eye and the cull rect -- and the eye places
+   the draw's unit rows, so it decides which units the frame reposes (tagpu_nodraw.c, THE REPOSE)
+   -- without the fog record, since no fog call follows. Game thread; only where before_draw can
+   apply: the observer in and not count-only. */
+void tagpu_packet_nodraw_top(void)
+{
+    if (!s_installed || s_countOnly || !on_game_thread()) return;
+    draw_commands(0);
+}
+
+/* A game frame that is not drawn (tagpu_nodraw.c, NO DRAW): after_draw's work that a test needs, in
+   its order -- ImpAI's knowledge digests, the map's features, the publish and the live-state log.
+   The publish keeps its gate: forced for the level's first packet and every ROSTER_HDR_MS. Game
+   thread. It runs only where after_draw can: the observer in, with the `after` that count-only
+   mode leaves out. What after_draw does that this does not: the fog record's `after` and the
+   wide tick (no fog call ran), and the golden capture (the render thread's request, which GDI
+   never makes). */
+void tagpu_packet_nodraw_frame(void)
+{
+    if (!s_installed || s_countOnly || !on_game_thread()) return;
+    tagpu_impai_frame();
+    mapfeat_adopt();
+    publish_and_log();
 }
 
 static void* __cdecl after_draw(unsigned int* regs)
 {
     void* ret = s_retDepth > 0 ? s_retStack[--s_retDepth] : NULL;
     (void)regs;
+    /* the draw is done: THE SHADOW compares the units it passed to DrawUnit */
+    tagpu_nodraw_shadow_settle();
     /* the draw is done: did its fog call rebuild the engine's grid -- which
        is what the wide tick is told as `rebuilt` */
     fog_rec_after(ta_main());
     /* the fog source, when our fog site did not pack it in this draw */
     wide_tick();
-    /* post-flip: the packet. The FRESH gate inside makes most of these a load.
-       FORCED WHILE THE LEVEL HAS NO PACKET YET: the shell's cursor
-       channel publishes through the load, so the FRESH gate can be set at the
-       instant this draw runs — and a first packet the gate dropped would leave
-       the renderer on an in_game = 0 packet, with no world, until the render
-       thread happened to take one in between. One forced publish per level for
-       THAT reason, counted as an overrun exactly like the level-end packet's.
-
-       IT IS NOT THE ONLY FORCED ONE. roster_wants_fill()
-       forces a fill whenever none has happened for ROSTER_HDR_MS, so on a lane
-       with no consumer -- the GDI backend, where nothing calls
-       tagpu_packet_acquire -- this forces about twice a second and `overrun`
-       counts every one; gpu-status.md's exchange health rule says so. */
+    /* ImpAI's knowledge digests, every draw and outside the publish's gate, so that each GameTime has
+       its line whatever the renderer's pace (tagpu_impai.c, THE KNOWLEDGE DIGESTS) */
+    tagpu_impai_frame();
     /* THE MAP'S OWN FEATURES, BEFORE THE PUBLISH AND OUTSIDE ITS GATE: a
        publish can be skipped, the adoption cannot, and the list it adopts was
        taken during the load, before anything played on the map. */
     mapfeat_adopt();
-    {
-        const int pub = tagpu_packet_publish(fill_frame, NULL,
-                                             !s_levelOpen || roster_wants_fill());
-        if (pub && !s_levelOpen) {
-            char b[260];
-            s_levelOpen = 1;
-            _snprintf(b, sizeof b,
-                      "packet: level gen %u: first in-play packet at draw #%u (tick %u, load flags now 0x%04X, at the first non-in-play draw after the teardown 0x%04X, loader thread %u entered %u time(s), game thread %u)",
-                      s_levelGen, s_cDraws, s_lastTick, load_flags(), s_shellFlags,
-                      (unsigned)s_loaderTid, s_loaderEntries, (unsigned)s_gameTid);
-            b[sizeof b - 1] = 0; plog(b);
-        }
-        /* the live-state log tacli reads, from the packet just filled */
-        if (pub) roster_log(s_lastFilled);
-    }
+    publish_and_log();
 
     /* THE GOLDEN SOURCE, ON THE THREAD THAT DREW IT. TA's composed
        frame is copied here and nowhere else. This is the one point in the
@@ -4422,13 +4582,13 @@ static void extra(char* buf, unsigned cap, double secs)
         unsigned n = 0;
         while (n < cap && buf[n]) n++;
         _snprintf(buf + n, cap > n ? cap - n : 0,
-                  " | fx: proj=%u expl=%u deb=%u models=%u/%uv lost=%u part=%u/%u scan=%u/%u trunc=%u thin=%u layerbad=%u subbad=%u lht=%u want=%d/%d"
+                  " | fx: proj=%u expl=%u deb=%u models=%u/%uv lost=%u pevt=%u/%u/%u scan=%u/%u lht=%u want=%d/%d"
                   " | fog: %dx%d/%u recodd=%u"
                   " | gui: mm=%dx%d/%u refused=%u pic=%dx%d/%u"
                   " | mapfeat=%u%s carried=%u",
                   s_cLastProj, s_cLastExpl, s_cLastDebris, s_cLastFm, s_cLastFv, s_cFxLost,
-                  s_cLastPart, s_cPartMax,
-                  s_cFxScan, s_cFxReuse, s_cPartTrunc, s_cPartThin, s_cLayerBad, s_cSubBad, s_cLhtCopies,
+                  s_cLastPevt, s_cPevtMax, s_cPevtTrunc,
+                  s_cFxScan, s_cFxReuse, s_cLhtCopies,
                   tagpu_fxown_want_fx(), tagpu_fxown_want_sfx(),
                   s_lastFogW, s_lastFogH, s_cFogSeen, s_cFogRecOdd,
                   s_lastMmW, s_lastMmH, s_cMmCopies, s_cMmRefused,
@@ -4701,6 +4861,99 @@ static void* __cdecl after_cursor(unsigned int* regs)
     return ret;
 }
 
+/* ---- the frame profiler's game lane (tagpu_prof.h) ------------------------ */
+
+static int __cdecl before_draw_timed(void* entry_esp)
+{
+    int r;
+    tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_BEFORE_DRAW);
+    r = before_draw(entry_esp);
+    tagpu_prof_leave(TAGPU_PROF_GAME);
+    return r;
+}
+
+static void* __cdecl after_draw_timed(unsigned int* regs)
+{
+    void* ret;
+    tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_PUBLISH);
+    ret = after_draw(regs);
+    tagpu_prof_leave(TAGPU_PROF_GAME);
+    return ret;
+}
+
+/* THE ENGINE STAMPS ITS OWN PHASES, AND THOSE STAMPS ARE THE GAME LANE'S BOUNDARIES. The frame
+   function 0x496790, the step 0x495490 and DrawGameScreen 0x468CF0 read GetTickCount after each
+   of their phases through one thunk, 0x4B6560 (`jmp [0x4FC0DC]`, the import), and add the
+   difference to a counter of the engine's profile block main+0x38D85; the draw's last stamp is
+   in the block's own accumulate 0x46A400, called at 0x46A3EE after the flip. The thunk has 23
+   callers and no other [DISASSEMBLED: every `call 0x4B6560` in .text], all of them in those
+   three functions, 0x46A400 and the popup dialog's throttle 0x4689C0, which the draw calls.
+
+   With the lever present at attach the thunk jumps here instead. The engine's call is the same
+   call: this function takes no argument, returns the import's own answer from the import's own
+   slot, and keeps EBX, ESI, EDI and EBP as the import does, which is all a caller of an import
+   may rely on. What it adds is a mark keyed by the return address: the phase that ends at that
+   stamp, and the one that follows. A return address that is not in the table marks nothing.
+
+   The frame mark is the stamp at 0x4967DB, the frame function's first, and is given only on
+   the game thread: a lane has one owner (tagpu_prof.h), and every other mark is tested against
+   it there. */
+#define VA_STAMP_THUNK   0x004B6560u
+#define VA_STAMP_IMPORT  0x004FC0DCu
+static const unsigned char STAMP_THUNK[6] = { 0xFF, 0x25, 0xDC, 0xC0, 0x4F, 0x00 };
+
+#define G TAGPU_PROF_GAME
+static DWORD __stdcall __attribute__((noinline)) prof_stamp(void)
+{
+    switch ((unsigned)(size_t)__builtin_return_address(0)) {
+    case 0x004967E0u:                       /* the frame function's entry */
+        if (on_game_thread()) {
+            const char* ta = ta_main();
+            tagpu_prof_frame(G, TAGPU_PG_FRAME, ta ? RDU32(ta, OFF_GAMETIME) : 0);
+        }
+        break;
+    /* the step's iteration, in its order */
+    case 0x004954DDu: tagpu_prof_stamp(G, TAGPU_PG_NET,       TAGPU_PG_UNITS);     break;
+    case 0x00495503u: tagpu_prof_stamp(G, TAGPU_PG_UNITS,     TAGPU_PG_PROJ);
+                      tagpu_prof_count(G);                                         break;
+    case 0x00495529u: tagpu_prof_stamp(G, TAGPU_PG_PROJ,      TAGPU_PG_EXPL);      break;
+    case 0x0049554Fu: tagpu_prof_stamp(G, TAGPU_PG_EXPL,      TAGPU_PG_PLAYERS);   break;
+    case 0x00495575u: tagpu_prof_stamp(G, TAGPU_PG_PLAYERS,   TAGPU_PG_FEATURES);  break;
+    case 0x004955AFu: tagpu_prof_stamp(G, TAGPU_PG_FEATURES,  TAGPU_PG_PARTICLES); break;
+    case 0x004955D5u: tagpu_prof_stamp(G, TAGPU_PG_PARTICLES, TAGPU_PG_TICK_TAIL); break;
+    case 0x004955FBu: tagpu_prof_stamp(G, TAGPU_PG_TICK_TAIL, TAGPU_PG_TICK_TAIL); break;
+    case 0x0049565Cu: tagpu_prof_stamp(G, TAGPU_PG_NET,       TAGPU_PG_TICK_TAIL); break;
+    case 0x0049569Eu: tagpu_prof_stamp(G, TAGPU_PG_TICK_TAIL, TAGPU_PG_FRAME);     break;
+    /* the frame function after the step: a skirmish's, then a network game's three */
+    case 0x00496954u: tagpu_prof_stamp(G, TAGPU_PG_FRAME,     TAGPU_PG_FRAME);     break;
+    case 0x00496821u: tagpu_prof_stamp(G, TAGPU_PG_FRAME,     TAGPU_PG_NET);       break;
+    case 0x00496886u: tagpu_prof_stamp(G, TAGPU_PG_NET,       TAGPU_PG_FRAME);     break;
+    case 0x00496908u: tagpu_prof_stamp(G, TAGPU_PG_NET,       TAGPU_PG_FRAME);     break;
+    /* the draw: its entry, after the minimap, after the markers, after the fog, after the flip */
+    case 0x00468D9Bu: tagpu_prof_stamp(G, TAGPU_PG_FRAME,     TAGPU_PG_TERRAIN);   break;
+    case 0x00469665u: tagpu_prof_stamp(G, TAGPU_PG_BARS,      TAGPU_PG_SORT);      break;
+    case 0x00469D48u: tagpu_prof_stamp(G, TAGPU_PG_MARKERS,   TAGPU_PG_FOG);       break;
+    case 0x00469DA4u: tagpu_prof_stamp(G, TAGPU_PG_FOG,       TAGPU_PG_HUD);       break;
+    case 0x0046A409u: tagpu_prof_stamp(G, TAGPU_PG_HUD,       TAGPU_PG_FRAME);     break;
+    /* the frame function's last */
+    case 0x004969E2u: tagpu_prof_stamp(G, TAGPU_PG_FRAME,     TAGPU_PG_OUTSIDE);   break;
+    default: break;
+    }
+    return (*(DWORD (__stdcall* const*)(void))(size_t)VA_STAMP_IMPORT)();
+}
+#undef G
+
+/* all or nothing: the thunk's six bytes as the pristine exe has them, or no write */
+static int prof_install(void)
+{
+    unsigned char j[6];
+    const int32_t rel = (int32_t)((unsigned int)(size_t)prof_stamp - (VA_STAMP_THUNK + 5u));
+    if (memcmp((const void*)(size_t)VA_STAMP_THUNK, STAMP_THUNK, sizeof STAMP_THUNK) != 0) return 0;
+    j[0] = 0xE9;                            /* jmp rel32, from the instruction after it */
+    memcpy(j + 1, &rel, 4);
+    j[5] = 0x90;
+    return tagpu_detour_write(VA_STAMP_THUNK, j, sizeof j);
+}
 
 /* ---- install ------------------------------------------------------------- */
 
@@ -4733,13 +4986,17 @@ void tagpu_packet_pub_init(void)
         }
     }
     drawOk = tagpu_detour_observe(VA_DRAWGAMESCREEN, DRAW_STOLEN, sizeof DRAW_STOLEN,
-                                  before_draw, s_countOnly ? NULL : after_draw);
+                                  before_draw_timed, s_countOnly ? NULL : after_draw_timed);
     if (!drawOk) {
         plog("packet: NOT armed — could not observe DrawGameScreen 0x468CF0");
         return;
     }
     s_installed = 1;
     tagpu_packet_producer(s_gameTid);
+    if (tagpu_prof_wanted())
+        plog(prof_install()
+             ? "prof: the game lane's marks are the engine's own clock stamps (the thunk 0x4B6560)"
+             : "prof: NOT armed on the game lane - the thunk 0x4B6560 does not hold the engine's bytes");
     loaderOk = tagpu_detour_bytes_ok(VA_LOADER_ENTRY, LOADER_STOLEN, sizeof LOADER_STOLEN) &&
                tagpu_detour_observe(VA_LOADER_ENTRY, LOADER_STOLEN, sizeof LOADER_STOLEN, before_loader, after_loader);
     /* the map's own features, taken inside LoadMap: only when something

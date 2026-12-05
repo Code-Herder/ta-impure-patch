@@ -49,10 +49,10 @@ functions and their behaviour on a full pool.
 | Offset | What |
 |---|---|
 | `+0x00`, `+0x02` | slot A and slot B, unit indices: the stamp `0x47CC30` files a unit by `+0x110 & 3`, 1 in A and 2 (airborne) in B, and a building's yard cells in A |
-| `+0x04`..`+0x07` | the height, the 2×2 maximum and minimum, the metal |
+| `+0x04`..`+0x07` | the height, the 2×2 maximum and minimum, the metal. The extremes are `0x483210(xz, wh)`'s (`0x483210..0x483368`; LoadMap calls it over the whole map at `0x483CE7`), over the cell and its right, lower and lower-right neighbours, which clamps the rectangle's far ends to W − 1 and H − 1 and loops below them (`0x483263..0x483277`), so **no call ever writes the last column's or the last row's extremes**; LoadMap's init does not either, and its grid is CRT malloc, so they hold what the allocator left [DISASSEMBLED]. The last row's reach a class map: the class rule `0x47DE60` reads a cell's extremes once its feature and unit rules pass it. So can the last column's, though the border mask's pass 1 (`0x4833B0`) marks that column: the mask leaves a feature's anchor where it is, and a non-blocking feature (FeatureDef `+0xFE` bit 6 clear) anchored on the last column passes the feature rule [DISASSEMBLED]. `tools/tasim/classcheck.py` reports the engine's values in both. The 2×2 maximum `+0x05` is what the site test `0x47D2E0` compares a building's depth against (read at `0x47D50D` for a land yard cell, `0x47D521` for a water one; [orders](orders.html), its row), and ImpAI reads it at the level init as each 32-px block's top, the most over the block's four cells, 255 on the last column and row (`tagpu_impai.c`, `cell_top`), for its sea plant's depth filter |
 | `+0x08` | the feature def: `0xFFFF` none, `0xFFFE` a footprint cell, `0xFFFD` the border, `0xFFFC` void. Every feature function treats a def from `0xFFFB` up as no feature (`0x4240ED`, `0x4244D3`, `0x4246EC`) |
 | `+0x0A`, `+0x0B` | a footprint cell's rows and columns back to its anchor: the anchor is the cell less `(rows × W + columns)` cells (the destroy, `0x4246C6..0x4246E6`). An anchor whose flags have bit 0 set: its record's index. A GAF anchor without one: the damage it has taken, a `u16` (the damage, `0x42463F..0x424666`) |
-| `+0x0C` | flags: bit 0 the anchor holds a record; bit 1 the yard mark, set by the stamp (`0x47CE32`) and cleared by the clear (`0x47D17C`); bit 2 the draw's, cleared and set again on every cell it draws, every frame (`0x4698A4..0x4698B0`, `0x469936`); bits 3–6 the feature's owner, 10 for none (the spawn, `0x423EF1..0x423F07`) |
+| `+0x0C` | flags: bit 0 the anchor holds a record; bit 1 the yard mark, set by the stamp (`0x47CE32`) and cleared by the clear (`0x47D17C`); bit 2 the draw's, cleared and set again on every cell it draws, every frame (`0x4698A4..0x4698B0`, `0x469936`); bits 3–6 the feature's owner, 10 for none (the spawn, `0x423EF1..0x423F07`). LoadMap's init loop clears bits 0–1 (`and 0xFC`) and its height loops write `(flags & 0xD7) | 0x50` (owner 10, bit 5 clear; v1 `0x483A24`, v2 `0x483ABE`), so bits 2 and 7 keep the allocator's bytes until the draw writes bit 2 |
 
 **The pool's start.** The level load `0x421F20` allocates the pool (`0x18000` bytes in stock,
 `0x421F29`), zeroes it, links every record to its neighbours, next `i + 1` and prev `i − 1`, with
@@ -109,8 +109,9 @@ the explosions and the players phase, in this order:
    zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
    otherwise it falls by the gravity `main+0x14263` (`0x424253..0x4242B0`). One without a velocity
    moves to the settled list (`0x4242B8..0x4242C0`). A GAF record, while burning (`+0x2F` bit 0) and
-   on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, which draws the
-   CRT's `rand` (`0x4E4870`, `0x424345`, `0x424379`) and calls the emitter `0x472810`
+   on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, whose point's two
+   draws (`0x424345`, `0x424379`; the CRT's `rand` `0x4E4870` in stock) come from Impure's keyed
+   particle rule ([effects](../effects.html) §7.7), and calls the emitter `0x472810`
    (`0x4243CF`) — presentation; its sequences step (`0x4B8B90`: `0x4243DC`, `0x4243EB`,
    `0x42446E`, `0x42447D`); a burn ends with the destroy `0x42442F` and the burnt feature's spawn
    `0x424443`, the spread `0x4239C0` runs when the countdown `+0x2E` runs out (`0x424463`), and the
@@ -232,20 +233,38 @@ caller `0x4164BD`), kill-all `0x486F10` (`0x486FB4`) and the reaper).
   anchor cell's flag bits 3–6 (`and al,0xF; shl al,3` at `0x423EFB`). The spawn's smoke
   `0x472C50` (called at `0x423FE3`) builds an emitter of class `0x4FD638` through `0x4750B0`
   (`0x472C8E`) and calls its slot `+0x18`, `0x475150`, which copies the 12-byte point into the
-  emitter's `+0x28` (`0x47515D..0x475178`). The helper's flare `0x472630` (`0x48644B`, with
+  emitter's `+0x28` (`0x47515D..0x475178`). The helper's smoke `0x472630` (`0x48644B`, with
   `(pos, 0xF, 0x384, 9)` when `smoke` is set, skipped after an underwater spawn that made a
-  record, `0x486420`) builds class `0x4FD618`
+  record, `0x486420`) builds a Smoke2 object, class `0x4FD618`,
   through `0x474CD0` and calls its slot `+0x18`, `0x474D50`, which copies the point into
-  `+0x2C` (`0x474D5D..0x474D7C`). So a playing can pass the helper a record on its stack.
+  `+0x2C` (`0x474D5D..0x474D7C`): a puff of "smoke 1" every 15 ticks for 900, 61 in all. The
+  feature's Smoke1 puffs every 5 ticks for the rest of the level ([effects](../effects.html) §7.2). So a playing can pass the helper a record on its stack.
 - **The two lookups bound themselves.** The cell lookup `0x481550(x, z)`, `ret 8`, returns NULL
   unless `0 ≤ x < W` and `0 ≤ z < H`, signed (`0x481551..0x481593`). The height `0x485070(pos)`,
   `ret 4`, takes the cell of the position's integer halves `>> 4` and returns −1 (`0x485136`)
-  unless that cell and its +1 neighbours lie on the grid (`0x48508F..0x4850C4`).
+  unless that cell and its +1 neighbours lie on the grid (`0x48508F..0x4850C4`). It reads the
+  high words of the position's `+0x00` and `+0x08` (`movsx`), and interpolates the four heights
+  with each division by 16 truncating toward zero, the `cdq; and edx,0xF; add; sar 4` idiom
+  (`0x4850F8..0x48512A`; the body `0x485070..0x48513D`): `top = h00 + (h10 − h00)·fx/16`, `bot = h01 + (h11 − h01)·fx/16`, the
+  answer `top + (bot − top)·fz/16`, `fx`/`fz` the integer halves' low four bits [DISASSEMBLED;
+  `tasim_map.c` `ts_map_ground`, whose test holds it to hand-computed cases]. It stores nothing (its only
+  writes are its own pushes), and 48 `call 0x485070` sites read it; one is the wake's death
+  `0x474720` (`0x47472F`, [weapons](weapons.md), *The wake and the bubbles*). **The heights it reads
+  are static in play** [DISASSEMBLED 2026-11-22]: a cell's `+4` is written by LoadMap's two height
+  loops (`0x483A19` v1, `0x483AC1` v2) and by no other code that addresses the grid — every function
+  that reads `main+0x14287` or calls a cell lookup (`0x481550`, `0x4815A0`, `0x4815F0`, `0x485330`)
+  was scanned for a store at a cell's `+4`, `+0x11` or `+0x5/+0x6`: the stamp and the clear rewrite
+  the extremes `+5`/`+6` through `0x483210`, nothing the height. The sea level `main+0x1427F` is
+  written by LoadMap (`0x483877`, the header's `+0x24`) and by the console's `SeaLevel` command
+  `0x416A90` (`.data` row `0x5020E4` = {`"SeaLevel"`, `0x416A90`, mask 4}; its store `0x416AA3`),
+  a cheat (where its dispatch runs relative to the particle walk was not traced). Impure's wake events
+  march `0x485070` itself at emission and find every live dot's death again, and dot 1's existence
+  for a dot emitted that tick, when that byte changes ([effects](../effects.md) §7.8).
 - **The destructor's arguments.** It passes `level` as the death record's `+0xA` low nibble, so
   1..15, and `smoke` as 1 unless the high nibble is 7 (`0x486D55..0x486D6E`: `test al,0xF` at
   `0x486D58`, `jbe` past the call when 0, the low nibble taken at `0x486D69`). Its other four
   reads of `+0xA` take the high nibble alone (`0x4867DA`, `0x486880`, `0x486CA2`, `0x486D42`), so
-  a playing that clears the low nibble removes the corpse and its flare and nothing else.
+  a playing that clears the low nibble removes the corpse and its smoke and nothing else.
 - **The unit's model `+0x9E`** is freed only by the destructor, after the corpse (`0x486D9E`), and
   written otherwise only by the create
   ([`FreeObjectState`'s callers](memory.md#0x45aaa0-freeobjectstate-the-object3do-destructor)).
@@ -485,9 +504,15 @@ and interior cells to the unclipped `0x4C6E70` (called at `0x484370`; its copy i
 `main+0x14223`/`+0x14227` (`[ebp+0x28]`/`[ebp+0x2C]`, written as the cell counts shifted left by
 4 at `0x48388C..0x483898`). It stores the pointer at `0x483969` and copies the TNT's map data in
 (`rep movs` at `0x48397D`/`0x483984`).
-The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`), laid out as
-`{count, pixels = base + 8}` (`0x483B72`, `0x483B80`), its pixels copied in at
-`0x483B9C`/`0x483BA4`. So the stride equals the allocation's width,
+The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`: `shl edx,0xa` at `0x483B57`,
+`add edx,8` at `0x483B5A`, `MEM_Alloc 0x4D83B0` at `0x483B63`), laid out as
+`{count, pixels = base + 8}` (`0x483B72`; `lea edx,[eax+8]` at `0x483B7D`, stored at `0x483B80`),
+its pixels copied in at `0x483B9C`/`0x483BA4`. **The block's pointer is published first**:
+`main+0x14283` is written at `0x483B68`, before the count and the pixel pointer, so a reader on
+another thread that sees the new pointer can see the block's earlier contents in both words —
+which is why the terrain's band cut bounds the count by the block's own size rather than trusting
+it (`tagpu_terr.c` `ensure_atlas`; [cross-thread engine reads](../cross-thread-engine-reads.html)
+§2). So the stride equals the allocation's width,
 and nothing in the pass compares a row with `pxH/32`: it never reads `main+0x14237` at all.
 Those copies are the only writes either block gets: both are immutable until the map free
 `0x483DD0` releases them in the level teardown ([engine/memory](memory.md), the per-map field
@@ -665,6 +690,71 @@ is drawn.
   runs off it from any eye. With `tagpu_zoom.on` the camera's clamp and the command apply hold an
   inverted range at 0, so the pass is never handed the engine's alternating eye; without it, the
   engine's clamp alternates as in stock and the bound draws those draws.
+- **A set of no tiles never reaches the stock body.** The stub draws the window itself whenever
+  the set's count is 0 (`terrain_window_on_map`), so with the spool below the body's five pixel
+  reads (`0x4840E7`, `0x484127`, `0x4841FF`, `0x48423F`, `0x484355`) are unreachable: no branch
+  from outside `0x483FA0..0x4843B6` lands past `0x484057`, and the only ones before it are
+  `0x484048` and `0x484050`, which land on `0x48404E` and on the stub's own site [rel8/rel32 scan
+  of `.text`, DISASSEMBLED 2026-12-03].
+
+### The map file — `LoadTNTFile 0x429660`, and on Vulkan the tiles it no longer hands over [DISASSEMBLED 2026-12-03]
+
+`0x429660(path)`, `stdcall`, `ret 4` at `0x4296F4`; prologue `51 53 55 56 8B 74 24 14` (`push
+ecx; push ebx; push ebp; push esi; mov esi,[esp+0x14]`), 8 position-independent bytes ending on the
+instruction boundary `0x429668`, no branch into `0x429661..0x429667`. **One caller**, `0x483633` in LoadMap `0x483610`, on the LOADER thread;
+no dword in the image is `0x429660`. The path is the string `0x4356C0(1)` returns: slot 1 of a table of `0x100`-byte strings at
+`ecx+0x104` (`0x4356C8`), or NULL when that slot is empty (`0x4356DC..0x4356E0`) [DISASSEMBLED];
+that the slot holds `Maps\<name>.TNT` is MEASURED from the spool's log line (`Maps\6P Wild
+Hunt.TNT`), and what writes it is not mapped. A NULL path fails the open like any other. It opens the file with `0x4BB5B0`
+(a NULL goes to the fatal report `0x4B6290` with the path, `0x429676`), sizes it with
+`0x4BBD00`, takes `MEM_Alloc 0x4D83B0(path, size)` (`0x42969E`, no NULL test), reads it in ten
+sequential reads `0x4BB7C0` of `size/10` and one of the remainder (`0x4296DB..0x4296E2`, skipped
+when the ten reads reached the size, `0x4296D9`), **writing the loading byte
+`main+0x38D70` = 9, 18, …, 90 after each** (`0x4296C5`), closes it with `0x4BB5D0` and returns
+the block. No seek. LoadMap frees the block at `0x483BA6`. The loading byte's other writers are
+LoadMap's 100 (`0x483DB8`) and the in-play entry's bulk zero; its readers are the loading screen
+(`0x498839..0x4988B6`) and the load-progress packet `0x2A` (`0x456DE0`); nothing waits on it.
+
+**What LoadMap reads of the block** (`ebx` = the block, `0x48363A..0x483784`): every section is
+`block + header offset`, and no size is passed with it.
+
+| header | v2 `0x2000` | v1 `0x1020` | used for |
+|---|---|---|---|
+| `+0x00` version | `0x48363A` | same | the dispatch `0x48363C`/`0x48364B`; anything else is reported (`0x48366A`) |
+| `+0x04`/`+0x08` W/H, 16-px cells | `0x483678`/`0x483681` | `0x483701`/`0x483708` | the map's size (`0x48387D..0x483898`) |
+| `+0x0C` mapdata | `0x4836C3` | `0x48374B` | `(pxW/32)·(pxH/32)·2` bytes copied into the tile map (`0x48397D`) |
+| `+0x10` mapattr | `0x4836CC` | `0x483754` | `W·H·4` bytes (v2), `W·H·8` (v1) |
+| `+0x14` tile pixels | `0x4836BA` | `0x483742` | read only by the tile copy (`0x483B8D`) |
+| `+0x18` tile count | `0x4836B3` | `0x48373B` | the set's size (`0x483B53`), its count (`0x483B72`), the copy's length (`0x483B83`) |
+| `+0x1C`/`+0x20` feature names | `0x4836A3`/`0x4836AA` | `0x48372B`/`0x483732` | `count · 0x84`-byte records through `0x421F20` |
+| `+0x24` sea level | `0x483688` | `0x48370F` | a byte |
+| minimap, `+0x28` / `+0x38` | `0x4836F3` | `0x48377F` | `{u32 w, u32 h, w·h pixels}`, read when the flag's bit 0 is set (`0x48389B`) |
+| flags, `+0x2C` / `+0x3C` | `0x4836E5` | `0x483771` | bit 0: the map carries its minimap picture |
+
+The offsets are `+0x0C`, `+0x10`, `+0x14`, `+0x20` and the minimap's; v1's `+0x28`, `+0x2C` and
+`+0x34` are scalars. With the flag set, LoadMap makes the picture `0x4B8DA0(tag, w, h)` (a
+`MEM_Alloc` of `w·h + 0x18` that returns NULL when the allocation does, `0x4B8DC4`), stores it at
+`main+0x1426B` (`0x483900`) and hands it to `0x4B8A80`, whose first read is of it (`0x4B8A8B`):
+a NULL picture faults there. Without the flag `0x483936` stores 0. The only other writer is the
+teardown `0x483DD0` (`0x483E0B`).
+
+**On a Vulkan launch Impure replaces the function** (`tagpu_terrown.c`, *THE TILE SPOOL*; the
+[hook map](../modules/hook-map.html)), when the terrain window bound at `0x484057` is installed
+and the code that reads its block hashes to its retail bytes (FNV-1a of `0x483633..0x483784`,
+`0x483B5A..0x483BA6` and `0x46684F..0x466859`), decided at attach. It reads the file through the same file layer in the same order, but the tile
+range `[+0x14, +0x14 + count·1024)` goes to a paging-file section of ours (`tagpu_tilespool.c`)
+and the block holds the rest of the file, its header rewritten: every offset past the tiles moved
+down by their size and the count `+0x18` set to 0. LoadMap then allocates a set of 8 bytes with
+count 0 and copies nothing; the terrain pass cuts its bands from the spool
+([terrain depth](../terrain-depth.html) §7.1). The replacement takes a map only when each section
+the table lists lies inside the file and outside the tile range and the minimap flag is set;
+anything else goes to the stock function, which reads the file again. **Who reads a set of no
+tiles:** the stock terrain body, never (the bound above); the minimap build `0x466780`, never —
+it reads tiles only when `main+0x1426B` is NULL (`0x46684F..0x466857`), and with the flag set the
+level either has a picture or has faulted at `0x4B8A8B` before the build runs ([ui](ui.html)). MEASURED 2026-12-03 on the reference setup (Wine): 6P Wild Hunt
+65,029 tiles spooled and a 1,212 KB block where stock's was 66,241 KB; Canal Crossing 3,466
+tiles and 1,316 KB. The same on Windows (native, the TA Zero setup): Wild Hunt's 65,029 tiles
+spooled and the atlas filled from the spool.
 
 ### The wreck pool, and a feature paid for and left standing
 
@@ -686,11 +776,11 @@ record exactly once.
 |---|---|---|
 | `0x423550` `FeatureDie(x, y, reclaimed)` | stdcall, `ret 0xC`. Resolves a multi-cell feature's anchor and writes it back over its own `x`/`y` (`0x423580`). A 3DO feature, or a GAF one with no sequence for the event (FeatureDef `+0xC4/+0xC8` reclaim, `+0xBC/+0xC0` death), goes to `0x4236EF`: `push ebx/ebp/esi; call 0x423710`. Otherwise a cell already marked (flags bit 0) returns, and the rest takes a record, stores the def (`+0x2C`), `reclaimed` as bit 1 of `+0x2F`, x/y (`+0x28`/`+0x2A`) and the sequences, and marks the cell (`+0x0A` = the record, flags bit 0) | **pool empty: `0x42361D` sets `eax = count`, `0x423651` `jge 0x4236F7` returns having done nothing** — the fork's engine fix retargets that jge to a stub that reloads `x`/`y` from the arguments and jumps to `0x4236EF` |
 | `0x423710` the swap `(x, y, reclaimed)` | stdcall, `ret 0xC`. A non-anchor cell (def `≥ 0xFFFB`) returns at once. The successor is FeatureDef `+0xF8` (`featurereclamate`) when `reclaimed`, else `+0xF4` (`featuredead`); a marked cell's record bit 1 overrides to `+0xF8`. Then `FEATURES_Destroy 0x4246B0` with force 0 and `0x423C50` for the successor. Force 0 refuses an indestructible def (FeatureDef `+0xFF` bit 1, `0x42471E`), and `0x423C50`'s own clear then refuses too (`0x423D71`), so **an indestructible feature is left as it was**. Two callers: `0x4236F2` (FeatureDie's no-sequence path) and `0x424495` (a sequence that has ended, in `0x424050`) | frees the record through `0x4246B0` |
-| `0x423C50` `SpawnFeatureOnMap(plot, def, pos, turn, v)` | **Its refusals, in order** [DISASSEMBLED 2026-10-31]: def `0xFFFF` spawns nothing (`0x423C5A..0x423C73`); the footprint past the map's far edge -- column + FeatureDef `+0x94` above the width in cells `main+0x14233` (`0x423CEC..0x423CF8`), row + `+0x96` above the height `main+0x14237` (`0x423D20..0x423D24`), equal accepted -- returns 0 before anything is cleared. Then it clears the footprint row by row (`0x423D3E..0x423D94`): every cell whose feature word `+8` is not `0xFFFF` goes to `0x4246B0(cell, 0)` (`0x423D6A`), and a refusal there (an indestructible feature, FeatureDef `+0xFF` bit 1) abandons the spawn (`0x423D71` → `0x423DE7`) with the cells before it already cleared; units under it are not read. Then a 3DO def takes a record. **Its place and turn** [DISASSEMBLED 2026-10-29]: `pos` given (`0x423E26`, `je` on null), the record's `+0x08/+0x0C/+0x10` are a copy of it; null, as every map load passes it (`0x483A7E`, `0x483ADE`, `0x483B38`), `+0x08` and `+0x10` are the footprint's centre in 16.16, `(2·col + fx) << 19` and `(2·row + fz) << 19` from the def's `+0x94/+0x96` (`0x423E3D..0x423E68`), and `+0x0C` the ground's height there, `0x485070(pos) << 16` (`0x423E70..0x423E85`). `turn` given (`0x423E95`), `+0x20..+0x25` are a copy; null, they are zero (`0x423EAC..0x423EB7`). Then the Object3do from the def's template `+0x98` (`0x423EBB..0x423ECB`). The in-game wiki's stage places a wreck by this rule ([the reclaim entry](../ingame-wiki-reclaim-plan.html)) | **pool empty: `0x423DB9`/`0x423DDF` return 0 with nothing created** — a unit dies without a corpse, and the footprint was already cleared |
+| `0x423C50` `SpawnFeatureOnMap(plot, def, pos, turn, v)` | The body is `0x423C50..0x424041`. **Its refusals, in order** [DISASSEMBLED 2026-10-31]: def `0xFFFF` spawns nothing (`0x423C5A..0x423C73`); def `0xFFFC` writes the word alone and returns 0 (`0x423C76..0x423C81`); any other def indexes the FeatureDef table with no compare against the def count (`0x423CCF..0x423CD6`); the footprint past the map's far edge -- column + FeatureDef `+0x94` above the width in cells `main+0x14233` (`0x423CEC..0x423CF8`), row + `+0x96` above the height `main+0x14237` (`0x423D20..0x423D24`), equal accepted -- returns 0 before anything is cleared. Then it clears the footprint row by row (`0x423D3E..0x423D94`): every cell whose feature word `+8` is not `0xFFFF` goes to `0x4246B0(cell, 0)` (`0x423D6A`), and a refusal there (an indestructible feature, FeatureDef `+0xFF` bit 1) abandons the spawn (`0x423D71` → `0x423DE7`) with the cells before it already cleared; units under it are not read. Then a 3DO def takes a record, the free list's head (`0x423DA8..0x423DC5`, through `0x4232F0`), and none left abandons the spawn (`0x423DB4..0x423DE5`). **Its place and turn** [DISASSEMBLED 2026-10-29]: `pos` given (`0x423E26`, `je` on null), the record's `+0x08/+0x0C/+0x10` are a copy of it; null, as every map load passes it (`0x483A7E`, `0x483ADE`, `0x483B38`), `+0x08` and `+0x10` are the footprint's centre in 16.16, `(2·col + fx) << 19` and `(2·row + fz) << 19` from the def's `+0x94/+0x96` (`0x423E3D..0x423E68`), and `+0x0C` the ground's height there, `0x485070(pos) << 16` (`0x423E70..0x423E85`). `turn` given (`0x423E95`), `+0x20..+0x25` are a copy; null, they are zero (`0x423EAC..0x423EB7`). Then the Object3do from the def's template `+0x98` (`0x423EBB..0x423ECB`). The in-game wiki's stage places a wreck by this rule ([the reclaim entry](../ingame-wiki-reclaim-plan.html)) | **pool empty: `0x423DB9`/`0x423DDF` return 0 with nothing created** — a unit dies without a corpse, and the footprint was already cleared |
 | `0x4233A0` `(x, y, flag)`, the burn: starts the feature's burn sequence, FeatureDef `+0xB4`, and draws its spread countdown `+0x2E` (`0x4234C2`; [the demo recorder's features](#the-demo-recorders-features-the-grid-the-wreck-pool-and-the-calls-that-change-them-disassembled-measured-2026-09-30)) | returns if the def has no `+0xB4` sequence or the cell is marked | pool empty: `0x42340D`/`0x423439` return — the feature does not burn |
 | `0x4232A0` | a bare allocator: returns the free head, or the count for "none" | no `E8` caller |
 | `0x424050` | the feature tick, one caller `0x495585` in the game tick; walks the **active** list only, moves a settled record to `+0x14217` (`0x4242B8`), and swaps a feature whose sequence has ended (`0x424495`); the whole of it: [the demo recorder's features](#the-demo-recorders-features-the-grid-the-wreck-pool-and-the-calls-that-change-them-disassembled-measured-2026-09-30) | — |
-| `0x4237D0` the reclaim completion `(who, pos)` [the first argument INFERRED] | stdcall, `ret 8`, returns 1 when reclaimed. A GAF feature whose cell is marked returns 0 before anything is paid (`0x423892` the cell's flags bit 0, `0x423898` the def's `+0xFE` bit 0) — **but stock tests the targeted cell, and `FeatureDie` marks only the anchor**, so a reclaim that lands on any other cell of a multi-cell feature while its sequence plays is paid again; the fork's engine fix makes `0x423892` test the anchor ([below](#the-reclaim-paid-twice)). Pays FeatureDef `+0xEC` **energy** (`0x4238FF`, or `0x4238EF` on a branch that scales it by one of two constants chosen by `main+0x37EEE`, for a player whose `+0x73` is 2 [INFERRED: a computer player, by difficulty]) and `+0xF0` **metal** (`0x42395B`, both branches; the order is TADR's `FeatureDefStruct` and our `tagpu_cat.c`, and MEASURED: `Building15` reads energy 0, metal 2900, and pays 2900 metal), both into the produced floats `+0xBC`/`+0xD4` of the unit in `esi` [INFERRED: the reclaimer, the first argument], so its owner's next economy pass credits them ([weapons.md](weapons.md), *The ledger*), **then** calls `FeatureDie(x, y, 1)` (`0x423965`), then, in a network game (`0x435100` = 3), sends `0x0F, 0xFF, x, y` (6 bytes, `0x4239A4`) | — |
+| `0x4237D0` the reclaim completion `(who, pos)` [the first argument INFERRED] | stdcall, `ret 8`, returns 1 when reclaimed. The cell under `pos` (`0x481550`, twice) holds a def index below `0xFFFB` (`0x42381E..0x423823`), `0xFFFE` for a footprint cell, resolved to its anchor (`0x42383A..0x42383F`, `0x423845..0x423862`) whose word is tested again (`0x423868`), or nothing, which returns 0 (`0x423841`, `0x423886`). A GAF feature whose cell is marked returns 0 before anything is paid (`0x423892` the cell's flags bit 0, `0x423898` the def's `+0xFE` bit 0) — **but stock tests the targeted cell, and `FeatureDie` marks only the anchor**, so a reclaim that lands on any other cell of a multi-cell feature while its sequence plays is paid again; the fork's engine fix makes `0x423892` test the anchor ([below](#the-reclaim-paid-twice)). Pays FeatureDef `+0xEC` **energy** (`0x4238FF`, or `0x4238EF` on a branch that scales it by one of two constants chosen by `main+0x37EEE`, for a player whose `+0x73` is 2 [INFERRED: a computer player, by difficulty]) and `+0xF0` **metal** (`0x42395B`, both branches; the order is TADR's `FeatureDefStruct` and our `tagpu_cat.c`, and MEASURED: `Building15` reads energy 0, metal 2900, and pays 2900 metal), both into the produced floats `+0xBC`/`+0xD4` of the unit in `esi` [INFERRED: the reclaimer, the first argument], so its owner's next economy pass credits them ([weapons.md](weapons.md), *The ledger*), **then** calls `FeatureDie(x, y, 1)` (`0x423965`), then, in a network game (`0x435100` = 3), sends `0x0F, 0xFF, x, y` (6 bytes, `0x4239A4`). MEASURED 2026-11-13 in ImpAI's recordings (the bar's nine games, 18 payouts): a rock's reclaim paid its whole metal at once -- a 1 005-metal rock's reclaimer showed `+0xE4` 1 006 after the next pass, its own MetalMake of 1 beside it -- and its anchor's flags went from `0x50` to `0x51` with the def unchanged for 21 ticks while its reclaim sequence played, then back to `0x50` under its successor's def (26 → 327, 12 → 251); a 5 000-metal payout into a store of 644 of 1 300 filled the store and the rest was lost to the pass's cap (*weapons.md*, *The settle*). ImpAI counts its own payouts from `+0xD4` (*modules/impai.md*) | — |
 | `0x4244B0(cell, x, y, weapon)`, a feature taking damage; callers `0x49A626` (the area damage) and the network handler | calls `FeatureDie(x, y, 0)` at `0x424628`/`0x42465A` and sends subtype `0xFD`; [the demo recorder's features](#the-demo-recorders-features-the-grid-the-wreck-pool-and-the-calls-that-change-them-disassembled-measured-2026-09-30) | — |
 | `0x424C00` the save-game loader's feature half (one caller, `0x43265A` in the game-load routine `0x432610`, which the border fix wraps: "A saved game's features on the map's border") | restores a feature's sequence with `FeatureDie(x, y, 1)` (`0x42507E`), `FeatureDie(x, y, 0)` (`0x42509D`) or `0x4233A0(x, y, 0)` (`0x4250BB`), then writes the record the cell's `+0x0A` names (`0x4250C0..0x4250F4`: `+0x26`, the low word of `+0x04`, `+0x2E`) **without checking that one was taken** | on a full pool an `Animating` record's GAF spawn still succeeds and takes no record, leaving `+0x0A` at 0 (`0x423EE9`); `FeatureDie` finds none (`0x42361B` → `0x42364C` → `0x423651`), and in stock the write lands on record 0, which on a full pool is live. A `3D` record refused on a full pool (`0x423DDF`/`0x423DE7`) writes through a word no spawn wrote — record 0 on the zeroed grid a load gets. Both patched ("A saved feature's state and the wreck record its cell names"). A save holds no more records than its own pool, so only a save loaded into a smaller pool gets there |
 | `0x455xxx` the feature event handler | subtype `0xFF` → `FeatureDie(x, y, 1)` (`0x4554B0`), `0xFE` → `0x4233A0(x, y, 1)` (`0x4554CA`), `0xFD` → `FeatureDie(x, y, 0)` (`0x4554E4`) | the receiver's own pool decides |
@@ -783,15 +873,42 @@ as one of the values at `0xFFFB` and up, which means one of three things:
 So the mask closes the border to building, to movement and to feature spawns, and to nothing else.
 
 **The pathing maps** [DISASSEMBLED]. 32 movement classes at `0x512358`, `0x20` bytes each:
-`+0x00` present, `+0x04`/`+0x06` the class's footprint (`s16`, [INFERRED] from its use as the
-refresh's margin), `+0x10`/`+0x14` the map's W and H,
-`+0x18` the map — two bits a cell, `((H + 15) / 16) · W` dwords — and `+0x1C` the class tick.
+`+0x00` the name, non-NULL for a present class, `+0x04`/`+0x06` the class's footprint (`s16`,
+`FootPrintX`/`FootPrintZ`), `+0x08`/`+0x0A` `maxwaterdepth`/`minwaterdepth` (`s16`), `+0x0C`..`+0x0F`
+`maxslope`, `badslope`, `maxwaterslope`, `badwaterslope` (bytes) — the parser `0x440340`'s, in
+[the key inventory](keys.md) — `+0x10`/`+0x14` the map's W and H,
+`+0x18` the map — two bits a cell, `((H + 15) / 16) · W` dwords — and `+0x1C` the class tick, the
+search's watermark. The 32 watermarks, class 0 to 31, are the recorded globals `mcwatermark00` to
+`mcwatermark31`: `0x512374`, `0x512394`, `0x5123B4`, `0x5123D4`, `0x5123F4`, `0x512414`, `0x512434`,
+`0x512454`, `0x512474`, `0x512494`, `0x5124B4`, `0x5124D4`, `0x5124F4`, `0x512514`, `0x512534`,
+`0x512554`, `0x512574`, `0x512594`, `0x5125B4`, `0x5125D4`, `0x5125F4`, `0x512614`, `0x512634`,
+`0x512654`, `0x512674`, `0x512694`, `0x5126B4`, `0x5126D4`, `0x5126F4`, `0x512714`, `0x512734`,
+`0x512754`.
 `0x440940` builds them: for each present class it frees the old map, allocates the new one and
 fills it (`0x440500`), and it runs once a load, at `0x4918E3` in `LoadGameData_Main`, after LoadMap
-(`0x4918C0`): after the mask and before any saved feature is back. After that `0x440830` recomputes
+(`0x4918C0`): after the mask and before any saved feature is back. It gives every present class
+W = `main+0x14233` and H = `main+0x14237`, the PLOT grid's (`0x44098D`, `0x440990`; the body `0x440940..0x4409FC`), and allocates `((H + 15) >> 4) · W`
+dwords (`0x44097E..0x4409B8`); `0x440470` is the same sizing for one class from two arguments. The
+reader `0x40D7B0` takes cell `(x, z)` as dword `(z >> 4) · W + x`, bits `2 · (z & 15)`
+(`0x40D83E..0x40D85E`): code 0 blocked, 1 passable but bad, 3 good, with the class's footprint
+already folded in at the cell its footprint starts on (scout G5 of the ImpAI plan). Before the map
+it answers 0 off the class's W × H (unsigned) and 0 when the 32-px block at the footprint's centre,
+`((x >> 1) + (fx >> 2), (z >> 1) + (fz >> 2))`, is outside half the PLOT grid's W and H; then **2**
+when that block's explored bit of the player the pathfinder is serving, `1 << [pf+0x78]`, is clear
+(`0x40D80E..0x40D83B`), so a cell of an unexplored block is passable to the search whatever its
+code, at no pen; the function ends at `0x40D870` (`ret 8`). The search that reads it:
+[units, the pathfinder](units.md#the-pathfinder-the-object-main0x14207-its-scheduler-0x40eb70-the-search-0x40e630-the-bug-walk-0x40e160-the-a-step-0x40da70-and-the-extraction-0x40e050-disassembled-2026-11-12). ImpAI's reach
+labels read the maps this way, through `tagpu_worldq_passable_at`, at its level init inside PLAYERS
+(`0x4919C8`, after `0x4918E3` in the same body), and only for a class whose `+0x10`/`+0x14` equal
+the PLOT grid's. In play no seat's rule reads them, since slot A puts every player's units in them:
+the WORLDQ's `passable` op recomputes the fill over a window from the content alone
+(`tagpu_worldq.c`, THE CONTENT MAP: the class record's `+0x04`..`+0x0F`, each cell's feature word
+`+0x08` and back-reference `+0x0A`/`+0x0B`, its extremes `+0x05`/`+0x06`, the sea level and
+FeatureDef `+0xFE` bit 6, through the core's ports with the unit rule left out), and under ImpAI's
+check lever the level init compares that with these maps entry for entry while no unit stands. After that `0x440830` recomputes
 them over a rectangle, each entry through `0x47E1F0`, and it has two kinds of caller:
 
-- **grid changes**, through `0x440A40(xy, wh)` (stdcall, `ret 8`, `xy = x | y << 16`,
+- **grid changes**, through `0x440A40(xy, wh)` (stdcall, `ret 8`, `0x440A40..0x440A6C`, `xy = x | y << 16`,
   `wh = w | h << 16`), which runs `0x440830` for each present class over
   `[x − fw, x + w] × [y − fh, y + h]` clamped to the map: `SpawnFeatureOnMap` (`0x424031`, with the
   anchor and FeatureDef `+0x94`), `FEATURES_Destroy` (`0x424822`), and the placement code at
@@ -801,6 +918,71 @@ them over a rectangle, each entry through `0x47E1F0`, and it has two kinds of ca
   unit on the cell (`0x47E10C`) and compares its stamp, `[[unit]+0x26]`, with the class tick `+0x1C`
   (`0x47E121..0x47E13F`). `0x440940` rewrites `+0x10`, `+0x14` and `+0x18` but never `+0x1C`, which
   only `0x440B18` writes, so the class tick carries over from one load to the next in a process.
+
+**The rules** [DISASSEMBLED; `tasim_class.c` ports each, `tests/tasim_class_test.py` holds them]:
+
+- **The per-cell rule `0x47DE60(class, cell)`** (`ret 8`, `0x47DE60..0x47DFB3`): the feature word
+  first (the five readers' rule above, a def at or past the count blocking at `0x47DE8D`; a `0xFFFE`
+  cell hops to its anchor and reads the def there with no compare
+  against the def count; a word of `0xFFFB`..`0xFFFD`, the TNT's void `0xFFFC` among them, sets 1 at
+  `0x47DE9E`, and a 1 returns 0 at `0x47DEEB..0x47DEF5` before any class field, unit or height is
+  read, so **a void cell is 0 for every movement class** -- the walls of the packed calibration lane's
+  generated maps, `tools/tasim/synthmap.py`), then the unit in slot A (`0x47DEF8..0x47DF32`) — one with no mover (a
+  structure) is an obstacle (0), a mover only when its stamp is below the watermark — then the depths against the sea level byte
+  `main+0x1427F`, signed: the 2×2 minimum below `sea − maxwaterdepth` or the maximum above
+  `sea − minwaterdepth` is 0; then the slope, `max − min` as a byte, against the water pair when the
+  minimum is below the sea and the land pair otherwise: up to bad 3, up to max 1, past it 0.
+- **The rectangle `0x47DFC0(class, x, z, w, h)`** (`ret 0x14`, `0x47DFC0..0x47E1EC`): 0 when `x` or `z` is negative or
+  `x + w ≥ W` or `z + h ≥ H` (signed) — **it refuses any rectangle that reaches the last column or
+  row** — else the worst of the rule over its cells, a 0 answering at once; an empty rectangle
+  answers 3.
+- **The refresh `0x47E1F0(class, x, z)`** (`ret 0xC`, `0x47E1F0..0x47E2CD`): five calls of `0x47DFC0`
+  (`0x47E214..0x47E2B5`), the footprint `(x, z, fx, fz)` first, its 0 or 1 the answer; then the
+  ring in pinwheel order, each corner once — the top row `x − 1..x + fx − 1`, the right column
+  `z − 1..z + fz − 1`, the bottom row `x..x + fx`, the left column `z..z + fz` — any part not 3
+  answering 1. A ring part off the grid or on the
+  last column or row answers 0 there and so 1 here, never 0.
+- **The fill `0x440500`** (thiscall on the class, `0x440500..0x44082F`): a row pass and a column
+  pass, each a sliding minimum over a line of `max(W + fx, H + fz) + 3` bytes (sized at
+  `0x440509..0x440531`, so a negative footprint would index before it) whose two cells before and
+  `span + 1` after are 0, so a cell past the map counts 0. The running minimum starts at 0, is kept
+  while the cell entering the window is above it and the one leaving was above it, and is rescanned
+  over the window when the one leaving held it (`0x4405C8..0x440606`; the column pass
+  `0x44072D..0x440770`, the same code): the row pass stores the window minimum of the rule
+  over `[x, x + fx)`, the column pass of those over `[z, z + fz)`, and a 3 drops to 1 when the cell
+  before or after the window is below 3. So entry `(x, z)` is 0 when a footprint cell is 0, 3 when
+  the footprint and its ring are all 3, else 1. **The fill and the refresh disagree at the far
+  edges**: the fill counts only the cells past the map as off it, the refresh refuses the last
+  column and row, so an entry whose footprint ends on the last column or row (`x + fx = W`) is 1
+  (or 0) after the fill and 0 after any refresh, and one whose ring reaches it (`x + fx = W − 1`)
+  can be 3 after the fill and is 1 after any refresh. The engine's own maps keep the fill's values
+  there until a re-mark reaches them.
+- **The re-mark `0x440830(class, xz, wh)`** (`0x440830..0x44091F`): `x`, `z`, `w`, `h` are the
+  `int16` halves; the near ends `x − fx` and `z − fz` clamp at 0, the far ends `x + w + 1` and
+  `z + h + 1` clamp to W and H through an **unsigned** compare (`0x440884` `jbe`, `0x440891`), so a far end below 0 recomputes the whole width or height; each
+  entry through `0x47E1F0`. W and H are the class record's `+0x10` and `+0x14` (`0x440881`, `0x44088E`), so an
+  absent class's re-mark writes nothing: the static constructor `0x440230` and the teardown `0x440A00` zero
+  them, `0x440940` sets them only for a class with a name (`0x440974`), and with both 0 the far ends clamp to 0
+  and it leaves at `0x44089D` [DISASSEMBLED 2026-11-12]. The claim `0x440A70`'s mover branch, which walks the
+  32 records with no present test, relies on it.
+- **The claim `0x440A70(unit)`** (`0x440A70..0x440AE0`, [its entry](units.md)), **the watermark `0x440AF0(class, unit)`**
+  and **the cleanup `0x440BE0(class, unit)`**: the watermark becomes
+  `max(GameTime, 30) − 30` (unsigned, `0x440B03..0x440B18`), the searcher's stamp is GameTime for the walk (re-marking its
+  rectangle when its old stamp was below the old watermark), and when the watermark moved every
+  slot from 1 to the last whose unit is alive (`+0x110` bit 28) with a mover and a stamp in
+  `[old, new)` is re-marked (`0x440B4E..0x440BB8`); then the searcher's stamp is put back (`0x440AF0..0x440BCE`). The
+  cleanup re-marks a searcher whose stamp is below the watermark (`0x440BE0..0x440BFF`). So while a
+  search reads the map, its searcher's rectangle holds no obstacle of the searcher's own: recomputed
+  just now when the searcher was one (its stamp below the old watermark, `0x440B33..0x440B45`), and
+  otherwise as the last re-mark left it. **The map is a cache, and it is read stale in places**
+  [MEASURED 2026-11-20, a battle of 13 500 units]: every searcher's rectangle recomputed by the rule
+  with the searcher left out, at its search's start, differed from the map in 3 of 2 916 671 entries
+  in one game and 5 of 2 701 358 in another. One was the cells of a unit standing in a plant's yard,
+  where the rule answers 0 for the plant in slot A and the map held 1, and the engine's search left
+  the yard by them; the other a neighbour whose stamp was below the watermark and whose rectangle
+  the map held unmarked (a search dropped by `0x40E9C0` runs no cleanup). Where the engine itself
+  has just recomputed (the searcher an obstacle), the rule and the map agree entry for entry
+  (`tagpu_pathfind.c`, the patch, under `tagpu_pathverify.on`).
 
 **The restore.** `0x424C00(tdf)` (stdcall, `ret 4`) has one caller, `0x43265A`, in the game-load
 routine `0x432610`, which has one caller, `0x497B29` in the loader body (the condition is in
@@ -1037,7 +1219,9 @@ draws three values:
 
 `simrand` is the sim RNG `0x4B6C30(n)`, which answers 0 for `n < 2` (`0x4B6C35`). The
 updater then derives the components `+0x37ECC` and `+0x37ED4` from the speed and the heading
-(`0x490CE8..0x490D35`), and the ratio `+0x37EDE`: the speed over `+0x37EC8`, capped at 1.0
+(`0x490CE8..0x490D35`): `−2 · 0x4B70EF(heading, speed)` and `−2 · 0x4B7123(heading, speed)` (`neg`, `shl 1`
+at `0x490D05..0x490D07` and `0x490D31..0x490D33`), so the wind is a vector of length `2 · speed` in
+16.16, 0.15 wu a tick at a speed of 5000 [DISASSEMBLED 2026-11-13]; and the ratio `+0x37EDE`: the speed over `+0x37EC8`, capped at 1.0
 (`0x490D3B..0x490D7B`). `+0x37EC8` is 5000, written only by the load (`0x4918ED`). It sets the changed flag to 1 (`0x490D7B`) and pops `esi` (`0x490D85`).
 
 **The writers and readers.** The only writers of `+0x37EC4`, `+0x37EDA` and `+0x37ED8` are
@@ -1126,7 +1310,20 @@ game start makes at `0x4971C7`.
   engine's copy `main+0x479` in its place when that is not null, counted (`network levels seeded
   from the engine's session copy`), and otherwise the map's hash alone, counted (`network levels
   seeded from the map alone`); both are logged with the refused answer's `HRESULT` and `dwSize`.
-- **Outside a network game** the seed is `QueryPerformanceCounter`, as stock seeds its own RNG.
+- **Outside a network game** the seed is `QueryPerformanceCounter`, as stock seeds its own RNG; under
+  the harness's switch `tagpu_seeds.on` (a test launch only) it is `TEST_SEED_WIND` with the map's
+  hash, so every level a harness plays on one map draws one wind schedule, a function of GameTime.
+- **A harness's clearing scenario apply** seeds the wind again, from the wire's seed alone, after the
+  clear and before the creates, and draws it at once (`tagpu_seed_run`, with the simulation RNG, the
+  game thread's CRT stream and the meteors): it sets `next` to the apply's GameTime − 1, calls the updater
+  `0x490C40` on the game thread (no argument, `esi` pushed at `0x490C59` and popped at `0x490D85`, the
+  x87 stack balanced, `ret`), which draws through `wind_draw` and derives the components, the ratio and
+  the changed flag, and then raises `next` by one, the schedule a draw in the next step would have
+  made. The wind is then in force from the next step's projectile tick `0x495513`, which runs before
+  that step's updater `0x49558F`. An apply at GameTime 0 cannot draw (`next` cannot be below 0) and
+  leaves `next` at 0, so the updater draws in step 1, as after a level load. Either way a
+  calibration run's wind, or a packed batch's, is then its seed's wherever its lane-launch places it
+  ([tasim-calibration](../modules/tasim-calibration.html), *The packed lane*, *The streams*).
 
 #### The engine's DirectPlay object — `main+0x14` [DISASSEMBLED 2026-09-25]
 
@@ -1497,6 +1694,12 @@ mask `+0x10F` bit 2 selects (`0x47C804..0x47C817`: 2 open, 4 closed): a cell its
 or contested, and a cell it does not set is let go only if it names the structure
 (`0x47C8AE..0x47C8B7`). So a unit that lost a yard cell to the closed structure keeps bit 27 and
 gets no cell when the yard opens -- a holder's clear is the one walk that would re-claim for it.
+A unit stamped there later finds the cell empty and takes it with no mark on either side. MEASURED
+2026-11-17 in a slice-walkers recording's exact stream: lab 1025, holding yard cells against four
+walkers with bit 27, opened its yard at GameTime 3125 and let go of their shared cells (the lab
+took bit 27 beside its bit 26); nanoframe 1054 took two of them at 3126 unmarked, and the walkers
+kept bit 27 and no cell there to 3391. The replay's occupancy check accepts that state
+(`tools/replay/tarec.py`, THE OCCUPANCY RULE).
 
 **A lab can open its yard and make the nanoframe in it in the same tick** [DISASSEMBLED 2026-10-12].
 YARD_OPEN's one caller is the COB setter (`0x480BAE`), so the yard opens in the lab's script slice:
@@ -1504,14 +1707,21 @@ the unit tick `0x48AD30` runs `DoScriptsNow(1)` `0x4B0D60` at `0x48ADEB`, and on
 owner of type 1 or 2, the order run `0x43B7C0` (`0x48AF98`). There the build handler BuildingBuild
 `0x402640` waits for INBUILDSTANCE (`0x438700` at `0x4027CA`) -- which a lab's script sets in the
 slice that opens the yard [INFERRED: the stock labs' order of the two] -- then asks
-`QueryBuildInfo` (`0x4027FB`), tests the placement `0x47DB70` at `0x402899` (on failure it sleeps
-15 ticks) and creates through `0x485F50` at `0x4028EA`. Nothing in the turn
+`QueryBuildInfo` (`0x4027FB`), tests the placement `0x47DB70` at `0x402899` with the unit to ignore
+pushed as 0 (`push 0` at `0x402896`), so every unit on the footprint counts, and creates through
+`0x485F50` at `0x4028EA`. On a refusal it pushes 15 and sleeps (`0x439E80`, `0x4028A2..0x4028A6`),
+sets bit 1 of the node's `+0x06` and returns 2 (`0x4028AB..0x4028BF`), and the next run asks again:
+a unit standing on the yard holds the lab's next product for as long as it stands [DISASSEMBLED
+2026-11-14]. MEASURED 2026-11-14 in the closing run's Trout Farm games: a constructor guarding the
+seat's one factory stood on its yard from GameTime 11 888 and the product was created at 39 339, five
+ticks after the constructor drifted off it; ImpAI's yard rule answers it ([the brain](../impai/brain.html),
+*The yard stays clear*). Nothing in the turn
 stands between the slice's yard and the handler's create, so both can fall in one tick, the yard
 first; slice-walkers measured them one tick apart (lab 502 opened at GameTime 2962, nanoframe 527
 was made at 2963 on the yard's four free cells). The placement test does not see the yard: for a
 mobile def (`+0x22F` ≠ 0, the path at `0x47DBF4`) it refuses only a footprint cell whose slot A
-names another unit (`0x47DCFD..0x47DD0A`), so the order the cells were freed in decides the
-create.
+names another unit than the ignored one (`0x47DCFD..0x47DD0A`, the jump to the refusal `0x47DD99`),
+so the order the cells were freed in decides the create.
 
 **So the recording carries the yard at its place, and a playing applies it there.** The recorder
 observes YARD_OPEN's write `mov [esi+0x10F],bl` at `0x47DAF1` (6 bytes, `88 9E 0F 01 00 00`;
@@ -1739,7 +1949,10 @@ counted (`recorder: N footprint calls a playing cannot put in their order`).
 ### Line of sight at the map's edge — `UnitInPlayerLOS 0x465AC0`, `PositionInPlayerMapped 0x408090` [DISASSEMBLED + MEASURED 2026-09-25]
 
 **The function.** `0x465AC0(player, unit)`, `__stdcall`, `ret 8`, body `0x465AC0..0x465E1E`,
-writes nothing but its own stack (nor does its helper `0x408090`); it compares the unit's owner
+writes nothing but its own stack (nor does its helper `0x408090`); **its two explored-map reads take
+the viewed player's bit, not the `player` argument's**: `0x4080E0` in `0x408090` (`mov cl,[ecx+0x2A43]`)
+and `0x465E00` (`mov cl,[ebx+0x2A43]`), both reached only when LosType bit 1 (true LOS) is clear
+[DISASSEMBLED 2026-11-15]; it compares the unit's owner
 pointer `+0x96` with `player` as a value, tests the cloak byte `+0x10E`, then reads the def
 `+0x92` at `+0x15E..+0x17E` [DISASSEMBLED 2026-11-09]. It has seven callers: `0x40AB11`
 (in the periodic acquisition `0x40AA40`), `0x439761`, `0x46AF3D`, `0x46B5B4`, `0x480EE5`,
@@ -1750,7 +1963,11 @@ compares the unit's owner byte `+0xFF` with the viewed player `main+0x2A43` and 
 once when they match; only another owner's unit reaches the call at `0x48BC56`, and a 0 there
 leaves it out of the list (`0x48BC5D`) ([units](units.html), *The draw's unit list*). The
 function's own first tests, before any point [DISASSEMBLED 2026-11-09]: a unit whose owner record
-`+0x96` is the `player` argument is visible (`0x465AD4`); one with `+0x10E` bit 2 is not
+`+0x96` is the `player` argument is visible (`0x465AD4`; under Impure's allied sharing also one whose
+owner the snapshot S shares with `player`, the owner test `0x465ACE..0x465AD8` — its `jne` at `0x465AD7`
+the only branch into `0x465ACF..0x465AE7`, the visible exit `0x465AD9` and the cloak test `0x465AE8`
+its two targets, eax, ecx and edx rewritten past the latter (`0x465AFD`, `0x465B09`, `0x465B1B`)
+before the box test at `0x465B5C` — answering for both, [allied sharing](../modules/allied-sharing.html)); one with `+0x10E` bit 2 is not
 (`0x465AE8`); and **one whose model is wholly under water is not, unless it is a sonar contact**
 — the first point's y, the altitude `+0x6E` plus the def's `+0x16E` (the model's top, [weapons](weapons.html),
 *The target box*), below the sea level byte `main+0x1427F` << 16 returns 0 when `+0x110` bit 9,
@@ -1771,8 +1988,14 @@ the shear is the same in every mode:
 - **Without it** (Permanent 12, Circular 8, whose LOS grids are all lit): the first three points go to
   `PositionInPlayerMapped 0x408090(player, point)` (`0x465BBB`, `0x465C53`, `0x465CF7`), which places
   the point at `0x408095..0x4080C0` — not visible at `0x4080C1` — and reads the shared mapped grid
-  `main+0x14273`, a `u16` a cell and a bit a player; the fourth goes to an inline copy of it,
-  `0x465DA9..0x465DCA` (not visible `0x465DCB`, read `0x465DE0`). Inside `0x408090`, `esi` is pushed at `0x408094` and is free until the `pop esi` of either exit, which is what the stub over its row block uses.
+  `main+0x14273`, a `u16` a cell and a bit a player. **The bit it tests is the viewed player's**,
+  `1 << main+0x2A43` (the byte read at `0x4080E0`, the test `0x4080EA..0x4080F4`), whatever `player` is: the argument supplies only the
+  grid's size, `+0x80` and `+0x84`, so `0x408090` answers for the viewed player alone
+  [DISASSEMBLED 2026-11-11]. `tagpu_worldq.c`'s mapped test calls it only for the viewed seat and
+  the controlled one (`main+0x2A42`), whose reclaim the resolver's mode 12 judges by the same bit
+  (*orders.md*, *The order resolver's reclaim case*), and answers unmapped for any other; the fourth
+  goes to an inline copy of it,
+  `0x465DA9..0x465DCA` (not visible `0x465DCB`, read `0x465DE0`). Inside `0x408090`, `esi` is pushed at `0x408094` and is free until the `pop esi` of either exit, which is what the stub over its row block uses. ImpAI's line-of-sight rule (`tagpu_worldq.c`, `unit_los`) is this function for any seat: the same four points with the live shear fix's row (the first point's True read `0x465B6A..0x465B93`), the seat's own mapped bit in the modes without True line of sight where the engine tests the viewed player's (`0x4080E0`, and `0x465E00` in the inline fourth read) — the stamp writes every record's own bit, `1 << rec+0x146` (`0x481940..0x481951`) — and no submerged unit at all, the sea test `0x465B41..0x465B4E` being decided for the engine by bit 9, the viewed player's sonar; under `tagpu_impai_check.on` every ImpAI turn compares it with `0x465AC0` ([ImpAI in the engine](../modules/impai.html), *What a seat knows*).
 
 The third read loads `dx` and `di`, the point's y and z words, and the fourth reads them again
 (`0x465D46`, `0x465DA9`); the fourth takes its column in `ecx` from `0x465D3B`, in both modes.
@@ -1783,9 +2006,9 @@ from a position along a heading it draws; and `0x49BF2F` in the projectile draw 
 the local player's view of a projectile. Each of the two has an inline copy of the True-mode read
 beside the call, with the same shear: `0x407F74..0x407F9B` (esi the point, ecx the player; read
 `0x407F9C`, not visible `0x407FB7`) and `0x49BEE8..0x49BF0F` (ebp the point, eax the player; read
-`0x49BF10`, not visible `0x49BF29`). The projectile pass still runs in play: `fxown`, which would
-stop it, is not a play default, because the engine's frame is the golden source (`tagpu_opt.c`); it
-also poses each model projectile it lets through (`0x49C127`).
+`0x49BF10`, not visible `0x49BF29`). The projectile pass runs under the `tagpu_gdi.on` oracle and
+not on a Vulkan launch, which removes its call (`tagpu_fxown.c`); where it runs it also poses each
+model projectile it lets through (`0x49C127`).
 
 **The defect.** The row is the box's north edge less half the box's absolute top, so a unit whose
 top is more than twice its distance from the north edge — an aircraft at cruise altitude a few
@@ -1909,7 +2132,54 @@ the other eight reuse a `y >> 1` computed further up (`0x4658E0`'s second corner
 Readers of `main+0x14273` that no `+0x84` compare bounds — `0x40D817`, `0x466D01` and `0x47E37B`,
 which halve a coordinate to scale it; `0x4816CC`, `0x481A48`, `0x481B58`, `0x481CAA`, `0x483E69`,
 `0x484F8B`, `0x484FEE` and `0x485460` — index it by a cell or a scaled minimap coordinate, not by a
-world point's row. `0x49C1B1`, a screen projection, reads neither it nor a grid. **The site test's
+world point's row. **Its writers in play only set bits**: `0x481A53..0x481A67` and `0x481B61..0x481B75`
+XOR a player's bit into a word only when that bit is clear, and `0x485466..0x48547A` ORs; the refill
+`0x4816A0`, with a nonzero argument, writes `0xFFFF` to every word while `main+0x14281` bit 0 is clear
+and 0 while it is set (`0x4816BB..0x4816FB`) [DISASSEMBLED 2026-11-13]. So once the level starts
+Mapped, every bit stays set, and the pathfinder's map reader `0x40D7B0` never takes its "unexplored is
+passable" answer (`0x40D817..0x40D83B`: the word's bit numbered by the byte `+0x78` of the pathfinder object,
+`this` (`ecx`, kept at `[esp+0x10]` from `0x40D7BC`) [INFERRED: the searching player], is tested at `0x40D82D`, and with it clear the reader returns
+2 at `0x40D831`, `ret 8`; *units.md*). `0x49C1B1`, a screen projection, reads neither it nor a grid.
+
+**What Mapped gives a player** [DISASSEMBLED 2026-11-18]. Mapped is `LosType` bit 0 clear and nothing in a
+player's record. The level load's `0x4816A0(1)` -- `0x497AE5`, after the seat loop `0x497A7F..0x497ADC` and
+`0x465E30` -- fills every word of the explored map with one byte, `0xFF` when the bit is clear and `0x00` when
+it is set (`0x4816BB..0x4816FB`: `al = LosType & 1`, `neg al; sbb eax,eax`, `and eax,0xFFFF0001`,
+`add eax,0xFFFF`, the low byte stored by `rep stos`): all sixteen bits of a word at once, every player's and
+those no record numbers. **Every other caller of the rebuild fills by the same rule, with `LosType` as the caller
+leaves it** (its nine callers, *The rebuild*, below; each read here): the typed `Mapping` toggles bit 0 and
+passes 1 (`0x416D93..0x416D98`, `0x416DA4`, `0x416DA6`), so it fills `0x00` in a level it un-maps and `0xFF` in
+one it maps; `NowISee` clears bits 0 and 1 and passes 1 (`0x417547`, `0x417555`, `0x41755E`), as does the
+watcher switch (`0x4656B5`, `0x4656C5`, `0x4656CE`): `0xFF`; `MakePoster` clears both and passes 1
+(`0x495B2B..0x495B36`, `0x495B58`, `0x495B61`), then writes both back as it found them and passes 1 again
+(`0x495E25..0x495E30`, `0x495E47..0x495E51`, `0x495E58`): `0xFF`, then `0x00` over every word in a level not
+Mapped; the Deathmatch respawn passes 1 with the bit as it stands (`0x4654ED`, `0x4654EF`; nothing from the
+players phase's entry `0x465031` to there writes `+0x14281`): `0x00` in a level not Mapped; `LOSType` and `LOS`
+toggle bits 2 and 1 and pass 0, which fills nothing (`0x4166A5..0x4166B1`, `0x416D63..0x416D76`; `je 0x4816FD`
+at `0x4816AD`). So in a level that starts Mapped every fill writes `0xFF` until `Mapping` is typed, and in one
+that does not, the poster and the Deathmatch respawn wipe every player's explored bits [the conditions the
+respawn's block runs under were not re-derived here: [sim](sim.html), *The Deathmatch respawn*].
+No routine gives one player the map: the stamp `0x481930` sets a bit where its record
+sees, the copier `0x485420(from, to)` ORs one player's bit into another's, and the saved game's loader `0x484FA0`
+reads the whole map. The copier has two callers, the share's two ends: the typed share command's `MAPINFO` word
+(the string at `0x5093CC`, compared at `0x49367E`) copies the local player's bit, `main+0x2A42`'s, into the
+named player's on the sender's machine (`0x49368D..0x493695`) and then calls `0x4571C0` with the same two
+[INFERRED: the kind-3 `0x16` message's send], and the receiver of that message copies through `0x4558B8`; the
+watcher switch above refills the map for every player on the watcher's own machine, so two peers' maps differ
+by design. **A player who is not the viewed
+one has its bit read by the simulation in one place**, the pathfinder's reader above: in an unmapped level a
+unit is routed over a block its owner has not explored as over free ground, whoever views the game (MEASURED
+2026-11-18: one opening played Mapped and unmapped by an ImpAI seat that reads no explored bit for its
+decisions gives the same orders on the same ticks and then parts in a field made from a unit's position, on
+three maps of four by GameTime 589 -- [testing](../impai/testing.html), the unmapped openings; the unit's
+paths themselves were not compared). The stamp's
+own test and the copier are the bit's other engine readers; the census's rows above serve the viewed player's
+display, cursor and orders, each by its row [the rows not re-derived here for which player's bit each takes].
+Impure's readers of a seat's own bit are `tagpu_worldq.c`'s (`discovered`, `sight_lit`) and allied sharing's
+backfill, which hands an owner's bit to every receiver it gains through the copier
+([allied sharing](../modules/allied-sharing.html)). So a write that set one seat's bit in every word would reach
+each human the seat shares with, and whoever views the seat; ImpAI writes none, and its seat's view does not
+read the bit for the map's layout ([ImpAI in the engine](../modules/impai.html), *What a seat knows*). **The site test's
 accumulator** `0x51E688` (zeroed at `0x47D2F4`, summed at `0x47D4E7`) is also read by AI code through
 the getter `0x47C770`: at `0x40A4D6` and `0x40A4E5`, right after their own call of the site test
 (`0x40A4CD`), which passes no player, so the test reads no grid and the fix cannot change what they
@@ -1981,7 +2251,21 @@ its corner, `(z >> 5) − (y >> 6)` less the circle's offset (`0x4826B7`), and t
 row (`0x4824F8..0x482547`), so every row of the circle inside the grid is stamped.
 
 **The temporary sight records** `main+0x1427B`, `main+0x14277` of them, at most 20 (`0x48292C`), 36
-bytes each: `0x482910(point, sight, height, duration)` (`__stdcall`, `ret 0x10` at `0x482AAF`;
+bytes each. **The block is allocated at two sites**, each `push 0x2D0` (20 × 36) to the allocator
+`0x4D83B0` with the count zeroed beside it: LoadMap's at `0x483D88` (count `0x483D92`, the allocator
+called at `0x483D98`, pointer `0x483DA6`), the one a level runs, and `0x481500`'s at `0x481505` (count `0x48150F`, pointer
+`0x481527`), a function nothing calls, as nothing calls the free `0x481530` (DIS 2026-11-13: no `E8`/`E9`
+to either and no stored pointer to them in the image). Their frees are `0x481535` and `0x483DD7`
+(`0x483DD0`, called at `0x491BB3`). Every access to the count and the block in `.text` is at one of
+these, the expiry `0x482130` or the add `0x482910`; `0x2D0` occurs only at the two allocations and the
+cap 20 only at `0x48292C` (a `.text`-wide search of the immediates and of every base register
+derived from `main`, DIS 2026-11-13). The expiry walks and compacts `count` records and the add fills
+record `count`, so the cap and the block's size are the only two places the 20 lives. **Impure's test
+lever `tagpu_sightcap.on`** (N, 21..127, test launches only) rewrites the three: both pushes to
+N × 36 and the compare's imm8 (`0x48292E`) to N, which a signed imm8 bounds at 127
+(`tagpu_patches.c`, `fix_sight_cap`; the packed calibration lane's,
+[tasim-calibration](../modules/tasim-calibration.html), *The packed lane*).
+The add is `0x482910(point, sight, height, duration)` (`__stdcall`, `ret 0x10` at `0x482AAF`;
 DISASSEMBLED `0x482910..0x482AAF`). It **refuses before writing anything** — no push, no store, the
 count unchanged — when LosType bit 1 is clear (`and al,2` at `0x48291C`, `jne` at `0x482920`) or the
 count is already 20 (`cmp eax,0x14` at `0x48292C`, `jge` at `0x48292F`); both jump to the `ret`.
@@ -2008,13 +2292,20 @@ added, and a replay's Sight change drops every record and makes the newly viewed
 ([recorder.md](recorder.md), *The temporary sight records*, R14a), the bound is the viewed seat's in
 effect. The expiry `0x482130` (its one call `0x495688`, once a call of the step `0x495490`, after its tick
 loop) removes every record past its time through `0x481D50`
-(`0x482161`), then compacts the table (`0x4821BF..0x48222D`): each kept record is copied down with
-its pointers re-aimed at its new place, the stored words (`0x482220`) and the byte (`0x48222D`)
+(`0x482161`, `push esi; call`, `E8 EA FB FF FF`; no branch lands inside it), whether or not the
+record holds a stamp (DISASSEMBLED): under the ray fan the add zeroes the record's byte `+0xB`
+(`0x4829DE`) and the emitter `0x4825B0` returns with it still 0 and nothing stamped when the
+record's words already name the new cell and the byte is within 5 of the new height
+(`0x48261F..0x48262E`) -- words at `+0x20` that the add points `+4` at without writing
+(`0x482955..0x482958`), so a reused slot's -- or when the cell is past the grid
+(`0x482661`, `0x482669`); stock then subtracts a stamp it never made. Allied sight gates the call
+on the byte ([hook map](../modules/hook-map.html), *Allied sight*). Then it compacts the table
+(`0x4821BF..0x48222D`): each kept record is copied down with its pointers re-aimed at its new place, the stored words (`0x482220`) and the byte (`0x48222D`)
 moved together. "Past its time" is `+0x1C` below GameTime, unsigned (`0x482153..0x48215E`, `jae`
 keeps it): a record made at GameTime d is removed by the first expiry with GameTime ≥ d + 61, so the
 last GameTime drawn with it is the last step end at or below d + 60 -- d + 60 itself when a step is
 one tick, up to one step earlier otherwise. The in-game wiki's death vision copies the cap, the list's
-owner rule and this boundary (`tagpu_wikisim.c` `kill` and `tagpu_wikisim_sight_lit`; its players
+owner rule and this boundary (`tasim_world.c` `tasim_kill` and `tasim_sight.c` `tagpu_wikisim_sight_lit`; its players
 entry's data rule keeps a script under the cap: at most 20 kills of one seat within any 62 ticks).
 
 - **The stamp and its removal read the stored words**: `0x482270` at `0x4822CD`/`0x4822D0`,
@@ -2098,6 +2389,43 @@ fixture: 179 sites installed, all 44 patched sites read back as intended — the
 branches landing after the count — the point `0x4825D4..0x482614` and `0x48261F..0x48266A` read
 back equal to the retail exe, and the atlas again stored row 1 and lit 111 cells of rows 0–9.
 
+### What the feature draw shows a player — `0x4698A4..0x469936`, `0x469A46..0x469ABB`, `0x4658E0` [DISASSEMBLED 2026-11-15]
+
+`DrawGameScreen 0x468CF0` reads the one shared feature grid every frame, for the viewed player
+`main[0x2A43]` (stored at `[esp+0x70]`, `0x46967D..0x469689`) and its record, `main + 0x1B63 +
+viewer × 0x14B` (`0x46968D..0x4696AB`). The flat pre-pass `0x4698A4..0x469936` takes each anchor
+(a def word below `0xFFFB`, `0x4698AA`) whose def's `+0xFA` is below 10 (`0x4698CF`); a taller one
+is marked (cell `+0x0C` bit 2, `0x469936`) and drawn by the row sweep `0x469A46..0x469ABB`, which
+applies the same gate:
+
+- **A def without `+0xFF` bit 3** (`nodrawundergray`, `0x4698D8`, `0x469A64`) is drawn by `0x46A610`
+  with **no sight test**.
+- **A def with it** is drawn when the anchor's owner nibble, cell `+0x0C` bits 3–6, equals the
+  viewer's index (`0x4698E1..0x4698F0`, `0x469A6D..0x469A79`), or when **`0x4658E0`** passes.
+
+`0x4658E0(record, x, z, fx, fz, height)` (stdcall, `ret 0x18`; the caller pushes the anchor's cell,
+the def's footprint `+0x94`/`+0x96` and the cell's height byte `+0x04`, `0x4698F2..0x46990F`) tests
+two corners, `(x, z)` and `(x + fx, z + fz)`, each in px at 16 a cell as 16-bit words, its row
+sheared by half the height: column `x·16 >> 5`, row `(z·16 − height/2) >> 5`. Under `LosType & 2`
+(`main+0x14281`, `0x4658FE..0x465914`) it reads the record's sight counters (`+0x7C`, `+0x80` ×
+`+0x84` blocks; `0x46592E..0x465958`, `0x465A07..0x465A2D`); otherwise the mapped grid
+`main+0x14273` at the viewer's bit `1 << main[0x2A43]` (`0x4659A7..0x4659CE`, `0x465A8B..0x465AAD`).
+Either corner passing draws the feature. The corners are under the shear fix (table above:
+`0x465942`, `0x46598A`, `0x465A17`, `0x465A63`), so a sheared row above the grid is read at the
+corner's own row.
+
+The screen fog grid's builder `0x4843C0` reads the viewed player (`0x4843CD`) and writes its grey
+mask only under `LosType & 2` (`0x4844E7`; *The screen fog grid*, below), and the overlay `0x4848E0`
+draws it over everything. So on explored ground **every feature but a gated one is drawn live**,
+greyed outside sight under true line of sight, and a wreck spawned out of sight is drawn at once.
+The bar's games play LosType 6, the map explored. A gated def is rare: of the 1 644 feature
+sections of the installed content six set it, the wall defs DragonsTeeth(_Core),
+Fortification(_Core) and floatingteeth(_core) (MEASURED 2026-11-15, the wreck-sight sweep).
+ImpAI takes this rule as what its seat may know of the features
+(`tasim_sweep.c`, `tasim_feature_drawn`; [the brain](../impai/brain.html), *Task allocation*).
+**Not established**: a reclaim in fog removing the drawn feature at once [INFERRED from the grid
+being the draw's only source].
+
 ### The sight table and the stamp — `los.tdf`'s loader `0x433130`, the stamp `0x482270`, the sight grid `0x482C20` [DISASSEMBLED + MEASURED 2026-11-01]
 
 **The table** is the container `0x51E6A0` (`+4` begin, `+8` end, 16-byte elements, each a vector
@@ -2127,12 +2455,16 @@ j's two words (`0x4339E8..0x4339FE`). **The stock file** (MEASURED over the inst
 closed first quadrant, so each image covers one quadrant; the lines are swap-symmetric, so a table's
 loaded union is eight-fold, (±a, ±b) and (±b, ±a); TABLE i reaches Chebyshev radius i, point j of a
 ray at distance j + 1, no ray on the unit's own block; TABLE8 48 rays, 332 point visits, 212 offsets;
-TABLE9 is never reached at `numtables` 9 ([line-of-sight](../line-of-sight.md) §3).
+TABLE9 is never reached at `numtables` 9 ([line-of-sight](../line-of-sight.md) §3). The file carries TABLE1..12;
+for each, the disc dx² + dz² ≤ i² of blocks lies inside the loaded union, and so it does in Escalation's
+`gamedatE\LOS.tdf` (`numtables` 90) for TABLE1..12 (MEASURED 2026-11-17, the four images above; unions of 9 / 21 /
+37 / 61 / 101 / 137 / 177 / 213 offsets for stock's TABLE1..8 with the own block, 5 / 17 / 33 / 57 / 89 / 121 / 169 /
+213 for Escalation's). ImpAI's sight test rests on it (`impai_mil.c`, THE EYES' DISC).
 
 **The index.** The stamp takes `idx = trunc(SightDistance / 32)` from the record's sight word, sign
 extended (`movsx` at `0x48230D`; the FBI loader stores `sightdistance` unclamped as def `+0x202`'s
 word at `0x42C3B3`), floored at 0 (`sets`, `dec`, `and`), clamped to `count − 1` with
-`count = 0x433520(table)` = (end − begin) >> 4, 0 for an empty container (`0x48232E..0x482366`),
+`count = 0x433520(table)` = (end − begin) >> 4, 0 for an empty container (`0x48232E..0x482366`: the call at `0x48232E`, the `dec edx` at `0x48233A` making `count − 1`, the signed `cmp eax,edx` at `0x48233B` and its `jge` at `0x48233D`),
 and asks **`0x433500(idx)`** for the element: `begin + (idx − 1)·16` (`dec eax; movsx; shl 4;
 add`, `0x433500..0x433510`), so the element is `[TABLE<idx>]`. The mapped stamp `0x481930`
 (`0x4819C9..0x481A22`) and the removal `0x481D50` (`0x481E09..0x481E4D`) compute the same index
@@ -2161,10 +2493,16 @@ walk with `dec` (`0x481E7E`, `0x481F5F`): a byte compare of `0x482270..0x4824D6`
 removal returns the counters to their value when the stored words, the height byte, the sight word,
 the table and the grid are what the stamp saw.
 
-**Engine-defect candidate: the counters wrap.** A player's sight counters are one byte a block,
-`inc` and `dec` symmetric: one TABLE8 stamp adds at most 7 to a block (plus 1 on its own), so about 37
-units of one owner stacked over a block would wrap it to 0 and show it unlit [INFERRED arithmetic,
-not measured]. Not patched.
+**Engine defect: the counters wrap.** A player's sight counters are one byte a block, `inc` and
+`dec` symmetric, so a block under more than 255 stamps holds the count mod 256 and reads unlit at
+every multiple of 256. MEASURED 2026-11-11 (`scenarios/allied-wrap.json`: 289 CORAK of one owner on
+a 17×17 grid of 32 wu on Two Continents, true LOS, main `39fa2ea3`'s DLL against the allied-sight
+DLL): 55 blocks of the stack take more than 255 stamps, at most 305; the stock byte there is the
+count mod 256 in every one (49 at the centre, and 0 at some), and equal to the true count everywhere
+else in the stack. Clearing the stack returns every one of its blocks to 0 on both DLLs. Patched by
+[allied sharing](../modules/allied-sharing.html) for every record it keeps wide counters for — every
+eligible seat of a level whose records share one counter length — where the byte holds
+`min(count, 255)`.
 
 **MEASURED 2026-11-01** (M0-P1: main `28c1c6e0`'s DLL, Over Crude Water's flat plate at height 139,
 True LOS, `numtables` 9, each unit's counters read from its owner's record): each unit lights
@@ -2187,6 +2525,74 @@ tile heights that land on it, each tile at its sheared row (`0x482F15..0x483145`
 On ground of one height every on-grid point of every ray is lit, at any model height, except past
 the grid's southmost rows no tile reaches (a script of `0x482F15..0x483205` over flat maps, then
 M0-P1 above).
+
+### The sight walk's sites, the explored map's stamp, the rebuild and the copier [DISASSEMBLED 2026-11-11]
+
+Read for [allied sharing](../modules/allied-sharing.html), which writes every function here (the
+[hook map](../modules/hook-map.html), *Allied sight*).
+
+- **The stamp `0x482270`, stdcall `(rec)`, returns at `0x4824D6` (ray fan) and `0x48259E` (circle),
+  `ret 4`.** It reads the record's `+0`, `+4`, `+8` and `+0xC` only and never the counters: the
+  walk's inputs are the record, the sight grid `main+0x1428F` and the circle table `main+0x1485B`.
+  It marks the fog grid stale for the viewed record's own stamps (`0x482283..0x4822A1`: `and word
+  [main+0x14281],0xFFF7; or byte [main+0x142F1],4` when the owner's `+0x146` equals
+  `main+0x2A43`). Its cells: the owner's counters `[owner+0x7C] + row·[owner+0x80] + col`
+  (`0x482390..0x48239A` the own block, `0x48246C..0x48247D` a ray's, `0x482557..0x48256A` the
+  circle's); bounds: the column and row against the sight grid (`0x4822F8..0x482307`), a ray's point
+  likewise (`0x482423..0x482438`), the plot halves for the circle (`0x4822AE..0x4822CB`). With
+  LosType bit 2 clear the circle takes its shape from the table by the byte `[rec+0xC]` points at
+  (`0x4824D9..0x4824E8`) and reads the entry `0x4B7F30` returns without a NULL test (`0x4824F1`).
+  The three increments and what is live after each:
+  `0x48239C` `mov dl,[eax]; inc dl; mov [eax],dl` — ecx (its cx tested at `0x4823A9`), ebx, esi,
+  edi, ebp live; eax and edx rewritten (`0x4823A5`, `0x4823A2`), the flags by the test;
+  `0x48247F` `inc byte [edi+esi]; lea edx,[edi+esi]` — eax (`0x48248A`), ecx (`0x482485`), ebx,
+  esi live; edx rewritten at `0x482485`, the flags at `0x482487`;
+  `0x482580` `mov bl,[edx]; cmp bl,[ebp+8]; je +2; inc byte [ecx]` — the circle's inner loop head,
+  the only target of its back edge (`0x48258C`); the flags after are `dec esi`'s (`0x48258B`).
+  No branch in `.text` lands inside `0x482270..0x482279`, `0x48239C..0x4823A2`,
+  `0x48247F..0x482485` or `0x482580..0x482589` but at its first byte, and the image holds no pointer
+  to `0x482270`, `0x481D50`, `0x481930`, `0x4816A0` or `0x464990`.
+- **The removal `0x481D50`** returns at `0x481FB6` and `0x482082`. Its first `0x38` bytes are the
+  stamp's (`0x481D50..0x481D88` ≡ `0x482270..0x4822A8`); past them its decrements (`0x481E7E`,
+  `0x481F5F`, `0x48206B`) and the order of two loads in the circle loop (`0x48204C..0x48205C`
+  against `0x48256C..0x482578`) differ, computing the same cell. Its callers: `0x482104` (in
+  `0x482090`), `0x482161` (the expiry), `0x482644` and `0x48275D` (the emitter).
+- **`0x482090(unit)`**, stdcall `ret 4` (`0x48210C`): builds the unit's record on its stack
+  (`0x482093..0x4820FB`: owner `+0x96`, `+0x7A`'s address, the def's `+0x202` and `+0x170`,
+  `+0xF8`'s address, the position with y floored at the sea) and calls `0x481D50`. Its one caller
+  is the destructor at `0x486845`, under LosType bit 1 (`0x486838..0x486842`), whether or not the
+  unit holds a stamp; the destructor zeroes `+0xA6` later (`0x486DC7`) and clears `+0x110` bit 28
+  at `0x486DCE..0x486DD4`.
+- **The explored map's stamp `0x481930`**, stdcall `(rec)`, `ret 4` (`0x481D49`): reads `rec+0`
+  (for `+0x146`, `0x481940`, `0x48194B`), `+4` (`0x481979`), `+8` (`0x4819C9`, `0x481BC7`) and
+  `+0xC` (`0x481A74`), with the stored row re-tested at `0x4819B7`. It sets the record's bit only
+  where none of the bits it tests is set, by an xor (`0x481A53..0x481A67`, `0x481B61..0x481B75`,
+  `0x481CCC..0x481CE4`), and marks the redraw at `0x481D1D..0x481D3B` when the record it names is
+  the viewed one (`0x481D1B` reloads it).
+- **The rebuild `0x4816A0(arg)`**, stdcall `ret 4` (`0x48192B`); callers `0x4166B1`, `0x416D76`,
+  `0x416DA6`, `0x41755E`, `0x4654EF`, `0x4656CE`, `0x495B61`, `0x495E58`, `0x497AE5`. With arg
+  non-zero it fills the explored map (`0x4816AF..0x4816FB`). It refills records 0..9 whose `+0x00`
+  is non-zero (`0x48170C`), whose `+0x73` is 1, 2 or 3 (`0x481717..0x481728`) and whose `+0x146`
+  is not 10 (`0x48172A`) with `(~LosType >> 1) & 1` over `+0x88` bytes (`0x481734..0x481767`);
+  under LosType bit 1 (`0x481808`) it re-stamps every unit with `+0xA6` non-zero (`0x481796`) from
+  slot 1 — through the emitter under the ray fan (`0x481836`, with `+0xF8` zeroed first,
+  `0x48181A`), else directly through `0x482270` and `0x481930` (`0x4818DC`, `0x4818E6`) — then
+  clears LosType bit 3, sets `main+0x142F1` bit 2 and redraws the minimap (`0x48191A`,
+  `0x48191F`). It does not touch the temporary sight records (`main+0x14277`).
+- **The emitter `0x4825B0`** stamps only under LosType bit 1 (`shr cl,1; test cl,1`,
+  `0x48267B`).
+- **The copier `0x485420(from, to)`**, stdcall `ret 8` (`0x485490`): every explored-map entry of
+  `main+0x14273` with bit `from` gains bit `to` (`0x485460..0x48548A`; the arguments are map bits,
+  shifted at `0x48544B`, `0x485456`); no calls. Callers `0x4558B8`, `0x493695`.
+- **`0x4B7F30(table, idx)`** returns NULL for an index at or past the table's u16 count
+  (`0x4B7F44`); it reads the count before it tests the table for NULL.
+- **Leaves.** The stamp's callees `0x433500`, `0x433520`, `0x4335C0`, `0x4335E0`, `0x4339C0`,
+  `0x4339E0` and `0x4B7F30` make no call.
+- **The players phase `0x464F80`** returns with a plain `ret` (`0x465602`); its callers are the step
+  (`0x49555F`) and the loader (`0x497C10`).
+
+Every engine reader of the counters is a zero test; the list of the 22 is in the
+[allied sharing](../modules/allied-sharing.html) note, *The readers*.
 
 ## The screen fog grid — where it is allocated, and every cell the builder reads — mapped by us
 
@@ -2313,7 +2719,10 @@ The map edge's mirror draws the map as its TNT lays it out ([GPU status](../gpu-
 and **no moment of a saved game's load has that in the feature grid**. So the list is built from
 the TNT itself, by LoadMap's own placement rules, at the one point every path reaches.
 
-**LoadMap `0x483610`** runs on the loader thread; its one caller is `0x4918C0`. After
+**LoadMap `0x483610`** runs on the loader thread; its one caller is `0x4918C0`. A TNT version
+other than `0x1020` and `0x2000` stops it with an error (`0x483652..0x48366A`); W and H are the
+header's `+4` and `+8` (`0x48387D..0x483892`), the sea level `main+0x1427F` the low byte of its
+`+0x24` (`0x483873`), and the new game's grid is written at `0x4839A8..0x483D7D`. After
 `0x421F20` has loaded the map's FeatureDefs (called at `0x4839F4`; `main+0x14253` is their count,
 and `0x4224B0` only ever appends a def, so an index never changes meaning), it takes one of two
 paths by the TNT's version, `[esp+0x18]` (`0x1020` or `0x2000`):
@@ -2330,6 +2739,24 @@ slots above are LoadMap's at that address. `main+0x38D6B` is the saved game bein
 `0x492655`, cleared at `0x4915F4`. `0x423160` walks the schema's list at `[main+0x391E9]+0xDBC`,
 count `+0xDC0`, `0x88`-byte records — features the `.ota` places, which are not the TNT's.
 
+**The FeatureDefs' order** [DISASSEMBLED]. `0x421F20` calls `LoadFeature 0x4224B0` for each name of
+the TNT's table in turn (`0x42201E..0x422037`: the name at `+4` of each `0x84`-byte record, the
+count at `+0x1C` of the TNT object), ignoring its result. LoadFeature searches the list of
+feature TDFs at `[0x511FB4]+4..+8` in order and takes the first file whose section lookup
+`0x4C3410` finds the name (`0x4224C9..0x4224F3`); with none it formats a message and calls
+`0x4B6290` (`0x4224FD..0x422522`) [INFERRED: the engine's fatal error]. It never looks for the name
+among the defs already loaded: it grows the table to `(count + 1)·0x100` bytes (`0x422527..0x422558`)
+and fills the new last def, so a name the TNT lists twice is two defs. `0x423160` matches each
+schema feature's name without case against the defs (`0x4231A3..0x4231CF`, `0x4F8A70`) and calls
+LoadFeature for one not there; it places a GAF def's anchor at the record's cell and centres a 3DO
+def there, `footx / 2` and `footz / 2` truncated (`cdq; sub; sar 1`). The schema's records are the
+OTA reader `0x436C30`'s (`0x437204..0x43725E`): `Featurename`, `XPos` and `ZPos` of each
+subsection of the schema's `[features]`, the positions in 16-px cells, default −1, and a record with
+either negative has its name emptied (`0x43725E`). The same reader stores the schema's
+`SurfaceMetal` at `+0xD30` (`0x4366B3..0x4366DB`, default 0); which schema a game reads is
+`0x436860`'s choice, not mapped here. `tasim_map.c` loads in this order, and
+`tools/tasim/classcheck.py` holds its grid and class maps to a running game's.
+
 **`SpawnFeatureOnMap 0x423C50`**: a footprint (`FeatureDef+0x94` × `+0x96`, 16-px cells, from the
 anchor right and down) that runs past the map is refused. Then, footprint cell by footprint cell,
 anything not empty (`0xFFFF`) goes to `FEATURES_Destroy 0x4246B0(cell, 0)`, and a refusal
@@ -2343,8 +2770,8 @@ footprint cell `0xFFFE` with its offset back to the anchor in `+0x0A` (dz) and `
 the game-load routine `0x432610`, calls `LoadFeature 0x4224B0` (`0x424DE1`)
 and places each record with `GetGridPosPLOT 0x481550` and `SpawnFeatureOnMap` (`0x424FBF`,
 `0x425050`), then restores its sequence (the calls at `0x42507E`, `0x42509D`, `0x4250BB`, below).
-**Between the two, `0x4833B0` masks the border** (called at `0x483CF1`, after the join)
-[DISASSEMBLED 2026-09-24]. It writes the scroll extent first (`main+0x1422B`/`+0x1422F`, the map's
+**Between the two, `0x4833B0` masks the border** (called at `0x483CF1`, after the join;
+`0x4833B0..0x483604`) [DISASSEMBLED 2026-09-24]. It writes the scroll extent first (`main+0x1422B`/`+0x1422F`, the map's
 pixel size less `0x20` and `0x80`), then makes four passes over the grid. Every store is guarded by
 the same pair, `cmp dx,0xffff; je` then `cmp dx,0xfffe; jne`, so it turns an EMPTY cell and a
 footprint cell (`0xFFFE`) alike into `0xFFFD` and leaves an anchor alone: five stores, each after
@@ -2354,8 +2781,8 @@ its `0xFFFE` compare (`0x483439`, `0x483455`, `0x4834CC`, `0x483572`, `0x4835E8`
 | --- | --- | --- |
 | 1 | columns W−2 and W−1 of every row (`+0x08` and `+0x15` of the cell at W−2), unconditionally | `0x483440`, `0x48345C` |
 | 2 | down each column from the top, while the projected y, row·16 − height/2, is negative | `0x4834D3` |
-| 3 | up each column from the bottom, while row·16 − height/2 is past the extent's height `main+0x1422F` — the cell ONE ROW ABOVE the one tested (`sub eax, W·13`) | `0x483579` |
-| 4 | only when `[main+0x391E9]+0xD44` is set (a lava world [INFERRED]): every cell whose 2×2 minimum height `+0x06` is at or below the sea level `main+0x1427F` | `0x4835EF` |
+| 3 | up each column from the bottom, while row·16 − height/2 is past the extent's height `main+0x1422F` — the cell ONE ROW ABOVE the one tested (`sub eax, W·13`, `0x483559..0x483565`), so the last row is never masked by it. Passes 2 and 3 test no row bound: pass 2 stops by row 8 at the latest (`8·16 − 255/2 > 0`) and pass 3 above row 1 on the same arithmetic, so a map of fewer than 9 rows would run them off the grid (`0x4833F8..0x483589`) | `0x483579` |
+| 4 | only when `[main+0x391E9]+0xD44` is set — the OTA's GlobalHeader `lavaworld`, read by `0x4C46C0` at `0x43657B` (the string `0x504BE4`) and stored at `0x43658B` — every cell whose 2×2 minimum height `+0x06` is at or below the sea level `main+0x1427F` | `0x4835EF` |
 
 **The extent written here is where our edge passes end the map.** Pass 1 masks exactly the 32 px
 the extent's width leaves off (`edi = [main+0x14233] − 2`, `0x4833EC..0x4833F8`, then the cell
