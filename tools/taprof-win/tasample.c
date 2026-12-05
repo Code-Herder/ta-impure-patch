@@ -11,7 +11,7 @@
 // while the thread is suspended. STACKS (binary) gets, a sample: eip, esp, ebp (u32 each), the number of stack
 // words read (u16), the number kept (u16), then for each kept word its index (u16) and value (u32). A word is
 // kept when it points into a module of the process: the return addresses are among those, and a stack walk by
-// frame pointer finds nothing in this game (2.4 % of its functions keep one).
+// frame pointer finds nothing in this game (87 of its 4 370 functions begin with push ebp; mov ebp,esp).
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
@@ -76,6 +76,7 @@ int main(int argc, char** argv)
         }
     CloseHandle(snap);
     if (!n) { fprintf(stderr, "no thread of %lu could be opened (%lu)\n", pid, GetLastError()); return 4; }
+    timeBeginPeriod(1);                         // Sleep(1) and Sleep(2) as asked, not the 15.6 ms default
     static int inexe[256];
     for (int i = 0; i < n; i++) c0[i] = cpu(th[i]);
     for (double t = now(); now() - t < 1.0; ) {
@@ -93,7 +94,6 @@ int main(int argc, char** argv)
 
     size_t cap = (size_t)(seconds * 1200) + 1024, got = 0;
     DWORD* ips = malloc(cap * sizeof *ips);
-    timeBeginPeriod(1);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     srand(GetTickCount());
     DWORD stack_lo = 0, stack_end = 0; unsigned long failed = 0, shortn = 0;

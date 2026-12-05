@@ -93,8 +93,8 @@ test.** The evidence is in the main checkout's `.data/tadr/cob-main/check-clock-
   loop, the system, and walks a stale stack word led elsewhere.
 - **Hooked functions.** An inline hook or trampoline leaves no return address into the function
   it took. The walk then takes the first return address it finds and puts in the call's own target
-  as the frame between. A frame-pointer walk finds nothing here: 2.4 % of the engine's functions
-  keep a frame pointer, and an EBP-chain walk of a 48 626-sample capture reached the step in none
+  as the frame between. A frame-pointer walk finds nothing here: 87 of the engine's 4 370
+  functions begin with `push ebp; mov ebp,esp`, and an EBP-chain walk of a 48 626-sample capture reached the step in none
   of them (MEASURED 2026-12-04). A profiler that walks frame pointers shows self time only.
 - **Names** come from `tools/profsample.py`'s table and `tools/ta_symbols.txt`. An address with no
   name is a function start found by its call sites: look it up in the engine map
@@ -110,7 +110,9 @@ The Windows test machine belongs to the owner: **ask before every run.**
 2. With the game running there: `tasample.exe TotalA.exe 60 sample.txt stacks.bin` (leave out
    `stacks.bin` for self time only). It picks the thread found most often in the exe's code.
 3. Fetch both files into a capture directory, and put the exe and the game DLL that ran into its
-   `modules/`. Then use `report` and `tree` as above, with `--tick-ms` from the game's own count.
+   `modules/`. Then use `report` and `tree` as above, with `--tick-ms` the capture's **wall** time a
+   tick (its `T` line's `wall` over the ticks the game made meanwhile): this sampler's shares are of
+   wall time, not of the thread's CPU time.
 
 It samples **wall time**, where `perf` samples running time: a thread that waits is sampled where it
 waits (`win32u.dll`, `ntdll.dll`). On a paced game those lines are idle time, half the samples of

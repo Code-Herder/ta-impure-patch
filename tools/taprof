@@ -26,7 +26,7 @@ The engine's functions are found, not named (tools/profsample.py: call targets a
 after padding); names come from profsample's table and tools/ta_symbols.txt. The game DLL's are
 named from its symbols: an unstripped PE, or the MSVC .map TADR builds beside tdraw.dll (`--dll`).
 The skill that says how and when to use this: .claude/skills/ta-profile/SKILL.md."""
-import argparse, bisect, collections, json, os, pickle, re, shutil, struct, subprocess, sys, time
+import argparse, bisect, collections, hashlib, json, os, pickle, re, shutil, struct, subprocess, sys, time
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
@@ -192,8 +192,8 @@ class Modules:
         leads to the function already found. When the stack holds none -- an inline hook or a
         trampoline leaves no return address into the function it took -- the first return address
         of any kind is taken, and if its call names another engine function, that function is put in
-        as the frame between. A frame-pointer walk finds nothing here: 2.4 % of the engine's functions
-        keep one (MEASURED 2026-12-04)."""
+        as the frame between. A frame-pointer walk finds nothing here: 87 of the engine's 4 370 functions
+        begin with push ebp; mov ebp,esp (MEASURED 2026-12-04)."""
         hits = [(j, w) for j, w in enumerate(words) if w in self.calls]
         cur = self.frame(ip)
         chain = [cur]
@@ -407,7 +407,7 @@ def game_ticks(instance):
         return None
     if tadr:
         try:
-            p = tadrcli.Pipe(tadrcli.Inst(instance))
+            p = tadrcli.Pipe(tadrcli.Inst(instance), timeout=30)
             return tadrcli.read_u32(p, tadrcli.read_u32(p, tadrcli.MAIN_PTR) + 0x38A47)
         except (SystemExit, OSError, tadrcli.Unreadable):
             return None
@@ -535,8 +535,11 @@ def cmd_report(a):
     print("".join(f"{100 * v:8.1f}" for v in shown) + f"  the {min(a.top, len(keys))} above")
 
 
-def chains_of(c, m, dll):
-    key = (VERSION, sorted((str(Path(f).resolve()), Path(f).stat().st_mtime) for f in dll or []))
+def chains_of(c, m):
+    # the frames are function starts: the key holds every module's, so a change to the finder or to
+    # the symbols makes the walk again
+    starts = hashlib.sha1(repr([(x.name, x.starts) for x in m.mods]).encode()).hexdigest()
+    key = (VERSION, starts)
     cache = c.dir / "chains.pickle"
     if cache.exists():
         got = pickle.loads(cache.read_bytes())
@@ -565,7 +568,7 @@ def cmd_tree(a):
     reach = []
     labels = {}
     for i, (c, m) in enumerate(zip(caps, mods)):
-        chains = chains_of(c, m, a.dll)
+        chains = chains_of(c, m)
         c.n = sum(chains.values()) or 1
         reach.append(sum(v for ch, v in chains.items() if ("exe", STEP) in ch) / c.n)
         for ch, v in chains.items():

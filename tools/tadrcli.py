@@ -22,6 +22,7 @@ the game's life, and the broker is that client.
     tacli tadr stop NAME
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -400,6 +401,23 @@ def cmd_launch(a):
 
 # ------------------------------------------------------------------------------------------ broker
 
+# tadrpipe.exe reads its input with fgets into 4096 bytes: a longer line would reach the game as two
+# commands with two replies, and every later reply would answer the wrong request
+RELAY_LINE = 4095
+
+
+@contextlib.contextmanager
+def socket_name(path: Path):
+    """A name for the Unix socket at `path` that bind and connect accept: a socket path holds 107 bytes,
+    which an instance folder passes from a name of 26 characters, so the socket is named through a
+    descriptor of its folder, whatever the folder's length."""
+    fd = os.open(path.parent, os.O_PATH | os.O_DIRECTORY)
+    try:
+        yield f"/proc/self/fd/{fd}/{path.name}"
+    finally:
+        os.close(fd)
+
+
 def cmd_broker(a):
     """The pipe's one client for the game's life, serving it on a Unix socket to any number of clients
     at once: a client sends lines, each gets its reply line. The relay answers one line at a time, so
@@ -414,9 +432,10 @@ def cmd_broker(a):
         return 2
     print("relay connected", flush=True)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    tmp = inst.sock.with_name(f".s{os.getpid()}")      # short: a Unix socket path holds 107 bytes
+    tmp = inst.sock.with_name(f".s{os.getpid()}")
     tmp.unlink(missing_ok=True)
-    srv.bind(str(tmp))
+    with socket_name(tmp) as name:
+        srv.bind(name)
     srv.listen(8)
     tmp.replace(inst.sock)            # the socket appears only once it accepts
     sel = selectors.DefaultSelector()
@@ -443,6 +462,9 @@ def cmd_broker(a):
                 pending[conn] += data
                 while b"\n" in pending[conn]:
                     line, pending[conn] = pending[conn].split(b"\n", 1)
+                    if len(line) >= RELAY_LINE:
+                        conn.sendall(f"ERR line too long: the relay reads {RELAY_LINE - 1} bytes a line\n".encode())
+                        continue
                     line = line.decode(errors="replace").strip()
                     if not line:
                         continue
@@ -465,11 +487,15 @@ def cmd_broker(a):
 
 
 class Pipe:
-    def __init__(self, inst: Inst):
+    def __init__(self, inst: Inst, timeout: float | None = None):
+        """`timeout`: seconds a reply may take before socket.timeout (an OSError); none by default,
+        as a command may wait on the game"""
         if not inst.sock.exists():
             die(f"{inst.name}: no pipe (not launched, or the game has ended)")
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.s.connect(str(inst.sock))
+        self.s.settimeout(timeout)
+        with socket_name(inst.sock) as name:
+            self.s.connect(name)
         self.f = self.s.makefile("rw", newline="\n")
 
     def ask(self, line: str) -> str:
