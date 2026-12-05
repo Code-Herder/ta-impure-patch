@@ -202,10 +202,10 @@ def run(args, output):
                 command(["wine", streams], log, env=owned[0][1])
             with (output / "journal.log").open("w") as log:
                 command(["wine", journal], log, env=owned[0][1])
-            for mode in ("", "gap", "unauthorized", "tail", "missing_end", "room"):
+            for mode in ("", "gap", "unauthorized", "tail", "missing_end", "room", "stranded"):
                 with (output / ("channel-" + (mode or "bounds") + ".log")).open("w") as log:
                     command(["wine", controls, *([mode] if mode else [])], log, env=owned[0][1])
-            print("source-prefix ledger, private channel bounds/gap/wrong-source/missing-tail, abandoned-drain and full-queue backpressure controls: PASS", flush=True)
+            print("source-prefix ledger, private channel bounds/gap/wrong-source/missing-tail, abandoned-drain, full-queue backpressure and stranded-queue controls: PASS", flush=True)
             for mode in ("", "missing_receipt", "missing_cut", "bad_receipt", "journal_full",
                          "relinquish", "rx_full", "no_consumer"):
                 with (output / ("cut-" + (mode or "handoff") + ".log")).open("w") as log:

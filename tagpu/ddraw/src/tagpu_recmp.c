@@ -24,6 +24,12 @@ struct RecMpChannel {
     volatile LONG refs, stop, failed, sent, sent_bytes, lost;
     volatile LONG bound, player, pending, completed, completed_bytes;
     volatile LONG seals, ended;
+    /* stranded: the worker's one-way latch that nothing queued can ever be sent. Every remote
+       actor bound, none of them left in the private session, and one has not sealed its final
+       prefix: a binding is frozen to its private player and bound never falls, so that source
+       can never seal, the worker never retires the queue (no_recipients) and never sends it. */
+    volatile LONG stranded;
+    volatile LONG room_waits;
     volatile LONG cuts, receipts, receipts_sent, finished;
     /* consumption: RECMP_CONSUMING while a consumer applies received packets, then the
        reason it ended for good (end_consumption). bound_mask: the remote actors bound so
@@ -462,6 +468,11 @@ static DWORD WINAPI worker(void* arg)
            allowed only after every expected source supplied its final prefix;
            an absent unsealed source cannot make queued work disappear. */
         no_recipients = !stats.peers && acquire(&c->ended) == c->expected;
+        if (!stats.peers && !no_recipients && acquire(&c->bound) == c->expected &&
+            !acquire(&c->stranded)) {
+            InterlockedExchange(&c->stranded, 1);
+            SetEvent(c->room);
+        }
         if (!announce || no_recipients) send_receipts(c, net, no_recipients);
         if ((!announce || no_recipients) && acquire(&c->bound) == c->expected) {
             unsigned was = r;
@@ -522,12 +533,13 @@ finish:
     if (net) tagpu_recmp_net_abort(net);
     tagpu_logf("recmp: isolated worker ended: accepted %u, completed %u, queued %u, "
                "unread %u, failed %08X, consumption ended %u, final sources %u/%u, cuts %u/%u, "
-               "receipts %u/%u; file completeness unproved",
+               "receipts %u/%u, room waits %u; file completeness unproved",
                acquire(&c->sent), acquire(&c->completed),
                acquire(&c->tx.published) - acquire(&c->tx.read),
                acquire(&c->rx.published) - acquire(&c->rx.read), acquire(&c->failed),
                acquire(&c->consumption), acquire(&c->ended), c->expected, acquire(&c->cuts),
-               c->expected, acquire(&c->receipts), acquire(&c->receipts_sent));
+               c->expected, acquire(&c->receipts), acquire(&c->receipts_sent),
+               acquire(&c->room_waits));
     InterlockedExchange(&c->finished, 1);
     SetEvent(c->room);
     tagpu_recmp_release(c);
@@ -603,14 +615,27 @@ int tagpu_recmp_send(RecMpChannel* c, unsigned kind, unsigned tick,
    threads' speeds. The wait cannot deadlock: the worker drains without the game thread (it takes
    no lock and waits on nothing the game thread produces), and a remote peer's worker receives
    without its own game thread, a full receive queue ending consumption rather than waiting.
-   It ends on room, on failure, or when the worker has ended (it sets room on the way out);
-   MP_ROOM_DEADLINE only declares a session that accepts nothing failed. 1 with room. */
+   It ends on room, on failure, when the worker has ended (it sets room on the way out), or at
+   once when the worker has latched the queue stranded (no peer left to send to and a source
+   that can no longer seal: no wait could end in room). MP_ROOM_DEADLINE only declares a
+   session that accepts nothing failed; the residual is the send stall a departure causes with
+   three or more peers (11..15 s, demo-recorder-multiplayer-slice.md), which can hold the game
+   thread up to the deadline and then fail as the full queue did at once before. While it waits
+   the game thread takes no remote packet, so a receive queue that fills meanwhile ends this
+   peer's consumption (RECMP_RECEIVE_FULL). 1 with room. */
 static int wait_room(RecMpChannel* c, unsigned w)
 {
     DWORD start = GetTickCount();
+    InterlockedIncrement(&c->room_waits);
     SetEvent(c->wake);
     while (w - acquire(&c->tx.read) >= MP_QUEUE_SLOTS) {
         if (acquire(&c->failed) || acquire(&c->finished)) return 0;
+        if (acquire(&c->stranded)) {
+            tagpu_logf("recmp: transmit queue full and stranded: every remote peer left the private "
+                       "session and one never sealed its final prefix, so nothing queued can be sent");
+            fail(c, HRESULT_FROM_WIN32(ERROR_CONNECTION_ABORTED));
+            return 0;
+        }
         if (GetTickCount() - start >= MP_ROOM_DEADLINE) {
             tagpu_logf("recmp: transmit queue full for %u ms: the private session accepted none "
                        "of %u packets", MP_ROOM_DEADLINE, MP_QUEUE_SLOTS);
@@ -828,6 +853,7 @@ void tagpu_recmp_stats(RecMpChannel* c, RecMpStats* out)
        finished, so a caller that sees finished also sees those final values. */
     out->finished = acquire(&c->finished);
     out->queued = acquire(&c->tx.published) - acquire(&c->tx.read);
+    out->room_waits = acquire(&c->room_waits);
     out->sent = acquire(&c->sent);
     out->bytes = acquire(&c->sent_bytes);
     out->received = c->received;

@@ -70,10 +70,10 @@ HRESULT tagpu_recmp_net_send(RecMpNet* net, const void* bytes, unsigned size)
     } else {
         CHECK(f.announcements == 3);
         if (!f.data_sends) {
-            /* the first DATA holds the native sender until the test releases it: longer
-               than the channel's MP_ROOM_DEADLINE, so the bounds case meets the deadline */
+            /* the first DATA holds the native sender until the test releases it, so the bounds
+               case meets the channel's MP_ROOM_DEADLINE; the runner's timeout bounds the wait */
             SetEvent(f.entered);
-            CHECK(WaitForSingleObject(f.send_release,60000) == WAIT_OBJECT_0);
+            CHECK(WaitForSingleObject(f.send_release,INFINITE) == WAIT_OBJECT_0);
             f.image_ok = p->h.origin == 11 && p->h.tick == 9 && p->h.sequence == 1 &&
                          size == sizeof p->h + 8 && !memcmp(p->body,"retained",8);
             CHECK(f.image_ok);
@@ -141,8 +141,8 @@ static void start_test(void)
     CHECK(VirtualFree(pages,0,MEM_RELEASE));
 }
 
-/* THE ROOM MODE'S RELEASE: the native sender is let go only once the transmit queue is full,
-   so the game thread is then waiting in publish for a slot, whatever the two threads' speeds */
+/* THE ROOM MODE'S RELEASE: the native sender is let go only once the transmit queue is full;
+   that the producer then waited is checked by the channel's own count (room_waits) */
 static RecMpChannel* s_room_channel;
 static DWORD WINAPI release_when_full(void* arg)
 {
@@ -191,7 +191,8 @@ int main(int argc, char** argv)
     int gap = argc>1 && !strcmp(argv[1],"gap");
     int wrong = argc>1 && !strcmp(argv[1],"unauthorized");
     int tail = argc>1 && !strcmp(argv[1],"tail");
-    int missing_end = argc>1 && !strcmp(argv[1],"missing_end");
+    int stranded = argc>1 && !strcmp(argv[1],"stranded");
+    int missing_end = stranded || (argc>1 && !strcmp(argv[1],"missing_end"));
     int room = argc>1 && !strcmp(argv[1],"room");
     start_test();
     memset(&f,0,sizeof f);
@@ -249,7 +250,21 @@ int main(int argc, char** argv)
     CHECK(tagpu_recmp_send(c,RECMP_RESOURCES,9,"retained",8));
     memset(&config,0,sizeof config);           /* begin owns its copy */
     SetEvent(f.open_release);
-    if (missing_end) {
+    if (stranded) {
+        /* no peer left and two sources unsealed: a full queue fails at once as stranded,
+           never after MP_ROOM_DEADLINE (15 s) */
+        DWORD t0;
+        CHECK(WaitForSingleObject(f.drained,15000) == WAIT_OBJECT_0);
+        t0 = GetTickCount();
+        for (n=0;n<300;n++) if (!tagpu_recmp_send(c,RECMP_RESOURCES,9,"retained",8)) break;
+        tagpu_recmp_stats(c,&stats);
+        CHECK(n == 255 && stats.failed == HRESULT_FROM_WIN32(ERROR_CONNECTION_ABORTED) &&
+              GetTickCount() - t0 < 10000);
+        tagpu_recmp_end(c);
+        CHECK(WaitForSingleObject(f.closed,45000) == WAIT_OBJECT_0);
+        CHECK(f.aborted && !f.data_sends);
+        puts("PASS: a full queue no departed peer can ever drain fails at once as stranded, not at the deadline");
+    } else if (missing_end) {
         CHECK(WaitForSingleObject(f.drained,15000) == WAIT_OBJECT_0);
         tagpu_recmp_stats(c,&stats);
         CHECK(stats.bound == 2 && !stats.ended && !stats.failed);
@@ -286,7 +301,7 @@ int main(int argc, char** argv)
             CHECK(WaitForSingleObject(releaser,30000) == WAIT_OBJECT_0);
             CloseHandle(releaser);
             tagpu_recmp_stats(c,&stats);
-            CHECK(n == 553 && !stats.failed && stats.bound == 2 && f.image_ok);
+            CHECK(n == 553 && !stats.failed && stats.bound == 2 && f.image_ok && stats.room_waits >= 1);
             tagpu_recmp_end(c);
             CHECK(WaitForSingleObject(f.closed,45000) == WAIT_OBJECT_0);
             CHECK(f.data_sends >= 300);
