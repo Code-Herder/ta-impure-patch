@@ -139,10 +139,19 @@ const STATES = {
 const FOLDER = 'folder', BASE = ' (Base Game Folder)';
 function folderAs(kind) {
   if (kind === 'mayhem') { const e = CATALOG.mods.find(m => m.id === 'mayhem'), v = '11.2.0';
-    return { name: e.name, detail: `Version ${v}`, meta: `${e.author}, version ${v}`, summary: e.summary, show: { ...showOf('mayhem'), version: `Version ${v}` }, opts: e.options }; }
-  if (kind === 'unknown') return { name: 'Unknown mod', detail: 'Not in the catalog', meta: '',
+    return { name: e.name, version: v, meta: e.author, summary: e.summary, show: showOf('mayhem'), opts: e.options }; }
+  if (kind === 'unknown') return { name: 'Unknown mod', version: '', meta: '',
     summary: 'The game folder holds a mod Impure does not know. It runs as the folder has it.' };
-  return { name: 'Total Annihilation', detail: 'Version 3.1c', meta: 'Cavedog Entertainment, version 3.1c', summary: 'The original game, as the game folder holds it.' };
+  return { name: 'Total Annihilation', version: '3.1c', meta: 'Cavedog Entertainment', summary: 'The original game, as the game folder holds it.' };
+}
+/* the folder's version is what its menu showed, so it is known only while the folder's own game runs (folder_identity) */
+const folderVersion = () => D.running === FOLDER ? D.folder.version : '';
+const folderDetail = () => folderVersion() ? `Version ${folderVersion()}` : D.folderKind === 'unknown' ? 'Not in the catalog' : 'In the game folder';
+function folderPane() {
+  const v = folderVersion(), f = D.folder;
+  const p = { title: f.name + BASE, meta: D.folderKind === 'retail' && v ? `${f.meta}, version ${v}` : f.meta, summary: f.summary };
+  if (f.show) p.show = { ...f.show, version: v ? `Version ${v}` : '' };
+  return p;
 }
 const NOT_INSTALLED_NOTE = 'The download stopped: the file did not match its hash. Nothing was changed; press Install to try again.';
 const D = {};
@@ -170,10 +179,22 @@ const have = e => !!(e.installed || e.ready);
 const hasUpdate = e => !!e.installed && e.installed !== e.version && !e.ready && e.offered;
 const busy = () => !!D.active || D.queue.length > 0;
 /* a mutator's verdict (tagpu_modsui.c verdict): stale, a file another one that is on also carries, or fit */
+const clash = (a, b) => a.files.find(f => b.files.includes(f));
+/* what the mount takes, in the list's order: a mutator that is on, installed and fit, unless one taken before it shares a file (walk_taken) */
+function taken(e) {
+  if (!e.mutator || !e.on || !have(e) || e.stale) return false;
+  for (const o of D.mods) { if (o === e) return true; if (o.base === e.base && clash(e, o) && taken(o)) return false; }
+  return false;
+}
+/* one that is on gives way only to what was taken before it, one that is off to anything taken */
 function verdict(e) {
   if (e.stale) return ['stale', `Needs an update for ${dname(e.base)}: ${e.stale} differs from the file it was built on.`];
-  for (const o of D.mods) if (o !== e && o.mutator && o.on && o.base === e.base)
-    for (const f of e.files) if (o.files.includes(f)) return ['clash', `${f} is also ${o.name}'s. Only one of them can be on.`];
+  const at = D.mods.indexOf(e);
+  for (const [k, o] of D.mods.entries()) {
+    if (o === e || o.base !== e.base || (e.on && k > at) || !taken(o)) continue;
+    const f = clash(e, o);
+    if (f) return ['clash', `${f} is also ${o.name}'s. Only one of them can be on.`];
+  }
   return ['ok', ''];
 }
 const PHASE = { download: 'Downloading', check: 'Checking the download', unpack: 'Unpacking' };
@@ -196,7 +217,7 @@ function demoRows() {
     add(e.id, progress(r, e));
   } };
   if (D.tab === 0) {
-    add(FOLDER, row(D.folder.name + BASE, D.folder.detail, BADGE.NONE, '', activate(FOLDER)));
+    add(FOLDER, row(D.folder.name + BASE, folderDetail(), BADGE.NONE, '', activate(FOLDER)));
   }
   for (const e of D.mods) {
     if (e.mutator) continue;
@@ -216,14 +237,17 @@ function demoRows() {
   }
   return { rows, mods, nmods: mods.filter(m => m === FOLDER || !dm(m).mutator).length };
 }
-/* a mod's play options, as its catalog entry decides them; the game folder's as the mod it holds does, the defaults else */
+/* a mod's play options, as its catalog entry decides them (build_options); the game folder's only while its own game runs,
+   as the mod it holds does, the defaults else (rules_of) */
 function demoOpts(m) {
   const e = m === FOLDER ? D.folder : dm(m);
-  if (e.mutator) return [];
+  if (e.mutator || (m === FOLDER && D.running !== FOLDER)) return [];
   if (!e.opts) return PLAY;
-  const r = e.opts.resource_snapping, q = e.opts.quick_build;
-  return [opt('Resource snapping radius', String(r.allowed ? r.default : 0), r.allowed ? {} : { locked: 1, reason: r.reason }),
-          opt('Quick Build', q.allowed && q.default ? 'On' : 'Off', q.allowed ? {} : { locked: 1, reason: q.reason })];
+  const r = e.opts.resource_snapping, q = e.opts.quick_build, w = e.opts.mega_map_wheel;
+  const lock = o => o.allowed ? {} : { locked: 1, reason: o.reason };
+  return [opt('Resource snapping radius', String(r.allowed ? r.default : 0), lock(r)),
+          opt('Quick Build', q.allowed && q.default ? 'On' : 'Off', lock(q)),
+          opt('Mega map wheel', w.default === 'wheel' ? 'Wheel' : 'Ctrl+wheel', lock(w))];
 }
 let DEMO_ROWS = [];
 function demoPage() {
@@ -233,7 +257,7 @@ function demoPage() {
     updates: D.mods.filter(e => hasUpdate(e) || (e.mutator && have(e) && e.stale)).length,
     empty: ['', 'Every mod Impure offers is installed.', 'Every installed mod is up to date.'][D.tab], mutempty: MUT_EMPTY[D.tab] };
   if (p.selected < 0) p.note = D.note;
-  else if (m === FOLDER) Object.assign(p, { title: D.folder.name + BASE, meta: D.folder.meta, summary: D.folder.summary }, D.folder.show ? { show: D.folder.show } : {});
+  else if (m === FOLDER) Object.assign(p, folderPane());
   else {
     const e = dm(m);
     Object.assign(p, { title: e.name, meta: `${e.author}, version ${e.version}`, summary: e.summary });

@@ -484,8 +484,8 @@ static void build_rows(void)
     }
     {
         static const char* const NO_ROW[MODS_NTAB][2] = {
-            { "", "No mutator is installed for the mod chosen." },
-            { "Every mod Impure offers is installed.", "No mutator is offered for the mod chosen." },
+            { "", "No mutator is installed for the selected mod." },
+            { "Every mod Impure offers is installed.", "No mutator is offered for the selected mod." },
             { "Every installed mod is up to date.", "Every installed mutator is up to date." } };
         lstrcpynA(s_page.empty, NO_ROW[s_tab][0], sizeof s_page.empty);
         lstrcpynA(s_page.mutempty, NO_ROW[s_tab][1], sizeof s_page.mutempty);
@@ -914,7 +914,7 @@ static int exe_stale(void)
     if (memory == MODCAT_MEMORY_LEAVE) return 0;
     has = tagpu_modmem_exe_has_bit();
     if (has < 0 || has == (memory == MODCAT_MEMORY_4GB)) return 0;
-    tagpu_logf("modsui: %s and the exe's large-address bit disagree: the next Confirm settles it", s_mod[s_running].id);
+    tagpu_logf("modsui: %s and the exe's large-address bit disagree: Activate on it settles it", s_mod[s_running].id);
     return 1;
 }
 
@@ -959,7 +959,7 @@ static void close_screen(const char* how)
     tagpu_logf("modsui: closed (%s)", how);
 }
 
-static void confirm(void)
+static void activate(void)
 {
     char id[32], was[32] = "";
     lstrcpynA(id, s_chosen >= 0 ? s_mod[s_chosen].id : "", sizeof id);
@@ -1134,7 +1134,7 @@ static void act(const char* key)
             } else {
                 /* Activate: the game starts again on this mod, or says here why it cannot */
                 s_chosen = m;
-                confirm();
+                activate();
             }
         }
     } else if (!strncmp(key, "link:", 5)) {
