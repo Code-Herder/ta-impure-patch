@@ -8429,6 +8429,10 @@ OWN_RUN_VERBS = ("cmd_launch", "cmd_remote_launch", "cmd_stop", "cmd_rm", "cmd_c
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["tadr"]:        # a TADR game, no Impure: tools/tadrcli.py
+        import tadrcli
+        sys.exit(tadrcli.main(argv[1:]))
     args = build_parser().parse_args(argv)
     if not hasattr(args, "json"):
         args.json = False
