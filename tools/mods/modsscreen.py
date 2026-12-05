@@ -4,7 +4,7 @@
     python3 tools/mods/modsscreen.py [--only flow|real|boxes|menus|mutators|hosted] [--display :N] [--software]
 
 `flow` opens the screen from the main menu button and clicks through it: the tabs, the play options shown and not set, a locked
-option, a downloaded Install and Update against a local server, the radio and Confirm, then sees the game restart on the chosen mod, with every archive
+option, a downloaded Install and Update against a local server, then Activate on a mod's row, sees the game restart on that mod, with every archive
 it mounts mounted whatever a key an older build wrote says, and back again. `real` does a little of that by hardware events on the private display,
 in a window larger than the shell, which is the path a player's mouse takes. `boxes` is the screen refused: GDI and an unknown exe. `menus` starts each v1 mod and photographs its main menu and the
 screen over it, for the eye: tmp/modsscreen/. `hosted`, run only when asked for since it downloads from the internet, installs each
@@ -102,6 +102,12 @@ class Game:
         tacli("launch", instance(), "--res", "1280x720", "--defaults", timeout=180)
         self.menu()
 
+    def next_start(self):
+        """The game started again by the player: what waits for the next start (a mutator switched for the mod that runs, an
+        installed update) takes effect. The screen has nothing to restart the mod that runs."""
+        tacli("stop", instance(), check=False)
+        self.launch()
+
     def menu(self, seconds=90):
         """The main menu, whichever process draws it."""
         end = time.time() + seconds
@@ -165,6 +171,12 @@ class Game:
         return "\n".join(p.read_text(errors="replace") for p in sorted((self.dir / "log").glob("tagpu*.log"), key=lambda p: p.stat().st_mtime))
 
 
+FOLDER_ROW = "Total Annihilation (Base Game Folder)"     # the game folder's entry, when it holds the original game
+# tagpu_modslay.h's enums, as the state dump writes them
+ACT_NONE, ACT_INSTALL, ACT_UPDATE, ACT_BUSY, ACT_CHECK, ACT_CHECK_ON, ACT_ACTIVATE = range(7)
+BADGE_NONE, BADGE_UPDATE, BADGE_GREY, BADGE_CONFLICT = range(4)
+
+
 def row_of(s, name):
     for i, r in enumerate(s["rows"]):
         if r["name"] == name:
@@ -210,9 +222,10 @@ def flow(display):
     tacli("ui", instance(), "click", "MODS")
     s = g.settled(lambda s: s["open"] and s["drawn"])
     report(s["open"] == 1 and s["holds"] == 1 and s["drawn"] == 1, "MODS opens the screen, it holds the input and a frame has drawn it")
-    report(s["running"] == "This folder" and s["chosen"] == "This folder", "This folder runs and is chosen")
-    report(row_of(s, "This folder") == 0 and row_of(s, "ProTA") == 1, f"Manage lists the folder first, then the installed mod: {[r['name'] for r in s['rows']]}")
-    report(s["confirm"] == "", "Confirm is grey with nothing to do")
+    report(s["running"] == "Total Annihilation" and s["chosen"] == "Total Annihilation", f"the game folder runs and is chosen, named by what it holds: {s['running']!r}")
+    report(row_of(s, FOLDER_ROW) == 0 and row_of(s, "ProTA") == 1, f"Manage lists the folder first, then the installed mod: {[r['name'] for r in s['rows']]}")
+    report(s["rows"][0]["act"] == ACT_NONE and s["rows"][1]["act"] == ACT_ACTIVATE, f"the mod that runs has no control, the other Activate: {[r['act'] for r in s['rows']]}")
+    report(not any(h["key"] == "confirm" for h in s["hits"]), "the footer has no Confirm")
     g.shot("manage")
 
     g.click("tab:1")
@@ -252,7 +265,7 @@ def flow(display):
            [("Resource snapping radius", "3", 0), ("Quick Build", "On", 0), ("Mega map wheel", "Wheel", 0)],
            f"ProTA's options show the mod's values: {[(o['label'], o['value']) for o in s['opts']]}")
     # the Mods screen sets no game setting: its controls are the list's, the tabs, the footer's and the close button
-    others = [h["key"] for h in s["hits"] if not h["key"].startswith(("tab:", "row:", "act:", "scroll:", "link:")) and h["key"] not in ("close", "back", "confirm", "updateall")]
+    others = [h["key"] for h in s["hits"] if not h["key"].startswith(("tab:", "row:", "act:", "scroll:", "link:")) and h["key"] not in ("close", "back", "updateall")]
     report(not others, f"the pane takes no click but a link: {others}")
     show = json.loads((ROOT / "mods/prota.json").read_text())["show"]
     want = sum(len(b["list"]) if isinstance(b, dict) and "list" in b else 1 for b in show["about"])
@@ -273,7 +286,7 @@ def flow(display):
     g.click("tab:2")
     s = g.settled(lambda s: s["tab"] == 2)
     g.click(f"act:{row_of(s, 'ProTA')}")
-    s = g.settled(lambda s: s["updates"] == 0 and s["confirm"] != "" or s["note"], 180)
+    s = g.settled(lambda s: (g.dir / "mods/prota.new/installed.txt").exists() or s["note"], 180)
     report("prota" in got, f"Update fetched the package from the server: {got}")
     report(s["updates"] == 0, f"Updates is empty once it is ready: note {s['note']!r}")
     report((g.dir / "mods/prota.new/installed.txt").exists(), "it waits in mods\\prota.new for the next start")
@@ -281,7 +294,7 @@ def flow(display):
     g.click("tab:1")
     s = g.settled(lambda s: s["tab"] == 1)
     g.click(f"act:{row_of(s, 'Total Mayhem')}")
-    s = g.settled(lambda s: row_of(s, "Total Mayhem") < 0 or s["rows"][row_of(s, "Total Mayhem")]["act"] == 5, 30)
+    s = g.settled(lambda s: row_of(s, "Total Mayhem") < 0 or s["rows"][row_of(s, "Total Mayhem")]["act"] == ACT_BUSY, 30)
     g.shot("explore-installing")
     s = g.settled(lambda s: row_of(s, "Total Mayhem") < 0 or s["note"], 240)
     report(row_of(s, "Total Mayhem") < 0 and "mayhem" in got, f"Install fetched and finished: {got}, note {s['note']!r}")
@@ -289,14 +302,12 @@ def flow(display):
     g.click("tab:0")
     s = g.settled(lambda s: s["tab"] == 0)
     report(row_of(s, "Total Mayhem") > 0, "Manage lists it")
-    g.click(f"act:{row_of(s, 'ProTA')}")
-    s = g.settled(lambda s: s["chosen"] == "ProTA")
-    report(s["confirm"].startswith("Restart with ProTA"), f"choosing asks for the restart: {s['confirm']!r}")
-    g.shot("confirm")
-    g.click_ending("confirm")
+    report(s["rows"][row_of(s, "ProTA")]["act"] == ACT_ACTIVATE, "ProTA offers Activate")
+    g.shot("activate")
+    g.click_ending(f"act:{row_of(s, 'ProTA')}")
     report(g.menu(), "the game comes back to its main menu by itself")
     logs = g.logs()
-    report(f"mod=prota" in (g.dir / "impure.cfg").read_text(), "Confirm wrote mod=prota")
+    report(f"mod=prota" in (g.dir / "impure.cfg").read_text(), "Activate wrote mod=prota")
     report("modload: mounted mods\\prota\\prota.hpi" in logs, "the new process runs ProTA")
     report(not re.search(rf"not mounted {re.escape(str(arc))}:", logs, re.I), f"{arc} mounts, whatever the older key says")
     report((g.dir / "mods/prota/installed.txt").read_text().strip() != "0.9", "the update went in at the start")
@@ -334,13 +345,13 @@ def flow(display):
     report(not s["open"], "Esc closes it")
     tacli("ui", instance(), "click", "MODS")
     s = g.settled(lambda s: s["open"] and s["drawn"])
-    g.click(f"act:{row_of(s, 'This folder')}")
-    s = g.settled(lambda s: s["chosen"] == "This folder")
-    g.click_ending("confirm")
-    report(g.menu(), "Confirm comes back again")
+    report(s["rows"][row_of(s, FOLDER_ROW)]["act"] == ACT_ACTIVATE and s["rows"][row_of(s, "ProTA")]["act"] == ACT_NONE,
+           "under ProTA the folder offers Activate and ProTA none")
+    g.click_ending(f"act:{row_of(s, FOLDER_ROW)}")
+    report(g.menu(), "Activate comes back again")
     tacli("ui", instance(), "click", "MODS")
     s = g.settled(lambda s: s["open"] and s["drawn"])
-    report(s["running"] == "This folder" and "mod=" not in (g.dir / "impure.cfg").read_text(), "the folder runs again, and mod= is gone")
+    report(s["running"] == "Total Annihilation" and "mod=" not in (g.dir / "impure.cfg").read_text(), "the folder runs again, and mod= is gone")
     report(f"hide.{arc}=on" in (g.dir / "profiles/prota.ini").read_text(), "ProTA's profile survives it, with the key this build does not read")
     tacli("stop", instance(), check=False)
     srv.shutdown()
@@ -561,7 +572,7 @@ def mutators(display):
     report(next(r for r in s["rows"] if r["name"] == "Tall commander")["detail"] == "For ProTA", "each says which base it is for")
     for name in ("Tall commander", "Other commander", "Stale commander"):
         g.click(f"act:{row_of(g.settled(), name)}")
-        g.settled(lambda s: name not in [r["name"] for r in s["rows"]] or next(r for r in s["rows"] if r["name"] == name)["act"] == 3, 60)
+        g.settled(lambda s: name not in [r["name"] for r in s["rows"]] or next(r for r in s["rows"] if r["name"] == name)["act"] == ACT_INSTALL, 60)
     end = time.time() + 120
     while time.time() < end and any(r["name"] in ("Tall commander", "Other commander", "Stale commander") for r in g.settled()["rows"]):
         time.sleep(0.5)
@@ -576,7 +587,7 @@ def mutators(display):
     names = [r["name"] for r in s["rows"]]
     report(names.index("ProTA") < names.index("Tall commander"), f"Manage lists them under the base: {names}")
     r = next(r for r in s["rows"] if r["name"] == "Stale commander")
-    report(r["badge"] == 3 and r["act"] == 0, f"the stale one is greyed, with no control: {r}")
+    report(r["badge"] == BADGE_GREY and r["act"] == ACT_NONE, f"the stale one is greyed, with no control: {r}")
     report(f"act:{row_of(s, 'Stale commander')}" not in [h["key"] for h in s["hits"]], "and no hit")
     g.click(f"row:{row_of(s, 'Stale commander')}")
     s = g.settled(lambda s: "differs" in s["note"], 15)
@@ -584,10 +595,10 @@ def mutators(display):
     g.shot("mut-stale")
 
     g.click(f"act:{row_of(s, 'Tall commander')}")
-    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == 7)
+    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == ACT_CHECK_ON)
     report(True, "the one that fits takes its check")
     r = next(r for r in s["rows"] if r["name"] == "Other commander")
-    report(r["badge"] == 4 and r["act"] == 0, f"the other of one file is greyed as a conflict: {r}")
+    report(r["badge"] == BADGE_CONFLICT and r["act"] == ACT_NONE, f"the other of one file is greyed as a conflict: {r}")
     g.click(f"row:{row_of(s, 'Other commander')}")
     s = g.settled(lambda s: "Only one" in s["note"], 15)
     report("armcom.3do" in s["note"] and "Tall commander" in s["note"], f"its pane names the file and the other: {s['note']!r}")
@@ -600,11 +611,13 @@ def mutators(display):
     report(s["updates"] >= 1, f"and the tab counts it: {s['updates']}")
     g.click("tab:0")
     s = g.settled(lambda s: s["tab"] == 0)
-    report(s["confirm"] == "Restart to apply", f"Confirm offers the restart: {s['confirm']!r}")
+    g.click(f"row:{row_of(s, 'Tall commander')}")
+    s = g.settled(lambda s: "next starts" in s["note"], 15)
+    report("next starts" in s["note"], f"switched for the mod that runs, it waits for the next start: {s['note']!r}")
     # a file. key an older build wrote, which turned that file off: a mutator mounts whole or not at all
     prof = g.dir / "profiles/prota.ini"
     prof.write_bytes(prof.read_bytes() + b"file.objects3d\\armcom.3do=off\r\n")
-    g.click_ending("confirm")
+    g.next_start()
 
     # the game with it: the look in a skirmish
     g.menu(120)
@@ -629,9 +642,9 @@ def mutators(display):
     tacli("ui", instance(), "click", "MODS")
     s = g.settled(lambda s: s["open"] and s["drawn"] and all(r["detail"] != "Checking its files" for r in s["rows"]), 60)
     g.click(f"act:{row_of(s, 'Tall commander')}")
-    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == 6)
+    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == ACT_CHECK)
     r = next(r for r in s["rows"] if r["name"] == "Other commander")
-    report(r["badge"] == 0 and r["act"] == 6, f"with the other off, the conflict goes: {r}")
+    report(r["badge"] == BADGE_NONE and r["act"] == ACT_CHECK, f"with the other off, the conflict goes: {r}")
     g.click("tab:1")
     s = g.settled(lambda s: s["tab"] == 1)
     g.click(f"act:{row_of(s, 'Hide commander')}")
@@ -641,8 +654,8 @@ def mutators(display):
     g.click("tab:0")
     s = g.settled(lambda s: s["tab"] == 0 and all(r["detail"] != "Checking its files" for r in s["rows"]), 30)
     g.click(f"act:{row_of(s, 'Hide commander')}")
-    g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Hide commander")["act"] == 7)
-    g.click_ending("confirm")
+    g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Hide commander")["act"] == ACT_CHECK_ON)
+    g.next_start()
     g.menu(120)
     log = g.logs()
     report("hides objects3d\\armcom.3do from prota.hpi: 1 entries" in log, "the hide takes the base's file from its directory")
@@ -664,9 +677,7 @@ def mutators(display):
     relaunch()
     tacli("ui", instance(), "click", "MODS")
     s = g.settled(lambda s: s["open"] and s["drawn"])
-    g.click("act:0")
-    s = g.settled(lambda s: s["chosen"] == "This folder")
-    g.click_ending("confirm")
+    g.click_ending("act:0")
     g.menu(120)
     log = g.logs()
     report("mounted mutator" not in log.rsplit("modinst: the catalog comes", 1)[-1], "this folder with no mutator on mounts none")
@@ -676,7 +687,7 @@ def mutators(display):
     s = g.settled(lambda s: s["open"] and s["drawn"])
     g.click("tab:1")
     s = g.settled(lambda s: s["tab"] == 1)
-    report(next(r for r in s["rows"] if r["name"] == "Tall retail commander")["detail"] == "For This folder", "Explore lists the folder's own under it")
+    report(next(r for r in s["rows"] if r["name"] == "Tall retail commander")["detail"] == "For Total Annihilation", "Explore lists the folder's own under it, named by what the folder holds")
     report("Tall commander" not in [r["name"] for r in s["rows"]], "and not another base's")
     g.click(f"act:{row_of(s, 'Tall retail commander')}")
     end = time.time() + 60
@@ -684,12 +695,10 @@ def mutators(display):
         time.sleep(0.3)
     g.click("tab:0")
     s = g.settled(lambda s: s["tab"] == 0 and all(r["detail"] != "Checking its files" for r in s["rows"]), 30)
-    report(row_of(s, "Tall retail commander") == 1, f"Manage lists it under the folder: {[r['name'] for r in s['rows']]}")
+    report(row_of(s, "Tall retail commander") > row_of(s, "ProTA") > 0, f"Manage lists it after the mods, in the Mutators section: {[r['name'] for r in s['rows']]}")
     g.click(f"act:{row_of(s, 'Tall retail commander')}")
-    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall retail commander")["act"] == 7)
-    report(s["confirm"] == "Restart to apply", f"Confirm offers the restart: {s['confirm']!r}")
-    g.click_ending("confirm")
-    g.menu(120)
+    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall retail commander")["act"] == ACT_CHECK_ON)
+    g.next_start()
     report("modload: mounted mutator tnone 1.0" in g.logs(), "a launch with no mod mounts it")
     skirmish("mut-none")
     d_none = diff("mut-none-base", "mut-none")
@@ -741,9 +750,7 @@ def hosted(display):
                f"{e['name']} downloaded from {e['base_url']} and installed: note {s['note']!r}")
         g.click("tab:0")
         s = g.settled(lambda s: s["tab"] == 0)
-        g.click(f"act:{row_of(s, e['name'])}")
-        s = g.settled(lambda s: s["chosen"] == e["name"])
-        g.click_ending("confirm")
+        g.click_ending(f"act:{row_of(s, e['name'])}")
         report(g.menu(), "the game comes back to its main menu by itself")
         report(f"modload: mounted mods\\{e['id']}\\{e['id']}.hpi" in g.logs(), f"the new process runs {e['name']}")
         g.shot(f"hosted-menu-{e['id']}")

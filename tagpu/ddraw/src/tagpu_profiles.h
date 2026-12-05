@@ -32,6 +32,8 @@ void tagpu_profiles_game_any(MODGAME* out);
 int tagpu_profiles_mod(void);
 /* The file name of the mod selected: names[] below, and what a catalog id is. */
 const char* tagpu_profiles_name(void);
+/* the running mod's version as its menu shows it, "" none read */
+const char* tagpu_profiles_version(void);
 int tagpu_profiles_radius(void);
 int tagpu_profiles_quick(void);
 void tagpu_profiles_set_radius(int value);

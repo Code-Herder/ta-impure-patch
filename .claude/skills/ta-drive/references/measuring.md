@@ -258,6 +258,11 @@ capture time out; it never returns a stale file.
 
 ## Where a frame's time goes: the frame profiler
 
+Sampling comes first, and per-call timers inside the game need a reason the sampler cannot answer:
+the `ta-profile` skill. Its `tools/taprof` samples any build from outside, TADR's included. The
+profiler below is Impure's in-game half: coarse marks, one per phase per frame, and a sampler thread
+of its own.
+
 `tagpu_prof.on`, **present at launch**, times every frame of the game thread and of the render
 thread, cut into spans (the tick's phases, the draw's sections, the render loop's stages), and
 writes one row a frame to `tagpu_prof_game.csv` and `tagpu_prof_render.csv` in the instance's

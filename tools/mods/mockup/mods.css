@@ -69,8 +69,8 @@ header output { color: var(--fg); }
 .track { flex: none; display: block; width: calc(var(--w-progress-w) * var(--u)); height: calc(var(--w-progress-h) * var(--u)); }
 .track .fill { position: absolute; display: block; left: calc(var(--w-progress-inset) * var(--u)); top: calc(var(--w-progress-inset) * var(--u));
   bottom: calc(var(--w-progress-inset) * var(--u)); }
-#list.none { display: flex; align-items: center; justify-content: center; }
-#list.none .empty { text-align: center; }
+/* a section with no row: its line where the rows would be */
+#list .empty { padding: calc(var(--w-row-pad-0) * var(--u)) calc(var(--w-row-pad-1) * var(--u)); margin-bottom: calc(var(--w-row-after) * var(--u)); }
 
 /* the pane */
 .pt { margin: 0 0 calc(var(--w-pane-para) * var(--u)); line-height: var(--w-pane-title_line); }
@@ -131,3 +131,16 @@ header output { color: var(--fg); }
   padding-bottom: calc(var(--w-show_bar-lift) * var(--u)); box-sizing: border-box; margin: calc(var(--w-show_bar-head-0) * var(--u)) 0 calc(var(--w-show_bar-head-1) * var(--u)); }
 .bsec > .bbar { position: absolute; display: block; inset: 0; }
 .bsec > span { position: relative; }
+
+/* the live demo's page around the screen: its controls, and the main menu the screen closes to and a restart comes back to */
+.demo-only { display: none !important; }
+body.demo .demo-only { display: flex !important; }
+header button { background: #1c1e19; color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 3px 10px; font: inherit; cursor: pointer; }
+#menu { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: calc(14 * var(--u)); color: #d8d8c8; font: 500 calc(16 * var(--u)) 'Oswald', sans-serif; }
+#menu[hidden] { display: none; }
+#menu .mt { font-size: calc(28 * var(--u)); letter-spacing: .08em; text-transform: uppercase; color: #8f9384; }
+#menu .mb { font: inherit; text-transform: uppercase; letter-spacing: .06em; color: #1d1d1b; border: 0; background: none; cursor: pointer; width: calc(180 * var(--u)); height: calc(40 * var(--u)); }
+#menu .mm { display: none; }
+#menu.restarting > * { display: none; }
+#menu.restarting .mm { display: block; }
