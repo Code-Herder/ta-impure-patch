@@ -10,8 +10,8 @@ desktop, on the desktop or on a private Xvfb display (--headless).
 Driving goes through TADR's own debug pipe (src/DDraw/DebugPipeServer.cpp, `\\\\.\\pipe\\tadr-debug`):
 one line a command, one line a reply. Linux cannot open a Windows pipe, so `launch` starts a broker:
 it runs `wine tadrpipe.exe` in the instance's prefix and serves the pipe on a Unix socket in the
-instance folder, one client at a time. The pipe takes one client for the game's life, and the broker
-is that client.
+instance folder, to any number of clients at once, one line at a time. The pipe takes one client for
+the game's life, and the broker is that client.
 
     tacli tadr create NAME --tadr <checkout> [--config ota] [--dll PATH] [--relay PATH]
     tacli tadr launch NAME [--headless] [--map NAME] [--player N:ctl[:side[:color[:metal[:energy[:ally]]]]]]...
