@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+"""taprof -- where a running TotalA.exe spends its game thread's time, sampled from outside.
+
+    taprof record (--instance NAME | --pid PID) --out DIR [--seconds 60] [--stacks]
+    taprof report DIR [DIR ...] [--top 40] [--dll FILE ...] [--tick-ms MS]
+    taprof tree   DIR [DIR ...] [--root ADDR] [--min 0.5] [--depth 12] [--dll FILE ...]
+
+`record` samples the game thread of a game that is already running (Impure or TADR, any DLL, any
+build) with `perf record` on its cycles, user mode only: nothing is added to the game and nothing in
+it is timed. With `--stacks` each sample also carries the top 8 KB of the thread's stack, which
+`tree` walks into a call tree. DIR receives `perf.data`, `capture.json` (the process, the thread,
+the ticks the game made while sampled) and `modules/`, a copy of every module the game loaded from
+its own folder, so a later rebuild cannot change what a capture's addresses mean.
+
+`report` ranks functions by self time; `tree` gives the call tree, inclusive and self shares. Both
+take several captures and print them as columns: the A/B of two builds is two captures.
+
+A capture from the Windows sampler (tools/taprof-win/tasample.c) is a DIR with `sample.txt`, and
+`stacks.bin` when it ran with stacks; copy the exe and the game's DLL that ran into DIR/modules/.
+
+Shares are counts of samples: about one point of error at 2 % of 10 000 samples. With the ticks
+known (`record` asks the game for its tick count before and after; `--tick-ms` otherwise), each
+capture's header says how many ms a tick one per cent is.
+
+The engine's functions are found, not named (tools/profsample.py: call targets and aligned starts
+after padding); names come from profsample's table and tools/ta_symbols.txt. The game DLL's are
+named from its symbols: an unstripped PE, or the MSVC .map TADR builds beside tdraw.dll (`--dll`).
+The skill that says how and when to use this: .claude/skills/ta-profile/SKILL.md."""
+import argparse, bisect, collections, json, os, pickle, re, shutil, struct, subprocess, sys, time
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import profsample                                    # noqa: E402  the exe's function starts and names
+
+STEP = 0x495490
+GAMETIME = "*0x511DE8+0x38A47:4"                     # main+0x38A47, the level's tick count
+STACK_BYTES = 8192
+VERSION = 2                                          # of chains.pickle; bump when the walk changes
+
+
+def die(msg):
+    sys.exit(f"taprof: {msg}")
+
+
+# ---------------------------------------------------------------------------------------------
+# the modules of a capture, their symbols and their call sites
+
+def pe_header(path):
+    d = Path(path).read_bytes()
+    if d[:2] != b"MZ":
+        return None
+    pe = struct.unpack_from("<I", d, 0x3C)[0]
+    nsec = struct.unpack_from("<H", d, pe + 6)[0]
+    opt = struct.unpack_from("<H", d, pe + 20)[0]
+    base = struct.unpack_from("<I", d, pe + 24 + 28)[0]
+    for i in range(nsec):
+        o = pe + 24 + opt + i * 40
+        if d[o:o + 8].rstrip(b"\0") == b".text":
+            vsize, va, rsize = struct.unpack_from("<III", d, o + 8)
+            return base, base + va, base + va + min(vsize, rsize)
+    return base, None, None
+
+
+def call_sites(path, lo, hi):
+    """{return address: the direct call's target, or None for an indirect call} over [lo, hi) of a
+    PE, by objdump's linear disassembly, in the image's own addresses"""
+    out = subprocess.run(["objdump", "-d", "-M", "intel", "--no-show-raw-insn",
+                          f"--start-address={lo:#x}", f"--stop-address={hi:#x}", str(path)],
+                         capture_output=True, text=True).stdout
+    rows = [(int(m.group(1), 16), m.group(2)) for m in
+            (re.match(r"\s*([0-9a-f]+):\s+(\S.*)", l) for l in out.splitlines()) if m]
+    r = {}
+    for (a, ins), (nxt, _) in zip(rows, rows[1:]):
+        if ins.startswith("call"):
+            m = re.match(r"call\s+0x([0-9a-f]+)$", ins.strip())
+            r[nxt] = int(m.group(1), 16) if m else None
+    return r
+
+
+def map_symbols(path):
+    """[(image address, name)] of the code in an MSVC linker map (TADR's tdraw.map)"""
+    out = []
+    for l in open(path, encoding="latin-1"):
+        m = re.match(r"\s*0001:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{8})\s+f?\s*i?\s*(\S+)", l)
+        if m:
+            name = re.sub(r"@\?A0x[0-9a-f]+@", "@", m.group(1))
+            out.append((int(m.group(2), 16), f"{name[:48]} [{m.group(3).replace('.obj', '')[:20]}]"))
+    return sorted(out)
+
+
+def pe_symbols(path):
+    """[(image address, name)] of an unstripped PE's code symbols"""
+    for tool in ("i686-w64-mingw32-nm", "nm"):
+        if shutil.which(tool):
+            out = subprocess.run([tool, "-n", str(path)], capture_output=True, text=True).stdout
+            return sorted((int(p[0], 16), p[2].lstrip("_")) for p in (l.split() for l in out.splitlines())
+                          if len(p) == 3 and p[1] in "tT")
+    return []
+
+
+def exe_names():
+    names = {}
+    for l in open(TOOLS / "ta_symbols.txt"):
+        p = l.split()
+        if len(p) >= 3 and p[2] == "f":
+            try:
+                names[int(p[1], 16)] = p[0]
+            except ValueError:
+                pass
+    names.update(profsample.NAMES)
+    return names
+
+
+class Module:
+    def __init__(self, lo, hi, name, file):
+        self.lo, self.hi, self.name, self.file = lo, hi, name, file
+        self.is_exe = lo == 0x400000
+        self.starts, self.labels, self.calls = [], [], {}
+
+
+class Modules:
+    """the capture's modules, at the addresses they were loaded at"""
+
+    def __init__(self, cap, dll_symbols):
+        self.mods = sorted(cap.modules, key=lambda m: m.lo)
+        self.lo = [m.lo for m in self.mods]
+        self.names = exe_names()
+        self.dll_start = {}                                 # a DLL frame's label: where it was loaded
+        given = {}
+        for f in dll_symbols or []:
+            p = Path(f)
+            given[(p.stem + ".dll" if p.suffix.lower() == ".map" else p.name).lower()] = p
+        for m in self.mods:
+            if not m.file or not m.file.exists():
+                continue
+            hdr = pe_header(m.file)
+            if not hdr or hdr[1] is None:
+                continue
+            base, tlo, thi = hdr
+            delta = m.lo - base
+            if m.is_exe:
+                m.starts = profsample.Exe(m.file).starts
+                m.labels = [f"0x{a:06X} {self.names.get(a, '')}".rstrip() for a in m.starts]
+            else:
+                src = given.get(m.name.lower())
+                syms = (map_symbols(src) if src and src.suffix.lower() == ".map" else pe_symbols(src or m.file))
+                if not syms:
+                    continue                                # no symbols: the module is one frame
+                m.starts = [a + delta for a, _ in syms]
+                m.labels = [f"{m.name}: {n}" for _, n in syms]
+                for a, lab in zip(m.starts, m.labels):
+                    self.dll_start[lab] = a
+            m.calls = {r + delta: (t + delta if t is not None else None)
+                       for r, t in call_sites(m.file, tlo, thi).items()}
+        self.calls = {}
+        for m in self.mods:
+            for r, t in m.calls.items():
+                self.calls[r] = (m.is_exe, t)
+
+    def module(self, a):
+        i = bisect.bisect_right(self.lo, a) - 1
+        return self.mods[i] if i >= 0 and a < self.mods[i].hi else None
+
+    def frame(self, a):
+        """('exe', start) | ('dll', label) | ('oth', module name): the same function is the same
+        frame in every capture, wherever its DLL was loaded"""
+        m = self.module(a)
+        if m is None:
+            return ("oth", "no module")
+        if m.starts:
+            i = bisect.bisect_right(m.starts, a) - 1
+            if i >= 0:
+                return ("exe", m.starts[i]) if m.is_exe else ("dll", m.labels[i])
+        return ("oth", m.name.lower())
+
+    def label(self, f):
+        if f[0] == "exe":
+            m = self.module(f[1])
+            return m.labels[bisect.bisect_right(m.starts, f[1]) - 1]
+        return f[1] if f[0] == "dll" else f"[{f[1]}]"
+
+    @staticmethod
+    def kind(f):
+        """the line of the module summary a frame counts in"""
+        if f[0] == "exe":
+            return "the engine (exe)"
+        return f[1].split(":")[0].lower() if f[0] == "dll" else f[1]
+
+    def walk(self, ip, words):
+        """The chain, leaf first. A frame is the first return address above the last one whose call
+        leads to the function already found. When the stack holds none -- an inline hook or a
+        trampoline leaves no return address into the function it took -- the first return address
+        of any kind is taken, and if its call names another engine function, that function is put in
+        as the frame between. A frame-pointer walk finds nothing here: 2.4 % of the engine's functions
+        keep one (MEASURED 2026-12-04)."""
+        hits = [(j, w) for j, w in enumerate(words) if w in self.calls]
+        cur = self.frame(ip)
+        chain = [cur]
+        k = i = 0                                           # the next hit, the next word
+        while k < len(hits):
+            pick = first = between = None
+            kk = k
+            while kk < len(hits) and hits[kk][0] < i + 1024:
+                j, w = hits[kk]
+                is_exe, t = self.calls[w]
+                if is_exe:
+                    if cur[0] == "exe" and t == cur[1]:
+                        pick = kk
+                        break
+                    if first is None:
+                        first = kk
+                        between = t if cur[0] != "dll" else None
+                    if cur[0] != "exe":
+                        break
+                else:
+                    if cur[0] == "dll" and t is not None and t == self.dll_start[cur[1]]:
+                        pick = kk
+                        break
+                    if first is None and (t is None or cur[0] != "dll"):
+                        first = kk
+                        between = None
+                    if cur[0] == "oth":
+                        break
+                kk += 1
+            if pick is None:
+                pick = first
+                if pick is None:
+                    break
+                if between is not None:
+                    mid = self.frame(between)
+                    if mid != cur and mid != self.frame(hits[pick][1]):
+                        chain.append(mid)
+            cur = self.frame(hits[pick][1])
+            chain.append(cur)
+            i = hits[pick][0] + 1
+            k = pick + 1
+        return tuple(chain)
+
+
+# ---------------------------------------------------------------------------------------------
+# reading a capture
+
+def perf_samples(path, want_tid=None):
+    """(tid, ip, stack words or None) of every sample of a perf.data, read from the file's own
+    format (perf script would resolve nothing in a Wine process)"""
+    d = Path(path).read_bytes()
+    if d[:8] != b"PERFILE2":
+        die(f"{path}: not a perf.data file")
+    _, attr_size, attrs_off, attrs_size, data_off, data_size = struct.unpack_from("<6Q", d, 8)
+    types = {struct.unpack_from("<Q", d, attrs_off + i + 24)[0] for i in range(0, attrs_size, attr_size)}
+    if len(types) != 1:
+        die(f"{path}: events of different sample types; record one event")
+    st = types.pop()
+    regs_mask = struct.unpack_from("<Q", d, attrs_off + 80)[0]
+    nregs = bin(regs_mask).count("1")
+    if st & ((1 << 4) | (1 << 10) | (1 << 11)):
+        die(f"{path}: READ, RAW or BRANCH_STACK samples are not read; record without them")
+    p, end = data_off, data_off + data_size
+    while p < end:
+        typ, _, size = struct.unpack_from("<IHH", d, p)
+        if size == 0:
+            break
+        if typ == 9:
+            q = p + 8
+            ip = tid = None
+            words = None
+            if st & (1 << 16): q += 8
+            if st & 1: ip, = struct.unpack_from("<Q", d, q); q += 8
+            if st & 2: _, tid = struct.unpack_from("<II", d, q); q += 8
+            if st & 4: q += 8
+            if st & 8: q += 8
+            if st & (1 << 6): q += 8
+            if st & (1 << 9): q += 8
+            if st & (1 << 7): q += 8
+            if st & (1 << 8): q += 8
+            if st & (1 << 5):
+                nr, = struct.unpack_from("<Q", d, q); q += 8 + 8 * nr
+            if st & (1 << 12):
+                abi, = struct.unpack_from("<Q", d, q); q += 8
+                if abi: q += 8 * nregs
+            if st & (1 << 13):
+                ssize, = struct.unpack_from("<Q", d, q); q += 8
+                if ssize:
+                    dyn, = struct.unpack_from("<Q", d, q + ssize)
+                    words = struct.unpack_from(f"<{dyn // 4}I", d, q)
+            if want_tid is None or tid == want_tid:
+                yield tid, ip, words
+        p += size
+
+
+class Capture:
+    def __init__(self, path):
+        self.dir = Path(path)
+        if not self.dir.is_dir():
+            die(f"{path}: not a capture directory")
+        self.meta = {}
+        self.modules = []
+        mod_dir = self.dir / "modules"
+        if (self.dir / "capture.json").exists():
+            self.meta = json.loads((self.dir / "capture.json").read_text())
+            self.kind = "perf"
+            for m in self.meta["modules"]:
+                self.modules.append(Module(int(m["lo"], 16), int(m["hi"], 16), m["name"],
+                                           mod_dir / m["name"] if m.get("copied") else None))
+        elif (self.dir / "sample.txt").exists():
+            self.kind = "windows"
+            for l in open(self.dir / "sample.txt"):
+                if l.startswith("M "):
+                    _, b, sz, nm = l.split(None, 3)
+                    nm = nm.strip()
+                    f = next((x for x in mod_dir.glob("*") if x.name.lower() == nm.lower()), None) \
+                        if mod_dir.is_dir() else None
+                    self.modules.append(Module(int(b, 16), int(b, 16) + int(sz, 16), nm, f))
+        else:
+            die(f"{path}: no capture.json (taprof record) and no sample.txt (the Windows sampler)")
+        if not any(m.is_exe and m.file for m in self.modules):
+            die(f"{path}: the exe that ran is not in {mod_dir}")
+        self.stacks = (self.dir / "stacks.bin").exists() if self.kind == "windows" else self.meta.get("stacks")
+
+    def tick_ms(self, given):
+        return self.meta.get("ms_per_tick") or given
+
+    def samples(self):
+        """(ip, stack words or None) of the game thread's samples"""
+        if self.kind == "perf":
+            for _, ip, words in perf_samples(self.dir / "perf.data", self.meta["tid"]):
+                yield ip, words
+        elif self.stacks:
+            d = (self.dir / "stacks.bin").read_bytes()
+            p = 0
+            while p + 16 <= len(d):
+                ip, _, _, nw, kept = struct.unpack_from("<IIIHH", d, p)
+                p += 16
+                words = [0] * nw
+                for _ in range(kept):
+                    i, v = struct.unpack_from("<HI", d, p)
+                    p += 6
+                    words[i] = v
+                yield ip, words
+        else:
+            for l in open(self.dir / "sample.txt"):
+                if re.fullmatch(r"[0-9a-fA-F]{8}\n?", l):
+                    yield int(l, 16), None
+
+
+# ---------------------------------------------------------------------------------------------
+# record
+
+def find_pid(instance):
+    found = []
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            if (p / "comm").read_text().strip() != "TotalA.exe":
+                continue
+            env = (p / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(re.fullmatch(rb"WINEPREFIX=.*/" + re.escape(instance.encode()) + rb"/prefix/?", e) for e in env):
+            found.append(int(p.name))
+    if len(found) != 1:
+        die(f"{instance}: {'no' if not found else len(found)} TotalA.exe of this instance running")
+    return found[0]
+
+
+def read_maps(pid):
+    """[(lo, hi, path)] of every file the process maps, one entry a file"""
+    spans = collections.OrderedDict()
+    for l in open(f"/proc/{pid}/maps"):
+        p = l.split(None, 5)
+        if len(p) < 6 or not p[5].strip().startswith("/"):
+            continue
+        lo, hi = (int(x, 16) for x in p[0].split("-"))
+        f = p[5].strip()
+        a, b = spans.get(f, (lo, hi))
+        spans[f] = (min(a, lo), max(b, hi))
+    return [(lo, hi, f) for f, (lo, hi) in spans.items()]
+
+
+def perf_record(args, out, seconds, pid):
+    r = subprocess.run(["perf", "record", "-e", "cycles:u", *args, "-o", str(out), "--", "sleep", str(seconds)],
+                       capture_output=True, text=True)
+    if not Path(f"/proc/{pid}").exists():
+        die("the game ended during the capture")
+    if r.returncode or not out.exists():
+        die(f"perf record failed:\n{r.stderr.strip()}")
+    return r.stderr
+
+
+def thread_cpu(pid, tid):
+    """(user, kernel) seconds the thread has run"""
+    f = open(f"/proc/{pid}/task/{tid}/stat").read()
+    utime, stime = (int(x) for x in f[f.rindex(")") + 2:].split()[11:13])
+    hz = os.sysconf("SC_CLK_TCK")
+    return utime / hz, stime / hz
+
+
+def game_ticks(instance):
+    """the game's tick count (GameTime, main+0x38A47) now, or None: through TADR's debug pipe for a
+    TADR instance, through Impure's peek otherwise"""
+    import tadrcli                                   # where the instances live: the main checkout
+    try:
+        tadr = "tadr" in json.loads((tadrcli.INSTANCES / instance / "instance.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if tadr:
+        try:
+            p = tadrcli.Pipe(tadrcli.Inst(instance))
+            return tadrcli.read_u32(p, tadrcli.read_u32(p, tadrcli.MAIN_PTR) + 0x38A47)
+        except (SystemExit, OSError, tadrcli.Unreadable):
+            return None
+    try:
+        r = subprocess.run([str(TOOLS / "tacli"), "--json", "peek", instance, GAMETIME, "--timeout", "10"],
+                           capture_output=True, text=True, timeout=30)
+        v = str(json.loads(r.stdout)["peeks"][0]["value"])      # "1657 (0x00000679)"
+    except (subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError):
+        return None
+    m = re.match(r"\s*(\d+)", v)
+    return int(m.group(1)) if m else None
+
+
+def cmd_record(a):
+    if not shutil.which("perf"):
+        die("perf is not installed")
+    pid = a.pid or find_pid(a.instance)
+    out = Path(a.out)
+    if out.exists() and any(out.iterdir()):
+        die(f"{out}: exists and is not empty")
+    (out / "modules").mkdir(parents=True, exist_ok=True)
+    maps = read_maps(pid)
+    exe = next(((lo, hi, f) for lo, hi, f in maps if lo == 0x400000), None)
+    if not exe:
+        die(f"pid {pid}: no image mapped at 0x400000; is it TotalA.exe?")
+    folder = os.path.dirname(exe[2])
+    modules = []
+    for lo, hi, f in maps:
+        try:
+            pe = open(f, "rb").read(2) == b"MZ"
+        except OSError:
+            continue
+        if not pe:
+            continue
+        own = os.path.dirname(f) == folder or f.startswith(folder + "/")
+        name = os.path.basename(f)
+        if own:
+            shutil.copyfile(f, out / "modules" / name)
+        modules.append({"lo": f"{lo:#x}", "hi": f"{hi:#x}", "name": name, "copied": own})
+
+    # the game thread: the thread whose samples fall in the exe's code most, over two seconds
+    probe = out / "probe.data"
+    perf_record(["-c", "1000003", "-p", str(pid)], probe, 2, pid)
+    _, tlo, thi = pe_header(out / "modules" / os.path.basename(exe[2]))
+    in_exe = collections.Counter(tid for tid, ip, _ in perf_samples(probe) if tlo <= ip < thi)
+    probe.unlink()
+    if not in_exe:
+        die(f"pid {pid}: no thread ran the exe's code in two seconds; is the game paused or in a menu?")
+    tid = in_exe.most_common(1)[0][0]
+
+    # The samples are shares of the thread's user-mode time, so that time a tick is what scales a share
+    # to ms a tick. Wall time a tick is no cost: Impure paces the game at 30 ticks a second.
+    k0 = game_ticks(a.instance) if a.instance else None
+    t0, c0 = time.time(), thread_cpu(pid, tid)
+    args = ["-c", str(a.period or (6000017 if a.stacks else 1000003)), "-t", str(tid)]
+    if a.stacks:
+        args += ["--call-graph", f"dwarf,{STACK_BYTES}"]
+    log = perf_record(args, out / "perf.data", a.seconds, pid)
+    t1, c1 = time.time(), thread_cpu(pid, tid)
+    k1 = game_ticks(a.instance) if a.instance else None
+    meta = {"pid": pid, "tid": tid, "instance": a.instance, "seconds": a.seconds, "stacks": a.stacks,
+            "period": int(args[1]), "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)),
+            "ticks": [k0, k1], "wall": round(t1 - t0, 3),
+            "thread_user_s": round(c1[0] - c0[0], 2), "thread_kernel_s": round(c1[1] - c0[1], 2),
+            "modules": modules}
+    if k0 is not None and k1 is not None and k1 > k0:
+        # the tick count is read just outside the window, so it covers a little more than it
+        n = k1 - k0
+        meta["ms_per_tick"] = round(1000 * (c1[0] - c0[0]) / n, 3)
+        meta["wall_ms_per_tick"] = round(1000 * (t1 - t0) / n, 3)
+        meta["kernel_ms_per_tick"] = round(1000 * (c1[1] - c0[1]) / n, 3)
+    (out / "capture.json").write_text(json.dumps(meta, indent=2) + "\n")
+    n = sum(1 for _ in perf_samples(out / "perf.data", tid))
+    print(f"{out}: {n} samples of thread {tid} in {a.seconds} s"
+          + (f", ticks {k0}..{k1}: the game thread ran {meta['ms_per_tick']} ms a tick in user mode"
+             f" (+{meta['kernel_ms_per_tick']} in the kernel), {meta['wall_ms_per_tick']} ms of wall time"
+             if "ms_per_tick" in meta else ", ticks unknown (give --tick-ms to report)"))
+    lost = re.search(r"(\d+) lost", log)
+    if lost:
+        print(f"perf lost {lost.group(1)} events: a longer --period makes fewer, larger samples")
+
+
+# ---------------------------------------------------------------------------------------------
+# report and tree
+
+def load(dirs, dll):
+    caps = [Capture(d) for d in dirs]
+    return caps, [Modules(c, dll) for c in caps]
+
+
+def header(caps, mods, tick_ms, extra=None):
+    for i, (c, m) in enumerate(zip(caps, mods)):
+        ms = c.tick_ms(tick_ms)
+        n = c.n
+        print(f"{chr(65 + i)}: {c.dir}  {n} samples" + (f", {ms} ms a tick sampled, 1 % = {ms / 100:.3f} ms" if ms else "")
+              + (f", {extra[i]}" if extra else ""))
+
+
+def cmd_report(a):
+    caps, mods = load(a.dirs, a.dll)
+    selfs, kinds = [], []
+    for c, m in zip(caps, mods):
+        s = collections.Counter()
+        for ip, _ in c.samples():
+            s[m.frame(ip)] += 1
+        c.n = sum(s.values()) or 1
+        k = collections.Counter()
+        for f, v in s.items():
+            k[m.kind(f)] += v
+        selfs.append(s)
+        kinds.append(k)
+    header(caps, mods, a.tick_ms)
+    cols = "".join(f"{chr(65 + i):>8}" for i in range(len(caps)))
+    print(f"\nby module (% of the game thread)\n{cols}")
+    for k in sorted(set().union(*kinds), key=lambda k: -sum(kd[k] / c.n for kd, c in zip(kinds, caps)))[:12]:
+        print("".join(f"{100 * kd[k] / c.n:8.2f}" for kd, c in zip(kinds, caps)) + f"  {k}")
+    print(f"\nself time by function (% of the game thread)\n{cols}")
+    keys = sorted(set().union(*selfs), key=lambda f: -sum(s[f] / c.n for s, c in zip(selfs, caps)))
+    shown = [0.0] * len(caps)
+    for f in keys[:a.top]:
+        lab = next(m.label(f) for s, m in zip(selfs, mods) if s[f])
+        for i, (s, c) in enumerate(zip(selfs, caps)):
+            shown[i] += s[f] / c.n
+        print("".join(f"{100 * s[f] / c.n:8.2f}" for s, c in zip(selfs, caps)) + f"  {lab}")
+    print("".join(f"{100 * v:8.1f}" for v in shown) + f"  the {min(a.top, len(keys))} above")
+
+
+def chains_of(c, m, dll):
+    key = (VERSION, sorted((str(Path(f).resolve()), Path(f).stat().st_mtime) for f in dll or []))
+    cache = c.dir / "chains.pickle"
+    if cache.exists():
+        got = pickle.loads(cache.read_bytes())
+        if isinstance(got, dict) and got.get("key") == key:
+            return got["chains"]
+    chains = collections.Counter(m.walk(ip, words or ()) for ip, words in c.samples())
+    cache.write_bytes(pickle.dumps({"key": key, "chains": chains}))
+    return chains
+
+
+class Node:
+    __slots__ = ("inc", "self", "kids")
+
+    def __init__(self, n):
+        self.inc, self.self, self.kids = [0] * n, [0] * n, {}
+
+
+def cmd_tree(a):
+    caps, mods = load(a.dirs, a.dll)
+    if not all(c.stacks for c in caps):
+        die("tree needs captures with stacks: taprof record --stacks (or the Windows sampler's STACKS file)")
+    root_fr = ("exe", int(a.root, 16)) if a.root else None
+    k = len(caps)
+    root = Node(k)
+    outside = [0] * k
+    reach = []
+    labels = {}
+    for i, (c, m) in enumerate(zip(caps, mods)):
+        chains = chains_of(c, m, a.dll)
+        c.n = sum(chains.values()) or 1
+        reach.append(sum(v for ch, v in chains.items() if ("exe", STEP) in ch) / c.n)
+        for ch, v in chains.items():
+            fr = list(reversed(ch))
+            if root_fr:
+                if root_fr not in fr:
+                    outside[i] += v
+                    continue
+                fr = fr[fr.index(root_fr):]
+            node = root
+            node.inc[i] += v
+            path = []
+            for f in fr:
+                if path and f == path[-1]:
+                    continue                                 # direct recursion folded
+                path.append(f)
+                labels.setdefault(f, m.label(f))
+                node = node.kids.setdefault(f, Node(k))
+                node.inc[i] += v
+            node.self[i] += v
+    header(caps, mods, a.tick_ms, [f"{100 * r:.1f} % of the stacks reach the step 0x495490" for r in reach])
+    pct = lambda vals: "".join(f"{100 * v / c.n:7.2f}" for v, c in zip(vals, caps))
+    print("\n" + "".join(f"{chr(65 + i) + ' incl':>7}" for i in range(k)) + "".join(f"{chr(65 + i) + ' self':>7}" for i in range(k)))
+
+    def show(node, depth, prefix):
+        if depth >= a.depth:
+            return
+        rest = [0] * k
+        for f, kid in sorted(node.kids.items(), key=lambda kv: -sum(v / c.n for v, c in zip(kv[1].inc, caps))):
+            if max(100 * v / c.n for v, c in zip(kid.inc, caps)) < a.min:
+                rest = [r + v for r, v in zip(rest, kid.inc)]
+                continue
+            print(f"{pct(kid.inc)}{pct(kid.self)}  {prefix}{labels[f]}")
+            show(kid, depth + 1, prefix + "  ")
+        if max(100 * v / c.n for v, c in zip(rest, caps)) >= 0.1:
+            print(f"{pct(rest)}{' ' * 7 * k}  {prefix}(other)")
+    show(root, 0, "")
+    if root_fr:
+        print(f"{pct(outside)}{' ' * 7 * k}  (samples whose stack does not hold the root)")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="taprof", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="verb", required=True)
+    r = sub.add_parser("record", help="sample a running game's game thread with perf")
+    g = r.add_mutually_exclusive_group(required=True)
+    g.add_argument("--instance", help="a tacli or tacli tadr instance; also reads the game's ticks")
+    g.add_argument("--pid", type=int, help="any TotalA.exe process (ticks unknown)")
+    r.add_argument("--out", required=True, help="a new directory for the capture")
+    r.add_argument("--seconds", type=float, default=60)
+    r.add_argument("--stacks", action="store_true", help="copy 8 KB of stack a sample, for tree")
+    r.add_argument("--period", type=int, help="cycles between samples (default 1000003, 6000017 with --stacks)")
+    r.set_defaults(func=cmd_record)
+    for name, fn, h in (("report", cmd_report, "self time by function and by module"),
+                        ("tree", cmd_tree, "the call tree from the stacks")):
+        s = sub.add_parser(name, help=h)
+        s.add_argument("dirs", nargs="+", help="captures, printed as columns A, B, ...")
+        s.add_argument("--dll", action="append", help="the game DLL's symbols: its .map or an unstripped build")
+        s.add_argument("--tick-ms", type=float, help="ms a tick, when the capture does not know it")
+        s.set_defaults(func=fn)
+    sub.choices["report"].add_argument("--top", type=int, default=40)
+    t = sub.choices["tree"]
+    t.add_argument("--root", help="root the tree at this engine function, e.g. 495490 (the step)")
+    t.add_argument("--min", type=float, default=0.5, help="fold children under this %% into (other)")
+    t.add_argument("--depth", type=int, default=12)
+    a = p.parse_args(argv)
+    a.func(a)
+
+
+if __name__ == "__main__":
+    main()

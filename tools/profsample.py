@@ -76,6 +76,15 @@ NAMES = {
     0x437C90: "composite registry unregister",
     0x440AF0: "pathing map watermark",
     0x495490: "the step",
+    0x4739B0: "particle move",
+    0x472EB0: "particle update (a class's slot 1)",
+    0x473A00: "particle leaf (from the draw)",
+    0x47DFC0: "class-map rectangle test",
+    0x47E1F0: "class-map refresh",
+    0x440830: "pathing maps re-marked for a unit",
+    0x481E30: "sight stamp [INFERRED]",
+    0x482350: "sight stamp, second [INFERRED]",
+    0x4E4440: "_alldiv (CRT 64-bit divide)",
     0x496790: "the frame function",
 }
 DISPATCH = {"units": 0x48AD30, "players": 0x464F80, "particles": 0x471EB0}

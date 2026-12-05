@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import selectors
 import shutil
 import socket
 import subprocess
@@ -400,8 +401,10 @@ def cmd_launch(a):
 # ------------------------------------------------------------------------------------------ broker
 
 def cmd_broker(a):
-    """The pipe's one client for the game's life, serving it on a Unix socket: a client sends lines,
-    each gets its reply line. Ends when the relay ends (the game is gone)."""
+    """The pipe's one client for the game's life, serving it on a Unix socket to any number of clients
+    at once: a client sends lines, each gets its reply line. The relay answers one line at a time, so
+    lines from different clients are relayed in the order they arrive, each whole. Ends when the relay
+    ends (the game is gone)."""
     inst = Inst(a.name)
     relay = subprocess.Popen(["wine", "tadrpipe.exe", "120"], cwd=inst.gamedir, env=inst.env(a.display),
                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -414,30 +417,48 @@ def cmd_broker(a):
     tmp = inst.sock.with_name(f".s{os.getpid()}")      # short: a Unix socket path holds 107 bytes
     tmp.unlink(missing_ok=True)
     srv.bind(str(tmp))
-    srv.listen(4)
-    srv.settimeout(1.0)
+    srv.listen(8)
     tmp.replace(inst.sock)            # the socket appears only once it accepts
+    sel = selectors.DefaultSelector()
+    sel.register(srv, selectors.EVENT_READ)
+    pending = {}                      # a client: the bytes it has sent past its last whole line
     try:
         while relay.poll() is None:
-            try:
-                conn, _ = srv.accept()
-            except socket.timeout:
-                continue
-            with conn, conn.makefile("rw", newline="\n") as f:
-                for line in f:
-                    line = line.strip()
+            for key, _ in sel.select(timeout=1.0):
+                if key.fileobj is srv:
+                    conn, _ = srv.accept()
+                    sel.register(conn, selectors.EVENT_READ)
+                    pending[conn] = b""
+                    continue
+                conn = key.fileobj
+                try:
+                    data = conn.recv(65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    sel.unregister(conn)
+                    conn.close()
+                    del pending[conn]
+                    continue
+                pending[conn] += data
+                while b"\n" in pending[conn]:
+                    line, pending[conn] = pending[conn].split(b"\n", 1)
+                    line = line.decode(errors="replace").strip()
                     if not line:
                         continue
                     relay.stdin.write(line + "\n")
                     relay.stdin.flush()
                     reply = relay.stdout.readline()
                     if not reply:
-                        f.write("ERR the game's pipe closed\n")
-                        f.flush()
+                        conn.sendall(b"ERR the game's pipe closed\n")
                         return 3
-                    f.write(reply)
-                    f.flush()
+                    try:
+                        conn.sendall(reply.encode())
+                    except OSError:
+                        break                 # the client left; its next recv closes it
     finally:
+        for conn in list(pending):
+            conn.close()
         inst.sock.unlink(missing_ok=True)
         srv.close()
     return 0

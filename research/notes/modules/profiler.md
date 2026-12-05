@@ -20,6 +20,9 @@ that are kept apart because they cost differently.
   calls. A mark inside a per-unit loop would cost more than what it measures, so a helper thread
   instead notes where the game thread stands about 880 times a second.
 
+A build without the levers (a TADR game, a release DLL, any TotalA.exe) is sampled from outside the
+process with `tools/taprof` (the `ta-profile` skill), which also gives a call tree from stack copies.
+
 ## The levers and the files
 
 | lever | read | what it does |
