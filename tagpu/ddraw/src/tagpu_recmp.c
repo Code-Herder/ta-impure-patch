@@ -8,6 +8,9 @@
 #define MP_QUEUE_SLOTS 256u
 #define MP_WORK_BUDGET 32u
 #define MP_OPEN_RACES 10u
+/* how long the game thread waits for one free transmit slot before it declares the channel
+   failed (publish): a deadline for a session that accepts nothing, never a correctness bound */
+#define MP_ROOM_DEADLINE 15000u
 static const unsigned char s_magic[8] = { 'I','M','P','U','R','E','M','P' };
 
 typedef struct {
@@ -29,6 +32,9 @@ struct RecMpChannel {
        receive pass. */
     volatile LONG consumption, bound_mask, live_mask;
     HANDLE wake;
+    /* room: set by the worker each time it publishes a larger tx.read, and when it ends;
+       the game thread waits on it while the transmit queue is full (publish) */
+    HANDLE room;
     RecMpConfig config;
     GUID stream;
     unsigned local_mask, expected, received;
@@ -117,6 +123,7 @@ void tagpu_recmp_release(RecMpChannel* c)
         /* The game can signal wake after publishing stop. Its reference keeps
            this handle alive even if the worker has already observed that store. */
         CloseHandle(c->wake);
+        CloseHandle(c->room);
         VirtualFree(c, 0, MEM_RELEASE);
     }
 }
@@ -457,6 +464,7 @@ static DWORD WINAPI worker(void* arg)
         no_recipients = !stats.peers && acquire(&c->ended) == c->expected;
         if (!announce || no_recipients) send_receipts(c, net, no_recipients);
         if ((!announce || no_recipients) && acquire(&c->bound) == c->expected) {
+            unsigned was = r;
             for (budget = 0; budget < MP_WORK_BUDGET && r != w && !acquire(&c->failed); budget++) {
                 const RecMpPacket* p = &c->tx.packet[r % MP_QUEUE_SLOTS];
                 if (!no_recipients) {
@@ -473,6 +481,7 @@ static DWORD WINAPI worker(void* arg)
                    Only this publication allows the game producer to reuse the slot. */
                 InterlockedExchange(&c->tx.read, ++r);
             }
+            if (r != was) SetEvent(c->room);
         }
         tagpu_recmp_net_stats(net, &stats);
         progress(c, &stats);
@@ -520,6 +529,7 @@ finish:
                acquire(&c->consumption), acquire(&c->ended), c->expected, acquire(&c->cuts),
                c->expected, acquire(&c->receipts), acquire(&c->receipts_sent));
     InterlockedExchange(&c->finished, 1);
+    SetEvent(c->room);
     tagpu_recmp_release(c);
     InterlockedExchange(&s_workers, 0);
     return 0;
@@ -552,8 +562,10 @@ RecMpChannel* tagpu_recmp_begin(const RecMpConfig* config)
     c = VirtualAlloc(NULL, sizeof *c, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!c) goto refused;
     c->wake = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (!c->wake || FAILED(CoCreateGuid(&c->stream))) {
+    c->room = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!c->wake || !c->room || FAILED(CoCreateGuid(&c->stream))) {
         if (c->wake) CloseHandle(c->wake);
+        if (c->room) CloseHandle(c->room);
         VirtualFree(c, 0, MEM_RELEASE);
         goto refused;
     }
@@ -564,6 +576,7 @@ RecMpChannel* tagpu_recmp_begin(const RecMpConfig* config)
     thread = CreateThread(NULL, 0, worker, c, 0, NULL);
     if (!thread) {
         CloseHandle(c->wake);
+        CloseHandle(c->room);
         VirtualFree(c, 0, MEM_RELEASE);
         goto refused;
     }
@@ -582,6 +595,33 @@ int tagpu_recmp_send(RecMpChannel* c, unsigned kind, unsigned tick,
     return tagpu_recmp_send_from(c, c ? c->config.origin : 0, kind, tick, body, bytes, NULL);
 }
 
+/* BACKPRESSURE. A full transmit queue holds the game thread until the worker frees a slot:
+   the producer runs ahead of the private session's acceptance whenever the session is slower
+   than the game (a loaded host), and that is a rate, not a fault. THE INVARIANT is an ordering:
+   slot w is written only once tx.read, which the worker stores after it has finished with the
+   slot, has passed w - MP_QUEUE_SLOTS, so no unread packet is overwritten whatever the two
+   threads' speeds. The wait cannot deadlock: the worker drains without the game thread (it takes
+   no lock and waits on nothing the game thread produces), and a remote peer's worker receives
+   without its own game thread, a full receive queue ending consumption rather than waiting.
+   It ends on room, on failure, or when the worker has ended (it sets room on the way out);
+   MP_ROOM_DEADLINE only declares a session that accepts nothing failed. 1 with room. */
+static int wait_room(RecMpChannel* c, unsigned w)
+{
+    DWORD start = GetTickCount();
+    SetEvent(c->wake);
+    while (w - acquire(&c->tx.read) >= MP_QUEUE_SLOTS) {
+        if (acquire(&c->failed) || acquire(&c->finished)) return 0;
+        if (GetTickCount() - start >= MP_ROOM_DEADLINE) {
+            tagpu_logf("recmp: transmit queue full for %u ms: the private session accepted none "
+                       "of %u packets", MP_ROOM_DEADLINE, MP_QUEUE_SLOTS);
+            fail(c, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            return 0;
+        }
+        WaitForSingleObject(c->room, 50);
+    }
+    return 1;
+}
+
 static int publish(RecMpChannel* c, unsigned at, unsigned kind, unsigned tick,
                     const void* body, unsigned bytes, RecMpHeader* out)
 {
@@ -595,13 +635,13 @@ static int publish(RecMpChannel* c, unsigned at, unsigned kind, unsigned tick,
         if (acquire(&c->bound) != c->expected) {
             unbound_log(c, "transmit queue full: binding never completed");
             fail(c, RECMP_UNBOUND);
-        } else {
-            tagpu_logf("recmp: transmit queue full: %u packets the private session has not "
-                       "accepted", MP_QUEUE_SLOTS);
-            fail(c, E_OUTOFMEMORY);
+            SetEvent(c->wake);
+            return 0;
         }
-        SetEvent(c->wake);
-        return 0;
+        if (!wait_room(c, w)) {
+            SetEvent(c->wake);
+            return 0;
+        }
     }
     p = &c->tx.packet[w % MP_QUEUE_SLOTS];
     header(c, &p->h, c->config.actor[at].origin, kind, tick,

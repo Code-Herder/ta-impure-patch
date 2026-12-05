@@ -69,12 +69,15 @@ HRESULT tagpu_recmp_net_send(RecMpNet* net, const void* bytes, unsigned size)
         f.announcements |= p->h.origin == 11 ? 1 : 2;
     } else {
         CHECK(f.announcements == 3);
-        CHECK(!f.data_sends);
-        SetEvent(f.entered);
-        CHECK(WaitForSingleObject(f.send_release,15000) == WAIT_OBJECT_0);
-        f.image_ok = p->h.origin == 11 && p->h.tick == 9 && p->h.sequence == 1 &&
-                     size == sizeof p->h + 8 && !memcmp(p->body,"retained",8);
-        CHECK(f.image_ok);
+        if (!f.data_sends) {
+            /* the first DATA holds the native sender until the test releases it: longer
+               than the channel's MP_ROOM_DEADLINE, so the bounds case meets the deadline */
+            SetEvent(f.entered);
+            CHECK(WaitForSingleObject(f.send_release,60000) == WAIT_OBJECT_0);
+            f.image_ok = p->h.origin == 11 && p->h.tick == 9 && p->h.sequence == 1 &&
+                         size == sizeof p->h + 8 && !memcmp(p->body,"retained",8);
+            CHECK(f.image_ok);
+        }
         f.data_sends++;
     }
     net->stats.completed++;
@@ -138,6 +141,24 @@ static void start_test(void)
     CHECK(VirtualFree(pages,0,MEM_RELEASE));
 }
 
+/* THE ROOM MODE'S RELEASE: the native sender is let go only once the transmit queue is full,
+   so the game thread is then waiting in publish for a slot, whatever the two threads' speeds */
+static RecMpChannel* s_room_channel;
+static DWORD WINAPI release_when_full(void* arg)
+{
+    RecMpStats stats;
+    unsigned i;
+    (void)arg;
+    for (i = 0; i < 30000; i++) {
+        tagpu_recmp_stats(s_room_channel,&stats);
+        if (stats.queued == 256) break;
+        Sleep(1);
+    }
+    CHECK(stats.queued == 256);
+    SetEvent(f.send_release);
+    return 0;
+}
+
 static RecMpPacket* frame(unsigned origin, unsigned kind, unsigned sequence,
                             unsigned tick, const void* body, unsigned bytes)
 {
@@ -171,6 +192,7 @@ int main(int argc, char** argv)
     int wrong = argc>1 && !strcmp(argv[1],"unauthorized");
     int tail = argc>1 && !strcmp(argv[1],"tail");
     int missing_end = argc>1 && !strcmp(argv[1],"missing_end");
+    int room = argc>1 && !strcmp(argv[1],"room");
     start_test();
     memset(&f,0,sizeof f);
     f.game_thread = GetCurrentThreadId();
@@ -255,18 +277,36 @@ int main(int argc, char** argv)
         CHECK(ai.origin == 22 && ai.sequence == 1);
         CHECK(tagpu_recmp_send_from(c,22,RECMP_RESOURCES,9,"retained",8,&ai));
         CHECK(ai.origin == 22 && ai.sequence == 2);
+        if (room) {
+            HANDLE releaser;
+            s_room_channel = c;
+            releaser = CreateThread(NULL,0,release_when_full,NULL,0,NULL);
+            CHECK(releaser);
+            for (n=0;n<553;n++) if (!tagpu_recmp_send(c,RECMP_RESOURCES,10,"retained",8)) break;
+            CHECK(WaitForSingleObject(releaser,30000) == WAIT_OBJECT_0);
+            CloseHandle(releaser);
+            tagpu_recmp_stats(c,&stats);
+            CHECK(n == 553 && !stats.failed && stats.bound == 2 && f.image_ok);
+            tagpu_recmp_end(c);
+            CHECK(WaitForSingleObject(f.closed,45000) == WAIT_OBJECT_0);
+            CHECK(f.data_sends >= 300);
+            puts("PASS: a full transmit queue holds the producer until the session accepts, then every send goes through");
+            CloseHandle(f.opened); CloseHandle(f.open_release); CloseHandle(f.entered);
+            CloseHandle(f.send_release); CloseHandle(f.closed); CloseHandle(f.drained); CloseHandle(f.net.event);
+            return 0;
+        }
         for (n=0;n<256;n++) if (!tagpu_recmp_send(c,RECMP_RESOURCES,10,"retained",8)) break;
         CHECK(n == 253);
         tagpu_recmp_stats(c,&stats);
         CHECK(stats.queued == 256 && stats.received == 2 && stats.bound == 2 &&
-              stats.expected == 2 && stats.failed == E_OUTOFMEMORY);
+              stats.expected == 2 && stats.failed == HRESULT_FROM_WIN32(ERROR_TIMEOUT));
         tagpu_recmp_end(c);
         CHECK(!tagpu_recmp_begin(&f.expected));
         CHECK(WaitForSingleObject(f.closed,0) == WAIT_TIMEOUT);
         SetEvent(f.send_release);
         CHECK(WaitForSingleObject(f.closed,15000) == WAIT_OBJECT_0);
         CHECK(f.image_ok && f.data_sends == 1 && f.aborted);
-        puts("PASS: copied roster/address, signed human/AI bindings before data, old-match and duplicate collapse, independent source sequences, bounded queue failure, retained packet through detached end");
+        puts("PASS: copied roster/address, signed human/AI bindings before data, old-match and duplicate collapse, independent source sequences, a queue the session never drains failed at the deadline, retained packet through detached end");
     }
     /* Backend closure ends every path to these fixture handles. The channel's
        own wake handle instead lives through its final game/worker reference. */
