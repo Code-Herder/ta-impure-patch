@@ -234,6 +234,7 @@ PAGES = [
     ("compat/tadr-collision",     "TADR beside Impure",        "Compatibility"),
     ("compat/setups",             "Setups & outcomes",         "Compatibility"),
     ("compat/identify",           "Identifying a setup",       "Compatibility"),
+    ("compat/mod-credits",        "Who makes each mod",        "Compatibility"),
     ("compat/suite",              "The compat suite",          "Compatibility"),
 
     ("impai/overview",            "Overview & where to read",  "ImpAI & tasim"),
