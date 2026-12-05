@@ -92,12 +92,15 @@ same-fight A/B lever: the pass keeps gathering and counting while drawing nothin
   viewport is filled with (254). Without `terrown.on` it emits nothing and its `terr:` line says why: our terrain is opaque
   over the whole viewport, so drawing it with no key fill to invert against would hide every
   engine overlay and still look right. Arming `terr.on` after launch does nothing visible —
-  relaunch. Expect `terr: atlas built
-  <w>x<h> for <n> tiles, <p> page(s) of <r> rows` (`<w>` is 8704 — 256 tiles a row, `<h>` at most
+  relaunch. Expect `terr: atlas laid out
+  <w>x<h> for <n> tiles, <p> page(s) of <r> rows, <b> band(s) of 16 rows` (`<w>` is 8704 — 256 tiles a row, `<h>` at most
   8704 for any map, one page — on a device whose 2D image limit is 8704 or more, and 34 × ⌊limit /
   34⌋ wide under it, with a map of more tiles than that square split into pages of ⌊limit / 34⌋
   rows, at most 5 at the floor of 4096; the device draws a page a layer, and `vk: terr: restoring
-  the tile atlas HERE - N tiles over WxH xP` names the pages), `terr: height grid WxH uploaded` (without it Classic++ terrain draws
+  the tile atlas HERE - N tiles over WxH xP` names the pages), then `vk: terr: the base atlas filled -
+  <r> rows in <b> band(s) over <f> frame(s)` (the atlas streams a band a frame and draws nothing until
+  it is whole; the line comes again after a refused pass or a lost device, and not after a
+  resize, which keeps the image), `terr: height grid WxH uploaded` (without it Classic++ terrain draws
   unlit), `terr: tile map WxH copied for level N (serial S, K cells past the atlas)` once a level,
   and `vk: terr: the Vulkan edition is up …`. Under Classic++ `assets=1` it draws the
   restored atlas. Its heartbeat, every 60 frames: `terr: grid=CxR tile0=(x,y) frac=(fx,fy)

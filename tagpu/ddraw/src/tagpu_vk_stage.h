@@ -255,6 +255,14 @@ int  tagpu_vk_stage_copy_banded(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
 int  tagpu_vk_stage_copy_layer(const TAGPU_VKPASS* d, VkCommandBuffer cb,
                                TAGPU_VKSTAGE* st, VkImage img, int layer, int had,
                                const unsigned char* src, int pitch, int w, int h, int bpp);
+/* Rows [y, y + h) of layer `layer` alone, from `src`, the rest of the layer
+   untouched: `had` says whether the layer's contents are to be kept (it is in
+   SHADER_READ_ONLY_OPTIMAL and may be sampled by frames in flight) or the
+   layer was never written (UNDEFINED, nothing to wait for). The terrain's
+   base atlas is filled this way a band at a time (tagpu_terr.h). */
+int  tagpu_vk_stage_copy_rows(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                              TAGPU_VKSTAGE* st, VkImage img, int layer, int had,
+                              const unsigned char* src, int pitch, int y, int w, int h, int bpp);
 int  tagpu_vk_stage_copy_banded_layer(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
                                       VkImage img, int layer, int had, const unsigned char* src,
                                       int pitch, int w, int h, int bpp);

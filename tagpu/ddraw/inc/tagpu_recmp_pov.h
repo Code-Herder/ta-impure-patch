@@ -64,8 +64,8 @@ int tagpu_recmp_pov_select(const RecMpPov* pov, unsigned origin, RecMpSelectStat
 /* THE SAMPLER's rule for a camera/cursor sample `now` taken at source tick `tick`: 1 send it,
    0 skip this tick, -1 an origin outside the roster. Skipped while the actor's last sample is
    fewer than now->every ticks old or equal to `now`, and while `room` -- the transmit queue's
-   free slots (tagpu_recmp_room) -- is below RECMP_POV_ROOM: the contract allows a lost sample
-   and a full queue fails every contribution, and the last sample stays as it was, so the next
+   free slots (tagpu_recmp_room) -- is below RECMP_POV_ROOM: the contract allows a lost sample,
+   while a full queue holds every reliable contribution's producer until a slot frees, and the last sample stays as it was, so the next
    eligible tick sends the change. */
 int tagpu_recmp_pov_due(const RecMpPov* pov, unsigned origin, const RecPov* now, unsigned tick,
                         unsigned room);

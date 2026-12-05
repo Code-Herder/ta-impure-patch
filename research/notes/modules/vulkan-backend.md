@@ -727,9 +727,9 @@ atlas.
 
 **What a refusal logs.** The unit pass names the request that was refused — `vk: unit: the refused
 request: <call> of N KB answered R`, or that it was no buffer's — and the lane logs the address
-space as `VirtualQuery` tells it, at bring-up and at each refusal (`va_map_log`): `vk: VA map
+space as `VirtualQuery` tells it, at bring-up and at each refusal (`tagpu_vk_va_map_log`): `vk: VA map
 <when>: of … MB, free … MB in N block(s), reserved and uncommitted …, committed … private + …
-mapped + … of images`, then the largest free blocks and the largest reserved runs by base. Read
+mapped + … of loaded modules`, then the largest free blocks and the largest reserved runs by base. Read
 the request first: a refusal with free space left is a different fault from one with none. The
 first refusal met in a ten-seat battle was one staging buffer of 1.04 GB, a request no 32-bit
 process grants, not a full address space ([units](units.html), *Vertex streams*). **On Wine the
@@ -953,14 +953,25 @@ map's *DirectDraw recreation and the borderless handoff* establishes the calls a
 **MEASURED**, Wine on isolated Xvfb, 1280×1024 borderless, logical 1024×768, Classic++, Vsync:
 repeated Two Continents shell/game transitions and final Greenhaven entry expose no desktop
 pixels and have no handoff window/surface-child recreation. The initial device comes up once,
-and actual main-menu Exit tears it down. Fullscreen/windowed toggles rebuild the swapchain.
+and actual main-menu Exit tears it down. Fullscreen/windowed toggles rebuild the swapchain on
+Wine; on Windows they do not (below).
 The real Win32 subclass test passes restoration, scoped teardown, join ordering, thread
 ownership, replacement-object/no-renderer cleanup and 256 new lifetime IDs. A deterministic
 test of the production observer/predicate reproduces the old delayed-notification failure and
 passes with the generation marker. Normal and stock-limits builds pass.
 
 **Still open:** brief blank frames (0.117 s at end of loading in the Greenhaven
-capture), live compositor timing and Windows presentation verification. Cold start and failed
+capture), live compositor timing and Windows presentation. **MEASURED 2026-12-03, Windows 10 on
+the AMD R9 200 test card, TA Zero on 6P Wild Hunt, 1024×768 logical, fullscreen 1920×1080:** a
+toggle to windowed (`WM_TOGGLE_FULLSCREEN`), resizes to 1280×800 and 1600×900 and a 30-step drag
+rebuild NO swapchain — the log has one `vk: swapchain:` line for the session, 1920×1080 — and
+the windowed frame is drawn shrunk into the client's top-left with the top bar across its middle;
+the same on the base commit `c7e47077`, so it predates the terrain bands. Minimize and restore
+pause the render thread and resume it (`render thread paused - ready presentation retained`)
+with nothing rebuilt. In each of three runs one window event made `vkAcquireNextImageKHR` return
+`VK_TIMEOUT` (2), which takes the lane down and brings it back up (3.5 s), at a different event
+each run. A desktop capture of a fullscreen game while a console window has the focus reads black
+and is no evidence; `PrintWindow(…, PW_RENDERFULLCONTENT)` reads the game's own frame. Cold start and failed
 or invalidated lanes still initialize a device. No engine/simulation state is written here.
 
 ### The mip chains' reducer (`tagpu_vk_chain.c`, `src/tagpu_chain_comp.h`, `inc/tagpu_chain.h`, `src/tagpu_chain_ref.c`)

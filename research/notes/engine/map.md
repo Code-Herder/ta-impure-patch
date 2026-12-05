@@ -105,8 +105,9 @@ the explosions and the players phase, in this order:
    no cell, tick k examines cell `W × H − k`, and cell `W × H − 1` is never examined. DISASSEMBLED
    (the enumeration and the cursor's start by a scouting pass, 2026-10-06).
 4. **The active list**, every tick. A 3DO record (`+0xFE` bit 0 clear) with a velocity adds it to
-   its position (`0x424230..0x424250`); then on the ground (`0x485140`) it stops there, velocity
-   zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
+   its position (`0x424230..0x424250`); then on the ground (`0x485140`) it stops there: a record
+   whose `+0x0C` is not above `0x485140`'s height `<< 16` (`jg` at `0x424260`) is written to that
+   height (`0x424262`), so one below it is snapped up, and its velocity zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
    otherwise it falls by the gravity `main+0x14263` (`0x424253..0x4242B0`). One without a velocity
    moves to the settled list (`0x4242B8..0x4242C0`). A GAF record, while burning (`+0x2F` bit 0) and
    on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, whose point's two
@@ -187,8 +188,27 @@ The corpse helper `0x486360(unit, level, smoke)` is stdcall, `ret 0xC` (`0x48645
 destructor calls it only when the death record's corpse level, `+0xA`'s low nibble, is nonzero
 (`0x486D55..0x486D6F`). It reads the unit's type `+0x92` (`0x486368`, `0x486404`), the cell
 `+0x76`/`+0x78` (`0x4863BB`, `0x4863B7`), the position `+0x6A` (`0x4863D0`), the turn `+0x64`
-(`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`), and spawns through `0x423C50`
-(`0x4863F9`, `0x486434`). A multiplayer demo recording carries that call as the root `FR_CORPSE`
+(`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`; on the land path the spawn's third argument,
+the position, is `ebp` = unit `+0x6A`, pushed at `0x486431`), and spawns through `0x423C50`
+(`0x4863F9`, `0x486434`). **Its two spawns**: over water (the ground `0x485070` of `+0x6A` at or
+below the sea byte `main+0x1427F`, `0x4863E9`) the call at `0x4863F9`, after which a returned
+record gets the sinking velocity `+0x18 = -0x2CCC`, `+0x1C = 0` unless the unit type's `+0x241`
+has `0x1000000` (`0x486404..0x48641D`), and its third argument is zeroed (`0x486420`), so a sinking
+wreck never smokes; over land the call at `0x486434`, after which nothing is
+written. Both reach `0x486439` (from `0x486402`, `0x486424` and the fall-through), which runs the
+smoke `0x472630` when the third argument is set. The spawn never writes a record's velocity
+`+0x14..+0x1C`, so a land wreck's is whatever the record's last tenant left, zero for a fresh one;
+the feature tick moves a 3DO record (def `+0xFE` bit 0 clear) by its velocity and settles one whose
+velocity is all zero (`0x424214..0x42422A`, `0x4242B8`), so a wreck made in the air over land stays
+there. MEASURED 2026-11-14: stock content makes none — a crashing aircraft dies on the ground, and a
+transport's cargo, a scout given a corpse and self-destructed at height 247, and a flying unit with
+ARMPW's death script made no land-path spawn at all (Impure's counter on `0x486434`); a fight of
+eight ARMPW and a CORLLT on flat ground made two land spawns (an ARMPW's, the tower's), both at or
+below the ground. A ground unit's altitude is the mean of its footprint's corner heights
+(`0x48A763..0x48A797`), a hovercraft's with a wave on it, so on uneven ground a ground wreck can
+stand above `0x485070`'s height, which interpolates corner bytes `+4`, while the tick lands a wreck
+on `0x485140`, the midpoint of the cell's bytes `+5`/`+6` (`0x4851A0..0x4851A8`). Impure's rule `air_wrecks_fall` takes
+`0x486434` ([mod rules](../modules/mod-rules.html)). A multiplayer demo recording carries that call as the root `FR_CORPSE`
 with exactly those fields (`tagpu_recorder.c`, `root_args`), and a playing makes it through
 `0x486360` on a stack record holding them, while the host's own destructor runs with the nibble
 cleared (`tagpu_replay.c`, THE DEATHS ON A MULTIPLAYER LEVEL). DISASSEMBLED. Deaths do not nest: the cargo loop's hit
@@ -486,9 +506,15 @@ and interior cells to the unclipped `0x4C6E70` (called at `0x484370`; its copy i
 `main+0x14223`/`+0x14227` (`[ebp+0x28]`/`[ebp+0x2C]`, written as the cell counts shifted left by
 4 at `0x48388C..0x483898`). It stores the pointer at `0x483969` and copies the TNT's map data in
 (`rep movs` at `0x48397D`/`0x483984`).
-The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`), laid out as
-`{count, pixels = base + 8}` (`0x483B72`, `0x483B80`), its pixels copied in at
-`0x483B9C`/`0x483BA4`. So the stride equals the allocation's width,
+The tile set is `count·0x400 + 8` bytes (`0x483B53..0x483B63`: `shl edx,0xa` at `0x483B57`,
+`add edx,8` at `0x483B5A`, `MEM_Alloc 0x4D83B0` at `0x483B63`), laid out as
+`{count, pixels = base + 8}` (`0x483B72`; `lea edx,[eax+8]` at `0x483B7D`, stored at `0x483B80`),
+its pixels copied in at `0x483B9C`/`0x483BA4`. **The block's pointer is published first**:
+`main+0x14283` is written at `0x483B68`, before the count and the pixel pointer, so a reader on
+another thread that sees the new pointer can see the block's earlier contents in both words —
+which is why the terrain's band cut bounds the count by the block's own size rather than trusting
+it (`tagpu_terr.c` `ensure_atlas`; [cross-thread engine reads](../cross-thread-engine-reads.html)
+§2). So the stride equals the allocation's width,
 and nothing in the pass compares a row with `pxH/32`: it never reads `main+0x14237` at all.
 Those copies are the only writes either block gets: both are immutable until the map free
 `0x483DD0` releases them in the level teardown ([engine/memory](memory.md), the per-map field
@@ -666,6 +692,71 @@ is drawn.
   runs off it from any eye. With `tagpu_zoom.on` the camera's clamp and the command apply hold an
   inverted range at 0, so the pass is never handed the engine's alternating eye; without it, the
   engine's clamp alternates as in stock and the bound draws those draws.
+- **A set of no tiles never reaches the stock body.** The stub draws the window itself whenever
+  the set's count is 0 (`terrain_window_on_map`), so with the spool below the body's five pixel
+  reads (`0x4840E7`, `0x484127`, `0x4841FF`, `0x48423F`, `0x484355`) are unreachable: no branch
+  from outside `0x483FA0..0x4843B6` lands past `0x484057`, and the only ones before it are
+  `0x484048` and `0x484050`, which land on `0x48404E` and on the stub's own site [rel8/rel32 scan
+  of `.text`, DISASSEMBLED 2026-12-03].
+
+### The map file — `LoadTNTFile 0x429660`, and on Vulkan the tiles it no longer hands over [DISASSEMBLED 2026-12-03]
+
+`0x429660(path)`, `stdcall`, `ret 4` at `0x4296F4`; prologue `51 53 55 56 8B 74 24 14` (`push
+ecx; push ebx; push ebp; push esi; mov esi,[esp+0x14]`), 8 position-independent bytes ending on the
+instruction boundary `0x429668`, no branch into `0x429661..0x429667`. **One caller**, `0x483633` in LoadMap `0x483610`, on the LOADER thread;
+no dword in the image is `0x429660`. The path is the string `0x4356C0(1)` returns: slot 1 of a table of `0x100`-byte strings at
+`ecx+0x104` (`0x4356C8`), or NULL when that slot is empty (`0x4356DC..0x4356E0`) [DISASSEMBLED];
+that the slot holds `Maps\<name>.TNT` is MEASURED from the spool's log line (`Maps\6P Wild
+Hunt.TNT`), and what writes it is not mapped. A NULL path fails the open like any other. It opens the file with `0x4BB5B0`
+(a NULL goes to the fatal report `0x4B6290` with the path, `0x429676`), sizes it with
+`0x4BBD00`, takes `MEM_Alloc 0x4D83B0(path, size)` (`0x42969E`, no NULL test), reads it in ten
+sequential reads `0x4BB7C0` of `size/10` and one of the remainder (`0x4296DB..0x4296E2`, skipped
+when the ten reads reached the size, `0x4296D9`), **writing the loading byte
+`main+0x38D70` = 9, 18, …, 90 after each** (`0x4296C5`), closes it with `0x4BB5D0` and returns
+the block. No seek. LoadMap frees the block at `0x483BA6`. The loading byte's other writers are
+LoadMap's 100 (`0x483DB8`) and the in-play entry's bulk zero; its readers are the loading screen
+(`0x498839..0x4988B6`) and the load-progress packet `0x2A` (`0x456DE0`); nothing waits on it.
+
+**What LoadMap reads of the block** (`ebx` = the block, `0x48363A..0x483784`): every section is
+`block + header offset`, and no size is passed with it.
+
+| header | v2 `0x2000` | v1 `0x1020` | used for |
+|---|---|---|---|
+| `+0x00` version | `0x48363A` | same | the dispatch `0x48363C`/`0x48364B`; anything else is reported (`0x48366A`) |
+| `+0x04`/`+0x08` W/H, 16-px cells | `0x483678`/`0x483681` | `0x483701`/`0x483708` | the map's size (`0x48387D..0x483898`) |
+| `+0x0C` mapdata | `0x4836C3` | `0x48374B` | `(pxW/32)·(pxH/32)·2` bytes copied into the tile map (`0x48397D`) |
+| `+0x10` mapattr | `0x4836CC` | `0x483754` | `W·H·4` bytes (v2), `W·H·8` (v1) |
+| `+0x14` tile pixels | `0x4836BA` | `0x483742` | read only by the tile copy (`0x483B8D`) |
+| `+0x18` tile count | `0x4836B3` | `0x48373B` | the set's size (`0x483B53`), its count (`0x483B72`), the copy's length (`0x483B83`) |
+| `+0x1C`/`+0x20` feature names | `0x4836A3`/`0x4836AA` | `0x48372B`/`0x483732` | `count · 0x84`-byte records through `0x421F20` |
+| `+0x24` sea level | `0x483688` | `0x48370F` | a byte |
+| minimap, `+0x28` / `+0x38` | `0x4836F3` | `0x48377F` | `{u32 w, u32 h, w·h pixels}`, read when the flag's bit 0 is set (`0x48389B`) |
+| flags, `+0x2C` / `+0x3C` | `0x4836E5` | `0x483771` | bit 0: the map carries its minimap picture |
+
+The offsets are `+0x0C`, `+0x10`, `+0x14`, `+0x20` and the minimap's; v1's `+0x28`, `+0x2C` and
+`+0x34` are scalars. With the flag set, LoadMap makes the picture `0x4B8DA0(tag, w, h)` (a
+`MEM_Alloc` of `w·h + 0x18` that returns NULL when the allocation does, `0x4B8DC4`), stores it at
+`main+0x1426B` (`0x483900`) and hands it to `0x4B8A80`, whose first read is of it (`0x4B8A8B`):
+a NULL picture faults there. Without the flag `0x483936` stores 0. The only other writer is the
+teardown `0x483DD0` (`0x483E0B`).
+
+**On a Vulkan launch Impure replaces the function** (`tagpu_terrown.c`, *THE TILE SPOOL*; the
+[hook map](../modules/hook-map.html)), when the terrain window bound at `0x484057` is installed
+and the code that reads its block hashes to its retail bytes (FNV-1a of `0x483633..0x483784`,
+`0x483B5A..0x483BA6` and `0x46684F..0x466859`), decided at attach. It reads the file through the same file layer in the same order, but the tile
+range `[+0x14, +0x14 + count·1024)` goes to a paging-file section of ours (`tagpu_tilespool.c`)
+and the block holds the rest of the file, its header rewritten: every offset past the tiles moved
+down by their size and the count `+0x18` set to 0. LoadMap then allocates a set of 8 bytes with
+count 0 and copies nothing; the terrain pass cuts its bands from the spool
+([terrain depth](../terrain-depth.html) §7.1). The replacement takes a map only when each section
+the table lists lies inside the file and outside the tile range and the minimap flag is set;
+anything else goes to the stock function, which reads the file again. **Who reads a set of no
+tiles:** the stock terrain body, never (the bound above); the minimap build `0x466780`, never —
+it reads tiles only when `main+0x1426B` is NULL (`0x46684F..0x466857`), and with the flag set the
+level either has a picture or has faulted at `0x4B8A8B` before the build runs ([ui](ui.html)). MEASURED 2026-12-03 on the reference setup (Wine): 6P Wild Hunt
+65,029 tiles spooled and a 1,212 KB block where stock's was 66,241 KB; Canal Crossing 3,466
+tiles and 1,316 KB. The same on Windows (native, the TA Zero setup): Wild Hunt's 65,029 tiles
+spooled and the atlas filled from the spool.
 
 ### The wreck pool, and a feature paid for and left standing
 

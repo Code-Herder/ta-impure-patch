@@ -39,6 +39,7 @@ int  tagpu_vkw_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t 
 void tagpu_vkw_terr_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
                            uint32_t w, uint32_t h);
 void tagpu_vkw_terr_down(const TAGPU_VKPASS* d);
+void tagpu_vkw_terr_down_keep_atlas(const TAGPU_VKPASS* d);
 int  tagpu_vkw_terr_down_owed(void);
 void tagpu_vkw_terr_down_refused(const TAGPU_VKPASS* d);
 

@@ -160,7 +160,7 @@ as they are, looked up in the same table by every reader:
 
 | atlas | base | built by | alpha |
 |---|---|---|---|
-| terrain | R8, a 2D array of `atlasW × atlasPageH` layers: 34 × `cols` wide, `cols` = min(256, the device's 2D limit / 34), each layer a page of at most ⌊limit / 34⌋ rows of 34, as many layers as ⌈tiles / `cols`⌉ rows need — one layer on a device of 8704 or more (8704 × 680 on Two Continents, 8704 × 8670 on 6P Wild Hunt, at most 8704 × 8704), 5 at most at Vulkan's floor ([terrain-depth](../terrain-depth.html) §7.1) | `tagpu_vk_terr.c`, the tile atlas copied as it is, a page into each layer (`tagpu_vk_stage_copy_layer`); the fragment stage's `taBase` reads index → `uPal`, the base chain index → table form 2 | none: the colour is the table's entry, alpha 255 (a tile has no hole) |
+| terrain | R8, a 2D array of `atlasW × atlasPageH` layers: 34 × `cols` wide, `cols` = min(256, the device's 2D limit / 34), each layer a page of at most ⌊limit / 34⌋ rows of 34, as many layers as ⌈tiles / `cols`⌉ rows need — one layer on a device of 8704 or more (8704 × 680 on Two Continents, 8704 × 8670 on 6P Wild Hunt, at most 8704 × 8704), 5 at most at Vulkan's floor ([terrain-depth](../terrain-depth.html) §7.1) | `tagpu_vk_terr.c`, the tile atlas copied as it is, a band of 16 atlas rows a frame into its pages (`tagpu_vk_stage_copy_rows`); the fragment stage's `taBase` reads index → `uPal`, the base chain index → table form 2 | none: the colour is the table's entry, alpha 255 (a tile has no hole) |
 | features | RGBA8 2048² | `tagpu_vk_feat.c` `base_upload` | 0 at the frame's key, else 255 |
 | effects | RGBA8 2048² | `tagpu_vk_fx.c` `base_upload` | 0 at the key, else the flash level (below) |
 | units | RGBA8 2048² | `tagpu_vk_unit.c` `base_upload` | 0 at the key, else 255 |
@@ -334,7 +334,8 @@ and unit passes, the terrain's base atlas and height grid — goes through it.
   unit atlas's used rows × 2048 × 4, up to 16 MiB. The terrain's was its whole atlas, then
   RGBA8: 2176 × 5338 × 4 = 46 461 952 bytes on Town & Country, plus the height grid, all in one
   mapping. A refused allocation took the pass down for the session. (The terrain's base is R8
-  now, at most 8704 × 8704 = 75.8 MB on one layer, and goes in bands, a layer at a time.)
+  now, at most 8704 × 8704 = 75.8 MB, and is never whole in RAM: it streams in bands of 16 atlas
+  rows, one a frame, each staged here — [terrain-depth](../terrain-depth.html) §7.1.)
 - **Now each slot keeps one `TAGPU_VKSTAGE` of at most `TAGPU_VK_STAGE_CAP`, 2 MiB**, made on a
   frame that uploads and given back on the slot's next frame with nothing to send. 2 MiB is the
   atlases' allowance, 1 024 tiles of RGBA8 (below), and `tagpu_vk_stage.c` asserts that the two

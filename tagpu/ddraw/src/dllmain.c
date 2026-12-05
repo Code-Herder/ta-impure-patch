@@ -210,6 +210,11 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
            lazy rebuild. */
         tagpu_terrown_init();
 
+        /* tagpu: on a Vulkan launch the engine holds no map tile: LoadTNTFile
+           0x429660 replaced, byte-match guarded, only when the terrain window
+           bound 0x484057 that tagpu_apply_patches installs is in. */
+        tagpu_terrown_tiles_init();
+
         /* fogwide: the fog of war's source bits for the whole map
            (tagpu_fogwide.h). No engine patch of its own: it is ticked on the
            game thread, at terrown's fog-overlay call site when that is ours
