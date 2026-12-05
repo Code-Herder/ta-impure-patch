@@ -274,7 +274,7 @@ static void text(char* out, size_t cap, const char* fmt, const char* a, const ch
 
 static const char* mod_name(int m)
 {
-    if (m == FOLDER) return "This folder";
+    if (m == FOLDER) return s_folderName;          /* what the folder holds, as its entry names it (folder_identity) */
     return m >= 0 && m < s_nmod ? s_mod[m].about.name : "";
 }
 
