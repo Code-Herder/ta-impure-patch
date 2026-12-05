@@ -9899,7 +9899,7 @@ static int fix_load_unpaused(void)
    s_rules is recorded, so a replay and a seek play by the rules the game was played by, whatever this machine's catalog
    says now. The sites are always installed and fail closed with the table, so a rule that is off runs the image's own code:
    the stock exe's, or a mod's exe where Impure runs one (Escalation's patches 0x41BD10's clamp and the regen call site). */
-SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair");
+SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair stock-rules-repair");
 
 static MODGAME s_rules;
 SIM_VAR(s_rules, SIM_STATE);

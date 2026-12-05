@@ -405,6 +405,12 @@
    "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "proportional_repair=1"], "files": ["tagpu_rules.on"]},
    "end": 1800
   },
+  "stock-rules-repair": {
+   "load": "rules-repair.json",
+   "content": {"run": ["tools/rules_fixture.py", "{gamedir}", "proportional_repair=1"], "files": ["tagpu_rules.on"]},
+   "end": 1800,
+   "dll": "stock"
+  },
   "c3-veterancy": {
    "load": "c3-veterancy.json",
    "content": {"run": ["tools/datakeys_fixture.py", "{gamedir}/zzkeys.ufo"], "files": ["zzkeys.ufo"]},

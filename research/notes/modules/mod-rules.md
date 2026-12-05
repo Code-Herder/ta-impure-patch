@@ -73,7 +73,8 @@ reverses the cap (at least 1, the ceiling). The rule, `rule_heal`:
   short: `main+0x1435B` is the inclusive last slot), and a maxHP not above 0 heals nothing where
   TADR divides on.
 - **On a puppet** it never runs: every caller sits inside the unit tick's owner-type-1/2 block.
-  `SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair")`.
+  `SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair stock-rules-repair")`: the same game
+  on the raised build and on the stock-limits build, so the replay gate sees the rule run in both.
 
 MEASURED on `scenarios/rules-repair.json` (gamespeed 10; two ARMLLT at 10 % health, maxHP 750,
 BuildTime 4662; an ARMCOM, t = 10, and an ARMCK, t = 2; two ARMFUS for the energy): with the
