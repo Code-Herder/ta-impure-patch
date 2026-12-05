@@ -656,6 +656,11 @@ const char* tagpu_profiles_name(void)
     return names[s_mod];
 }
 
+const char* tagpu_profiles_version(void)
+{
+    return s_version;
+}
+
 static void path_of_id(const char* id, char* path, size_t cap)
 {
     snprintf(path, cap, "profiles/%s.ini", id);     /* s_path's spelling: the running mod is told by comparing them */

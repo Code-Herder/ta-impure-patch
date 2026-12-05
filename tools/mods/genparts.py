@@ -3,8 +3,8 @@
 
     python3 tools/mods/genparts.py
 
-Writes art/wiki/kit/parts/<name>.png and each part's entry in art/wiki/kit/kit.json: the checkbox, the radio, the
-progress bar's track and fill, the three tabs and the four badges of tagpu_modslay.c, and each mod's showcase pictures.
+Writes art/wiki/kit/parts/<name>.png and each part's entry in art/wiki/kit/kit.json: the checkbox, the
+progress bar's track and fill, the three tabs and the three badges of tagpu_modslay.c, and each mod's showcase pictures.
 
 THE SHOWCASE PICTURES are a mod's own art, filed under art/mods/ by the mod's id: logos/<id>.png, banners/<id>.png,
 backdrops/<id>.png, pages/<id>.png and bars/<id>.png become the whole parts logo_<id>, banner_<id>, backdrop_<id>, page_<id>
@@ -31,9 +31,9 @@ MODS_ART = Path(__file__).resolve().parents[2] / "art" / "mods"
 BACKDROP_SHADE = ((0.0, 0.9), (0.45, 0.55), (1.0, 0.1))
 BACKDROP_INK = (3, 9, 13)
 SS = 4              # a drawn shape is drawn this many times over and reduced, for its edge
-BOX = 40            # a checkbox's and a radio's side, in texels: 12 units at the kit's 3.333 texels a unit
+BOX = 40            # a checkbox's side, in texels: 12 units at the kit's 3.333 texels a unit
 SCALE = 3.333
-BADGE_TINT = {"badge_active": (70, 176, 74), "badge_update": (226, 160, 44), "badge_grey": (128, 128, 122),
+BADGE_TINT = {"badge_update": (226, 160, 44), "badge_grey": (128, 128, 122),
               "badge_conflict": (232, 40, 28)}
 FILL_TINT = (118, 214, 96)
 
@@ -83,11 +83,6 @@ def brightest(im):
     return max((p for p in im.getdata() if p[3] > 200), key=lambda p: p[0] + p[1] + p[2])[:3]
 
 
-def face(im, frac):
-    """The colour down the middle of `im` at `frac` of its height."""
-    return im.getpixel((im.width // 2, int(im.height * frac)))[:3]
-
-
 def shape(draw):
     """A BOX x BOX layer drawn by `draw(g, S)` at S times the size, reduced."""
     big = Image.new("RGBA", (BOX * SS, BOX * SS), (0, 0, 0, 0))
@@ -99,25 +94,6 @@ def over(a, b):
     out = a.copy()
     out.alpha_composite(b)
     return out
-
-
-def radio(well, top, bottom):
-    """A sunk disc: a rim shaded from the button's top face down to its bottom bevel, the well inside it."""
-    def rim(y):
-        f = y / (BOX * SS)
-        return tuple(int(top[i] * (1 - f) + bottom[i] * f) for i in range(3)) + (255,)
-    big = Image.new("RGBA", (BOX * SS, BOX * SS), (0, 0, 0, 0))
-    g = ImageDraw.Draw(big)
-    e = 2 * SS
-    n = BOX * SS - 2 * e
-    mask = Image.new("L", big.size, 0)
-    ImageDraw.Draw(mask).ellipse((e, e, e + n, e + n), fill=255)
-    for y in range(big.height):
-        g.line((0, y, big.width, y), fill=rim(y))
-    big.putalpha(mask)
-    w = 6 * SS
-    ImageDraw.Draw(big).ellipse((w, w, big.width - w, big.height - w), fill=well + (255,))
-    return big.resize((BOX, BOX), Image.LANCZOS)
 
 
 def shaded(im):
@@ -144,17 +120,14 @@ def pictures():
 
 def build():
     button, down, row, badge, dot = part("button"), part("button_down"), part("row"), part("badge"), part("i_dot")
-    well, ink, rim_top, rim_bot = face(down, 0.5), brightest(dot), face(button, 0.3), face(button, 0.95)
+    ink = brightest(dot)
     box = nine(down, (6, 6, 4, 6), BOX, BOX)
     tick = shape(lambda g, S: g.line([(10 * S, 21 * S), (17 * S, 29 * S), (31 * S, 11 * S)], fill=ink + (255,), width=5 * S, joint="curve"))
-    disc = radio(well, rim_top, rim_bot)
-    pip = shape(lambda g, S: g.ellipse((13 * S, 13 * S, (BOX - 13) * S, (BOX - 13) * S), fill=ink + (255,)))
     whole = {"kind": "whole", "scale": SCALE}
     TAB, BAR = (5, 16, 5, 16), (3, 8, 3, 8)
     tab = {"kind": "nine", "scale": SCALE, "slice": list(TAB)}
     out = {
         "check_off": (box, whole), "check_on": (over(box, tick), whole),
-        "radio_off": (disc, whole), "radio_on": (over(disc, pip), whole),
         "progress_track": (nine(down, (4, 8, 3, 8), 120, 27), {"kind": "nine", "scale": SCALE, "slice": [4, 8, 3, 8]}),
         "progress_fill": (tinted(nine(button, BAR, 120, 17), FILL_TINT), {"kind": "nine", "scale": SCALE, "slice": list(BAR)}),
         "tab": (nine(row, TAB, 200, 60), tab),

@@ -245,7 +245,7 @@ the lane in that battle; a setup with a lever plays no smoke. `pass-card-full` f
 
 `tacompat.py windows` leaves all of them out: its path has no install.
 
-A row with `memory: 4gb` has the exe's large-address bit set by hand, as Confirm sets it for such a mod and leaves it on afterwards. `laa-<setup>` is retail,
+A row with `memory: 4gb` has the exe's large-address bit set by hand, as Activate sets it for such a mod and leaves it on afterwards. `laa-<setup>` is retail,
 each mod's drop-in and each managed mod with the bit, on Wine only (`tacompat.py windows` leaves them out). A managed mod that fails its row gets `"memory": "bit-off"` in its
 `mods/<id>.json` until it is fixed, which also drops the row. Retail and a drop-in have no such mark: they run with the bit once a mod has set it, so a failure there blocks the release.
 Escalation's managed row is its own: without the bit that mod runs out of memory loading.

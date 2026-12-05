@@ -149,12 +149,12 @@ static void page_json(const TJV* S, MODSPAGE* p)
     p->updates = (int)tj_num(tj_get(S, "updates"), 0);
     p->selected = (int)tj_num(tj_get(S, "selected"), -1);
     p->update_all = (int)tj_num(tj_get(S, "update_all"), 0);
-    STR(p->empty, S, "empty"); STR(p->title, S, "title"); STR(p->meta, S, "meta"); STR(p->summary, S, "summary");
+    STR(p->empty, S, "empty"); STR(p->mutempty, S, "mutempty"); STR(p->title, S, "title"); STR(p->meta, S, "meta"); STR(p->summary, S, "summary");
     /* the mockup's showcase is its catalog entry's `show` with the id, name and version the game adds (mods.js showOf) */
     v = tj_get(S, "show");
     if (v && !tj_is(v, TJ_NULL) && !tagpu_modslay_show(v, tj_str(tj_get(v, "id"), ""), tj_str(tj_get(v, "name"), ""), tj_str(tj_get(v, "version"), ""), &p->show))
         fprintf(stderr, "modslaycheck: the state's showcase does not fit MODSSHOW\n");
-    STR(p->note, S, "note"); STR(p->held, S, "held"); STR(p->confirm, S, "confirm");
+    STR(p->note, S, "note"); STR(p->held, S, "held");
     v = tj_get(S, "scroll");
     for (i = 0; i < MODS_NSCROLL; i++) p->scroll[i] = (float)tj_num(tj_at(v, i), 0);
     v = tj_get(S, "row");
@@ -165,6 +165,8 @@ static void page_json(const TJV* S, MODSPAGE* p)
         r->act = (uint8_t)tj_num(tj_get(e, "act"), 0);
         r->progress = (int16_t)tj_num(tj_get(e, "progress"), -1);
     }
+    p->nmods = (int)tj_num(tj_get(S, "nmods"), p->nrow);
+    if (p->nmods < 0 || p->nmods > p->nrow) p->nmods = p->nrow;
     v = tj_get(S, "opt");
     for (e = v ? v->first : NULL; e && p->nopt < MODS_MAXOPT; e = e->next) {
         MODSOPT* o = &p->opt[p->nopt++];

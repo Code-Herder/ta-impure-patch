@@ -179,14 +179,6 @@
    "kind": "whole",
    "scale": 3.333
   },
-  "radio_off": {
-   "kind": "whole",
-   "scale": 3.333
-  },
-  "radio_on": {
-   "kind": "whole",
-   "scale": 3.333
-  },
   "progress_track": {
    "kind": "nine",
    "scale": 3.333,
@@ -236,17 +228,6 @@
     5,
     16
    ]
-  },
-  "badge_active": {
-   "kind": "nine",
-   "scale": 5.022,
-   "slice": [
-    5.423,
-    52,
-    5.915,
-    52
-   ],
-   "xtile": true
   },
   "badge_update": {
    "kind": "nine",
