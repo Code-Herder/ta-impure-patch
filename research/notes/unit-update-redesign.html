@@ -1,0 +1,492 @@
+<title>Unit Update Redesign</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* Layout idea: a mode switch on top; left the update loop as a unit x step matrix with a playhead,
+     right the memory the playhead touches; below, thread lanes and one card per option. */
+  :root {
+    --paper:#eef1f4; --panel:#ffffff; --ink:#16202b; --muted:#5b6876; --line:#cfd6de;
+    --hot:#c96a00; --pack:#0f7b7b; --miss:#b3362c; --done:#a9b8c8; --soft:#e3e8ee;
+    --display:"IBM Plex Sans Condensed","Arial Narrow",Arial,sans-serif;
+    --body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+    --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+    --paper:#10161d; --panel:#18212b; --ink:#e4eaf0; --muted:#93a1b0; --line:#2b3743;
+    --hot:#ffab3d; --pack:#3fc5bd; --miss:#ff7b6b; --done:#4a5e72; --soft:#212c38;
+    color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper:#10161d; --panel:#18212b; --ink:#e4eaf0; --muted:#93a1b0; --line:#2b3743;
+    --hot:#ffab3d; --pack:#3fc5bd; --miss:#ff7b6b; --done:#4a5e72; --soft:#212c38;
+    color-scheme: dark;
+  }
+*{box-sizing:border-box}
+  html { margin: 0; }
+  body { margin:0;background:var(--paper);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.5 }
+.wrap{max-width:1180px;margin:0 auto;padding:28px 20px 56px;display:flex;flex-direction:column;gap:22px}
+h1,h2,h3{font-family:var(--display);font-weight:600;margin:0;text-wrap:balance;letter-spacing:.01em}
+h1{font-size:34px;line-height:1.1}
+h2{font-size:21px}
+h3{font-size:16px}
+p{margin:0}
+.lede{max-width:68ch;color:var(--muted)}
+.mono{font-family:var(--mono);font-size:12.5px}
+.note{font-size:13px;color:var(--muted)}
+.banner{border-left:3px solid var(--hot);background:var(--panel);padding:10px 14px;font-size:14px;max-width:80ch}
+
+.switch{display:flex;flex-wrap:wrap;gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel);width:fit-content;max-width:100%}
+.switch button{font:500 14px var(--body);color:var(--ink);background:transparent;border:0;border-right:1px solid var(--line);padding:10px 16px;cursor:pointer;text-align:left}
+.switch button:last-child{border-right:0}
+.switch button small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+.switch button[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
+.switch button[aria-pressed="true"] small{color:var(--paper);opacity:.75}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+
+.cols{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.panel > header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 14px}
+.scroll{overflow-x:auto}
+
+/* the matrix */
+table.mx{border-collapse:separate;border-spacing:3px;font-size:12.5px}
+.mx th{font-weight:500;text-align:left;white-space:nowrap;padding:2px 6px 2px 0}
+.mx thead th{font-family:var(--display);font-size:13px;text-align:center;padding:2px 3px;color:var(--muted);min-width:46px}
+.mx thead th.on{color:var(--hot)}
+.mx tbody th .slot{font-family:var(--mono);color:var(--muted);margin-right:6px}
+.mx tbody tr.on th{color:var(--hot)}
+.mx td{width:46px;height:22px;border-radius:4px;border:1.5px solid var(--line);text-align:center;font-size:11px;color:var(--muted);padding:0}
+.mx td.done{background:var(--done);border-color:var(--done)}
+.mx td.cur{background:var(--hot);border-color:var(--hot);box-shadow:0 0 0 3px color-mix(in srgb,var(--hot) 28%,transparent)}
+.mx td.na{border-style:dotted;border-color:transparent}
+.mx td.idle{border-style:dashed}
+.mx td.asleep{border:1.5px dashed var(--pack);color:var(--pack)}
+.mx td.empty{border-color:transparent;background:repeating-linear-gradient(135deg,transparent 0 4px,var(--soft) 4px 8px)}
+.chip{display:inline-block;font-size:11px;border-radius:999px;padding:0 7px;border:1px solid var(--line);color:var(--muted);margin-left:6px;line-height:17px}
+.chip.sleep{border-color:var(--pack);color:var(--pack)}
+.chip.awake{border-color:var(--ink);color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12.5px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:18px;height:12px;border-radius:3px;border:1.5px solid var(--line);display:inline-block}
+.sw.cur{background:var(--hot);border-color:var(--hot)} .sw.done{background:var(--done);border-color:var(--done)}
+.sw.idle{border-style:dashed} .sw.asleep{border:1.5px dashed var(--pack)}
+
+.transport{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.transport button{font:500 13px var(--body);padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--soft);color:var(--ink);cursor:pointer}
+.transport button:hover{border-color:var(--ink)}
+.transport label{font-size:12.5px;color:var(--muted);display:inline-flex;align-items:center;gap:6px}
+.now{font-size:13.5px;min-height:42px;border-top:1px solid var(--line);padding-top:10px}
+.now b{color:var(--hot);font-weight:600}
+.count{font-family:var(--mono);font-size:12.5px;color:var(--muted)}
+
+/* memory */
+.region{display:flex;flex-direction:column;gap:5px}
+.region .cap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;font-size:12.5px}
+.region .cap b{font-weight:600}
+.region .cap span{color:var(--muted)}
+.strip{display:grid;gap:2px}
+.strip i{height:22px;border-radius:3px;border:1px solid var(--line);font:400 10.5px var(--mono);font-style:normal;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.strip i.obj{background:var(--soft);color:var(--ink);border-color:var(--muted)}
+.strip i.pool{border-color:var(--pack);color:var(--pack);background:color-mix(in srgb,var(--pack) 10%,transparent)}
+.strip i.other{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--soft) 3px 6px);border-color:transparent}
+.strip i.hole{border-style:dashed;color:transparent}
+.strip i.hit{background:var(--hot);border-color:var(--hot);color:#111}
+.strip i.zz{border-style:dashed;border-color:var(--pack);color:var(--pack)}
+.bytes{display:grid;grid-template-columns:repeat(64,1fr);gap:1px}
+.bytes i{height:14px;background:var(--soft);border-radius:1px}
+.bytes i.h{background:var(--miss)}
+.bytes i.e{box-shadow:-2px 0 0 var(--panel), -3px 0 0 var(--muted)}
+.bytes.mirror i.h{background:var(--pack)}
+.trace{width:100%;max-width:360px;height:auto;color:var(--muted)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+
+/* lanes */
+.lanes{display:flex;flex-direction:column;gap:6px}
+.lane{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px;align-items:center;font-size:12.5px}
+.lane .bar{display:flex;gap:3px;min-width:0}
+.seg{border-radius:4px;padding:5px 6px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:1px solid var(--line);background:var(--soft);min-width:0}
+.seg.sim{background:var(--done);border-color:var(--done)}
+.seg.frame{background:color-mix(in srgb,var(--miss) 22%,var(--panel));border-color:var(--miss)}
+.seg.moved{background:color-mix(in srgb,var(--pack) 18%,var(--panel));border-color:var(--pack)}
+.seg.gap{background:transparent;border-style:dashed;color:var(--muted)}
+
+/* queue + rng */
+.queue{display:flex;flex-wrap:wrap;gap:6px;min-height:30px;align-items:center}
+.queue .q{font-size:12px;border:1px solid var(--hot);color:var(--ink);border-radius:5px;padding:2px 8px;background:color-mix(in srgb,var(--hot) 14%,transparent)}
+.queue em{font-style:normal;color:var(--muted);font-size:12.5px}
+.rng{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.rng div{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+
+/* option cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px;border-top:3px solid var(--line)}
+.card.inview{border-top-color:var(--pack)}
+.card.break.inview{border-top-color:var(--hot)}
+.card .num{font-family:var(--mono);color:var(--muted);font-size:12px}
+.card ul{margin:0;padding-left:18px;font-size:13.5px;display:flex;flex-direction:column;gap:3px}
+.tag{font-size:11px;border-radius:4px;padding:1px 7px;border:1px solid var(--line);color:var(--muted);width:fit-content}
+.tag.exact{border-color:var(--pack);color:var(--pack)} .tag.breaks{border-color:var(--hot);color:var(--hot)}
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+[hidden]{display:none !important}
+@media (prefers-reduced-motion:no-preference){.mx td,.strip i{transition:background-color .12s,border-color .12s}}
+</style>
+
+<div class="page wrap">
+  <header style="display:flex;flex-direction:column;gap:10px">
+    <h1>Unit Update Redesign</h1>
+    <p class="lede">How the engine updates units each game tick today, and how the loop and its memory would look with the four exact options, then with serial phases added. Press Play to watch the order in which work happens and which memory each step reads.</p>
+    <p class="banner"><b>This is a proposal.</b> Only the unit-tick prefetch is built. The millisecond figures are measurements of today's costs in the 13,500-unit battle; no gain shown here has been measured. The 12-slot example below is an illustration.</p>
+  </header>
+
+  <div class="switch" role="group" aria-label="Which design to show">
+    <button type="button" data-mode="today" aria-pressed="false">Today<small>one unit at a time, whole turn</small></button>
+    <button type="button" data-mode="options-1-4" aria-pressed="true">Options 1–4<small>same results as today</small></button>
+    <button type="button" data-mode="with-phases" aria-pressed="false">+ Option 5<small>serial phases, results change</small></button>
+  </div>
+
+  <div class="cols">
+    <section class="panel" aria-labelledby="h-loop">
+      <header><h2 id="h-loop">The update loop</h2><span class="count" id="count"></span></header>
+      <p class="note" id="loopnote"></p>
+      <div class="scroll"><table class="mx" id="mx" aria-label="Units down, steps across; the highlighted cell is the work being done now"></table></div>
+      <div class="legend">
+        <span><i class="sw cur"></i>running now</span>
+        <span><i class="sw done"></i>done this tick</span>
+        <span><i class="sw"></i>still to run</span>
+        <span><i class="sw idle"></i>nothing due (skipped today too)</span>
+        <span id="lg-asleep"><i class="sw asleep"></i>skipped: unit is asleep</span>
+      </div>
+      <div class="transport">
+        <button type="button" id="play">Pause</button>
+        <button type="button" id="step">Step</button>
+        <button type="button" id="restart">Restart tick</button>
+        <label for="speed">Speed <input type="range" id="speed" min="1" max="10" value="5"></label>
+      </div>
+      <p class="now" id="now"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="h-mem">
+      <header><h2 id="h-mem">The memory it reads</h2><span class="note" id="memnote"></span></header>
+
+      <div class="region" id="r-wake">
+        <div class="cap"><b>Wake list</b><span>one flag per slot: awake or asleep</span></div>
+        <div class="strip" id="s-wake" style="grid-template-columns:repeat(12,1fr)"></div>
+      </div>
+
+      <div class="region">
+        <div class="cap"><b>Unit records</b><span>one array, 280 bytes each, in slot order</span></div>
+        <div class="strip" id="s-rec" style="grid-template-columns:repeat(12,1fr)"></div>
+      </div>
+
+      <div class="region">
+        <div class="cap"><b id="c-mov">Movers</b><span id="c-mov2"></span></div>
+        <div class="strip" id="s-mov"></div>
+      </div>
+
+      <div class="region">
+        <div class="cap"><b id="c-ord">Order objects</b><span id="c-ord2"></span></div>
+        <div class="strip" id="s-ord"></div>
+      </div>
+
+      <div class="region">
+        <div class="cap"><b id="c-ter">Terrain grid</b><span id="c-ter2"></span></div>
+        <div class="bytes" id="s-ter" aria-hidden="true"></div>
+        <p class="note" id="c-ter3"></p>
+      </div>
+
+      <div class="two">
+        <figure style="margin:0">
+          <svg class="trace" id="trace" viewBox="0 0 240 96" role="img" aria-label="Order of mover reads by memory address"></svg>
+          <figcaption class="note" id="tracecap"></figcaption>
+        </figure>
+        <p class="note">Each bar above is one object. A numbered bar belongs to the unit in that slot; hatched bars are unrelated allocations. The field sizes in the terrain row are schematic: the real mirror's layout is still to be designed.</p>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel" id="p-phase" aria-labelledby="h-phase" hidden>
+    <header><h2 id="h-phase">What serial phases add</h2><span class="note">option 5 only</span></header>
+    <div class="region">
+      <div class="cap"><b>Effects queue</b><span>anything that touches another unit or shared state waits here</span></div>
+      <div class="queue" id="queue"></div>
+      <p class="note">Ground claims are settled in the Resolve phase, earlier slot first. Everything else is applied in the Commit phase, in slot order. The result then no longer depends on which unit happened to run first inside a phase.</p>
+    </div>
+    <div class="rng">
+      <div><h3>Random numbers today</h3><p class="mono">next = step(global state)</p><p class="note">One shared stream, drawn from 129 places in the engine. The value a unit gets depends on how many draws every earlier unit made.</p></div>
+      <div><h3>Random numbers with phases</h3><p class="mono">hash(seed, tick, unit, purpose, n)</p><p class="note">No shared state. A draw depends only on who asks and when in game time, so reordering the work cannot change it.</p></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-lanes">
+    <header><h2 id="h-lanes">Where each thread spends a tick</h2><span class="note">option 4 · widths are schematic</span></header>
+    <div class="lanes" id="lanes"></div>
+    <p class="note" id="lanenote"></p>
+  </section>
+
+  <section aria-labelledby="h-opts" style="display:flex;flex-direction:column;gap:12px">
+    <h2 id="h-opts">The options</h2>
+    <div class="cards">
+      <article class="card" data-in="options-1-4 with-phases">
+        <span class="num">Option 1</span><h3>Active sets</h3>
+        <div class="tags"><span class="tag exact">same results</span><span class="tag">needs proof per step</span></div>
+        <ul><li>A unit that is idle and standing still is marked asleep.</li><li>Asleep units skip the order run, the movement pass and the terrain fit.</li><li>A new order, a hit, a push or a due timer wakes the unit.</li><li>Open: how many units are idle in a real battle. Not yet counted.</li></ul>
+      </article>
+      <article class="card" data-in="options-1-4 with-phases">
+        <span class="num">Option 2</span><h3>Slot-ordered pools</h3>
+        <div class="tags"><span class="tag exact">same results</span><span class="tag">one copy of the data</span></div>
+        <ul><li>Movers and order objects are allocated in slot order instead of anywhere on the heap.</li><li>The loop then reads memory front to back.</li><li>Movers are created once per unit: the easy half.</li><li>Order objects are created and freed constantly: the harder half.</li></ul>
+      </article>
+      <article class="card" data-in="options-1-4 with-phases">
+        <span class="num">Option 3</span><h3>Hot-field mirrors</h3>
+        <div class="tags"><span class="tag exact">same results</span><span class="tag">every writer hooked</span></div>
+        <ul><li>A small packed copy of the terrain fields the tick reads: height and blocking.</li><li>The full grid is 9.7 MB on the test map, 13 bytes a cell.</li><li>Every engine write to those fields must also update the copy.</li><li>Needs a checker that compares copy and original every tick in testing.</li></ul>
+      </article>
+      <article class="card" data-in="options-1-4 with-phases">
+        <span class="num">Option 4</span><h3>Per-frame work off the game thread</h3>
+        <div class="tags"><span class="tag exact">not simulation</span><span class="tag">frame rate</span></div>
+        <ul><li>The piece-pose rotation is 45 % of the frame's sweep and runs several times a tick.</li><li>The hover pick costs about 0.9 ms a frame.</li><li>Both move to workers, leaving the game thread to the simulation.</li></ul>
+      </article>
+      <article class="card break" data-in="with-phases">
+        <span class="num">Option 5</span><h3>Serial phases</h3>
+        <div class="tags"><span class="tag breaks">results change</span><span class="tag breaks">all players need it</span></div>
+        <ul><li>All aims, then all scripts, then all orders, then all movement.</li><li>Each phase sweeps one kind of memory, so it stays in cache.</li><li>Needs the stateless random numbers and the effects queue first.</li><li>The recorder and the coarse simulator must follow the new order.</li><li>It is the stepping stone to running phases on several cores.</li></ul>
+      </article>
+    </div>
+    <p class="note">Measured costs these options attack, in milliseconds a tick (battle busy / thinned): order runs 0.47 / 0.59 · movement pass and mover step 0.50 / 0.60 · terrain fit 0.53 / 0.42 · blocked-area scan 0.69 / 0.32 · scripts 3.2 / 3.3. The whole unit tick is about 6 to 10 ms.</p>
+  </section>
+</div>
+
+<script>
+(function(){
+"use strict";
+var UNITS=[
+  {n:"Builder",mob:1,busy:1,script:1},
+  {n:"Solar",mob:0,busy:0,script:0},
+  {n:"Tank, moving",mob:1,busy:1,script:1},
+  null,
+  {n:"Tank, idle",mob:1,busy:0,script:0},
+  {n:"Factory, building",mob:0,busy:1,script:1},
+  {n:"Bot, idle",mob:1,busy:0,script:0},
+  {n:"Bot, moving",mob:1,busy:1,script:1},
+  {n:"Turret",mob:0,busy:0,script:1},
+  {n:"Tank, idle",mob:1,busy:0,script:0},
+  {n:"Builder, working",mob:1,busy:1,script:1},
+  {n:"Bot, idle",mob:1,busy:0,script:0}
+];
+var TURN=[["upkeep","Upkeep"],["aim","Aim"],["script","Scripts"],["timers","Timers"],["orders","Orders"],["move","Move"],["fit","Fit"]];
+var PHASE=[["upkeep","Upkeep"],["aim","Aim"],["script","Scripts"],["orders","Orders"],["intent","Intent"],["resolve","Resolve"],["fit","Fit"],["commit","Commit"]];
+var MODES={
+  "today":{cols:TURN,byPhase:false,active:false,packed:false},
+  "options-1-4":{cols:TURN,byPhase:false,active:true,packed:true},
+  "with-phases":{cols:PHASE,byPhase:true,active:true,packed:true}
+};
+var HEAP=24;
+var MOV_AT={0:17,2:3,4:21,6:9,7:0,9:14,10:6,11:19};
+var ORD_AT={0:5,2:19,5:11,7:2,10:15};
+var EFFECTS=[
+  {u:8,s:"aim",sink:"commit",t:"Turret: fire at target"},
+  {u:5,s:"orders",sink:"commit",t:"Factory: create a unit"},
+  {u:10,s:"orders",sink:"commit",t:"Builder: add build progress"},
+  {u:2,s:"intent",sink:"resolve",t:"Tank 2: claim next cell"},
+  {u:7,s:"intent",sink:"resolve",t:"Bot 7: claim next cell"}
+];
+var WHAT={
+  upkeep:"upkeep: resources and wind",aim:"aiming: picks a target and aims",script:"its script step",
+  timers:"its countdowns and health percentage",orders:"its order run",move:"its movement pass",
+  fit:"the terrain fit under it",intent:"where it wants to move, read from a snapshot",
+  resolve:"who gets each contested cell, earlier slot first",commit:"applying its queued effects, in slot order"
+};
+var R=(function(){var h=document.getElementById('fpx-host');return (h&&h.shadowRoot)?h.shadowRoot:document})();
+var IN_WIKI=R!==document;
+var $=function(id){return R.getElementById(id)};
+var modeKey="options-1-4",mode=MODES[modeKey],seq=[],pos=0,timer=null,playing=false;
+
+function asleep(u){return mode.active && !u.busy}
+function state(ui,key){
+  var u=UNITS[ui]; if(!u) return "empty";
+  if(key==="script") return u.script?"run":"idle";
+  var needsMover=(key==="move"||key==="fit"||key==="intent"||key==="resolve");
+  if(needsMover && !u.mob) return "na";
+  if(asleep(u) && (key==="orders"||needsMover)) return "asleep";
+  if(key==="resolve" && !u.busy) return "na";
+  return "run";
+}
+function buildSeq(){
+  seq=[]; var c=mode.cols,u,s;
+  if(mode.byPhase){for(s=0;s<c.length;s++)for(u=0;u<UNITS.length;u++)if(state(u,c[s][0])==="run")seq.push([u,s]);}
+  else{for(u=0;u<UNITS.length;u++)for(s=0;s<c.length;s++)if(state(u,c[s][0])==="run")seq.push([u,s]);}
+}
+function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+
+function buildTable(){
+  var t=$("mx");t.textContent="";
+  var thead=el("thead"),tr=el("tr");tr.appendChild(el("th",null,""));
+  mode.cols.forEach(function(c,i){var th=el("th",null,c[1]);th.id="ch"+i;th.scope="col";tr.appendChild(th)});
+  thead.appendChild(tr);t.appendChild(thead);
+  var tb=el("tbody");
+  UNITS.forEach(function(u,ui){
+    var r=el("tr");r.id="row"+ui;var th=el("th");th.scope="row";
+    th.appendChild(el("span","slot",String(ui).padStart(2,"0")));
+    th.appendChild(document.createTextNode(u?u.n:"empty slot"));
+    if(u && mode.active) th.appendChild(el("span","chip "+(asleep(u)?"sleep":"awake"),asleep(u)?"asleep":"awake"));
+    r.appendChild(th);
+    mode.cols.forEach(function(c,si){
+      var st=state(ui,c[0]);var td=el("td",st==="run"?"":st);td.id="c"+ui+"_"+si;
+      if(st==="asleep")td.textContent="zz"; if(st==="na")td.textContent="–";
+      r.appendChild(td);
+    });
+    tb.appendChild(r);
+  });
+  t.appendChild(tb);
+}
+function strip(id,n,fill){
+  var s=$(id);s.textContent="";s.style.gridTemplateColumns="repeat("+n+",1fr)";
+  for(var i=0;i<n;i++){var c=fill(i);var e=el("i",c[0],c[1]);if(c[2]!=null)e.dataset.u=c[2];s.appendChild(e)}
+}
+function buildMemory(){
+  $("r-wake").hidden=!mode.active;
+  if(mode.active) strip("s-wake",12,function(i){var u=UNITS[i];if(!u)return["hole","",null];return[asleep(u)?"zz":"obj",asleep(u)?"zz":"on",i]});
+  strip("s-rec",12,function(i){return UNITS[i]?["obj",i,i]:["hole","",null]});
+  if(mode.packed){
+    $("c-mov").textContent="Mover pool";$("c-mov2").textContent="in slot order, next to each other";
+    $("c-ord").textContent="Order pool";$("c-ord2").textContent="in slot order (the harder half)";
+    strip("s-mov",12,function(i){return (i in MOV_AT)?["pool",i,i]:["hole","",null]});
+    strip("s-ord",12,function(i){return (i in ORD_AT)?["pool",i,i]:["hole","",null]});
+  }else{
+    $("c-mov").textContent="Movers";$("c-mov2").textContent="wherever the allocator put them";
+    $("c-ord").textContent="Order objects";$("c-ord2").textContent="wherever the allocator put them";
+    var inv=function(map){var r={};Object.keys(map).forEach(function(k){r[map[k]]=+k});return r};
+    var mi=inv(MOV_AT),oi=inv(ORD_AT);
+    strip("s-mov",HEAP,function(i){return (i in mi)?["obj",mi[i],mi[i]]:["other","",null]});
+    strip("s-ord",HEAP,function(i){return (i in oi)?["obj",oi[i],oi[i]]:["other","",null]});
+  }
+  var b=$("s-ter");b.textContent="";b.className="bytes"+(mode.packed?" mirror":"");
+  var cell=mode.packed?3:13,hot=mode.packed?3:3;
+  for(var i=0;i<64;i++){var k=i%cell;var e=el("i",(k<hot&&(mode.packed||k<3))?"h":"");if(k===0&&i>0)e.className+=" e";b.appendChild(e)}
+  if(mode.packed){
+    $("c-ter").textContent="Terrain mirror";$("c-ter2").textContent="one 64-byte cache line";
+    $("c-ter3").textContent="Only the hot fields, packed. Many more cells fit in each cache line, and far more of the map stays in cache.";
+  }else{
+    $("c-ter").textContent="Terrain grid";$("c-ter2").textContent="one 64-byte cache line";
+    $("c-ter3").textContent="13 bytes a cell, of which the tick reads a few (red). A cache line holds under five cells, and rows are about 16.7 KB apart.";
+  }
+  $("memnote").textContent=mode.packed?"packed and in slot order":"scattered";
+  drawTrace();
+}
+function drawTrace(){
+  var svg=$("trace"),NS="http://www.w3.org/2000/svg";svg.textContent="";
+  var keys=Object.keys(MOV_AT).map(Number).sort(function(a,b){return a-b});
+  if(mode.active) keys=keys.filter(function(k){return UNITS[k].busy});
+  var pts=keys.map(function(k,i){
+    var x=24+i*(200/Math.max(1,keys.length-1));
+    var y=mode.packed?(10+k/11*70):(10+MOV_AT[k]/(HEAP-1)*70);
+    return [x,y];
+  });
+  function mk(n,a){var e=document.createElementNS(NS,n);for(var k in a)e.setAttribute(k,a[k]);svg.appendChild(e);return e}
+  mk("line",{x1:18,y1:6,x2:18,y2:84,stroke:"currentColor","stroke-width":1});
+  mk("line",{x1:18,y1:84,x2:232,y2:84,stroke:"currentColor","stroke-width":1});
+  var tx=mk("text",{x:6,y:48,fill:"currentColor","font-size":9,transform:"rotate(-90 6 48)","text-anchor":"middle"});tx.textContent="address";
+  var t2=mk("text",{x:125,y:94,fill:"currentColor","font-size":9,"text-anchor":"middle"});t2.textContent="order of reads in the tick";
+  var col=mode.packed?"var(--pack)":"var(--miss)";
+  mk("polyline",{points:pts.map(function(p){return p[0].toFixed(1)+","+p[1].toFixed(1)}).join(" "),fill:"none",stroke:col,"stroke-width":2,"stroke-linejoin":"round"});
+  pts.forEach(function(p){mk("circle",{cx:p[0],cy:p[1],r:3,fill:col})});
+  $("tracecap").textContent=mode.packed
+    ?"Mover reads in one tick: each is just past the last one, so the processor fetches ahead on its own."
+    :"Mover reads in one tick: each jumps to an unrelated address, so each one waits on memory.";
+}
+function buildLanes(){
+  var L=$("lanes");L.textContent="";
+  function lane(name,segs){
+    var r=el("div","lane");r.appendChild(el("span",null,name));var b=el("div","bar");
+    segs.forEach(function(s){var e=el("div","seg "+s[1],s[0]);e.style.flex=s[2]+" 1 0";e.title=s[0];b.appendChild(e)});
+    r.appendChild(b);L.appendChild(r);
+  }
+  if(mode.packed){
+    lane("Game thread",[["Simulation tick: fewer units, packed memory","sim",5],["Publish frame","",1.4],["free for more ticks or frames","gap",3.6]]);
+    lane("Workers",[["idle","gap",5],["Pose rotation","moved",2.6],["Hover pick","moved",1],["","gap",1.4]]);
+    lane("Render thread",[["Draw frame","",4],["Draw frame","",4],["","gap",2]]);
+    $("lanenote").textContent="With option 4 the per-frame work leaves the game thread. Which thread takes it, workers or the render thread, is a design choice not yet made.";
+  }else{
+    lane("Game thread",[["Simulation tick","sim",6],["Pose rotation","frame",2.6],["Hover pick","frame",1],["Publish frame","",1.4]]);
+    lane("Workers",[["pathfinder and others","gap",10]]);
+    lane("Render thread",[["Draw frame","",4],["Draw frame","",4],["","gap",2]]);
+    $("lanenote").textContent="Today the game thread also does per-frame work that is not simulation (red): the piece-pose rotation, several times a tick, and the hover pick.";
+  }
+}
+function setHit(id,u){
+  var kids=$(id).children;for(var i=0;i<kids.length;i++)kids[i].classList.toggle("hit",u!=null && kids[i].dataset.u===String(u));
+}
+function render(){
+  var cols=mode.cols,i,u,s,done={};
+  for(i=0;i<pos;i++)done[seq[i][0]+"_"+seq[i][1]]=1;
+  var cur=seq[pos]||null;
+  for(u=0;u<UNITS.length;u++){
+    $("row"+u).classList.toggle("on",!!cur && !mode.byPhase && cur[0]===u);
+    for(s=0;s<cols.length;s++){
+      if(state(u,cols[s][0])!=="run")continue;
+      var td=$("c"+u+"_"+s);td.classList.toggle("done",!!done[u+"_"+s]);
+      td.classList.toggle("cur",!!cur && cur[0]===u && cur[1]===s);
+    }
+  }
+  for(s=0;s<cols.length;s++)$("ch"+s).classList.toggle("on",!!cur && mode.byPhase && cur[1]===s);
+  var key=cur?cols[cur[1]][0]:null,cu=cur?cur[0]:null;
+  setHit("s-rec",cu);
+  if(mode.active)setHit("s-wake",cu);
+  setHit("s-mov",(key==="move"||key==="intent"||key==="resolve")?cu:null);
+  setHit("s-ord",key==="orders"?cu:null);
+  var ter=$("s-ter").children,th=(key==="fit"||key==="resolve");
+  for(i=0;i<ter.length;i++)ter[i].style.outline=(th&&ter[i].classList.contains("h"))?"1.5px solid var(--hot)":"";
+  $("count").textContent="step "+Math.min(pos+1,seq.length)+" of "+seq.length+" in this example";
+  var now=$("now");now.textContent="";
+  if(cur){
+    var b=el("b",null,"Slot "+cu+" ("+UNITS[cu].n+")");now.appendChild(b);
+    var txt=" runs "+WHAT[key]+".";
+    if(key==="orders")txt+=(cu in ORD_AT)?(mode.packed?" Its order object sits in the pool, right after the last one read.":" Its order object is somewhere on the heap, far from the last one read."):" It has no order object: the order list is empty.";
+    if(key==="move"||key==="intent")txt+=mode.packed?" Its mover is the next entry in the pool.":" Its mover is somewhere on the heap, far from the last one read.";
+    if(key==="fit")txt+=mode.packed?" Heights come from the packed mirror.":" Heights come from the full 13-byte cells.";
+    now.appendChild(document.createTextNode(txt));
+  }else now.textContent="Tick complete.";
+  if(mode.byPhase){
+    var q=$("queue");q.textContent="";var n=0;
+    var idx=function(u,k){for(var j=0;j<seq.length;j++)if(seq[j][0]===u&&cols[seq[j][1]][0]===k)return j;return -1};
+    EFFECTS.forEach(function(e){var a=idx(e.u,e.s),z=idx(e.u,e.sink);if(a>=0&&pos>a&&(z<0||pos<=z)){q.appendChild(el("span","q",e.t));n++}});
+    if(!n)q.appendChild(el("em",null,pos>=seq.length-1?"All effects applied.":"Empty. Effects appear here as phases produce them."));
+  }
+}
+function tick(){pos++;if(pos>=seq.length){pos=seq.length;render();stop();timer=setTimeout(function(){pos=0;render();if(playing)start()},1400);return}render()}
+function delay(){return 700-(+$("speed").value)*60}
+function start(){clearTimeout(timer);clearInterval(timer);timer=setInterval(tick,delay())}
+function stop(){clearInterval(timer);clearTimeout(timer)}
+function setPlaying(p){playing=p;$("play").textContent=p?"Pause":"Play";if(p)start();else stop()}
+function setMode(k,keepPlay){
+  if(!MODES[k])k="options-1-4";
+  modeKey=k;mode=MODES[k];pos=0;
+  R.querySelectorAll(".switch button").forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.mode===k))});
+  R.querySelectorAll(".card").forEach(function(c){c.classList.toggle("inview",c.dataset.in.split(" ").indexOf(k)>=0)});
+  $("p-phase").hidden=!mode.byPhase;$("lg-asleep").hidden=!mode.active;
+  $("loopnote").textContent=k==="today"
+    ?"Each live unit runs its whole turn before the next unit starts. Read the grid row by row. Idle units still run orders, movement and terrain fit."
+    :k==="options-1-4"
+    ?"Same order as today, row by row, so results are unchanged. Asleep units skip the expensive steps, if each skip is proven to change nothing."
+    :"Read the grid column by column: every unit does one step, then every unit does the next. Cross-unit effects wait in a queue.";
+  buildSeq();buildTable();buildMemory();buildLanes();render();
+  if(playing)start();
+}
+R.querySelectorAll(".switch button").forEach(function(b){b.addEventListener("click",function(){
+  if(!IN_WIKI){try{location.hash=b.dataset.mode}catch(e){}} setMode(b.dataset.mode)})});
+if(!IN_WIKI)window.addEventListener("hashchange",function(){var h=location.hash.slice(1);if(h&&h!==modeKey)setMode(h)});
+$("play").addEventListener("click",function(){setPlaying(!playing)});
+$("step").addEventListener("click",function(){setPlaying(false);pos=(pos>=seq.length-1)?0:pos+1;render()});
+$("restart").addEventListener("click",function(){pos=0;render();if(playing)start()});
+$("speed").addEventListener("input",function(){if(playing)start()});
+var reduce=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+setMode((!IN_WIKI&&location.hash.slice(1))||"options-1-4");
+pos=Math.min(9,seq.length-1);render();
+setPlaying(!reduce);
+})();
+</script>

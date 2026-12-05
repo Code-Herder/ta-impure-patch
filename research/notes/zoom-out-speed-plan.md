@@ -172,6 +172,8 @@ but the def words change in play, so it is exact only with every writer hooked.
 
 ## After the list
 
+- **The unit update has its own plan**: [the unit update: speed plan](unit-update-speed-plan.md), with
+  the 2026-12-04 call-tree measurement on two machines and the options in order.
 - **The simulation's own spans** (MEASURED 2026-11-23, the sampler, busy / late): in `units`, COB
   (Impure's VM) 3.2 / 3.3 ms a tick, the target search `cand_walk` 0.6 / 0.9, movement and terrain
   (item 6); in `players`, `cand_walk` 2.0 / 1.8 ms, the minimap rebuild 1.2 / 0.2 (a third of it the UI
