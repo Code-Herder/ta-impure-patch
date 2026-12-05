@@ -32,6 +32,7 @@
 #include "tagpu_wikistate.h"
 #include "tagpu_log.h"
 #include "tagpu_settings.h"
+#include "tagpu_profiles.h"
 #include "tagpu_terr.h"       /* TAGPU_GATHER_SPAN_MAX */
 #include "tagpu_recpov.h"     /* REC_POV_ZOOM_MIN: the follow lever's range */
 #include "tagpu_icontype.h"   /* the icons' class table, for the pick */
@@ -909,17 +910,6 @@ float tagpu_zoom_read_lever(const TAGPU_PACKET* pk)
     return z;
 }
 
-void tagpu_zoom_render_gone(void)
-{
-    cut_end();
-    s_liveHeld = 0;
-    s_live = 0;
-    /* the apply goes on running on the last record (render_gdi.c posts none), so
-       without this the scroll step, the minimap box and the pick stay at the last
-       level */
-    tagpu_zoom_frame_end();
-}
-
 void tagpu_zoom_presented(void)
 {
     s_liveHeld = 0;
@@ -932,8 +922,8 @@ void tagpu_zoom_presented(void)
    the game is paused). The gather goes on publishing the view with the lane down, so a published view
    says nothing about the lane: the world stays live, and the ground ours (tagpu_terrown_set_skip),
    from any rebuild's start until a frame reaches the screen. LIVE_HELD_FRAMES bounds it, counted on
-   every frame, for a lane that neither presents nor fails and for a level that ends under the rebuild,
-   and a lane given up on ends it at once: `tagpu_zoom_render_gone`. */
+   every frame, for a lane that neither presents nor fails and for a level that ends under the rebuild;
+   a lane given up on ends the session (render_vk.c). */
 int tagpu_zoom_live_held(void) { return s_liveHeld > 0; }
 
 void tagpu_zoom_lane_retrying(void)
@@ -993,15 +983,15 @@ void tagpu_zoom_reach_held(unsigned* frames, int* maxPx, unsigned* paused, unsig
 static int options_gui_owns_input(void);
 
 /* Message thread: is this wheel message the mega map's? Ctrl picks the one
-   the plain wheel does not do, and `wheel=` in impure.cfg says which that is:
-   `zoom` (the default) zooms on the plain wheel, `megamap` is TADR's binding.
-   Both doors carry the modifier keys in wparam's low word (wndproc.c's
-   hardware message, tagpu_shield.c's injected one). */
+   the plain wheel does not do, and the mod's play options say which that is
+   (tagpu_profiles_wheel: the mod's default, the player's choice where the mod
+   allows one): Ctrl+wheel unless the plain wheel is TADR's binding. Both
+   doors carry the modifier keys in wparam's low word (wndproc.c's hardware
+   message, tagpu_shield.c's injected one). */
 static LONG wheel_is_mega(WPARAM wparam)
 {
-    int legacy = 0, ctrl = (LOWORD(wparam) & MK_CONTROL) != 0;
-    if (!tagpu_settings_get(TS_WHEEL, &legacy)) legacy = 0;
-    return (LONG)((ctrl ^ (legacy == 1)) & 1);
+    int plain = tagpu_profiles_wheel(), ctrl = (LOWORD(wparam) & MK_CONTROL) != 0;
+    return (LONG)((ctrl ^ plain) & 1);
 }
 
 int tagpu_zoom_wheel(UINT msg, WPARAM wparam, LPARAM lparam)
@@ -2116,26 +2106,20 @@ static int icon_hides(const TAGPU_PK_UTYPE* tab, unsigned n, const char* unit,
    pick follows the game thread's applied level and the picture the frame's
    level; the two are equal at rest and differ only while a zoom tween moves --
    a property, not a timing argument: no memory is read across threads. */
-/* WHAT THE PICTURE REFUSES IS NOT THERE TO PICK. HotUnits lists a foreign unit
-   when any of four box points is in sight (0x465AC0, from 0x48BC56), where the
-   gather asks only the anchor's tile, so the list holds units with no icon, or
-   only a radar dot, which is never pickable. These are the gather's own gates
-   (tagpu_native.c): a foreign unit with no source or cloaked, any unit on
-   unexplored ground, a foreign unit out of sight. The source is the one this
-   thread packs for the packet, so it can be one packet ahead of the frame the
-   player saw, which costs at most one click at a fog edge. */
+/* WHAT THE PICTURE REFUSES IS NOT THERE TO PICK. These are the gather's own
+   gates (tagpu_native.c): a foreign unit with no source or cloaked, and one
+   the engine's own draw-list test refuses (tagpu_packet_pub_unit_seen, the
+   TAGPU_PK_U_UNSEEN mark) -- HotUnits' sight question, 0x465AC0 from
+   0x48BC56, so the pick and the picture agree on every unit it asks. A
+   refused unit draws no model, or only a radar dot, which is never pickable. */
 static int icon_refused(const char* ta, const char* unit)
 {
     const int foreign = *(const unsigned char*)(unit + U_OWNER) != *(const unsigned char*)(ta + OFF_WATCHED);
-    const short wx = (short)(*(const int*)(unit + U_X) >> 16);
-    const short wz = (short)(*(const int*)(unit + U_ALT) >> 16);
-    const short wy = (short)(*(const int*)(unit + U_Z) >> 16);
     TAGPU_FOGSRC f;
-    int fog;
     if (!tagpu_fogwide_source(&f)) return foreign;
     if (foreign && (*(const unsigned char*)(unit + U_CLOAKF) & 4)) return 1;
-    fog = tagpu_fog_at(&f, wx, wy - wz / 2);
-    return (fog & 1) || (foreign && (fog & 2));
+    /* the unit pass's TAGPU_PK_U_UNSEEN, from the same call */
+    return !tagpu_packet_pub_unit_seen(ta, unit);
 }
 
 static int icon_circle(const char* ta, const TAGPU_PK_UTYPE* tab, unsigned n,
@@ -2315,6 +2299,137 @@ int __stdcall tagpu_zoom_hit_guard(const char* unit, const int* point)
     return 0;
 }
 
+/* THE RADAR DOT UNDER THE POINTER. Stock hovers and orders on a radar contact
+   only from the minimap: GetUnitAtMouse 0x48CD80 walks HotUnits in the world
+   view, and HotUnits lists a foreign unit only when 0x465AC0 says it is in
+   sight (0x48BC56), so a contact is never there (DISASSEMBLED 0x48CD80..
+   0x48CF2B). This answers in its place when it found no unit: the dot the
+   render thread draws for a contact (tagpu_native.c, "A RADAR DOT";
+   tagpu_icon_push) is asked of the engine's own records with the gather's own
+   gates, in the gather's order --
+     - a live, not excluded unit (the packet's fill) with a model below
+       UNITINFOCount and a radar or sonar bit (+0x110 & 0x300);
+     - drawn by the unit pass (tagpu_native_owns_unit);
+     - refused by the picture (icon_refused, which needs the fog source; with
+       none the gather draws no foreign unit and no dot);
+     - drawn as the art the gather picks, a mod set's NONE picture or the
+       owner's logo frame, and under `radardots=zoomed` only where the icon
+       rule gives it an alpha;
+   then the pointer inside the drawn rect, half its edge / z each side of the
+   anchor 0x48C6A0 projects (icon_circle's). Where dots overlap, the one drawn
+   last wins, as the picture shows it: the larger anchor y, then the later
+   slot (tagpu_icon_emit's order). The answer goes where the hover query's
+   would (0x499283), so the cursor chooser 0x48D220 and the click's 0x48CF30
+   take the contact as the minimap's branch hands it to them -- an attack on
+   the unit -- with no order code of ours.
+   ONLY WHAT A FRAME DREW: the record's icon answer (s_gIcons) gates it as it
+   gates icon_hit, and the level and the source carry the same one-record lag.
+   ONLY ON THE WORLD: bit 1 of the region byte main+0x2CC6, "the pointer is on
+   the world", which 0x498DA0 writes for this record before the hover query
+   runs -- and which vpwide's replacement of it computes from the TRUE
+   viewport, clearing it over the minimap. The viewport RECT alone is not the
+   test: below zoom 1 vpwide widens it over the minimap's click rect, so a
+   minimap point would name a dot elsewhere on screen. The rect stays as a
+   sanity filter on the point.
+   Every record is a stride-aligned slot below the engine's slot count, and the
+   id answered is bounded by that count too: the engine indexes the unit array
+   with it (0x48CF8C, 0x48D229). */
+#define OFF_VIEWRECT     0x37E27       /* RECT L,T,R,B, inclusive: 0x48CDB0's viewport test */
+#define OFF_POINT        0x2C76        /* the dispatched point, x then y (+0x2C7A)  */
+#define OFF_REGION       0x2CC6        /* u8: bit 0 the minimap, bit 1 the world    */
+#define U_STATEW         0x110         /* u32: bit 28 alive, 14 excluded, 8 radar, 9 sonar */
+#define U_INDEXW         0xA8          /* u16: the id the hover query answers      */
+#define RP_ALIVE         0x10000000u
+#define RP_EXCLUDED      0x4000u
+#define RP_CONTACT       0x300u
+static unsigned s_radarHits;
+
+unsigned short tagpu_zoom_radar_pick(void)
+{
+    const char* ta = *(const char* const*)TA_MAINPP;
+    const TAGPU_ICONART* art;
+    const char* beg;
+    const int* rect;
+    TAGPU_ICON_VIEW v;
+    TAGPU_FOGSRC fs;
+    unsigned slots, ndefs, i, best = 0;
+    int scale, dist, fade, always, px, py, artK, dotK, dotS;
+    long long bestY = 0;
+    float z;
+
+    if (!ta_ok(ta) || !s_gIcons || !(*(const unsigned char*)(ta + OFF_REGION) & 2)) return 0;
+    art = tagpu_icontype_art();
+    if (!art) return 0;
+    rect = (const int*)(ta + OFF_VIEWRECT);
+    px = *(const int*)(ta + OFF_POINT);
+    py = *(const int*)(ta + OFF_POINT + 4);
+    if (px < rect[0] || px > rect[2] || py < rect[1] || py > rect[3]) return 0;
+    if (!tagpu_fogwide_source(&fs)) return 0;
+    beg = *(const char* const*)(ta + OFF_UNITBEG);
+    slots = *(const unsigned short*)(ta + OFF_UNITSLOTS);
+    ndefs = *(const unsigned*)(ta + OFF_UDEFCOUNT);
+    if (!model_ptr_ok(beg) || slots < 2 || !ndefs) return 0;
+    if (slots > TAGPU_PK_MAX_UNITS) slots = TAGPU_PK_MAX_UNITS;
+    tagpu_settings_icons(&scale, &dist, &fade);
+    tagpu_icon_view(&v, *(const int*)(ta + OFF_SCREENW), *(const int*)(ta + OFF_SCREENH), scale, dist, fade);
+    always = tagpu_settings_radardots();
+    artK = tagpu_icon_art_k(&v);
+    dotK = tagpu_icon_dot_k(&v);
+    dotS = tagpu_icon_dot_size(&v);
+    z = game_level();
+    if (!(z > 0.0f)) return 0;
+    for (i = 1; i < slots; i++) {
+        const char* u = beg + (size_t)i * UNIT_STRIDE;
+        const unsigned st = *(const unsigned*)(u + U_STATEW);
+        const unsigned m = *(const unsigned short*)(u + U_MODELID);
+        const unsigned owner = *(const unsigned char*)(u + U_OWNER);
+        const TAGPU_ICONRECT* fr;
+        long long ax, ay, dx, dy;
+        double hw, hh;
+        int k, hide;
+        if (!(st & RP_ALIVE) || (st & RP_EXCLUDED) || !(st & RP_CONTACT)) continue;
+        if (!m || m >= ndefs) continue;
+        if (!tagpu_native_owns_unit(u) || !icon_refused(ta, u)) continue;
+        if (art->none >= 0 && art->none < art->nset && art->none < TAGPU_ICONART_SETS) {
+            fr = &art->set[art->none];
+            k = artK;
+        } else {
+            const int lg = tagpu_packet_pub_player_logo(ta, owner);
+            if (lg < 0 || lg >= art->nlogo) continue;
+            fr = &art->logo[lg];
+            k = dotK;
+        }
+        if (!always &&
+            !tagpu_icon_eval(&v, z, dotS, k * (fr->w > fr->h ? fr->w : fr->h), 0u, &hide)) continue;
+        ax = (((long long)*(const int*)(u + U_X) - ((long long)*(const int*)(ta + OFF_EYEX) << 16)) >> 16) + 0x80;
+        ay = (((long long)*(const int*)(u + U_Z) - ((long long)*(const int*)(ta + OFF_EYEY) << 16)) >> 16)
+             - ((long long)(*(const int*)(u + U_ALT) >> 16) >> 1) + 0x20;
+        dx = (long long)px - ax;
+        dy = (long long)py - ay;
+        hw = 0.5 * (double)(k * fr->w) / (double)z;
+        hh = 0.5 * (double)(k * fr->h) / (double)z;
+        if ((double)(dx < 0 ? -dx : dx) > hw || (double)(dy < 0 ? -dy : dy) > hh) continue;
+        if ((!best || ay >= bestY) && *(const unsigned short*)(u + U_INDEXW) < slots) {
+            best = *(const unsigned short*)(u + U_INDEXW);
+            bestY = ay;
+        }
+    }
+    if (best) {
+        static DWORD tick;                   /* game thread only */
+        DWORD now = GetTickCount();
+        s_radarHits++;
+        if (now - tick > 1000) {
+            char b[96];
+            tick = now;
+            _snprintf(b, sizeof b, "zoom: radar pick - %u hover(s) on a dot so far, the last id %u",
+                      s_radarHits, best);
+            b[sizeof b - 1] = 0;
+            zlog(b);
+        }
+    }
+    return (unsigned short)best;
+}
+
 float tagpu_zoom_applied_level(void)
 {
     return s_gLevel;
@@ -2349,8 +2464,9 @@ static unsigned s_appliedSeq;              /* game thread only */
 static int      s_appliedDx, s_appliedDy;
 static unsigned s_epoch;                   /* bumped at every level end (game thread) */
 /* the scenario camera's eye, owed to the next apply (tagpu_zoom_place_eye),
-   and whether the apply runs at all (game thread only) */
-static int      s_placeOn, s_placeX, s_placeY, s_applyLive;
+   whether that apply releases the unit follow (tagpu_zoom_jump_eye), and
+   whether the apply runs at all (game thread only) */
+static int      s_placeOn, s_placeX, s_placeY, s_placeRelease, s_applyLive;
 
 /* ---- the replay's Follow and Jump, the game thread's half -------------------
 
@@ -2540,6 +2656,8 @@ void tagpu_zoom_apply(char* ta, const TAGPU_CMD* c, int terr)
        (tagpu_zoom_place_eye). */
     if (s_placeOn) {
         s_placeOn = 0;
+        if (s_placeRelease) release_follow(ta, "a jump");
+        s_placeRelease = 0;
         eye[0] = s_placeX; eye[1] = s_placeY;
         scr[0] = s_placeX; scr[1] = s_placeY;
         moved = applied = 1;
@@ -2657,6 +2775,7 @@ void tagpu_zoom_level_end(char* ta)
     s_gFolCap = 0.0f;
     s_gFolLast = 0;
     s_placeOn = 0;                        /* a placement is the old level's */
+    s_placeRelease = 0;
     s_applyLive = 0;
     if (s_fol.epoch) follow_end(TAGPU_FOLLOW_LEVEL);
     /* THE GROUND GOES BACK TO THE ENGINE HERE (the publisher latches it down
@@ -2709,6 +2828,14 @@ int tagpu_zoom_place_eye(char* ta, int x, int y, int* outX, int* outY)
     }
     if (outX) *outX = x;
     if (outY) *outY = y;
+    return 1;
+}
+
+int tagpu_zoom_jump_eye(char* ta, int x, int y)
+{
+    if (!tagpu_zoom_place_eye(ta, x, y, NULL, NULL)) return 0;
+    if (s_applyLive) s_placeRelease = 1;
+    else release_follow(ta, "a jump");
     return 1;
 }
 

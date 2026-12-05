@@ -7,7 +7,7 @@
        game's), from the Kth, and plays and measures only the sidebars those passes draw: the N shards together check
        what one run does. Each shard builds its C side in a temporary folder of its own.
 
-   For every demo of every entry, at tick 0, every 30th tick and its last, stage.js draws sim.js's view into a recording
+   For every demo of every entry, at tick 0, every 30th tick and its last, stage.js draws the host's view into a recording
    context, and a native build of tagpu_wikistage.c (tagpu/ddraw/tests/wikistagetest.c, over tagpu_wikisim.c's view
    copied by tagpu_wikistage_copy) builds the same view's ops; both on the same stage, at three sizes: the mockup's
    stage at 1920 x 1080 and at 1024 x 768 (MEASURED 2026-10-25 in the mockup, the canvas's size and its corner in the
@@ -75,8 +75,8 @@
    presentation and sidebar phase follow the game's tick.
 
    THE UNITS' SCRIPTS. With a gfx pack built (tools/wiki/gfx.py, gitignored: read from the game), the demos play once
-   more with the fixture's sidebar at the first size and the units' scripts -- sim.js through serve.py's host
-   (cobhost.mjs), the C side from the same files (tests/wikicobfile.h) -- so the scripted poses and the nano spray's
+   more with the fixture's sidebar at the first size and the units' scripts -- the host reading them from the packs
+   (tests/wikicobfile.h), the C side from the same files -- so the scripted poses and the nano spray's
    dots are drawn and paired; without a pack that lane is left out, and the line says so. */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -84,10 +84,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
-import { cobHost, scripts } from './cobhost.mjs';
+import { scripts } from './gfxpacks.mjs';
+import { TASIM_SRCS } from './tasimsrcs.mjs';
 
 const require = createRequire(import.meta.url);
-const WikiSim = require('./mockup/sim.js');
+const WikiSim = require('./mockup/simhost.js');
 const WikiStage = require('./mockup/stage.js');
 const WikiFrame = require('./mockup/frame.js');
 const WikiReplay = require('./mockup/replay.js');
@@ -100,7 +101,7 @@ if (!(SHARDS >= 1 && SHARD >= 1 && SHARD <= SHARDS)) {
   console.error(`stagecheck: --shard ${SHARD_ARG} is not K/N with 1 <= K <= N`);
   process.exit(2);
 }
-const SRCS = ['src/tagpu_wikistage.c', 'src/tagpu_wikisim.c', 'src/tagpu_wikidata.c', 'src/tagpu_json.c', 'src/tagpu_pak.c',
+const SRCS = ['src/tagpu_wikistage.c', 'src/tagpu_wikisim.c', ...TASIM_SRCS, 'src/tagpu_wikidata.c', 'src/tagpu_json.c', 'src/tagpu_pak.c',
   'src/tagpu_placegeo.c', 'src/tagpu_sweepgeo.c', 'src/tagpu_hudtext.c',
   'src/tagpu_wikicob.c', 'src/tagpu_cobvm.c', 'src/tagpu_cob_safe.c', 'src/tagpu_wikiframe.c', 'src/tagpu_wikireplay.c',
   'src/tagpu_hudlay.c'];
@@ -115,7 +116,6 @@ const SIZES = [
 const GFX = path.join(ROOT, 'tools/wiki/mockup/gfx');
 const PACKS = fs.existsSync(GFX) ? fs.readdirSync(GFX).sort().map(d => path.join(GFX, d)).filter(d => fs.existsSync(path.join(d, 'scene.json'))) : [];
 const SCRIPTS = scripts(PACKS);
-let host = null;
 
 class CannotRun extends Error {}
 function run(cmd, args, opts = {}) {
@@ -152,6 +152,16 @@ function colour(s) {
     return (((Math.round(v[0]) << 24) | (Math.round(v[1]) << 16) | (Math.round(v[2]) << 8) | a) >>> 0);
   }
   throw new Error(`a colour the check does not read: ${s}`);
+}
+
+/* FNV-1a over `n` cells' red, green, blue and fog bytes, cell(i) giving [rgb, fog]: wikistagetest.c's "cells" */
+function cellsHash(n, cell) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < n; i++) {
+    const [rgb, f] = cell(i);
+    for (const b of [(rgb >>> 16) & 255, (rgb >>> 8) & 255, rgb & 255, f]) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  }
+  return h;
 }
 
 /* ---- the recording context ---- */
@@ -233,6 +243,13 @@ function recorder(em, asked, W, H) {
       out.push({ k: 'text', x, y, align: { left: 0, start: 0, center: 1, right: 2, end: 2 }[g.textAlign], size: f.size,
         face: `${f.family} ${f.weight}`, c: colour(g.fillStyle), t: String(t) });
     },
+    // stage.js cells: the map's cells, one layer, and a hash of every cell's shade and fog (cellsHash)
+    cells(layer, x0, y0, x1, y1, c0, r0, c1, r1, n, texel) {
+      out.push({ k: 'cells', layer, x0, y0, x1, y1, c0, r0, n: c1 - c0, m: r1 - r0, t: cellsHash(n, i => {
+        const [sh, f] = texel(i);
+        return [colour(sh) >>> 8, f === 2 || f === 'black' ? 2 : f ? 1 : 0];
+      }) });
+    },
     drawImage(img, ...a) {
       if (a.length === 4) { const [x, y, w, h] = a; out.push({ k: 'icon', name: img.name, x, y, w, h }); return; }
       // a cell of the cursors' sheet, or the sidebar's composed column, drawn whole, unsmoothed
@@ -278,7 +295,7 @@ function recorder(em, asked, W, H) {
 }
 
 /* ---- the ops read back as the same shapes, in the canvas's device pixels ---- */
-const HOP = { PART: 0, SOLID: 1, DOT: 2, TEXT: 3, LINE: 5, SIDE: 7, BAR: 8, TRI: 9 }, RING = 4, SPRITE = 128;
+const HOP = { PART: 0, SOLID: 1, DOT: 2, TEXT: 3, LINE: 5, SIDE: 7, BAR: 8, TRI: 9, CELLS: 13 }, RING = 4, SPRITE = 128;
 function shapes(fr, sz, face, part, icons, cell, kit) {
   const u = sz.u, X = v => v * u - fr.x0, Y = v => v * u - fr.y0, out = [];
   // each shape's group and the group's opacity, as the recording gives them
@@ -305,6 +322,10 @@ function shapes(fr, sz, face, part, icons, cell, kit) {
     else if (kind === HOP.SIDE && !flags)
       // HOP_SIDE: the composed column's top-left size x shade texels into the op's box
       out.push({ k: 'side', sx: 0, sy: 0, sw: size, sh: shade, x: X(x), y: Y(y), w: w * u, h: h * u });
+    else if (kind === HOP.CELLS && !flags)
+      // HOP_CELLS: `size` x `shade` cells from cell part % 128, part / 128 over the op's box; the image's hash the frame's
+      out.push({ k: 'cells', layer: centre, x0: X(x), y0: Y(y), x1: X(x) + w * u, y1: Y(y) + h * u, c0: pi % 128,
+        r0: Math.floor(pi / 128), n: size, m: shade, t: fr.cells });
     else if (kind === HOP.BAR && !flags)
       // HOP_BAR: the bars' picture's rows 32 part.., its top-left size x 32 texels into the op's box
       out.push({ k: 'bar', sx: 0, sy: 32 * pi, sw: size, sh: 32, x: X(x), y: Y(y), w: w * u, h: h * u });
@@ -391,7 +412,7 @@ try {
     return f;
   };
 
-  /* ---- sim.js's frames, at the C side's ticks, for each sidebar: the fixture's, the tall fixture's, none ---- */
+  /* ---- the host's frames, at the C side's ticks, for each sidebar: the fixture's, the tall fixture's, none ---- */
   const tree = JSON.parse(fs.readFileSync(path.join(ROOT, 'art/wiki/tree.json'), 'utf8'));
   const leaves = n => n.entry ? [n.entry] : (n.children || []).flatMap(leaves);
   const ids = [...new Set(tree.tree.flatMap(leaves))];
@@ -416,7 +437,8 @@ try {
     sb.frames = [];
     entries.forEach((entry, i) => {
       for (const demo of entry.demos) {
-        const ctx = sb.cob ? { side: 0, casting: null, iface: 1, cob: (host ??= cobHost()).forPacks(PACKS) } : undefined;
+        // the scripts and none of the sounds, as the C side's cob.json gives them
+        const ctx = sb.cob ? { side: 0, casting: null, iface: 1, packs: PACKS.map(d => path.relative(ROOT, d)), sounds: false } : undefined;
         // a game entry's demo plays its game, the simulation its stage shows (replay.js plays it on demand)
         const sim = entry.frame === 'game' ? WikiSim.game(entry, demo, sb.layout, ctx) : WikiSim.play(entry, demo, sb.layout, ctx);
         for (;;) {
@@ -441,7 +463,7 @@ try {
   }
   /* A PLAYERS ENTRY'S DEMO through the replay layer (the header's THE PLAYERS FRAMES; wikistagetest.c players) */
   function playersFrames(sb, id, entry, demo) {
-    const R = WikiReplay.play(entry, demo, sb.layout, { side: 0, casting: null, iface: 1, cob: null, snd: null, rival: null });
+    const R = WikiReplay.play(entry, demo, sb.layout, { side: 0, casting: null, iface: 1, rival: null });
     for (;;) {
       const rv = R.view();
       if ((R.tick % 30 === 0 || rv.done) && rv.game.target < 0 && R.game) {
@@ -615,6 +637,5 @@ try {
   code = 2;
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
-  if (host) host.close();
 }
 process.exit(code);

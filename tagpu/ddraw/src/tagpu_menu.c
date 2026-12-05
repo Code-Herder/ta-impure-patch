@@ -68,6 +68,7 @@
 #include "tagpu_hud.h"
 #include "tagpu_vk.h"
 #include "tagpu_settings.h"
+#include "tagpu_board.h"
 #include "tagpu_profiles.h"
 #include "tagpu_resource.h"
 #include "tagpu_opt.h"
@@ -78,6 +79,8 @@
 #include "tagpu_hudart.h"
 #include "tagpu_wiki.h"
 #include "tagpu_wikistate.h"
+#include "tagpu_sharetick.h"
+#include "tagpu_topbar.h"
 
 /* the engine's Visuals options: the section "owned by the store" below */
 static void eng_push(int what);
@@ -196,35 +199,53 @@ static const unsigned char DRAW_STOLEN[6] = { 0x81, 0xEC, 0x14, 0x02, 0x00, 0x00
    then the engine's surface and `tacli shot` do not show it. */
 static const unsigned char POST_STOLEN[6] = { 0x8B, 0x15, 0xE8, 0x1D, 0x51, 0x00 };
 
-/* ---- the geometry, from tools/guipanel.py (the source of truth) ---------- */
-#define PANEL_W   304
-/* The runtime ground and its frame header share these dimensions. */
-#define PANEL_H   438
+/* ---- the geometry ------------------------------------------------------- */
+/* TWO COLUMNS of COL_W, side by side, the rows filling the left one first
+   (row_pos): the label and control offsets below are a column's own. The
+   runtime ground and its frame header share PANEL_W and PANEL_H (below the
+   rows: the height follows the left column's count).
+
+   THE PANEL NEVER REACHES THE SIDE BAR, and that is what sizes a column. The
+   strip of the side bar between the minimap and the ORDERS buttons belongs to
+   no GUI window: the engine draws it once a level and never again, so a panel
+   over it leaves its pixels there after it closes -- MEASURED 2026-11-09 at
+   640x480 with 304-px columns: two labels stayed through the close, a select
+   and a deselect. Both columns and the trigger's margin therefore fit the
+   smallest screen's width beside the side bar (menu_panel_clears_side). */
+#define COL_W     248
+#define PANEL_W   (2 * COL_W)
+#define SIDE_W    128                   /* the side bar's width at 640x480     */
 #define MARGIN     16                   /* the panel and the trigger share it  */
 #define BAR_H      32                   /* the top bar: rows 0..31             */
 #define ROW_Y0     34
-#define ROW_PITCH  28
-#define ROW_H      20
-#define CTL_X     166
-#define CTL_W     120
-#define LBL_X      14
-#define LBL_W     144
+/* 24: a row's recess is ROW_H + 2 * PAD = 22 px, so 2 px of face between two
+   recesses, and fifteen rows a column fit a 640x480 screen (PANEL_H) */
+#define ROW_PITCH  24
+#define ROW_H      18
+#define CTL_X     128
+#define CTL_W     108
+#define LBL_X      12
+#define LBL_W     112                   /* the longest label, ~100 px          */
 #define TITLE_Y     9                   /* the caption, above the rule at 30   */
-#define TITLE_W   276
+#define TITLE_W   (PANEL_W - 2 * LBL_X)
 #define TRIG       28                   /* 2 px of bar above and below         */
 
 /* ---- the rows ------------------------------------------------------------ */
 /* Every row is live. There is no row that switches the mouse-wheel zoom
    itself: tagpu_zoom_init() installs byte patches once at attach, so such a
    row would light green and change no pixel until the next launch. The mega
-   map wheel row is live: tagpu_zoom.c reads the store at every notch. The
+   map wheel row is live: tagpu_zoom.c reads the binding at every notch. The
    menu keeps the invariant that NO ROW NEEDS A RESTART (renderers.md 2.10), and
    the FPS counter honours it: tagpu_fps.c polls its trigger on the render
    thread and tagpu_vk_fps.c builds its pipeline on first use. Vsync does too:
    the render thread reads the store every frame and the lane rebuilds its
    swapchain when the answer changes (render_vk.c). */
 enum { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, R_FPS, R_VSYNC, R_EDGE, R_RESOURCE, R_QUICK,
-       R_WHEEL, R_MEGAZOOM, R_COUNT };
+       R_FORMATION, R_WHEEL, R_MEGAZOOM, R_RADARDOTS, R_MARKLIFE, R_DRAWKEY,
+       R_RANGES, R_RSHIFT, R_RCURSOR, R_RSVIEW, R_RSENSOR, R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC, R_COUNT };
+
+/* the rows a column holds: the left one takes the odd row */
+#define COL_ROWS  ((R_COUNT + 1) / 2)
 
 typedef struct {
     const char* name;                   /* the gadget name in the .GUI         */
@@ -253,13 +274,53 @@ static const Row s_row[R_COUNT] = {
     { "EDGE",    "Map edge",          "Black|Mirror",             2 },
     { "RESOURCE", "Resource snapping", "Off|1|2|3|4|5|6|7|8",      9 },
     { "QUICKBUILD", "Quick mex/geo",    "Off|On",                   2 },
+    /* the drag that lays the selection out along a line (tagpu_formation.c,
+       read at each press). The in-game panel's alone, as Mega map zoom in is. */
+    { "FORMATION", "Formation move",    "Off|On",                   2 },
     /* which wheel engages the mega map; the other one zooms (tagpu_zoom.c,
-       wheel_is_mega). The second stage is TADR's binding. */
+       wheel_is_mega). The second stage is TADR's binding. A play option of
+       the mod's, held per mod in profiles\<id>.ini as Quick Build is. */
     { "MEGAWHEEL", "Mega map wheel",    "Ctrl+wheel|Wheel",         2 },
     /* where leaving it lands (tagpu_zoom.c, NOTCH.tadr). The in-game panel's
        alone: the front-end screen has no slot left (vis_shown). */
     { "MEGAZOOM", "Mega map zoom in",   "Zoom to mouse|TADR default", 2 },
+    /* a radar contact's dot in the world view at every level, or only where the
+       icons come in (tagpu_icon.c, read every frame). The in-game panel's
+       alone, as Mega map zoom in is. */
+    { "RADARDOTS", "Radar dots",        "Zoomed out|Always",        2 },
+    /* how long the drawing board's lines and markers stay (tagpu_board.c, read every frame). The
+       in-game panel's alone, as Mega map zoom in is. */
+    { "MARKLIFE",  "Board marks",       "Fade 60 s|Until erased",   2 },
+    /* the drawing board's key: a plain button whose caption is the key's name, rewritten on the
+       open panel (drawkey_tick); a click arms the board's binding (tagpu_board_bind), and the next
+       key pressed is the key. The in-game panel's alone, as Mega map zoom in is. */
+    { "DRAWKEY",   "Draw key",          "",                         0 },
+    /* the weapon range rings (tagpu_rangeown.c, which reads the store every
+       frame): on, the attack rings only under Shift, the rings of the unit
+       under the cursor -- BAR's gui_attackrange_gl4 options --, the own and
+       allied radar, sonar and jammer coverage (BAR's sensor range widgets),
+       the coverage of a building being placed (BAR's sensor preview
+       widgets), and per defense class the sides whose rings show, BAR's
+       gui_defenseRange. The two sensor rows are the rings' neighbours and not
+       their options. The in-game panel's alone, as Mega map zoom in is. */
+    { "RANGES",    "Range rings",       "Off|On",                   2 },
+    { "RSHIFT",    "Attack rings",      "Always|Shift held",        2 },
+    { "RCURSOR",   "Cursor range",      "Off|On",                   2 },
+    { "RSVIEW",    "Sensor ranges",     "Off|On",                   2 },
+    { "RSENSOR",   "Sensor preview",    "Off|On",                   2 },
+    { "RGROUND",   "Ground defense",    "None|Enemy|Allied|Both",   4 },
+    { "RAIR",      "Air defense",       "None|Enemy|Allied|Both",   4 },
+    { "RNUKE",     "Nuke defense",      "None|Enemy|Allied|Both",   4 },
+    { "RCANNON",   "Cannon defense",    "None|Enemy|Allied|Both",   4 },
+    { "RLRPC",     "LRPC defense",      "None|Enemy|Allied|Both",   4 },
 };
+
+/* A class row's stage is its class's two bits of the store's masks: 1 the
+   enemies' (`rangeenemy`), 2 the allies' (`rangeally`). */
+static const unsigned RCLASS_BIT[5] = {
+    TS_RC_GROUND, TS_RC_AIR, TS_RC_NUKE, TS_RC_CANNON, TS_RC_LRPC
+};
+#define R_IS_CLASS(r) ((r) >= R_RGROUND && (r) <= R_RLRPC)
 
 /* Renderer stages. Custom is DERIVED, never clicked into: clicking the row
    alternates Classic and Classic++, and touching any row below makes it read
@@ -332,6 +393,8 @@ static const int SHADOWQ_VAL[4] = { 512, 1024, 2048, 4096 };
 #define CPP_OFF    "tagpu_classicpp.off"
 #define EDGE_ON    "tagpu_mirror.on"
 #define EDGE_OFF   "tagpu_mirror.off"
+#define FORM_ON    "tagpu_formation.on"
+#define FORM_OFF   "tagpu_formation.off"
 #define POLL_MS    250
 
 /* The trigger's ink walks the SAME ramp, re-hung around a lighter ground than
@@ -349,7 +412,7 @@ static const unsigned char TRIG_INK[TS_COUNT][3] = {
 /* Bumped whenever the generated .GUI changes, so a stale archive beside a new
    DLL is impossible: the archive is rewritten every launch anyway, and this is
    what says so in the log. */
-#define UFO_STAMP  "G21e-1"
+#define UFO_STAMP  "sensors-1"
 
 static int    s_installed;
 static int    s_nrows = R_COUNT;
@@ -392,8 +455,26 @@ static int exists(const char* p)
 #define IX_KEY            0     /* the frame's transparency index -- never drawn */
 
 #define DIV_TOP    30
-#define DIV_BOT   398           /* under the last row: 370 + 20 + 8 */
+#define DIV_BOT   (ROW_Y0 + ROW_PITCH * (COL_ROWS - 1) + ROW_H + 8)  /* under the last row */
 #define PAD         2
+/* The floor: the Resource profile caption at DIV_BOT + 8, 24 tall, and the
+   bottom bolts at PANEL_H - 10. */
+#define PANEL_H   (DIV_BOT + 40)
+/* THE PANEL FITS THE SMALLEST SCREEN BY CONSTRUCTION. It hangs from engine
+   row BAR_H (panel_rect) and the in-game screen is never smaller than
+   640x480, so a row that would push its floor past row 480 fails the build
+   here instead of hanging off that screen. Fifteen rows a column end at 468.
+   The width likewise: both columns and the sprocket's margin within the
+   640-px screen beside its side bar (the geometry's comment says why). */
+typedef char menu_panel_fits_480[(BAR_H + PANEL_H <= 480) ? 1 : -1];
+typedef char menu_panel_clears_side[(SIDE_W + PANEL_W + MARGIN <= 640) ? 1 : -1];
+
+/* where row i sits on the panel: its column's left edge, and its top */
+static void row_pos(int i, int* x0, int* y)
+{
+    *x0 = (i / COL_ROWS) * COL_W;
+    *y = ROW_Y0 + ROW_PITCH * (i % COL_ROWS);
+}
 
 /* THE FRAMES ARE NOT ALL ONE SIZE, so the pixel helpers carry their
    surface rather than reading PANEL_W. The front-end screen's recesses are
@@ -491,8 +572,9 @@ static void draw_panel(unsigned char* f, int rows)
     divider(&s, DIV_BOT);
 
     for (i = 0; i < rows; i++) {
-        y = ROW_Y0 + ROW_PITCH * i;
-        recess(&s, CTL_X - PAD, y - PAD, CTL_W + 2 * PAD, ROW_H + 2 * PAD);
+        int x0;
+        row_pos(i, &x0, &y);
+        recess(&s, x0 + CTL_X - PAD, y - PAD, CTL_W + 2 * PAD, ROW_H + 2 * PAD);
     }
 }
 
@@ -674,8 +756,9 @@ static int compose_ground_once(int rows)
     {
         Surf s; s.p = s_ground; s.w = PANEL_W; s.h = PANEL_H;
         for (i = 0; i < rows; i++) {
-            int y = ROW_Y0 + ROW_PITCH * i;
-            recess(&s, CTL_X - PAD, y - PAD, CTL_W + 2 * PAD, ROW_H + 2 * PAD);
+            int x0, y;
+            row_pos(i, &x0, &y);
+            recess(&s, x0 + CTL_X - PAD, y - PAD, CTL_W + 2 * PAD, ROW_H + 2 * PAD);
         }
     }
     s_groundOk = 1;
@@ -934,8 +1017,37 @@ static int common(char* b, int cap, int at, int id, int assoc, const char* name,
     return at;
 }
 
+/* THE DRAW KEY'S CAPTION: "Press a key" while the board's binding waits, else the key's name as
+   the keyboard layout gives it, or its number; in the engine font's printable glyphs, without the
+   .GUI's separators `;` and `|`, and at most 13 characters: the button's plate is drawn 120 px
+   wide whatever its width (gui-gadgets.md), and about 13 characters fit it. */
+static void drawkey_caption(char* out, int cap)
+{
+    unsigned vk = (unsigned)tagpu_settings_drawkey();
+    UINT scan = MapVirtualKeyA(vk, 0 /* MAPVK_VK_TO_VSC */);
+    LONG lp = (LONG)(scan << 16);
+    char name[64];
+    int n = 0, i;
+    if (tagpu_board_binding()) { lstrcpynA(out, "Press a key", cap); return; }
+    /* the navigation keys that share a scan code with the keypad's are the extended ones */
+    switch (vk) {
+    case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT:
+    case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN: case VK_DIVIDE: case VK_NUMLOCK:
+        lp |= 1L << 24;
+        break;
+    }
+    if (scan) n = GetKeyNameTextA(lp, name, sizeof name);
+    if (n <= 0) _snprintf(name, sizeof name, "Key 0x%02X", vk);
+    name[sizeof name - 1] = 0;
+    for (i = 0; name[i] && i < 13 && i < cap - 1; i++)
+        out[i] = name[i] < 0x20 || name[i] > 0x7E || name[i] == ';' || name[i] == '|' ? '?' : name[i];
+    out[i] = 0;
+}
+
 static int build_gui(char* b, int cap, int rows)
 {
+    char dk[128];
+    drawkey_caption(dk, sizeof dk);
     int at = 0, i;
 
     at = gput(b, cap, at, "[GADGET0]\r\n\t{\r\n");
@@ -958,18 +1070,19 @@ static int build_gui(char* b, int cap, int rows)
     at = gput(b, cap, at, "\ttext=%s;\r\n\t}\r\n", "Impure options");
 
     for (i = 0; i < rows; i++) {
-        int y = ROW_Y0 + ROW_PITCH * i;
+        int x0, y;
+        row_pos(i, &x0, &y);
         /* the label, BESIDE its control -- every stock runtime screen puts it
            16 px above, which six rows have no room for (gui-gadgets.md 10.3) */
         at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", i * 2 + 3);
-        at = common(b, cap, at, 5, 0, "TEXT", LBL_X, y, LBL_W, ROW_H, 1, 15, 0);
+        at = common(b, cap, at, 5, 0, "TEXT", x0 + LBL_X, y, LBL_W, ROW_H, 1, 15, 0);
         at = gput(b, cap, at, "\ttext=%s;\r\n\t}\r\n", s_row[i].label);
 
         at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", i * 2 + 4);
-        at = common(b, cap, at, 1, 0, s_row[i].name, CTL_X, y, CTL_W, ROW_H, 1, 15, 0);
+        at = common(b, cap, at, 1, 0, s_row[i].name, x0 + CTL_X, y, CTL_W, ROW_H, 1, 15, 0);
         at = gput(b, cap, at,
             "\tstatus=0;\r\n\ttext=%s;\r\n\tquickkey=0;\r\n\tgrayedout=0;\r\n\tstages=%d;\r\n\t}\r\n",
-            s_row[i].text, s_row[i].stages);
+            i == R_DRAWKEY ? dk : s_row[i].text, s_row[i].stages);
     }
     at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", rows * 2 + 3);
     at = common(b, cap, at, 5, 0, "PROFILE", LBL_X, DIV_BOT + 8, TITLE_W, 24, 1, 15, 0);
@@ -996,6 +1109,13 @@ static int derive_style(void)
            ? STYLE_CUSTOM : STYLE_PP;
 }
 
+/* the store's value, else the compiled default `def` (tagpu_rangeown.c's own) */
+static int setting_or(TagpuSetting k, int def)
+{
+    int v;
+    return tagpu_settings_get(k, &v) ? v : def;
+}
+
 static void read_state(void)
 {
     const TAGPU_LIGHT* L = tagpu_classicpp_light();
@@ -1013,11 +1133,27 @@ static void read_state(void)
     s_stage[R_EDGE]    = tagpu_opt_on(EDGE_ON) ? 1 : 0;
     s_stage[R_RESOURCE] = tagpu_profiles_radius();
     s_stage[R_QUICK] = tagpu_profiles_quick();
-    /* the store's value, else the compiled default: Ctrl+wheel */
-    if (!tagpu_settings_get(TS_WHEEL, &s_stage[R_WHEEL]) ||
-        s_stage[R_WHEEL] < 0 || s_stage[R_WHEEL] > 1) s_stage[R_WHEEL] = 0;
+    /* formation move in force, in tagpu_opt.c's order as the map edge is: on
+       by default, off under tagpu_defaults.off */
+    s_stage[R_FORMATION] = tagpu_opt_on(FORM_ON) ? 1 : 0;
+    s_stage[R_WHEEL] = tagpu_profiles_wheel();
     if (!tagpu_settings_get(TS_MEGAZOOM, &s_stage[R_MEGAZOOM]) ||
         s_stage[R_MEGAZOOM] < 0 || s_stage[R_MEGAZOOM] > 1) s_stage[R_MEGAZOOM] = 0;
+    s_stage[R_RADARDOTS] = tagpu_settings_radardots() ? 1 : 0;
+    s_stage[R_MARKLIFE] = tagpu_settings_marklife() ? 0 : 1;
+    s_stage[R_RANGES]  = setting_or(TS_RANGES, 1) ? 1 : 0;
+    s_stage[R_RSHIFT]  = setting_or(TS_RANGESHIFT, 0) ? 1 : 0;
+    s_stage[R_RCURSOR] = setting_or(TS_RANGECURSOR, 1) ? 1 : 0;
+    s_stage[R_RSVIEW]  = setting_or(TS_SENSORVIEW, 1) ? 1 : 0;
+    s_stage[R_RSENSOR] = setting_or(TS_RANGESENSOR, 1) ? 1 : 0;
+    {
+        const int ally  = setting_or(TS_RANGEALLY, TS_RC_NUKE);
+        const int enemy = setting_or(TS_RANGEENEMY,
+                                     TS_RC_GROUND | TS_RC_AIR | TS_RC_NUKE | TS_RC_CANNON);
+        for (i = 0; i < 5; i++)
+            s_stage[R_RGROUND + i] = ((enemy & RCLASS_BIT[i]) ? 1 : 0) |
+                                     ((ally & RCLASS_BIT[i]) ? 2 : 0);
+    }
 
     /* 0 (Off) when the cfg names a value this row does not offer. That is not
        reachable for `shadows=1`, which tagpu_classicpp.c's parse migrates to
@@ -1054,8 +1190,10 @@ static int row_held(int row)
     case R_SS:    return exists(SS_OFF);
     case R_FPS:   return exists(FPS_ON);
     case R_EDGE:  return exists(EDGE_ON) || exists(EDGE_OFF);
+    case R_FORMATION: return exists(FORM_ON) || exists(FORM_OFF);
     case R_RESOURCE: return !tagpu_resource_live() || !tagpu_profiles_policy()->manual;
     case R_QUICK: return !tagpu_resource_live() || !tagpu_profiles_policy()->quick;
+    case R_WHEEL: return !tagpu_profiles_policy()->wheel;
     default:      break;
     }
     h = tagpu_classicpp_held();
@@ -1079,7 +1217,12 @@ static int row_greyed(int row)
        (fps_limiter.c). */
     if (row == R_STYLE || row == R_SS || row == R_FPS || row == R_VSYNC ||
         row == R_SHADOWS || row == R_EDGE || row == R_RESOURCE || row == R_QUICK ||
-        row == R_WHEEL || row == R_MEGAZOOM) return 0;
+        row == R_FORMATION || row == R_WHEEL || row == R_MEGAZOOM || row == R_RADARDOTS ||
+        row == R_MARKLIFE || row == R_DRAWKEY || row == R_RANGES || row == R_RSVIEW ||
+        row == R_RSENSOR) return 0;
+    /* the rings' own options bite only while the rings are on; the sensor
+       rows are drawn whether or not they are */
+    if (row > R_RANGES && row < R_COUNT) return s_stage[R_RANGES] == 0;
     if (s_stage[R_STYLE] == STYLE_CLASSIC) return 1;
     /* ALWAYS GREY. `shadowres=` is the edge of
        the soft map's depth texture and reaches nothing else -- the hard pair is
@@ -1101,6 +1244,7 @@ void tagpu_menu_resource_refresh(void)
     char *ta = *(char**)TA_MAIN, *top, *ctrls;
     s_stage[R_RESOURCE] = tagpu_profiles_radius();
     s_stage[R_QUICK] = tagpu_profiles_quick();
+    s_stage[R_WHEEL] = tagpu_profiles_wheel();
     top = ta ? *(char**)(ta + OFF_TOPGUI) : NULL;
     ctrls = top ? *(char**)(top + GM_CTRLS) : NULL;
     /* Only our dispatchers own the profile label. GUI_Load allocates exactly
@@ -1123,7 +1267,9 @@ void tagpu_menu_resource_refresh(void)
     ((set_status_fn)VA_SETSTATUS)(ta + OFF_GUIINFO, "RESOURCE", s_stage[R_RESOURCE]);
     ((set_status_fn)VA_SETSTATUS)(ta + OFF_GUIINFO, "QUICKBUILD", s_stage[R_QUICK]);
     ((set_grayed_fn)VA_SETGRAYED)(ta + OFF_GUIINFO, "RESOURCE", row_held(R_RESOURCE));
+    ((set_status_fn)VA_SETSTATUS)(ta + OFF_GUIINFO, "MEGAWHEEL", s_stage[R_WHEEL]);
     ((set_grayed_fn)VA_SETGRAYED)(ta + OFF_GUIINFO, "QUICKBUILD", row_held(R_QUICK));
+    ((set_grayed_fn)VA_SETGRAYED)(ta + OFF_GUIINFO, "MEGAWHEEL", row_held(R_WHEEL));
     ((set_dirty_fn)VA_SETDIRTY)(ta + OFF_GUIINFO);
 }
 
@@ -1174,6 +1320,30 @@ static int on_stack(char* main_p, void* gm)
 
    An ordinary click on one of our own rows never reaches this path: it is
    answered by `menu_accept`. */
+static unsigned s_dkShown;              /* the Draw key caption the panel shows (drawkey_tick) */
+
+/* THE DRAW KEY'S ROW HAS NO ACCELERATOR. The engine gives a plain button one: 0x4A05E0, which
+   GUI_Load's build (0x4A8B83, 0x4A9038) and the label setter 0x4A07D0 (0x4A0868) call, clears a
+   button's quickkey +0x13A when its stages +0x136 are not 0 and otherwise stores the first
+   character of its caption no other button holds (0x4A06DA..0x4A07A2); the button handler acts on
+   a typed character matching it as on a click's release (0x4A70FB..0x4A7129). The row is the
+   panel's one plain button, so its caption -- `\`, `Q` -- would be a key that arms a binding. So
+   its quickkey is zeroed after every writer this module causes: the panel's load and stage-1
+   build in slot_open and each caption in drawkey_tick, all on the game thread before its pump
+   takes the next key; drawkey_tick also zeroes it at every frame the panel is up. */
+static void drawkey_noaccel(char* gm)
+{
+    char* ctrls = gm ? *(char**)(gm + GM_CTRLS) : NULL;
+    int count, i;
+    if (!ctrls) return;
+    count = *(short*)(ctrls + 0xB6);
+    if (count <= 0 || count >= GUI_RECORDS) return;
+    for (i = 1; i <= count; i++) {
+        char* g = ctrls + (size_t)i * STRIDE;
+        if (g[0] == 1 && !memcmp(g + G_NAME, "DRAWKEY", 8)) g[0x13A] = 0;
+    }
+}
+
 static void slot_open(char* main_p, int fresh)
 {
     void* gi = main_p + OFF_GUIINFO;
@@ -1181,6 +1351,7 @@ static void slot_open(char* main_p, int fresh)
     char* ctrls;
     void* gm;
 
+    s_dkShown = 0;                          /* the panel loads the caption written at attach */
     lstrcpynA(s_saved, expect, sizeof s_saved);
     lstrcpynA(expect, SCREEN, 16);
     /* 0x20 is what 0x495207 passes; 0x400 additionally suppresses GUI_Load's
@@ -1224,6 +1395,7 @@ static void slot_open(char* main_p, int fresh)
        so the plane exists only now. Repaint it from the player's own install
        and ask for the redraw. */
     repaint_ground(ctrls);
+    drawkey_noaccel((char*)gm);
     ((set_dirty_fn)VA_SETDIRTY)(gi);
 }
 
@@ -1402,9 +1574,30 @@ static void commit_one(int row)
     case R_EDGE:    tagpu_settings_set(TS_EDGE, s_stage[R_EDGE]); break;
     case R_RESOURCE: tagpu_profiles_set_radius(s_stage[R_RESOURCE]); break;
     case R_QUICK: tagpu_profiles_set_quick(s_stage[R_QUICK]); break;
-    case R_WHEEL:   tagpu_settings_set(TS_WHEEL, s_stage[R_WHEEL]); break;
+    case R_FORMATION: tagpu_settings_set(TS_FORMATION, s_stage[R_FORMATION]); break;
+    case R_WHEEL:   tagpu_profiles_set_wheel(s_stage[R_WHEEL]); break;
     case R_MEGAZOOM: tagpu_settings_set(TS_MEGAZOOM, s_stage[R_MEGAZOOM]); break;
-    default:        break;
+    case R_RADARDOTS: tagpu_settings_set(TS_RADARDOTS, s_stage[R_RADARDOTS]); break;
+    case R_MARKLIFE: tagpu_settings_set(TS_MARKLIFE, s_stage[R_MARKLIFE] ? 0 : 60); break;
+    case R_DRAWKEY: break;                  /* a binding writes the key (tagpu_board_bind) */
+    case R_RANGES:  tagpu_settings_set(TS_RANGES, s_stage[R_RANGES]); break;
+    case R_RSHIFT:  tagpu_settings_set(TS_RANGESHIFT, s_stage[R_RSHIFT]); break;
+    case R_RCURSOR: tagpu_settings_set(TS_RANGECURSOR, s_stage[R_RCURSOR]); break;
+    case R_RSVIEW:  tagpu_settings_set(TS_SENSORVIEW, s_stage[R_RSVIEW]); break;
+    case R_RSENSOR: tagpu_settings_set(TS_RANGESENSOR, s_stage[R_RSENSOR]); break;
+    default:
+        /* a class row writes both masks whole, from all five rows: what the
+           plates show is what the store holds */
+        if (R_IS_CLASS(row)) {
+            int i, ally = 0, enemy = 0;
+            for (i = 0; i < 5; i++) {
+                if (s_stage[R_RGROUND + i] & 1) enemy |= (int)RCLASS_BIT[i];
+                if (s_stage[R_RGROUND + i] & 2) ally  |= (int)RCLASS_BIT[i];
+            }
+            tagpu_settings_set(TS_RANGEALLY, ally);
+            tagpu_settings_set(TS_RANGEENEMY, enemy);
+        }
+        break;
     }
 }
 
@@ -1439,12 +1632,12 @@ static void commit_row(int row)
     commit_one(row);
 }
 
-/* All but the resource rows, which hold a per-mod value of their own. */
+/* All but the mod's play options, which hold a per-mod value of their own. */
 static void commit_all_rows(void)
 {
     int i;
     for (i = 0; i < R_COUNT; i++)
-        if (i != R_STYLE && i != R_RESOURCE && i != R_QUICK) commit_one(i);
+        if (i != R_STYLE && i != R_RESOURCE && i != R_QUICK && i != R_WHEEL) commit_one(i);
     if (!row_held(R_STYLE)) tagpu_settings_set(TS_STYLE, style_value());
 }
 
@@ -1453,6 +1646,12 @@ void __stdcall tagpu_menu_oncommand(void* gi)
     int row = menu_row_of(gi);
     if (row < 0 || row_held(row)) return;
 
+    /* the draw key's row binds rather than cycles: a click arms the binding, a second ends it */
+    if (row == R_DRAWKEY) {
+        tagpu_board_bind(!tagpu_board_binding());
+        menu_accept(gi);
+        return;
+    }
     if (row == R_STYLE) {
         /* alternates Classic and Classic++; Custom is derived, so it is never
            a destination -- from Custom the click goes to Classic++ */
@@ -1539,6 +1738,8 @@ int tagpu_menu_owns_point(int gx, int gy)
     int x, y;
 
     if (!s_installed) return 0;
+    /* the share ticks are drawn by the same observer (tagpu_sharetick.c) */
+    if (s_drawTrigger && tagpu_sharetick_owns(gx, gy)) return 1;
 
     /* s_drawTrigger, to match tagpu_menu_click's own guard: if the post-GUI
        observer did not install there is no sprocket, and claiming its rect
@@ -1554,6 +1755,11 @@ int tagpu_menu_owns_point(int gx, int gy)
     return gx >= x && gx < x + PANEL_W && gy >= y && gy < y + PANEL_H;
 }
 
+int tagpu_menu_postgui_armed(void)
+{
+    return s_installed && s_drawTrigger;
+}
+
 int tagpu_menu_click(int gx, int gy, int down)
 {
     char* main_p = *(char**)TA_MAIN;
@@ -1561,6 +1767,10 @@ int tagpu_menu_click(int gx, int gy, int down)
 
     if (!s_installed || !s_drawTrigger) return 0;
     if (!main_p) return 0;
+    if (tagpu_sharetick_click(gx, gy, down)) {
+        if (down) s_pressed = 0;        /* the sprocket's rule below: a press elsewhere ends its press */
+        return 1;
+    }
 
     if (!down) {                        /* a release we own, and nothing else */
         int was = s_pressed;
@@ -1635,6 +1845,9 @@ int tagpu_menu_bar_cog(void)
 static int __cdecl before_postgui(void* entry_esp)
 {
     (void)entry_esp;
+    tagpu_topbar_frame();       /* first: whether the block repainted for a drawer on the bar */
+    tagpu_sharetick_draw();
+    tagpu_topbar_draw();
     draw_trigger();
     return 0;
 }
@@ -1789,6 +2002,34 @@ static int leave_open(char* main_p)
 }
 
 /* ---- the per-frame tick, on the game thread ------------------------------ */
+
+/* THE DRAW KEY'S ROW ON THE OPEN PANEL: its caption (drawkey_caption) written through the
+   engine's own label setter whenever the key or the binding changes -- the panel is loaded from
+   the file written at attach, so a key bound since then, or a binding, is only ever shown this
+   way -- and a binding ended when the panel is not up, so a key pressed after it closes plays.
+   s_dkShown is what the panel shows: the key, bit 16 a binding, 0 nothing written yet. */
+static void drawkey_tick(char* main_p)
+{
+    char* top;
+    char cap[128];
+    unsigned want;
+    if (!s_gm) {
+        if (tagpu_board_binding()) tagpu_board_bind(0);
+        s_dkShown = 0;
+        return;
+    }
+    want = (unsigned)tagpu_settings_drawkey() | (tagpu_board_binding() ? 0x10000u : 0u);
+    top = *(char**)(main_p + OFF_TOPGUI);
+    /* only on our own screen while it is the top one: the setter writes the TOP screen */
+    if (want != s_dkShown && top && *(void**)(top + GM_ONCMD) == (void*)tagpu_menu_oncommand) {
+        memset(cap, 0, sizeof cap);
+        drawkey_caption(cap, sizeof cap);
+        ((set_label_fn)VA_SETLABEL)(main_p + OFF_GUIINFO, "DRAWKEY", cap);
+        s_dkShown = want;
+    }
+    drawkey_noaccel((char*)s_gm);
+}
+
 static void menu_tick(void)
 {
     static int s_firstTick;
@@ -1829,6 +2070,7 @@ static void menu_tick(void)
     }
     if (tagpu_hudinput_leave_due()) tagpu_hudinput_leave_opened(leave_open(main_p));
     tagpu_hudinput_leave_shown(named_on_stack(main_p, YESORNO_SCREEN));
+    drawkey_tick(main_p);
 }
 
 static int __cdecl before_update(void* entry_esp)
@@ -1836,6 +2078,11 @@ static int __cdecl before_update(void* entry_esp)
     (void)entry_esp;
     menu_tick();
     return 0;                           /* never hijack the return */
+}
+
+void tagpu_menu_nodraw_frame(void)
+{
+    if (s_installed) menu_tick();
 }
 
 /* ---- init ---------------------------------------------------------------- */
@@ -2004,7 +2251,16 @@ static const short VC0_SLD[2] = { 244, 336 };
    one slot each, top down, closing up over the gaps they leave. */
 static int vis_shown(int row)
 {
-    return row != R_MEGAZOOM;
+    return row != R_FORMATION && row != R_MEGAZOOM && row != R_RADARDOTS && row != R_MARKLIFE &&
+           row != R_DRAWKEY && row < R_RANGES;
+}
+
+/* how many of the first `rows` rows the front-end screen shows */
+static int vis_count(int rows)
+{
+    int i, n = 0;
+    for (i = 0; i < rows; i++) n += vis_shown(i);
+    return n;
 }
 
 static void vis_pos(int row, int* x, int* y)
@@ -2327,7 +2583,8 @@ static int build_visuals_gui(char* b, int cap, int rows)
         "\ttotalgadgets=%d;\r\n"
         "\t[VERSION]\r\n\t\t{\r\n\t\tmajor=1;\r\n\t\tminor=0;\r\n\t\trevision=1;\r\n\t\t}\r\n"
         "\tpanel=;\r\n\tcrdefault=;\r\n\tescdefault=;\r\n\tdefaultfocus=;\r\n\t}\r\n",
-        1 + VIS_STOCK_N + 3 + (rows - (rows > R_MEGAZOOM) + VD_COUNT) * 2);
+        1 + VIS_STOCK_N + 3 +
+        (vis_count(rows) + VD_COUNT) * 2);
 
     /* THE GROUND FIRST, so every caption and control is drawn on top of it --
        gadgets are drawn in array order, and ours are appended to STARTOPT's,
@@ -2771,7 +3028,7 @@ static void commit_display(int d)
 static int s_visKeep;
 static int s_stageOpen[R_COUNT];
 static int s_vstageOpen[VD_COUNT];
-static int s_resourceModOpen, s_resourceOpen[2];
+static int s_resourceModOpen, s_resourceOpen[TAGPU_CHOICES];
 
 /* The actuated gadget's name, or NULL. */
 static const char* vis_actuated(void* gi)
@@ -2810,7 +3067,7 @@ static void vis_undo(void)
        one, a higher radius included, and a missing key as a missing key. */
     commit_all_rows();
     if (tagpu_profiles_mod() == s_resourceModOpen)
-        for (i = 0; i < 2; i++)
+        for (i = 0; i < TAGPU_CHOICES; i++)
             tagpu_profiles_restore_choice(i, s_resourceOpen[i]);
     for (i = 0; i < VD_COUNT; i++) {
         if (!s_vtouched[i] || vrow_held(i)) continue;
@@ -2854,14 +3111,30 @@ static void vis_restore(void)
     s_stage[R_EDGE]    = 1;
     s_stage[R_RESOURCE] = tagpu_profiles_policy()->radius;
     s_stage[R_QUICK] = tagpu_profiles_policy()->quick_default;
-    s_stage[R_WHEEL]   = 0;
+    s_stage[R_FORMATION] = 1;
+    s_stage[R_WHEEL]   = tagpu_profiles_policy()->wheel_default;
     s_stage[R_MEGAZOOM] = 0;
+    s_stage[R_RADARDOTS] = 1;
+    s_stage[R_MARKLIFE] = 0;
+    s_stage[R_DRAWKEY] = 0;
+    s_stage[R_RANGES]  = 1;
+    s_stage[R_RSHIFT]  = 0;
+    s_stage[R_RCURSOR] = 1;
+    s_stage[R_RSVIEW]  = 1;
+    s_stage[R_RSENSOR] = 1;
+    s_stage[R_RGROUND] = 1;                 /* BAR's defaults: enemies ground, air, */
+    s_stage[R_RAIR]    = 1;                 /* nuke and cannon; allies nuke alone   */
+    s_stage[R_RNUKE]   = 3;
+    s_stage[R_RCANNON] = 1;
+    s_stage[R_RLRPC]   = 0;
     for (i = 0; i < R_COUNT; i++) if (row_held(i)) s_stage[i] = keep[i];
     commit_all_rows();
+    if (!row_held(R_DRAWKEY)) tagpu_settings_set(TS_DRAWKEY, tagpu_settings_preset(TS_DRAWKEY));
     /* the mod's default again, by removing the key: a value written here would stay when the
        mod's default changes */
     if (!row_held(R_RESOURCE)) tagpu_profiles_restore_choice(TAGPU_CHOICE_RADIUS, -1);
     if (!row_held(R_QUICK)) tagpu_profiles_restore_choice(TAGPU_CHOICE_QUICK, -1);
+    if (!row_held(R_WHEEL)) tagpu_profiles_restore_choice(TAGPU_CHOICE_WHEEL, -1);
     /* UI scale back to OFF, the store's default: HUD scale is off the play
        defaults (tagpu_opt.c), so "Restore defaults" must not be what arms it.
        No stage of the row means off, so the pass is turned off here directly,
@@ -3527,7 +3800,8 @@ static void vis_install(void)
 
 void tagpu_menu_init(void)
 {
-    static char gui[12288];
+    /* about 530 bytes a row (two gadgets), and room past R_COUNT's 27 rows */
+    static char gui[24576];
     static char vgui[49152];
     /* one GAF per screen, because the engine picks the file from the panel
        gadget's own name (`0x4A8537`): anims\\RENDER.GAF and anims\\VISUALS.GAF */

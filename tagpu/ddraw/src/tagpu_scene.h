@@ -77,8 +77,10 @@
 
 #define tagpu_vk_terr_ab_frame          tagpu_vkw_terr_ab_frame
 #define tagpu_vk_terr_down              tagpu_vkw_terr_down
+#define tagpu_vk_terr_down_keep_atlas   tagpu_vkw_terr_down_keep_atlas
 #define tagpu_vk_terr_down_owed         tagpu_vkw_terr_down_owed
 #define tagpu_vk_terr_down_refused      tagpu_vkw_terr_down_refused
+#define tagpu_vk_terr_height            tagpu_vkw_terr_height
 #define tagpu_vk_terr_prepare           tagpu_vkw_terr_prepare
 #define tagpu_vk_terr_record            tagpu_vkw_terr_record
 
@@ -114,16 +116,21 @@
 #define tagpu_posedraw_mirrors          tagpu_pdw_mirrors
 #define tagpu_posedraw_other_forecast   tagpu_pdw_other_forecast
 #define tagpu_posedraw_ready            tagpu_pdw_ready
-#define tagpu_posedraw_refused          tagpu_pdw_refused
 #define tagpu_posedraw_shadow_on        tagpu_pdw_shadow_on
-#define tagpu_posedraw_slant_drew       tagpu_pdw_slant_drew
-#define tagpu_posedraw_slant_take       tagpu_pdw_slant_take
 #define tagpu_posedraw_uncarried        tagpu_pdw_uncarried
 #define tagpu_posedraw_unit             tagpu_pdw_unit
 
 #define tagpu_posebake_frame            tagpu_pbw_frame
+#define tagpu_posebake_geom_lost        tagpu_pbw_geom_lost
 #define tagpu_posebake_geom_mirror      tagpu_pbw_geom_mirror
+#define tagpu_posebake_geom_sent        tagpu_pbw_geom_sent
+#define tagpu_posebake_geom_wire        tagpu_pbw_geom_wire
+#define tagpu_posebake_lost_all         tagpu_pbw_lost_all
+#define tagpu_posebake_mat_lost         tagpu_pbw_mat_lost
 #define tagpu_posebake_mat_mirror       tagpu_pbw_mat_mirror
+#define tagpu_posebake_mat_sent         tagpu_pbw_mat_sent
+#define tagpu_posebake_mat_skip         tagpu_pbw_mat_skip
+#define tagpu_posebake_room             tagpu_pbw_room
 #define tagpu_posebake_unit             tagpu_pbw_unit
 #define tagpu_posebake_work             tagpu_pbw_work
 
@@ -151,6 +158,7 @@
 
 /* ---- 2. the hand-over sources: the wiki's producer, not the game's gathers ---------------- */
 #define tagpu_terr_handover             tagpu_wikiworld_terr_handover
+#define tagpu_terr_atlas_want           tagpu_wikiworld_terr_atlas_want
 #define tagpu_feat_handover             tagpu_wikiworld_feat_handover
 #define tagpu_feat_atlas_hand           tagpu_wikiworld_feat_atlas_hand
 #define tagpu_feat_atlas_owed           tagpu_wikiworld_feat_atlas_owed
@@ -186,6 +194,8 @@
 #define tagpu_vk_restore_job_remap      tagpu_wikiworld_restore_job_remap
 #define tagpu_vk_restore_job_dst_live   tagpu_wikiworld_restore_job_dst_live
 #define tagpu_vk_restore_job_free       tagpu_wikiworld_restore_job_free
+#define tagpu_vk_restore_job_layers     tagpu_wikiworld_restore_job_layers
+#define tagpu_vk_restore_budget_ms      tagpu_wikiworld_restore_budget_ms
 
 /* ---- 4. the stage's sizes, and the shared scratch ----------------------------------------- */
 #include "tagpu_wikiworld.h"            /* WIKIWORLD_FRAMEMAX */
@@ -194,6 +204,7 @@
    at the bound recycles only a full table, which a frame of at most the bound always leaves an
    entry to evict from (tagpu_posebake.c `geom_slot`). */
 #define TAGPU_PB_FRAMEMAX               WIKIWORLD_FRAMEMAX
+#define TAGPU_PB_KEEPSTREAMS            1   /* tagpu_wikiview.c reads them every frame */
 #define TAGPU_PB_KEEPGEOM               ((int)WIKIWORLD_FRAMEMAX)
 #define TAGPU_PB_KEEPMAT                ((int)WIKIWORLD_FRAMEMAX)
 

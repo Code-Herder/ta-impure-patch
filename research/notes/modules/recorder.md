@@ -102,12 +102,14 @@ entry), a file that is not a recording and a 3-byte file, −1 for a missing fil
 harness held open exclusively. A name too long
 for its lock path is counted unreadable before the sort, outside N.
 
-**Its events have 68 sites of their own** (the attach log's `recorder: 68 event sites in`,
-MEASURED 2026-10-23), byte-matched and built at `DllMain` by `tagpu_rec_init`, all before any
+**Its events have 66 sites of their own** in the raised build, 68 in the stock-limits build (the
+attach log's `recorder: 66 event sites in`, MEASURED 2026-11-21), byte-matched and built at `DllMain` by `tagpu_rec_init`, all before any
 lands; no recording starts without them, so a patch or mod holding other bytes at any of them --
 Teleport's set-position call `0x406BC0` among them -- leaves the recorder off, the log naming the
-site. Thirty-one observers run a handler and then the stolen bytes: the COB start entries
-`0x4B0B00` and `0x4B0940` (the slice markers' start set, below), the constructor
+site. Twenty-nine observers run a handler and then the stolen bytes -- thirty-one in the
+stock-limits build, whose COB start entries `0x4B0B00` and `0x4B0940` are two more (the slice
+markers' start set, below; the raised build's entries are the COB host's, which makes the same
+note itself, `tagpu_rec_cob_started`): the constructor
 reservation `0x486075` (the multiplayer begin root, below), the create's success exit `0x4861B3`,
 the destructor `0x4866D0`, the corpse helper `0x486360` (`FR_CORPSE`), the build done
 `0x41B8D0`, the state setter `0x48B090`, YARD_OPEN's write `0x47DAF1` (mid-function, its
@@ -160,6 +162,10 @@ projectile init `0x49C740`, the shot paths `0x49CDE0`, `0x49CC20` and `0x49C9C0`
 `0x499EB0`, and the particle emitters `0x471FD0`, `0x472330`, `0x472430`, `0x472530`, `0x472630`,
 `0x472810`, `0x4728F0`, `0x4729D0`, `0x472AB0` and `0x472C50`. Each reads its return address and,
 for `0x4B08C0`, the script's name through the engine's own bound; none writes anything. The
+raised build runs the game's COB scripts in Impure's VM (the COB module note), where `0x4B08C0` is no
+longer reached: its host reports every allocation the VM is asked for, refused ones and unknown
+scripts included, and `tagpu_rec_cob_alloc` counts it as the sink would have, keyed by the START or
+CALL opcode or by the entry's own allocator call (`0x4B09A4`, `0x4B0B0D`, `0x4B0C4D`). The
 existing observers count too (the roots: the create's exit, the destructor, the build done, the
 state setter, the replies, the nano emitters and the seven feature functions). Prologues and why
 each is a sink:
@@ -179,8 +185,8 @@ tick's 17-byte script call `0x48ADDF..0x48ADF0` jumps to `pushad; push esi; call
 esp,4; popad; jmp 0x48ADF0`, which gives the unit's slice from C (`tagpu_slice_give`,
 `DoScriptsNow 0x4B0D60` with `dt` 1, counted at `0x48ADEB` by where it was given). On a recording
 level it first writes `RK_EV_SLICE` when the unit's COB object had an engine start since the
-capture point -- the start set the two observers on `0x4B0B00` and `0x4B0940` fill, keyed by the
-COB's address and emptied by an epoch at every capture point -- and on a level that plays a
+capture point -- the start set each start at `0x4B0B00` and `0x4B0940` fills (the two observers
+in the stock-limits build, the COB host's entries in the raised one), keyed by the COB's address and emptied by an epoch at every capture point -- and on a level that plays a
 recording the replay may defer the slice to its marker (§2.6f). Site facts:
 [the engine map](../engine/cob.md#the-cob-modules-entries-every-start-outside-a-slice-and-the-script-slice-disassembled-2026-10-12).
 
@@ -207,6 +213,12 @@ block and `.data` whole, and carries the counts (`RK_COUNTS`, `RK_COUNT_NAME`), 
 base and `SizeOfImage` (`RT_DLL`) and each recorded table's layout (`RT_FIELDS`). It no longer reads `tagpu_replay.trigger` itself: the replay's frame visit
 does, and arms the dump (§2.6f). The writer thread reads no engine memory, and since
 `tagpu_recwriter.c` is not on `thread-split.allow` the build refuses an engine address in it.
+
+The header names the exclusion file and the positive list by a hash of what the readers read, as
+the generators derive it from the rows (`RT_LAYOUT`, `RT_GLOBALS`), not of the whole file, so a
+renamed field or corrected evidence leaves recordings playable; v0.5.1's whole-file hashes read as
+this build's, which each generator proves at build time against v0.5.1's frozen file and tables
+([what the hashes cover](../tadr-port/demo-recorder-completeness.md#engine-records-recorded-whole-by-default)).
 
 **Three simulation tables moved to the heap for it**, so their pages are write-watched: the build
 ghost's memo `s_ghost` (`tagpu_datakeys.c`) and the transported explosions' marks `s_txMark` and
@@ -236,7 +248,7 @@ The native fixture delivers sixteen DATA packets per peer through the production
 
 Source-prefix seals (`tagpu_recmp_stream.c`) validate contiguous sequences, closed source ticks, cumulative DATA bytes and CRC before publication. B2 closes the previous capture tick only when its clock advances; a final seal freezes a local producer, while capture failure aborts without success. The game consumer refuses a seal with a partial order transaction, and relinquishes consumption. Native fixture peers receive exact final human/AI prefixes after primary Close; a withheld last DATA fails at its valid final seal. Both live TA workers also finish after ordinary peer exits. The earlier exit test leaves two markers unread on the joiner after its game consumer stops. A vanished unsealed peer prevents transmission retirement; the drain deadline fails incomplete. Frozen per-source consumption cuts now require covering seals, and authenticated 48-byte final receipts validate against the worker's accepted marker. A retained sole consumer can drain late packets after end without moving those cuts. Active-source, withheld receipt/cut and altered receipt controls pass; the native fixture validates four receipts per peer. Actual TA verifies the departing host closes with cuts 2/2 and four receipts while the joiner remains in play, then the joiner exits cleanly with cuts 2/2. Game capture now attaches a file context before the first publication; engine authority application remains open.
 
-An optional engine-free source/application journal now copies local publications and remote consumptions into one bounded 16 MiB SPSC stream. It preserves source envelopes, assigns a global consumption/production ordinal and retains application ticks separately. A failed local journal detaches while mandatory contributions continue. `RecRing` can transfer its copied context to the actual writer, which writes contribution blocks and a validated cut footer; the readers read recording format 28 and the older formats its reader lists. The synthetic `.imprec` fixture passes normal closure, C/Python reading, world seeking, missing-proof/local-save failure and semantic corruption controls. Game capture attaches that context on local recording opt-in, before the first publication/consumption and writer start. Full owner authority, engine authority application and network playback remain open. No new engine address, patch or engine write is added by the container.
+An optional engine-free source/application journal now copies local publications and remote consumptions into one bounded 16 MiB SPSC stream. It preserves source envelopes, assigns a global consumption/production ordinal and retains application ticks separately. A failed local journal detaches while mandatory contributions continue. `RecRing` can transfer its copied context to the actual writer, which writes contribution blocks and a validated cut footer; the readers read recording format 29 and the older formats its reader lists. The synthetic `.imprec` fixture passes normal closure, C/Python reading, world seeking, missing-proof/local-save failure and semantic corruption controls. Game capture attaches that context on local recording opt-in, before the first publication/consumption and writer start. Full owner authority, engine authority application and network playback remain open. No new engine address, patch or engine write is added by the container.
 
 The production adapter's resource-only samples are now full normalized 520-byte human/hosted-AI player images and changed-word deltas (`tagpu_recmp_players.c`). A copied roster freezes each primary origin's recorder-local seat and bounded fixed unit block; remote queues use it for authorization. Complete player updates preserve source stream/tick/sequence and actual application tick, while unknown or malformed input cannot publish a replacement. The player-cache/journal fixture reconstructs all four exact source images in C and Python and passes roster/provenance/guard-page controls. Actual TA with two humans and one AI hosted by each verifies all four first full-image CRCs/source stamps, nonempty queues through frozen blocks and successful cuts/receipts at ordinary exit. The optional file context now copies the roster into `RT_MP_SEATS`; writer and C/Python readers require exact source/world/seat ownership agreement. The synthetic container passes 23 malformed-mapping refusals, including file-info validation when mode is falsified. This does not close remaining owner-only effects, declared Impure state, takeover or game network playback integration. The adapter reuses existing B2/player-image reads and writes only its owned caches; no new patch or engine field write.
 
@@ -563,7 +575,11 @@ full, an armed `pause at <T>` bounds it to end at T, and a test launch's hold
 (`tagpu_hold.on`) bounds the level's first batch to one tick; the frame visit
 then sets the pause bit (*The scheduler, the clock and the test pacing* in the
 engine map), which the pause guard at `0x496920` keeps set until `resume`. An
-unavailable guard refuses the turbo and the pause too, and leaves the hold off.
+unavailable guard refuses the turbo and the pause too, and leaves the hold off. With
+`tagpu_nodraw.on` it marks, last, a frame whose batch was the turbo's (no rewind,
+the lag scale clear, no puppet): NO DRAW's gate at the end of the frame visit skips
+only a marked frame's draw (`tagpu_nodraw.c`, [render](../engine/render.html),
+*What DrawGameScreen writes*); an unavailable guard leaves no-draw off.
 
 The harness's AI activity observation brackets `0x408C40`, stops attribution
 at the shared targeting phase `0x4089A0`, samples constructors at `0x43A0C0`,
@@ -768,8 +784,8 @@ and on the loader thread at the allocator ownership boundary and the level init'
   (`+0x82` then NULL) and the move `0x47CB60`, and a carried unit's `+0x82`; every cell of the
   feature grid and every wreck record whole, the three heads and the cursor, the host's 3DO model
   instances freed through `0x45AAA0` and made through `0x45A8D0` into `+0x04`; the particles
-  destroyed through their own `[vt+0](../1)` and removed from the ten layers, the explosion count
-  zeroed, the debris records re-initialised and the flying-piece slots zeroed
+  destroyed through their own `[vt+0](../1)` and removed from the ten layers, the explosion pool,
+  the debris records and the flying-piece slots emptied as every level load empties them
   (`tagpu_effects_clear`, both builds); the declared tables and the sim files' restores; the
   globals, the pool and the explored map as above; the viewed record's temporary sight records made
   again through the engine's add `0x482910`, one for each recorded death of a live viewed-seat unit

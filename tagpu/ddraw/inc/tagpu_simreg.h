@@ -34,6 +34,15 @@
                     pages, site tables, TLS indices, levers. Hashed after install; a change
                     in a game fails the harness by name. Locks are INSTALL and left out of
                     that hash (SIM_LOCK).
+     SIM_REBUILT    the simulation reads it and it changes during a game, but the code that
+                    builds it live builds it again on every host from the engine's own events:
+                    not recorded and not restored; a dump carries it, so the harness compares
+                    it. A loosening the owner approved for one table only, the wide sight
+                    counters of tagpu_allysight.c, which the sight stamps build and whose u8
+                    twins the engine keeps (demo-recorder-completeness.md, the classes and
+                    *Decisions taken*); any other use is the owner's decision again, and
+                    both the link (tools/sim-state-check.sh) and the registry's attach refuse
+                    it until then.
 
    THE KEY says what a row index means, so a takeover can move rows with their units. A field
    whose VALUE is an address or an identity is named in the row's layout (SimField): a table
@@ -42,7 +51,10 @@
 #include <stddef.h>
 
 typedef enum SimClass { SIM_STATE, SIM_CONTENT, SIM_TRANSIENT, SIM_PRIVATE, SIM_INSTALL,
-                        SIM_CLASSES } SimClass;
+                        SIM_REBUILT, SIM_CLASSES } SimClass;
+
+/* the one declaration SIM_REBUILT may have, by its SimDesc name (__FILE__ ":" var) */
+#define SIM_REBUILT_ONLY "src/tagpu_allysight.c:s_wide"
 
 /* what a row index, or an identity field's value, names */
 typedef enum SimId {
@@ -130,6 +142,16 @@ extern const SimField tagpu_sim_owned[];
 
 #define SIM__IS_ARRAY(v) (!__builtin_types_compatible_p(__typeof__(v), __typeof__(&(v)[0])))
 
+/* THE WIDEST ROW A RECORDING CARRIES: the demo recorder images a row whole into one span (tagpu_recorder.c,
+   SPAN_MAX is this), and refuses to record any game while a recorded declaration's row is wider. So each
+   declaration below whose class is SIM_STATE and whose row width is known when it compiles is held to it
+   here: a table too wide fails the build, not the first game. A table with every seat's value of a slot
+   is keyed by slot, its seats in the row (impai.h, IMPAI_HITROW), never by seat with every slot in it. */
+#define SIM_ROW_MAX 0x7000u
+#define SIM__ROW_FITS(var, cls_, stride_)                                                       \
+    _Static_assert((cls_) != SIM_STATE || (stride_) <= SIM_ROW_MAX,                              \
+                   #var "'s rows are wider than a recording carries (SIM_ROW_MAX)")
+
 #define SIM__ENTRY(var, ...)                                                                   \
     static const SimDesc simdir_##var = { .name = __FILE__ ":" #var, .line = __LINE__,         \
                                           .addr = (void*)&(var), __VA_ARGS__ };                \
@@ -138,15 +160,18 @@ extern const SimField tagpu_sim_owned[];
 
 /* A scalar, a struct or a buffer: one row. */
 #define SIM_VAR(var, cls_) \
+    SIM__ROW_FITS(var, cls_, sizeof(var));                                                     \
     SIM__ENTRY(var, .stride = sizeof(var), .nrows = 1, .cls = (cls_))
 
 /* A scalar or struct whose layout names fields that are not plain values. */
 #define SIM_VAR_L(var, cls_, layout_) \
+    SIM__ROW_FITS(var, cls_, sizeof(var));                                                     \
     SIM__ENTRY(var, .stride = sizeof(var), .nrows = 1, .cls = (cls_), .layout = (layout_))
 
 /* A static array of rows; `key_` is what a row index means. */
 #define SIM_ROWS(var, cls_, key_, layout_)                                                     \
     _Static_assert(SIM__IS_ARRAY(var), #var " is not an array");                               \
+    SIM__ROW_FITS(var, cls_, sizeof((var)[0]));                                                \
     SIM__ENTRY(var, .stride = sizeof((var)[0]), .nrows = sizeof(var) / sizeof((var)[0]),        \
                .cls = (cls_), .key = (key_), .layout = (layout_))
 
@@ -155,6 +180,7 @@ extern const SimField tagpu_sim_owned[];
     _Static_assert(SIM__IS_ARRAY(var), #var " is not an array");                               \
     _Static_assert(__builtin_types_compatible_p(__typeof__(count), unsigned),                  \
                    #count " is not unsigned");                                                 \
+    SIM__ROW_FITS(var, cls_, sizeof((var)[0]));                                                \
     SIM__ENTRY(var, .stride = sizeof((var)[0]), .nrows = sizeof(var) / sizeof((var)[0]),        \
                .rows = &(count), .cls = (cls_), .key = (key_), .layout = (layout_))
 
@@ -165,12 +191,14 @@ extern const SimField tagpu_sim_owned[];
     _Static_assert(!SIM__IS_ARRAY(var), #var " is not a pointer");                             \
     _Static_assert(__builtin_types_compatible_p(__typeof__(count), unsigned),                  \
                    #count " is not unsigned");                                                 \
+    SIM__ROW_FITS(var, cls_, stride_);                                                         \
     SIM__ENTRY(var, .stride = (stride_), .rows = &(count), .cls = (cls_), .key = (key_),        \
                .flags = SIMD_HEAP, .layout = (layout_))
 
 /* A pointer to `n_` rows of `*var` that SIM_ALLOC made. */
 #define SIM_BLOCK(var, cls_, key_, n_, layout_)                                                \
     _Static_assert(!SIM__IS_ARRAY(var), #var " is not a pointer");                             \
+    SIM__ROW_FITS(var, cls_, sizeof(*(var)));                                                  \
     SIM__ENTRY(var, .stride = sizeof(*(var)), .nrows = (n_), .cls = (cls_), .key = (key_),      \
                .flags = SIMD_HEAP, .layout = (layout_))
 
@@ -238,7 +266,8 @@ int tagpu_sim_lever_read(const char* file, char* buf, int cap);
    the file's first coming before any code or declaration. `fixtures_` names, space-separated,
    the entries of tools/replay/fixtures.json that exercise it; the replay harness runs them when a
    landing changes the region (`tareplay.py landing`) and checks that they reached each changed
-   function. `puppet_` is what the feature does on a puppet host:
+   function. The name `multiplayer` is the landing's two-player network game on both builds
+   (tareplay.multiplayer_group), for code only a network game runs: no recording plays one. `puppet_` is what the feature does on a puppet host:
      SIM_PUPPET_RUNS         its code runs on a puppet and its effect must match the recording's;
      SIM_PUPPET_OWNER        its own code refuses to act on a puppet, the owner's machine's effect
                              reaching the puppet through the recording;
@@ -260,6 +289,17 @@ typedef struct SimFeature {
     static const SimFeature simfeat_##id = { #id, __FILE__, __LINE__, (puppet_), fixtures_ };  \
     static const SimFeature* const simfeatreg_##id                                            \
         __attribute__((used, section(".rdata$simfeat$m"))) = &simfeat_##id
+
+/* A FUNCTION NO TEST GROUP IS ASKED TO REACH. The landing tier fails a changed function of a sim file that none
+   of its games reached (UNCOVERED). A function no game can be made to reach -- one only the moment reaches, as a
+   search still running where its tick is joined, or only a fault -- is marked below its definition, with the
+   reason, and is asked no reach: `tareplay.py landing` names it and its reason at each landing that changes it.
+   A MARK IS A LOOSENING, the owner's decision each. It names the function, so one whose function has gone does
+   not compile; one line at the line's start, the reason a literal string (`tareplay.py features --check`, in
+   the link recipe, refuses a line that begins with the mark's name in another shape). */
+#define SIM_UNTESTED(fn, why)                                                                  \
+    _Static_assert(sizeof(why) > 1, "SIM_UNTESTED states its reason");                         \
+    static __typeof__(fn)* const simuntested_##fn __attribute__((unused)) = &(fn)
 
 /* Walks the registry once every simulation module has installed (DllMain): checks each
    declaration's shape, closes the lever list and logs one summary line. */

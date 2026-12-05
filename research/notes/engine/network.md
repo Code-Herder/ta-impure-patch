@@ -98,18 +98,22 @@ messages remain unchanged. The production adapter and native fixture are describ
 
 | Address | Established fact |
 |---|---|
-| `0x4CA6A0..0x4CA77F` | Native player creation wrapper, stdcall `ret 0x1C`. It takes the interface from context `+0x4C5`, constructs a 16-byte DPNAME with flags zero, copies the two names into context `+0x11/+0x21` through `0x4E4760`, and supplies 21 bytes of initial player data. The first sixteen bytes are copied from its argument; byte `+0x10` is zero and WORDs `+0x11/+0x13` come from arguments. Native CreatePlayer, vtable `+0x18`, is called at `0x4CA762`, event NULL and flags zero. The sole direct E8 caller in retail `.text` is `0x451421`; a native ownership record is not unused recorder storage. |
+| `0x4CA6A0..0x4CA77F` | Native player creation wrapper, stdcall `ret 0x1C`. It takes the interface from context `+0x4C5`, constructs a 16-byte DPNAME with flags zero, copies the two names into context `+0x11/+0x21` through `0x4E4760`, and supplies 21 bytes of initial player data. The first sixteen bytes are copied from its argument; byte `+0x10` is zero and WORDs `+0x11/+0x13` come from arguments (stored at `0x4CA740` and `0x4CA74B`), which the one caller pushes as the constants 0 (`0x451375`) and 0x50 (`0x45135F`): the two words the host's accepted branch tests. Impure's redirect of the call writes its play revision over WORD `+0x11` (*What Impure sends*, below). Native CreatePlayer, vtable `+0x18`, is called at `0x4CA762`, event NULL and flags zero. The sole direct E8 caller in retail `.text` is `0x451421`; a native ownership record is not unused recorder storage. |
 | `0x4513A0..0x45143D`, `0x451421` | Read caller span: PlayerInfo receives values from main `+0x37F1B/+0x37F1F` into `+0x8B/+0x8D`, and main `+1/+2` into `+0xA7/+0xA8`; the call passes main `+0x14` as network context. This partial span does not establish every argument's semantic name. |
 | `0x4C9D30..0x4C9D73` | SetPlayerData wrapper, stdcall `ret 0x10`: context `+0x4C5`, vtable `+0x74` at `0x4C9D5F`, flags 2 (`DPSET_GUARANTEED`). A NULL interface or nonzero HRESULT returns 0; zero returns 1. A whole-`.text` E8/E9 scan found no direct callers; it proves no indirect-call absence. |
 | `0x4C9D80..0x4C9DC3` | GetPlayerData wrapper, stdcall `ret 0x10`: the same interface, vtable `+0x50` at `0x4C9DAF`, flags 0 (`DPGET_REMOTE`), and the same HRESULT-to-BOOL result. No direct E8/E9 caller in the sweep. Adjacent `0x4C9CE0..0x4C9D2D` and the start of `0x4C9DD0..0x4C9E40` were also read; the latter uses `0x4D83B0/0x4D85A0` for session-descriptor storage. Their complete indirect ownership paths were not established here. |
-| `0x453D90..0x453F50`, `0x45413F..0x454425` | Read system dispatch and native-create case. Source 0 selects system handling; source/destination IDs are mapped through ten-row scans. In the create case the native ID is message `+8`, initial-data pointer `+0x10`, and size `+0x14`. Retail `0x454315` requires **exactly 21 bytes** before branching to `0x45435B`; another size can reject the joined row through `0x453010` with reason 8. The work branch redirects these six bytes to accept exactly 21, or the 301 of the key with up to 1024 more of Impure's tail; other sizes resume the original rejection at `0x45431B`. So a stock peer, or an Impure build from before the tail, refuses a player with a longer record: reason 8. The accepted branch still tests initial-data WORDs `+0x11 == 0` and `+0x13 == 0x50` at `0x45435B/0x454362`. When its password branch is armed, `0x454381` compares the unchanged prefix with main `+0x2BE3` through `0x4F8A70`. Calls `0x450A10`, `0x44FFD0`, `0x44FE40` and `0x456030` were read as part of this case; no new names or guarantees about their unread paths follow. |
+| `0x453D90..0x453F50`, `0x45413F..0x454425` | Read system dispatch and native-create case. Source 0 selects system handling; source/destination IDs are mapped through ten-row scans. In the create case the native ID is message `+8`, initial-data pointer `+0x10`, and size `+0x14`. The size test runs **on the host alone**: `0x454212..0x454262` finds the first row whose PlayerInfo `+0x97` bit 0 is set (the test at `0x454240`) [INFERRED: the host's row], and `0x456030(row)` (`0x454289`) answers 1 only for an active row (`+0x00` nonzero) of type 1 or 2 — a row this peer controls (`0x456030..0x456048`, DISASSEMBLED). After it, `0x45429F` loads the message into `ebp`, and `0x4542A3..0x4542CC` (the bit test at `0x4542C6`) refuses with reason 3 once the controlled player's PlayerInfo `+0x9B` bit 15 is set [INFERRED: the game has begun]. Retail `0x454315` requires **exactly 21 bytes** before branching to `0x45435B`; another size goes to the rejection at `0x45431B`, which, when the joiner's row (`bl`: the second scan, `0x45419F..0x4541F8`, of rows whose type `+0x73` is nonzero for the one whose `+0x04` is the message's ID, stored at `0x4541F4` and loaded at `0x4541FF`; the first scan `0x45415C..0x454184` only decides whether the lookup `0x44FE40` runs) has a nonzero type (`0x454336`), calls `0x453010(+0x04, 8)` (`0x45434E`): the joiner lands on Select Game with no message (MEASURED on Wine). With no such row (`bl` = 10) it would call `0x453010(-1, 8)` at `0x454415`, which sends nothing (`0x453083`); it does not arise, since `0x450A10` (`0x454143`) has just made the joiner's row, type 3 (`0x450B16`), asking DirectPlay its name through `0x4CA7C0` (GetPlayerName, `0x450B6F`). Impure redirects these six bytes to `mp_join_admit`, which takes only the 301 bytes of the key with 1 to 1024 more of the fingerprint tail, and of those only data whose WORD `+0x11` is this build's play revision, and sends everything else to `0x45431B`: stock's 21, an older Impure's 301 with no tail, and an Impure's of another revision. A joiner it takes resumes at `0x454362`, the second of the engine's two tests, since the stub has made the first. Every `CreatePlayer` the engine makes — players and hosted AIs alike — is the one call `0x4CA762` inside `0x4CA6A0`, whose only caller is `0x451421`, so a current peer's AIs carry the tail too. A stock host, or an Impure build from before the tail, likewise refuses a current player: reason 8. The message's DPNAME pointers (`+0x20`, `+0x24`) lead outside the frame the recorder's pump received (MEASURED), so the refused player's name is asked of DirectPlay by its ID. Stock's accepted branch tests initial-data WORDs `+0x11 == 0` and `+0x13 == 0x50` at `0x45435B/0x454362`, each failing to `0x4543DD`, a second copy of the reason-8 refusal (`0x453010(+0x04, 8)` at `0x45440B`); `edi`, the data pointer both read, is loaded from the message's `+0x10` at `0x4542B2`. A host that resumes at `0x45435B` after its size test — stock, and every Impure release through v0.6.1 (v0.4 to v0.6.1 redirect the size test, the earlier ones keep stock's) — therefore refuses any joiner whose WORD `+0x11` is not 0, whatever its size. When its password branch is armed, `0x454381` compares the prefix's password bytes (`+0..+0x10`, which Impure leaves as the engine wrote them) with main `+0x2BE3` through `0x4F8A70`. Calls `0x450A10`, `0x44FFD0`, `0x44FE40` and `0x456030` were read as part of this case; no new names or guarantees about their unread paths follow. |
 | `0x4CA749..0x4CA767` | The 30-byte argument/call span is byte-matched before patching. The redirect at `0x4CA762` replaces `call [ecx+0x18]; xor ecx,ecx` with a stub calling `mp_create_player` on the seven already-pushed stdcall arguments. That helper preserves the original 21 bytes and appends a fixed 280-byte public-key record and the fingerprint's 160-byte tail, or the key alone when the fingerprint could not be made ([mods](../modules/mods.html), *The fingerprint*), or forwards the original arguments when key creation fails. The stub restores `xor ecx,ecx` before resuming at `0x4CA767`; the original `test eax,eax; sete cl; mov eax,ecx` still converts HRESULT zero to BOOL one. The stdcall helper consumes the same 28 argument bytes as the original COM method. |
-| `0x4573D0..0x457539` | Existing 58-byte `0x28` sender (the economy map below owns its fields). Both native-source-preserving targeted sends go through `0x451BC0`: the explicit-target call is `0x4574BC`, the bounded ten-row remote-destination loop calls at `0x457515`. The packet starts at stack `+0x0C`; each call pushes 58. Its direct E8 callers are exactly `0x420524`, `0x457380`, `0x4576E5` and `0x4655A1` in the retail sweep. |
-| `0x46555F..0x4655B5` | The row index BL must equal main `+0x2A43` before the minimap/radar work and network mode test. Counter `0x51E53C` increments at `0x46558D..0x465595`; every fourth increment reaches `0x4655A1`, with `(EDI,0,0)`. This is a **viewed-record** resource broadcast, not a periodic sender for every hosted AI. |
+| `0x4573D0..0x457539` | Existing 58-byte `0x28` sender (the economy map below owns its fields). Both native-source-preserving targeted sends go through `0x451BC0`: the explicit-target call is `0x4574BC`, the bounded ten-row remote-destination loop calls at `0x457515`. The packet starts at stack `+0x0C`; each call pushes 58. Its direct E8 callers are exactly `0x420524`, `0x457380`, `0x4576E5` and `0x4655A1` in the retail sweep. **Preconditions** (`0x4573DA..0x4573F7`): `[rec]` ≠ 0, `rec.+0x73` 1 or 2, `rec.+0x22` = 0, else it sends nothing; a non-NULL target needs only `+0x22` = 0 (`0x4574A2`); a NULL target sends to every active type-3 record whose PlayerInfo `+0x94` = 1 and `+0x22` = 0 (`0x4574CA..0x45752B`) — remote humans, never a remote AI. The source is always `rec.+0x04`, so for a hosted AI's record the message leaves from the AI's own DPID; every test passes for a type-2 record, and stock already calls it for each local type-1/2 record at `0x4576E5` and from `0x4572A0`. `0x451BC0` needs the network bit (`0x451C87`), an active type-1/2 source with `+0x22` = 0 and an active type-3 destination with `+0x22` = 0 (`0x451C94..0x451CDF`); it sends through the reliable queue `0x4619B0` when `[0x506DBC]` ≠ 0, else native Send `0x4C97B0` [INFERRED: the queue keeps `from` on the wire]. Payload: `[0]` 0x28, `[1]` the flag, then the receiver's fields below. [DISASSEMBLED 2026-11-15] |
+| `0x46555F..0x4655B5` | The row index BL must equal main `+0x2A43` before the minimap/radar work and network mode test. Counter `0x51E53C` increments at `0x46558D..0x465595`; every fourth increment reaches `0x4655A1`, with `(EDI,0,0)`. This is a **viewed-record** resource broadcast, not a periodic sender for every hosted AI; Impure redirects the call to send it for each local AI as well (`ai_economy_send`, [hook map](../modules/hook-map.md)). |
 | `0x4204E0..0x420555`, `0x457300..0x4573C4`, `0x457640..0x457702` | Read additional sender call sites. `0x420524` uses the controlled row (main `+0x2A42`) twice with target/flag zero. `0x457380` lies in resource-exchange row loops ending with delay root `0x4B6B50(250)`, with `+0x11E/+0x129/+0x134` condition tests; the earlier function entry was not read here. The receiver's flag branch iterates active local type-1/2 rows, emits `0x29` through `0x4576B5`, and conditionally sends `0x28` with flag 1 at `0x4576E5`. These branches do not establish a guaranteed post-start advertisement for idle hosted AI. |
-| `0x4558FE..0x455909`, `0x45601C` | Resource dispatch-table entry points to `0x4558FE`. It loads its message from stack `+0x10`, pushes source EDI and that message, calls `0x457540` at `0x455904`, then exits through `0x455F50`. Nearby entries `0x456018/0x456020` and cases `0x4558D0/0x45590E` were read only to locate it; no new patch follows. |
+| `0x4558FE..0x455909`, `0x45601C` | Resource dispatch-table entry points to `0x4558FE`. It loads its message from stack `+0x10`, pushes source EDI and that message, calls `0x457540` at `0x455904`, then exits through `0x455F50`. Nearby entries `0x456018/0x456020` and cases `0x4558D0/0x45590E` were read only to locate it; no new patch follows. **The record it writes is the transport's source**: the pump maps `main+0x4C9` through the ten-row `+0x04` scan (`0x453DBD..0x453E12`); the game-message path drops a source that is local here (active type 1/2, `0x4547AD..0x4547C2`), rejects an inactive one or one with `+0x146` = 10 through `0x453010(src, 6)` (`0x4547DB..0x4547F0`), and so takes type 3; the `0x28`'s state mask `[0x512C60]` = 7 passes it in every state. It tests neither controller nor PlayerInfo `+0x94`, so a remote AI's `0x28` lands in that AI's record exactly as a human's. **`0x457540(msg, src)`** (`ret 8`) returns for a NULL `src` or `src.+0x22` ≠ 0 (`0x457548..0x457555`), skips the writes while any local record k has `k.+0x129[src.+0x146]` set (`0x45755B..0x4575B1`; set only at `0x45768A` by a flagged `0x28`, sent at a game's end [INFERRED] and by the reply `0x4576E5`; zeroed by the activation `0x464290`), and writes (`0x4575B7..0x457637`) msg `+0x02/+0x06/+0x0A/+0x0E` words → `+0xFC` (kills), `+0xFE` (losses), `+0x104`, `+0x106`; `+0x12/+0x16` → stored `+0x98/+0x8C`; `+0x1A/+0x1E` → storage `+0xA8/+0xA4`; six floats widened → the lifetime totals `+0xAC`, `+0xBC`, `+0xCC` (energy produced, used, wasted) and `+0xB4`, `+0xC4`, `+0xD4` (metal). It carries no income or spending (`+0x90/+0x94/+0x9C/+0xA0`), no share level (`+0xE4/+0xE8`) and no PlayerInfo `+0x97`. Every delivered message also refreshes the source's `+0x1C` (`0x454856`). [DISASSEMBLED 2026-11-15] |
 | `0x4522DA..0x4522E4`, `0x512B78` | Packet initializer's complete ten-byte instruction is `C7 05 78 2B 51 00 3A 00 00 00`: fixed code-`0x28` length 58. Its immediate begins at `0x4522E0`. A longer sender must change the initializer as well as preserve the original resource prefix; neither change is installed. |
-| `0x457D30..0x457FC0`, `0x49563A` | Auto-share root, one direct caller `0x49563A`, not the resource-message constructor. Read prefix tests the network bit, GameTime `+0x38A47` modulo 60, PlayerInfo `+0x97` share bits and the player's resource/share thresholds, then uses `0x464C60/0x464B30`. A later modulo-450 branch begins in the read range; the full remainder and constant `0x4FD4B8` were not interpreted here. |
+| `0x457D30..0x457FC0`, `0x49563A` | Auto-share root, one direct caller `0x49563A`, not the resource-message constructor. Read prefix tests the network bit, GameTime `+0x38A47` modulo 60, PlayerInfo `+0x97` share bits and the player's resource/share thresholds, then uses `0x464C60/0x464B30`. The rule, the constants `0x4FD4B8` (⅓) and `0x4FD4BC` (½) and the modulo-450 map share are in [recorder](recorder.md)'s auto-share row [DISASSEMBLED 2026-11-14]. |
+| `0x450F90`, `0x454874` | The PlayerInfo broadcast and its receiver. `0x450F90` (no arguments, plain `ret`; network only, `0x450F9B`) copies each active type-1/2 record's 0xB9-byte PlayerInfo to a 0xBA-byte `0x20` message (the PlayerInfo at message `+1`) with the record's DPID at message `+0x91` (`0x450FF4`), which lands on the copy's PlayerInfo `+0x90`, and broadcasts it through `0x451DF0` (`0x451005`), then a 6-byte `0x24 {DPID, +0x13F}` (`0x45101B..0x451040`). The receiver `0x454874` finds the record by that DPID, requires it active and type 3, and copies the 0xB9 bytes over its PlayerInfo (`0x454927..0x45493B`): so a remote player's share bits `+0x97` are live on every peer. 36 direct callers: the share commands, the lobby, `0x4656D3`, the loader `0x497C06`. The `0x20` is not checked against its sender. [DISASSEMBLED 2026-11-14] |
+| `0x452960`, `0x454B64` | The alliance apply and its message `0x23`. `0x452960(fromDPID, toDPID, value, force)` (`ret 0x10`) sets a local A's row `A.+0x108[B]` (`0x452A2D`), and its mirror `A.+0x113[B]` when B is an AI or `force`; a local B's mirror `B.+0x113[A]`, and its row `B.+0x108[A]` when B is an AI or `force` (`0x452ADB`); for a remote B it sends a 14-byte `0x23` to B's peer alone through `0x451BC0` (`0x452AED..0x452B1A`). The receiver `0x454B64` applies it when B is local and writes `A.+0x108[B]` in every case (`0x454CFD..0x454D2A`). So a peer holds both rows that involve its own records, and the rows between two other players are not maintained. The in-game ALLIES dialog (`0x4478B0`, `ALLIES.GUI`) toggles the local row at `0x447225` and calls it with `force` 0 (`0x447235`); the battle room's team apply `0x446F12` calls it with `force` 1 [INFERRED role]. **The engine's "B allies me" is my own mirror `me.+0x113[B]`**: its one mutual test, in the victory test `0x490080`, reads `me.+0x108[i]` and `me.+0x113[i]` (`0x49016F`, `0x49017A`), both in the controlled player's record. For a remote AI B, `0x452960` writes `A.+0x113[B]` at once when A allies it (B type 2, or type 3 with PlayerInfo `+0x94` = 2, `0x452A3A..0x452A75`): an AI is taken to reciprocate. A remote record's `+0x108` on this peer is written only by the team fill `0x446C70` (both rows, `0x446D2F`/`0x446D3A`, for every same-team pair; callers `0x446F99`, `0x447B5A`, `0x4480BE`, `0x4491AA`, all in the battle room), the activation and reset, and the `0x23` receiver (`0x454D2A`). Other readers of `+0x113`: `0x447FC9`, `0x449725` (the state `+0x113<<1 | +0x108`), `0x4470FD`. [DISASSEMBLED 2026-11-15] |
+| `0x457050`, `0x456EE0`, `0x4557AC` | The transfer message `0x16 {u8 0x16, u32 kind (1 energy, 2 metal, 3 map), u32 fromDPID, u32 toDPID, f32 amount}`, 17 bytes, sent by the transfers point to point to the recipient's peer (`0x451BC0`). The sender debits before it tests that both records are active and alive (`0x464CF4` precedes `0x464D85`), so a give to a player who left is lost. The test, in each sender for the giver's record and then the recipient's: a record whose own index `+0x146` is 10 sends nothing, nor one with no unit alive (`+0x144`, a word) that has created one (`+0x140` ≠ 0) (energy `0x456F43..0x456FAB`, metal `0x4570B3..0x457119`); a record that has created none yet passes. The receiver `0x4557AC` resolves both DPIDs and calls the transfer with `send` 0 (`0x4558D6`, `0x4558F4`) or the map share `0x485420` (`0x4558B8`); it checks neither the amount nor that `from` is the sender. [DISASSEMBLED 2026-11-14] |
+| `0x51E53C`, `0x4655A1` | The `0x28`'s cadence: in the players phase, for the viewed record only and in a network game (`0x435100` = 3, `0x465588`), the counter `0x51E53C` counts the 30-tick passes and every fourth sends `0x4573D0(viewed, 0, 0)`: once per 120 ticks, to every remote human, allies and enemies alike. A remote record's production and expense (`+0x90`, `+0x94`, `+0x9C`, `+0xA0`) are written only by the economy pass `0x401360`, which runs for types 1 and 2 (`0x465539`), so they stay 0 on every other peer. [DISASSEMBLED 2026-11-14] |
 
 Recheck these ranges with `objdump -d -M intel` against
 `pristine/TotalA.exe.pristine`; use `objdump -s` for `0x456018..0x456024`.
@@ -132,7 +136,9 @@ GetPlayerData for the primary ID, not from a private packet. The game thread als
 | `0x4481B8..0x4481C9`, `0x4481BE` | The ready button's own map test: the call `0x4373A0` at `0x4481BE`, on `main+0x391E9`, against PlayerInfo `+0xA9`. Stock's check of the map, which is why the fingerprint leaves `maps\` out. |
 | `0x505DB4`, `0x505EA0`, `0x505E38`, `0x505EC4` | `"START"`, `"LOUNGE2.GUI"`, `"OUTPUT"`, `"SYNCHING"`. |
 
-`0x463CA0(text, 8, 0, 10)` puts a line in the room's Messages box, as it does for chat ([ui](ui.html)); a source row of 10 plays no sound (`0x463DED`), and it keeps 0x40 bytes (`0x463D10`).
+`0x463CA0(text, 8, 0, 10)` puts a line in the room's Messages box, as it does for chat ([ui](ui.html)); a source row of 10 plays no sound (`0x463DED`), and it keeps 0x40 bytes (`0x463D10`). In play, a
+row below 10 leads the line with that player's colour square (MEASURED 2026-11-16: the drawing
+board's `Name: text` line with the sender's row, [board](../modules/board.html)).
 
 MEASURED 2026-11-06 on Wine, two instances: the print reaches each peer through `GetPlayerData`, a grayed START with both ready, and a click placed at its rectangle by the display server left both players in the room.
 
@@ -188,6 +194,202 @@ Wire version 2 carries each origin's copied 176-byte source roster as kind 7 at 
 | `0x44FED0(netid)`, `[INFERRED] transport-ID-to-player-record`, `ret 4` | Scans ten rows with active controller `+0x73` and native ID `+4` (`0x44FEED..0x44FF2E`). An initial miss returns NULL at `0x44FF36..0x44FF3B`. A match takes `0x44FFBC` back to `0x44FF32` and performs a **second** active-ID scan (`0x44FF4E..0x44FF8B`) before constructing `main+0x1B63+row*0x14B` at `0x44FFB2`. A second-scan miss uses dummy row ten (`0x44FF95`). Direct callers: `0x46DA37`, `0x46E02E`, `0x46E0D0`. The contribution mapper does not call it. |
 
 Wire kind 8 carries bounded batches of full/changed-word live images or explicit absence. The game adapter reads only a frozen local type-1/2 owner's bounded slots and follows a mover only after the live owner pointer agrees with that actor. Birth comes from the already declared `tagpu_patches.c:s_hitStamp` table; `HIT_UNKNOWN` is refused for live units. A cleared alive bit permits an absence record with birth metadata zero when the raw stamp is unknown: this neither changes nor records the underlying Impure table. Complete declared-state authority remains outstanding. The cache validates the whole copied packet and source-to-destination allocation agreement before any slot publication, including tombstones. Source and applied file caches remain separate; proof-only full/delta/absence establishes no applied unit. The four-actor native test verifies all four first full unit-image source checksums/provenance, human owner-row remapping, and ordinary-exit cuts/receipts. Reader queries reconstruct copied unit authority through synthetic seek; engine application, owned COB/model/effect objects and full Impure state remain open. Native files retain these copied contributions separately from the observed world. No byte patch or engine write is added by this carrier.
+
+### A computer seat in a network game: who adds it, who runs it, what crosses the wire [DISASSEMBLED 2026-11-11, 2026-11-12]
+
+**The AI is not lockstep: only the peer that added a computer seat runs it**, and that peer can be
+the host or any joiner. There the seat's record is type 2 and has the AI object `+0x74`; on every
+other peer it is a type-3 record with neither the AI object nor the acquisition record, so neither
+`0x408C40` (called only for `+0x74` ≠ 0, `0x46502A..0x465031`) nor the body of `0x40B2C0` runs there
+([orders](orders.html), *The AI object*). MEASURED 2026-10-04
+([multiplayer slice](../tadr-port/demo-recorder-multiplayer-slice.md)): with one AI on each of two
+peers, each AI was type 2 on its own peer and type 3 on the other, and its sender was its own
+DirectPlay player, not its human's. The stock AI's own RNG draws happen on that one peer only, so a
+shared-RNG lockstep could not hold.
+
+**Adding the seat** — the battle room's handler `0x447B10` (`stdcall(msg)`, `ret 4`, installed for
+`LOUNGE2.GUI` at `0x449CB9`). A row's `PLAYER%d` gadget (`0x505BE0`, `0x447C29..0x447C50`) cycles the
+row by its `+0x73` (`0x447C6A..0x447D90`), with `esi` = **`0x457A50()`, "this peer is the host"**: the
+host row found as `0x456850` finds it (the first row with `+0x73` ≠ 0 whose PlayerInfo `+0x97` has bit
+0, the host bit), active and of type 1 or 2, i.e. local (`0x457A50..0x457AE2`). The peer's own human
+row does nothing (`0x447C56`); an unused row goes to blocked on the host (`0x463C60(4)`, `+4` = −1,
+`main+0x499` − 1) and, through the add-AI path, to an AI on a joiner; a blocked row goes back to
+unused and on to the add-AI path; on the host an active type-3 row is kicked (`0x446080`, its body not
+read). **The removal of the peer's own AI** (`0x447C9D..0x447CC7`) takes a row that is active, of type 2
+— an AI this peer added, since type 2 exists only on the adding peer — and older than 30 ticks of
+`0x4B6340` (one second) since `+8`: `0x453010(+4, 1)` (the `0x1B` to every peer, then `0x452CC0`, the
+row freed) and `0x463C60(0)`. So the host cycles Unused → Blocked → AI → Unused and a joiner Unused →
+AI → Unused. Every click ends at `0x447E27`: the room's dirty bit `main+0x2BEE` bit 0, `0x451180` and
+`0x450F90`. The branch targets inside `0x447C56..0x447D95` are `0x447C95`, `0x447CCC`, `0x447CF2`,
+`0x447CF6` and `0x447D0F` only, and nothing branches into `0x447CB3..0x447CB7` (`mov edx,[ebx+4]; push
+1`, reached only by falling through `0x447CB1`; `eax`, `ecx`, `edx` and the flags dead there — `eax` reloaded at `0x447E27`, `ecx` set at `0x447CC0`, `edx` by the load itself; `0x447CB8`
+is the removal's `push edx; call 0x453010`). Impure's AI button detours `0x447CB3` ([ImpAI in the
+engine](../modules/impai.html), *The network choice*).
+
+**The room compacts its rows by moving records.** When the dirty bit is set and the room is not being
+built (`0x512994` ≠ 0), the update finds the first free row and the next seated row after it
+(`0x44A7EC..0x44A877`; seated: `[rec]` ≠ 0 and type 1, 2 or 3 with `+0x146` ≠ 10) and swaps the two whole
+`0x14B`-byte records through a frame copy (`0x44A889..0x44A8BE`), then sets the later one to type 0 and
+`[rec]` 0 (`0x44A8BF..0x44A8C6`). So a row index is not a seat's identity in the room: whatever is kept
+beside the records by row follows the wrong player after a compaction, and what the record itself holds
+— its DPID, its names — moves with it.
+
+**The add-AI path** (`0x447D0F..0x447D90`) reads the host's PlayerInfo (`0x456850`) and adds nothing when:
+
+1. `+0x9B` bit 15 is set, **the game is closed** — written only from the `GAMEOPEN` gadget (`0x505538`,
+   `0x448A7D..0x448AA8`); `0x448313` shows "Can't add another player when game is closed."
+   (`0x505D84`) and sets the row to type 0;
+2. `+0x9B & 0x1800` is `0x1000`, **the commander option 2, Deathmatch** — the `COMMANDER` gadget's bits
+   (`0x50554C`, cycled 0→1→2 at `0x4484FD..0x448546`, copied to `main+0x39229` at Start). The room's
+   update `0x448C70` also **removes every AI already seated** in that mode: each active row of type 2,
+   or type 3 with `+0x94` = 2, gets `0x453010(dpid, 0xB)` and `0x450F90()` (`0x4490C1..0x449129`);
+3. `0x457B90()` ≠ 0 — **this peer already runs an AI**: it counts the active type-2 rows
+   (`0x457B90..0x457BBB`), so stock lets each peer host one AI seat at a time (a row added but not yet
+   activated is not counted). Its neighbours: `0x457AF0` counts active humans (type 1, or type 3 with
+   `+0x94` = 1), `0x457B40` active AIs (type 2, or type 3 with `+0x94` = 2).
+
+Otherwise it calls **`0x451220(row, 2)`** (`0x447D90`), picks the first logo no active row uses
+(PlayerInfo `+0x96`), and goes on to the tail at `0x447E27`.
+
+**The row's label** is the record's long name: the room's update tests the dirty bit at `0x44A7CC`
+and calls the row refresh **`0x448C70`** (at `0x44AE00`, host and joiner alike; its other caller the
+room's init `0x44A5C6`), which writes each `PLAYER<n>` gadget's text from `rec+0x2B`
+(`0x4A0BF0(gui, "PLAYER<n>", name, 0)`, `0x4495A4..0x4495E3`), and clears the bit at `0x44AC02`. The
+`0x20` PlayerInfo carries no name: a row's names reach another peer from DirectPlay, copied by the
+join (`0x450A10` from GetPlayerName `0x4CA7C0`, an unbounded copy, `0x450B7E..0x450BC4`) and by the
+system case `0x103` (`DPSYS_SETPLAYERORGROUPNAME`, each name bounded to 30 bytes,
+`0x45469E..0x454737`). **`0x450090(row, short, long)`** (stdcall, `ret 0xC`) renames a row: `+0x2B`
+and `+0x49`, both bounded to 30 bytes (`0x4500B5..0x4500D6`), then DirectPlay's SetPlayerName on the
+row's DPID (`0x4CA800`, vtable `+0x78`, guaranteed); no call and no stored pointer reach it in
+retail [INFERRED: SetPlayerName raises the `0x103` on the other peers, DirectPlay's documented
+behaviour].
+
+**`0x451220(row, type)`**, add a local player (`stdcall`, `ret 8`; callers `0x447D90` with type 2,
+`0x427EC3` with type 1 for the local human, and `0x451A30`, the join): `0x463C60(type)`
+(`0x45125E`); the name is the player's for type 1, else `AI:%s` (`0x5064B4`, pushed at `0x451310`, its
+only reference) with the long name `+0x2B` of the controlling row `main+0x2A42` (`0x4512F0..0x45131E`),
+written by an unbounded `sprintf` into a 0x100-byte frame buffer and **cut to 16 characters by the
+store at `0x45131E`**, whatever the format — the cut that keeps the join's unbounded copy into the
+30-byte name fields safe; PlayerInfo and record fields; then the native
+CreatePlayer `0x4CA6A0` (`0x451421`) with `rec+4` as its `lpidPlayer` (`0x4513AD`), so **the AI gets
+its own DirectPlay ID in `rec+4`**. A failure undoes the type (`0x463C60(0)`) and shows "Direct Play
+failed to add new player". It never writes `[rec]`.
+
+**Activating it: `0x450A10(dpid)`**, the join (callers `0x427EEE`, `0x4281DD`, `0x45162D`, `0x454143`).
+A row that already holds the DPID with type 1 or 2 and `[rec]` = 0 is activated as that type,
+`0x464290(row, +0x73)` (`0x450C29`); a DPID no row holds takes the **first row with `[rec]` = 0 and
+`+0x73` ≠ 4**, which becomes type 3 (`0x450B16`) and gets the DirectPlay names. Either way `+4` =
+DPID (`0x450C39`). In a network game every active local type-1 or type-2 row then broadcasts its
+PlayerInfo as a `0x20` (`0x450C56..0x450D1C`), with the row's DPID at message `+0x91`. **A battle-room
+AI is activated on its own peer by the create-player system message, `0x454143`** [INFERRED by
+elimination]: `0x427EEE` passes the local human's DPID; the start path's loop `0x4281BD..0x4281F4`
+passes only rows already active, which case (a) refuses; `0x45162D` is the enumeration callback
+`0x4515D0` of the join `0x451A30`, run before this peer can have added an AI; and the system dispatch
+`0x453D90` runs case 3 only when the destination is an active local type-1 row
+(`0x453ED4..0x453EF1`). That DirectPlay delivers the message for a locally created player is the
+inference. **The activation is fast, and the room moves the seat as soon as it lands**: the add takes
+the clicked row (`push ebp`, `0x447D8F`), and once the row is seated the compaction moves it to the
+first free row before it. MEASURED 2026-11-12, the reference setup, Wine (`tools/impai/netprobe.py
+activation`, host in record 0, joiner in record 1): the joiner clicked `PLAYER3`; at the first read,
+0.58 s later, record 3 was free again (`[rec]` 0, `+0x73` 0, `+4` −1, `+0x1C` 0) and stayed so for
+5 s, while the `PLAYER2` row read `AI:<the joiner's name>`. The compaction swaps only a seated record
+(`[rec]` ≠ 0), so the seat was activated within 0.58 s of the click; which caller activated it is not
+established by that.
+
+**The same seat on two peers:**
+
+| Field | The peer that added it | Every other peer |
+|---|---|---|
+| `[rec]` | 1 | 1 |
+| `+4` | the AI's own DPID | the same DPID |
+| `+0x73` | **2** | **3** |
+| PlayerInfo `+0x94` | 2 (`0x463C60`) | 2, copied from the owner's `0x20` by its receiver `0x454874`, for an active type-3 row only (`0x45490F..0x45493B`) |
+| row index | the row clicked, then the first free row before it once the room compacts (MEASURED, above) | the first free row at the join: **can differ** |
+| unit block | sorted by DPID in a network game, so the same block on every peer ([units](units.html)) | the same |
+| AI object, acquisition record, profile, economy pass and handicap | yes | none |
+
+**A departed peer's AI seats go with it, on every peer that remains.** An AI row carries its adding
+human's `+0x0C` on every peer: `0x450530` (the end of every activation, `0x450D22`) numbers each
+active row with `+0x0C` = 0 — 1 at once on the host, else through a `0x21` to the host carrying, for an
+AI, the controlling human's DPID (`0x45070E..0x450729`); the host's `0x21` case (`0x4559F5`) takes the
+controller row's `+0x0C` (`0x455D22..0x455D4F`), else the lowest free number 1..10, and answers a
+`0x22` that writes it (`0x455E3B..0x455F41`) [INFERRED: on every peer; its sender is the generic
+`0x451DF0`]. A departure reaches the leave `0x453010(dpid, reason)` by the leaver's own `0x1B` (one per
+local type-1/2 row; the receiver `0x454E09`), by DirectPlay's drop (system case 5, `0x453F20`; in play
+`0x453010(dpid, 1)` at `0x45404B`) or by `TIMEOUT.GUI`'s `REJECT` (`0x453A2B`, reason 6). On a type-3
+remote **human** `0x453010` removes **every row whose `+0x0C` equals the human's** (`0x4532B7`), its
+AIs with it, through `0x452CC0`, and sets each `+0x22` = reason (`0x4532D6`, a byte); a remote AI named
+directly is removed alone (`0x4532FA`). `0x452CC0` clears the local rows' alliance bytes for it, runs the
+**kill-all `0x486F10`** — every live unit detonated (`0x49B000(unit, 1)`) and destroyed — and frees the
+record (`0x463C60(0)`, `[rec]` 0, `+4` −1, `+0x0C` 0, `main+0x2A3C` − 1), electing a new host when the
+departed held the host bit (`0x452EE3..0x452FF8`, the active type-1 or type-3 row with the highest DPID,
+`+0x94` not tested). The `0x1C` case `0x454EC4` is no route: its only sender `0x452800` has no caller.
+The `0x1B` receiver passes the message's byte `+5` as the reason (`0x454EAC..0x454EBA`).
+
+**A peer that leaves through its menus takes its AI seats at once; one that dies does not, for minutes.**
+MEASURED 2026-11-12, the reference setup, Wine (`tools/impai/netprobe.py departure`, one computer seat
+on each peer, the joiner gone at GameTime 1800, the host's records and units read 28 times in 60 s):
+
+- **through its menus** (`--route menu`): both of the joiner's records on the host — its human and its
+  AI, each with `+0x0C` 2 before — were free 1.3 s after it left, `+0x22` 1, and neither owner had a
+  live unit;
+- **its processes killed** (`--route kill`, `tacli stop --hard`): for the whole 60 s both records stood
+  as before (`[rec]` 1, their DPIDs, `+0x73` 3, `+0x0C` 2, `+0x22` 0), both owners kept their live
+  units, and the host's game ran on (its heartbeat's `tick` kept advancing). So no
+  DirectPlay drop (system case 5) reached the host's pump in 60 s.
+
+What removes a dead peer is then the timeout [DISASSEMBLED; not yet seen to fire]: `0x453C20`, from the
+dispatcher's tail, raises it for the first type-3 row silent for more than `main+0x37F31` seconds — 30
+by default (`0x49EE9A`), a command-line value clamped to 30..300 (`0x49F43D..0x49F454`) — unless two
+silent rows have different `+0x0C`, and the countdown at `0x453832..0x4538C6` shows
+`main+0x37F31` + 120 less the silence and, when it runs out, calls `0x453010(dpid, 6)` itself
+([units](units.html), the player record's `+0x1C`). On a type-3 human that removes its AIs with it, as
+above. So with the default a dead peer's seats stand for about 150 s, past the probe's 60 s; the
+probe now watches the kill route for 200 s.
+
+**The engine's own "remote AI" test is `+0x73` = 3 and PlayerInfo `+0x94` = 2**: the unit-sync wait
+`0x46E000` does not wait for such a row, or for a type-2 row (`0x46E03D..0x46E04C`), and the alliance
+code at `0x452A3A..0x452A57` treats both alike. The `0x28` resource send `0x4573D0` goes only to
+remote humans (`+0x94` = 1), so other peers' copies of an AI's resources are not refreshed by stock.
+**The loader does not run the skirmish seat fill in a network game** (`0x497532..0x497540`: the fill
+at `0x49757C` needs game mode 2), so the battle room's rows reach the level as they are.
+
+**The battle room's Start refuses only a game on one team** [DISASSEMBLED 2026-11-12]. A row's team is
+`rec+0x13F`, 0..4 or 5 for none. The START action (`0x44871D`, in `0x447B10`) first counts the humans
+whose PlayerInfo `+0x9D` has bit 2 (`0x44872A..0x44877F`) and refuses with fewer than one, or with
+more humans (`0x457AF0`) than three for one such human and six for two (`0x448781..0x4487AA`) [what bit
+2 means not traced]; then, for each team 0..4 (`0x4487C2..0x448893`), it counts the seated records of
+type 1, 2 or 3 with `+0x146` ≠ 10 on that team (in play, `main+0x2A44` bit 2, only those with units
+alive or none yet created) and refuses with "Can not start game with all players on the same team."
+(`0x505D38`, `0x4488A5..0x4488CC`) when that count equals every seat, humans `0x457AF0` plus AIs
+`0x457B40` (`0x4487B0..0x4487C4`). A seat with team 5 is counted in no team. **Every seat starts at
+5**: the activation `0x464290` writes it (`0x464371`), and every path of the join `0x450A10` reaches
+the activation at `0x450C29`. The team changes only through the `TEAMICONS<n>` gadget (`0x505C8C`) in
+`0x447B10`, which steps it (team + 1) mod 6 (`0x4480A7..0x4480B3`, then `0x452BD0`, not read);
+`0x447FB9`, which sets it back to 5; and the receiver at `0x454DE4`, which copies another peer's value
+for its row. A sixth writer, `0x446F8E` in `0x446F50`, has no caller and no stored pointer (call
+listing, rel32 scan, absolute-address scan). The room's compaction moves the byte with its record. So
+**a room in which nobody clicks a team gadget always starts**: every team 0..4 counts no seat, and the
+seats are at least the two humans.
+
+**No order crosses the wire.** The order code (`0x438000..0x441000`: `0x43ADC0`, `0x43F0E0`,
+`0x43B0B0`, `0x43A1F0`, the controllers `0x43B7C0`/`0x43BAD0`) calls neither sender `0x451DF0` nor
+`0x451BC0`, except through the COB script-start senders `0x456190`/`0x456290` (a `0x10`, from the
+unit owner's DPID). On a receiving peer a unit of a type-3 owner runs no order controller, no mover
+and no AutoAim (`0x48AEB5..0x48AECD`); it moves when its owner's `0x2C` arrives. The owner streams
+the results from the AI's own DPID: the `0x2C` unit stream is built per local type-1/2 record by
+`0x48B710(rec)` (one caller `0x48B003`) and sent from `[rec+4]` (`0x48B8FD`), and the creates `0x09`,
+hits `0x0B`, deaths `0x0C`, shots `0x0D` and script starts `0x10` come from the unit's owner
+(*The network receivers take a unit index straight off the wire*, below).
+The sender `0x451DF0(src, buf, len)` refuses a source that is not an active local type-1/2 row with
+`+0x22` = 0 (`0x451E7E..0x451EA5`), so only the adding peer can speak for the AI, and the receive
+pump drops a message whose source is local. Only the owner decides a death.
+
+**Not measured**: which caller activates a battle-room AI (`0x454143`, inferred by elimination above;
+the activation itself is measured within 0.58 s), the timeout's removal of a dead peer
+(`tools/impai/netprobe.py departure --route kill`, now 200 s), and a joiner's records on a third
+peer. The host's kick `0x446080` is not read. A joiner's Difficulty after Start is measured: 0, its
+own ([sim](sim.html), *Difficulty and the AI handicap*).
 
 ### The network receivers take a unit index straight off the wire — `0x09`, `0x0B`, `0x0C`, `0x2C` [DISASSEMBLED 2026-09-25]
 
@@ -383,7 +585,21 @@ dirty list of `[16] delta, [typeBits] type` (typeBits `main+0x14393`) and the mo
 (the writer ends the list once the message holds 0x200 bytes, a test made after each entry is
 written, `0x48B7E5..0x48B7FB`, so the last entry, the terminator and the round-robin entry can take a
 message past 0x200), a `[16] 0xFFFF` terminator, and one round-robin full-state entry
-for slot `GameTime % N` (`0x48B3F0`). A dirty entry whose type differs from its slot creates the unit
+for slot `GameTime % N` (`0x48B3F0`). The **dirty list's walk** starts at the block's first unit every message
+(`0x48B766`, `mov esi,[edi+0x67]`; the block's end test `0x48B76C`) and an entry's slot is its index
+less the block's first (`[[unit+0x96]+0x6F]`); the receiver places it from the block's first slot
+again (`0x48B985..0x48B99A`: `first + delta × 0x118`, the delta signed and `0xFFFF` the end), so the
+entries may come in any order. At about 15 bytes an entry the 0x200-byte budget (`0x48B7F6`) holds
+about 33 a message, and while more units are dirty the block's high slots wait for the round robin:
+MEASURED 2026-11-20 (`tools/mp_agree.py`, two peers of 1499 kbots on Town & Country paused at GameTime
+5400, `tagpu_netlog.on`; each figure the worse of the two peers, a lag the worst over the runs named):
+with our pathfinder 509 units left dirty after the average message, a unit's entry waiting up to 5266
+ticks and its copy standing up to 1408 world units off its owner's (three runs), worst in the top fifth
+of the slots; with the engine's pathfinder 328 left, 2273 ticks and 296 world units (two runs). Impure
+walks the list in turn, in up to four messages a tick (`tagpu_patches.c`, `unit_stream`; *The size
+of a `0x2C` and the step it drives*, below). In turn with one stock-sized message: 297 left, at most
+42 ticks and 157 world units (one run), the lag the same in every fifth of the slots (90th
+percentile 16 to 30). A dirty entry whose type differs from its slot creates the unit
 (`0x48BA00 → 0x4861D0`, returning to `0x48BA05`); the round robin creates at `0x48B497` (returning
 to `0x48B49C`). A type with no move class (`def+0x22F != 1`, `0x4862CF`) leaves the mover `[esi]` at
 0, and `0x48BA05` dereferences it — so the **dirty list** checks the move class, which is also the
@@ -418,6 +634,93 @@ robin's tail after `0x48B40E` at most 211 (`0x48B4A9..0x48B6F2`); none loops on 
 reader `0x415DC0` also loads the next dword whenever a read reaches the end of one
 (`0x415E0C..0x415E3E`; a read from bit 0 of a dword takes it alone, `0x415DF5`), so 29 + 3 + 8 bytes
 cover it and the padding is 48.
+
+**The size of a `0x2C` and the step it drives** [DISASSEMBLED 2026-11-21].
+
+- **The writer.** `0x48B710` builds the message in a bit writer inside its own frame
+  (`sub esp,0x410`; the struct at `[esp+0xC]`): `0x415B60` sets `{+0 dword index 0, +4 bit index 0,
+  +8 capacity 0x100 dwords, +0xC buffer = the struct's own +0x10}`, a 1024-byte inline buffer.
+  `0x415C10` (thiscall `(value, nbits)`, `ret 8`) writes least significant bit first and, when a
+  write fills the buffer's last dword (the index reaching the capacity, `0x415C72`, `0x415D05`),
+  grows it — wrongly: `push 4; call 0x4B4F10` allocates **four bytes** (`0x415C76..0x415C7B`), the
+  doubled capacity is stored into them and the whole old buffer copied over them
+  (`0x415C8F..0x415CAA`); a value that spans two dwords takes the same growth at `0x415D14`.
+  `0x415BB0` is the same growth with the same four bytes (`0x415BB6`; callers `0x48B87A`, `0x48B2EF`,
+  `0x48B361`, `0x44F505`). So a message of 8192 bits or more writes 1 KB over a
+  4-byte heap block; stock never reaches it (0x200 bytes and one entry's overshoot).
+- **Its end.** After the list: `[16] 0xFFFF` (`0x48B80E`), one flag bit set unconditionally
+  (`0x48B81B..0x48B84C`), the round-robin entry (`0x48B200`), the size — `dword index × 4 +
+  (bit index + 7) / 8` — patched into bytes 1 and 2 (`0x48B8A9..0x48B8E3`: `0x415DA0` at `0x48B8C3` and `0x48B8E3`), and
+  `0x451DF0([rec+4], buffer, size)` (`0x48B903`, stdcall, `ret 0xC`). Nothing in `0x48B710` tests the size.
+- **The queue below.** In the default, queued mode `0x451DF0` hands the message to channel 0
+  (`0x461990` → `0x462710`, the channel at `0x513008`). `0x4628D0` appends it to a pool buffer only
+  while `used + length ≤ 0x42A` (`0x462911`), retries once on a fresh buffer, and otherwise drops it
+  ("out of space in buffer!", `0x462996`). Before that, `0x462710` forces a flush (`0x4624A0(1)`,
+  `0x462716..0x46272C`) when the channel's pending bytes `[ch+0x20]` have reached 0x42A or its ring
+  holds 0x400 entries, and drops the message when the ring is not empty afterwards
+  (`0x462731` → `0x46284B`); the flush sends the ring's entries that share the first entry's key
+  (`0x46250D`, `0x462570`) and puts the others back (`0x4625CE..0x4625EE`) [the key not identified]. **A message is never split: one over 0x42A = 1066
+  bytes is always dropped.** Every message of every local record shares the channel.
+- **The receiver's step.** After a `0x2C`'s list `0x48B920` (stdcall `(rec, message)`, `ret 8`; its
+  one caller the dispatcher's case, `0x4553F4`) walks the sender's whole block
+  (`0x48BA28..0x48BA5C`) and calls, for every live unit with a mover, the movement pass `0x43DD20`
+  and the sight pass `0x48A870`: a remote unit steps **once a message received**, not once a tick
+  of the receiver's own clock. It then reads the flag bit (`0x48BA5E..0x48BA97`): set, the round
+  robin's entry follows (`0x48BA9F`); clear, the message ends (`0x48BAC8`) — a path stock's sender
+  never takes. MEASURED 2026-11-21 (`.data` archive `stream-rate`, the fight battle of
+  `tools/mp_agree.py`): a sender made to send two or four whole `0x2C`s a tick put the other peer's
+  copies up to 842 world units ahead of their owners, with about as many messages received as sent
+  (host to joiner 10 783 sent and 10 794 received, joiner to host 10 799 and 10 781; the two peers'
+  150-tick windows are not aligned, so the counts agree to a few messages and no closer).
+
+**What Impure sends** (`tagpu_patches.c`, `unit_stream`; both sites in the fail-closed table). The
+dirty list is walked in turn, from the unit the last tick stopped at. Before each entry the message
+must have room for the largest entry (`16 + typeBits + 213` bits, the air payload) and the largest
+end after it (`16 + 1 + typeBits + 211`) under 8191 bits; when it has not, the message ends with
+its flag **clear**, is sent, and the list continues in a new message on the same writer, up to
+**four messages a tick a record** (the owner's bound on a tick's traffic, 2026-11-21); the tick's
+last message is the engine's own, flag set, round robin after it. The receiver's sweep is taken only
+for a message whose flag is set (branch at `0x48BA28`), so a tick's messages step the sender's units
+once. The largest message is 1024 bytes: under the writer's growth and under the queue's 0x42A.
+MEASURED 2026-11-21, two peers of 1499 kbots, each army ordered to move as one ten times, 150 ticks
+apart (`mp_agree.py --marches 10`), the worse peer:
+
+| a tick's messages | a unit's longest wait | mean | left dirty, mean | bytes a second | a tick's most |
+|---|---|---|---|---|---|
+| one of 0x200 bytes, in turn | 42 ticks | 17.7 | 854 | 15 KB | 557 B |
+| one of 960 bytes | 22 | 7.8 | 474 | 23 KB | 1005 B |
+| up to four | 4 | 2.2 | 81 | 27 KB | 3.9 KB |
+| up to eight | 2 | 1.2 | 29 | 29 KB | 7.8 KB |
+
+The queue refused none of them and the peers agree in every row. With **two local records a peer**
+— each peer its player and one hosted AI seat, all four with 1499 units ordered onto the centre, so
+that a peer's two streams go through the one channel, up to 3.9 KB a tick each — the queue refused
+none either (0 of 5781 and 5310 messages) and a unit's entry waited 4 ticks at most. **Every peer
+of a game plays one revision.** A receiver without the branch at `0x48BA28` steps the sender's units
+once a message, up to four times a tick, so the sender's format is not one an older build can be
+sent. The join data's WORD `+0x11`, which stock sends and tests as 0, carries Impure's **play
+revision** (`MP_PLAY_REVISION` in `tagpu_recorder.c`, 1 for this format): the host's `mp_join_admit`
+takes only its own, and a host from before the number refuses it — v0.5.1 to v0.6.1 by stock's
+test of the WORD for 0 (`0x45435B`), which they resume at; v0.4, v0.5 and stock before that by the
+data's size — so neither build gets into the other's room. The sender uses its several messages
+only while the process **holds** the revision (`tagpu_rec_mp_revision_held`: the recorder's network
+sites are in, so every player it makes carries the number and its host test asks it; and the test
+lever `tagpu_modprint_stock.on`, under which its players carry stock's data, is off). Otherwise a
+tick is one message with the flag set, which any receiver steps as stock's. A player whose key
+could not be made sends the engine's 21 bytes at the revision, which every host refuses: a current
+one by the size, any other by the WORD. MEASURED 2026-11-21 on Wine (`tools/mods/modmp.py --only
+older|olderhost`, v0.6.1's and v0.5's release DLLs as the older build): a v0.6.1 joiner is refused
+by this build's host, *JOIN refused: older Impure build*, and logged `play revision 0, this build's
+is 1`; this build's joiner lands back on Select Game from a v0.6.1 host and from a v0.5 host; two
+peers of this build join and play (`mp_agree.py --marches 10`, a unit's wait 4 ticks at most, the
+peers agree); with the host under the lever (`--host-as-stock`) the host sent one message a tick at
+most (a unit's wait 21 ticks at most), the joiner up to four, and the peers agree. Not run: a
+launch whose network sites do not go in. **Not
+measured:** a link that
+loses packets (the channel keeps a sent buffer about four seconds for a resend, `0x462860(4000 ms)`
+at `0x460E7F`, and past 0x22 buffers reuses one still inside that window, `0x461BED` — whether a
+burst of four messages a tick meets that under loss is open [INFERRED from the disassembly, not
+run]); more than two peers; aircraft, whose entries are larger.
 
 **Where each stub continues and drops** (DISASSEMBLED 2026-09-25). The span is the stock bytes
 compared before any write; the branch sits at its first clean 5-byte boundary.
@@ -587,9 +890,20 @@ at `0x48605D` (`test esi,esi`), the take, which writes the type at `0x486086`; a
 `0x486040`, the step: `test dx,dx` ends a requested index there (`jne 0x4861BD`, which returns NULL
 like `0x486053`), and otherwise the next slot is tried while it is at most `[player+0x6B]`
 (`0x486049..0x486051`). Its arg 8 is a requested index: then only that slot is
-tried, and only when it lies inside the owner's block `[+0x67, +0x6B]` (`0x486026..0x486030`, NULL
-otherwise). All eleven callers pass 0 but the saved-game restore `0x48718E`, which passes the saved
-index. It returns NULL when no slot is free (`0x486053`), and below the cap for a type 0
+tried, and only when it lies inside the owner's block `[+0x67, +0x6B]` (`0x48600B..0x486030`, the compares at `0x486026..0x486030`; NULL
+otherwise). Only the argument's low word counts (`test dx,dx` at `0x486006`; `and ecx,0xFFFF` at
+`0x48600D`), and the slot is formed as `main+0x14357 + 0x118·index` (`0x486013..0x486023`), the
+array's own index, never a position in the block; 0 is "the first free slot", and slot 0 is no
+player's (its `+0x96` is NULL, `0x485880`), so every block's slots can be asked for (DIS
+2026-11-13). All eleven callers pass 0 but the saved-game restore `0x48718E`, which passes the saved
+index (each push DIS 2026-11-11: `0x4028C5`, `0x403D36`, `0x4050D1`, `0x414072`, `0x417923`,
+`0x4653B2`, `0x487157`/`0x487161`, `0x48843B`, `0x4886D1`, `0x496FE1`, `0x497798`; the create reads
+the argument at `0x486002`). In Impure the replay's `make()` passes a recorded slot, only for a
+puppet seat (`tagpu_replay.c`, `owner_holds`), and the scenario applier passes one only for a unit
+whose wire line says `slot=` (the packed calibration lane's), admitted by `sched_slot_ok`: inside the
+owner's block, holding no unit, not emptied by the apply's clear or in the current tick, and watched
+by no delayed order (`tagpu_scenario.c`). Every other create that runs in play is a take with no
+request, which Impure's slot hold sees. It returns NULL when no slot is free (`0x486053`), and below the cap for a type 0
 (`0x485F7C`), a type without def `+0x241` bit `0x800000` (`0x485FAA`) and a type at its own
 limit, def `+0x15A` (`0x485FE4`). **Its callers and NULL**: the four factory and build callers
 (`0x4028EA`, `0x403D5B`, `0x405104`, `0x41409B`) link the result to the order (`0x489690` takes
@@ -609,7 +923,12 @@ the countdown **`main+0x39239`**: below 0 it reloads to 4 and stops (`0x46518B`)
 decrements, and on reaching −1 it fires (`0x4651A4`). A fire with `ActiveCommanderDeath`
 (`main+0x37EF6`) at 2 creates a unit of a type named in the side's record (`0x488B10`)
 [INFERRED: the side's commander] for the controlled player at a free place: up to 9999 random
-points (`0x465236`), each tested over a 3 × 3 block of cells (`0x47DB70`); at any other value it
+points (`0x465236`), each tested over a 3 × 3 block of cells (`0x47DB70`). The new unit's resource
+object is credited a word of its def times `0x4FD550`, at its `+0xBC` (`0x46547B`) and `+0xD4`
+(`0x4654E7`), scaled as stock scales a give to a local AI when the owner `[unit+0xEC]` is type 2
+(`0x465437`, `0x4654A3`) at difficulty 0 or 1 (−0.5 `0x4FD548` at `0x465463`/`0x4654CF`, −0.7
+`0x4FD540` at `0x465451`/`0x4654BD`); Impure's `ai_untaxed` patches the transfers alone, so this
+scale stays [DISASSEMBLED 2026-11-15]. At any other value it
 goes to `0x465643`. That acts only in a network game (`0x435100` = 3, `0x465643..0x465651`), for
 a record whose `+0x22` is 0, and when the seat `0x456850` names has PlayerInfo `+0x9B` bit `0x80`
 or `0x457BC0` answers above 0 (`0x465657..0x465694`); it sets the player's PlayerInfo `+0x9B` bit
@@ -636,14 +955,15 @@ stored pointer). The call is made for a record with a nonzero first dword, `+0x7
 `0x401360` zeroes the storage maxima `+0xA4`/`+0xA8` (`0x40137D`, `0x401383`) and re-sums them
 from each live, finished unit's (`+0x104` = 0.0, `0x4016C5..0x4016D6`) def `+0x1E2` (energy) and
 `+0x1E6` (metal) (`0x4017A1..0x4017C5`), folds in
-the `+0xEC` record (`0x40190E..0x40193D`), adds the base storage `+0xDC`/`+0xE0` only while
+the `+0xEC` record (`0x40190E..0x40193D`; it reads `+0x00/+0x04/+0x08/+0x0C/+0x18/+0x1C/+0x20/+0x24`, and a transfer's debit, `obj+0x04`/`+0x1C` from `0x401220`/`0x401260`, reaches only the expense rates `+0x94`/`+0xA0` and the used totals `+0xBC`/`+0xC4`: the subtraction from stored `0x401A4D..0x401AB1` uses the two consumption tiers alone, so a give is debited once, at the call; the reset `0x401BAE..0x401C16` zeroes `+0x00/+0x04/+0x08/+0x18/+0x1C/+0x20`, copies `+0x00/+0x04/+0x18/+0x1C` to `+0x10/+0x14/+0x28/+0x2C` and carries the unmet tiers into `+0x0C`/`+0x24`; DISASSEMBLED 2026-11-15), adds the base storage `+0xDC`/`+0xE0` only while
 `+0x149` bit 0 is set (`0x401941`, `0x401988..0x4019AA`), writes production and expense
 `+0x90`/`+0x94`/`+0x9C`/`+0xA0` and adds them to the totals `+0xAC`/`+0xBC`/`+0xB4`/`+0xC4`
 (`0x4019C6..0x401A3D`), adds production to current (`0x401A1D`, `0x401A25`), subtracts the
 consumption up to what there is, keeping the fraction met per resource (`0x401A4D..0x401AB1`), and
 clamps `+0x8C`/`+0x98` to storage, the excess into wasted `+0xCC`/`+0xD4`
-(`0x401AB3..0x401B27`). A type-2 player's income is scaled there by the difficulty
-`main+0x37EEE` (behind `0x401435`, eight reads `0x401441..0x40175E`). The type is written at `0x486086` and the `0x09` sent at `0x486115`. **The blocks go to the
+(`0x401AB3..0x401B27`). **Each production rate includes the `+0xEC` record's produced float**: energy's `+0x00` (loaded at `0x401914`, added to the units' sum at `0x401927`) and metal's `+0x18` (`0x40191F`, `0x401954`), which the pass's reset then zeroes (`0x401BAE..0x401C16`), so a transfer's credit to the recipient (`0x464C44` energy, `0x464D77` metal) reaches its next pass as production, counted in `+0x90`/`+0x9C` [DISASSEMBLED 2026-11-16]. The energy rate is never in memory before its store: at `0x4019B0` it is the x87 stack's top, the units' sum and the record's `+0x00` already added, and it is stored at `0x4019C6`. The pass is stdcall, `ret 4` at `0x401C1C`. **Impure redirects the call at `0x46555A`** to the income lever's wrapper, which credits a lever-armed seat's extra production to its `+0xEC` record's produced floats before the call, so the pass folds it in as it folds a give ([the income lever](../modules/income-lever.html)); with no lever it is the stock call. The players phase, and so the pass, runs on the game thread in play and once on the loader during a load (`0x497C10`). A type-2 player's income is scaled there by the difficulty
+`main+0x37EEE`: eight reads `0x401441..0x40175E`, each behind its own test of the unit's owner record
+for type 2 (`0x401435` is the first); rows 1–8 of [sim](sim.html), *Difficulty and the AI handicap*. The type is written at `0x486086` and the `0x09` sent at `0x486115`. **The blocks go to the
 records in DPID order in a network game**: `0x485842` sorts the ten record pointers on `+4` when
 `0x435100` answers 3 (otherwise on the pointer itself), and `0x4858BD` gives the k-th of the sorted
 list the block `1 + k·N` (`+0x67`, and its last slot at `+0x6B`, `0x4858E0`), so record k owns
@@ -891,3 +1211,33 @@ What the fix leaves:
   applied to the first type with it.
 - **Two types with one name and one key** cannot be told apart by the sync either; which of them
   keeps the key follows the def array's order.
+
+## The network game's end test
+
+| Address | What it is |
+|---|---|
+| `0x4655C0..0x46563A` | In the players phase `0x464F80`, after its loop over the ten records, so on every call of the phase: when the call at `0x4655C0` answers 3 (a network game), main `+0x37EF6` (ActiveCommanderDeath) is not 2, and `0x457CB0` answers 0, the `jne 0x46563B` at `0x4655E0` (`75 59`) is not taken and the code falls through to the level's end, `0x4655E2..0x46563A`; any other answer jumps past it to the phase's return `0x46563B`. The end is a copy of the countdown main `+0x39239`: below 0 it is set to 4 and the phase returns (`0x4655F4`); else it is decremented, and once it is below 0 again the game-over word main `+0x3923B` takes the stop bit 2, loses the won bit 4 and takes the lost bit 6 (`0x46561A..0x465634`). **No jump from outside enters `0x4655E2..0x46563A`**: the only branches to that range in `.text` are the tail's own `0x4655F2` and the fall-through. The duel lever writes the `jne`'s opcode (*The duel lever*, below). DISASSEMBLED. |
+| `0x457CB0..0x457D25` | Counts the humans still in the game, over the ten player records from main `+0x1B63` (stride `0x14B`); no arguments, the count in EAX, EBX, EBP, ESI and EDI kept. A record counts when it is active (`+0x00` not 0), its controller `+0x73` is 1 (the local human), or 3 (a remote seat) with its PlayerInfo (`+0x27`) holding `+0x94` equal to 1, and bit `0x40` of its PlayerInfo's `+0x9B` is clear; its `+0x146` is not 10 (a watcher); and it holds units (`+0x144` not 0) or has created none yet (`+0x144` and `+0x140` both 0). **Controller 2, a computer seat, is never counted**, so a network game ends when its last human has no unit, whatever the computer seats hold. Two callers: the end test `0x4655D9`, and `0x4657E8`, which shows a local human who is out the hosting-AI watch notice only while the count is above 0 (*The other ends of a network level*). DISASSEMBLED. |
+| `0x457BC0..0x457C0B` | Counts the local computer seats still in the game: active, controller `+0x73` 2, `+0x146` not 10, holding units or having created none yet; no arguments, the count in EAX. Two callers, both in the out path below: `0x46568D` and `0x4656D8`. DISASSEMBLED. |
+| `0x490080..0x4901F9` | The network game's victory test, `0x490230`'s case for mode 3 (its only caller, `0x490270`); 0 at once when ActiveCommanderDeath is 2. It walks every record but the controlled one that is active, of controller 1 to 3, with `+0x146` not 10 and PlayerInfo `+0x9B` bit `0x40` clear. One that has created no unit yet (`+0x140` 0) answers 0. One with no unit alive is passed over. One with units alive answers 0 unless bit 1 of PlayerInfo `+0x9D` is set on it and on the controlled record, the controlled record's bytes `+0x108` and `+0x113` for it are both set [INFERRED: allied, both ways], and its own `+0x108` byte is set for every record still in the game (`0x490185..0x4901D6`). Every record passed: 1. So a win needs every seat that still holds units to be an ally, allied to all the others. DISASSEMBLED. |
+
+MEASURED 2026-11-17 (`tools/impai/codeduel.py`'s exploration games, two peers, each with one human and one ImpAI seat): with both humans as battle-room watchers the level ended at GameTime 35; with both commanders self-destructed, the game went on after the first death -- that peer's ImpAI seat kept playing, from 1 unit to 2, behind the watch notice `MSGBOX.GUI`, GameTime 1 006 to 1 287 -- and the level ended on both peers after the second (GameTime 1 945 on the host, 1 988 on the joiner).
+
+MEASURED 2026-11-18 (`tools/impai/codeduel.py`'s looks and four scripted games, two peers): the game-over word main `+0x3923B` reads 0 in play; `0x44` on both peers when both commanders self-destructed and the level ended (GameTime 341 and 325); `0x34` on the joiner once the host had left, the host's records freed there -- a peer left alone wins. The watch notice `MSGBOX.GUI` takes the Pause key while it is up, and any peer's Pause key lifts a pause another peer set.
+
+### The other ends of a network level
+
+Everything else that sets the stop bit 2 of main `+0x3923B` in a network game, DISASSEMBLED 2026-11-18 (the sweep: every write of `+0x3923B` and `+0x39239` in `.text`, and every caller of `0x457CB0`, `0x457BC0`, `0x490230` and `0x490360`):
+
+- **The controlled record's 30-tick pass** (`0x46509D`, the record main `+0x2A42` names). The loop passes over a record whose `+0x146` is 10 before it (`0x46501D`), so **a battle-room watcher runs neither test below**.
+    - *Out.* While the record's PlayerInfo `+0x9B` bit `0x40` is clear and `0x490360` answers nonzero (its answer for a skirmish or a network game is "the controlled record's `+0x144` is 0", `0x4903F0..0x490417`; its gates before that, on its object's `+0x88` and on `0x511DE4`, are not read here), the countdown runs (`0x46517F..0x4651A4`). At its fire, with ActiveCommanderDeath not 2, `0x465643` takes a network game's record whose `+0x22` is 0: when the seat `0x456850` names has PlayerInfo `+0x9B` bit `0x80`, or `0x457BC0` counts a local computer seat, the record's PlayerInfo takes bit `0x40` (`0x46569D`) and the level goes on. The player then sees "You're out! Continue Watching?" when `0x457BC0` answers 0, else the hosting-AI watch notice when `0x457CB0` answers above 0, else nothing (`0x4656D8..0x4657EF`). Failing those tests, `0x46582E` sets the stop bit, and the lost bit `0x40` when the record's `+0x22` is 0 (`0x465848..0x46584D` passes over it otherwise; `0x46565C` reaches the site with `+0x22` nonzero): the level ends on that peer.
+    - *Won.* With bit `0x40` set, or `0x490360` answering 0, `0x465864` asks `0x490230`, which in a network game is `0x490080` (above); nonzero runs the countdown's copy `0x465881..0x4658A6` and then sets the stop bit and the won bits 4 and 5 (`0x4658B4..0x4658CC`). So a human who is out still wins with its allies.
+- **A peer's departure and the session's loss**: the pump's leave case sets the stop bit when the packet names the local human's DirectPlay ID (`0x45513F..0x455154`); `0x450EA6` and `0x457961` set it after removing the local seats and closing the session (`0x452CC0` a seat, `0x46C190`, `0x4C9F90`) [INFERRED: the session lost]. A departing peer's seats are removed on the others (`0x452CC0`), whose levels go on.
+- **The debug console's `+IWin` and `+ILose`**, in any game mode: `0x4169D0` sets bits `0x10` and `0x20` and the stop bit (`0x416A0A`, `0x416A16`, `0x416A22`), `0x416A30` the stop bit alone (`0x416A7C`); rows of the command table at `0x501FF4` and `0x502000`. `0x465126` is the campaign's copy of the end (mode 1) and no network game's.
+- **The player's own menus**: the in-game menu `0x46061F` and the "Continue watching?" dialog's CHOICE2 `0x464E55`.
+
+### The duel lever
+
+`tagpu_impai_duel.on`, in a test launch, writes `0x4655E0`'s opcode `75` to `EB` at attach ([the duel lever](../modules/duel-lever.html); `patch_duel_lever`, `tagpu_patches.c`), after matching `0x4655C5..0x4655E1` byte for byte. The `jmp 0x46563B` is then always taken: the count at `0x4655D9` is still called and its answer ignored, and the end's tail `0x4655E2..0x46563A` never runs. Everything in *The other ends of a network level* is as stock, the count's other call `0x4657E8` included.
+
+MEASURED 2026-11-18 (`codeduel.py --no-humans`, two peers on one build, Lava Mania): `tacli peek` read `85 C0 EB 59` at `0x4655DE` on an instance with the lever and `85 C0 75 59` on one without; with both humans battle-room watchers, the game that ended at GameTime 35 above played to its cap of 6 000 on both peers, each running its own computer seat, the two seats on the map's starts 0 and 1. A peer's copy of another peer's record does not hold that seat's start at `+0x147`: the two peers read 0 and 3, and 2 and 1, for the seats whose commanders stood on starts 0 and 1 [it read the record's index there].

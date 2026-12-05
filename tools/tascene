@@ -72,7 +72,7 @@ def die(msg):
 TNT_HDR = "<3i2I I 2i I i I i 4i"
 TILE_PX = 32
 TILE_BYTES = 0x400
-ATLAS_COLS = 64                      # tagpu_terr.c: 64 tiles per atlas row
+ATLAS_COLS = 64                      # the pack's own layout; the DLL's is the device's (restorediff)
 # THE GUARD RAIL, copied from tagpu_terr.c (CELL_BORDER / CELL_PITCH). Cells sit
 # one texel apart and that texel is a COPY of the cell's last row/column. A
 # fragment centre landing exactly on a quad's far edge interpolates v to exactly
@@ -319,7 +319,8 @@ GLSL_ES_HEADER = ("#version 300 es\n"
                   "precision highp int;\n"
                   "precision highp sampler2D;\n"
                   "precision highp usampler2D;\n"        # the fog source (tagpu_glsl.h); the terrain's tile map and keys
-                  "precision highp sampler2DShadow;\n")   # the Classic++ shadow map's compare view
+                  "precision highp sampler2DShadow;\n"    # the Classic++ shadow map's compare view
+                  "precision highp sampler2DArray;\n")    # the terrain's atlases, a layer a page (tagpu_terr.h)
 
 
 def _unescape(lit: str) -> str:
@@ -352,12 +353,14 @@ def read_glsl_macros(header: Path):
     return macros
 
 
-def _macro_body(body: str, params, args) -> str:
-    """A macro body is string literals interleaved with bare parameter tokens.
+def _macro_body(body: str, params, args, macros=None) -> str:
+    """A macro body is string literals interleaved with bare parameter tokens and other macros' names.
 
     TAGPU_GLSL_FOG_GREY_RGB(V) is written `"... " V " = vec3(dot(" V ", ..."`,
     so collecting only the quoted runs silently drops the argument — the substitution has to walk
-    literals and bare identifiers together.
+    literals and bare identifiers together. A body may also open with another macro
+    (TAGPU_GLSL_FOG_UNIFORMS is TAGPU_GLSL_FOG_SOURCE and one line more), which is expanded in
+    place; one that takes arguments is refused, since nothing here would pass them.
     """
     out = []
     for tok in re.finditer(r'"(?:[^"\\]|\\.)*"|[A-Za-z_]\w*', body):
@@ -366,6 +369,11 @@ def _macro_body(body: str, params, args) -> str:
             out.append(_unescape(text[1:-1]))
         elif params and text in params:
             out.append(args[params.index(text)])
+        elif macros and text in macros:
+            inner_params, inner = macros[text]
+            if inner_params:
+                raise ValueError(f"{text} is used with arguments inside another macro's body")
+            out.append(_macro_body(inner, None, [], macros))
     return "".join(out)
 
 
@@ -384,6 +392,19 @@ def read_int_macros(src_dir: Path):
     return ints
 
 
+def _stringifies(name, macros, depth=0) -> bool:
+    """True for a macro that only stringifies its one argument: `#x`, or another such macro applied to it
+    (tagpu_glsl.h's TAGPU_GLSL_STR, which goes through TAGPU_GLSL_STR2 so that the argument is expanded first)."""
+    params, body = macros.get(name, (None, ""))
+    if not params or len(params) != 1 or depth > 4:
+        return False
+    body = body.strip()
+    if body == "#" + params[0]:
+        return True
+    m = re.fullmatch(r"(TAGPU_\w+)\(\s*" + re.escape(params[0]) + r"\s*\)", body)
+    return bool(m) and _stringifies(m.group(1), macros, depth + 1)
+
+
 def expand_glsl(body: str, macros, ints=None) -> str:
     """Concatenate string literals and expand TAGPU_GLSL_* invocations in order."""
     out = []
@@ -397,8 +418,14 @@ def expand_glsl(body: str, macros, ints=None) -> str:
             out.append(_unescape(text[1:-1]))
             continue
         name = re.match(r"TAGPU_\w+", text).group(0)
-        if name not in macros and ints and name in ints:
+        # an integer macro is its spelling wherever it is defined: tagpu_glsl.h's own are in `macros` as well,
+        # with a body that holds no shader text
+        if ints and name in ints:
             out.append(ints[name])
+            continue
+        if _stringifies(name, macros):
+            # its argument is the next token, an integer macro's name, and the stringifier's answer is that
+            # integer's spelling: the branch above writes it, or the one below refuses a name that is no integer
             continue
         if name not in macros:
             # never drop it: a silently missing token is a shader that either
@@ -412,7 +439,7 @@ def expand_glsl(body: str, macros, ints=None) -> str:
             if not arg:
                 raise ValueError(f"{name} used without its argument")
             args = [_unescape(arg.group(1))]
-        out.append(_macro_body(mbody, params, args))
+        out.append(_macro_body(mbody, params, args, macros))
     return "".join(out)
 
 
@@ -709,6 +736,94 @@ def build_features(tnt, defs, gafs, out, restore=None, scenario=None):
             "defs": defs_out}
 
 
+# THE RANGE FACTS the range-ring lab draws from (tascene-view.html, RANGE
+# RINGS; tascene-ranges.js). Every unit of the stock sides, not only the
+# scenario's, because placement offers any armed structure. Each weapon is read
+# from weapons/*.tdf in the units the ENGINE keeps (loader 0x42E440,
+# engine/weapons.md): weaponvelocity is stored x65536/30, 16.16 world units per
+# tick, so `v` here is weaponvelocity / 30 in world units per tick, and
+# minbarrelangle is stored in radians.
+RANGE_FLAGS = ("ballistic", "toairweapon", "waterweapon", "paralyzer", "dropped",
+               "commandfire", "stockpile", "interceptor")
+# 112 world units per second squared, stored x65536/900 (the factor the loader
+# uses for weaponacceleration): 8155, the value `main+0x14263` holds in every
+# measured game (engine/units.md). [INFERRED] that the map's OTA `gravity` is
+# where the engine takes it from -- no store to it was found by displacement.
+DEFAULT_GRAVITY = 112
+
+
+def build_ranges(assets, tnt_path):
+    weapons = {}
+    for path in assets.glob("weapons/*.tdf"):
+        try:
+            tdf = parse_tdf(assets.read(path).decode("latin-1"))
+        except Exception:
+            continue
+        for name, body in tdf.items():
+            if isinstance(body, dict):
+                weapons.setdefault(name, body)
+
+    def num(d, k, default=0.0):
+        try:
+            return float((d.get(k) or "").strip() or default)
+        except ValueError:
+            return default
+
+    def flag(d, k):
+        return (d.get(k, "0") or "0").strip() not in ("", "0")
+
+    gravity, source = DEFAULT_GRAVITY, "default"
+    ota = tnt_path[:-4] + ".ota"
+    if assets.has(ota):
+        try:
+            for body in parse_tdf(assets.read(ota).decode("latin-1")).values():
+                if isinstance(body, dict) and body.get("gravity", "").strip():
+                    gravity, source = float(body["gravity"]), "ota"
+                    break
+        except Exception:
+            pass
+
+    types = {}
+    for entry in ta3do.unit_roster(assets):
+        key = entry["unit"]
+        try:
+            fbi = ta3do.fbi_fields(assets, key)
+        except Exception:
+            continue
+        slots = sorted((int(k[6:]), v) for k, v in fbi.items()
+                       if k.startswith("weapon") and k[6:].isdigit() and v.strip())
+        wl = []
+        for slot, wname in slots:
+            w = weapons.get(wname.strip().lower())
+            if w is None:
+                continue
+            wl.append({"slot": slot, "name": wname.strip(),
+                       "range": int(num(w, "range")),
+                       "v": num(w, "weaponvelocity") / 30.0,
+                       "minbarrel": math.radians(num(w, "minbarrelangle")),
+                       "coverage": int(num(w, "coverage")),
+                       **{f: flag(w, f) for f in RANGE_FLAGS}})
+        types[key] = {
+            "name": entry["name"], "side": entry["side"],
+            "mobile": (fbi.get("bmcode", "1") or "1").strip() != "0",
+            "builder": flag(fbi, "builder"),
+            "builddist": int(num(fbi, "builddistance")),
+            "canfly": flag(fbi, "canfly"), "floater": flag(fbi, "floater"),
+            "foot": [int(num(fbi, "footprintx", 1)), int(num(fbi, "footprintz", 1))],
+            # the sensors: def +0x204 radar, +0x206 sonar, +0x20A radar jam,
+            # +0x20C sonar jam (engine/render.md); a unit emits only while
+            # activated (+0x10E bit 0), which ActivateWhenBuilt sets at
+            # completion and the on/off order sets on an onoffable def
+            "radar": int(num(fbi, "radardistance")),
+            "sonar": int(num(fbi, "sonardistance")),
+            "radarjam": int(num(fbi, "radardistancejam")),
+            "sonarjam": int(num(fbi, "sonardistancejam")),
+            "awb": flag(fbi, "activatewhenbuilt"), "onoff": flag(fbi, "onoffable"),
+            "weapons": wl}
+    return {"gravity": gravity, "gravitySource": source,
+            "g16": int(gravity * 65536 / 900), "types": types}
+
+
 def build_orders(assets, out):
     """Every sequence of `anims/cursors.gaf`: the order markers' art.
 
@@ -984,6 +1099,9 @@ def build_units(scenario, assets, out, restore=None, defs=None):
         # the ground under the unit -- the builder never reads the height map
         if isinstance(unit.get("height"), (int, float)):
             inst["alt"] = int(unit["height"])
+        # the scenario's player slot: the range-ring lab sorts units into
+        # ally and enemy by it (player 0 is the one watching)
+        inst["owner"] = int(unit.get("owner", 0) or 0)
         # the viewer draws the list as a shift-queue, which is what the
         # scenario format means by it (scenario-format.md: the game's applier
         # keeps only the last order today)
@@ -1244,6 +1362,7 @@ def cmd_build(args):
         features = build_features(tnt, defs, GafBank(assets), out, restore, scenario)
     units = None if args.no_units else build_units(scenario, assets, out, restore, defs)
     orders = build_orders(assets, out)
+    ranges = None if args.no_units else build_ranges(assets, tnt_path)
 
     manifest = {
         "format": "ta-scene/1",
@@ -1266,6 +1385,7 @@ def cmd_build(args):
         "features": features,
         "units": units,
         "orders": orders,
+        "ranges": ranges,
         "depth": {"terrain": 0.10, "scale": 512.0,
                   "flat0": 0.40, "flatSpan": 0.10, "tall0": 3.0, "rowStep": 4.0,
                   "unit0": 1.0, "shadowTall": 0.30, "shadowFlat": 0.03},
@@ -1318,6 +1438,7 @@ def scenario_centre(scenario, tnt):
 
 VIEWER = HERE / "tascene-view.html"
 RENDERER = HERE / "tascene-render.js"    # the Classic lane, which the viewer loads
+RANGES = HERE / "tascene-ranges.js"      # the range-ring lab (`rings=1`)
 PRESETS = HERE / "tascene-presets.json"
 
 
@@ -1354,7 +1475,7 @@ RELOAD_TOKEN = "__reload"
 def _source_token() -> str:
     """mtime+size of every checked-in file the served page is built from."""
     parts = []
-    for f in (VIEWER, RENDERER, PRESETS):
+    for f in (VIEWER, RENDERER, RANGES, PRESETS):
         st = f.stat() if f.exists() else None
         parts.append(f"{f.name}:{st.st_mtime_ns}:{st.st_size}" if st else f"{f.name}:-")
     return " ".join(parts)
@@ -1390,6 +1511,7 @@ def _stage_viewer(pack: Path):
         die(f"renderer missing: {RENDERER}")
     (pack / VIEWER.name).write_text(VIEWER.read_text())
     (pack / RENDERER.name).write_text(RENDERER.read_text())
+    (pack / RANGES.name).write_text(RANGES.read_text())
     if PRESETS.exists():
         (pack / PRESETS.name).write_text(PRESETS.read_text())
 
@@ -1425,9 +1547,30 @@ def cmd_shot(args):
 
 # The in-game proof (renderers.md 4c Q8): tagpu_restoredump.on makes the DLL
 # write the terrain's finished twin once, as raw RGBA in the terrain pass's
-# layout (tagpu_restore_terr_vk.rgba), and this holds it to the pack's atlas
-# with the Q2 bar -- same tiles, same 2176-wide 34-pitch cells, same order, so
-# the file diffs byte for byte with no re-layout.
+# per-tile layout (tagpu_restore_terr_vk.rgba), and this holds it to the pack's
+# atlas with the Q2 bar -- same tiles, same order, each tile read where its own
+# atlas puts it: the DLL's as many cells a row as the device allowed, at most 256
+# (tagpu_terr.h tagpu_terr_atlas_layout), which the `# atlas W H` line of the
+# `.idx` beside the dump names; the pack's its own `cols`; both on 34-texel
+# cells with a one-texel guard ring. A map the DLL pages (more tiles than the
+# device's square) is restored by one job a page, each dumping its own layer
+# as tagpu_restore_terr<p>_vk.rgba, which is not the whole atlas and which this
+# refuses by its size: it holds a one-page map, every map on a device of 8704
+# or more.
+DLL_CELL_PITCH, DLL_CELL_BORDER = 34, 1  # tagpu_terr.h TAGPU_TERR_CELL_PITCH, tagpu_terr.c CELL_BORDER
+
+
+def dll_atlas_width(dump: Path) -> int:
+    """The width of the atlas the DLL dumped, from the `# atlas W H` line of its `.idx`."""
+    idx = dump.with_suffix(".idx")
+    try:
+        for line in idx.read_text().splitlines():
+            p = line.split()
+            if len(p) == 4 and p[:2] == ["#", "atlas"]:
+                return int(p[2])
+    except OSError:
+        pass
+    die(f"{idx}: no `# atlas W H` line -- the restorer writes it beside every dump")
 
 def cmd_restorediff(args):
     pack = Path(args.pack).resolve()
@@ -1440,32 +1583,41 @@ def cmd_restorediff(args):
     ref = (pack / atlas["rgba"]).read_bytes()
     dump = Path(args.dump).expanduser()
     got = dump.read_bytes()
-    W, H = atlas["w"], atlas["h"]
-    if len(got) != W * H * 4:
-        die(f"{dump}: {len(got)} bytes, but the pack's atlas is {W}x{H} RGBA = {W * H * 4} bytes "
-            f"(a different map, or a different tile count: the dump names its size in tagpu.log)")
+    W = atlas["w"]
     pitch, border, cols, tiles = atlas.get("pitch", 32), atlas.get("border", 0), atlas["cols"], atlas["tiles"]
+    DW = dll_atlas_width(dump)
+    dcols = DW // DLL_CELL_PITCH
+    if dcols < 1 or dcols > 256 or DW % DLL_CELL_PITCH:
+        die(f"{dump}: an atlas {DW} wide is not whole 34-texel cells, 1 to 256 of them")
+    DH = (tiles + dcols - 1) // dcols * DLL_CELL_PITCH
+    if len(got) != DW * DH * 4:
+        die(f"{dump}: {len(got)} bytes, but {tiles} tiles in the DLL's layout are {DW}x{DH} RGBA = {DW * DH * 4} bytes "
+            f"(a different map, a different tile count, or a neighbourhood atlas: the dump names its size in tagpu.log)")
+    if border < 1:
+        die(f"{pack}: the pack's atlas has no guard ring (border {border}); rebuild it with `tascene build`")
     hist = [0] * 256
     inner = differing = ring = ring_bytes = 0
     worst, worst_n = -1, 0
     for i in range(tiles):
         ax, ay = (i % cols) * pitch + border, (i // cols) * pitch + border
+        gx = (i % dcols) * DLL_CELL_PITCH + DLL_CELL_BORDER
+        gy = (i // dcols) * DLL_CELL_PITCH + DLL_CELL_BORDER
         n = 0
-        for y in range(-border, 32 + border):
-            row = (ay + y) * W
+        for y in range(-DLL_CELL_BORDER, 32 + DLL_CELL_BORDER):
             ey = min(max(y, 0), 31)
-            for x in range(-border, 32 + border):
-                o = (row + ax + x) * 4
+            for x in range(-DLL_CELL_BORDER, 32 + DLL_CELL_BORDER):
+                o = ((gy + y) * DW + gx + x) * 4
                 if 0 <= x < 32 and 0 <= y < 32:
+                    q = ((ay + y) * W + ax + x) * 4
                     for c in range(3):
-                        d = abs(got[o + c] - ref[o + c])
+                        d = abs(got[o + c] - ref[q + c])
                         inner += 1
                         if d:
                             differing += 1
                             n += 1
                             hist[d] += 1
                 else:
-                    e = ((ay + ey) * W + ax + min(max(x, 0), 31)) * 4
+                    e = ((gy + ey) * DW + gx + min(max(x, 0), 31)) * 4
                     for c in range(3):
                         ring_bytes += 1
                         if got[o + c] != got[e + c]:

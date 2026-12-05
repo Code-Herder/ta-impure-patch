@@ -7,21 +7,22 @@
 
    WHY A CAP. A full page of a base atlas is its used rows x 2048 x 4 bytes, up
    to 16 MiB for units, features and effects, and the terrain's is its whole
-   atlas, 2176 x 5338 x 4 = 46 461 952 bytes on Town & Country. Staged whole,
-   the pages of one teardown hold 66.6 MiB of host-visible memory mapped at
-   once in a 32-bit process (MEASURED, gpu-status §2.88), and one refused
-   allocation is a pass down for the session.
+   R8 atlas, up to 8704 x 8704 = 75.8 MB (tagpu_terr.h). Staged whole, the
+   pages of one teardown held 66.6 MiB of host-visible memory mapped at once
+   in a 32-bit process when the terrain's was 46 MB (MEASURED, gpu-status
+   §2.88), and one refused allocation is a pass down for the session.
 
    THE SHAPE. Each slot keeps one TAGPU_VKSTAGE, at most TAGPU_VK_STAGE_CAP
    bytes, allocated on a frame that uploads and given back on that slot's next
-   frame with nothing to send. There are two ways through it, and which one a
-   caller takes is a question of WHEN, not of size:
+   frame with nothing to send. An image has two ways through it, and which one
+   a caller takes is a question of WHEN, not of size; a buffer has one:
 
      * IN PLAY, AN UPLOAD IS IN THE FRAME'S OWN COMMAND BUFFER OR IT IS NOT
        MADE. `tagpu_vk_stage_expand_rects` -- the tiles an atlas painted since
        the copy the device holds -- records one copy into `cb` when its bytes
        fit what the slot mapped, and otherwise records nothing and answers 0:
-       the caller skips the frame and asks again, and nothing waits. The atlas
+       the caller skips the frame and asks again, and nothing waits (the effects
+       pass sends its page through the bands instead, tagpu_vk_fx.c). The atlas
        side is what makes it fit: an atlas with an allowance (tagpu_gaf.h
        `budget`) never has more tiles due than TAGPU_VK_STAGE_CAP holds, and
        defers a paint past it to a later frame. A repack's move is recorded
@@ -35,12 +36,27 @@
        send a whole page are a pass's first upload after it is built (the
        session's first level, and after every teardown or resize, which runs
        every pass's `_down`), the terrain's new atlas at a level's start, a
-       palette move, and an atlas or mirror made, lost or begun for a new
-       level -- none of them a frame of play, and each caller logs the cause
+       palette move, an atlas or mirror made, lost or begun for a new
+       level, and a consumer of an atlas with two (the wiki's unit atlas: the
+       stage's unit pass and the tech tree's view) whose copy fell more than
+       one frame's staging behind the other's acknowledgement, on a switch
+       between the wiki's entries -- none of them a frame of play, and each caller logs the cause
        when it sends one. The one way play can reach it is a device that
        refused the repack's move buffer (tagpu_vk_stage_move_ready); the
        caller then takes that repack as a whole page and logs it as a wait in
        play.
+
+     * A PASS'S NEW BUFFERS GO IN BANDS WHEN THEY PASS THE SLOT'S BUFFER
+       (`tagpu_vk_stage_bufs_begin`, `_put`, `_end`): the vertex streams of
+       the unit types a frame draws for the first time, which a full zoom-out
+       or a lane just brought up asks for by the hundred megabytes (MEASURED:
+       190 MB for 9 400 units of ten seats), a frame's share at a time
+       (tagpu_posebake.h TAGPU_PB_OWEMAX). Each band is as many copies as
+       the slot's buffer holds, submitted and waited on like a page's; a
+       stream longer than the buffer is cut across bands. A destination is a
+       buffer no submitted command names yet, so nothing is ordered against
+       it. This one play does reach, on such a frame, and the caller logs the
+       wait.
 
    WHAT A FRAME SAMPLES. Never a texel the device has not received. An
    in-frame copy is ordered before the frame's draws by its barriers. A banded
@@ -76,17 +92,22 @@
    everything an atlas may have due at once. The largest single-frame paint
    measured in play is 1.20 MB, a camera jump at 4K (gpu-status §2.88).
    THE BOUND, IN ADDRESS SPACE: a pass holds at most one of these per frame
-   slot, and only on frames that send -- the four world passes (units,
-   features, effects, terrain) map at most 24 MiB at the three slots the
-   swapchain gives and 64 MiB at the TAGPU_VK_SLOTS ceiling of eight, whatever
-   the atlases. A frame with nothing to send maps nothing. */
+   slot, and only on frames that send. Units, features and terrain map at most
+   this cap a slot; the effects pass maps at most its own FX_STAGE_CAP
+   (tagpu_vk_fx.c: this cap, a quarter more for the ALP blend's index atlas,
+   4 B a rect and the ALP table, 2 888 724 B), so the four world passes map at
+   most about 26.3 MiB at the three slots the swapchain gives and 70.0 MiB at
+   the TAGPU_VK_SLOTS ceiling of eight, whatever the atlases. A frame with
+   nothing to send maps nothing. The unit pass's
+   vertex staging is a second one a slot, and its band buffer one for the
+   pass, to a cap of its own (tagpu_vk_unit.c `s_band`). */
 #define TAGPU_VK_STAGE_CAP ((VkDeviceSize)2 << 20)
 
 typedef struct {
     VkBuffer       buf;
     VkDeviceMemory mem;
     unsigned char* map;
-    VkDeviceSize   cap;                    /* bytes mapped, <= TAGPU_VK_STAGE_CAP */
+    VkDeviceSize   cap;                    /* bytes mapped, <= the cap it began to */
     VkDeviceSize   used;                   /* held this frame by in-frame copies  */
 } TAGPU_VKSTAGE;
 
@@ -95,6 +116,13 @@ typedef struct {
    has a buffer to upload through, 0 when not even `floor` could be mapped. */
 int  tagpu_vk_stage_begin(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
                           VkDeviceSize want, VkDeviceSize floor);
+
+/* The same with a cap of the caller's in place of TAGPU_VK_STAGE_CAP: the unit pass's banded
+   vertex streams, which no allowance bounds (tagpu_vk_unit.c `s_band`, which carries the
+   figure and what a band costs), and the effects pass's atlas tiles with their palette
+   indices beside them (tagpu_vk_fx.c FX_STAGE_CAP). */
+int  tagpu_vk_stage_begin_to(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
+                             VkDeviceSize want, VkDeviceSize floor, VkDeviceSize cap);
 
 /* Give the slot's buffer back. Legal where the slot is the pass's own -- the
    seam has waited on its fence -- and nowhere else. */
@@ -131,6 +159,14 @@ int  tagpu_vk_stage_expand_rects(const TAGPU_VKPASS* d, VkCommandBuffer cb,
                                  const unsigned char* idx, const unsigned char* key,
                                  int pitch, const int (*r)[4], int n,
                                  const unsigned char* pal, const unsigned char* alpha);
+
+/* The same `n` rects copied from `src` as they are, `bpp` bytes a texel (row pitch `pitch`
+   bytes), into an image of that texel size: an atlas's palette indices, unexpanded. Each
+   rect's bytes start on four. Same answers as above. */
+int  tagpu_vk_stage_copy_rects(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                               TAGPU_VKSTAGE* st, VkImage img, int had,
+                               const unsigned char* src, int pitch, const int (*r)[4], int n,
+                               int bpp);
 
 /* 1 when `bytes` more would go in-frame through the slot's buffer as it
    stands -- the test tagpu_vk_stage_expand_rects makes, so a caller that must
@@ -211,6 +247,39 @@ int  tagpu_vk_stage_copy(const TAGPU_VKPASS* d, VkCommandBuffer cb,
 int  tagpu_vk_stage_copy_banded(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
                                 VkImage img, int had, const unsigned char* src,
                                 int pitch, int w, int h, int bpp);
+
+/* Both of the above into array layer `layer` of `img`, which they otherwise
+   leave at 0: the barriers, the copy and `had` are about that layer alone, so
+   the other layers keep their contents and their layout. A layered atlas
+   (the terrain's pages, tagpu_terr.h) sends each page this way. */
+int  tagpu_vk_stage_copy_layer(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                               TAGPU_VKSTAGE* st, VkImage img, int layer, int had,
+                               const unsigned char* src, int pitch, int w, int h, int bpp);
+/* Rows [y, y + h) of layer `layer` alone, from `src`, the rest of the layer
+   untouched: `had` says whether the layer's contents are to be kept (it is in
+   SHADER_READ_ONLY_OPTIMAL and may be sampled by frames in flight) or the
+   layer was never written (UNDEFINED, nothing to wait for). The terrain's
+   base atlas is filled this way a band at a time (tagpu_terr.h). */
+int  tagpu_vk_stage_copy_rows(const TAGPU_VKPASS* d, VkCommandBuffer cb,
+                              TAGPU_VKSTAGE* st, VkImage img, int layer, int had,
+                              const unsigned char* src, int pitch, int y, int w, int h, int bpp);
+int  tagpu_vk_stage_copy_banded_layer(const TAGPU_VKPASS* d, TAGPU_VKSTAGE* st,
+                                      VkImage img, int layer, int had, const unsigned char* src,
+                                      int pitch, int w, int h, int bpp);
+
+/* HOST BYTES INTO BUFFERS, IN BANDS, through the banded path's own command buffer and the
+   whole of the slot's buffer, so the slot must hold no in-frame copy (`used` 0). `_begin`: 1
+   when a band can be recorded, 0 when not (nothing is submitted; the caller's frame is as it
+   was). `_put`: `bytes` from `src` to offset 0 of `dst`, a buffer with TRANSFER_DST usage that
+   no command submitted so far names; it submits a band and waits whenever the buffer fills.
+   `_end`: the last band, submitted and waited on -- EVERY PUT IS ON THE DEVICE WHEN IT
+   RETURNS, AND NOT BEFORE: a caller that records which buffers hold their bytes must reach
+   `_end` on every path that keeps those buffers. `_put` and `_end` answer 1, or -1 when the
+   device failed a submit or a fence, which is the pass coming down. */
+int  tagpu_vk_stage_bufs_begin(const TAGPU_VKPASS* d, const TAGPU_VKSTAGE* st);
+int  tagpu_vk_stage_bufs_put(const TAGPU_VKPASS* d, const TAGPU_VKSTAGE* st, VkBuffer dst,
+                             const void* src, VkDeviceSize bytes);
+int  tagpu_vk_stage_bufs_end(const TAGPU_VKPASS* d);
 
 /* This module's command pool and fence, with the device. Called by the seam
    after every pass's `_down`, behind its vkDeviceWaitIdle. */

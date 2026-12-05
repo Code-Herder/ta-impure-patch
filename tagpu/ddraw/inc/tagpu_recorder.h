@@ -13,6 +13,10 @@
 
 /* Game-thread VM allocation with a stable START/CALL counter key. */
 int tagpu_rec_cob_child(char* cob, unsigned script, int call);
+/* The game's COB host's (tagpu_patches.c, THE GAME'S COB INTERPRETER): an allocation the core attempted, counted as 0x4B08C0's sink
+   would count it with `caller` its key; and a start on `cob` at its 0x4B0B00 or 0x4B0940 entry. */
+void tagpu_rec_cob_alloc(const char* cob, int script, unsigned caller);
+void tagpu_rec_cob_started(const char* cob);
 
 /* B2's stub at the sim step's call of the unit tick (0x4954ED) calls this on the game thread,
    between two iterations, after the replay's capture-point write (tagpu_replay_capture), so that a
@@ -59,6 +63,12 @@ int tagpu_rec_dump_now(const char* name);
 int tagpu_rec_ai_arm(const char* name, unsigned from, unsigned until);
 /* Acquisition runs for human seats too; end planner attribution before it. */
 void tagpu_rec_ai_planning_end(void);
+/* ImpAI's turn as the stock tick's: orders constructed between the two are attributed to `seat`,
+   as ai_enter attributes those inside 0x408C40, which an ImpAI seat never calls. Game thread only;
+   enter pushes only inside an armed window, below the stack's depth, for a seat below REC_PLAYERS,
+   and returns whether it pushed, which leave takes. */
+int  tagpu_rec_ai_turn_enter(unsigned seat);
+void tagpu_rec_ai_turn_leave(int pushed);
 
 /* tagpu_reclaim's teardown wrap calls this on entry to 0x491B60, on the game thread, before the
    cascade frees the unit array: the recording in progress ends, complete once its writer has
@@ -71,6 +81,9 @@ void tagpu_rec_level_end(void);
    explosion and the footprint writers' undo at them. tagpu_rec_hooks_in: all of them are in. */
 void tagpu_rec_init(void);
 int tagpu_rec_hooks_in(void);
+/* 1 while this process joins and hosts network games at its play revision alone (tagpu_recorder.c, MP_PLAY_REVISION): a sender may then
+   use what only that revision's receivers read right. Settled at attach. */
+int tagpu_rec_mp_revision_held(void);
 /* DllMain's attach, before tagpu_simreg_attach closes the lever list, so a recording's header
    names them: THE TEST LEVERS, honoured only in a test launch (tagpu_regstore_active) and refused
    with a line otherwise.
@@ -257,5 +270,35 @@ void tagpu_rec_pending_events(RecPendingVisit visit, void* ctx);
 /* Ends the original with its pending events. The caller owns the returned done-event duplicate
    and must observe it signalled before opening an append writer. NULL leaves recording intact. */
 HANDLE tagpu_rec_rewind_end(void);
+
+/* A remote Impure player's economy as the contribution channel last delivered it: its player
+   image in the channel's cache, by its DirectPlay ID (player record +0x04). [0] metal, [1] energy:
+   stored (+0x98, +0x8C), storage (+0xA8, +0xA4), income (+0x9C, +0x90), spending (+0xA0, +0x94),
+   share level (+0xE4, +0xE8) and share bit (PlayerInfo +0x97 & 2, & 4). 1 while the channel runs,
+   this peer applies it, that source still contributes (tagpu_recmp_source_live: its own channel
+   has not failed or ended) and the cache holds an image of that ID; 0, with `out` untouched,
+   otherwise -- a game the channel does not run, one it failed or stopped applying in, a source
+   gone. The values are the image's bytes, not checked. Game thread. */
+typedef struct {
+    float stored[2], storage[2], in[2], out[2], level[2];
+    int   share[2];
+} TAGPU_REC_ECON;
+int tagpu_rec_mp_economy(unsigned native, TAGPU_REC_ECON* out);
+
+/* The drawing board's half of the contribution channel, every frame from the in-play handler
+   (tagpu_board.c): the player's queued operations sent as RECMP_MARK at the channel's capture
+   tick, then every RECMP_MARK at the head of the delivered queue applied, up to the first packet
+   of another kind -- which keeps delivery order and lets marks arrive while the game is paused,
+   when no capture point runs. A game with no channel drops the queue. Game thread. */
+void tagpu_rec_mp_board_frame(void);
+
+/* One contributing human's pointer, as the channel's camera and cursor samples (RECMP_POV, five a
+   second) put it now: `seat` in this peer's numbering, the world point under it. */
+typedef struct { unsigned seat; int32_t x, h, z; } TAGPU_REC_CURSOR;
+/* The roster's pointers on the world view or the minimap at the channel's tick, through the
+   perspective clock (persp_sample): one sample period (RECMP_POV_EVERY ticks, 200 ms at 30 a
+   second) behind, interpolated between the last two samples when both are on the world view.
+   The controlled player's own included. At most `cap`; 0 with no channel. Game thread. */
+unsigned tagpu_rec_mp_cursors(TAGPU_REC_CURSOR* out, unsigned cap);
 
 #endif

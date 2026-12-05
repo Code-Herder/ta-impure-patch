@@ -4,9 +4,13 @@
 `tareplay.py features --check`, which is this module's check().
 
 A FEATURE is every line of a `sim` file from its `SIM_FEATURE(id, puppet, "fixtures")` line to the
-file's next one. A FUNCTION is found by a small C parser: a `{` at file scope that follows a `)`
-opens one, named by the identifier before that `)`'s `(`; comments, strings, character literals
-and preprocessor lines are blanked first, so none of them can open or close a brace. The coverage
+file's next one. The lines above a file's first are its PRELUDE: the header comment and the
+includes, among them the one that defines SIM_FEATURE. A prelude holds only comments,
+preprocessor lines and blanks; the link's check() refuses a function or a SIM_ declaration there,
+and the landing tier any other line it changed. A FUNCTION is found by a small C parser: a `{` at
+file scope that follows a `)` opens one, named by the identifier before that `)`'s `(`; comments,
+strings, character literals and preprocessor lines are blanked first, so none of them can open or
+close a brace. The coverage
 build's linker map (ddraw-cover.map) places each function in a `.text$<name>` section of its
 object, so a coverage file's addresses name (object, function) pairs, a clone (`.part.N`,
 `.isra.N`, `.constprop.N`, `.cold`) under its function's name.
@@ -36,8 +40,14 @@ def sim_files(ddraw=DDRAW):
     return out
 
 
+# the name a feature gives the landing's two-player network game (tareplay.multiplayer_group), for code only
+# a network game runs, which no test group's recording plays
+MULTIPLAYER = "multiplayer"
+
+
 def fixture_names():
-    return set(json.loads((HERE / "fixtures.json").read_text())["fixtures"])
+    """the names a feature may give its test groups: fixtures.json's, and the two-player game"""
+    return set(json.loads((HERE / "fixtures.json").read_text())["fixtures"]) | {MULTIPLAYER}
 
 
 # ---- the C parser ---------------------------------------------------------------------------
@@ -70,11 +80,31 @@ def blank_comments(text):
     return TOKEN_RX.sub(one, text)
 
 
+# a comment, or a string or character literal, inside which a comment's opening is text
+COMMENT_RX = re.compile(r"""/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?""", re.S)
+
+
+def comment_or_directive_lines(text):
+    """The 1-based lines that hold nothing but comments, a preprocessor line or its continuation,
+    or nothing at all: what may stand above a sim file's first SIM_FEATURE. The comments go first,
+    so a comment that opens on an #include and closes on a later line leaves both lines quiet."""
+    code = COMMENT_RX.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0))
+                          if m.group(0)[0] == "/" else m.group(0), text)
+    out, continued = set(), False
+    for n, line in enumerate(code.split("\n"), 1):
+        s = line.strip()
+        directive = continued or s.startswith("#")
+        if directive or not s:
+            out.add(n)
+        continued = directive and s.endswith("\\")
+    return out
+
+
 STOCK = "TAGPU_LIMITS_STOCK"
 BOTH = frozenset(("raised", "stock"))
 # the macros only a test program's command line defines: what they guard is in no DLL build
-# (inc/tagpu_recframe.h, RECF_TEST_COPY)
-TEST_ONLY = ("RECF_TEST_COPY",)
+# (inc/tagpu_recframe.h, RECF_TEST_COPY; src/tagpu_guardgeo.h, GUARDGEO_TEST)
+TEST_ONLY = ("RECF_TEST_COPY", "GUARDGEO_TEST")
 
 
 def builds(text):
@@ -155,6 +185,77 @@ def functions(text):
     return out
 
 
+def engine_free_files(ddraw=DDRAW):
+    """The files thread-split.allow marks `engine-free`, relative to tagpu/ddraw."""
+    out = set()
+    for line in (Path(ddraw) / "thread-split.allow").read_text().splitlines():
+        f = line.split("#", 1)[0].split()
+        if len(f) >= 3 and f[1] == "engine-free":
+            out.add(f[0])
+    return out
+
+
+def external_functions(text):
+    """The names of `text`'s functions that are not static: the ones another file can name."""
+    lines = blank(text).split("\n")
+    out = []
+    for name, first, _ in functions(text):
+        head = lines[first - 1]
+        if first >= 2 and head.lstrip().startswith(name):     # the return type on the line above
+            head = lines[first - 2] + " " + head
+        if not re.search(r"\bstatic\b", head):
+            out.append(name)
+    return out
+
+
+def sim_builds(rel, texts):
+    """The builds in which the simulation can run the engine-free file `rel` (engine_free_files):
+    the union, over every line of another file of `texts` ({rel: text}, the instrumented sources)
+    that names one of `rel`'s external functions, of the builds that compile that line. BOTH when
+    `rel` is not engine-free, or when no other instrumented file names one of its functions.
+
+    The derivation holds only for an engine-free file: it names no engine memory, so the engine
+    enters it through no detour or redirect, and every way into it is a name in another file --
+    a call, or a pointer taken -- which this scan reads, preprocessor lines included. A file the
+    engine enters at an address (tagpu_patches.c) is asked on every build that compiles the line."""
+    if rel not in engine_free_files():
+        return BOTH
+    names = external_functions(texts[rel])
+    if not names:
+        return BOTH
+    word = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b")
+    got = frozenset()
+    for other, text in texts.items():
+        if other == rel:
+            continue
+        b = builds(text)
+        for n, line in enumerate(blank_comments(text).split("\n"), 1):
+            if word.search(line):
+                got = got | b[n]
+    return got if got else BOTH
+
+
+UNTESTED_RX = re.compile(r'^SIM_UNTESTED\((\w+), "([^"\\\n]+)"\);$', re.M)
+
+
+def untested(text):
+    """{function: reason}: the functions a SIM_UNTESTED line of the file marks (tagpu_simreg.h), of which
+    the landing tier asks no reach."""
+    return dict(UNTESTED_RX.findall(blank_comments(text)))
+
+
+def untested_problems(text, rel):
+    """A SIM_UNTESTED line the reader cannot take (so the mark would be silently none), and one whose function
+    the file does not define."""
+    marks = untested(text)
+    held = {f[0] for f in functions(text)}
+    lines = [ln for ln in blank_comments(text).split("\n") if ln.startswith("SIM_UNTESTED(")]
+    out = [f"{rel}: `{ln.strip()}`: not `SIM_UNTESTED(function, \"reason\");` on one line"
+           for ln in lines if not UNTESTED_RX.match(ln)]
+    return out + [f"{rel}: SIM_UNTESTED({fn}, ...): the file defines no function {fn}"
+                  for fn in sorted(marks) if fn not in held]
+
+
 # ---- the features ---------------------------------------------------------------------------
 
 def features_of(path, rel):
@@ -195,6 +296,7 @@ def all_features(ddraw=DDRAW):
         f, p = features_of(Path(ddraw) / rel, rel)
         feats += f
         problems += p
+        problems += untested_problems((Path(ddraw) / rel).read_text(), rel)
     known = fixture_names()
     seen = {}
     for f in feats:

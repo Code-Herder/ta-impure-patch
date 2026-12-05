@@ -38,7 +38,7 @@ typedef struct TAGPU_FXVIEW {
     float encFx, encStep;
     int   modelCap, modelsOn;
     float depthScale;            /* the vertex stages' depth scale             */
-    float encLayer[10];          /* particle layer n -> depth key (tagpu_sfx)  */
+    float encLayer[10];          /* particle layer n -> depth key (the events) */
     int r0, rows;                /* the row sweep's base row and count: a row  */
                                  /* key is (feat?3:1) + (row-r0)*4 (tagpu_feat)*/
     int vw, vh, scafOn;          /* viewport size; scene-depth scaffold armed  */
@@ -122,6 +122,10 @@ typedef struct TAGPU_FXMODEL {
    texel (224..255, so the hole test every reader makes, alpha < 0.5, is
    exact) and 0 at the frame's key (tagpu_pal_expand). The fragment stage
    reads it back as 255 - alpha. */
+/* The ALP image's shape (tagpu_fx.c `s_alpT`): 256 rows of the engine's table and one row of
+   the sorted palette. */
+#define TAGPU_FX_ALPT_W 256
+#define TAGPU_FX_ALPT_H 257
 #define TAGPU_FX_FLASH_LO 0x4F
 #define TAGPU_FX_FLASH_ALPHA(i) \
     (255 - ((i) < TAGPU_FX_FLASH_LO ? 0 : (i) > TAGPU_FX_FLASH_LO + 31 ? 31 : (i) - TAGPU_FX_FLASH_LO))
@@ -139,13 +143,14 @@ const TAGPU_FXMODEL* tagpu_fx_model(int i);
    uses its own program/VAO; leaves program/VAO/texture bindings dirty */
 void tagpu_fx_render(const TAGPU_FXVIEW* v);
 
-/* emission API for the particle pass (tagpu_sfx.c): a GAF frame the PACKET
-   resolved, or a DrawBar 2x2 dot, into the shared buckets at an explicit
-   depth key. `g` is an opaque handle: only tagpu_gaf.c ever reads it. */
-int  tagpu_fx_emit_frame(const unsigned char* g, int sx, int sy, int mode,
-                         float wx, float wz, float enc, int under);
-int  tagpu_fx_emit_dot(int x, int y, int colidx, float wx, float wz, float enc, int under);
-void tagpu_fx_set_mute(int on);                 /* passive: count, emit nothing */
+/* this frame's particle events, the packet's table (tagpu_sfx.c): drawn by the Vulkan pass at
+   the packet's GameTime `tick`; `n` 0 draws none. `frames` the packet's sprite frames, sequence s
+   at row s * TAGPU_PEVT_NFRAME (`nframe[s]` of them); `wind` the wind's prefix-sum rows from tick
+   `wbase` on (`nwind` of them, 4 words a row); `classes` bit 0 nano, bit 1 fire and the flare,
+   bit 2 the wake and the bubbles, bit 3 smoke to draw. */
+void tagpu_fx_set_events(const TAGPU_PEVT* e, int n, unsigned tick, const unsigned* frames,
+                         const unsigned* nframe, const int32_t* wind, int nwind, unsigned wbase,
+                         unsigned classes);
 unsigned tagpu_fx_caps(void);                   /* the PACKET's copy of TAProgram+0xF0:
                                                    bit5 ALP built, bit7 LHT built      */
 int  tagpu_fx_tile_visible(const TAGPU_FXVIEW* v, int wx, int wzp);   /* engine LOS gate */
@@ -199,28 +204,27 @@ int  tagpu_fog_at(const TAGPU_FOGSRC* f, int wx, int wzp);
 /* VERTICES PER BUCKET PER FRAME -- the gather's own caps, shared so that the
    Vulkan pass can re-check a handed-over count against the very number that
    produced it rather than against a second copy of it. SIZED FOR THE TABLES
-   THEY DRAW as those usually fill: a particle is one quad, into UNDER for the
-   layers the engine draws before its projectiles (0..6) and into SPRITES for
-   the rest (7..9), so each of the two holds the whole particle table; SPRITES
-   holds a projectile's two quads (its shadow blob and its own frame) and an
-   explosion's one besides. Lines (in records) and flashes keep
-   TAGPU_FX_MAXV. IT IS NOT A BOUND BY CONSTRUCTION: a composite GAF frame
-   makes one quad per subframe and a lightning bolt up to 1 022 lines. A quad
+   THEY DRAW as those usually fill: SPRITES holds a projectile's two quads
+   (its shadow blob and its own frame) and an explosion's one, and
+   TAGPU_FX_COMPOUND more quads for the composite frames, which make one quad
+   per subframe (24 576 quads: the slack the bucket had when it also held
+   the particles, under which tier 1's opening volley dropped none). Lines
+   (in records) and flashes keep TAGPU_FX_MAXV. IT IS NOT A BOUND BY
+   CONSTRUCTION: a composite frame's subframes and a lightning bolt's up to
+   1 022 lines are not counted by any engine limit. A quad
    or line that does not
    fit its bucket is dropped and counted (`fx: DROPPED ... bucket-full` in the
    log), never written past it. */
 #define TAGPU_FX_MAXV         65536
-#define TAGPU_FX_MAXV_UNDER   (6 * (int)TAGPU_PK_MAX_PART)
-#define TAGPU_FX_MAXV_SPRITES (6 * (2 * TAGPU_LIM_PROJ + TAGPU_LIM_EXPL + (int)TAGPU_PK_MAX_PART))
+#define TAGPU_FX_COMPOUND     24576
+#define TAGPU_FX_MAXV_SPRITES (6 * (2 * TAGPU_LIM_PROJ + TAGPU_LIM_EXPL + TAGPU_FX_COMPOUND))
 
-/* THE FOUR BUCKETS, IN DRAW ORDER, which is the order they are concatenated
-   into one vertex buffer in. They are not four draws of one
+/* THE THREE BUCKETS, IN DRAW ORDER, which is the order they are concatenated
+   into one vertex buffer in. They are not three draws of one
    pipeline: the lines are instanced bands with a program of their own
    (tagpu_fx.c LVS/LFS) and the flashes blend additively. */
-enum { TAGPU_FXB_UNDER = 0, TAGPU_FXB_LINES = 1,
-       TAGPU_FXB_FLASH = 2, TAGPU_FXB_SPRITES = 3, TAGPU_FXB_N = 4 };
-#define TAGPU_FX_MAXV_OF(b) ((b) == TAGPU_FXB_UNDER   ? TAGPU_FX_MAXV_UNDER   : \
-                             (b) == TAGPU_FXB_SPRITES ? TAGPU_FX_MAXV_SPRITES : TAGPU_FX_MAXV)
+enum { TAGPU_FXB_LINES = 0, TAGPU_FXB_FLASH = 1, TAGPU_FXB_SPRITES = 2, TAGPU_FXB_N = 3 };
+#define TAGPU_FX_MAXV_OF(b) ((b) == TAGPU_FXB_SPRITES ? TAGPU_FX_MAXV_SPRITES : TAGPU_FX_MAXV)
 
 typedef struct TAGPU_FXHAND {
     /* THE FRAME THIS WAS PUBLISHED ON. `tagpu_fx_handover` refuses any other --
@@ -298,6 +302,11 @@ typedef struct TAGPU_FXHAND {
        flash vertices is refused rather than drawn with no colour for its
        flashes. */
     const unsigned char*  lht;        /* 32 x 3 bytes, or NULL                */
+    /* THE ALP BLEND TABLE AND THE SORTED PALETTE (tagpu_fx.c `s_alpT`), TAGPU_FX_ALPT_W x
+       TAGPU_FX_ALPT_H words, or NULL while the engine has none; `alpSerial` moves whenever
+       its words do. Only the ordered path reads it (tagpu_vk_fx.c). */
+    const uint32_t*       alpT;
+    unsigned              alpSerial;
 
     /* THE SCISSOR THE NATIVE PASS SET AROUND THIS DRAW, in game-frame pixels
        measured from the TOP of the frame. tagpu_vk_feat.c has the argument for
@@ -305,6 +314,21 @@ typedef struct TAGPU_FXHAND {
     int   vpL, vpT, vw, vh;
     int   scissorOn;                  /* the native pass clips this frame     */
     int   ss;                         /* the world target's supersample factor */
+
+    /* THE PARTICLE EMITTER EVENTS (inc/tagpu_pevt.h; tagpu_sfx.c hands them in): tagpu_fx.c's
+       copy of the packet's table, made while the gather held the packet, drawn by the NVS/NFS
+       program at `pevtTick`, the packet's GameTime, from the eye the gather projected with and
+       each layer's depth key. NULL / 0 when the frame draws none. `pevtFrame`: the sprite
+       classes' frame table, TAGPU_PEVT_NSEQ * TAGPU_PEVT_NFRAME rows put through this pass's
+       atlas; `pevtWind`: the wind's rows, a header {base, n} and TAGPU_PEVT_WIND rows of 4
+       words, of which n are this frame's (tagpu_pevt.h). */
+    const TAGPU_PEVT* pevt;
+    const TAGPU_PEVT_FRAME* pevtFrame;
+    const uint32_t* pevtWind;
+    int      npevt;
+    unsigned pevtTick;
+    int      eyeX, eyeY;
+    float    encLayer[10];
 
     /* 1 on the ONE frame `tagpu_fx.ab` latched its claim and
        `tagpu_vk_ab_arm` got the `_vk.ppm` target unlinked, so the Vulkan lane

@@ -188,10 +188,6 @@ void  tagpu_zoom_presented(void);
 void  tagpu_zoom_lane_retrying(void);
 int   tagpu_zoom_live_held(void);
 
-/* RENDER THREAD (tagpu_overlay_gone): the session goes to GDI, so no frame will end
-   a cut, read a view or post a record again: this ends the cut and posts the record
-   that hands the engine its own rect, rate and level. */
-void  tagpu_zoom_render_gone(void);
 
 /* The eye every pass draws this frame from: the packet's eye plus the cursor
    anchor's deltas the game thread has not acknowledged yet, clamped to the
@@ -340,6 +336,14 @@ float tagpu_zoom_reach_level(void);
    tagpu_zoom.c, "the hit test's guard". stdcall, `ret 8`, as the original. */
 int __stdcall tagpu_zoom_hit_guard(const char* unit, const int* point);
 
+/* GAME THREAD, from the hover query's call in the in-play handler (tagpu_route.c, 0x499278) when
+   GetUnitAtMouse 0x48CD80 answered no unit: the id (+0xA8) of the radar dot drawn under the
+   dispatched point in the world view, or 0. A dot is the render thread's (tagpu_native.c, "A
+   RADAR DOT"), and this asks its gates of the engine's own records; the id it answers goes where
+   the hover query's would, so the engine's cursor and order paths treat the contact as they do
+   the minimap's (tagpu_zoom.c, "the radar dot under the pointer"). */
+unsigned short tagpu_zoom_radar_pick(void);
+
 /* GAME THREAD: R, the hit guard's radius of model `m` in world px -- the
    largest corner norm of its root box, plus 2 -- out of the level's table when
    it is built, else measured on the spot. 0 when there is no model, 0xFFFF
@@ -369,6 +373,11 @@ void  tagpu_zoom_level_end(char* ta);
    written goes to outX, outY. Returns 0, writing nothing, when main is not
    sane. */
 int   tagpu_zoom_place_eye(char* ta, int x, int y, int* outX, int* outY);
+/* A jump the player asked for (the drawing board's): tagpu_zoom_place_eye, and the engine's unit
+   follow (a Ctrl+C) released where the eye is written, as the replay's Jump releases it, so the
+   per-frame stepper does not move the target back to the followed unit. The scenario camera
+   releases nothing. Game thread; 0, writing nothing, when main is not sane. */
+int   tagpu_zoom_jump_eye(char* ta, int x, int y);
 
 /* ---- game thread: the replay's Follow and Jump ------------------------ */
 

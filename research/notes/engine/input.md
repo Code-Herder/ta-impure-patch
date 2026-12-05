@@ -171,6 +171,12 @@ the debug `Edge` command, or through `0x4815F0`'s `0xFFFE` cells on a path not a
 
 ### `KeyboardHotkeySampler 0x4C1B80` — why polling it twice is safe
 
+NO DRAW byte-matches the sampler's first 16 bytes `0x4C1B80..0x4C1B8F` (the id's range test and the
+index into the byte table `0x4C1C6C`) before it calls it for SPACE. Every key arm of the jump table
+`0x4C1C48` calls GetAsyncKeyState and then `and al,0xFE` -- the first arm's at `0x4C1BA9`, SPACE's
+(`0x20`, index 0, `0x4C1C2D`) at `0x4C1C35` -- so bit 0 (pressed since the last call) never reaches the
+answer and an extra call changes no later one [DISASSEMBLED 2026-11-13; `tagpu_nodraw.c`, THE GATE].
+
 `ui-markers.md` relies on this and it is worth having in the map. The function is a jump table
 (`0x4C1C48`, index bytes at `0x4C1C6C`); the SHIFT entry `0xF9` lands at `0x4C1BB5`, which is
 `push 0x10; call ds:0x4FC350` (`GetAsyncKeyState`) then **`and al,0xfe`** — masking off bit 0,
@@ -185,6 +191,14 @@ LEFT, UP, RIGHT, DOWN, `0xF9` SHIFT, `0xFA` CONTROL, `0xFB` MENU (Alt). 17 direc
 key goes to `GetAsyncKeyState` (IAT `0x4FC350`), so the answer is the key's state at the call, not
 the state carried by the message being handled; cnc-ddraw's `fake_GetAsyncKeyState` answers the
 input Impure injects.
+
+**`\` repeats the last typed command, in SoftwareDebugMode only [DISASSEMBLED 2026-11-15].** The
+in-game key switch `0x495E90` indexes its bytes `0x496694` by the key less 9 (`lea eax,[ebp-9]` at
+`0x495EB7`, the bound `0xEF` at `0x495EBA`), so `\` (`0x5C`) reads the byte at `0x4966E7`, `0x0D`,
+and jumps through `0x4965F4[0x0D]` to `0x49637A`. That arm tests `main+0x37F2F` bit 1 and goes to
+the default `0x4965CE` without it; with it, it calls the typed-command handler `0x417B50(line, -1)`
+(`0x496390..0x496393`). Impure's drawing board takes the key's `WM_KEYDOWN`, `WM_KEYUP` and
+`WM_CHAR` in the window procedure ([board](../modules/board.html)), so in play the arm never runs.
 
 **Alt+Z and Alt+X do nothing in play [DISASSEMBLED 2026-10-25].** The keydown translator
 `0x4C1D50` (which takes `WM_SYSKEYDOWN` too, `0x4B5DC3`) pushes a letter lower-cased (`0x4C213D`),
@@ -218,7 +232,7 @@ their head; `0x4C24B0`, `0x4C25E0`, `0x4C67C0` and `0x4C6B10` do **not** — the
 | `+0x18E` | ring **head** (write index), advanced and wrapped at `0x4C2E78..0x4C2E82` | disassembly |
 | `+0x192` | ring **tail** (read index), advanced at `0x4C2DB5` | disassembly |
 | `+0x196` | the **current mouse record**, 6 dwords, laid out exactly like a ring entry. Written whole by `0x4C2360`, and x/y alone by each of the three drawing polls | disassembly + live |
-| `+0x1AE` | cursor hide/nesting counter — `0x4C2870` decrements it and returns early while it is still > 0 | disassembly |
+| `+0x1AE` | cursor hide/nesting counter — `0x4C2870` decrements it and returns early while it is still > 0; otherwise it takes `GetCursorPos` into `+0x196`/`+0x19A` (`0x4C288E..0x4C28C6`). A frame that does not draw (NO DRAW, `tagpu_nodraw.c`) skips that refresh; the window procedure keeps the record current on every move | disassembly |
 | `+0x1B2` | the current cursor sprite record: size at `+0`/`+2`, read **zero**-extended (`xor edx,edx; mov dx,…`), hotspot at `+4`/`+6`, read **sign**-extended (`movsx`) — so a hotspot may be negative and a size may not. **It is a GAF frame header, whole**, not a cursor-shaped struct that happens to start like one: `0x4C2960` loads `[obj+0x1B2]` and `0x4C297B` pushes it straight to `CopyGafToContext 0x4B7F90` behind the NULL context, so the colour key at `+0x08` and the pixel plane at `+0x10` are the ones every other GAF frame in this engine carries ([effects](../effects.html) `CopyGafToContext`). That is what lets a renderer draw the cursor with no observer on the blit at all — it reads the frame instead. **[VERIFIED 2026-09-09** by disassembly `0x4C28A5`–`0x4C2989`, and by measurement: decoding it through `tagpu_gaf_decode` and drawing it at `k = 1` reproduces the engine's own frame byte for byte ([GUI renderer](../gui-renderer.html) §17), which a wrong key or pixel offset could not.**]** | disassembly + live |
 | `+0x1B6` / `+0x1BA` | the position the sprite was last DRAWN at, i.e. position − hotspot | disassembly |
 | `+0x1BE` / `+0x1C2` / `+0x1C6` | saved-background rect pointers *[INFERRED]*. **Not one per draw path**: `0x4C2870`, `0x4C24B0` and `0x4C67C0` all use `+0x1BE`, `0x4C25E0` uses `+0x1C2`, and no reader of `+0x1C6` was found in this pass | disassembly |
@@ -475,8 +489,14 @@ routine that ends at `0x499A2A`:
 0x4999AB  if (A.msg == B.msg)  GetMouseEvent(main+0x2C76)     ; 0x4C2D60 — pops
           else if (A.msg == 0x202 || A.msg == 0x205) main+0x2C76 = A
           else                                       main+0x2C76 = B
+0x499A13  if ([[main+0xC]+0xF1] & 8) skip the handler   ; test, jne 0x499A22
 0x499A1C  call [main+0x391F5]                      ; the per-input-mode handler
 ```
+
+The handler is skipped for the record while byte `+0xF1` of the object at `main+0xC` has bit 3
+(`0x499A13..0x499A1A`, DISASSEMBLED 2026-11-09) [INFERRED: what sets that bit not traced]: a
+record that arrives then reaches none of `0x499200`'s readers, and a gesture that waits for its
+next record keeps its last state until one comes.
 
 `0x499200` (input mode 6, in-game — see the next section) then copies those 6 dwords to its own
 stack and passes the copy to `0x498DA0`. **The copy is not what the readers after that call
@@ -532,7 +552,7 @@ off `objdump` in this session unless a row says otherwise.]
 | `0x490B30` | `SetInputMode(mode)` *[INFERRED]*. Stores `mode` at `main+0x391F1` and installs the matching per-event handler into `main+0x391F5`, off a jump table at `0x490C14` (modes 0–7). 11 call sites. **Mode 6 is in-game** — the value a dozen sites elsewhere test for (`0x4289F1`, `0x45053A`, `0x476C75`, `0x476CA5`, `0x476E5B`, `0x478DB6`) | disassembly |
 | `0x499200` | the **mode-6 (in-game) mouse handler**: `rep movsd` six dwords from `main+0x2C76` onto the stack, `call 0x498DA0`, then choose and set the cursor. **No `call` site anywhere**: the 4-byte literal `0x00499200` occurs in the image only as the immediate of the two `mov dword [main+0x391F5],0x499200` stores at `0x490BC5` (mode 6’s arm) and `0x498455` | disassembly + a scan for the literal across all sections |
 | `0x498DA0` | mouse → world point, map cell and hovered feature. One call site, `0x499221` — the one `vpwide` redirects (`gpu-status.md` §2.3b) | disassembly |
-| `0x48CD80` | `GetUnitAtMouse`, no arguments, `ret` (the loop `0x48CDF1..0x48CE8E` has no exit; at icon levels only the nearest hidden-model icon reaches its key comparison, [strategic icons](../modules/icons.html) *The pick*); its return is stored as a WORD to `main+0x2CBA` at `0x499283`. Callers `0x491D18` and `0x499278`; **in build placement the handler skips it** (`0x499241` jumps past `0x499278`). It reads the dispatched point `main+0x2C76`/`+0x2C7A`. Inside the viewport rect `main+0x37E27` (`IsPositionInRect 0x4B6720` at `0x48CDB0`, inclusive) it walks the HotUnits ids (`main+0x1435F`, count `+0x14367`), skips a unit whose `+0xA6` is 0 (`0x48CE05`), hit-tests each through `0x48C6A0(unit, &point)` — **the engine's only call of the hit test, `E8 86 F8 FF FF` at `0x48CE15`**, which `vpwide` redirects to `tagpu_zoom_hit_guard` (the `0x48C6A0` row of *Who reads the eye*) — and among the hits keeps the one with the smallest key `((([d+0x17A] · 0x8000) >> 16) + [d+0x17E]) · [d+0x176] >> 16` in 64 bits, `d` the `+0x92` record (`0x48CE1E..0x48CE75`: the 64-bit multiply `0x4E4400` and shift `0x4E43D0`; an equal key keeps the earlier hit) [the fields' meaning not traced], and returns the winner's `+0xA8` word. Inside the minimap rect `main+0x142BB` (`0x4B6720` at `0x48CEBE`) it returns the id of the 10-byte entry of the radar list `main+0x14363` (count `+0x1436B`; [ui](ui.html), *The minimap, located*) nearest the point among those whose squared distance from it is below 4 (`0x48CEC7..0x48CF1F`). Otherwise 0. **So the engine picks a radar contact on the minimap only**: the world-view branch asks HotUnits, which lists no radar-only unit. A unit Impure draws as a strategic icon is answered at `0x48CE15` by the icon's circle instead of `0x48C6A0` ([strategic icons](../modules/icons.html), *The pick*). Its own stores go to its stack frame. `0x491D18` is inside `0x491CC0` (a function entry after `nop` padding), the in-game handler's twin | disassembly, 2026-10-25; the call site and the redirect 2026-11-03 |
+| `0x48CD80` | `GetUnitAtMouse`, no arguments, `ret` (the loop `0x48CDF1..0x48CE8E` has no exit; at icon levels only the nearest hidden-model icon reaches its key comparison, [strategic icons](../modules/icons.html) *The pick*); its return is stored as a WORD to `main+0x2CBA` at `0x499283`. Callers `0x491D18` and `0x499278`; **in build placement the handler skips it** (`0x499241` jumps past `0x499278`). It reads the dispatched point `main+0x2C76`/`+0x2C7A`. Inside the viewport rect `main+0x37E27` (`IsPositionInRect 0x4B6720` at `0x48CDB0`, inclusive) it walks the HotUnits ids (`main+0x1435F`, count `+0x14367`), skips a unit whose `+0xA6` is 0 (`0x48CE05`), hit-tests each through `0x48C6A0(unit, &point)` — **the engine's only call of the hit test, `E8 86 F8 FF FF` at `0x48CE15`**, which `vpwide` redirects to `tagpu_zoom_hit_guard` (the `0x48C6A0` row of *Who reads the eye*) — and among the hits keeps the one with the smallest key `((([d+0x17A] · 0x8000) >> 16) + [d+0x17E]) · [d+0x176] >> 16` in 64 bits, `d` the `+0x92` record (`0x48CE1E..0x48CE75`: the 64-bit multiply `0x4E4400` and shift `0x4E43D0`; an equal key keeps the earlier hit) [the fields' meaning not traced], and returns the winner's `+0xA8` word. Inside the minimap rect `main+0x142BB` (`0x4B6720` at `0x48CEBE`) it returns the id of the 10-byte entry of the radar list `main+0x14363` (count `+0x1436B`; [ui](ui.html), *The minimap, located*) nearest the point among those whose squared distance from it is below 4 (`0x48CEC7..0x48CF1F`). Otherwise 0. **So the engine picks a radar contact on the minimap only**: the world-view branch asks HotUnits, which lists no radar-only unit. A unit Impure draws as a strategic icon is answered at `0x48CE15` by the icon's circle instead of `0x48C6A0` ([strategic icons](../modules/icons.html), *The pick*). Its own stores go to its stack frame. It takes no argument, pushes EBX, EBP, ESI and EDI after a 12-byte frame and pops them before each `ret` (`0x48CDD5..0x48CDDC`, `0x48CEA2..0x48CEA9`, `0x48CF24..0x48CF2B`), and answers in AX; the handler reads only AX after it and reloads `main` at once (`0x49927D`). `0x491D18` is inside `0x491CC0` (a function entry after `nop` padding), the in-game handler's twin, which nothing calls; these two are its only `call`s in `.text`. **Impure redirects `0x499278`** (`tagpu_route.c`, `hover_handler`): the engine's answer stands whenever it names a unit, and otherwise the radar dot Impure draws under the point answers, so a contact is hovered and ordered on in the world view as on the minimap ([strategic icons](../modules/icons.html), *The pick*; [hook map](../modules/hook-map.html)). `0x491D18` keeps the engine's bytes, and the placement's ring target calls `0x48CD80` directly and gets no dot | disassembly, 2026-10-25; the call site and the redirect 2026-11-03; the frame, both calls and the hover redirect 2026-11-09 |
 | `0x48D220` | `CorretCursor_InGame(orderByte)` — returns the cursor index to show. Two call sites: `0x491D36` and `0x499297`. `ret 4` | name [CORPUS] (TADR, `tools/ta_symbols.txt`); body from disassembly |
 | `0x43E490` | the per-candidate cursor mapper: `(orderByte, candidate, hoveredUnit, &worldPos)` → cursor index, `ret 0x10`. **Exactly one caller, `0x48D3E4`**, and the literal `0x0043E490` appears nowhere in the image — no dispatch table, no indirect call | disassembly + literal scan |
 | `0x4AB400` | `SetUICursor(uiCtx, gafSequence)` — 12 call sites, of which **five are inside `0x499200`**: `0x4992C8` (the cursor block below) plus `0x499560`, `0x4995A3`, `0x49966D`, `0x4997F7` in its button handling | name [CORPUS]; call sites from disassembly |
@@ -556,7 +576,8 @@ if (!(cl & 2) && !(cl & 1)) {                                  ; pointer on NEIT
                                 SetUICursor(main+0x519, *(main+0x148CB)); }   ; cursornormal
     done
 }
-main[0x2CBA] = (WORD)0x48CD80()                       ; the unit under the cursor
+main[0x2CBA] = (WORD)0x48CD80()                       ; the unit under the cursor: call 0x499278,
+                                                      ; main reloaded 0x49927D, stored 0x499283
 eax = CorretCursor_InGame(main[0x2CC3])               ; the index it wants
 if (eax != main[0x2CBE]) { main[0x2CBE] = eax;
                            SetUICursor(main+0x519, *(main+0x1487F + eax*4)); }
@@ -568,7 +589,8 @@ current cursor index. And `*(main+0x148CB)` is `cursor_ary[0x13]`, which the loa
 independently makes `cursornormal`: the off-region default and index 19 agree.
 
 **`0x498DA0` and the mouse-region bits of `main+0x2CC6`.** The function tests the pointer against
-two rects with `0x4B6720` (point-in-rect *[INFERRED]*) and records which one it landed in:
+two rects with `IsPositionInRect 0x4B6720` (`stdcall(RECT*, x, y)`, `ret 0xC`, inclusive on all four
+edges; [render](render.html), the build cursor's gate) and records which one it landed in:
 
 | bit | Meaning | Where |
 | --- | --- | --- |
@@ -579,7 +601,10 @@ two rects with `0x4B6720` (point-in-rect *[INFERRED]*) and records which one it 
 
 The minimap arm scales the pointer by the minimap rect (`main+0x142E7..0x142ED`) against the
 scroll extent (`main+0x1422B`/`+0x1422F`, the map less 32 and 128 px — §"Engine defects we
-patch"); the viewport arm is the `world = eye + clamp(pos, L, R) − L`
+patch"): `x = (px - box_x) * extentW / box_w` and `y = (py - box_y) * extentH / box_h`, signed
+32-bit multiply then `idiv`, the box's four words sign-extended (`0x498DDA..0x498E19`, DISASSEMBLED
+2026-11-16) — a projected point: the y goes to `GetTPosition 0x484B50`, which finds the ground point
+whose `z - (h >> 1)` is that y (`0x484BD6..0x484BEB`); the drawing board's minimap dots invert it ([board](../modules/board.html)); the viewport arm is the `world = eye + clamp(pos, L, R) − L`
 form already documented in `gpu-status.md` §2.3b. The tail converts the world point to a cell
 pair at `main+0x2C8E` (`>> 0x14`) and stores the **hovered feature id** as a WORD at
 `main+0x2CBC` — live: `0xFFFF` over open ground, `87` over a lab wreck.
@@ -684,7 +709,7 @@ which draws the same frames by the same rule: `tagpu_wikistage_cursor_frame`).
 | `0x4AB400` | `SetUICursor(ctx, seq)`, `ret 8`, ctx `main+0x519` at every in-game site: `ctx+0x2C = seq` (`0x4AB410`), the animation state at `ctx+0x30` started by `0x4B8B30(ctx+0x30, seq, 0)` (`0x4AB414`), `ctx+0x5C` bit 0 set (animating, `0x4AB41D`), then the frame `0x4B7EE0` names handed to `0x4C2B20` (`0x4AB422..0x4AB428`). It starts the sequence over on every call; each in-game caller stores `main+0x2CBE` and calls only when the index changed (above), so an unchanged cursor keeps animating | disassembly |
 | `0x4B8B30` | animation state init `(state, seq, frame)`, `ret 0xC`: `+0x00` the frame (0 when the asked one is not below the sequence's u16 count `seq+0`, `0x4B8B40..0x4B8B4E`), `+0x08` the sequence, `+0x02` the countdown = that frame's u16 ticks `seq+0x2C+8·frame` (`0x4B8B5B`; `0xFFFF` with no sequence), `+0x04` the loop byte `seq+2` | disassembly |
 | `0x4B8BF0` | animation advance `(state, dt)`, `ret 8`: returns at once with no sequence or a count ≤ 1 (`0x4B8BFB`, unsigned); else subtracts dt from the signed 16-bit countdown (`0x4B8C06`) and, while it is ≤ 0, steps the frame (`0x4B8C11`) and adds the new frame's ticks (`0x4B8C3D`). Past the last frame it goes back to 0 when the loop byte is set (`0x4B8C23`), else clears the sequence (`0x4B8C4B`): nothing is drawn after a non-looping sequence ends | disassembly |
-| `0x4B8B90` | a one-tick step of the same state: a countdown of 2 or more is decremented (`0x4B8BE1`); below that the frame steps with the same wrap or clear and the countdown is reloaded [its callers not traced] | disassembly |
+| `0x4B8B90` | a one-tick step of the same state, `ret 4`: nothing with no sequence (`0x4B8B99`); a countdown of 2 or more is decremented (`0x4B8BE1`, answers 0); below that the frame steps (`0x4B8BA5`), past the last going back to 0 when the loop byte is set and otherwise clearing the sequence (`0x4B8BD2`), the countdown reloaded from the new frame (`0x4B8BC1`), answering 1. So a non-looping sequence of u16 durations dᵢ lasts Σ max(dᵢ, 1) steps (the explosions' life, [weapons](weapons.html), *The shatter and the effect pools' bounds*). Callers: `0x415B4F` (the animated-face tick `0x415B30`, [render](render.html), *Which pieces animate*), the explosion tick's states A and B (`0x4210BB`, `0x4210CB`), the features' (`0x42407F`, `0x424088`, `0x4243DC`, `0x4243EB`, `0x42446E`, `0x42447D`) and `0x478BFD` | disassembly |
 | `0x4B7EE0` | the state's current frame: `[seq + 0x28 + 8·frame]`, 0 with no sequence | disassembly |
 | `0x4AB5D0` | the UI context's update, from `0x4AA00A` in `0x4A9FD0`: with `ctx+0x5C` bit 0 set it calls `0x4B8BF0(ctx+0x30, ctx+0x9A)` (`0x4AB5F0`) and, when the frame changed, hands the new one to `0x4C2B20` (`0x4AB5FF..0x4AB605`) | disassembly |
 | `0x4A9FD0` | the GUI pump: `ctx+0x9A = 0x4B6340() − ctx+0x96`, then `ctx+0x96` = now (`0x4A9FEE..0x4AA004`): the cursor counts down in the 30 Hz ticks of `0x4B6340` elapsed since the last pump | disassembly |
@@ -716,7 +741,7 @@ above). The wiki's asset load resolves the same path (`tagpu_wikiasset.c` `curso
 
 | Field | What |
 | --- | --- |
-| `main+0x2CBA` | WORD, unit under the cursor (0 = none). Written at `0x499283` |
+| `main+0x2CBA` | WORD, unit under the cursor (0 = none): its `+0xA8`. Written at `0x499283` with the answer of the call `0x499278`, at `0x49183A` (a store of `si`, its function not mapped here) and at `0x491D23` in the dead `0x491CC0`. Read at fourteen sites [DISASSEMBLED 2026-11-09, every `[reg+0x2cba]` operand in `.text`]: the minimap's ring `0x466F18`, `0x46A99E`, `0x46ABA9`, `0x48C7F9`, the order-marker driver `0x48CC84`/`0x48CD29` (its hovered-builder test, mirrored by `tagpu_order.c`), the click `0x48CF30` (`0x48CF7A`), the cursor chooser `0x48D220` (`0x48D229`), `0x494354`, `0x495751`, and `0x4960F3`/`0x49610B` and `0x49616E`/`0x496186`; the sites without a name are not mapped here. Every one already receives a radar contact's id from the minimap branch in stock. Impure redirects the call, so a radar dot in the world view answers when `0x48CD80` names no unit ([strategic icons](../modules/icons.html), *The pick*) |
 | `main+0x2CBC` | WORD, **feature under the cursor** (`0xFFFF` = none). Written at `0x498F5D` |
 | `main+0x2CBE` | BYTE, **the cursor index currently installed**. Written at `0x49925D` / `0x4992AD` |
 | `main+0x2CC3` | BYTE, current order byte (the jump-table selector above) |
@@ -818,8 +843,8 @@ store `0x4994C7`) and stores the cursor's world point -- the words `main+0x2CAC`
 three from the current point (`0x49946A..0x49949B`). The release (`0x4993E9..0x499441`) compares
 `|+0x2C92 − +0x2C9E|` and `|+0x2C9A − +0x2CA6|` with 0x20: the world x and z of the press against
 the last point before the release, so the 32 are world units on each axis, and a cursor that
-wanders and comes back still clicks. DISASSEMBLED. The wiki's simulations take the same window
-(`sim.js` `CLICK_TIME`, `CLICK_BOX`) at both Interface Types, in ticks, 30 a second.
+wanders and comes back still clicks. DISASSEMBLED. The wiki's simulation takes the same window
+(`tagpu_wikisim.c` `CLICK_TIME`, `CLICK_BOX`) at both Interface Types, in ticks, 30 a second.
 
 **`0x498F70` — the left click's action, and the only reader of `main+0x2CBE` that is not a
 change test.** One call site, `0x4995B3`, which every left-button path above jumps to.
@@ -833,11 +858,11 @@ change test.** One call site, `0x4995B3`, which every left-button path above jum
 0x499046  if (main[0x37EFA] == 1 && cl == 1)
 0x49905C      { 0x48BD00(); 0x491D70(1); done }           ; -> deselect everything
           done                                            ; -> nothing at all
-0x49906D  act: 0x48CF30(&rec, cl, main+0x2CAA, 0, 0, 0)   ; issue order `cl` at the world point
+0x49906D  act: 0x48CF30(&rec, cl, 0, main+0x2CAA, 0, 0)   ; issue order `cl` at the world point
           main[0x2CC3] = 1; clear 0x2CC6 bit 5; reset STOP's radio ("STOP" 0x502714)
 ```
 
-`cmp dl, 0x11` is the whole of the left button's interface-type behaviour, standing on the fact
+`cmp dl, 0x11` (`0x499041`, its `jl 0x49906D` at `0x499044`) is the whole of the left button's interface-type behaviour, standing on the fact
 that **`0x43EB02` — the Interface Type 1 arm of the contextual case — returns 15, 17, 18 or 19
 and nothing else**. Verified by walking every branch reachable from `0x43EB02` (220 blocks) and
 collecting the returns: `0x43EB56` → 15, `0x43EB67` → 17, `0x43EB78` → 18, `0x43EC8D` → 18,
@@ -855,7 +880,7 @@ it without a second interface-type read.
                 reset STOP's radio (0x49FE60(menu, "STOP" 0x502714), 0x4A6A40); done }
 0x499162  if (main[0x37EFA] != 0) {               ; Interface Type 1: right orders
 0x4991D5      if (main[0x2CC6] & 0x04)            ; pointer on the viewport or the minimap
-                  0x48CF30(&rec, 1, main+0x2CAA, 0, 0, 0)   ; issue the contextual order
+                  0x48CF30(&rec, 1, 0, main+0x2CAA, 0, 0)   ; issue the contextual order
               done
           }
 0x499172  if (al & 0x02)                          ; type 0, on the world:
@@ -863,15 +888,27 @@ it without a second interface-type read.
 0x499199  if (al & 0x01) main[0x2CC6] |= 0x10     ; type 0, on the minimap: start the drag
 ```
 
+The Type-0 world arm tests Ctrl at `0x49917A` (`test byte [rec+8], 8`, `MK_CONTROL`), and the
+deselect is `call 0x48BD00` at `0x499189` then `0x491D70(1)` at `0x499190`; the minimap arm
+(`0x499199`) is reached only with bit 1 clear [DISASSEMBLED 2026-11-15].
+
 Note the asymmetry: the right button issues its order with a **hard-coded order byte 1**, the
 left button with `main+0x2CC3`. The right button therefore never executes a pressed command
 button — it cancels it — while the left button always does.
+
+**Both clicks read their record only at `+8`**, the key flags: `0x499100` at `0x49917A`
+(`MK_CONTROL`, Type 0's Ctrl arm) and `0x498F70` at `0x498FA9` and `0x49908C` (Shift); otherwise
+each passes the pointer on — `0x498F70` to `0x419670` (`0x498F97`), `0x48C7F0` (`0x499032`) and
+`0x48CF30` (`0x499086`), `0x499100` to `0x48CF30` (`0x4991F4`) — and each of those reads `+8` alone
+(`0x41967B`, `0x48C890`, `0x48CF3A`) [DISASSEMBLED 2026-11-09]. Everything else a click depends on is the handler's per-record fields
+(*The record and the world point*, below) or live state: the selection, the units, the mode, the
+Interface Type.
 
 **The helpers, and how each was established.**
 
 | VA | What | How |
 | --- | --- | --- |
-| `0x48CF30` | issue the order — `(rec, orderByte, &worldPoint, 0, 0, 0)`, the one call both buttons make | **16 call sites in the image**; the two on this path are `0x499087` (left) and `0x4991F5` (right). Plus live: the click that reaches it walks the unit to the point clicked. *[The count was “two call sites” until the 2026-09-07 review; two is how many are in THIS path, not in the image.]* |
+| `0x48CF30` | issue the order — stdcall `(rec, mode, action, pos, p1, p2)`, `ret 0x18`, the one call both buttons make, each with `action` a zero byte and `pos` = `main+0x2CAA` (the pushes `0x4991D9..0x4991F4`, `0x49906D..0x499086`). Shift is the record's `+8` bit 2 (`0x48CF3A..0x48CF42`), the one field of the record it reads; the target is the hovered unit `main+0x2CBA` when `0x43E470(mode)` answers non-zero (with `mode` 0, bit 9 of the action's descriptor dword `+0x11`, `0x48CF5E..0x48CF6D`). It walks the controlled player's units (`main+0x1B63 + 0x14B·main+0x2A42`, `+0x67..+0x6B`, stride `0x118`), takes the selected ones (`+0x110` bit 4) other than the target, returns when there are none (`0x48D011`) and averages their whole-unit x and z into a 16.16 centroid (`×65536.0` at `0x4FD760`, `0x48CFDF..0x48D049`). Per unit the resolver `0x43F0E0(&out, mode, unit, target, main+0x2CAA)` — **the click's own point, not `pos`** (`0x48D08B..0x48D0A0`) — gives the action, a zero answer skipping the unit (`0x48D0AF`); `Standing_FireOrder` (`0x50120C`) needs def `+0x245 & 2` and `Standing_MoveOrder` (`0x501220`) `& 1`. With `pos` non-NULL and the action's descriptor `+0x11` bit 1 (`0x48D126`) a unit keeps its offset from the centroid when `(dx²)>>32 + (dz²)>>32 <= 3000·n` on the 16.16 deltas (`0x48D130..0x48D184`, `3000·n` built at `0x48D04D..0x48D05B`), the altitude `pos`'s; else it gets `pos`. Then `0x43AFC0(action, shift, unit, target, pos′, p1, p2)` (`0x48D1F4`). Its calls are `0x43E470`, `0x438830`, `0x4E43A0`, `0x43F0E0`, `0x438760`, `0x4E4400`, `0x4E43D0` and `0x43AFC0`: **none sends** (direct calls only; the order roots' table calls are not traced) [DISASSEMBLED 2026-11-09]. **No sight test on the target**: `UnitInPlayerLOS 0x465AC0`'s seven direct callers (`0x40AB11`, `0x439761`, `0x46AF3D`, `0x46B5B4`, `0x480EE5`, `0x48BC56`, `0x494396`) lie in none of this function, the resolver `0x43F0E0..0x4401E7`, the cursor chooser `0x48D220` or its mapper `0x43E490`, so a hovered radar contact is ordered on as any other unit — under order 1 an enemy target with def `+0x245` bit `0x10` is re-resolved as order 3, the attack on a unit (`push 3` at `0x43FE57`, `0x43FA06..0x43FA0D` under Interface Type 1, `0x43FE3F..0x43FE46` under 0) [DISASSEMBLED 2026-11-09; the callees `0x4815A0`, `0x4899B0`, `0x489A90` and `0x438760` not traced for a sight test]. MEASURED 2026-11-09 through Impure's world-view radar pick: a Peewee ordered on a radar contact attacked it under both Interface Types | **16 call sites in the image**; the two on this path are `0x499087` (left) and `0x4991F5` (right). Plus live: the click that reaches it walks the unit to the point clicked |
 | `0x48BD00` | **deselect everything** — walks the whole unit array `main+0x14357 .. main+0x1435B` in `0x118` steps clearing bits `0xD0` of `[unit+0x110]`, whose bit 4 is "selected" | disassembly; live, the selection drops (`ARMCOM1.GUI` → `ARMMAIN2.GUI`) |
 | `0x491D70(1)` | the selection-changed UI refresh *[INFERRED]*; reads the GUI-variant word `main+0x37EBE`. Always called immediately after `0x48BD00` | call sites |
 | `0x48C7F0` | select the unit under the cursor *[INFERRED]* — reached only from the `0x0F` arm | call site + live: a left click on an own unit selects it at either interface type |
@@ -965,7 +1002,11 @@ unit**: `0x419670` walks the controlled player's block (`main+0x2A43` is the vie
 record `main+0x1B63 + 0x14B·main+0x2A42`, units
 `+0x67` to `+0x6B` inclusive (`0x41972A..0x419753`) — and orders every unit that is selected
 (`+0x110` bit `0x10`, `0x419755`) and whose type (`+0x92`) has `+0x241` bit `0x40`
-(`0x41975E..0x41976A`), through `0x438760` and `0x43AFC0` (`0x4197A4`, `0x4197A9`). The free clears
+(`0x41975E..0x41976A`), through `0x438760` and `0x43AFC0` (`0x4197A4`, `0x4197A9`); the action name is
+`VTOL_MOBILEBUILD` (`0x502640`, pushed at `0x41979F`) for a type with `+0x241` bit 11, else
+`MOBILEBUILD` (`0x502654`). The order's position is the footprint's centre, `(2·cx + fx) << 19` and
+`(2·cz + fz) << 19` (`0x419704..0x419717`), a 32-bit `shl` that wraps [DISASSEMBLED 2026-11-11;
+`tasim_place.c` computes it the same way]. The free clears
 bits 4 and 5 of `+0x110` (`0x486DE8`), so a freed unit leaves that set.
 
 The engine ends an order mode in six places, each writing `0x2CC3` = 1, clearing `0x2CC6` bit 5
@@ -982,8 +1023,8 @@ own left click on a clear site `0x498FC0`, after `0x419670` has issued the build
 the group recall (below). In both clicks a press whose record has `+8` bit 2 keeps the mode and
 sets the flag instead (`0x498FB4`, `0x499097`). A left click on a blocked site plays the refusal and keeps it
 (`0x499016`). `0x4958D7`, in `0x4958C0`, writes the byte too: `0x4958C0` has no caller in the
-image and its address is stored nowhere, and the reclaim sweep calls it as stock's click tail
-(*The reclaim sweep's engine side*, below). The setter `0x419BC0`, which stores its argument at
+image and its address is stored nowhere; the reclaim sweep and the formation move (with Move
+armed) call it as stock's click tail ([orders](orders.html), *The reclaim sweep's engine side*). The setter `0x419BC0`, which stores its argument at
 `0x419BC9`, has no caller either. The command modes are armed by the orders menu's handler, one value per gadget
 (the names compared through `0x4E49B0`): MOVE 2 (`0x419C6A`), ATTACK 3 (`0x419D44`), BLAST 4
 (`0x419DB9`), UNLOAD 5 (`0x41A066`), LOAD 6 (`0x41A0D7`), DEFEND 7 (`0x419E2D`), REPAIR 8
@@ -1088,7 +1129,19 @@ handler `0x499200` runs it, and where `tagpu_place.c` hooks it ([gpu-status
 (`0x499221`). `0x498DA0` reads only the copy's x and y, through `ebp` (`[ebp+0]`, `[ebp+4]`), and
 writes no dword through it; its own stores into the main block are `+0x2CC6` (the region bits),
 `+0x2C8E` (the cell, `0x498F2E`) and `+0x2CBC` (the feature, `0x498F5D`), and it hands `+0x2CAA` to
-`0x484B50` as the out-parameter for the world point (`0x498EF1`). Nothing between the copy and the
+`0x484B50` as the out-parameter for the world point (`0x498EF1`).
+
+**The per-record fields, and the clicks' only inputs from the record's handling.** `0x498DA0`'s
+`+0x2CC6` stores, `0x498E19..0x498EE6`, write bits 0..2 alone (each a read-modify-write of the
+byte: bit 0 set at `0x498DE4` or cleared at `0x498E8E`, bit 1 cleared at `0x498E26` or rebuilt
+at `0x498EB7..0x498EBC`, bit 2 rebuilt at `0x498EDE..0x498EE6`), so bits 3..7 are live state the record's handling never touches. With the hover
+query's store `main+0x2CBA` (`0x499283`) and the cursor chooser's `main+0x2CBE` (`0x4992AD`), the
+set is: `main+0x2C8E` (dword, the cell words `x >> 20`, `z >> 20`), `+0x2CAA` (12 bytes, 16.16 x,
+altitude, z), `+0x2CBA` (u16), `+0x2CBC` (u16), `+0x2CBE` (u8) and `+0x2CC6` bits 0..2. Those are
+what either click reads that its record's handling wrote; the record itself it reads only at `+8`
+(*The in-game mouse buttons*). The formation move (`tagpu_formation.c`, `replay`) runs a stock
+click at a later record by writing this set over that record's, calling the click's call-site
+target and putting the set back [DISASSEMBLED 2026-11-09]. Nothing between the copy and the
 build cursor writes `main+0x2C76`, so the record the build cursor's call sees and the copy the
 click routing hands on hold the same six dwords: an observer of `0x4197D0` can tell the record it
 evaluated by value. With region bit 1 and the byte `0x0E` the head calls `0x4197D0` (`0x499241`)
@@ -1103,8 +1156,27 @@ the controlled player's record `main + 0x1B63 + main[0x2A42] · 0x14B` (`0x4198B
 ecx,[ecx+eax*2+0x1b63]` with `ecx = main + p` and `eax = 165·p`). Its bit 0 becomes `0x2CC6` bit 6
 (`0x4198D1..0x4198E1`), the bit the click tests at `0x498F86`.
 
-**The click routing, byte for byte.** The message is the copy's fifth dword, `[esp+0x1C]`
-(`0x49939B`). A right press is taken first (`0x49939F` → `0x499100`, the cancel). Then:
+**The click routing, byte for byte.** The message is the copy's fifth dword, `[esp+0x1C]`. A
+right press is taken first, in every mode:
+
+```
+0x49939B  8B 54 24 1C            mov edx,[esp+0x1C]      ; the message
+0x49939F  81 FA 04 02 00 00      cmp edx,0x204           ; WM_RBUTTONDOWN
+0x4993A5  75 0F                  jne 0x4993B6            ; the mode test, below
+0x4993A7  8D 44 24 0C            lea eax,[esp+0xC]       ; the handler's copy of the record
+0x4993AB  50                     push eax
+0x4993AC  E8 4F FD FF FF         call 0x499100           ; the right press: the cancel, or Type 1's order
+0x4993B1  E9 02 02 00 00         jmp 0x4995B8            ; the frame
+```
+
+The only branch to `0x49939B` is `0x49938F je 0x49939B`, which follows the unconditional `jmp
+0x4995B8` at `0x499396`; no branch in `.text` lands on `0x49939C..0x4993A6` and no dword in the
+file names an address in `0x49939B..0x4993B5` (an instruction-level scan and a literal scan,
+2026-11-09). So every record the handler does not divert before it — a button held on the minimap
+(`0x499348`, reached from `0x4992DF`) and Type 0's Ctrl+right scroll (`main+0x2CDF`, `0x499387`,
+reached from `0x499350`) — passes `0x49939B`, whatever the mode, with `ecx` = main (loaded at
+`0x4992D2` or `0x499342`), which `0x4993B6` reads. The demo recorder rewrites the rel32 at
+`0x4993AC` (`tagpu_recorder.c`, *THE CLICKS*). Then:
 
 ```
 0x4993B6  80 B9 C3 2C 00 00 01   cmp byte [ecx+0x2CC3],1
@@ -1124,9 +1196,9 @@ and the double click (`0x203`, which Windows sends in place of the second press)
 in `.text` lands on `0x4993BF..0x4993D4` and no absolute reference in the file names an address
 there (an instruction-level scan and a literal scan, 2026-10-25).
 
-**Impure's three hooks** (all on the game thread inside this handler, written at attach; the
+**Impure's placement hooks** (all on the game thread inside this handler, written at attach; the
 entry observer and the stub are the router's, `tagpu_route.c`, which hands a mode-14 record to
-`tagpu_place.c` and a mode-12 one to the reclaim sweep): a before-observer on the handler's entry
+`tagpu_place.c`, a mode-12 one to the reclaim sweep and a mode-2 one to the formation move): a before-observer on the handler's entry
 `0x499200` (stolen `A1 E8 1D 51 00 83 EC 18`) whose placement client ends a gesture whenever a
 record is handled in a mode other than 14 — in mode 1 the routing
 skips the route (`0x4993BD`) and `0x4197D0` is not called, so neither other hook sees a disarm
@@ -1141,6 +1213,23 @@ instructions. The stub keeps every register (`pushad`/`popad`); only EFLAGS diff
 two ways, and neither target reads a flag. What the commit then calls is the order roots of
 *Contextual cancellation through the native order roots* (`0x439F80`, `0x43ADC0`), the sound
 `0x47F1A0("oktobuild", 0)` and the bit-5 store of `0x498FB4`.
+
+**The router's fourth site, for the formation move**: a 12-byte stub over `0x49939B` (`E9 rel32`
+and seven `90`, written after the 18 bytes up to `0x4993AC`'s `E8` and the `jmp` at `0x4993B1`
+match; the call's rel32 is the recorder's to rewrite) that asks `tagpu_formation_right` about every
+record reaching it: 1, consumed, to the frame `0x4995B8`; 0, the three replaced instructions, the
+`mov edx` reloading the message, on to `0x4993B6` or `0x4993A7`. `pushad`/`popad` keep every
+register, `ecx` among them; EFLAGS differ on the consumed way only, where `0x4995B8` is a call.
+In mode 1, at either Interface Type, a right press on the ground with movers selected is
+deferred to its release there (at Type 0 without Ctrl, whose press `0x49917A` sends to
+`0x41CC60`), and a mode-2 left drag reaches the module through the `0x4993BF` stub
+([formation move](../modules/formation.html)). Before it asks the formation move, the stub hands
+the same record to the drawing board (`tagpu_board_record`), which reads the world point
+`main+0x2CAA` and the region bits `main+0x2CC6` that `0x498DA0` has just written for it and never
+consumes the record. IdleTick hands the handler the mouse object's last move every frame, so the
+stub sees a record a frame with the pointer's current point in every mode, paused or not
+(MEASURED 2026-11-15: a line drawn while paused follows the pointer;
+[board](../modules/board.html)).
 
 **What the module reads for it.** `0x4C1B80` for Shift, Ctrl and Alt at each evaluation (the ids:
 *`KeyboardHotkeySampler 0x4C1B80`*); `0x48CD80` for the ring's unit, asked on the same record that

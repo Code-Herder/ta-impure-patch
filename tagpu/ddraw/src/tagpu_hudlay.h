@@ -33,7 +33,15 @@ typedef struct {
     int      out;               /* the player is out of the game: the row dimmed            */
     float    m, mmax, mi, mo;   /* metal stored, storage, income, spending                  */
     float    e, emax, ei, eo;   /* the same, energy                                         */
+    int      id;                /* the allies' chips: the player's index, its control's key   */
+    int      rates;             /* the allies' chips: mi, mo, ei, eo are known: drawn, and the
+                                   lamp's rule takes them                                      */
+    float    ms, es;            /* the allies' chips: the share levels; < 0 not sharing         */
+    int      mute;              /* the allies' chips: the board's Mute is on                   */
+    int      last;              /* the allies' chips: the ally has a last marker to jump to     */
+    int      act;               /* the allies' chips: HUD_ACT_*, what the ally does on the board */
 } HUDSEAT;
+enum { HUD_ACT_NONE, HUD_ACT_DRAW, HUD_ACT_ERASE };
 
 enum { HUD_MK_DEATH, HUD_MK_DEFEAT, HUD_MK_BOOKMARK };
 typedef struct { float t; int kind; int seat; } HUDMARK;   /* seat < 0: a bookmark */
@@ -44,6 +52,7 @@ typedef struct { float t; int kind; int seat; } HUDMARK;   /* seat < 0: a bookma
 #define HUD_TOG_CLICKS      4u
 #define HUD_TOG_SELECTIONS  8u
 #define HUD_TOG_CHAT        16u
+#define HUD_TOG_MARKS       32u
 unsigned tagpu_hudlay_toggle(const char* name);    /* 0: no such toggle */
 const char* tagpu_hudlay_toggle_name(unsigned bit);
 
@@ -119,7 +128,22 @@ typedef struct {
     int      live_open;             /* the strip is drawn: the rewind is open or in the past  */
     int      rw_down;               /* the rewind button is down: a rewind owns the level     */
     int      rw_arm;                /* Play from here's arm, as the packet's                  */
+    /* a network game's allies (hud.js `allies`), in `seat` in the ribbon's order */
+    int      allies;                /* the allies' ribbon is drawn, and nothing else          */
+    int      rewind;                /* with it, the live rewind's button, idle               */
+    float    wall;                  /* seconds of wall time: the stall lamps blink by it      */
+    int      give;                  /* the seat the give panel is open on; -1 closed          */
+    float    give_amt[2];           /* the metal and energy asked                             */
+    float    give_max[2];           /* what the player can give: the sliders' ends            */
 } HUDSTATE;
+
+/* The rewind button is drawn this frame: always by the live HUD, and by the allies' ribbon when it
+   carries the idle rewind (tagpu_hudlay.c, live and allies). The wiki button takes the slot left of
+   it exactly when this holds (tagpu_wikistate.c), so the two can never land on one slot. */
+static __inline int hud_draws_rewind(const HUDSTATE* st)
+{
+    return st->allies ? st->rewind : st->live;
+}
 
 /* What to draw, in paint order, and where a click lands.
      HOP_LINE   a straight stroke with butt ends, from (r.x, r.y) to (r.x + r.w, r.y + r.h), `size`
@@ -138,8 +162,30 @@ typedef struct {
                 triangle has no shadow and no stroke; every field is still DATA to the draw, which
                 bounds the instance by the three points and draws nothing for a triangle with no
                 area or a point that is not finite (tagpu_huddraw.c). A canvas's filled
-                three-point subpath. */
-enum { HOP_PART, HOP_SOLID, HOP_DOT, HOP_TEXT, HOP_HOT, HOP_LINE, HOP_CHART, HOP_SIDE, HOP_BAR, HOP_TRI };
+                three-point subpath.
+     HOP_PIC    a unit's picture of the tech tree (tagpu_wikitech.h): picture `part` of the published
+                WIKITECH, from the tech sheet (HUD_TEX_TECH), drawn whole into r at the op's
+                opacity; sampled nearest, or filtered when `centre` is 1 (a canvas's
+                imageSmoothingEnabled, which the tree sets when r is smaller than the picture);
+     HOP_CURVE  the tech tree's edge: the cubic from (r.x, r.y) to (r.x + r.w, r.y + r.h) whose two
+                handles lie at the ends' middle x, level with each end -- a canvas's
+                bezierCurveTo(mx, y0, mx, y1, x1, y1) -- stroked `size` units wide with butt ends,
+                and dashed when `shade` is above 0, `shade` units on and as many off from its start,
+                as a canvas's setLineDash([d, d]) dashes it. One instance, unsnapped as a canvas path
+                is; never in a group (tagpu_huddraw.c);
+     HOP_GRID   the tech tree's ground: a square of `shade` units at every `size` units from r's
+                top left, across r, each at whole device pixels as a canvas's
+                fillRect(Math.round(k size), Math.round(j size), d, d) puts it. One instance;
+     HOP_CELLS  the wiki stage's map cells (tagpu_wikistage.c cells): `size` x `shade` cells of
+                HUD_TEX_CELLS from cell (part % HUD_CELLS, part / HUD_CELLS), spread over r, which
+                is unsnapped. Cell k covers the device pixels from round(r.x + k pitch) to the next
+                cell's, the last one pixel past r's right and bottom edges. `centre` is the layer:
+                0 the ground's shades, 1 the same with the grid -- one pixel black at 12 % on each
+                cell's first column and row and on the pixel past the last -- and 2 the fog. One
+                instance. */
+enum { HOP_PART, HOP_SOLID, HOP_DOT, HOP_TEXT, HOP_HOT, HOP_LINE, HOP_CHART, HOP_SIDE, HOP_BAR, HOP_TRI, HOP_PIC,
+       HOP_CURVE, HOP_GRID, HOP_CELLS };
+#define HUD_CELLS   128     /* HOP_CELLS: the cells image's side, in cells (tagpu_huddraw.h)      */
 #define HOPF_DIM    1u      /* the dim filter of a player who is out (layout.json `dim`) */
 #define HOPF_SHADE  2u      /* HOP_SOLID: an inner shadow `shade` units deep, black 55 % */
 #define HOPF_RING   4u      /* HOP_SOLID: an inset edge `size` units deep inside r, drawn as
@@ -149,7 +195,12 @@ enum { HOP_PART, HOP_SOLID, HOP_DOT, HOP_TEXT, HOP_HOT, HOP_LINE, HOP_CHART, HOP
                                r, unsnapped as a canvas arc is -- a canvas arc's stroke, or, as
                                deep as the radius, its fill (tagpu_wikistage.c) */
 #define HOPF_DROP   8u      /* HOP_SOLID: CSS box-shadow 0 `size` `shade` round the box r, in the
-                               op's colour, painted outside r only */
+                               op's colour, painted outside r only -- outside r rounded, when the
+                               op has a corner radius (HOP_RADIUS) */
+/* HOP_SOLID's corners: `style` above 0 rounds them by style / HOP_RADIUS units, a canvas's
+   roundRect -- the solid filled, or with HOPF_DROP the box its shadow is cast from. Never with
+   HOPF_RING or HOPF_SHADE. A HOP_SOLID's `style` is otherwise 0: only HOP_TEXT names a style. */
+#define HOP_RADIUS  256.0f
 #define HOPF_BASE   16u     /* HOP_TEXT: an SVG <text>, r.x its anchor and r.y its baseline;
                                `centre` is its text-anchor, 0 start, 1 middle, 2 end */
 #define HOPF_TOP    32u     /* an op of the top layer, drawn after the engine's UI */

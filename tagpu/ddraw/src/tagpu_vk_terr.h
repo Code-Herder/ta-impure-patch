@@ -42,10 +42,25 @@ void tagpu_vk_terr_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
    `prepare`. */
 int  tagpu_vk_terr_ab_frame(void);
 
+/* THE HEIGHT GRID THIS SLOT'S SET NAMES, for a pass that samples it in the
+   same submission (tagpu_vk_range.c): the R8 image of the map's height byte
+   per 16-px cell, and its size in cells. VK_NULL_HANDLE unless this slot's set
+   names this pass's own height image and a copy has been recorded into it.
+   `serial` is the mirror serial the image holds: it changes whenever the grid does.
+   The view lives as long as this slot's set names it -- the retire of item 3
+   destroys a replaced image only once no slot's set does -- so a pass that
+   asks after this slot's `prepare`, and binds what it is told for this slot
+   alone, is covered by the same proof. */
+VkImageView tagpu_vk_terr_height(uint32_t slot, int* w, int* h, unsigned* serial);
+
 /* Give everything back. Called by the seam from `vk_down`, after its
    vkDeviceWaitIdle and before the device is destroyed. Safe when nothing was
    ever built. */
 void tagpu_vk_terr_down(const TAGPU_VKPASS* d);
+/* The same, but the base atlas's image and its fill are kept: for a swapchain rebuild the seam
+   has waited the device idle for, and only by a pass that owes no teardown -- a lost device or a
+   refused pass gives everything back. */
+void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d);
 
 /* 1 while the pass has stopped drawing mid-frame because the device would not
    give it this frame's resources. The game's picture has a hole without this pass, so

@@ -42,6 +42,78 @@ void tagpu_terr_render(const TAGPU_FXVIEW* v);
    float (tagpu_terr.c, above the VS). */
 #define TAGPU_TERR_MAX_SIDE (TAGPU_GATHER_SPAN_MAX / 32 + 2)
 
+/* THE TILE ATLAS'S LAYOUT, shared by every producer of a terrain hand-over
+   (tagpu_terr.c for the game, tagpu_wikiworld.c for the wiki's stage) and by
+   the consumer, which reads it back from the hand-over's atlasW and
+   atlasPageH. A tile is a 34-texel cell -- 32 texels and a one-texel guard
+   ring that copies its edge -- and tile t sits in column t % cols, row
+   t / cols of one tall atlas. ON THE DEVICE THAT ATLAS IS CUT INTO PAGES of
+   whole rows, each a layer of a 2D array image, so neither side of any image
+   passes the device's 2D image limit: row r is row r % pageRows of layer
+   r / pageRows.
+   AT MOST 256 COLUMNS BECAUSE THE INDEX IS A u16: the tile map names a tile
+   by a u16, so a map has at most 65536 tiles, which fill at most 256 rows of
+   256 -- one page of 8704 x 8704 on a device whose limit is at least
+   TAGPU_TERR_ATLAS_W, which is then every map's whole layout. Under it the
+   columns are limit / 34 and so are a page's rows: Vulkan's floor of 4096
+   gives 120 x 120 tiles a page, and 65536 tiles fill at most
+   ceil(547 / 120) = 5 pages, under TAGPU_TERR_MAX_PAGES and far under the
+   256 array layers every Vulkan device must allow. */
+#define TAGPU_TERR_CELL_PITCH 34
+#define TAGPU_TERR_ATLAS_COLS 256                   /* the most a row holds  */
+#define TAGPU_TERR_ATLAS_W    (TAGPU_TERR_ATLAS_COLS * TAGPU_TERR_CELL_PITCH)  /* 8704 */
+#define TAGPU_TERR_MAX_TILES  65536
+#define TAGPU_TERR_MAX_PAGES  8
+#define TAGPU_TERR_MIN_DIM    4096                  /* Vulkan's floor        */
+/* THE BAND: how many 34-texel atlas rows cross the hand-over at once
+   (TAGPU_TERRHAND `band`), and the buffer that holds the widest. 16 rows of
+   8704 texels is 4.7 MB. 65536 tiles are at most 256 rows of 256, 16 bands,
+   on a device whose limit is 8704 or more, and at most 547 rows of 120, 35
+   bands, at Vulkan's floor: a band a frame, so at most 35 frames. A band of
+   8704 texels is past TAGPU_VK_STAGE_CAP, so a fill frame takes the staging's
+   banded path (tagpu_vk_stage.h), a few waited submits. */
+#define TAGPU_TERR_BAND_ROWS  16
+#define TAGPU_TERR_BAND_BYTES \
+    ((size_t)TAGPU_TERR_BAND_ROWS * TAGPU_TERR_CELL_PITCH * TAGPU_TERR_ATLAS_W)
+#define TAGPU_TERR_SAMPLES    16                    /* the oracle's tiles    */
+typedef char tagpu_terr_atlas_is_square_at_most[
+    (TAGPU_TERR_MAX_TILES / TAGPU_TERR_ATLAS_COLS) * TAGPU_TERR_CELL_PITCH <= TAGPU_TERR_ATLAS_W ? 1 : -1];
+/* the floor's 120 x 120 pages hold every u16 index in at most MAX_PAGES pages */
+typedef char tagpu_terr_floor_pages_fit[
+    ((TAGPU_TERR_MAX_TILES + (TAGPU_TERR_MIN_DIM / TAGPU_TERR_CELL_PITCH) - 1) /
+     (TAGPU_TERR_MIN_DIM / TAGPU_TERR_CELL_PITCH) + (TAGPU_TERR_MIN_DIM / TAGPU_TERR_CELL_PITCH) - 1) /
+    (TAGPU_TERR_MIN_DIM / TAGPU_TERR_CELL_PITCH) <= TAGPU_TERR_MAX_PAGES ? 1 : -1];
+
+/* The layout of the atlas for `count` tiles on a device whose 2D image limit
+   is `maxdim`: `*cols` columns, `*pageRows` rows a page and `*pages` pages.
+   0 when `count` is not a tile set's (1..65536) or the limit is under
+   Vulkan's floor -- a device no conformant driver reports, and the one case
+   in which a map is refused. With maxdim >= 8704 it is 256 columns and one
+   page for every count. */
+static __inline int tagpu_terr_atlas_layout(int count, int maxdim, int* cols, int* pageRows,
+                                            int* pages)
+{
+    int c, rows, pr;
+    if (count <= 0 || count > TAGPU_TERR_MAX_TILES || maxdim < TAGPU_TERR_MIN_DIM) return 0;
+    c = maxdim / TAGPU_TERR_CELL_PITCH;
+    if (c > TAGPU_TERR_ATLAS_COLS) c = TAGPU_TERR_ATLAS_COLS;
+    rows = (count + c - 1) / c;
+    pr = maxdim / TAGPU_TERR_CELL_PITCH;
+    if (pr > rows) pr = rows;
+    *cols = c; *pageRows = pr; *pages = (rows + pr - 1) / pr;
+    return *pages <= TAGPU_TERR_MAX_PAGES;
+}
+
+/* THE HEIGHT GRID THE TERRAIN PASS DRAWS FROM, for another reader on the
+   RENDER THREAD: `*w` x `*h` bytes, one a 16-px corner, and the serial that
+   moves when the bytes are replaced. 0 while there is none built for the
+   packet's level generation `level` -- a grid of an earlier map is never
+   handed out. The pointer is good until this thread's next
+   tagpu_terr_gather: only `build_height`, which that call alone reaches,
+   frees or replaces the buffer -- so a caller later in the same frame, as
+   tagpu_range_render is (tagpu_native.c), reads it whole. */
+int  tagpu_terr_heights(unsigned level, const unsigned char** grid, int* w, int* h, unsigned* serial);
+
 /* the palette index tagpu_terrown.c fills the viewport with in place of the
    engine's terrain blit; the composite treats every OTHER index in the engine's
    frame as "an overlay the engine still draws, and we must not cover it" */
@@ -52,8 +124,9 @@ int  tagpu_terr_key(void);
 
    Everything the gather decided for this pass, so that tagpu_vk_terr.c draws
    it without re-deriving any of it: the grid's rect and the uniforms are the
-   numbers the gather computed, the texels are buffers this file owns (the
-   atlas, the height grid, the level's tile map and the neighbourhood keys)
+   numbers the gather computed, the texels are buffers this file owns (a
+   band of the atlas, the height grid, the level's tile map and the
+   neighbourhood keys)
    and the engine's palette table, and the shader is tagpu_terr.c's GLSL
    through tools/spirv-gen.py. No per-cell record crosses: the vertex stage
    derives each cell's from the tile map and its instance index.
@@ -69,10 +142,10 @@ int  tagpu_terr_key(void);
    consumes this, so the game thread never touches them and there is no lock to
    take.
 
-   THAT IS NOT BY ITSELF ENOUGH. `ensure_atlas` FREES `s_atlasMirror`,
-   `build_height` frees `s_hMirror`, `ensure_tilemap` replaces `s_tileMap`
-   and the restore drop frees the keys whenever the map changes, so a
-   hand-over left standing from an earlier frame names memory this file has
+   THAT IS NOT BY ITSELF ENOUGH. `build_height` frees `s_hMirror`,
+   `ensure_tilemap` replaces `s_tileMap` and the restore drop frees the keys
+   whenever the map changes, and the band buffer is cut again for every band,
+   so a hand-over left standing from an earlier frame names memory this file has
    given back -- and one can be left standing, because the flag is cleared
    inside `tagpu_terr_render`, which tagpu_native.c calls only when the gather
    returned cells. A frame that bails (a level load makes `ptr_ok(tmap)` fail,
@@ -162,16 +235,38 @@ typedef struct TAGPU_TERRHAND {
     /* The texels, as bytes: the Vulkan pass uploads them into images of its
        own. Each carries the serial that says when it last
        changed, so the Vulkan lane re-uploads on a change and not per frame.
-       The atlas and the height grid are built ONCE PER MAP and their buffers
-       are RETAINED rather than freed (tagpu_terr.c `s_mirrorWant`), which is
-       this pass's whole answer to the texel problem: the mirror is the very
-       buffer the build loop filled, so it is correct from the instant it
-       exists and nothing writes it again. */
-    const unsigned char* atlas;       /* atlasW x atlasH palette indices, the
-                                         source the Vulkan lane expands its
-                                         base atlas from (tagpu_pal_expand) */
+       The height grid is built ONCE PER MAP and its buffer is RETAINED rather
+       than freed (tagpu_terr.c `s_mirrorWant`): it is the very buffer the
+       build loop filled, so it is correct from the instant it exists and
+       nothing writes it again.
+
+       THE TILE ATLAS IS NEVER WHOLE IN RAM. Its layout is the numbers below;
+       its texels cross one BAND at a time -- `bandRows` whole atlas rows from
+       row `bandRow`, `atlasW` texels a row -- and only the band the consumer
+       last asked for with tagpu_terr_atlas_want. The game's producer cuts each
+       band out of the engine's own tile set inside the reader's pass, where
+       that memory is alive by tagpu_reclaim's fence, into one buffer of
+       TAGPU_TERR_BAND_BYTES it allocated once; the consumer copies it out
+       later in the same iteration. So no allocation here grows with the map:
+       a whole atlas on 6P Wild Hunt is 75.5 MB, which a 32-bit process past
+       its map load may have no free gap for, and a band is 4.7 MB taken
+       before that. `band` is NULL on a frame that carries none. */
+    const unsigned char* band;        /* bandRows * 34 rows of atlasW indices */
+    int                  bandRow, bandRows;   /* in 34-texel atlas rows    */
     int                  atlasW, atlasH;
-    unsigned             atlasSerial;
+    int                  atlasPageH;  /* a page's height, whole 34-texel rows:
+                                         the atlas is ceil(atlasH / atlasPageH)
+                                         layers on the device (above)        */
+    unsigned             atlasSerial; /* never 0 while there is an atlas;
+                                         moves when its texels do, and the
+                                         band carries the one it was cut for */
+    /* THE ORACLE'S TILES (tagpu_vk_terr.c `chain_check_read`): atlas cells
+       c_j = j * cells / TAGPU_TERR_SAMPLES, cells = columns x rows of the
+       whole atlas, as 32 x 32 indices each -- a cell past the tile count is
+       zeros, as its atlas cell is. Copied once per atlas; NULL when the
+       producer keeps none, and the check then says it was skipped. */
+    const unsigned char* samples;     /* TAGPU_TERR_SAMPLES x 1024 bytes    */
+    int                  sampleCells; /* the `cells` they were taken over   */
     /* THE WORK ITSELF, for the lane that restores on its own -- the only route
        there is.
 
@@ -257,4 +352,14 @@ typedef struct TAGPU_TERRHAND {
    in here alias buffers this file frees and rebuilds, so a hand-over that
    outlived its frame can name memory that is gone. Render thread only. */
 int tagpu_terr_handover(TAGPU_TERRHAND* out, unsigned now);
+
+/* THE CONSUMER'S ASK, for the next band: atlas rows from `row` of the atlas
+   whose serial is `serial`; `row` < 0 asks for none. Render thread, from the
+   Vulkan pass, so the answer comes in the next frame's hand-over. An ask is
+   served once, by the next publish, and an ask whose serial is no longer the
+   atlas's is not served -- so the tile set is read only for a consumer still
+   asking. Asking again from row 0 is how the consumer gets the whole atlas
+   back after its image was lost (a lost device, a refused pass, a swapchain
+   rebuild the device could not be waited idle for). */
+void tagpu_terr_atlas_want(unsigned serial, int row);
 #endif

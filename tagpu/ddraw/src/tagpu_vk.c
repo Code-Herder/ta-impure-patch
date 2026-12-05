@@ -136,6 +136,7 @@
 #include "hook.h"
 #include "tagpu_vk.h"
 #include "tagpu_settings.h"
+#include "tagpu_vkcap.h"
 #include "tagpu_window.h"
 #include "tagpu_vk_gui.h"
 #include "tagpu_vk_fps.h"
@@ -146,6 +147,7 @@
 #include "tagpu_vk_scaffold.h"
 #include "tagpu_vk_surf.h"
 #include "tagpu_vk_world.h"
+#include "tagpu_vk_wikiview.h"
 #include "tagpu_vk_fog.h"
 #include "tagpu_native.h"           /* tagpu_native_fogsrc: the frame's fog source */
 #include "tagpu_vk_feat.h"
@@ -157,8 +159,10 @@
 #include "tagpu_restore_guard.h"
 #include "tagpu_vk_unit.h"
 #include "tagpu_vk_mark.h"
+#include "tagpu_vk_range.h"
 #include "tagpu_vk_shot.h"
 #include "tagpu_vk_stage.h"
+#include "tagpu_prof.h"
 
 #define ON_FILE    "tagpu_vk.on"
 /* THE CONTROL, and the module needs one because half of it runs with the lever
@@ -358,21 +362,172 @@ static int full_refuses(void)
     return 1;
 }
 
+/* THE GPU MEMORY CAP, at the same door (inc/tagpu_vkcap.h has the ledger and its bound). A
+   harness launch sets `gpumem=` (tagpu_settings_gpumem); `cap_arm` latches it for a device when
+   the device is made, before its first allocation, and `cap_disarm` drops the ledger when the
+   device is destroyed, which frees whatever it still held. With no cap the door hands every call
+   to the driver as it came, taking no lock and asking no ledger (`s_capDirect`), so a player's
+   game allocates exactly as it would without it.
+
+   Only memory types of a DEVICE_LOCAL heap are charged: host memory is not the device's. A
+   refusal is the driver's own VK_ERROR_OUT_OF_DEVICE_MEMORY, so each pass takes the road a full
+   device sends it down (vulkan-backend.md, *A pass refused its memory*). The only allocations
+   sized against free memory, the terrain's neighbourhood atlas and its restored chain, ask the
+   headroom first (tagpu_vk_mem_cap, in tagpu_vk_restore_fits) and fall back before the door.
+
+   UNDER A CAP THE LOCK IS HELD ACROSS THE DRIVER'S CALL, both ways. Across the allocation, so
+   two threads cannot both pass the test and then both allocate; across the free, so a handle the
+   driver reuses at once cannot be recorded before its old entry is gone. The lane's worker allocates
+   while it brings the device up and the render thread after, and the lane's ownership already
+   keeps the two apart; the lock makes the bound independent of that. It is a leaf -- nothing
+   inside calls back here -- so a waiter waits for one driver call at most. */
+static PFN_vkFreeMemory s_realFree;
+static volatile LONG s_capLock;
+/* 1: this device has no cap, and the door calls the driver directly, without the lock (above).
+   A plain flag, constant for the device's life, by its ordering: only cap_arm writes it to the
+   device's value, on the bring-up worker, after vkCreateDevice and before the worker's first
+   allocation through the door; the worker then moves the lane ST_STARTING -> ST_READY by an
+   interlocked compare-exchange, a full barrier, and the render thread -- the only other thread
+   that allocates, frees or asks the headroom on the device -- reads ST_READY by an interlocked
+   operation (lane_state) before it touches the device, so it sees the flag the worker wrote; the
+   window owner that takes the lane down after its join is ordered by the join. cap_disarm sets
+   it back to 1 after vkDestroyDevice, when no allocation or free of that device can come, and
+   the next device's worker is created after that (CreateThread, a full barrier) and arms its
+   own. The flag never changes while the device it describes can allocate, so an allocation and
+   its free take the same road. */
+static int s_capDirect = 1;
+static TAGPU_VKCAP s_cap;
+static uint32_t s_capTypes;         /* bit i: memory type i is on a DEVICE_LOCAL heap */
+/* The high water last logged, in 16 MiB steps: at most cap/16 lines a device, and a game killed
+   before its teardown line has still said its peak to within one step. */
+static uint64_t s_capSaid;
+
+/* The yield decides only how a waiter spends its wait, never whether it holds the lock. */
+static void cap_lock(void)
+{
+    unsigned n;
+    for (n = 0; InterlockedCompareExchange(&s_capLock, 1, 0); n++) Sleep(n < 64 ? 0 : 1);
+}
+
+static void cap_unlock(void)
+{
+    InterlockedExchange(&s_capLock, 0);
+}
+
+static uint64_t mem_bits(VkDeviceMemory m)
+{
+    uint64_t h = 0;
+    memcpy(&h, &m, sizeof m);
+    return h;
+}
+
+/* The cap for the device just made on `pd`. Before the device's first allocation: the bring-up
+   worker calls it once vkCreateDevice has succeeded. */
+static void cap_arm(VkPhysicalDevice pd)
+{
+    VkPhysicalDeviceMemoryProperties mp;
+    uint32_t i, types = 0;
+    long mib = tagpu_settings_gpumem();
+    memset(&mp, 0, sizeof mp);
+    if (mib) vkGetPhysicalDeviceMemoryProperties(pd, &mp);
+    for (i = 0; i < mp.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; i++)
+        if (mp.memoryTypes[i].heapIndex < mp.memoryHeapCount &&
+            (mp.memoryHeaps[mp.memoryTypes[i].heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+            types |= 1u << i;
+    cap_lock();
+    tagpu_vkcap_init(&s_cap, mib);
+    s_capTypes = types;
+    s_capSaid = 0;
+    s_capDirect = tagpu_vkcap_direct(&s_cap);
+    cap_unlock();
+    if (mib)
+        vklog("gpumem: this device's allocations are capped at %ld MiB of device-local memory "
+              "(impure.cfg gpumem=, memory types 0x%x)", mib, types);
+}
+
+/* The device is gone and with it everything it held. */
+static void cap_disarm(void)
+{
+    uint64_t cap, peak;
+    unsigned npeak, refused;
+    cap_lock();
+    cap = s_cap.cap; peak = s_cap.peak; npeak = s_cap.npeak; refused = s_cap.refused;
+    tagpu_vkcap_init(&s_cap, 0);
+    s_capTypes = 0;
+    s_capDirect = 1;
+    cap_unlock();
+    if (cap)
+        vklog("gpumem: the device is down - it held at most %llu MiB of the %llu MiB cap in at "
+              "most %u allocations, and the cap refused %u",
+              (unsigned long long)(peak >> 20), (unsigned long long)(cap >> 20), npeak, refused);
+}
+
+int tagpu_vk_mem_cap(unsigned long long* headroom, unsigned long long* cap)
+{
+    int on;
+    if (s_capDirect) return 0;
+    cap_lock();
+    on = s_cap.cap != 0;
+    if (on) { *headroom = tagpu_vkcap_headroom(&s_cap); *cap = s_cap.cap; }
+    cap_unlock();
+    return on;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL full_AllocateMemory(VkDevice dev, const VkMemoryAllocateInfo* ai,
                                                           const VkAllocationCallbacks* cb,
                                                           VkDeviceMemory* mem)
 {
+    VkResult r;
+    uint64_t charge, held, cap, said = 0;
+    unsigned n;
+    int charged, fits = 1;
     if (full_refuses()) {
         tagpu_logf("vk: tagpu_vkfull.on refuses an allocation of %llu bytes",
                    (unsigned long long)ai->allocationSize);
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
-    return s_realAllocate(dev, ai, cb, mem);
+    if (s_capDirect) return s_realAllocate(dev, ai, cb, mem);
+    charge = tagpu_vkcap_charge(ai->allocationSize);
+    cap_lock();
+    charged = s_cap.cap && ai->memoryTypeIndex < 32 && (s_capTypes >> ai->memoryTypeIndex & 1u);
+    if (charged && !tagpu_vkcap_fits(&s_cap, charge)) {
+        s_cap.refused++;
+        fits = 0;
+        r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    } else {
+        r = s_realAllocate(dev, ai, cb, mem);
+        /* fits, under the lock this test was made in: the add cannot refuse */
+        if (charged && r == VK_SUCCESS) tagpu_vkcap_add(&s_cap, mem_bits(*mem), charge);
+    }
+    held = s_cap.held;
+    cap = s_cap.cap;
+    n = s_cap.n;
+    if (charged && fits && (held >> 24) > s_capSaid) said = s_capSaid = held >> 24;
+    cap_unlock();
+    if (!fits)
+        vklog("gpumem: the cap refuses an allocation of %llu bytes - %llu MiB held of %llu MiB, "
+              "%u allocations", (unsigned long long)ai->allocationSize,
+              (unsigned long long)(held >> 20), (unsigned long long)(cap >> 20), n);
+    else if (said)
+        vklog("gpumem: %llu MiB held of the %llu MiB cap (a new high water)",
+              (unsigned long long)(held >> 20), (unsigned long long)(cap >> 20));
+    return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL full_FreeMemory(VkDevice dev, VkDeviceMemory mem,
+                                                  const VkAllocationCallbacks* cb)
+{
+    if (s_capDirect) { s_realFree(dev, mem, cb); return; }
+    cap_lock();
+    s_realFree(dev, mem, cb);
+    if (s_cap.cap && mem != VK_NULL_HANDLE) tagpu_vkcap_remove(&s_cap, mem_bits(mem));
+    cap_unlock();
 }
 
 static PFN_vkVoidFunction VKAPI_CALL full_gdpa(VkDevice dev, const char* name)
 {
     if (!strcmp(name, "vkAllocateMemory")) return (PFN_vkVoidFunction)(void*)full_AllocateMemory;
+    if (!strcmp(name, "vkFreeMemory")) return (PFN_vkVoidFunction)(void*)full_FreeMemory;
     return vkGetDeviceProcAddr(dev, name);
 }
 
@@ -428,6 +583,9 @@ typedef struct {
     int              devIndex;             /* into the cached name table, or -1 */
     int              flipok;               /* VK_KHR_maintenance1 was enabled   */
     int              budgetok;             /* VK_EXT_memory_budget is offered   */
+    int              pixlock;              /* the ordered pixel interlock        */
+    int              props2;               /* the instance has VK_KHR_get_physical_device_properties2 */
+    int              fmt3;                 /* VK_KHR_format_feature_flags2 is offered */
     /* the budget query's entry point, from THIS lane's instance, NULL where
        VK_KHR_get_physical_device_properties2 is not offered: lane state, so it
        is written before ST_READY and cleared with the rest at teardown */
@@ -948,6 +1106,65 @@ static void va_log(const char* when)
           (double)freetotal / 1048576.0, (double)largest / 1048576.0);
 }
 
+/* The address space as VirtualQuery tells it, when a pass is refused: how much is free and in
+   what pieces, how much is reserved with nothing committed in it, and the largest reserved
+   runs by where they start. A refusal with free space left is a different fault from one with
+   none, and "reserved" is where the space of a process that commits little has gone. MEM_IMAGE
+   is the exe and every DLL mapped into the process -- the driver's above all -- not a GPU
+   image: device memory takes no address space until it is mapped. */
+void tagpu_vk_va_map_log(const char* when)
+{
+    enum { TOP = 6 };
+    MEMORY_BASIC_INFORMATION mbi;
+    SIZE_T addr = 0, freetotal = 0, reserved = 0, priv = 0, mapped = 0, image = 0;
+    SIZE_T fsz[TOP] = { 0 }, fat[TOP] = { 0 }, rsz[TOP] = { 0 }, rat[TOP] = { 0 };
+    SIZE_T runAt = 0, runSz = 0;
+    unsigned nfree = 0;
+    SYSTEM_INFO si;
+    char fb[200], rb[200];
+    int i, j, n;
+
+    GetSystemInfo(&si);
+    for (;;) {
+        int more = addr < (SIZE_T)si.lpMaximumApplicationAddress &&
+                   VirtualQuery((LPCVOID)addr, &mbi, sizeof mbi) == sizeof mbi && mbi.RegionSize;
+        int isRes = more && mbi.State == MEM_RESERVE;
+        /* a reserved run is consecutive reserved regions, whoever made them */
+        if (isRes && runSz && runAt + runSz == addr) runSz += mbi.RegionSize;
+        else {
+            if (runSz) {
+                for (i = 0; i < TOP && rsz[i] >= runSz; i++) {}
+                for (j = TOP - 1; j > i; j--) { rsz[j] = rsz[j - 1]; rat[j] = rat[j - 1]; }
+                if (i < TOP) { rsz[i] = runSz; rat[i] = runAt; }
+            }
+            runSz = isRes ? mbi.RegionSize : 0; runAt = addr;
+        }
+        if (!more) break;
+        if (mbi.State == MEM_FREE) {
+            freetotal += mbi.RegionSize; nfree++;
+            for (i = 0; i < TOP && fsz[i] >= mbi.RegionSize; i++) {}
+            for (j = TOP - 1; j > i; j--) { fsz[j] = fsz[j - 1]; fat[j] = fat[j - 1]; }
+            if (i < TOP) { fsz[i] = mbi.RegionSize; fat[i] = addr; }
+        } else if (mbi.State == MEM_RESERVE) reserved += mbi.RegionSize;
+        else if (mbi.Type == MEM_IMAGE) image += mbi.RegionSize;
+        else if (mbi.Type == MEM_MAPPED) mapped += mbi.RegionSize;
+        else priv += mbi.RegionSize;
+        addr += mbi.RegionSize;
+    }
+    for (i = 0, n = 0; i < TOP && fsz[i]; i++)
+        n += _snprintf(fb + n, sizeof fb - n, " %.1f@%08X", (double)fsz[i] / 1048576.0, (unsigned)fat[i]);
+    fb[n < (int)sizeof fb ? n : (int)sizeof fb - 1] = 0;
+    for (i = 0, n = 0; i < TOP && rsz[i]; i++)
+        n += _snprintf(rb + n, sizeof rb - n, " %.1f@%08X", (double)rsz[i] / 1048576.0, (unsigned)rat[i]);
+    rb[n < (int)sizeof rb ? n : (int)sizeof rb - 1] = 0;
+    vklog("VA map %s: of %.0f MB, free %.1f MB in %u block(s), reserved and uncommitted %.1f MB, "
+          "committed %.1f MB private + %.1f MB mapped + %.1f MB of loaded modules",
+          when, (double)(SIZE_T)si.lpMaximumApplicationAddress / 1048576.0,
+          (double)freetotal / 1048576.0, nfree, (double)reserved / 1048576.0,
+          (double)priv / 1048576.0, (double)mapped / 1048576.0, (double)image / 1048576.0);
+    vklog("VA map %s: the largest free blocks, MB@base:%s; the largest reserved runs:%s", when, fb, rb);
+}
+
 /* ---- loading the runtime -------------------------------------------------
    real_LoadLibraryA, never LoadLibraryA: the fork hooks the latter (hook=4) and
    the hook re-scans the module tree, which is not something to trigger from
@@ -979,8 +1196,9 @@ static int vk_load(void)
    and the bring-up worker; each destroys its own. */
 /* A new instance, and in `*mp2` (when asked) the memory-budget query's entry
    point resolved from THAT instance, or NULL where the loader does not offer
-   VK_KHR_get_physical_device_properties2. */
-static VkInstance vk_instance(PFN_vkGetPhysicalDeviceMemoryProperties2KHR* mp2)
+   VK_KHR_get_physical_device_properties2, and in `*p2` (when asked) whether the
+   instance has that extension. */
+static VkInstance vk_instance(PFN_vkGetPhysicalDeviceMemoryProperties2KHR* mp2, int* p2)
 {
     const char* iexts[3] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME, NULL };
     uint32_t niext = 2;
@@ -1029,6 +1247,7 @@ static VkInstance vk_instance(PFN_vkGetPhysicalDeviceMemoryProperties2KHR* mp2)
         r = vkCreateInstance(&ici, NULL, &inst);
     }
     if (r != VK_SUCCESS) { vklog("vkCreateInstance: %s (%d)", res_name(r), (int)r); return VK_NULL_HANDLE; }
+    if (p2) *p2 = props2;
     if (mp2)
         *mp2 = props2 ? (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)
                         s_gipa(inst, "vkGetPhysicalDeviceMemoryProperties2KHR")
@@ -1084,8 +1303,8 @@ static LONG lane_state(void)
    again on a later frame, never as a limit: the lane takes ~200 ms to come up
    and the gathers run from the first frame, so a pass that read 0 as a bound
    would build a zero-row atlas and cache it for the life of the process. That
-   is measured, not hypothetical -- it is what `terr: atlas built 2176x0 ... 0
-   kept` means. */
+   is measured, not hypothetical: on 2026-09-18 the terrain built and kept a
+   tile atlas of zero rows that way. */
 int tagpu_vk_max_image_dim(void)
 {
     /* CACHED AGAINST THE DEVICE IT CAME FROM, not just cached. The GPU picker
@@ -1093,16 +1312,53 @@ int tagpu_vk_max_image_dim(void)
        it is live under the Vulkan backend -- so a bare `static int cached` would
        keep the old device's limit for the life of the process and a smaller new
        device would have work sized past what it accepts. */
-    static int cached;
-    static VkPhysicalDevice cachedFor;
+    /* TWO THREADS ASK -- the game thread's gather and the render thread's
+       passes -- so the answer is computed into a local and published value
+       first, device second, a full barrier between: a reader that sees this
+       device in `cachedFor` (read first, barrier, then `cached`) sees its
+       value, and two writers write the same value. */
+    static volatile LONG cached;
+    static VkPhysicalDevice volatile cachedFor;
     VkPhysicalDeviceProperties p;
-    if (!s_vk.pd || lane_state() != ST_READY) return 0;
-    if (cached > 0 && cachedFor == s_vk.pd) return cached;
-    vkGetPhysicalDeviceProperties(s_vk.pd, &p);
+    VkPhysicalDevice pd = s_vk.pd, f;
+    int v;
+    LONG c;
+    if (!pd || lane_state() != ST_READY) return 0;
+    f = cachedFor;
+    MemoryBarrier();
+    c = cached;
+    if (c > 0 && f == pd) return (int)c;
+    vkGetPhysicalDeviceProperties(pd, &p);
     if (p.limits.maxImageDimension2D > 0x7FFFFFFFu) return 0;
-    cached = (int)p.limits.maxImageDimension2D;
-    cachedFor = s_vk.pd;
-    return cached;
+    v = (int)p.limits.maxImageDimension2D;
+    /* A TEST LEVER: `maxdim=N` in the lever file plays a device whose limit is
+       N, for every pass that asks -- the only way to run the layouts a smaller
+       device takes on a larger one. It can only lower the limit, never below
+       Vulkan's floor of 4096, so every image sized against it is one the real
+       device accepts. Read once per device, so it is set before launch. */
+    {
+        char b[128];
+        DWORD n = 0;
+        HANDLE h = CreateFileA(ON_FILE, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+        if (h != INVALID_HANDLE_VALUE) {
+            const char* q;
+            int cap;
+            if (!ReadFile(h, b, sizeof b - 1, &n, 0)) n = 0;
+            CloseHandle(h);
+            b[n] = 0;
+            q = strstr(b, "maxdim=");
+            if (q && sscanf(q + 7, "%d", &cap) == 1 && cap < v) {
+                v = cap < 4096 ? 4096 : cap;
+                tagpu_logf("vk: the device's 2D image limit %u, played as %d (tagpu_vk.on maxdim=)",
+                           p.limits.maxImageDimension2D, v);
+            }
+        }
+    }
+    cached = v;
+    MemoryBarrier();
+    cachedFor = pd;
+    return v;
 }
 
 /* THE MEMORY THE DRIVER SAYS IS FREE for this process, in the largest
@@ -1222,7 +1478,7 @@ static DWORD WINAPI enum_worker(LPVOID arg)
 
     (void)arg;
     if (!vk_load())            { lane_release(); return 0; }
-    inst = vk_instance(NULL);
+    inst = vk_instance(NULL, NULL);
     if (!inst)                 { lane_release(); return 0; }
 
     /* A FAILED OR EMPTY ENUMERATION LEAVES THE CACHE ALONE. Unchecked, `n = 0`
@@ -1960,6 +2216,7 @@ static void vk_down(void)
         tagpu_vk_shadow_down(&s_pass);
         tagpu_vk_unit_down(&s_pass);
         tagpu_vk_mark_down(&s_pass);
+        tagpu_vk_range_down(&s_pass);
         tagpu_vk_surf_down(&s_pass);
         tagpu_vk_world_down(&s_pass);
         tagpu_vk_fog_down(&s_pass);
@@ -1969,6 +2226,7 @@ static void vk_down(void)
         tagpu_vkw_terr_down(&s_pass);
         tagpu_vkw_world_down(&s_pass);
         tagpu_vkw_fog_down(&s_pass);
+        tagpu_vk_wikiview_down(&s_pass);
         /* THE MIP CHAINS' REDUCERS, after the passes whose descriptor sets were allocated with
            their layout: a set may not be written once its layout is gone */
         tagpu_vk_chain_down(&s_pass);
@@ -1990,6 +2248,7 @@ static void vk_down(void)
         if (s_vk.sc)   { vkDestroySwapchainKHR(s_vk.dev, s_vk.sc, NULL);  s_vk.sc = VK_NULL_HANDLE; }
         vkDestroyDevice(s_vk.dev, NULL);
         s_vk.dev = VK_NULL_HANDLE;
+        cap_disarm();
         /* no work of the restorer's outlives its device: a later loss on the
            next device must not be blamed for it */
         tagpu_rguard_idle();
@@ -2121,7 +2380,7 @@ static DWORD WINAPI up_worker(LPVOID arg)
     if (!vk_load()) goto fail;
     va_log("before bring-up");
 
-    s_vk.inst = vk_instance(&s_vk.mp2);
+    s_vk.inst = vk_instance(&s_vk.mp2, &s_vk.props2);
     if (!s_vk.inst) goto fail;
 
     {
@@ -2134,9 +2393,8 @@ static DWORD WINAPI up_worker(LPVOID arg)
                game's, so a refusal here is a surface on the game window
                being refused -- measured to work on wine 9.0 and Proton 11
                (roadmap §G19a), which makes a driver that refuses it new
-               information. The backend then falls back to GDI, which route F
-               measured as still reaching the screen after a surface has been
-               attempted here. */
+               information, and a lane that cannot come up ends the session
+               (render_vk.c). */
             vklog("vkCreateWin32SurfaceKHR on the game window: %s (%d) - the "
                   "lane stays down", res_name(r), (int)r);
             goto fail;
@@ -2163,8 +2421,20 @@ static DWORD WINAPI up_worker(LPVOID arg)
 
     {
         float prio = 1.0f;
-        const char* dexts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL };
+        const char* dexts[3] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL, NULL };
         uint32_t ndext = 1;
+        /* THE ORDERED PIXEL INTERLOCK, for the one blend whose rule reads the pixel underneath:
+           the engine's ALP table (tagpu_vk_fx.c, *The ALP blend*). VK_EXT_fragment_shader_interlock
+           with its pixel-interlock feature, and reading and writing a storage image without a
+           format (the world target is the swapchain's format, which no GLSL format qualifier
+           names): asked for together where the device offers all three, and a device that refuses
+           them is created again without. Without them the effects' translucent sprites keep a
+           50 % mix in RGB. */
+        int ilOffer = 0;
+        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT il;
+        memset(&il, 0, sizeof il);
+        il.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
+        il.fragmentShaderPixelInterlock = VK_TRUE;
         VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
         VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
         VkPhysicalDeviceFeatures feat;      /* must outlive every vkCreateDevice below */
@@ -2222,6 +2492,11 @@ static DWORD WINAPI up_worker(LPVOID arg)
                            enabled: the device needs nothing for it */
                         if (!strcmp(ext[k].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
                             s_vk.budgetok = 1;
+                        if (!strcmp(ext[k].extensionName, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME))
+                            ilOffer = 1;
+                        /* a physical-device query too: the format's own storage-read bit */
+                        if (!strcmp(ext[k].extensionName, VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME))
+                            s_vk.fmt3 = 1;
                     }
                 free(ext);
             }
@@ -2259,7 +2534,38 @@ static DWORD WINAPI up_worker(LPVOID arg)
         qci.queueFamilyIndex = s_vk.qfam; qci.queueCount = 1; qci.pQueuePriorities = &prio;
         dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci;
         dci.enabledExtensionCount = ndext; dci.ppEnabledExtensionNames = dexts;
-        r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+        /* a 1.0 instance enables a device extension's feature structure only with
+           VK_KHR_get_physical_device_properties2 */
+        if (!s_vk.props2) ilOffer = 0;
+        if (ilOffer) {
+            VkPhysicalDeviceFeatures have;
+            memset(&have, 0, sizeof have);
+            vkGetPhysicalDeviceFeatures(s_vk.pd, &have);
+            if (!have.shaderStorageImageReadWithoutFormat || !have.shaderStorageImageWriteWithoutFormat)
+                ilOffer = 0;
+        }
+        if (ilOffer) {
+            dexts[ndext] = VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME;
+            dci.enabledExtensionCount = ndext + 1;
+            dci.pNext = &il;
+            feat.shaderStorageImageReadWithoutFormat = VK_TRUE;
+            feat.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+            r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+            if (r == VK_SUCCESS) s_vk.pixlock = 1;
+            else {
+                vklog("vkCreateDevice refused the pixel interlock (%s) - retrying without it",
+                      res_name(r));
+                dci.pNext = NULL;
+                dci.enabledExtensionCount = ndext;
+                feat.shaderStorageImageReadWithoutFormat = VK_FALSE;
+                feat.shaderStorageImageWriteWithoutFormat = VK_FALSE;
+                r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+            }
+        } else
+            r = vkCreateDevice(s_vk.pd, &dci, NULL, &s_vk.dev);
+        vklog("the effects' ALP blend: %s", s_vk.pixlock
+              ? "the engine's table against the pixel underneath, in the ordered pixel interlock"
+              : "a 50 % mix in RGB (no fragment shader pixel interlock on this device)");
         if (r != VK_SUCCESS && s_vk.flipok) {
             /* THE ONE RUNG: the flip, which costs every ported pass. One retry, so
                this is a real fallback and not a loop. */
@@ -2278,6 +2584,9 @@ static DWORD WINAPI up_worker(LPVOID arg)
 #undef RES
     s_realAllocate = vkAllocateMemory;
     vkAllocateMemory = full_AllocateMemory;
+    s_realFree = vkFreeMemory;
+    vkFreeMemory = full_FreeMemory;
+    cap_arm(s_vk.pd);
     if (!vkCreateSwapchainKHR || !vkQueuePresentKHR || !vkAcquireNextImageKHR) {
         vklog("device entry points missing"); goto fail;
     }
@@ -2326,12 +2635,17 @@ static DWORD WINAPI up_worker(LPVOID arg)
     s_pass.slots = s_vk.nimg;
     s_pass.flipok = s_vk.flipok;
     s_pass.anisook = s_vk.anisook;
+    s_pass.pixlock = s_vk.pixlock;
+    s_pass.fmtProps2 = s_vk.pixlock && s_vk.fmt3
+        ? (PFN_vkGetPhysicalDeviceFormatProperties2KHR)s_gipa(s_vk.inst, "vkGetPhysicalDeviceFormatProperties2KHR")
+        : NULL;
     s_pass.maxAniso = s_vk.maxAniso;
     s_pass.gipa = s_gipa;
     s_pass.gdpa = full_gdpa;
     s_pass.log = passlog;
 
     va_log("with Vulkan up");
+    tagpu_vk_va_map_log("with Vulkan up");
     /* ONE HANDLE: there is one window and it is the game's. */
     vklog("up in %lu ms on \"%s\" (row %d), the game window %p, %ux%u, vsync %d "
           "- the surface is on the game window",
@@ -2397,7 +2711,7 @@ fail:
    and would make the pass's own lifetime depend on a target it never sees. */
 static void world_records(VkCommandBuffer cb, uint32_t fi, uint32_t w, uint32_t h,
                           int draw_terr, int draw_feat, int draw_unit,
-                          int draw_fx, int draw_mark)
+                          int draw_fx, int draw_range, int draw_mark)
 {
     if (draw_terr) tagpu_vk_terr_record(&s_pass, cb, fi, w, h);
     if (draw_feat) tagpu_vk_feat_record(&s_pass, cb, fi, w, h);
@@ -2413,6 +2727,9 @@ static void world_records(VkCommandBuffer cb, uint32_t fi, uint32_t w, uint32_t 
        difference is up to the ghost's own alpha share.
        Both calls or neither: the second is what ends the unit pass's frame. */
     if (draw_unit) tagpu_vk_unit_record_ghosts(&s_pass, cb, fi, w, h);
+    /* THE RANGE RINGS over the world and under the markers, BAR's layer: a
+       ring passes under the selection rects and the health bars it surrounds */
+    if (draw_range) tagpu_vk_range_record(&s_pass, cb, fi, s_vk.rp, w, h);
     if (draw_mark) tagpu_vk_mark_record(&s_pass, cb, fi, s_vk.rp, w, h);
 }
 
@@ -2459,7 +2776,9 @@ static int vk_present(void)
        that has not completed in a second means the device is wedged, so this is
        fatal rather than a skipped frame -- returning 0 here would leave the
        caller presenting nothing, for ever, at one frame a second, in silence. */
+    tagpu_prof_enter(TAGPU_PROF_RENDER, TAGPU_PR_FENCE);
     r = vkWaitForFences(s_vk.dev, 1, &s_vk.fence[fi], VK_TRUE, 1000000000ull);
+    tagpu_prof_leave(TAGPU_PROF_RENDER);
     if (r != VK_SUCCESS) {
         s_lostLike = r == VK_ERROR_DEVICE_LOST ? LL_LOST : r == VK_TIMEOUT ? LL_ASK : LL_NONE;
         vklog("a frame fence did not signal within a second - the device is not answering");
@@ -2497,8 +2816,8 @@ static int vk_present(void)
        features, and nothing recovers it: the driver has said no once, and a pass that
        asked again every frame would stall every frame. So the lane comes down, which
        gives back this process's device memory, and the retry rebuilds every pass on the
-       new device. render_vk.c bounds the retries and then hands the session to GDI, whose
-       picture is whole. So every frame after this is one of two complete pictures.
+       new device. render_vk.c bounds the retries and then ends the session, so no frame
+       after this is a picture with a hole in it.
        The drain is vk_down's own, and no command names anything yet: `cb` is reset below.
        ASKED, because a lost device can answer a signalled fence with success and show itself
        first as a refused allocation: the wait vk_down's caller makes tells a lost device from a
@@ -2507,6 +2826,7 @@ static int vk_present(void)
         tagpu_vk_feat_down_owed()) {
         vklog("a pass the picture cannot do without was refused its resources - "
               "the lane comes down and back");
+        tagpu_vk_va_map_log("at the refusal");
         s_lostLike = LL_ASK;
         return -2;
     }
@@ -2530,10 +2850,10 @@ static int vk_present(void)
        than destroy on a hope. The cost is one drain on the frame after a
        refusal, and nothing at all on every other frame. */
     if (tagpu_vk_fx_down_owed() || tagpu_vk_scaffold_down_owed() ||
-        tagpu_vk_shadow_down_owed() || tagpu_vk_mark_down_owed() ||
+        tagpu_vk_shadow_down_owed() || tagpu_vk_mark_down_owed() || tagpu_vk_range_down_owed() ||
         tagpu_vk_surf_down_owed() || tagpu_vk_world_down_owed() ||
         tagpu_vkw_terr_down_owed() || tagpu_vkw_feat_down_owed() || tagpu_vkw_unit_down_owed() ||
-        tagpu_vkw_world_down_owed()) {
+        tagpu_vkw_world_down_owed() || tagpu_vk_wikiview_down_owed()) {
         r = vkDeviceWaitIdle ? vkDeviceWaitIdle(s_vk.dev) : VK_ERROR_INITIALIZATION_FAILED;
         if (r != VK_SUCCESS) {
             s_lostLike = r == VK_ERROR_DEVICE_LOST ? LL_LOST : LL_NONE;
@@ -2549,6 +2869,7 @@ static int vk_present(void)
         if (tagpu_vk_scaffold_down_owed()) tagpu_vk_scaffold_down_paid(&s_pass);
         if (tagpu_vk_shadow_down_owed())   tagpu_vk_shadow_down_paid(&s_pass);
         if (tagpu_vk_mark_down_owed())     tagpu_vk_mark_down_paid(&s_pass);
+        if (tagpu_vk_range_down_owed())    tagpu_vk_range_down_paid(&s_pass);
         if (tagpu_vk_surf_down_owed())     tagpu_vk_surf_down_paid(&s_pass);
         if (tagpu_vk_world_down_owed())    tagpu_vk_world_down_paid(&s_pass);
         if (tagpu_vkw_terr_down_owed() || tagpu_vkw_feat_down_owed() || tagpu_vkw_unit_down_owed() ||
@@ -2559,10 +2880,17 @@ static int vk_present(void)
         if (tagpu_vkw_feat_down_owed())    tagpu_vkw_feat_down_refused(&s_pass);
         if (tagpu_vkw_unit_down_owed())    tagpu_vkw_unit_down_refused(&s_pass);
         if (tagpu_vkw_world_down_owed())   tagpu_vkw_world_down_paid(&s_pass);
+        if (tagpu_vk_wikiview_down_owed()) {
+            vklog("the tech tree's unit view was refused its resources - no picture until the lane is "
+                  "next rebuilt");
+            tagpu_vk_wikiview_down_paid(&s_pass);
+        }
     }
 
+    tagpu_prof_enter(TAGPU_PROF_RENDER, TAGPU_PR_ACQUIRE);
     r = vkAcquireNextImageKHR(s_vk.dev, s_vk.sc, 1000000000ull,
                               s_vk.semAcquire[fi], VK_NULL_HANDLE, &idx);
+    tagpu_prof_leave(TAGPU_PROF_RENDER);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) return -1;   /* the caller rebuilds */
     if (r == VK_SUBOPTIMAL_KHR) s_vk.rebuild = 1;   /* usable; rebuild after */
     /* EVERYTHING ELSE IS FATAL AND SAYS SO, for the reason the fence and the
@@ -2596,6 +2924,8 @@ static int vk_present(void)
 
     vkResetFences(s_vk.dev, 1, &s_vk.fence[fi]);
 
+    /* the frame profiler's spans from here to the present, each opened where its work starts */
+    tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_PREPARE);
     cb = s_vk.cmd[fi];
     vkResetCommandBuffer(cb, 0);
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2643,14 +2973,14 @@ static int vk_present(void)
         /* the wiki's 3D stage (tagpu_wikiworld.h): its passes prepared, whether its image is drawn
            whole this frame, its target's extent and the render-thread time it took */
         int wiki_on = 0, wiki_world = 0, wiki_terr = 0, wiki_feat = 0, wiki_unit = 0, wiki_image = 0;
-        int wiki_drawn = 0;
+        int wiki_drawn = 0, wiki_view = 0;
         WIKIWORLDWANT wiki_want;
         uint32_t wtw = 0, wth = 0;
         double wiki_ms = 0.0;
         LARGE_INTEGER wiki_t0;
         int draw_fps = 0, draw_scaf = 0, draw_feat = 0, draw_terr = 0, draw_fx = 0;
         int draw_gui = 0, draw_hud = 0, gui_drew = 0;
-        int draw_mark = 0, ab_mark = 0;
+        int draw_mark = 0, ab_mark = 0, draw_range = 0;
         int draw_unit = 0;
         int ab_fps = 0, ab_scaf = 0, ab_feat = 0, ab_terr = 0, ab_fx = 0;
         int ab_gui = 0;
@@ -2743,14 +3073,18 @@ static int vk_present(void)
                have to exist before the map is drawn. It puts no pixel anywhere
                yet and its own descriptor set is not written here -- that is
                `tagpu_vk_unit_prepare`, below the map. */
+            tagpu_prof_enter(TAGPU_PROF_RENDER, TAGPU_PR_UNIT_UPLOAD);
             tagpu_vk_unit_upload(&s_pass, cb, fi);
+            tagpu_prof_leave(TAGPU_PROF_RENDER);
 
             tagpu_vk_shadow_prepare(&s_pass, cb, fi);
 
             /* ...AND THE UNIT PASS'S `prepare` AFTER IT, which is the one
                instant this slot's set may be pointed at the map the call above
                just drew and at the overlay the call above that just filled. */
+            tagpu_prof_enter(TAGPU_PROF_RENDER, TAGPU_PR_UNIT_PREPARE);
             draw_unit = tagpu_vk_unit_prepare(&s_pass, cb, fi);
+            tagpu_prof_leave(TAGPU_PROF_RENDER);
             ab_unit = tagpu_vk_unit_ab_frame();
 
             draw_terr = tagpu_vk_terr_prepare(&s_pass, cb, fi);
@@ -2766,6 +3100,9 @@ static int vk_present(void)
             ab_fx = tagpu_vk_fx_ab_frame();
             /* THE MARKERS ARE THE FRAME'S TOP LAYER, above the world and below
                the UI. */
+            /* THE RANGE RINGS sample the height grid the terrain pass bound
+               for this slot above, so they prepare after it */
+            draw_range = tagpu_vk_range_prepare(&s_pass, cb, fi);
             draw_mark = tagpu_vk_mark_prepare(&s_pass, cb, fi);
             ab_mark = tagpu_vk_mark_ab_frame();
             /* THE UI LAYER, WITHOUT THE ENGINE'S COMPOSITE. The engine's half
@@ -2818,6 +3155,12 @@ static int vk_present(void)
                 wiki_ms += ms_since(wiki_t0);
             }
             tagpu_wikistate_image(s_pass.frame, wiki_image, wiki_want.ground, wiki_want.resolved);
+            /* the tech tree's unit view: its atlas's upload and its own offscreen pass, recorded
+               whole here, outside any render pass (tagpu_vk_wikiview.h); under the wiki's lever of
+               tagpu_vkfull.on as the stage's passes are */
+            s_inWikiStage = 1;
+            wiki_view = tagpu_vk_wikiview_prepare(&s_pass, cb, fi);
+            s_inWikiStage = 0;
             draw_hud = tagpu_vk_hud_prepare(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
             draw_gui = tagpu_vk_gui_prepare(&s_pass, cb, fi);
             ab_gui = tagpu_vk_gui_ab_frame();
@@ -2847,7 +3190,7 @@ static int vk_present(void)
             tagpu_vk_restore_step(&s_pass, cb, fi);
 
         }
-        ndraw = draw_terr + draw_feat + draw_unit + draw_fx + draw_mark + draw_scaf +
+        ndraw = draw_terr + draw_feat + draw_unit + draw_fx + draw_range + draw_mark + draw_scaf +
                 draw_gui + draw_fps + draw_hud;
         nclaim = ab_terr + ab_feat + ab_unit + ab_fx + ab_mark + ab_scaf + ab_gui + ab_fps;
         /* THE CLAIMED PASS'S FILE, out of the one list of them in this file
@@ -2892,10 +3235,11 @@ static int vk_present(void)
            vertex shaders divide by `uGame` rather than by the target. The
            offscreen render pass is format-compatible with `s_vk.rp`, so the
            same pipelines draw into either. */
+        tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_RECORD);
         if (draw_world) {
             tagpu_vk_world_begin(&s_pass, cb, fi);
             world_records(cb, fi, tw, th,
-                          draw_terr, draw_feat, draw_unit, draw_fx, draw_mark);
+                          draw_terr, draw_feat, draw_unit, draw_fx, draw_range, draw_mark);
             tagpu_vk_world_end(&s_pass, cb);
         }
         /* THE WIKI'S STAGE, INTO ITS OWN TARGET, for the same reason and in the game's layer
@@ -2947,11 +3291,11 @@ static int vk_present(void)
                 tagpu_vk_world_record(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
             else {
                 world_records(cb, fi, s_vk.ext.width, s_vk.ext.height,
-                              draw_terr, draw_feat, draw_unit, draw_fx, draw_mark);
+                              draw_terr, draw_feat, draw_unit, draw_fx, draw_range, draw_mark);
                 /* AND THE GAMMA ON IT, which a target would have applied in
                    its composite: here, after the last world pass and before
                    the UI, so it reaches the finished world and nothing else. */
-                if (draw_terr || draw_feat || draw_unit || draw_fx || draw_mark)
+                if (draw_terr || draw_feat || draw_unit || draw_fx || draw_range || draw_mark)
                     tagpu_vk_world_record_direct(&s_pass, cb, s_vk.ext.width,
                                                  s_vk.ext.height);
             }
@@ -2990,9 +3334,11 @@ static int vk_present(void)
                    quad drawn once more, alone, when the wiki says the player's pointer is to be shown
                    (tagpu_wikistate_cursor) -- the same quad the composite drew, so outside the window
                    it lands on its own pixels. */
-                /* THE STAGE'S 3D IMAGE BETWEEN THE WIKI'S TWO CALLS: the page and the stage's
-                   ops under it, the image composited into its rect (tagpu_wikistage_image), then
-                   the stage's ops over it -- draws in record order in one render pass. */
+                /* THE STAGE'S 3D IMAGE AND THE UNIT VIEW'S PICTURE BETWEEN THE WIKI'S THREE CALLS:
+                   the page and the stage's ops under it, the image composited into its rect
+                   (tagpu_wikistage_image), the stage's ops over it and the page's top layer up to
+                   the unit view's note, the view's picture, then the rest of that layer -- draws in
+                   record order in one render pass. */
                 {
                     int wdrew = tagpu_vk_hud_record_wiki(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
                     if (wiki_image) {
@@ -3002,6 +3348,8 @@ static int vk_present(void)
                         wiki_drawn = 1;
                     }
                     wdrew |= tagpu_vk_hud_record_wiki_over(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
+                    if (wiki_view) tagpu_vk_wikiview_record(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
+                    wdrew |= tagpu_vk_hud_record_wiki_top(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
                     if (wdrew && gui_drew && tagpu_wikistate_cursor(s_pass.frame))
                         tagpu_vk_gui_record_cursor(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
                 }
@@ -3046,9 +3394,9 @@ static int vk_present(void)
            counters print on different frames and cannot be compared. */
         if ((s_pass.frame % 300u) == 0u)
             vklog("census: frame %u: %d pass(es) drew and %d claimed (terr=%d "
-                  "feat=%d unit=%d fx=%d mark=%d scaf=%d gui=%d fps=%d hud=%d)",
+                  "feat=%d unit=%d fx=%d range=%d mark=%d scaf=%d gui=%d fps=%d hud=%d)",
                   (unsigned)s_pass.frame, ndraw, nclaim, draw_terr, draw_feat,
-                  draw_unit, draw_fx, draw_mark, draw_scaf, draw_gui, draw_fps, draw_hud);
+                  draw_unit, draw_fx, draw_range, draw_mark, draw_scaf, draw_gui, draw_fps, draw_hud);
         /* WHICH IMAGE THE CAPTURE READS, AND IT IS NOT ALWAYS THE FRAME.
 
            A WORLD PASS'S CAPTURE IS THE WORLD TARGET, NOT THE WINDOW: `gw*ss`
@@ -3145,6 +3493,7 @@ static int vk_present(void)
        whole frame. */
     if (s_vk.tsPool && s_vk.tsPend[fi])
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_vk.tsPool, fi * 2u + 1u);
+    tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_SUBMIT);
     vkEndCommandBuffer(cb);
 
     si.waitSemaphoreCount = 1; si.pWaitSemaphores = &s_vk.semAcquire[fi];
@@ -3164,7 +3513,9 @@ static int vk_present(void)
 
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &s_vk.semRelease[idx];
     pi.swapchainCount = 1; pi.pSwapchains = &s_vk.sc; pi.pImageIndices = &idx;
+    tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_PRESENT);
     r = vkQueuePresentKHR(s_vk.queue, &pi);
+    tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_LOOP);
     s_vk.frame++;
     /* A pending capture is NOT touched on any exit from here: the buffer is
        owned by the GPU until this slot's fence is waited on again, and every
@@ -3190,14 +3541,17 @@ static int vk_present(void)
    dropping them safe. (Their PIPELINES could have survived -- the render pass
    does -- but a pass that rebuilds everything has one path instead of two, and
    a resize is a window drag, not a frame.) */
-static void passes_down(void)
+/* `idle`: the device was waited idle for this rebuild, so what a pass keeps across it is named
+   by no command buffer -- the terrain's base atlas is kept then, and only then. */
+static void passes_down(int idle)
 {
     tagpu_vk_mark_down(&s_pass);
+    tagpu_vk_range_down(&s_pass);
     tagpu_vk_fps_down(&s_pass);
     tagpu_vk_hud_down(&s_pass);
     tagpu_vk_scaffold_down(&s_pass);
     tagpu_vk_feat_down(&s_pass);
-    tagpu_vk_terr_down(&s_pass);
+    if (idle) tagpu_vk_terr_down_keep_atlas(&s_pass); else tagpu_vk_terr_down(&s_pass);
     tagpu_vk_fx_down(&s_pass);
     tagpu_vk_shadow_down(&s_pass);
     tagpu_vk_unit_down(&s_pass);
@@ -3207,9 +3561,10 @@ static void passes_down(void)
     tagpu_vk_fog_down(&s_pass);
     tagpu_vkw_unit_down(&s_pass);
     tagpu_vkw_feat_down(&s_pass);
-    tagpu_vkw_terr_down(&s_pass);
+    if (idle) tagpu_vkw_terr_down_keep_atlas(&s_pass); else tagpu_vkw_terr_down(&s_pass);
     tagpu_vkw_world_down(&s_pass);
     tagpu_vkw_fog_down(&s_pass);
+    tagpu_vk_wikiview_down(&s_pass);
     /* AND ON A RESIZE TOO, though the device survives one: the restorer's
        staging and its timestamp pairs are sized by `d->slots`, which is
        `s_vk.nimg` and can change under a swapchain rebuild. The passes above
@@ -3255,7 +3610,7 @@ static int vk_resize(int w, int h)
         vklog("swapchain rebuilt in place (%u images %ux%u) - the passes kept",
               s_vk.nimg, s_vk.ext.width, s_vk.ext.height);
     else
-        passes_down();
+        passes_down(idle);
     if (r <= 0) return r;
     if (!vk_perimage()) return 0;
     s_pass.slots = s_vk.nimg;

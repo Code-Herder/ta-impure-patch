@@ -92,10 +92,13 @@ THE TRANSFORM, in full. Each item is mechanical and applies to every shader:
   6. FRAGMENT OUTPUTS take locations in declaration order, unless the source
      already gives one a `layout(location=)`.
   7. `gl_VertexID` / `gl_InstanceID` become `gl_VertexIndex` /
-     `gl_InstanceIndex`. `firstVertex` is 0 in every draw that reads
-     `gl_VertexID`, and `firstInstance` is 0 in the one draw whose shader reads
-     `gl_InstanceID` (the terrain, tagpu_vk_terr.c), so the two names mean the
-     same value there. The line draws (tagpu_vk_mark.c, tagpu_vk_fx.c) pass a
+     `gl_InstanceIndex`. `gl_VertexIndex` counts from the draw's `firstVertex`
+     as GL's `gl_VertexID` counts from `first`, so the two mean the same value
+     in every draw: the effects pass's event draws (tagpu_vk_fx.c) pass a
+     nonzero `firstVertex` and read the index as a place in the whole event
+     buffer. `firstInstance` is 0 in the one draw whose shader reads
+     `gl_InstanceID` (the terrain, tagpu_vk_terr.c), where GL's does not count
+     from it and Vulkan's does, so the two names mean the same value there. The line draws (tagpu_vk_mark.c, tagpu_vk_fx.c) pass a
      nonzero `firstInstance`, which only moves the fetch of their per-instance
      attributes; their shaders do not read `gl_InstanceID`, and one that did
      would be offset by it under Vulkan.
@@ -218,7 +221,23 @@ PROGRAMS = [
     ("fx",           "tagpu_fx::VS",            "tagpu_fx::FS"),
     # ...and the effects lines (lasers, lightning) the same way
     ("fx_line",      "tagpu_fx::LVS",           "tagpu_fx::LFS"),
+    # ...and the nano spray, computed from its emitter events (inc/tagpu_pevt.h)
+    ("fx_evt",       "tagpu_fx::NVS",           "tagpu_fx::NFS"),
+    # ...and their ordered editions, which read and write the pixel underneath inside the pixel
+    # interlock (tagpu_vk_fx.c, *The ALP blend*)
+    ("fx_o",         "tagpu_fx::VS",            "tagpu_fx::FSO"),
+    ("fx_line_o",    "tagpu_fx::LVS",           "tagpu_fx::LFSO"),
+    ("fx_evt_o",     "tagpu_fx::NVS",           "tagpu_fx::NFSO"),
     ("feat",         "tagpu_feat::VS",          "tagpu_feat::FS"),
+    # tagpu_range.c (paired in tagpu_vk_range.c) -- the weapon range rings: the
+    # union's discs and the rings' bands share one fragment stage; the sensor
+    # outlines are paths, with stages of their own
+    ("range_disc",   "tagpu_range::DVS",        "tagpu_range::FS"),
+    ("range_line",   "tagpu_range::LVS",        "tagpu_range::FS"),
+    ("range_sline",  "tagpu_range::SVS",        "tagpu_range::SFS"),
+    # tagpu_wikiview.c (paired in tagpu_vk_wikiview.c) -- the tech tree's unit view: one model
+    # under a perspective camera, into its own target
+    ("wikiview",     "tagpu_wikiview::VS",      "tagpu_wikiview::FS"),
 ]
 
 # ---------------------------------------------------------- the compute headers
@@ -241,6 +260,7 @@ PROGRAMS = [
 COMPUTE_HDRS = [
     ("tagpu_restore_comp", "TAGPU_RESTORE_", {"FILL_CS", "CONV_CS", "OUT_CS", "MIP_CS"}),
     ("tagpu_chain_comp",   "TAGPU_CHAIN_",   {"REDUCE_CS"}),
+    ("tagpu_range_comp",   "TAGPU_RANGE_",   {"REACH_CS"}),
 ]
 COMPUTE_NAMES  = {h for h, _, _ in COMPUTE_HDRS}
 RESTORE_MODELS = ("tiny", "full")
@@ -303,7 +323,7 @@ def conv_key(cin, cout, last, th):
 # Every C source a shader is read out of, in the order the headers are emitted.
 SOURCES = ["tagpu_gui_surf", "tagpu_native", "tagpu_shadow", "tagpu_terr",
            "tagpu_posedraw", "tagpu_fps", "tagpu_mark", "tagpu_scaffold",
-           "tagpu_fx", "tagpu_feat", "tagpu_huddraw"]
+           "tagpu_fx", "tagpu_feat", "tagpu_huddraw", "tagpu_range", "tagpu_wikiview"]
 
 # WHERE A VERTEX ATTRIBUTE'S LOCATION COMES FROM WHEN THE GLSL DOES NOT SAY.
 # Our passes all write `layout(location = N) in ...` and need nothing here, so
@@ -988,10 +1008,11 @@ def sym(key):
 
 
 def sym_key(name):
-    """`tagpu_fps_VS` back to `tagpu_fps::VS` -- the inverse of `sym`, which is
-    unambiguous because a shader symbol never contains `_` at the join and the
-    C file names are fixed in SOURCES."""
-    for cfile in SOURCES:
+    """`tagpu_fps_VS` back to `tagpu_fps::VS` -- the inverse of `sym`. The C
+    file names are fixed in SOURCES, and the LONGEST one the symbol starts with
+    is its file: `tagpu_range` is a prefix of `tagpu_range_comp`, so
+    `tagpu_range_comp_REACH_CS` would otherwise split after `tagpu_range`."""
+    for cfile in sorted(SOURCES, key=len, reverse=True):
         if name.startswith(cfile + "_"):
             return "%s::%s" % (cfile, name[len(cfile) + 1:])
     return name

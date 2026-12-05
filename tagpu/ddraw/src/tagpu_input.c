@@ -83,9 +83,14 @@ static int token_vk(const char* t)
     if (!lstrcmpiA(t, "left"))   return VK_LEFT;
     if (!lstrcmpiA(t, "right"))  return VK_RIGHT;
     if (!lstrcmpiA(t, "tab"))    return VK_TAB;
+    /* alt+period / alt+comma: the range rings' per-type cycling (tagpu_rangeown.h) */
+    if (!lstrcmpiA(t, "period")) return VK_OEM_PERIOD;
+    if (!lstrcmpiA(t, "comma"))  return VK_OEM_COMMA;
     /* the game's own pause: in a network game it pauses every peer, where Tab only
        opens the options panel */
     if (!lstrcmpiA(t, "pause"))  return VK_PAUSE;
+    /* the drawing board's default key (tagpu_board.h), the key that types `\` on a US layout */
+    if (!lstrcmpiA(t, "backslash")) return VK_OEM_5;
     /* text entry (tacli ui fill): clearing a field means one backspace per
        character already in it. */
     if (!lstrcmpiA(t, "backspace") || !lstrcmpiA(t, "back")) return VK_BACK;

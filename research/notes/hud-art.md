@@ -443,10 +443,15 @@ filed design against the spec:
 |---|---|---|
 | `row_one` | 250 × 27.49 | 250 × 27 |
 | `head_one` | 250 × 23.29 | 250 × 23 |
-| `foot_one` | 204 × 36.48 | 204 × 36 |
+| `foot_one` | 204 × 36.48 | 204 × 36 (five bays; the sixth is spliced, below) |
 | `tp_one` | 284 × 46.6 | 284 × 46 |
 | `rail_forks` | 456 × 43.99 | 456 × 44 |
 | `win_one` | 428 × 274.1 | 428 × 272 |
+
+`foot_one` holds six bays at 244.078 × 36.48 units: the painted plate's second bay with the gap
+after it (x 41.28..81.36 units, cut at the middle of the gaps on either side) is copied once more
+after it, the seam crossfaded over 25 px of the filed image in premultiplied colour, and the kit's
+`xs` bands and `wells` follow the copy (`bay_marks` is the fifth well). No art was repainted.
 
 `rail_one` was painted 420 × 46.51 against 420 × 46. It is now 338.88 units long (*Seamless
 middles*).
@@ -642,7 +647,8 @@ DLL emits textured quads.
     - **For a grid part,** the painted band length is the band's design length.
     - **For a 9-slice,** it is the middle's painted width at its row's edge scale: the top and
       middle rows at the top edge's drawn width over its slice, the bottom row at the bottom
-      edge's. This is how CSS `border-image-repeat: round` sizes the tile.
+      edge's. This is how CSS `border-image-repeat: round` sizes the tile. A middle shorter than half
+      its tile is not drawn, unlike CSS: the two edges meet, sharing the box in their own proportion.
     - In the DLL each copy is one more quad with the band's own texture coordinates.
 - **The mockup composes every part itself,** on a canvas of the snapped box's size
   (`composeGrid`, `composeNine`, `composeTile`, and `composePiece` for a whole part or an icon),

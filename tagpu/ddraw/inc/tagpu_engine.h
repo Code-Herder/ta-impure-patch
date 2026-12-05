@@ -115,7 +115,9 @@
 #define OFF_LOADFLAGS      0x38D75      /* u16: bit0 load started (0x49832A), bit1   */
                                         /* loader done (0x497C5F), bit2/bit3 the     */
                                         /* loader<->game handshake (0x4975C7,        */
-                                        /* 0x498576); nothing clears bit0/bit1       */
+                                        /* 0x498576); 0x498480 clears bits 0, 1 and  */
+                                        /* 3 after the first in-game frame, so bit1  */
+                                        /* means "loaded" for that one frame only    */
 #define OFF_EYE_X          0x1431F      /* i32 pair: the camera's eye                */
 #define OFF_EYE_Y          0x14323
 #define OFF_SCROLLTO_X     0x14327      /* i32 pair: MapXScrollingTo, the target     */
@@ -159,6 +161,8 @@
 #define U_XFIX             0x6A        /* i32 16.16 world x                     */
 #define U_ZFIX             0x6E        /* i32 16.16 altitude                    */
 #define U_YFIX             0x72        /* i32 16.16 map depth                   */
+#define U_CARRIER          0x86        /* UnitStruct* that carries it, 0 = none:
+                                          DrawUnit skips such a unit (0x45AC29) */
 #define U_CARGO            0x8A        /* UnitStruct* first unit carried/built  */
 #define U_CARGONEXT        0x8E        /* UnitStruct* next in that chain        */
 #define U_TYPE             0x92        /* UnitDef*                              */
@@ -181,7 +185,12 @@
 #define U_NANO             0x104       /* float, the build fraction REMAINING   */
 #define U_HEALTH           0x108       /* s16                                   */
 #define U_CLOAKF           0x10E       /* u8, bit2 = actively cloaked           */
+#define UA_ACTIVE          0x01u       /* U_CLOAKF bit0, activated (Activate)   */
 #define U_STATE            0x110       /* u32 UnitStateMask                     */
+#define ST_STRUCTURE       0x20000000u /* the composite-sprite unit (0x458845)  */
+#define U_MOVER            0x00        /* the unit's move object; a structure's
+                                          is not read by the draw (0x458862)    */
+#define MV_SPEED           0x20        /* i32 the move object's speed: 0 = still */
 #define ST_ALIVE           0x10000000u
 #define ST_EXCLUDED        0x4000u
 #define ST_NOCARGO         0x20000u    /* the blit's own skip on a chain member */
@@ -197,6 +206,16 @@
                                        /* level's unit-data load, freed and     */
                                        /* zeroed by the teardown's 0x42DB90     */
 #define OFF_MODELPTRS      0x14377     /* Model3DONode*[UNITINFOCount]          */
+/* THE ANIMATED-FACE LIST: one anim state pointer (a template face's +0x10) per
+   face the binder 0x42A140 gives a sequence of more than one frame and no team
+   colour, appended through a realloc 0x4D84A0 (0x42A236..0x42A282) while the
+   level's models load, walked by 0x415B30 from the game loop (0x49558A), which
+   steps each state through 0x4B8B90, and freed and zeroed with the level
+   (0x42A5DA..0x42A603). DISASSEMBLED. */
+#define OFF_ANIMLIST_N     0x148E7     /* i32 the list's count                  */
+#define OFF_ANIMLIST       0x148EB     /* u32* the list                         */
+#define AS_FRAME           0x00        /* u16 the anim state's current frame    */
+#define AS_SEQ             0x08        /* the GAF sequence; u16 +0 its count    */
 
 #define O3_NUMPARTS        0x00        /* u16                                   */
 #define O3_COMPOSITE       0x10        /* GAFFrame* the unit's sprite           */
@@ -266,6 +285,9 @@
                                           UnitDef index; the footprint in
                                           OFF_BUILDRECT matched its def.]    */
 #define OFF_REGIONFL       0x2CC6      /* u8, bit3 band box, bit6 site OK       */
+#define OFF_HOVERED        0x2CBA      /* u16, the unit under the pointer: the
+                                          hover query 0x48CD80's answer, a unit's
+                                          +0xA8, stored at 0x499283; 0 = none   */
 
 /* ---- the effects: the four per-frame arrays -------------------------------
    All four are SIM state: the tick moves them, the two engine draw passes
@@ -349,30 +371,11 @@
 #define OFF_SHADOWSEQ      0x1480F     /* the projectile ground-shadow blob     */
 #define OFF_SPRSEQ0        0x147BB     /* 5 sprite-weapon sequences (rt 4)      */
 #define OFF_FLARESEQ       0x147F3     /* rt 5                                  */
-/* the ten particle layers: {u8 flag, void** begin @4, end @8, cap @0xC} x 10,
-   allocated per game by 0x471D90 and freed AND NULLED by 0x471DE0 in the
-   teardown cascade. Every emitter caps a layer at TAGPU_LIM_SFX + 1 objects
-   (tagpu_limits.h): it takes the size, `cmp eax,0x190 / jbe append` (0x472071,
-   0x47219F, ... twenty sites, the operand raised by the limits), and past the
-   cap destroys the FRONT object, shifts the vector down by one and appends
-   anyway — so cap + 1 is the steady state and the cap is not the bound. */
-#define OFF_LAYERS         0x38D77
-#define LAYER_STRIDE       0x10
-#define LAYER_BEGIN        0x04
-#define LAYER_END          0x08
-#define PO_END             0x04        /* the object: end tick                 */
-#define PO_TICK            0x08
-#define PO_LAYER           0x0C        /* u8, the layer it was emitted into    */
-#define PO_SUB0            0x10        /* its sub-particle vector {begin,end}  */
-#define PO_SUB1            0x14
-#define VT_SMOKE1          0x004FD638u /* grey smoke, NOT LOS-gated            */
-#define VT_SMOKE2          0x004FD618u /* dark smoke                           */
-#define VT_FIRE            0x004FD5D8u
-#define VT_FLARE           0x004FD588u
-#define VT_WAKE            0x004FD5F8u /* wake / bubbles: a 2x2 dot            */
-#define VT_NANO            0x004FD5B8u /* nanolathe spray: a 2x2 dot           */
-#define VT_BASE            0x004FD5A8u /* destroyed: draws nothing             */
 /* TAProgram (the graphics globals' owner, TA_GFX_PP) */
+#define PROG_ALP           0x0C0       /* u8[256][256] the blend table: 0x4B8500 */
+                                       /* writes dst = T[src << 8 | dst]; filled */
+                                       /* once a process (0x42E140 from         */
+                                       /* UIPipelinesInit), behind caps bit 5   */
 #define PROG_LHT           0x0C8       /* u8[32][256] lighten table            */
 #define PROG_GREY          0x0CC       /* u8[256] the grey remap: 0x4BFE10      */
                                        /* writes dst = T[dst] through it; built */

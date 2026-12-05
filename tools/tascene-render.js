@@ -75,6 +75,38 @@ function uniforms(gl, prog, names) {
   for (const n of names) U[n] = gl.getUniformLocation(prog, n);
   return U;
 }
+// A std140 uniform block of `prog`, fed from one buffer on binding point `point`. Each member's offset and type are
+// read from the linked program, so the block's layout is declared once, in the shader (tagpu_glsl.h for `Unit`).
+// `set({name: number | [numbers]})` writes the members named and uploads the block; a name the block does not have
+// throws, so a member renamed in the shader fails here and not as a picture.
+function uniformBlock(gl, prog, block, point) {
+  const ix = gl.getUniformBlockIndex(prog, block);
+  if (ix === gl.INVALID_INDEX) throw new Error(`${block}: the program has no such uniform block`);
+  const size = gl.getActiveUniformBlockParameter(prog, ix, gl.UNIFORM_BLOCK_DATA_SIZE);
+  const ids = Array.from(gl.getActiveUniformBlockParameter(prog, ix, gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES));
+  const offs = gl.getActiveUniforms(prog, ids, gl.UNIFORM_OFFSET);
+  const types = gl.getActiveUniforms(prog, ids, gl.UNIFORM_TYPE);
+  const at = {};
+  ids.forEach((id, k) => {
+    at[gl.getActiveUniform(prog, id).name.replace(/^.*\./, "")] = { off: offs[k], int: types[k] === gl.INT };
+  });
+  const data = new ArrayBuffer(size), f32 = new Float32Array(data), i32 = new Int32Array(data);
+  const buf = gl.createBuffer();
+  gl.uniformBlockBinding(prog, ix, point);
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, point, buf);
+  gl.bufferData(gl.UNIFORM_BUFFER, data, gl.DYNAMIC_DRAW);
+  return {
+    set(values) {
+      for (const [name, v] of Object.entries(values)) {
+        const m = at[name];
+        if (!m) throw new Error(`${block}.${name}: no such member`);
+        (m.int ? i32 : f32).set(typeof v === "number" ? [v] : v, m.off >> 2);
+      }
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, point, buf);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, data);
+    },
+  };
+}
 function tex2D(gl, unit, internal, w, h, format, type, data, filter) {
   const t = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + unit);
@@ -86,6 +118,22 @@ function tex2D(gl, unit, internal, w, h, format, type, data, filter) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// A TEXTURE_2D_ARRAY of `layers` layers of w x h, `data` the layers one after
+// another: what the terrain shader's sampler2DArray reads (tagpu_terr.h, a
+// layer a page). The lab's atlas is one page.
+function texArray(gl, unit, internal, w, h, layers, format, type, data) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internal, w, h, layers, 0, format, type, data);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   return t;
 }
 
@@ -149,15 +197,16 @@ function shadeK(pal, shd, rows, neutral) {
 // world point and UVs from those and uOrigin, uTexel -- exactly, every term an
 // integer far below 2^24.
 //
-// `atlas` is the pack's map.atlas (w, h, cols, tiles) and `r8` its indices; the
-// base atlas goes to texture unit 16, the program's sampler for it, the tile
-// map to unit 7 and the neighbourhood keys -- one zero texel: this lane has no
+// `atlas` is the pack's map.atlas (w, h, cols, pitch, tiles) and `r8` its
+// indices; the base atlas goes to texture unit 16 as a one-layer R8 array --
+// the shader's uBase, read through the palette on unit 1 -- the tile map to
+// unit 7 and the neighbourhood keys -- one zero texel: this lane has no
 // restored atlas, so uNbhd is 0 and the shader never reads it -- to unit 8.
-// THE MIP CHAINS (tagpu_chain.h) are the DLL's alone: the lab draws at uLod 0
-// with uRestChain 0, today's picture, and names both chain samplers on unit
-// 16 -- a sampler2D, as they are. Never on unit 2, 7 or 8: those hold
-// usampler2D textures, and two sampler types on one unit fail WebGL's
-// draw-time validation.
+// THE MIP CHAINS (tagpu_chain.h) and the restored atlas are the DLL's alone:
+// the lab draws at uLod 0 with uRestored 0 and uRestChain 0, today's picture,
+// and names those three samplers on unit 16 -- a sampler2DArray, as they are.
+// Never on unit 2, 7 or 8: those hold usampler2D textures, and two sampler
+// types on one unit fail WebGL's draw-time validation.
 function classicTerrain(gl, vs, fs, atlas, r8, pal) {
   const prog = program(gl, vs, fs, "terrain");
   const vao = gl.createVertexArray();
@@ -175,10 +224,13 @@ function classicTerrain(gl, vs, fs, atlas, r8, pal) {
                                 "uCols", "uArea", "uMirror", "uAtlasN", "uNbhd", "uNbCols",
                                 "uTileMap", "uKeys",
                                 "uLambert", "uRestored", "uBase", "uHDim",
-                                "uShadowOn", "uLod", "uRestChain", "uChainBase", "uChainRest"]);
+                                "uShadowOn", "uLod", "uRestChain", "uChainBase", "uChainRest",
+                                "uAtlasRGB", "uAtlasCols", "uPageRows"]);
   nameShadowUnits(gl, prog);
-  tex2D(gl, 16, gl.RGBA8, atlas.w, atlas.h, gl.RGBA, gl.UNSIGNED_BYTE,
-        baseAtlas(pal, r8, atlas.w, atlas.h, null, 0));
+  // the terrain's base atlas is its INDICES, which the shader looks up in uPal
+  // (taBase), on one page: every row of the pack's atlas is layer 0. Unit 16
+  // also stands in for the samplers this lab never reads (uAtlasRGB, the chains).
+  texArray(gl, 16, gl.R8, atlas.w, atlas.h, 1, gl.RED, gl.UNSIGNED_BYTE, r8);
   const tmTex = tex2D(gl, 7, gl.R16UI, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array([0]));
   tex2D(gl, 8, gl.R32UI, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array([0]));
   gl.activeTexture(gl.TEXTURE0);        // tex2D leaves its own unit selected
@@ -215,6 +267,8 @@ function classicTerrain(gl, vs, fs, atlas, r8, pal) {
       gl.uniform2i(U.uArea, areaC, areaR);
       gl.uniform1i(U.uMirror, 0);
       gl.uniform1i(U.uAtlasN, atlas.tiles);
+      gl.uniform1i(U.uAtlasCols, atlas.cols);
+      gl.uniform1i(U.uPageRows, Math.max(1, Math.floor(atlas.h / atlas.pitch)));
       gl.uniform1i(U.uNbhd, 0); gl.uniform1i(U.uNbCols, 1);
       gl.uniform1i(U.uTileMap, 7); gl.uniform1i(U.uKeys, 8);
       // the lab's counts: the cells on the map, and of those the ones whose
@@ -253,6 +307,7 @@ function classicTerrain(gl, vs, fs, atlas, r8, pal) {
       gl.uniform2f(U.uHDim, 0, 0); gl.uniform1i(U.uShadowOn, 0);
       gl.uniform1i(U.uLod, 0); gl.uniform1i(U.uRestChain, 0);
       gl.uniform1i(U.uChainBase, 16); gl.uniform1i(U.uChainRest, 16);
+      gl.uniform1i(U.uAtlasRGB, 16);
       gl.bindVertexArray(vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
       gl.bindVertexArray(null);
@@ -828,13 +883,15 @@ function emitUnits(p, L) {
 function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
   const prog = program(gl, vs, fs, "unit");
   const U = uniforms(gl, prog, ["uGame", "uOffset", "uZoom", "uZoomC", "uDepthScale",
-                                "uPal", "uShadow", "uAlpha",
-                                "uWaterT", "uWaterMode", "uDigT",
+                                "uPal", "uPass",
                                 "uScaf", "uScafOn", "uScafP", "uSS", "uZoomF",
                                 "uZoomCF", "uFogSrc", "uFogSize",
-                                "uFog", "uLambert", "uRestored",
+                                "uLambert", "uRestored",
                                 "uBase", "uShadeK", "uSun", "uAmb", "uNorm",
-                                "uShadowOn", "uNanoOn", "uNanoT", "uNanoC"]);
+                                "uShadowOn"]);
+  // one draw's own numbers: the shaders' `Unit` block (tagpu_glsl.h). `uPass` says which of a unit's draws it is,
+  // 0 the body and 1 the hard shadow (TAGPU_GLSL_PASS_*).
+  const unit = uniformBlock(gl, prog, "Unit", 0);
   nameShadowUnits(gl, prog);
   const pad = units.atlas.pad || 0;
   const rects = Object.values(units.atlas.frames || {});
@@ -843,7 +900,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
   tex2D(gl, 19, gl.R32F, 32, 1, gl.RED, gl.FLOAT, shadeK(pal, shd, rows, neutral));
   gl.activeTexture(gl.TEXTURE0);
   return {
-    prog, U,
+    prog, U, unit,
     // the CLASSIC unit program's uniforms. `f` as classicTerrain's draw takes
     // it, with the viewport (vpL, vpT, vw, vh) and SS. The lab's Classic++
     // lane borrows them too, when `airshadow=drop` asks it for a Classic
@@ -856,10 +913,10 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
       gl.uniform2f(U.uZoomC, f.zoomC[0], f.zoomC[1]);
       gl.uniform1f(U.uDepthScale, f.depth.scale);
       gl.uniform1i(U.uPal, 1);
-      gl.uniform1i(U.uShadow, 0); gl.uniform1f(U.uAlpha, 1.0);
+      gl.uniform1i(U.uPass, 0);
       // the water/dig tests are `vVY <= threshold`; -1e9 disables both
-      gl.uniform1f(U.uWaterT, -1e9); gl.uniform1i(U.uWaterMode, 0);
-      gl.uniform1f(U.uDigT, -1e9);
+      unit.set({ uAlpha: 1.0, uWaterT: -1e9, uWaterMode: 0, uDigT: -1e9, uFog: 0, uSlant: 0,
+                 uNanoOn: 0, uNanoT: 0, uNanoC: [0, 0, 0], uCast: [0, 0, 0] });
       // the scaffold is off here, but its float sampler still needs a unit no
       // integer sampler names: unit 2 is the fog source's usampler (R32UI),
       // and two samplers of different types on one unit refuse the draw
@@ -870,7 +927,6 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
       gl.uniform2f(U.uZoomCF, f.zoomC[0], f.zoomC[1]);
       gl.uniform1i(U.uFogSrc, 2);
       gl.uniform2i(U.uFogSize, 0, 0);
-      gl.uniform1i(U.uFog, 0);
       // light=0: the base, the face-shade multiplier, and a lambert that is
       // exactly 1.0 (ambient 1, no shadow)
       gl.uniform1i(U.uLambert, 0);
@@ -898,7 +954,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
     silhouettes(ranges, want) {
       gl.depthMask(false);
       gl.enable(gl.STENCIL_TEST);
-      gl.uniform1i(U.uShadow, 1);
+      gl.uniform1i(U.uPass, 1);
       for (const r of ranges) {
         if (!r.shadow || !want(r)) continue;
         // a structure's shadow is the slant range (emitUnits), a mobile
@@ -919,7 +975,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
       }
       gl.colorMask(true, true, true, true);
       gl.disable(gl.STENCIL_TEST);
-      gl.uniform1i(U.uShadow, 0);
+      gl.uniform1i(U.uPass, 0);
       gl.uniform2f(U.uOffset, 0, 0);
     },
   };
