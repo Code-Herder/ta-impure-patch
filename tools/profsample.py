@@ -82,8 +82,9 @@ NAMES = {
     0x47DFC0: "class-map rectangle test",
     0x47E1F0: "class-map refresh",
     0x440830: "pathing maps re-marked for a unit",
-    0x481E30: "sight stamp [INFERRED]",
-    0x482350: "sight stamp, second [INFERRED]",
+    0x481930: "mapped stamp (sight)",
+    0x481D50: "sight removal (the unstamp)",
+    0x482270: "sight stamp",
     0x4E4440: "_alldiv (CRT 64-bit divide)",
     0x496790: "the frame function",
 }
@@ -125,7 +126,11 @@ class Exe:
         first = (lo + 15) & ~15
         for a in range(first, hi, 16):
             o = a - lo
-            if o >= 3 and (b[o - 1] in (0x90, 0xC3, 0xCC) or b[o - 3] == 0xC2):
+            # a `ret n` pops a small multiple of 4, so its high byte is 0: an aligned address after any
+            # other C2 xx xx is inside an instruction or a function (`add eax,edx` is 03 C2), 207 such
+            # false starts in the exe, none a call target or a stored pointer (MEASURED 2026-12-04)
+            ret_n = b[o - 3] == 0xC2 and b[o - 1] == 0 and not b[o - 2] & 3
+            if o >= 3 and (b[o - 1] in (0x90, 0xC3, 0xCC) or ret_n):
                 targets.add(a)
         targets.add(lo)
         return sorted(targets)
