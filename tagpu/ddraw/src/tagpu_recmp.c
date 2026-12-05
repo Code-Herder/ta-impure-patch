@@ -24,10 +24,15 @@ struct RecMpChannel {
     volatile LONG refs, stop, failed, sent, sent_bytes, lost;
     volatile LONG bound, player, pending, completed, completed_bytes;
     volatile LONG seals, ended;
-    /* stranded: the worker's one-way latch that nothing queued can ever be sent. Every remote
-       actor bound, none of them left in the private session, and one has not sealed its final
-       prefix: a binding is frozen to its private player and bound never falls, so that source
-       can never seal, the worker never retires the queue (no_recipients) and never sends it. */
+    /* stranded: the worker's verdict that nothing queued can ever be sent: every remote actor
+       bound, none of them left in the private session, one of them unsealed, judged only after a
+       receive pass that emptied the receive queue. A departed player's packets can still be
+       dequeued after its destroy notice (tagpu_recmp_net.c), but a peer closes its private session
+       only once every send it made has completed, i.e. reached this queue (terminal_ready, net
+       pending 0): so once the notice is dequeued and the queue is empty, a source that sealed has
+       been read, and one that has not can never seal -- its binding is frozen to its private player
+       and bound never falls. The worker then neither sends the queue nor retires it
+       (no_recipients). Cleared if no_recipients ever holds. */
     volatile LONG stranded;
     volatile LONG room_waits;
     volatile LONG cuts, receipts, receipts_sent, finished;
@@ -422,13 +427,13 @@ static DWORD WINAPI worker(void* arg)
     tagpu_logf("recmp: isolated session open, private ID %u, expected remote actors %u",
                tagpu_recmp_net_identity(net)->player, c->expected);
     while (!acquire(&c->failed)) {
-        unsigned budget, r, w, no_recipients;
+        unsigned budget, r, w, no_recipients, emptied = 0;
         for (budget = 0; budget < MP_WORK_BUDGET; budget++) {
             DWORD from = 0;
             unsigned bytes = sizeof packet;
             hr = tagpu_recmp_net_receive(net, &from, &packet, &bytes);
             if (hr == DPERR_NOMESSAGES) {
-                if (bytes) break;
+                if (bytes) { emptied = 1; break; }
                 continue;                     /* one consumed native system notification */
             }
             if (hr != DP_OK) { fail(c, hr); break; }
@@ -468,8 +473,9 @@ static DWORD WINAPI worker(void* arg)
            allowed only after every expected source supplied its final prefix;
            an absent unsealed source cannot make queued work disappear. */
         no_recipients = !stats.peers && acquire(&c->ended) == c->expected;
-        if (!stats.peers && !no_recipients && acquire(&c->bound) == c->expected &&
-            !acquire(&c->stranded)) {
+        if (no_recipients) InterlockedExchange(&c->stranded, 0);
+        else if (emptied && !stats.peers && acquire(&c->bound) == c->expected &&
+                 !acquire(&c->stranded)) {
             InterlockedExchange(&c->stranded, 1);
             SetEvent(c->room);
         }
@@ -616,8 +622,8 @@ int tagpu_recmp_send(RecMpChannel* c, unsigned kind, unsigned tick,
    no lock and waits on nothing the game thread produces), and a remote peer's worker receives
    without its own game thread, a full receive queue ending consumption rather than waiting.
    It ends on room, on failure, when the worker has ended (it sets room on the way out), or at
-   once when the worker has latched the queue stranded (no peer left to send to and a source
-   that can no longer seal: no wait could end in room). MP_ROOM_DEADLINE only declares a
+   once when the worker has judged the queue stranded (no peer left to send to and a source
+   that can no longer seal, see `stranded`: no wait could end in room). MP_ROOM_DEADLINE only declares a
    session that accepts nothing failed; the residual is the send stall a departure causes with
    three or more peers (11..15 s, demo-recorder-multiplayer-slice.md), which can hold the game
    thread up to the deadline and then fail as the full queue did at once before. While it waits
