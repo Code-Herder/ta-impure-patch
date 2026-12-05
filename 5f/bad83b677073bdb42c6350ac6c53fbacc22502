@@ -1,0 +1,4 @@
+landing-review: model=claude-fable-5-2 (two ta-reviewer agents) effort=high range=main..5fbad83b findings=4 acted=3 rejected=1 date=2026-12-05
+acted: the reach list and the no-indirect-call claim (orders.md, tagpu_weapons.c; Impure's VM takes the script start, safe by tagpu_cobvm_start's run_now gate); the snapshot-reset comment above cand_columns; the hook-map section of the two local rows. Fixes in the next commit, comments and notes only.
+rejected: no run-time SSE2 check on the column walk -- the DLL's simulation already runs code built with -msse2 unconditionally.
+no correctness defect survived verification in either review.
