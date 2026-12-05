@@ -693,7 +693,7 @@ def mutators(display):
         time.sleep(0.3)
     g.click("tab:0")
     s = g.settled(lambda s: s["tab"] == 0 and all(r["detail"] != "Checking its files" for r in s["rows"]), 30)
-    report(row_of(s, "Tall retail commander") == 1, f"Manage lists it under the folder: {[r['name'] for r in s['rows']]}")
+    report(row_of(s, "Tall retail commander") > row_of(s, "ProTA") > 0, f"Manage lists it after the mods, in the Mutators section: {[r['name'] for r in s['rows']]}")
     g.click(f"act:{row_of(s, 'Tall retail commander')}")
     s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall retail commander")["act"] == 7)
     g.next_start()

@@ -235,7 +235,13 @@ and the injected path stop at `tagpu_modsui_*` (`tagpu_wiki_message`, `tagpu_wik
 release is taken: the one of the key that opened the screen is the engine's. Of Alt's chords only Alt+F4 goes on, to the system; the others stop here, since TA's window procedure pushes the letter and its GUI dispatch's test of the Alt key reads up under the capture. Controls act on the release. Moves call
 `mouse_note_client`, since no move reaches cnc-ddraw's store under the capture and the drawn cursor follows that point.
 
-**The tabs.** Manage is `This folder` first, then what is installed, each with a radio. Explore is the catalog less that, each with Install. Updates is what is
+**The tabs.** Manage is the game folder's entry first, then what is installed. The folder's entry is named by what it holds, followed by
+"(Base Game Folder)": "Total Annihilation", the catalog mod its exe is, or "Unknown mod" (`folder_identity`). While the folder's own game runs, that is
+what its menu identified (`tagpu_profiles_name`), with the version the menu showed; while a managed mod runs, it is what the pack knows the folder's exe
+for (`tagpu_modload_folder_holds`), with no version, and the entry shows no play options, since the rules in force are the managed mod's. The same
+name stands wherever the folder is named, a mutator's "For Total Annihilation" included. Every mod's row but the running one's has Activate, which
+restarts the game on it; the running one's has it only while its exe and its `memory` disagree, and no row has it while an install runs
+(`activate_act`). Explore is the catalog less that, each with Install. Updates is what is
 installed at another version than the catalog's, each with Update, and Update all queues them. Explore and Updates offer only an
 entry that names its `base_url`, or every entry while `tagpu_modbase.on` names a server (read at each open); a mod installed
 without one shows on Manage alone. The worker is `tagpu_modinst`, one install at a time; a finished one is
@@ -271,7 +277,7 @@ header switch makes the next download fail, Activate restarts into a main menu w
 is downloaded. Its other states are the fixed pages the check below reads. A change to the screen's behaviour is made in both.
 
 `tools/mods/modslaycheck.py` pairs the layout with `tools/mods/mockup/`, every part, control, text line and baseline at five screens and 72 cases, the three showcases among them (`--only <word>` runs the cases whose state holds it); `--check-only` is the check the DLL runs at the load: the fullest page, each array at its
-longest, builds whole. `tools/mods/modsscreen.py` plays the screen in the game on a private display, and `tools/mods/modmp.py` plays the fingerprint's two-player cases. With no GPU to use, `--software` runs it on llvmpipe with the restorer off and only that driver loaded, since the screen's pass takes about 70 MB there and the loader's other drivers about 240 MB. `flow` clicks the tabs, sees the pane take no click but a showcase's link, finds ProTA's showcase whole from the catalog and its website's click logged by the test launch, scrolls it with the wheel, Install against a catalog that names no place and then a local server, Update and Confirm, and sees the game
+longest, builds whole. `tools/mods/modsscreen.py` plays the screen in the game on a private display, and `tools/mods/modmp.py` plays the fingerprint's two-player cases. With no GPU to use, `--software` runs it on llvmpipe with the restorer off and only that driver loaded, since the screen's pass takes about 70 MB there and the loader's other drivers about 240 MB. `flow` clicks the tabs, sees the pane take no click but a showcase's link, finds ProTA's showcase whole from the catalog and its website's click logged by the test launch, scrolls it with the wheel, Install against a catalog that names no place and then a local server, Update, then Activate on ProTA's row, and sees the game
 restart on the chosen mod with the update swapped in and an archive an older build's `hide.` key names still mounted, and back. `real` does part of it by hardware events in a window larger than the shell, which is the only way the drawn cursor and the messages are run. `boxes` is both refusals,
 `menus` photographs each mod's menu and the screen over it, for the eye, and `mutators` builds three test mutators on ProTA, installs them from Explore, finds the stale and the conflicting one named, and compares a skirmish's picture against the base's with one on, mounted whole under an older build's `file.` key for its file, and with a hide.
 `hosted`, run only when asked for since it downloads from the internet, installs each entry with a `base_url` from that real
@@ -316,7 +322,6 @@ The mount list itself is not compared with the drop-in folder's, because it diff
   folder and the engine moves to it at its first mount pass (`0x49F540`, engine map).
 - One install at a time, with no way to stop one but ending the game. A queue runs on with the screen shut, starting its next install only in the shell, and is lost at an exit with no word.
 - The `(void*)-1` test covers the HUD's pass and the staging buffers. The other passes' `vkMapMemory` still trust the success, and a process can vanish with no ErrorLog on llvmpipe around the restorer's self-test, on a build without the screen too.
-- `modsscreen.py`'s `flow` and `tools/mods/modmem.py` still press a Confirm button the footer no longer has, so both fail until they activate through a row; the Activate design has not run in the game.
 - The screen has run on Wine only, windowed, on an NVIDIA device and on llvmpipe. Steam loses track of a game Activate restarts, as the plan accepts.
 - The thirteen generated parts stand until the owner paints them.
 - No real mutator exists, so everything about them has run on test mutators the harness builds.
