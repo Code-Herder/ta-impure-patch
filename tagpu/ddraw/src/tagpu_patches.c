@@ -9896,7 +9896,7 @@ static int fix_load_unpaused(void)
    lever's as last polled) into s_rules at every level's unit-array allocation, from hit_reset on the loader thread, before
    the level's first tick. The latch, not the profile's freeze at the first game frame, is what fixes a level's rules: every
    rule reads s_rules and nothing else.
-   s_rules is recorded, so a replay and a seek play by the rules the game was played by, whatever this machine's catalog
+   s_rules is recorded, so a replay and a seek play by the rules the game was played by, whatever the local catalog
    says now. The sites are always installed and fail closed with the table, so a rule that is off runs the image's own code:
    the stock exe's, or a mod's exe where Impure runs one (Escalation's patches 0x41BD10's clamp and the regen call site). */
 SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair stock-rules-repair");
