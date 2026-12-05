@@ -1,6 +1,7 @@
 #ifndef TAGPU_PROFILES_H
 #define TAGPU_PROFILES_H
 #include "tagpu_mod.h"
+#include "tagpu_modcat.h"
 
 /* A mod's play options in force: the two resource options, and which wheel engages the mega map --
    `wheel` whether the player may choose it, `wheel_default` 1 for the plain wheel, which a mod that
@@ -21,6 +22,13 @@ void tagpu_profiles_select(int mod, const char* version);
 void tagpu_profiles_menu_tick(void);
 void tagpu_profiles_begin_match(void);
 const TagpuResourcePolicy* tagpu_profiles_policy(void);
+/* The running mod's game rules (tagpu_modcat.h MODGAME): the catalog's, or all off for the stock game and an unidentified
+   mod. GAME THREAD. Set by the main-menu selection (the test lever re-read until the first game frame); a level plays by the
+   copy tagpu_patches.c latches at its load (tagpu_profiles_game_any). */
+const MODGAME* tagpu_profiles_game(void);
+/* The same rules from any thread: published whole, as one word, wherever the game thread changes them. The level load reads
+   them on the loader thread (tagpu_patches.c, the mod's rules). */
+void tagpu_profiles_game_any(MODGAME* out);
 int tagpu_profiles_mod(void);
 /* The file name of the mod selected: names[] below, and what a catalog id is. */
 const char* tagpu_profiles_name(void);

@@ -20,6 +20,7 @@
 #include "tagpu_regstore.h"
 #include "tagpu_weapons.h"
 #include "tagpu_datakeys.h"
+#include "tagpu_profiles.h"   /* the mod's rules in force, latched each level */
 #include "tagpu_cob_safe.h"
 #include "tagpu_cobvm.h"
 #include "tagpu_cobtrace.h"
@@ -4655,6 +4656,8 @@ static void __cdecl air_note(const unsigned char* unit)
     LeaveCriticalSection(&s_airLock);
 }
 
+static void __cdecl share_tick(void);   /* the mod's rules: the share guard's held blocks, given in the step */
+
 /* the step's unit tick is about to run (0x4954ED): the pool is every airborne unit now */
 static void __cdecl air_rebuild(void)
 {
@@ -4747,7 +4750,7 @@ static int fix_stacked_air(void)
     *p++ = 0xE9; tagpu_detour_rel(p, 0x0047CFA1); p += 4;
 
     /* the unit tick's call: pushfd; pushad; call tagpu_replay_capture; call tagpu_rec_capture;
-       call air_rebuild; popad; popfd; call 0x48AD30; pushfd; pushad; call tagpu_replay_step;
+       call air_rebuild; call share_tick; popad; popfd; call 0x48AD30; pushfd; pushad; call tagpu_replay_step;
        popad; popfd; ret -- the unit tick takes no argument and returns with a plain `ret`
        (0x48B080), and the site pushes nothing before its call, so calling it from here is the
        site's own call; every register the step after it uses (ebx, the loop's count) is kept.
@@ -4763,13 +4766,15 @@ static int fix_stacked_air(void)
        recording the capture records nothing, and the replay's step runs after the unit tick: it
        writes the world the recording machine's unit tick left, so the rest of the iteration --
        the players phase's sight stamps above all -- reads what it read there (tagpu_replay.c),
-       and air_rebuild derives the next pool from the units it wrote. */
+       and air_rebuild derives the next pool from the units it wrote. share_tick (the mod's rules, the share
+       guard) then gives the held structures that are due, at the start of the unit tick's phase. */
     p = k;
     *p++ = 0x9C;
     *p++ = 0x60;
     *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)tagpu_replay_capture); p += 4;
     *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)tagpu_rec_capture); p += 4;
     *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)air_rebuild); p += 4;
+    *p++ = 0xE8; tagpu_detour_rel(p, (unsigned int)(size_t)share_tick); p += 4;
     *p++ = 0x61;
     *p++ = 0x9D;
     *p++ = 0xE8; tagpu_detour_rel(p, 0x0048AD30); p += 4;
@@ -7159,6 +7164,7 @@ static struct hit_tab* hit_tab_new(unsigned int n)
 }
 
 static void tx_reset(void);
+static void rules_level(unsigned int n);
 
 /* In place of 0x4854A0's first two instructions, before the unit array is allocated: every
    stamp starts unknown with the array it describes, never keyed to GameTime; C4's passenger
@@ -7182,6 +7188,7 @@ static void __cdecl hit_reset(unsigned int* regs)
     s_hitRows = n;
     s_hitDelayHead = s_hitDelayCount = 0;
     tx_reset();
+    rules_level(n);
 }
 
 /* tagpu_limits.h, tagpu_unit_birth. The stamp column is the level's: hit_reset publishes it during the level
@@ -9879,6 +9886,447 @@ static int fix_load_unpaused(void)
     return fix_write(site, 1);
 }
 
+/* =====================================================================================
+   THE MOD'S RULES (research/notes/tadr-port/mod-rules.md): simulation rules a mod's catalog entry turns on, each off for
+   the stock game, an unidentified mod and every mod whose entry says so. TADR's Escalation build is the prior art: v2026.8.6,
+   which Escalation GOLD 10.2.0 ships as TAESC.dll, compiles in two of them (config_escalation.h REPAIR_RATE_FIX_ENABLE,
+   SHARE_ABUSE_GUARD), its later builds two more. Each is re-derived here against the exe.
+
+   ONE SET A LEVEL. rules_level latches the rules in force (tagpu_profiles_game_any: the main-menu selection's, or the test
+   lever's as last polled) into s_rules at every level's unit-array allocation, from hit_reset on the loader thread, before
+   the level's first tick. The latch, not the profile's freeze at the first game frame, is what fixes a level's rules: every
+   rule reads s_rules and nothing else.
+   s_rules is recorded, so a replay and a seek play by the rules the game was played by, whatever the local catalog
+   says now. The sites are always installed and fail closed with the table, so a rule that is off runs the image's own code:
+   the stock exe's, or a mod's exe where Impure runs one (Escalation's patches 0x41BD10's clamp and the regen call site). */
+SIM_FEATURE(mod_rule_repair, SIM_PUPPET_OWNER, "rules-repair stock-rules-repair");
+
+static MODGAME s_rules;
+SIM_VAR(s_rules, SIM_STATE);
+static void share_level(unsigned int n);
+
+/* PROPORTIONAL REPAIR (rule proportional_repair). 0x41BD10, `int __stdcall heal(Unit* repairer, Unit* target, float t)`,
+   is every repair: its five callers are the order handlers SelfRepair 0x402518, RepairUnit 0x40561A, RepairUnitNoMove
+   0x40583F and VTOL_RepairUnit 0x41513D, each with t = floor(WorkerTime/30), and the unit tick's HealTime regen 0x48AF92
+   with the unit as both (DISASSEMBLED). Stock asks for ceil(maxHP*t/BuildTime) HP and ceil(EnergyCost*t/BuildTime) energy
+   and then holds each to AT MOST 1 (0x41BD87..0x41BDA3: `jl` over `mov 1`), so every repairer heals 1 HP a call whatever its
+   WorkerTime (MEASURED 2026-09-25, research/notes/tadr-port/sim-fixes.md). Escalation's exe turns both `jl` into `jge`: at
+   least 1, the ceiling.
+
+   The rule is TADR v2026.8.6's RepairRateFix, as TAESC.dll runs it: the energy stays the engine's ceiling, at least 1, drawn
+   through the ledger 0x401180 as the engine draws it; the HP is the exact maxHP*t/BuildTime, its remainder carried per
+   repairer and target so that over many calls the heal is the true proportion. Two carries a repairer, since regen and a
+   repair can both be live in one tick; a third target takes carry 0. Unlike TADR the carries are emptied every level and
+   cover every slot of the array: TADR keeps them across levels and sizes its table one short, from the INCLUSIVE last slot
+   main+0x1435B (0x4855D6), so the last slot heals at the ceiling.
+
+   BOUNDS: a row is a unit slot, checked against HEAL_ROWS, the allocation, and against s_healRows, the level's count (hit_reset's, the engine's own 10 x
+   main+0x37EE6 + 1, which tagpu_patches holds to TAGPU_LIM_UNITS: never above HEAL_ROWS); a slot outside it heals at the
+   ceiling, uncarried. s_healRows is SIM_STATE, so a playing restores it from the recording: the HEAL_ROWS test is what
+   bounds the table whatever the recording says. A carry stays below the BuildTime it was added under, summed in 64 bits. A BuildTime or maxHP not
+   above 0 heals nothing, where TADR divides. t comes from a u16 (WorkerTime, HealTime) and is held to [0, 1e6).
+   THREADS: rules_level writes the rows on the loader thread during the level load, when no tick runs (hit_reset's
+   argument); the heal runs in the unit tick on the game thread. A puppet never calls it: all five callers sit inside the
+   unit tick's owner-type 1/2 block (0x48AEB5..0x48AECD), and every seat of a puppet host is type 3. */
+#define HEAL_ROWS ((unsigned int)TAGPU_LIM_UNITS * 10u + 1u)
+#define HEAL_SITE 0x0041BD10u
+#define LEDGER_DRAW ((int (__stdcall*)(char* ledger, float energy))0x00401180)
+#define UNIT_HIT ((void (__stdcall*)(char* by, char* unit, int amount, int kind, int zero))0x00489BB0)
+#define HIT_HEAL 0x0A
+
+typedef struct HEALROW {
+    unsigned short target[2];       /* the slot each carry is for; 0 none, since slot 0 is in no player's block */
+    int            acc[2];          /* the remainder carried, below the target's BuildTime                    */
+} HEALROW;
+static const SimField heal_layout[] = {
+    SIM_FIELD_ARRAY(HEALROW, target, SIMF_ID, SIM_ID_UNIT_SLOT),
+    SIM_FIELD_END
+};
+/* LIFETIME: allocated once at install for the build's most slots, never freed */
+static HEALROW* s_heal;
+static unsigned s_healRows;
+SIM_HEAP(s_heal, SIM_STATE, SIM_ID_UNIT_SLOT, sizeof(HEALROW), s_healRows, heal_layout);
+SIM_VAR(s_healRows, SIM_STATE);
+
+typedef int (__stdcall *HEAL_FN)(char* repairer, char* target, float t);
+static HEAL_FN s_healImage;         /* the image's own 0x41BD10, through its trampoline */
+SIM_VAR(s_healImage, SIM_INSTALL);
+
+static struct { unsigned int heals, carried, uncarried; } s_rulesDiag;
+SIM_VAR(s_rulesDiag, SIM_PRIVATE);
+static struct { unsigned int now, held, late; } s_shareDiag;   /* structures given at once, held, given late */
+SIM_VAR(s_shareDiag, SIM_PRIVATE);
+
+static void rules_level(unsigned int n)
+{
+    tagpu_profiles_game_any(&s_rules);
+    if (s_heal) memset(s_heal, 0, HEAL_ROWS * sizeof *s_heal);
+    s_healRows = n < HEAL_ROWS ? n : HEAL_ROWS;
+    share_level(n);
+    tagpu_logf("rules: this level plays by proportional_repair=%d share_guard=%d air_wrecks_fall=%d offmap_air_margin=%d",
+               s_rules.proportional_repair, s_rules.share_guard, s_rules.air_wrecks_fall, s_rules.offmap_air_margin);
+}
+
+/* The engine's own energy ceiling, instruction for instruction as 0x41BD48..0x41BD8E computes it, on the x87 under the
+   game's control word: ftol((EnergyCost*t - 1)/BuildTime - (-1)) through the engine's ftol 0x4E43A0, which pops. */
+static int heal_energy(float energy, float t, int bt)
+{
+    static const float one = 1.0f, minus_one = -1.0f;
+    int r;
+    __asm__ volatile(
+        "fildl %[bt]\n\t"
+        "flds %[e]\n\t"
+        "fmuls %[t]\n\t"
+        "fsubs %[one]\n\t"
+        ".byte 0xD8, 0xF1\n\t"          /* fdiv st, st(1): st0 / BuildTime, as at 0x41BD7A */
+        "fsubs %[mone]\n\t"
+        "call *%[ftol]\n\t"
+        "fstp %%st(0)\n\t"
+        : "=a"(r)
+        : [bt] "m"(bt), [e] "m"(energy), [t] "m"(t), [one] "m"(one), [mone] "m"(minus_one), [ftol] "r"(0x004E43A0u)
+        : "edx", "memory", "cc");
+    return r;
+}
+
+static int __stdcall rule_heal(char* repairer, char* target, float t)
+{
+    const char* def;
+    int maxHp, bt, ti, energy;
+    long long whole, rem;
+    unsigned int r, g;
+    if (!s_rules.proportional_repair) return s_healImage(repairer, target, t);
+    def = *(const char* const*)(target + 0x92);
+    maxHp = *(const int*)(def + 0x1FA);
+    bt = *(const int*)(def + 0x1EA);
+    if (*(const short*)(target + 0x108) >= maxHp) return 0;
+    if (bt <= 0 || maxHp <= 0) return 0;
+    energy = heal_energy(*(const float*)(def + 0x186), t, bt);
+    if (energy < 1) energy = 1;
+    if (!LEDGER_DRAW(repairer + 0xBC, (float)energy)) return 0;
+    ti = t >= 0.0f && t < 1e6f ? (int)t : 0;
+    if (ti <= 0) return 1;   /* the energy drawn and no HP, as TAESC v2026.8.6 does (RepairRateFix); stock draws nothing */
+    whole = (long long)maxHp * ti / bt;
+    rem = (long long)maxHp * ti % bt;
+    r = *(const unsigned short*)(repairer + 0xA8);
+    g = *(const unsigned short*)(target + 0xA8);
+    s_rulesDiag.heals++;
+    if (s_heal && r && r < s_healRows && r < HEAL_ROWS && g && g < s_healRows && g < HEAL_ROWS) {
+        HEALROW* row = &s_heal[r];
+        int k = row->target[0] == g ? 0 : row->target[1] == g ? 1 : !row->target[0] ? 0 : !row->target[1] ? 1 : 0;
+        long long sum;
+        if (row->target[k] != g) { row->target[k] = (unsigned short)g; row->acc[k] = 0; }
+        sum = (long long)row->acc[k] + rem;
+        if (sum >= bt) { sum -= bt; whole++; }
+        row->acc[k] = sum < bt ? (int)sum : 0;
+        s_rulesDiag.carried++;
+    } else {
+        if (rem > 0) whole++;
+        if (whole < 1) whole = 1;
+        s_rulesDiag.uncarried++;
+    }
+    if (whole <= 0) return 1;
+    UNIT_HIT(repairer, target, whole > 65535 ? 65535 : (int)whole, HIT_HEAL, 0);
+    return 1;
+}
+
+static int fix_mod_repair(void)
+{
+    static const unsigned char was[8] = { 0x51, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18 };   /* push ecx..edi; mov edi,[esp+0x18] */
+    unsigned char* tramp = fix_code(16);
+    unsigned char now[8];
+    unsigned int rel;
+    if (!s_heal) s_heal = (HEALROW*)SIM_ALLOC(s_heal, HEAL_ROWS * sizeof *s_heal);
+    if (!tramp || !s_heal) { lim_no_stub(); return FIX_TABLE; }
+    memcpy(tramp, was, sizeof was);
+    wk_jmp(tramp + sizeof was, 0xE9, HEAL_SITE + sizeof was);
+    s_healImage = (HEAL_FN)(void*)tramp;
+    rel = (unsigned int)(size_t)rule_heal - (HEAL_SITE + 5u);
+    memset(now, 0x90, sizeof now);
+    now[0] = 0xE9;
+    memcpy(now + 1, &rel, 4);
+    lim_add(HEAL_SITE, (int)sizeof was, was, now, "rules: proportional repair (0x41BD10)");
+    return FIX_TABLE;
+}
+
+/* THE SHARE GUARD (rule share_guard). The SHARE dialog's give is metered: at most SHARE_ALLOW structures in any
+   SHARE_WINDOW ticks; a block that would pass it is held whole and given SHARE_WINDOW ticks later. TADR v2026.8.6's
+   ShareGuard rule 1, as TAESC.dll runs it (its rule 2, refusing Escalation's `.take` chat command, has nothing to guard:
+   `.take` is eplayx.dll's, which never runs under Impure).
+
+   THE SITES. GiveSelectUnits 0x4933E0, the SHARE dialog's give (its one caller 0x493673, in the dialog's handler 0x4934B0;
+   SHARE.GUI is opened from the TAB menu of a network game only, 0x4964C8), calls GiveUnit 0x488570(unit, player, NULL)
+   once a selected unit at 0x493486, and frees the selection's list with 0x4B4F20 at 0x49349C, on every path, just before
+   it returns (DISASSEMBLED). share_give takes the first call: a structure (def +0x22F bmcode 0) is held, anything else is
+   given as stock gives it. share_finish takes the second: it frees the list and decides the block. GiveUnit's other
+   callers -- the capture order 0x4046C5 and the network 0x14's receiver 0x45577B -- are not metered.
+
+   THE HELD ROWS. One row a unit slot: the GameTime the unit is due at (0 none, SHARE_PENDING while its block is being
+   built), the slot's birth stamp (s_hitStamp, which every create of the slot raises: the stale-hit fix's), the type
+   +0xA6, the giver's record index (its +0x96, found among the ten) and the target's, each checked again at the give, so a
+   unit that died or was given meanwhile, or whose slot another unit took, is dropped. A unit with no stamp (its slot
+   past s_hitRows) and a give to the giver's own record are given as stock, never held. Only a give that took the unit
+   from the giver -- it is no longer alive, or pending death, after GiveUnit -- counts against the window. A unit held twice keeps the later block.
+   THE WINDOW. SHARE_WIN entries {GameTime, count} of what was given; full, the two oldest merge into one, kept at the
+   newer time, which can only hold a later block longer, never let one through early.
+
+   THE STEP. share_tick runs in the step, before the unit tick (the stub at 0x4954ED, after the recorder's capture), so a
+   held block is given at a GameTime, in slot order, through GiveUnit as the capture order gives in the unit tick: a local
+   target's unit is made by the engine's create 0x485F50 at 0x488700, a remote one's goes as the engine's 0x14.
+   On a level that plays a recording (tagpu_puppet_on) it writes nothing: the recording carries these rows and the gives'
+   creates. A giver whose record is not of type 1 or 2 gives nothing (GiveUnit's own sends assume a local giver).
+   BOUNDS: a slot is checked against SHARE_ROWS, the allocation, and s_shareRows, the level's count; a player record is
+   found from its pointer only when it is one of the ten (base main+0x1B63, stride 0x14B), and a held target index below 10. */
+SIM_FEATURE(mod_rule_share, SIM_PUPPET_OWNER, "rules-share");
+
+#define SHARE_ROWS HEAL_ROWS
+#define SHARE_WINDOW 900u          /* 30 s at 30 ticks a second */
+#define SHARE_ALLOW 10u
+#define SHARE_WIN 64u
+#define SHARE_PENDING 0xFFFFFFFFu
+#define GIVE_UNIT ((void (__stdcall*)(char* unit, char* player, void* msg))0x00488570)
+#define LIST_FREE ((void (__cdecl*)(void* list))0x004B4F20)
+#define CHAT_LINE ((void (__stdcall*)(const char* text, int flags, int unit, int row))0x00463CA0)
+#define PLAYER_BASE 0x1B63u
+#define PLAYER_STRIDE 0x14Bu
+
+typedef struct SHAREROW {
+    unsigned int   due;
+    unsigned int   birth;          /* s_hitStamp[slot] when held */
+    unsigned short type;
+    unsigned char  owner, target;
+} SHAREROW;
+/* LIFETIME: allocated once at install for the build's most slots, never freed */
+static SHAREROW* s_share;
+static unsigned s_shareRows, s_shareHeld, s_sharePending;
+SIM_HEAP(s_share, SIM_STATE, SIM_ID_UNIT_SLOT, sizeof(SHAREROW), s_shareRows, NULL);
+SIM_VAR(s_shareRows, SIM_STATE);
+SIM_VAR(s_shareHeld, SIM_STATE);
+SIM_VAR(s_sharePending, SIM_STATE);
+static struct { unsigned int tick, count; } s_shareWin[SHARE_WIN];
+static unsigned s_shareWinN;
+SIM_VAR(s_shareWin, SIM_STATE);
+SIM_VAR(s_shareWinN, SIM_STATE);
+
+static void share_level(unsigned int n)
+{
+    if (s_share) memset(s_share, 0, SHARE_ROWS * sizeof *s_share);
+    s_shareRows = n < SHARE_ROWS ? n : SHARE_ROWS;
+    s_shareHeld = s_sharePending = s_shareWinN = 0;
+}
+
+static char* share_main(void) { return *(char* const*)0x00511DE8; }
+static unsigned int share_now(void) { return *(const unsigned int*)(share_main() + 0x38A47); }
+
+/* the record index of a player pointer, or -1 when it is not one of the ten */
+static int share_player(const char* player)
+{
+    size_t off;
+    if (!player || player < share_main() + PLAYER_BASE) return -1;
+    off = (size_t)(player - (share_main() + PLAYER_BASE));
+    if (off % PLAYER_STRIDE || off / PLAYER_STRIDE >= 10) return -1;
+    return (int)(off / PLAYER_STRIDE);
+}
+
+static char* share_record(unsigned k) { return share_main() + PLAYER_BASE + k * PLAYER_STRIDE; }
+
+static unsigned share_slot(const char* unit)
+{
+    const char* begin = *(char* const*)(share_main() + 0x14357);
+    size_t off;
+    if (!begin || unit < begin) return 0;
+    off = (size_t)(unit - begin);
+    if (off % DMG_UNIT_STRIDE) return 0;
+    off /= DMG_UNIT_STRIDE;
+    return off < s_shareRows && off < SHARE_ROWS ? (unsigned)off : 0;
+}
+
+static void share_window_prune(unsigned int now)
+{
+    unsigned i, k = 0;
+    for (i = 0; i < s_shareWinN; i++)
+        if (now - s_shareWin[i].tick < SHARE_WINDOW && s_shareWin[i].tick <= now) s_shareWin[k++] = s_shareWin[i];
+    s_shareWinN = k;
+}
+
+static void share_window_add(unsigned int now, unsigned int count)
+{
+    if (!count) return;
+    if (s_shareWinN == SHARE_WIN) {
+        s_shareWin[1].count += s_shareWin[0].count;
+        memmove(&s_shareWin[0], &s_shareWin[1], (SHARE_WIN - 1) * sizeof s_shareWin[0]);
+        s_shareWinN--;
+    }
+    s_shareWin[s_shareWinN].tick = now;
+    s_shareWin[s_shareWinN].count = count;
+    s_shareWinN++;
+}
+
+/* give one held row's unit now, when it is still the unit that was held: 1 if given */
+static int share_release(unsigned slot)
+{
+    SHAREROW* row = &s_share[slot];
+    char* unit = *(char* const*)(share_main() + 0x14357) + (size_t)slot * DMG_UNIT_STRIDE;
+    unsigned int st = *(const unsigned int*)(unit + 0x110);
+    char* giver;
+    int given = 0;
+    if (row->target < 10 && row->owner < 10 &&
+        *(const unsigned short*)(unit + 0xA6) == row->type && share_player(*(char* const*)(unit + 0x96)) == row->owner &&
+        s_hitStamp && slot < s_hitRows && s_hitStamp[slot] == row->birth &&
+        (st & 0x10000000u) && !(st & 0x4000u) && *(const int*)share_record(row->target)) {
+        giver = share_record(row->owner);
+        if (giver[0x73] == 1 || giver[0x73] == 2) {
+            GIVE_UNIT(unit, share_record(row->target), NULL);
+            st = *(const unsigned int*)(unit + 0x110);
+            given = !(st & 0x10000000u) || (st & 0x4000u);
+        }
+    }
+    row->due = 0;
+    s_shareHeld--;
+    return given;
+}
+
+static void __stdcall share_give(char* unit, char* player, void* msg)
+{
+    const char* def;
+    unsigned slot;
+    int k, g;
+    if (!s_rules.share_guard || !s_share || tagpu_puppet_on()) { GIVE_UNIT(unit, player, msg); return; }
+    def = *(const char* const*)(unit + 0x92);
+    slot = share_slot(unit);
+    k = share_player(player);
+    g = share_player(*(char* const*)(unit + 0x96));
+    if (!def || def[0x22F] != 0 || !slot || k < 0 || g < 0 || k == g || !s_hitStamp || slot >= s_hitRows) {
+        GIVE_UNIT(unit, player, msg);
+        return;
+    }
+    if (s_share[slot].due == SHARE_PENDING) return;
+    if (!s_share[slot].due) s_shareHeld++;
+    s_share[slot].due = SHARE_PENDING;
+    s_share[slot].birth = s_hitStamp[slot];
+    s_share[slot].type = *(const unsigned short*)(unit + 0xA6);
+    s_share[slot].owner = (unsigned char)g;
+    s_share[slot].target = (unsigned char)k;
+    s_sharePending++;
+}
+
+static void __cdecl share_finish(void* list)
+{
+    unsigned int now, sum = 0, given = 0, n = s_sharePending, i;
+    LIST_FREE(list);
+    if (!n || !s_share) return;
+    s_sharePending = 0;
+    now = share_now();
+    share_window_prune(now);
+    for (i = 0; i < s_shareWinN; i++) sum += s_shareWin[i].count;
+    if (sum + n <= SHARE_ALLOW) {
+        for (i = 1; i < s_shareRows && i < SHARE_ROWS; i++)
+            if (s_share[i].due == SHARE_PENDING) given += (unsigned)share_release(i);
+        share_window_add(now, given);
+        s_shareDiag.now += given;
+    } else {
+        char line[96];
+        for (i = 1; i < s_shareRows && i < SHARE_ROWS; i++)
+            if (s_share[i].due == SHARE_PENDING) s_share[i].due = now + SHARE_WINDOW;
+        _snprintf(line, sizeof line, "Sharing %u structures - transfer will complete in %u seconds.", n, SHARE_WINDOW / 30u);
+        line[sizeof line - 1] = 0;
+        CHAT_LINE(line, 1, 0, 10);
+        s_shareDiag.held += n;
+    }
+}
+
+static void __cdecl share_tick(void)
+{
+    unsigned int now, given = 0, i;
+    if (!s_shareHeld || !s_share || tagpu_puppet_on()) return;
+    now = share_now();
+    share_window_prune(now);
+    for (i = 1; i < s_shareRows && i < SHARE_ROWS && s_shareHeld; i++)
+        if (s_share[i].due && s_share[i].due != SHARE_PENDING && s_share[i].due <= now)
+            given += (unsigned)share_release(i);
+    share_window_add(now, given);
+    s_shareDiag.late += given;
+}
+
+static int fix_mod_share(void)
+{
+    static const unsigned char give[5] = { 0xE8, 0xE5, 0x50, 0xFF, 0xFF };   /* call 0x488570 */
+    static const unsigned char done[5] = { 0xE8, 0x7F, 0x1A, 0x02, 0x00 };   /* call 0x4B4F20 */
+    if (!s_share) s_share = (SHAREROW*)SIM_ALLOC(s_share, SHARE_ROWS * sizeof *s_share);
+    if (!s_share) { lim_no_stub(); return FIX_TABLE; }
+    lim_branch(0x00493486, sizeof give, give, 0xE8, (unsigned int)(size_t)share_give,
+               "rules: the share guard takes the SHARE dialog's give (0x493486)");
+    lim_branch(0x0049349C, sizeof done, done, 0xE8, (unsigned int)(size_t)share_finish,
+               "rules: the share guard decides the block where the dialog's give frees its list (0x49349C)");
+    return FIX_TABLE;
+}
+
+/* AIR WRECKS FALL (rule air_wrecks_fall). The corpse helper 0x486360(unit, level, smoke), stdcall `ret 0xC`, the unit
+   destructor's one call (0x486D6F), spawns a wreck on one of two paths (DISASSEMBLED): over water (the ground under the
+   unit, 0x485070 of its +0x6A, at or below the sea byte main+0x1427F) through the call at 0x4863F9, which then gives the
+   record a sinking velocity (0x486416); over land through the call at 0x486434, which gives it none. The spawn 0x423C50
+   (stdcall, five arguments, `ret 0x14`, the record in eax) puts the record on the active list but never writes its
+   velocity +0x14/+0x18/+0x1C; the feature tick 0x424050 moves a 3DO record (def +0xFE bit 0 clear) by that velocity under
+   gravity and moves a record whose velocity is all zero to the settled list, never ticked again (0x424214..0x42422A,
+   0x4242B8). So a wreck made in the air over land hangs where it was made. Stock content makes none (MEASURED 2026-11-14):
+   a crashing aircraft dies on the ground, and a transport's cargo, a scout with a corpse self-destructed at height 247 and
+   a flying unit with ARMPW's death script made no land-path wreck at all; ground wrecks sit at or below the ground. The
+   case is a mod's own aircraft that leaves a corpse in the air, which TADR's rule was written for.
+
+   The rule takes the land path's call (wreck_land, at 0x486434): after the spawn, the wreck of a unit that can fly (its
+   type's +0x241 bit 0x800, canfly), a 3DO wreck whose velocity is all zero and whose position +0x0C is above the ground
+   under it by both of the engine's measures -- 0x485070 of its own +0x08, as TADR tests (above the sea byte too), and
+   0x485140, the tick's own ground test -- gets a velocity of -1 in y, so the tick keeps it and its gravity brings it down
+   to 0x485140's ground. Not a ground unit's: its altitude is the mean of its footprint's corners (0x48A763..0x48A797), a
+   hovercraft's with a wave on it, so it can stand above 0x485070's height and below 0x485140's, and a fall there would be
+   the tick snapping it up (0x424262). TADR tests the height alone. The pos argument is the dying unit's +0x6A (0x486431:
+   ebp = unit+0x6A), on a stack record in a playing that carries the unit's type +0x92 as the helper reads it (0x486368). TADR's AirCorpseFall (its dev branch, in no Escalation release), as a call-site redirect
+   on the land path alone where TADR detours 0x486439, the join of all three paths.
+   BOUNDS: the record is the spawn's, NULL tested; its def index +0x2C is checked against NumFeatureDefs main+0x14253,
+   which the engine writes only after the def exists (engine/map.md), before def +0xFE is read.
+   PUPPETS: the replay makes a recording's corpses by calling 0x486360, so this runs there too, by the recorded rules,
+   and gives the record the velocity the recording machine gave it. */
+SIM_FEATURE(mod_rule_wreck, SIM_PUPPET_RUNS, "rules-wreck");
+
+#define WRECK_SPAWN ((char* (__stdcall*)(void* cell, int def, void* pos, void* turn, int owner))0x00423C50)
+#define GROUND_AT ((int (__stdcall*)(const void* pos))0x00485070)
+#define GROUND_CELL ((int (__stdcall*)(const void* pos))0x00485140)   /* the feature tick's ground, ret 4 */
+
+static struct { unsigned int kicked, landed; } s_wreckDiag;   /* wrecks given a fall; land-path spawns seen */
+SIM_VAR(s_wreckDiag, SIM_PRIVATE);
+
+static char* __stdcall wreck_land(void* cell, int def, void* pos, void* turn, int owner)
+{
+    char* w = WRECK_SPAWN(cell, def, pos, turn, owner);
+    const char *ta, *udef;
+    unsigned int k;
+    int h, sea;
+    s_wreckDiag.landed++;
+    if (!s_rules.air_wrecks_fall || !w) return w;
+    udef = *(const char* const*)((const char*)pos - 0x6A + 0x92);
+    if (!udef || !(*(const unsigned int*)(udef + 0x241) & 0x800u)) return w;
+    if (*(const int*)(w + 0x14) || *(const int*)(w + 0x18) || *(const int*)(w + 0x1C)) return w;
+    ta = *(const char* const*)0x00511DE8;
+    k = *(const unsigned short*)(w + 0x2C);
+    if (!*(char* const*)(ta + 0x1426F) || (int)k >= *(const int*)(ta + 0x14253)) return w;
+    if (*(*(const unsigned char* const*)(ta + 0x1426F) + (size_t)k * 0x100u + 0xFE) & 1) return w;
+    h = GROUND_AT(w + 0x08);
+    sea = *(const unsigned char*)(ta + 0x1427F);
+    if (h < 0 || h <= sea || *(const int*)(w + 0x0C) <= h * 65536) return w;
+    h = GROUND_CELL(w + 0x08);
+    if (*(const int*)(w + 0x0C) <= h * 65536) return w;
+    *(int*)(w + 0x18) = -1;
+    s_wreckDiag.kicked++;
+    return w;
+}
+
+static int fix_mod_wreck(void)
+{
+    static const unsigned char spawn[5] = { 0xE8, 0x17, 0xD8, 0xF9, 0xFF };   /* call 0x423C50 */
+    lim_branch(0x00486434, sizeof spawn, spawn, 0xE8, (unsigned int)(size_t)wreck_land,
+               "rules: air wrecks fall, the corpse helper's land spawn (0x486434)");
+    return FIX_TABLE;
+}
+
 SIM_FEATURE(particle_walk, SIM_PUPPET_INDEPENDENT, "battle");
 
 /* THE PARTICLE LAYERS' TICK IN ONE PASS [DISASSEMBLED]. The walker 0x471EB0 (cdecl, no argument,
@@ -10747,6 +11195,9 @@ static void patch_engine_defects(void)
     int maps = fix_map_terrain();
     int mmpic = fix_map_picture();
     int unp  = fix_load_unpaused();
+    int heal = fix_mod_repair();
+    int share = fix_mod_share();
+    int wreck = fix_mod_wreck();
     int pwalk = fix_particle_walk();
     int pools = fix_effect_pools();
     int debris = fix_debris_emission();
@@ -10883,6 +11334,16 @@ static void patch_engine_defects(void)
               "enginefix: a level starts unpaused outside a network game, the pause bit "
               "main+0x38A51 cleared before its first tick (0x49842A) %s",
               fix_state(unp));
+    b[sizeof b - 1] = 0;
+    plog(b);
+
+    _snprintf(b, sizeof b,
+              "enginefix: the mod's rules, each by the level's latch: proportional repair (0x41BD10) %s; "
+              "the share guard (0x493486 0x49349C; given in the step at 0x4954ED) %s; air wrecks fall (0x486434) %s. "
+              "Heals counted at 0x%08X (carried, uncarried after it); structures shared at 0x%08X (held, given late after it); "
+              "wrecks given a fall at 0x%08X (land spawns after it)",
+              fix_state(heal), fix_state(share), fix_state(wreck), (unsigned int)(size_t)&s_rulesDiag.heals,
+              (unsigned int)(size_t)&s_shareDiag.now, (unsigned int)(size_t)&s_wreckDiag.kicked);
     b[sizeof b - 1] = 0;
     plog(b);
 

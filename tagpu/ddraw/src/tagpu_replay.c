@@ -6341,8 +6341,8 @@ static int book_stamp(const Lv* L, char* u, const unsigned char* ib, uint16_t lo
    the unit; the water state is the create's (ev_create) and, for a unit with a mover, each
    image's (unit_put), since a puppet never runs 0x43DB50. The recording machine makes a
    unit where its own code does: in the unit tick, or after the players phase, as the scenario
-   applier does at 0x4969D2, after the in-play draw, and as the SHARE dialog's give does in a stock
-   skirmish (its handler 0x4934B0 -> 0x4933E0 -> GiveUnit 0x488570, whose local create is the
+   applier does at 0x4969D2, after the in-play draw, and as the SHARE dialog's give does in a network
+   game, the only one whose TAB menu opens it (its handler 0x4934B0 -> 0x4933E0 -> GiveUnit 0x488570, whose local create is the
    call of 0x485F50 at 0x488700, from the GUI dispatch 0x4A9FD0 in IdleTick, between two steps;
    DISASSEMBLED). The
    recorder takes every create at the create's own exit, whoever called it, so each such unit is

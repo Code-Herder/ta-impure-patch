@@ -252,8 +252,10 @@ vocabulary matches the script exactly.
   plaintext (confirming it ships `TotalA.exe`, `zdraw.dll`, `zplayx.dll`, `zmusi.dll`, `TAZ31.gp3`,
   `TAZero.ini`, `SERVER.EXE`) but whose bodies sit in a proprietary LZMA container with no standard
   `LZMA_alone`, CAB, OLE/MSI or ZIP header. Its only extractable 7z stream is `vcredist_x86.exe`.
-- **Authorship beyond Vohvelieläin** ("and others") is unconfirmed; the FBI copyright line is the
-  only attribution I verified.
+- **Authorship beyond Vohvelieläin**: the mod's site and forum name N72 (build pictures, technical
+  work, the website, until 2013) and TaShadan (maps, 2013–2016): [who makes each
+  mod](compat/mod-credits.md). The FBI copyright line is still the only attribution inside the
+  mod's own files.
 - No downloaded binary was executed at any point; all analysis was static.
 
 ## Sources
