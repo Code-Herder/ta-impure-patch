@@ -8,10 +8,10 @@ const LAY = await fetch(ART + 'mods/layout.json').then(r => { if (!r.ok) throw n
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 /* tagpu_modslay.h's enums */
-const BADGE = { NONE: 0, ACTIVE: 1, UPDATE: 2, GREY: 3, CONFLICT: 4 };
+const BADGE = { NONE: 0, UPDATE: 1, GREY: 2, CONFLICT: 3 };
 /* ACTIVATE: a mod's button on Manage that starts the game on it */
-const ACT = { NONE: 0, RADIO: 1, RADIO_ON: 2, INSTALL: 3, UPDATE: 4, BUSY: 5, CHECK: 6, CHECK_ON: 7, ACTIVATE: 8 };
-const BADGE_PART = ['', 'badge_active', 'badge_update', 'badge_grey', 'badge_conflict'];
+const ACT = { NONE: 0, INSTALL: 1, UPDATE: 2, BUSY: 3, CHECK: 4, CHECK_ON: 5, ACTIVATE: 6 };
+const BADGE_PART = ['', 'badge_update', 'badge_grey', 'badge_conflict'];
 const TAB = ['Manage', 'Explore', 'Updates'];
 
 /* ---- the fixture ---- */
@@ -37,7 +37,7 @@ const MANAGE = {
         row('TA Twilight', 'Needs the managed patch', BADGE.CONFLICT, 'Conflict', ACT.NONE),
         row('Escalation', 'Not installed', BADGE.GREY, 'Absent', ACT.NONE)],
   title: 'Total Mayhem', meta: 'By its authors, version 8.1', summary: SHORT,
-  note: 'Confirm restarts the game with this mod.',
+  note: 'Activate restarts the game with this mod.',
   opt: [opt('Resource snapping radius', '3'), opt('Quick Build', 'On'), opt('Mega map wheel', 'Wheel')],
 };
 const MUTATORS = {
@@ -57,8 +57,7 @@ const EXPLORE = {
   row: [row('ProTA', 'Version 4.6, 180 MB', BADGE.NONE, '', ACT.INSTALL),
         row('TA Zero', 'Downloading, 64 of 210 MB', BADGE.NONE, '', ACT.BUSY, 305),
         row('TA Twilight', 'Version 2.1, 340 MB', BADGE.GREY, 'Failed', ACT.INSTALL),
-        row('Escalation', 'Unpacking', BADGE.NONE, '', ACT.BUSY, -1),
-        row('Total Mayhem', 'Installed', BADGE.ACTIVE, 'Installed', ACT.NONE)],
+        row('Escalation', 'Unpacking', BADGE.NONE, '', ACT.BUSY, -1)],
   title: 'TA Twilight', meta: 'By its authors, version 2.1', summary: 'A new side and a long campaign for it, built on the original game.',
   note: 'The download stopped: the file did not match its hash. Nothing was changed; press Install to try again.',
 };
@@ -74,7 +73,7 @@ const EMPTY = { tab: 1, updates: 0, selected: -1, row: [], empty: 'No mods to sh
 const SCROLLS = {
   tab: 0, updates: 0, selected: 0,
   row: [row('Total Mayhem', 'Version 8.1', BADGE.NONE, '', ACT.NONE)],
-  title: 'Total Mayhem', meta: 'By its authors', summary: LONG, note: 'Confirm restarts the game with this mod.',
+  title: 'Total Mayhem', meta: 'By its authors', summary: LONG, note: 'Activate restarts the game with this mod.',
   opt: [opt('Resource snapping radius', '3'), opt('Quick Build', 'Off', { locked: 1, reason: 'This mod does not allow it.' })],
 };
 /* ---- the showcase look: a mod's own pictures, its authors, its website and its text, for the mods that have one ----
@@ -108,7 +107,7 @@ const W = (n, broken) => Array.from({ length: n }, (_, i) => broken && i % 2 && 
 /* tagpu_modslay.c `fullest`: every array full, every text as long as its array holds, a word that cannot break or the most lines */
 const fullest = (broken, locked) => ({
   tab: 2, updates: 999, selected: 0, update_all: 1,
-  row: Array.from({ length: 16 }, (_, i) => row(W(47, broken), W(47, broken), 1 + i % 4, W(23, broken), 1 + i % 5, 500)),
+  row: Array.from({ length: 16 }, (_, i) => row(W(47, broken), W(47, broken), 1 + i % 3, W(23, broken), 1 + i % 6, 500)),
   /* every row a mutator with the mods' line at its longest, or all locked every row a mod with the mutators' */
   nmods: locked ? 16 : 0, empty: W(119, broken), mutempty: W(119, broken),
   title: W(47, broken), meta: W(119, broken), summary: W(399, broken), note: W(199, broken),
@@ -135,7 +134,8 @@ const STATES = {
    hosted mods are real entries, the mutators are made up to show their rows. An install only pretends: it downloads nothing. */
 /* The game folder is listed as what it holds, never as a folder: the original game as "Total Annihilation", a mod the
    catalog knows as that mod (its showcase and its options), anything else as "Unknown mod", its row and its pane's title marked
-   BASE so the player sees which entry is the game folder. The header's switch picks which. */
+   BASE so the player sees which entry is the game folder; a showcase takes the title's place and carries no mark. The header's
+   switch picks which. */
 const FOLDER = 'folder', BASE = ' (Base Game Folder)';
 function folderAs(kind) {
   if (kind === 'mayhem') { const e = CATALOG.mods.find(m => m.id === 'mayhem'), v = '11.2.0';
@@ -368,8 +368,6 @@ const text2 = (a, b, ca, cb) => `<div class="t">${a ? `<div class="${ca}">${esc(
 function action(r, i, p) {
   const key = `act:${i}`;
   switch (r.act) {
-    case ACT.RADIO: case ACT.RADIO_ON:
-      return `<i class="radio" data-key="${key}" data-part="${r.act === ACT.RADIO_ON || key === p.held ? 'radio_on' : 'radio_off'}"></i>`;
     case ACT.CHECK: case ACT.CHECK_ON:
       return `<i class="radio" data-key="${key}" data-part="${r.act === ACT.CHECK_ON || key === p.held ? 'check_on' : 'check_off'}"></i>`;
     case ACT.INSTALL: return button('ab', key, 'Install', p);

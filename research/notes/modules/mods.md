@@ -172,7 +172,7 @@ The large-address bit has to be in the exe's header before the system loads the 
 
 **`bit-off`** is for an entry that fails its row until it is fixed: Activate puts the `.pre-4gb` copy back when that copy is this exe, byte for byte what was there, and otherwise clears the bit in place. The running file goes to `TotalA.exe.4gb-old`, removed at a later start. No entry is marked so today.
 
-**A reverted exe.** A file check that restores the old exe leaves `mod=` naming a mod without its bit. Opening the screen compares them, and "Restart to apply" is offered with nothing else to apply. Until then the game runs on the 2 GB it has, and such a mod runs out of memory loading a level. `TotalA.exe.pre-4gb` is replaced by the file that was reverted to.
+**A reverted exe.** A file check that restores the old exe leaves `mod=` naming a mod without its bit. Opening the screen compares them, and the running mod's own row offers Activate (`activate_act`, `s_exeStale`), which settles it. Until then the game runs on the 2 GB it has, and such a mod runs out of memory loading a level. `TotalA.exe.pre-4gb` is replaced by the file that was reverted to.
 
 ## Download and install
 
@@ -266,7 +266,7 @@ after a crash, so it may still make one.
 **The boxes.** Before opening the button asks whether the exe is one the pack knows (`tagpu_modload_exe_known`), and then whether the layer can draw: the Vulkan renderer, the wiki's art loaded with the screen's layout in it. Either failing gets the engine's OK box, `0x4ABD90`
 ([the UI map](../engine/ui.html)), and the menu goes on after it. The art still loading is no failure: the screen opens and draws with its first frame after.
 
-**The art.** `art/mods/layout.json` lies beside the wiki's, packed in `WIKIPAK` as `mods/layout.json`. Thirteen parts are not painted: `tools/mods/genparts.py` derives the check, radio, progress, tab and badge parts from the kit, and appends them to `art/wiki/kit/`. `fit.py --set wiki`
+**The art.** `art/mods/layout.json` lies beside the wiki's, packed in `WIKIPAK` as `mods/layout.json`. Ten parts are not painted: `tools/mods/genparts.py` derives the check, progress, tab and badge parts from the kit, and appends them to `art/wiki/kit/`. `fit.py --set wiki`
 runs it after fitting. A painted part of the same name replaces one with no code change. It also makes the showcase's pictures parts, from a mod's own art filed under `art/mods/` by its id (`logos/`, `banners/`, `backdrops/`, `pages/`, `bars/`): a logo, a banner, a page and a bar as filed, a backdrop darkened from its left, where the head's logo and text lie over it.
 
 
@@ -323,7 +323,7 @@ The mount list itself is not compared with the drop-in folder's, because it diff
 - One install at a time, with no way to stop one but ending the game. A queue runs on with the screen shut, starting its next install only in the shell, and is lost at an exit with no word.
 - The `(void*)-1` test covers the HUD's pass and the staging buffers. The other passes' `vkMapMemory` still trust the success, and a process can vanish with no ErrorLog on llvmpipe around the restorer's self-test, on a build without the screen too.
 - The screen has run on Wine only, windowed, on an NVIDIA device and on llvmpipe. Steam loses track of a game Activate restarts, as the plan accepts.
-- The thirteen generated parts stand until the owner paints them.
+- The ten generated parts stand until the owner paints them.
 - No real mutator exists, so everything about them has run on test mutators the harness builds.
 - **A map pack with more than maps counts.** Only `maps\` is left out, so a `.ufo` that also ships its own features, sections, textures or models stops Start against anyone without it, even when nobody plays that map. Retail's own map archives hold nothing else that counts. No community pack has been measured. Whether their additions should count is the owner's decision: features are simulation data, so leaving them out is not obviously right.
 - Other retail editions have not been compared. `install\` and `installres\` count, as an unknown type does, so an edition that differs there stops Start.

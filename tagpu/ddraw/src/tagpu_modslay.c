@@ -16,9 +16,9 @@
 
 /* the kit's parts the rules draw, by name; the load refuses a kit without one */
 enum { P_WINDOW, P_CLOSE, P_CLOSE_DOWN, P_ICON_CLOSE, P_PANEL, P_ROW, P_ROW_SEL, P_BUTTON, P_BUTTON_DOWN, P_TAB, P_TAB_SEL, P_TAB_DOWN, P_CHECK_OFF, P_CHECK_ON,
-       P_RADIO_OFF, P_RADIO_ON, P_TRACK, P_FILL, P_BADGE_ACTIVE, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT, P_DOT, P_N };
+       P_TRACK, P_FILL, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT, P_DOT, P_N };
 static const char* const PART[P_N] = { "window", "close", "close_down", "i_close", "panel", "row", "row_selected", "button", "button_down", "tab", "tab_selected",
-    "tab_down", "check_off", "check_on", "radio_off", "radio_on", "progress_track", "progress_fill", "badge_active",
+    "tab_down", "check_off", "check_on", "progress_track", "progress_fill",
     "badge_update", "badge_grey", "badge_conflict", "i_dot" };
 
 /* layout.json `roles`, the text of each element */
@@ -178,7 +178,7 @@ static double text2(C* c, int r1, const char* s1, int r2, const char* s2, double
 
 /* ---- the list (#list): a row is the name over its detail, the badge and the action's box -------- */
 
-static const int BADGE_PART[] = { -1, P_BADGE_ACTIVE, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT };
+static const int BADGE_PART[] = { -1, P_BADGE_UPDATE, P_BADGE_GREY, P_BADGE_CONFLICT };
 
 static double badge_w(C* c, const MODSROW* r)
 {
@@ -190,7 +190,7 @@ static double act_h(const C* c, const MODSROW* r)
 {
     const MG* g = &c->l->g;
     switch (r->act) {
-    case MODS_ACT_RADIO: case MODS_ACT_RADIO_ON: case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: return U(c, g->radio);
+    case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: return U(c, g->radio);
     case MODS_ACT_INSTALL: case MODS_ACT_UPDATE: case MODS_ACT_ACTIVATE: return U(c, g->act.h);
     case MODS_ACT_BUSY: return r->progress >= 0 ? U(c, g->prog_h) : 0;
     default: return 0;
@@ -198,7 +198,7 @@ static double act_h(const C* c, const MODSROW* r)
 }
 
 /* The action at the right of its box, which ends at x1, and centred in the row's inner height `ih` from
-   `top`: every row's badge stands in one column whichever action it has. A held radio shows on, the kit
+   `top`: every row's badge stands in one column whichever action it has. A held check shows on, the kit
    having no pressed face for it. */
 static void action(C* c, const MODSROW* r, int i, double x1, double top, double ih, const UIR* clip)
 {
@@ -207,13 +207,6 @@ static void action(C* c, const MODSROW* r, int i, double x1, double top, double 
     char key[MODS_KEY];
     snprintf(key, sizeof key, "act:%d", i);
     switch (r->act) {
-    case MODS_ACT_RADIO: case MODS_ACT_RADIO_ON: {
-        const double d = U(c, g->radio);
-        const UIR b = ui_rect(x1 - d, y, d, d);
-        art(c, part(c, r->act == MODS_ACT_RADIO_ON || held(c, key) ? P_RADIO_ON : P_RADIO_OFF), b, clip);
-        ui_hot(&c->u, b, clip, key);
-        break;
-    }
     case MODS_ACT_CHECK: case MODS_ACT_CHECK_ON: {
         const double d = U(c, g->radio);
         const UIR b = ui_rect(x1 - d, y, d, d);

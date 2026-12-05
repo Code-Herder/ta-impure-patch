@@ -375,16 +375,20 @@ static void mutator_rows_of(int base)
     for (m = 0; m < s_nmod; m++) if (s_mod[m].has_mut && s_mod[m].base == base) mutator_row(m);
 }
 
-/* Whether the mutator is one this start mounted (tagpu_modload_mutators: "name version, name version"). */
+/* Whether the mutator is one this start mounted (tagpu_modload_mutators: "name version, name version"). The whole item is compared,
+   "name installed": a name alone would take "Foo" for mounted beside "Foo Bar 1.0". `installed` is what this start mounted, since an
+   update installed during the session waits in mods\<id>.new with `installed` as it was. */
 static int mounted_now(int m)
 {
     const char* list = tagpu_modload_mutators();
-    const char* name = s_mod[m].about.name;
-    const size_t n = strlen(name);
+    char item[sizeof s_mod[0].about.name + sizeof s_mod[0].installed + 1];
     const char* p = list;
-    if (!list || !n) return 0;
-    while ((p = strstr(p, name)) != NULL) {
-        if ((p == list || (p - list >= 2 && p[-2] == ',' && p[-1] == ' ')) && p[n] == ' ') return 1;
+    size_t n;
+    if (!list || !s_mod[m].about.name[0] || !s_mod[m].installed[0]) return 0;
+    n = (size_t)snprintf(item, sizeof item, "%s %s", s_mod[m].about.name, s_mod[m].installed);
+    if (n >= sizeof item) return 0;
+    while ((p = strstr(p, item)) != NULL) {
+        if ((p == list || (p - list >= 2 && p[-2] == ',' && p[-1] == ' ')) && (p[n] == 0 || (p[n] == ',' && p[n + 1] == ' '))) return 1;
         p += n;
     }
     return 0;

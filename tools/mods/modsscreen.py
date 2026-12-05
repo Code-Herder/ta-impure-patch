@@ -172,7 +172,9 @@ class Game:
 
 
 FOLDER_ROW = "Total Annihilation (Base Game Folder)"     # the game folder's entry, when it holds the original game
-ACT_NONE, ACT_ACTIVATE = 0, 8                             # MODS_ACT_NONE, MODS_ACT_ACTIVATE (tagpu_modslay.h)
+# tagpu_modslay.h's enums, as the state dump writes them
+ACT_NONE, ACT_INSTALL, ACT_UPDATE, ACT_BUSY, ACT_CHECK, ACT_CHECK_ON, ACT_ACTIVATE = range(7)
+BADGE_NONE, BADGE_UPDATE, BADGE_GREY, BADGE_CONFLICT = range(4)
 
 
 def row_of(s, name):
@@ -292,7 +294,7 @@ def flow(display):
     g.click("tab:1")
     s = g.settled(lambda s: s["tab"] == 1)
     g.click(f"act:{row_of(s, 'Total Mayhem')}")
-    s = g.settled(lambda s: row_of(s, "Total Mayhem") < 0 or s["rows"][row_of(s, "Total Mayhem")]["act"] == 5, 30)
+    s = g.settled(lambda s: row_of(s, "Total Mayhem") < 0 or s["rows"][row_of(s, "Total Mayhem")]["act"] == ACT_BUSY, 30)
     g.shot("explore-installing")
     s = g.settled(lambda s: row_of(s, "Total Mayhem") < 0 or s["note"], 240)
     report(row_of(s, "Total Mayhem") < 0 and "mayhem" in got, f"Install fetched and finished: {got}, note {s['note']!r}")
@@ -570,7 +572,7 @@ def mutators(display):
     report(next(r for r in s["rows"] if r["name"] == "Tall commander")["detail"] == "For ProTA", "each says which base it is for")
     for name in ("Tall commander", "Other commander", "Stale commander"):
         g.click(f"act:{row_of(g.settled(), name)}")
-        g.settled(lambda s: name not in [r["name"] for r in s["rows"]] or next(r for r in s["rows"] if r["name"] == name)["act"] == 3, 60)
+        g.settled(lambda s: name not in [r["name"] for r in s["rows"]] or next(r for r in s["rows"] if r["name"] == name)["act"] == ACT_INSTALL, 60)
     end = time.time() + 120
     while time.time() < end and any(r["name"] in ("Tall commander", "Other commander", "Stale commander") for r in g.settled()["rows"]):
         time.sleep(0.5)
@@ -585,7 +587,7 @@ def mutators(display):
     names = [r["name"] for r in s["rows"]]
     report(names.index("ProTA") < names.index("Tall commander"), f"Manage lists them under the base: {names}")
     r = next(r for r in s["rows"] if r["name"] == "Stale commander")
-    report(r["badge"] == 3 and r["act"] == 0, f"the stale one is greyed, with no control: {r}")
+    report(r["badge"] == BADGE_GREY and r["act"] == ACT_NONE, f"the stale one is greyed, with no control: {r}")
     report(f"act:{row_of(s, 'Stale commander')}" not in [h["key"] for h in s["hits"]], "and no hit")
     g.click(f"row:{row_of(s, 'Stale commander')}")
     s = g.settled(lambda s: "differs" in s["note"], 15)
@@ -593,10 +595,10 @@ def mutators(display):
     g.shot("mut-stale")
 
     g.click(f"act:{row_of(s, 'Tall commander')}")
-    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == 7)
+    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == ACT_CHECK_ON)
     report(True, "the one that fits takes its check")
     r = next(r for r in s["rows"] if r["name"] == "Other commander")
-    report(r["badge"] == 4 and r["act"] == 0, f"the other of one file is greyed as a conflict: {r}")
+    report(r["badge"] == BADGE_CONFLICT and r["act"] == ACT_NONE, f"the other of one file is greyed as a conflict: {r}")
     g.click(f"row:{row_of(s, 'Other commander')}")
     s = g.settled(lambda s: "Only one" in s["note"], 15)
     report("armcom.3do" in s["note"] and "Tall commander" in s["note"], f"its pane names the file and the other: {s['note']!r}")
@@ -640,9 +642,9 @@ def mutators(display):
     tacli("ui", instance(), "click", "MODS")
     s = g.settled(lambda s: s["open"] and s["drawn"] and all(r["detail"] != "Checking its files" for r in s["rows"]), 60)
     g.click(f"act:{row_of(s, 'Tall commander')}")
-    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == 6)
+    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall commander")["act"] == ACT_CHECK)
     r = next(r for r in s["rows"] if r["name"] == "Other commander")
-    report(r["badge"] == 0 and r["act"] == 6, f"with the other off, the conflict goes: {r}")
+    report(r["badge"] == BADGE_NONE and r["act"] == ACT_CHECK, f"with the other off, the conflict goes: {r}")
     g.click("tab:1")
     s = g.settled(lambda s: s["tab"] == 1)
     g.click(f"act:{row_of(s, 'Hide commander')}")
@@ -652,7 +654,7 @@ def mutators(display):
     g.click("tab:0")
     s = g.settled(lambda s: s["tab"] == 0 and all(r["detail"] != "Checking its files" for r in s["rows"]), 30)
     g.click(f"act:{row_of(s, 'Hide commander')}")
-    g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Hide commander")["act"] == 7)
+    g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Hide commander")["act"] == ACT_CHECK_ON)
     g.next_start()
     g.menu(120)
     log = g.logs()
@@ -695,7 +697,7 @@ def mutators(display):
     s = g.settled(lambda s: s["tab"] == 0 and all(r["detail"] != "Checking its files" for r in s["rows"]), 30)
     report(row_of(s, "Tall retail commander") > row_of(s, "ProTA") > 0, f"Manage lists it after the mods, in the Mutators section: {[r['name'] for r in s['rows']]}")
     g.click(f"act:{row_of(s, 'Tall retail commander')}")
-    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall retail commander")["act"] == 7)
+    s = g.settled(lambda s: next(r for r in s["rows"] if r["name"] == "Tall retail commander")["act"] == ACT_CHECK_ON)
     g.next_start()
     report("modload: mounted mutator tnone 1.0" in g.logs(), "a launch with no mod mounts it")
     skirmish("mut-none")

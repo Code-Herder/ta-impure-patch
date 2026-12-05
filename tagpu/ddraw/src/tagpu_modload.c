@@ -752,42 +752,67 @@ const char* tagpu_modload_essential_archive(void)
     return ESSENTIAL_ARCHIVE;
 }
 
-int tagpu_modload_folder_holds(char* id, size_t nid)
+static int read_loader_key(const wchar_t* exe_path, uint8_t key[32]);
+
+/* The mod pack, loaded once on the first question when no mod= loaded it at attach. 1 with one. */
+static int pack_ready(void)
 {
     static int s_tried;
-    wchar_t path[MAX_PATH];
-    uint8_t* exe;
-    uint8_t key[32];
-    size_t n = 0;
-    int holds = MODLOAD_FOLDER_UNKNOWN;
-    if (nid) id[0] = 0;
     if (!s_id[0] && !s_tried) {
         s_tried = 1;
         if (!load_pack()) tagpu_log("modload: this build has no usable mod pack");
     }
-    if (!s_blob) return holds;
-    if (!GetModuleFileNameW(NULL, path, MAX_PATH) || !(exe = read_file_w(path, &n))) return holds;
-    if (tagpu_modpak_file_key(exe, n, 1, key)) {
-        const MODKNOWN* k;
-        uint32_t i;
-        if (!memcmp(key, s_pak.stock_key, 32)) holds = MODLOAD_FOLDER_GAME;
-        else if ((k = tagpu_modpak_known(&s_pak, 0, key)) != NULL) {
-            holds = MODLOAD_FOLDER_KNOWN;
-            /* a known modded exe's XOR to stock is its mod's table, one XOR serving both (modpack.py pack_patches) */
-            for (i = 0; i < s_pak.nmods; i++)
-                if (k->xor_ >= 0 && s_pak.mods[i].xor_ == (uint32_t)k->xor_ && !s_pak.mods[i].loader) {
-                    if (nid) lstrcpynA(id, s_pak.mods[i].id, (int)nid);
-                    break;
-                }
-        }
-    }
-    free(exe);
-    return holds;
+    return s_blob != NULL;
 }
 
+/* The running exe's path and key (tagpu_modpak_file_key, which ignores the large-address bit and the checksum). 1 with both. */
+static int read_exe_key(wchar_t path[MAX_PATH], uint8_t key[32])
+{
+    uint8_t* exe;
+    size_t n = 0;
+    int ok;
+    path[0] = 0;        /* read_loader_key reads it after a failure too */
+    if (!GetModuleFileNameW(NULL, path, MAX_PATH) || !(exe = read_file_w(path, &n))) return 0;
+    ok = tagpu_modpak_file_key(exe, n, 1, key);
+    free(exe);
+    return ok;
+}
+
+/* The catalog mod a folder's files are the drop-in of: a stock exe with a Patch Loader names it by the loader (kind 1), a modded exe
+   with none by the exe (kind 0); the known entry's XOR to stock is its mod's table, one XOR serving both (modpack.py pack_patches).
+   The mod's index in s_pak.mods, -1 none. */
+static int dropin_mod(const uint8_t key[32], int loader, const uint8_t lkey[32])
+{
+    const int stock = !memcmp(key, s_pak.stock_key, 32);
+    const MODKNOWN* k = stock ? (loader ? tagpu_modpak_known(&s_pak, 1, lkey) : NULL) : (loader ? NULL : tagpu_modpak_known(&s_pak, 0, key));
+    uint32_t i;
+    for (i = 0; k && k->xor_ >= 0 && i < s_pak.nmods; i++)
+        if (s_pak.mods[i].xor_ == (uint32_t)k->xor_) return (int)i;
+    return -1;
+}
+
+int tagpu_modload_folder_holds(char* id, size_t nid)
+{
+    wchar_t path[MAX_PATH];
+    uint8_t key[32], lkey[32];
+    int loader, m;
+    if (nid) id[0] = 0;
+    if (!pack_ready() || !read_exe_key(path, key)) return MODLOAD_FOLDER_UNKNOWN;
+    loader = read_loader_key(path, lkey);
+    if (!loader && !memcmp(key, s_pak.stock_key, 32)) return MODLOAD_FOLDER_GAME;
+    if ((m = dropin_mod(key, loader, lkey)) < 0) return MODLOAD_FOLDER_UNKNOWN;
+    if (nid) lstrcpynA(id, s_pak.mods[m].id, (int)nid);
+    return MODLOAD_FOLDER_KNOWN;
+}
+
+/* The exe alone: stock, or a modded exe the pack knows. A loader beside it is not asked, so a stock exe opens the screen whatever
+   dplayx.dll lies beside it. */
 int tagpu_modload_exe_known(void)
 {
-    return tagpu_modload_folder_holds(NULL, 0) != MODLOAD_FOLDER_UNKNOWN;
+    wchar_t path[MAX_PATH];
+    uint8_t key[32];
+    if (!pack_ready() || !read_exe_key(path, key)) return 0;
+    return !memcmp(key, s_pak.stock_key, 32) || tagpu_modpak_known(&s_pak, 0, key) != NULL;
 }
 
 /* The bytes beside an exe that a Patch Loader's table is written from, and its key. 1 with one. */
@@ -813,13 +838,11 @@ void tagpu_modload_exe_identity(uint8_t out[32], char* id, size_t nid)
 {
     wchar_t path[MAX_PATH];
     uint8_t key[32], lkey[32];
-    uint8_t* exe;
-    size_t n = 0;
-    int loader;
+    int loader, m;
     MODSHA sha;
     id[0] = 0;
     memset(key, 0, sizeof key);
-    if (!s_blob) tagpu_modload_exe_known();
+    pack_ready();
     if (s_id[0] && s_blob) {
         const MODPATCH* mod = tagpu_modpak_mod(&s_pak, s_id);
         if (mod) {
@@ -828,22 +851,13 @@ void tagpu_modload_exe_identity(uint8_t out[32], char* id, size_t nid)
             return;
         }
     }
-    if (GetModuleFileNameW(NULL, path, MAX_PATH) && (exe = read_file_w(path, &n))) {
-        tagpu_modpak_file_key(exe, n, 1, key);
-        free(exe);
-    }
+    if (!read_exe_key(path, key)) memset(key, 0, sizeof key);
     loader = read_loader_key(path, lkey);
-    if (s_blob) {
-        /* a drop-in folder of a catalog mod: its exe, or stock with its loader, names the same XOR as the mod, so it plays the same image */
-        const int stock = !memcmp(key, s_pak.stock_key, 32);
-        const MODKNOWN* k = stock ? (loader ? tagpu_modpak_known(&s_pak, 1, lkey) : NULL) : (loader ? NULL : tagpu_modpak_known(&s_pak, 0, key));
-        uint32_t i;
-        for (i = 0; k && k->xor_ >= 0 && i < s_pak.nmods; i++)
-            if (s_pak.mods[i].xor_ == (uint32_t)k->xor_) {
-                memcpy(out, s_pak.mods[i].hash, 32);
-                lstrcpynA(id, s_pak.mods[i].id, (int)nid);
-                return;
-            }
+    /* a drop-in folder of a catalog mod: its exe, or stock with its loader, names the same XOR as the mod, so it plays the same image */
+    if (s_blob && (m = dropin_mod(key, loader, lkey)) >= 0) {
+        memcpy(out, s_pak.mods[m].hash, 32);
+        lstrcpynA(id, s_pak.mods[m].id, (int)nid);
+        return;
     }
     /* anything else matches only a folder with these same files */
     modsha_init(&sha);
