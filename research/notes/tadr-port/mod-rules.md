@@ -14,8 +14,8 @@ exe, never TADR's. The module as it stands: [the mod's rules](../modules/mod-rul
 - **Escalation plays as its 10.2.0 release ships.** Its `TAESC.dll` is byte-identical to TADR
   v2026.8.6, whose `config_escalation.h` compiles in `REPAIR_RATE_FIX_ENABLE` and
   `SHARE_ABUSE_GUARD` only, with no repair multiplier. So Escalation's entry turns on
-  `proportional_repair` and `share_guard`; `air_wrecks_fall` and `offmap_air_margin` are built and
-  off for every mod, ready for a later Escalation release that ships them (TADR's dev branch has
+  `proportional_repair` and `share_guard`; `air_wrecks_fall` and `offmap_air_margin` are off for
+  every mod (the first built, the second not yet), ready for a later Escalation release that ships them (TADR's dev branch has
   them, and the ×3 repair multipliers, in no Escalation release).
 - The port's standing rules hold ([overview](overview.md#standing-rules-decided-2026-09-23)):
   multiplayer as TADR, with no handshake beyond the exe hash; patches for the whole process; fail
@@ -40,10 +40,10 @@ exe, never TADR's. The module as it stands: [the mod's rules](../modules/mod-rul
 | 2 | `proportional_repair`: `0x41BD10` replaced, carries per repairer and target; test group `rules-repair` | landed on the branch (5ccfcc8b, reviewed), measured |
 | 3 | `share_guard`: TADR's structure rate limit (the `.take` half has nothing to guard under Impure, whose console has no `.take`) | landed on the branch (f204eb46, reviewed), measured in a network game |
 | 4 | `air_wrecks_fall`: a wreck made in the air falls to the ground (`0x486434`) | landed on the branch (b324b5c6, reviewed); the fall itself not measured (stock content makes no air wreck) |
-| 5 | `offmap_air_margin`: anti-air reaches aircraft that far past the map's edge (`0x465AFD`, `0x49BD88`, `0x49A12C`, beside B1/B2's edge fixes) | |
+| 5 | `offmap_air_margin`: anti-air reaches aircraft that far past the map's edge (`0x465AFD`, `0x49BD88`, `0x49A12C`, beside B1/B2's edge fixes) | not built; open. Its catalog key is read, checked and latched, and nothing reads it |
 
-The feature lands on main once, after landing 5, with the replay gate over every test group the
-rules name.
+Landings 1–4 land on main together (2026-12-04), with the replay gate over every test group the
+rules name; landing 5 is left open and lands on its own when it is built.
 
 ## Open
 

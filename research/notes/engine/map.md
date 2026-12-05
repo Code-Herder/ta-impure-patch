@@ -105,8 +105,9 @@ the explosions and the players phase, in this order:
    no cell, tick k examines cell `W × H − k`, and cell `W × H − 1` is never examined. DISASSEMBLED
    (the enumeration and the cursor's start by a scouting pass, 2026-10-06).
 4. **The active list**, every tick. A 3DO record (`+0xFE` bit 0 clear) with a velocity adds it to
-   its position (`0x424230..0x424250`); then on the ground (`0x485140`) it stops there, velocity
-   zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
+   its position (`0x424230..0x424250`); then on the ground (`0x485140`) it stops there: a record
+   whose `+0x0C` is not above `0x485140`'s height `<< 16` (`jg` at `0x424260`) is written to that
+   height (`0x424262`), so one below it is snapped up, and its velocity zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
    otherwise it falls by the gravity `main+0x14263` (`0x424253..0x4242B0`). One without a velocity
    moves to the settled list (`0x4242B8..0x4242C0`). A GAF record, while burning (`+0x2F` bit 0) and
    on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, whose point's two
@@ -187,7 +188,8 @@ The corpse helper `0x486360(unit, level, smoke)` is stdcall, `ret 0xC` (`0x48645
 destructor calls it only when the death record's corpse level, `+0xA`'s low nibble, is nonzero
 (`0x486D55..0x486D6F`). It reads the unit's type `+0x92` (`0x486368`, `0x486404`), the cell
 `+0x76`/`+0x78` (`0x4863BB`, `0x4863B7`), the position `+0x6A` (`0x4863D0`), the turn `+0x64`
-(`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`), and spawns through `0x423C50`
+(`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`; on the land path the spawn's third argument,
+the position, is `ebp` = unit `+0x6A`, pushed at `0x486431`), and spawns through `0x423C50`
 (`0x4863F9`, `0x486434`). **Its two spawns**: over water (the ground `0x485070` of `+0x6A` at or
 below the sea byte `main+0x1427F`, `0x4863E9`) the call at `0x4863F9`, after which a returned
 record gets the sinking velocity `+0x18 = -0x2CCC`, `+0x1C = 0` unless the unit type's `+0x241`
