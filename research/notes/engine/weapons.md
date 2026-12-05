@@ -157,13 +157,30 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
   toward the def's `+0x1FA`, lowers its remaining fraction `+0x104` and sets `+0x110` bit
   `0x2000`. It returns 0 when `+0x104` is already 0.0, when work is 0, when the request fails
   (nothing applied), and on the unbuild path (work < 0, from `0x41BCD0`, which GetBuilt calls at
-  `0x402F6B`), which applies progress in reverse. `0x41BD10(repairer, target, work)` returns 0
-  at or above the target def's max HP (`0x41BD33`); otherwise it computes the HP to add,
-  ⌊(`+0x1FA` · work − 1) / buildtime `+0x1EA` + 1⌋, and the energy, ⌊(`+0x186` · work − 1) / buildtime + 1⌋
-  (the constants `0x4FCC8C` = 1.0 and `0x4FCCA0` = −1.0, `_ftol 0x4E43A0`), and caps both at 1 a call
-  (`0x41BD87..0x41BDA3`) -- so a call adds at most 1 HP, and none when work is below 1 for a buildtime
-  above 1 --, asks `0x401180` on the repairer's ledger and,
-  when that succeeds, applies `0x489BB0(repairer, target, hp, 0xA, 0)` and returns 1. `0x489960`
+  `0x402F6B`), which applies progress in reverse. `0x41BD10(repairer, target, work)` (stdcall, `ret 0xC`) returns 0
+  at or above the target def's max HP (`0x41BD33`, a signed compare of the `movsx` HP `+0x108`
+  with the dword `+0x1FA`). Otherwise it computes ceil(maxHP·t/BuildTime) for the HP
+  (`0x41BD48..0x41BD63`: `fild` BuildTime `+0x1EA`, `fild` maxHP, `fmul t`, `fsub 1.0` at
+  `0x4FCC8C`, `fdiv st,st(1)`, `fsub -1.0` at `0x4FCCA0`, `_ftol 0x4E43A0`) and the same with the
+  float BuildCostEnergy `+0x186` for the energy (`0x41BD68..0x41BD82`, its divide at `0x41BD7A`),
+  pops BuildTime (`0x41BD8E`) and then caps both at 1 a call (`0x41BD87..0x41BDA3`: `jl` over
+  `mov 1`, so every repairer heals 1 HP a call whatever its WorkerTime, and none when t is below 1
+  for a BuildTime above 1; MEASURED on
+  `scenarios/rules-repair.json`, gamespeed 10: an ARMCOM and an ARMCK each heal their ARMLLT 1.05 HP
+  a tick). It asks `0x401180` on the repairer's ledger and, when that succeeds, applies
+  `0x489BB0(repairer, target, hp, 0xA, 0)` and returns 1. Its five callers (an `E8`/`E9` scan of the
+  file; no dword holds the address): SelfRepair `0x402518`, RepairUnit `0x40561A`,
+  RepairUnitNoMove `0x40583F` and VTOL_RepairUnit `0x41513D`, each with t = floor(WorkerTime/30),
+  and the unit tick's HealTime regeneration `0x48AF92` with the unit as both and
+  t = floor(8·HealTime/30), every 8th tick. All five run inside the unit tick's owner-type-1/2
+  block (`0x48AEB5..0x48AECD`), so a puppet seat never repairs. Escalation's exe turns both caps'
+  `jl` into `jge` (at least 1, the ceiling) and rewrites the regeneration site 4 bytes longer: no
+  regeneration while the unit's `+0x104` is not 0 (`0x48AF57..0x48AF5F`), a tick when
+  `GameTime & (HealTime & 0xFF)` is 0 (`0x48AF67`) in place of every 8th, and t =
+  floor(16·HealTime/15) (`sar edx,2` at `0x48AF7F` where stock has `sar 4`); it still calls
+  `0x41BD10`, at `0x48AF96`, inside the owner-type block (whose `jne` at `0x48AECD` is
+  re-targeted). Its first 8 bytes at `0x41BD10` are stock's. Impure replaces the entry when a mod's
+  rules turn proportional repair on ([mod rules](../modules/mod-rules.html)). [DISASSEMBLED 2026-11-14] `0x489960`
   (thiscall, `ret 4`, writes nothing) is an eligibility test, not a step: the reclaimer's def
   `+0x245` bit `0x400`, the target's `+0x110 & 3` ≠ 2 and its def's `+0x245` bit `0x1000` clear
   (`0x489960..0x48999E`). ReclaimUnit's progress is a kind-5 hit `0x489BB0` once `order+0x3A`

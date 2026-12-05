@@ -16,7 +16,7 @@ main menu's MODS button: *The screen*, below.
 - `tagpu_modpak.c/.h`: pure C, the pack `mods/patches.bin`, `file_key`, the image in memory and its
   hash. `tools/modpack/modpakcheck.c` runs it on the host, and `modpack.py verify` compares it with the
   Python that wrote the pack, on every known exe.
-- `tagpu_modcat.c`: the catalog's `hide` list and option rules, and a mutator's entry and its verdicts: stale by the file, clash by the path. Pure C.
+- `tagpu_modcat.c`: the catalog's `hide` list, a mod's play options and its game rules (`MODGAME`: [the mod's rules](mod-rules.html)), and a mutator's entry and its verdicts: stale by the file, clash by the path. Pure C.
 - `tagpu_modfit.c/.h`: what a base holds at a path, by reading its archives: files only, on any one thread.
 - `tagpu_modprint.c/.h`: the fingerprint: the walk on its own thread, what counts, the data a peer reads. Names no engine memory.
 - `tagpu_modgate.c/.h`: the battle room's Start against the fingerprints, and the line that says why.
@@ -144,7 +144,7 @@ Two Impure players with different game files do not start together. Stock would:
 - **Loose files** count only under a folder some archive has at its root, so `log\`, `mods\` and what sits beside the exe never do. A managed mod's closed loose step is honoured.
 - **A file at an archive's own root** does not count: MEASURED over retail and every fixture there are two, `Copyright.txt` and `GAME NOTES.txt`, and the first would stop anyone without `Example.ufo`.
 
-**The exe's hash** is the image hash of the mod's table, `MODPATCH.hash`, when the player runs a catalog mod. A drop-in folder finds its mod through the pack: its exe, or stock with a known Patch Loader, names the same XOR as the mod. Anything else hashes the exe's `file_key` and any Patch Loader's, which matches only a folder with those same files.
+**The exe's hash** is the image hash of the mod's table, `MODPATCH.hash`, when the player runs a catalog mod. A drop-in folder finds its mod through the pack: its exe, or stock with a known Patch Loader, names the same XOR as the mod. Anything else hashes the exe's `file_key` and any Patch Loader's, which matches only a folder with those same files. **The mod's game rules** go into the same half when any is on (`fold_rules`: the hash again over itself, `rules` and each rule as four little-endian bytes, from `tagpu_profiles_game`), since a rule changes what the simulation does as an exe patch does: two builds that play one mod by different rules differ, and a mod with every rule off sends the print a build without rules sends.
 
 **When.** `InitTAHPIAry` mounts at most ten `.hpi` a call, so `tagpu_modprint_start` calls it until a call mounts nothing, on the game thread, when the main menu's MULTI is pressed; the walk then runs on its own thread. `mp_create_player` waits for it, which is an ordering: no player reaches a room without its print, and a lobby launch that skipped the menu starts the walk there. MEASURED 2026-11-06 on the reference setup, Wine: ProTA, 3530 files of 6074, 242 MB, 2.5 s. A mutator, a hide or a `file.` key takes a restart, so one print serves the process. An archive dropped into the folder while the game runs is the hole: a later call mounts it and the print does not see it. Each top folder's digest goes to the log, so two players told they differ can find the folder.
 

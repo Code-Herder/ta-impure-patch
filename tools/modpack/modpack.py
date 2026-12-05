@@ -78,6 +78,7 @@ ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 VERSION = 1
 RADIUS_MAX = 8                                  # MODRULES_RADIUS_MAX, tagpu_modcat.h
+MARGIN_MAX = 32                                 # MODRULES_MARGIN_MAX, tagpu_modcat.h
 
 
 def main_checkout() -> Path:
@@ -1524,7 +1525,7 @@ def cmd_catalog(_):
                   "exe": s["id"], "hide": plan.hide})
         if same_as:
             e["same_as"] = same_as
-        for k in ("memory", "options", "base_url", "show"):
+        for k in ("memory", "options", "rules", "base_url", "show"):
             if k in s:
                 e[k] = s[k]
         entries.append(e)
@@ -1759,6 +1760,24 @@ def check_options(n: str, o) -> list:
     return errs
 
 
+def check_rules(n: str, r) -> list:
+    """A mod's game rules, by the rules tagpu_modcat.c reads them under: each named, so a mod states every rule it does not play by
+    as off. They are the mod's alone; no player chooses them (research/notes/tadr-port/mod-rules.md)."""
+    if not isinstance(r, dict):
+        return [f"{n}: a mod has no rules"]
+    errs = [f"{n}: rule {k} is not one this build knows" for k in sorted(set(r) - {*RULE_FLAGS, "offmap_air_margin"})]
+    for k in RULE_FLAGS:
+        if not isinstance(r.get(k), bool):
+            errs.append(f"{n}: rule {k} is not true or false")
+    v = r.get("offmap_air_margin")
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= MARGIN_MAX:
+        errs.append(f"{n}: rule offmap_air_margin is not a whole number of tiles in 0..{MARGIN_MAX}")
+    return errs
+
+
+RULE_FLAGS = ("proportional_repair", "share_guard", "air_wrecks_fall")
+
+
 def check_catalog(j) -> list:
     """Every way the catalog can be wrong, by name. Standard library only: the DLL's build runs it."""
     errs = []
@@ -1811,6 +1830,7 @@ def check_catalog(j) -> list:
                 if len(f.get("path", "")) >= 96 or not installer_takes(f.get("path", "")) or not HEX64.match(str(f.get("here", ""))) or not HEX64.match(str(f.get("dropin", ""))):
                     errs.append(f"{n}: a same_as entry nothing could act on: {f}")
             errs += check_options(n, e.get("options"))
+            errs += check_rules(n, e.get("rules"))
             errs += check_show(n, e.get("show"))
             if e.get("memory", "4gb") not in ("4gb", "bit-off"):
                 errs.append(f"{n}: memory is 4gb or bit-off, not {e['memory']!r}")
@@ -1841,6 +1861,8 @@ def check_catalog(j) -> list:
                 errs.append(f"{n}: hides name a base mod's files, and no mod has none")
             if "exe" in e:
                 errs.append(f"{n}: a mutator carries no exe patch")
+            if "rules" in e:
+                errs.append(f"{n}: a mutator carries no rules: its base mod's are in force")
         else:
             errs.append(f"{n}: kind is {kind!r}")
     return errs

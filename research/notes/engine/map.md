@@ -105,8 +105,9 @@ the explosions and the players phase, in this order:
    no cell, tick k examines cell `W × H − k`, and cell `W × H − 1` is never examined. DISASSEMBLED
    (the enumeration and the cursor's start by a scouting pass, 2026-10-06).
 4. **The active list**, every tick. A 3DO record (`+0xFE` bit 0 clear) with a velocity adds it to
-   its position (`0x424230..0x424250`); then on the ground (`0x485140`) it stops there, velocity
-   zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
+   its position (`0x424230..0x424250`); then on the ground (`0x485140`) it stops there: a record
+   whose `+0x0C` is not above `0x485140`'s height `<< 16` (`jg` at `0x424260`) is written to that
+   height (`0x424262`), so one below it is snapped up, and its velocity zeroed; below the sea level `main+0x1427F` it sinks, `+0x14` 0, `+0x18` `−0x2CCC`, `+0x1C` 0;
    otherwise it falls by the gravity `main+0x14263` (`0x424253..0x4242B0`). One without a velocity
    moves to the settled list (`0x4242B8..0x4242C0`). A GAF record, while burning (`+0x2F` bit 0) and
    on every third tick (`GameTime % 3`, `0x4241AE..0x4241CB`), makes its smoke, whose point's two
@@ -187,8 +188,27 @@ The corpse helper `0x486360(unit, level, smoke)` is stdcall, `ret 0xC` (`0x48645
 destructor calls it only when the death record's corpse level, `+0xA`'s low nibble, is nonzero
 (`0x486D55..0x486D6F`). It reads the unit's type `+0x92` (`0x486368`, `0x486404`), the cell
 `+0x76`/`+0x78` (`0x4863BB`, `0x4863B7`), the position `+0x6A` (`0x4863D0`), the turn `+0x64`
-(`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`), and spawns through `0x423C50`
-(`0x4863F9`, `0x486434`). A multiplayer demo recording carries that call as the root `FR_CORPSE`
+(`0x4863F1`) and the owner `+0xFF` (`0x4863EB`, `0x486426`; on the land path the spawn's third argument,
+the position, is `ebp` = unit `+0x6A`, pushed at `0x486431`), and spawns through `0x423C50`
+(`0x4863F9`, `0x486434`). **Its two spawns**: over water (the ground `0x485070` of `+0x6A` at or
+below the sea byte `main+0x1427F`, `0x4863E9`) the call at `0x4863F9`, after which a returned
+record gets the sinking velocity `+0x18 = -0x2CCC`, `+0x1C = 0` unless the unit type's `+0x241`
+has `0x1000000` (`0x486404..0x48641D`), and its third argument is zeroed (`0x486420`), so a sinking
+wreck never smokes; over land the call at `0x486434`, after which nothing is
+written. Both reach `0x486439` (from `0x486402`, `0x486424` and the fall-through), which runs the
+smoke `0x472630` when the third argument is set. The spawn never writes a record's velocity
+`+0x14..+0x1C`, so a land wreck's is whatever the record's last tenant left, zero for a fresh one;
+the feature tick moves a 3DO record (def `+0xFE` bit 0 clear) by its velocity and settles one whose
+velocity is all zero (`0x424214..0x42422A`, `0x4242B8`), so a wreck made in the air over land stays
+there. MEASURED 2026-11-14: stock content makes none — a crashing aircraft dies on the ground, and a
+transport's cargo, a scout given a corpse and self-destructed at height 247, and a flying unit with
+ARMPW's death script made no land-path spawn at all (Impure's counter on `0x486434`); a fight of
+eight ARMPW and a CORLLT on flat ground made two land spawns (an ARMPW's, the tower's), both at or
+below the ground. A ground unit's altitude is the mean of its footprint's corner heights
+(`0x48A763..0x48A797`), a hovercraft's with a wave on it, so on uneven ground a ground wreck can
+stand above `0x485070`'s height, which interpolates corner bytes `+4`, while the tick lands a wreck
+on `0x485140`, the midpoint of the cell's bytes `+5`/`+6` (`0x4851A0..0x4851A8`). Impure's rule `air_wrecks_fall` takes
+`0x486434` ([mod rules](../modules/mod-rules.html)). A multiplayer demo recording carries that call as the root `FR_CORPSE`
 with exactly those fields (`tagpu_recorder.c`, `root_args`), and a playing makes it through
 `0x486360` on a stack record holding them, while the host's own destructor runs with the nibble
 cleared (`tagpu_replay.c`, THE DEATHS ON A MULTIPLAYER LEVEL). DISASSEMBLED. Deaths do not nest: the cargo loop's hit

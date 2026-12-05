@@ -115,6 +115,7 @@ typedef struct {
     unsigned bound, expected, player, pending, completed, completed_bytes;
     unsigned seals, ended;
     unsigned cuts, receipts, receipts_sent, finished, consumption;
+    unsigned room_waits;           /* publishes that found the transmit queue full and waited */
     HRESULT failed;
 } RecMpStats;
 
