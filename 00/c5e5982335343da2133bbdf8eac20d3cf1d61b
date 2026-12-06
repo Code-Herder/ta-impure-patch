@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 effort=high range=bf807b43..00c5e598 findings=8 acted=8 rejected=0 date=2026-12-06 (two reviewers; fixes e8e08d5c: preview gated on the installed box redirect, option asked last, count-0 deselect-all previewed, +0x2CDF a DWORD, allow entry names the preview, input.md range inclusive, clock pointer test attributed to us)
