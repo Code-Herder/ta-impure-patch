@@ -56,7 +56,7 @@
 #define M_PRESSED    0x2CB6     /* i32: the press's time on 0x4B6340's clock (0x4994BC)   */
 #define M_MODE       0x2CC3     /* u8: the cursor mode, 1 = nothing armed                  */
 #define M_REGION     0x2CC6     /* u8: bit 3 a box is open, bit 4 a button held on the minimap */
-#define M_MOUSEMODE  0x2CDF     /* u8: nonzero while a view mode owns the mouse (0x499387)  */
+#define M_MOUSEMODE  0x2CDF     /* u32: nonzero while a view mode owns the mouse (0x499387)  */
 #define M_SHOWN      0x37E9C    /* u16: the unit the page router shows alone              */
 #define M_GUIREQ     0x37EBE    /* u8: bit 4, the page router's request (0x4969B4)        */
 #define M_HOT        0x1435F    /* u16*: HotUnits, the slots the cull 0x48BAE0 keeps       */
@@ -87,7 +87,8 @@ typedef void (__stdcall* PFN_Sound)(const char* name, int send);       /* 0x47F1
 #define E_Sound     ((PFN_Sound)0x0047F1A0u)
 #define S_SELECT_MANY ((const char*)0x00508D8Cu)  /* "SelectMultipleUnits" */
 /* the press's clock, cdecl, no argument: GetTickCount x (*0x51FBD0)+0xE8 / 1000 (0x4B6340..0x4B6361),
-   reading through the graphics globals' pointer, which is tested first */
+   reading through the mouse/UI object's pointer with no test of its own; the preview tests the
+   pointer before calling it. Its one writer 0x4B5990 sets it at start-up and nothing clears it */
 #define GFX_PP      0x0051FBD0u
 #define E_Clock     ((int (__cdecl*)(void))0x004B6340u)
 
@@ -327,7 +328,7 @@ static int box_would_release(const char* ta)
     const int* pa = (const int*)(ta + M_BOX_A);
     const int* pb = (const int*)(ta + M_BOX_B);
     int dx, dz;
-    if ((region & 0x10) || *(const uint8_t*)(ta + M_MOUSEMODE) || *(const uint8_t*)(ta + M_MODE) != 1 ||
+    if ((region & 0x10) || *(const uint32_t*)(ta + M_MOUSEMODE) || *(const uint8_t*)(ta + M_MODE) != 1 ||
         !(region & 0x08) || !*(void* const*)GFX_PP) return 0;
     dx = pa[0] - pb[0]; if (dx < 0) dx = -dx;
     dz = pa[2] - pb[2]; if (dz < 0) dz = -dz;
@@ -337,10 +338,13 @@ static int box_would_release(const char* ta)
 int tagpu_smartsel_preview_frame(void)
 {
     Box b;
-    unsigned s, rule;
+    unsigned s, rule, count = 0;
     s_pvOn = 0;
-    if (!tagpu_opt_on(SM_ON) || !tagpu_route_world(&b.w) || b.w.nslots > PV_SLOTS ||
-        !box_would_release(b.w.ta)) return 0;
+    /* the release runs smart select only where the router installed it over the retail box; the
+       memory tests come before the option's, which asks the file system, so a frame with no box
+       open asks it nothing */
+    if (!tagpu_route_ok(TAGPU_ROUTE_BOX) || !tagpu_route_world(&b.w) || b.w.nslots > PV_SLOTS ||
+        !box_would_release(b.w.ta) || !tagpu_opt_on(SM_ON)) return 0;
     /* the keys the release's record will carry, read the way Alt and Z are */
     rule = box_setup(&b, key_held(VK_SHIFT), key_held(VK_CONTROL));
     memset(s_pvIn, 0, sizeof s_pvIn);
@@ -354,10 +358,17 @@ int tagpu_smartsel_preview_frame(void)
         else if (b.shift) after = was || (hit && taken(u, def, rule));
         else after = hit && taken(u, def, rule);
         if (after) s_pvIn[s >> 5] |= 1u << (s & 31);
+        if (after && takeable(&b.w, u)) count++;
     }
     s_pvFirst = b.w.first;
     s_pvLast = b.w.last;
     s_pvClearsRest = !b.shift && !b.ctrl;
+    /* a box that leaves no takeable unit selected answers 0, and the release then deselects every
+       slot (0x48BD00, 0x499451): what is left selected but cannot be taken goes too */
+    if (!count) {
+        memset(s_pvIn, 0, sizeof s_pvIn);
+        s_pvClearsRest = 1;
+    }
     s_pvOn = 1;
     return 1;
 }

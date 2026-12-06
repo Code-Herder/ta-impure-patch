@@ -76,16 +76,21 @@ mark moves with the cursor and the keys.
 
 **The game thread decides, the packet carries it.** The frame packet's publisher
 (`tagpu_packet_pub.c`, on the game thread) calls `tagpu_smartsel_preview_frame` once per draw,
-before its units walk. It answers only when the release in front of it would run the box: the
-same tests, read from the main block, that the release decision `0x499348..0x499441` makes --
-no minimap drag (`+0x2CC6` bit `0x10`), no view mode owning the mouse (`+0x2CDF`), nothing armed
-(`+0x2CC3` = 1), a box open (`+0x2CC6` bit `0x08`), the graphics block present (`*0x51FBD0`), and
-past the click window: the press stamp `+0x2CB6` plus `0x19` reached by the clock `0x4B6340`, or
+before its units walk. It answers only when the release in front of it would run smart select:
+the router installed the redirect (`tagpu_route_ok`, so an exe whose box is not the retail
+function gets no preview), and the same tests, read from the main block, that the release
+decision `0x499348..0x499441` makes -- no minimap drag (`+0x2CC6` bit `0x10`), no view mode owning
+the mouse (the DWORD `+0x2CDF`), nothing armed (`+0x2CC3` = 1), a box open (`+0x2CC6` bit `0x08`),
+and past the click window: the press stamp `+0x2CB6` plus `0x19` reached by the clock `0x4B6340`, or
 the corners `+0x2C92`/`+0x2C9E` 32 or more apart in x or z. Then it runs the box's own setup and
 rule over every slot, with Shift and Ctrl read the way Alt and Z are (the release's mouse record
 does not exist yet), and keeps one bit a slot. Each unit's packet entry gets `bsel`: `IN`, `OUT`,
-or `NONE` when no box would run; a slot outside the world view's range is `OUT` for a plain box
-(it clears the rest of the selection) and `NONE` under Shift or Ctrl. The renderer
+or `NONE` when no box would run; a slot outside the controlled player's block is `OUT` for a
+plain box (it clears the rest of the selection) and `NONE` under Shift or Ctrl. A box that would
+leave no takeable unit selected answers 0, and the release then deselects every slot (`0x48BD00`
+after the test at `0x499451`), so then every slot is `OUT`. The clock reads `*0x51FBD0` with no test
+of its own; the preview tests it first, and asks the option's files last, so a frame with no box
+open touches no file. The renderer
 (`tagpu_native.c` `shown_selected`) draws the selection rect and the strategic icon's selected
 frame from `bsel` when it is not `NONE`, from bit 4 otherwise.
 
