@@ -15,6 +15,7 @@
   "units": {
     "ARMCOM": {
       "cast": "commander",
+      "armed": 1,
       "footprint": [2, 2],
       "buildTime": 95897,
       "workerTime": 300,
@@ -98,6 +99,7 @@
     },
     "CORCOM": {
       "cast": "commander",
+      "armed": 1,
       "rival": true,
       "footprint": [2, 2],
       "buildTime": 97852,
@@ -123,6 +125,7 @@
     },
     "CORAK": {
       "cast": "walker",
+      "armed": 1,
       "rival": true,
       "footprint": [2, 2],
       "buildTime": 1523,

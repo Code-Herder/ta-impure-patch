@@ -51,11 +51,11 @@
             "activatewhenbuilt": 1,
             "vent": true
           },
-          "walker": {"type":"ARMPW","title":"Peewee","footprint":[2,2],"buildTime":1452,"maxVelocity":1.8,"canstop":1},
-          "tower": {"type":"ARMLLT","title":"L.L.T.","footprint":[2,2],"buildTime":4662,"canstop":1},
+          "walker": {"type":"ARMPW","armed":1,"title":"Peewee","footprint":[2,2],"buildTime":1452,"maxVelocity":1.8,"canstop":1},
+          "tower": {"type":"ARMLLT","armed":1,"title":"L.L.T.","footprint":[2,2],"buildTime":4662,"canstop":1},
           "wall": {"type":"ARMDRAG","title":"Dragon's Teeth","footprint":[2,2],"buildTime":520},
           "solar": {"type":"ARMSOLAR","title":"Solar Collector","footprint":[5,5],"sightDistance":210,"radarDistance":0,"sonarDistance":0,"modelHeight":38,"buildTime":2495,"activatewhenbuilt":1,"energyUse":-20,"buildCostMetal":145,"buildCostEnergy":760,"metalMake":0,"metalStorage":0,"energyStorage":0,"corpse":{"name":"armsolar_dead","footprint":[5,5],"metal":116,"energy":0,"height":40,"blocking":true,"reclaimable":true,"object":"armsolar_dead"}},
-          "commander": {"type":"ARMCOM","title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":39,"buildTime":95897,"workerTime":300,"buildDistance":60,"maxVelocity":1.2,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":0,"buildCostMetal":29854,"buildCostEnergy":34125,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
+          "commander": {"type":"ARMCOM","armed":1,"title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":39,"buildTime":95897,"workerTime":300,"buildDistance":60,"maxVelocity":1.2,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":0,"buildCostMetal":29854,"buildCostEnergy":34125,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
         },
         "report": []
       }
@@ -111,11 +111,11 @@
             "vent": true,
             "g": [[1,1],[2,1],[1,2],[2,2]]
           },
-          "walker": {"type":"ARMPW","title":"Peewee","footprint":[2,2],"sightDistance":300,"radarDistance":0,"sonarDistance":0,"modelHeight":22,"buildTime":1200,"maxVelocity":2.4,"canstop":1},
-          "tower": {"type":"ARMLLT","title":"L.L.T.","footprint":[2,2],"sightDistance":360,"radarDistance":0,"sonarDistance":0,"modelHeight":30,"buildTime":5200,"canstop":1},
+          "walker": {"type":"ARMPW","armed":1,"title":"Peewee","footprint":[2,2],"sightDistance":300,"radarDistance":0,"sonarDistance":0,"modelHeight":22,"buildTime":1200,"maxVelocity":2.4,"canstop":1},
+          "tower": {"type":"ARMLLT","armed":1,"title":"L.L.T.","footprint":[2,2],"sightDistance":360,"radarDistance":0,"sonarDistance":0,"modelHeight":30,"buildTime":5200,"canstop":1},
           "wall": {"type":"ARMDRAG","title":"Dragon's Teeth","footprint":[2,2],"sightDistance":20,"radarDistance":0,"sonarDistance":0,"modelHeight":8,"buildTime":400},
           "solar": {"type":"ARMSOLAR","title":"Solar Collector","footprint":[5,5],"sightDistance":200,"radarDistance":0,"sonarDistance":0,"modelHeight":30,"buildTime":3000,"activatewhenbuilt":1,"energyUse":-25,"buildCostMetal":160,"buildCostEnergy":900},
-          "commander": {"type":"ARMCOM","title":"Commander","footprint":[2,2],"sightDistance":320,"radarDistance":600,"sonarDistance":0,"modelHeight":40,"buildTime":95897,"workerTime":300,"buildDistance":60,"maxVelocity":1.2,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":0,"buildCostMetal":29854,"buildCostEnergy":34125,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
+          "commander": {"type":"ARMCOM","armed":1,"title":"Commander","footprint":[2,2],"sightDistance":320,"radarDistance":600,"sonarDistance":0,"modelHeight":40,"buildTime":95897,"workerTime":300,"buildDistance":60,"maxVelocity":1.2,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":0,"buildCostMetal":29854,"buildCostEnergy":34125,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
         },
         "report": []
       }
@@ -169,11 +169,11 @@
             "activatewhenbuilt": 1,
             "vent": true
           },
-          "walker": {"type":"ARMPW","title":"Peewee","footprint":[2,2],"buildTime":1452,"maxVelocity":1.8,"canstop":1},
-          "tower": {"type":"ARMLLT","title":"L.L.T.","footprint":[2,2],"buildTime":4662,"canstop":1},
+          "walker": {"type":"ARMPW","armed":1,"title":"Peewee","footprint":[2,2],"buildTime":1452,"maxVelocity":1.8,"canstop":1},
+          "tower": {"type":"ARMLLT","armed":1,"title":"L.L.T.","footprint":[2,2],"buildTime":4662,"canstop":1},
           "wall": null,
           "solar": {"type":"ARMSOLAR","title":"Solar Collector","footprint":[5,5],"sightDistance":210,"radarDistance":0,"sonarDistance":0,"modelHeight":38,"buildTime":2495,"activatewhenbuilt":1,"energyUse":-20,"buildCostMetal":145,"buildCostEnergy":760,"metalMake":0,"metalStorage":0,"energyStorage":0,"corpse":{"name":"armsolar_dead","footprint":[5,5],"metal":116,"energy":0,"height":40,"blocking":true,"reclaimable":true,"object":"armsolar_dead"}},
-          "commander": {"type":"ARMCOM","title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":39,"buildTime":95897,"workerTime":300,"buildDistance":60,"maxVelocity":1.2,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":0,"buildCostMetal":29854,"buildCostEnergy":34125,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
+          "commander": {"type":"ARMCOM","armed":1,"title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":39,"buildTime":95897,"workerTime":300,"buildDistance":60,"maxVelocity":1.2,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":0,"buildCostMetal":29854,"buildCostEnergy":34125,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
         },
         "report": [{"cast":"wall","why":"no plain structure with no weapon1 and tedclass FORT on ARMCK's menu"}]
       }
@@ -184,8 +184,8 @@
       "side": "CORE",
       "commander": "CORCOM",
       "casts": {"builder":null,"advbuilder":null,"mex":null,"moho":null,"geo":null,"tower":null,"wall":null,"solar":null,
-        "walker": {"type":"CORAK","title":"A.K.","footprint":[2,2],"sightDistance":275,"radarDistance":0,"sonarDistance":0,"modelHeight":26,"buildTime":1523,"maxVelocity":1.72,"canstop":1,"energyMake":0.3,"energyUse":0.3,"buildCostMetal":56,"buildCostEnergy":696,"metalMake":0,"metalStorage":0,"energyStorage":0,"corpse":{"name":"corak_dead","footprint":[2,2],"metal":45,"energy":0,"height":20,"blocking":true,"reclaimable":true,"object":"corak_dead"}},
-        "commander": {"type":"CORCOM","title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":38,"buildTime":97852,"workerTime":300,"buildDistance":60,"maxVelocity":1.07,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":1,"buildCostMetal":23512,"buildCostEnergy":35838,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
+        "walker": {"type":"CORAK","armed":1,"title":"A.K.","footprint":[2,2],"sightDistance":275,"radarDistance":0,"sonarDistance":0,"modelHeight":26,"buildTime":1523,"maxVelocity":1.72,"canstop":1,"energyMake":0.3,"energyUse":0.3,"buildCostMetal":56,"buildCostEnergy":696,"metalMake":0,"metalStorage":0,"energyStorage":0,"corpse":{"name":"corak_dead","footprint":[2,2],"metal":45,"energy":0,"height":20,"blocking":true,"reclaimable":true,"object":"corak_dead"}},
+        "commander": {"type":"CORCOM","armed":1,"title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":38,"buildTime":97852,"workerTime":300,"buildDistance":60,"maxVelocity":1.07,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":1,"buildCostMetal":23512,"buildCostEnergy":35838,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
       },
       "report": []
     },
@@ -193,8 +193,8 @@
       "side": "CORE",
       "commander": "CORCOM",
       "casts": {"builder":null,"advbuilder":null,"mex":null,"moho":null,"geo":null,"tower":null,"wall":null,"solar":null,
-        "walker": {"type":"CORAK","title":"A.K.","footprint":[3,3],"sightDistance":290,"radarDistance":0,"sonarDistance":0,"modelHeight":23,"buildTime":1800,"maxVelocity":1.3,"canstop":1,"energyMake":0.5,"energyUse":0.5,"buildCostMetal":70,"buildCostEnergy":800,"metalMake":0,"metalStorage":0,"energyStorage":0,"corpse":{"name":"corak_dead","footprint":[3,3],"metal":60,"energy":5,"height":25,"blocking":true,"reclaimable":true,"object":"corak_dead"}},
-        "commander": {"type":"CORCOM","title":"Commander","footprint":[2,2],"sightDistance":310,"radarDistance":600,"sonarDistance":300,"modelHeight":41,"buildTime":90000,"workerTime":250,"buildDistance":50,"maxVelocity":0.9,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":20,"energyUse":2,"buildCostMetal":20000,"buildCostEnergy":30000,"metalMake":1.5,"metalStorage":100,"energyStorage":100,"builds":["mex","tower","solar"],"corpse":{"name":"corcom_dead","footprint":[3,3],"metal":500,"energy":0,"height":30,"blocking":true,"reclaimable":true,"object":"corcom_dead"}}
+        "walker": {"type":"CORAK","armed":1,"title":"A.K.","footprint":[3,3],"sightDistance":290,"radarDistance":0,"sonarDistance":0,"modelHeight":23,"buildTime":1800,"maxVelocity":1.3,"canstop":1,"energyMake":0.5,"energyUse":0.5,"buildCostMetal":70,"buildCostEnergy":800,"metalMake":0,"metalStorage":0,"energyStorage":0,"corpse":{"name":"corak_dead","footprint":[3,3],"metal":60,"energy":5,"height":25,"blocking":true,"reclaimable":true,"object":"corak_dead"}},
+        "commander": {"type":"CORCOM","armed":1,"title":"Commander","footprint":[2,2],"sightDistance":310,"radarDistance":600,"sonarDistance":300,"modelHeight":41,"buildTime":90000,"workerTime":250,"buildDistance":50,"maxVelocity":0.9,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":20,"energyUse":2,"buildCostMetal":20000,"buildCostEnergy":30000,"metalMake":1.5,"metalStorage":100,"energyStorage":100,"builds":["mex","tower","solar"],"corpse":{"name":"corcom_dead","footprint":[3,3],"metal":500,"energy":0,"height":30,"blocking":true,"reclaimable":true,"object":"corcom_dead"}}
       },
       "report": []
     },
@@ -203,7 +203,7 @@
       "commander": "CORCOM",
       "casts": {"builder":null,"advbuilder":null,"mex":null,"moho":null,"geo":null,"tower":null,"wall":null,"solar":null,
         "walker": null,
-        "commander": {"type":"CORCOM","title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":38,"buildTime":97852,"workerTime":300,"buildDistance":60,"maxVelocity":1.07,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":1,"buildCostMetal":23512,"buildCostEnergy":35838,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
+        "commander": {"type":"CORCOM","armed":1,"title":"Commander","footprint":[2,2],"sightDistance":290,"radarDistance":400,"sonarDistance":400,"modelHeight":38,"buildTime":97852,"workerTime":300,"buildDistance":60,"maxVelocity":1.07,"canstop":1,"canreclamate":1,"activatewhenbuilt":1,"energyMake":25,"energyUse":1,"buildCostMetal":23512,"buildCostEnergy":35838,"metalMake":1,"metalStorage":0,"energyStorage":0,"builds":["mex","tower","solar"],"corpse":null}
       },
       "report": []
     }

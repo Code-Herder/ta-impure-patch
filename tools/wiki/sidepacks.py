@@ -91,7 +91,7 @@ def check_layout(pack: Path):
 # geothermal plant's strength, so it is compared where the entry states it and nowhere else; so are the economy's
 # figures, which only a game entry's economy reads.
 FIGURES = (("footprint", None), ("buildTime", 0), ("workerTime", 0), ("buildDistance", 0), ("maxVelocity", 0),
-           ("canstop", 0), ("canreclamate", 0), ("activatewhenbuilt", 0), ("extracts", 0), ("vent", False))
+           ("canstop", 0), ("canreclamate", 0), ("armed", 0), ("activatewhenbuilt", 0), ("extracts", 0), ("vent", False))
 STATED = ("energyMake", "energyUse", "buildCostMetal", "buildCostEnergy", "metalMake", "metalStorage", "energyStorage",
           "sightDistance", "radarDistance", "sonarDistance", "modelHeight")
 

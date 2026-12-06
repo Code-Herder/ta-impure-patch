@@ -1432,6 +1432,9 @@ def unit_record(path, where, k, language):
             "canstop": atoi(k.get("canstop")) & 1,
             # canreclamate is def+0x245 bit 0x400, the key's `and 1` (0x42C9EF..0x42CA1A)
             "canreclamate": atoi(k.get("canreclamate")) & 1,
+            # a weapon named in some slot: the engine's weapon1..weapon3 and Impure's extra weapons up to 16
+            # (tagpu_weapons.c WPN_CAP), as tagpu_wikiasset.c fbi_armed reads them; smart select's Alt box
+            "armed": int(any((k.get(f"weapon{i}") or "").strip() for i in range(1, 17))),
             # activatewhenbuilt is def+0x241 bit 18, the key's `and 1` (0x42C6B9..0x42C6DE)
             "activatewhenbuilt": atoi(k.get("activatewhenbuilt")) & 1,
             # SightDistance, RadarDistance and SonarDistance: the def's words +0x202, +0x204 and +0x206, the number's
@@ -2251,7 +2254,7 @@ def cast_record(u, builds, corpse, height):
     return {"type": u["name"].upper(), "title": u["title"], "footprint": [u["fx"], u["fz"]],
             "buildTime": u["buildtime"], "workerTime": u["workertime"], "buildDistance": u["builddistance"],
             "maxVelocity": u["maxvelocity"], "canstop": u["canstop"], "canreclamate": u["canreclamate"],
-            "activatewhenbuilt": u["activatewhenbuilt"], "extracts": u["extractsmetal"],
+            "armed": u["armed"], "activatewhenbuilt": u["activatewhenbuilt"], "extracts": u["extractsmetal"],
             "energyMake": u["energymake"], "energyUse": u["energyuse"], "buildCostMetal": u["buildcostmetal"],
             "buildCostEnergy": u["buildcostenergy"], "metalMake": u["metalmake"], "metalStorage": u["metalstorage"],
             "energyStorage": u["energystorage"], "sightDistance": u["sightdistance"],

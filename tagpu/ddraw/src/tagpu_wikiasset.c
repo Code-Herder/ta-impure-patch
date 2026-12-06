@@ -2044,7 +2044,7 @@ static void unit_report(SB* b, const LOADER* L, const WIKI3DUNIT* u, const UNITR
    fractional figures as strtod over the first decimal number (fbi_strtod), a missing key 0. */
 typedef struct {
     char      name[SNAME];              /* the UnitName as its FBI spells it                     */
-    int       canstop, canreclamate, activate_when_built, src, order;
+    int       canstop, canreclamate, activate_when_built, armed, src, order;
     char      path[TAGPU_VFS_PATHMAX];
     long long bmcode, canfly, fx, fz;
     uint32_t  builder;
@@ -2730,6 +2730,26 @@ static int fbi_word(const char* v)
     return (int)(int16_t)(uint16_t)bits;
 }
 
+/* gfx.py `armed`: the UNITINFO names a weapon in some slot -- weapon1..weapon3, the engine's, and
+   weapon4 and up to Impure's 16, the extra weapons' (tagpu_weapons.c, WPN_CAP) -- a value that is
+   not blank once stripped. [INFERRED] the name is one the weapon table holds: the engine resolves
+   it at load and an unknown name leaves the slot empty, which no stock unit does. */
+#define FBI_WEAPON_SLOTS 16
+static int fbi_armed(const TAGPU_GUIFILE* g, int sec)
+{
+    char key[16];
+    int i;
+    for (i = 1; i <= FBI_WEAPON_SLOTS; i++) {
+        const char* v;
+        size_t n;
+        snprintf(key, sizeof key, "weapon%d", i);
+        v = tagpu_guifile_get(g, sec, key);
+        py_strip(&v, &n);
+        if (n) return 1;
+    }
+    return 0;
+}
+
 static int fbi_each(void* ctx, const TAGPU_VFILE* f)
 {
     SIDE* S = ((FBIWALK*)ctx)->S;
@@ -2757,6 +2777,7 @@ static int fbi_each(void* ctx, const TAGPU_VFILE* f)
         /* canreclamate is def+0x245 bit 0x400, the key's `and 1` (0x42C9EF..0x42CA1A) */
         tagpu_guifile_num(tagpu_guifile_get(g, sec, "canreclamate"), NULL, &bits);
         u->canreclamate = (int)(bits & 1u);
+        u->armed = fbi_armed(g, sec);
         /* activatewhenbuilt is def+0x241 bit 18, the key's `and 1` (0x42C6B9..0x42C6DE) */
         tagpu_guifile_num(tagpu_guifile_get(g, sec, "activatewhenbuilt"), NULL, &bits);
         u->activate_when_built = (int)(bits & 1u);
@@ -4215,6 +4236,7 @@ static void cast_fill(const SUNIT* u, uint16_t builds, const WIKIFEATDEF* corpse
     k->energy_storage = u->energystorage;
     k->canstop = u->canstop;
     k->canreclamate = u->canreclamate;
+    k->armed = u->armed;
     k->activate_when_built = u->activate_when_built;
     k->sight_distance = u->sight;
     k->radar_distance = u->radar;
@@ -4274,8 +4296,8 @@ static void casting_json(SB* b, const SIDE* S, const SSIDE* sd, const SCASTING* 
         sb_num(b, k->build_distance);
         sb_raw(b, ",\"maxVelocity\":");
         sb_num(b, k->max_velocity);
-        sb_raw(b, ",\"canstop\":%d,\"canreclamate\":%d,\"activatewhenbuilt\":%d,\"extracts\":", k->canstop, k->canreclamate,
-               k->activate_when_built);
+        sb_raw(b, ",\"canstop\":%d,\"canreclamate\":%d,\"armed\":%d,\"activatewhenbuilt\":%d,\"extracts\":", k->canstop,
+               k->canreclamate, k->armed, k->activate_when_built);
         sb_num(b, k->extracts);
         sb_raw(b, ",\"energyMake\":");
         sb_num(b, k->energy_make);

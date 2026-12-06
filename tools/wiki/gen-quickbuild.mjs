@@ -4,8 +4,8 @@
 
    A demo's cursor glides with a move every two ticks, so its inputs are generated here rather than written by hand;
    change a demo here and regenerate. The unit figures are the stock game's, read once from the retail unit files
-   (each row's `from`); nothing of the game is copied. `canstop`, `canreclamate` and `activatewhenbuilt` are written only for the
-   types whose FBI sets them: the engine reads a missing key as 0, and so does the sim.
+   (each row's `from`); nothing of the game is copied. `canstop`, `canreclamate`, `armed` and `activatewhenbuilt` are written
+   only for the types whose FBI sets them: the engine reads a missing key as 0, and so does the sim.
 
    Each unit names its `cast`, its place in the demos: where a side's casting applies, the sim plays that side's type
    for the cast, with its figures, and the authored type plays everywhere else. Text names units by cast tokens
@@ -39,7 +39,7 @@ const units = {
   ARMGEO: { cast: 'geo', footprint: [4, 4], energyMake: 250, vent: true, buildTime: 13078, activatewhenbuilt: 1,
     name: 'Geothermal Powerplant',
     from: 'ARMGEO.fbi (YardMap all G: one cell on a geothermal feature)' },
-  ARMPW: { cast: 'walker', footprint: [2, 2], buildTime: 1452, maxVelocity: 1.8, canstop: 1, name: 'Peewee', from: 'ARMPW.fbi' },
+  ARMPW: { cast: 'walker', footprint: [2, 2], buildTime: 1452, maxVelocity: 1.8, canstop: 1, armed: 1, name: 'Peewee', from: 'ARMPW.fbi' },
 };
 
 /* THE GREEN SCENE, every demo's but one: a 40 x 30-cell map, 480 rows, as tall as stock TA's sidebar beside it (the
@@ -189,7 +189,8 @@ demo('cancel', 'Cancel a queued one', { selected: ['ck'] }, T => T
    it is still walking then. */
 demo('helpers', 'Helpers assist', { selected: ['pw'], cursor: [300, 210] }, T => T
   .say('The {walker} is sent off on a walk.').wait(10).to([596, 468], 15).click('order').wait(5)
-  .down('select').to([150, 140], 35).up('select').say('Box-select it with both constructors.').wait(15)
+  .to([280, 140], 25).down('shift').down('select').to([384, 204], 30).up('select').up('shift')
+  .say('Hold Shift and box both constructors: Shift adds everything in the box to it.').wait(15)
   .to([248, 284], 35).say('The {advbuilder} can build the {moho}; the {builder} cannot.').wait(25)
   .click('order').say('{Order}: the {advbuilder} builds, the {builder} guards it and helps, the {walker} keeps walking.'));
 

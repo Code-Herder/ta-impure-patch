@@ -304,7 +304,7 @@ static int key_of(R* r, const TJV* v, int* key)
     return refuse(r, "no key", s);
 }
 
-/* An FBI flag (canstop, canreclamate, activatewhenbuilt) as JS's `(v & 1) === 1` reads it: a number whose
+/* An FBI flag (canstop, canreclamate, activatewhenbuilt) or the data's `armed` as JS's `(v & 1) === 1` reads it: a number whose
    integer part is odd, or true, is 1; absent, null or false is 0. JS's `&` takes the integer part
    modulo 2^32, which keeps its parity. Anything else (a string JS would coerce) is refused. */
 static int fbi_flag(R* r, const TJV* v, const char* key, int* out)
@@ -427,6 +427,7 @@ static int defs(R* r, WIKIENTRY* e, const TJV* units)
         }
         if (!fbi_flag(r, tj_get(u, "canstop"), "canstop", &d->canstop)) return 0;
         if (!fbi_flag(r, tj_get(u, "canreclamate"), "canreclamate", &d->canreclamate)) return 0;
+        if (!fbi_flag(r, tj_get(u, "armed"), "armed", &d->armed)) return 0;
         if (!fbi_flag(r, tj_get(u, "activatewhenbuilt"), "activatewhenbuilt", &d->activate_when_built)) return 0;
         if (!sight_figure(r, u, "sightDistance", -32768, 32767, &d->sight_distance, d->name)
             || !sight_figure(r, u, "radarDistance", -32768, 32767, &d->radar_distance, d->name)
@@ -2200,7 +2201,7 @@ static int cast_corpse(const TJV* v, const char* at, WIKIFEATDEF* d, char* why, 
 static int cast_def(const TJV* v, const char* at, WIKICASTDEF* k, char* why, size_t n)
 {
     const TJV *t = tj_get(v, "type"), *f = tj_get(v, "footprint"), *cs = tj_get(v, "canstop"), *vt = tj_get(v, "vent");
-    const TJV *aw = tj_get(v, "activatewhenbuilt"), *cr = tj_get(v, "canreclamate");
+    const TJV *aw = tj_get(v, "activatewhenbuilt"), *cr = tj_get(v, "canreclamate"), *ar = tj_get(v, "armed");
     const TJV *b = tj_get(v, "builds"), *x;
     size_t len;
     int i;
@@ -2256,6 +2257,11 @@ static int cast_def(const TJV* v, const char* at, WIKICASTDEF* k, char* why, siz
         return 0;
     }
     k->canreclamate = cr && fmod(fabs(cr->num), 2.0) == 1.0;
+    if (ar && (!tj_is(ar, TJ_NUM) || ar->num != floor(ar->num) || !isfinite(ar->num))) {
+        snprintf(why, n, "%s: armed is not an integer", at);
+        return 0;
+    }
+    k->armed = ar && fmod(fabs(ar->num), 2.0) == 1.0;
     if (aw && (!tj_is(aw, TJ_NUM) || aw->num != floor(aw->num) || !isfinite(aw->num))) {
         snprintf(why, n, "%s: activatewhenbuilt is not an integer", at);
         return 0;

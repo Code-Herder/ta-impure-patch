@@ -1030,8 +1030,9 @@ const SIDE_RULES = {
     const drag = s.view();
     s.input({ up: 'lmb' });
     const v = s.view();
-    // the box is x 0..330, z 150..200: the Peewee (256, 176) and ARMCK (304, 176), not ARMACK at x 352
-    return drag.drag && drag.drag.x1 === 0 && drag.drag.z1 === 200 && selIds(v) === 'pw ck' && v.side.screen === 'ARMGEN';
+    // the box is x 0..330, z 150..200: the Peewee (256, 176) and ARMCK (304, 176), not ARMACK at x 352; smart select
+    // takes the army in it, the Peewee
+    return drag.drag && drag.drag.x1 === 0 && drag.drag.z1 === 200 && selIds(v) === 'pw' && v.side.screen === 'ARMGEN';
   },
   'a page three away goes by three NEXT presses, the longest trip (a 7-page variant of the fixture)'(entry) {
     // ARMMEX on page 4 of 7: three pages away by NEXT, four by PREV
@@ -1348,7 +1349,29 @@ function ringCheck(r, d, ok, w, x) {
   ok(r.log.some(l => l.what === 'reclaimed' && T.includes(l.id)), 'a target was reclaimed before the end');
 }
 
-const CHECKS = { quickbuild: QUICKBUILD, buildshapes: BUILDSHAPES, reclaim: RECLAIM };
+/* SMART SELECT (tagpu_wikisim.c, THE BOX IS SMART SELECT'S): each demo is one box. The frame before its release shows
+   what the release will leave -- the preview, the stage's view of the seat dragging it -- and the frame after it is
+   that selection, in every casting and at both Interface Types. */
+function boxed(want) {
+  return (r, d, ok) => {
+    const t = ups(d, 'lmb')[0], held = r.frames[t - 1], after = r.frames[t + 1];
+    const sel = f => f.v.units.filter(u => u.owner === 0 && u.selected).map(u => u.id).sort().join(' ');
+    const w = [...want].sort().join(' ');
+    ok(sel(held) === w, `held open, the box shows ${w} (${sel(held)})`);
+    ok(sel(after) === w, `released, ${w} selected (${sel(after)})`);
+    ok(sel(r.last) === w, `still ${w} at the end (${sel(r.last)})`);
+  };
+}
+const SMARTSELECT = {
+  army: boxed(['pw1', 'pw2', 'pw3']),
+  builders: boxed(['ck1', 'ck2']),
+  buildings: boxed(['llt', 'sol']),
+  shift: boxed(['pw1', 'pw2', 'pw3', 'ck1', 'ck2', 'llt', 'sol']),
+  ctrl: boxed(['ck1', 'ck2', 'llt', 'sol']),
+  same: boxed(['ck1', 'ck2']),
+};
+
+const CHECKS = { quickbuild: QUICKBUILD, buildshapes: BUILDSHAPES, reclaim: RECLAIM, smartselect: SMARTSELECT };
 // the sidebar's rules use quickbuild's scene: two builder types and a Peewee
 /* THE SOUND the player's own actions make (tagpu_wikisim.h, THE SOUND), which no demo shows: a click that selects, a box
    of several, a placement on a refused site and one on a deposit, with the sounds of the gfx packs under

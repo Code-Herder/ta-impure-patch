@@ -2756,11 +2756,12 @@ static void casting_json(FILE* f, const WIKICASTING* c)
         fprintf(f, ",\"footprint\":[%d,%d],\"buildTime\":%.17g,\"workerTime\":%.17g,\"buildDistance\":%.17g,"
                    "\"maxVelocity\":%.17g,\"extracts\":%.17g,\"energyMake\":%.17g,\"energyUse\":%.17g,"
                    "\"buildCostMetal\":%.17g,\"buildCostEnergy\":%.17g,\"metalMake\":%.17g,\"metalStorage\":%.17g,"
-                   "\"energyStorage\":%.17g,\"canstop\":%d,\"canreclamate\":%d,\"activatewhenbuilt\":%d,"
+                   "\"energyStorage\":%.17g,\"canstop\":%d,\"canreclamate\":%d,\"armed\":%d,\"activatewhenbuilt\":%d,"
                    "\"sightDistance\":%d,\"radarDistance\":%d,\"sonarDistance\":%d,\"modelHeight\":%d,\"vent\":%s,\"g\":[",
                 k->fx, k->fz, k->build_time, k->worker_time, k->build_distance, k->max_velocity, k->extracts,
                 k->energy_make, k->energy_use, k->build_cost_metal, k->build_cost_energy, k->metal_make, k->metal_storage,
-                k->energy_storage, k->canstop, k->canreclamate, k->activate_when_built, k->sight_distance, k->radar_distance,
+                k->energy_storage, k->canstop, k->canreclamate, k->armed, k->activate_when_built, k->sight_distance,
+                k->radar_distance,
                 k->sonar_distance, k->model_height, k->vent ? "true" : "false");
         for (z = n = 0; z < WIKI_FP_MAX; z++)
             for (x = 0; x < WIKI_FP_MAX; x++)

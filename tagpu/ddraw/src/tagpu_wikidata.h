@@ -90,6 +90,9 @@ typedef struct {
                                        finished, or made whole, is switched on (0x41B9A6) */
     int         canreclamate;       /* FBI canreclamate, def+0x245 bit 0x400: RECLAIM is live for
                                        a selection holding it, and the sweep orders it */
+    int         armed;              /* the FBI names a weapon in some slot, weapon1 and up: smart
+                                       select's Alt box keeps the army's armed units (tagpu_smartsel.c
+                                       `armed`) */
     int         sight_distance, radar_distance, sonar_distance, model_height;
                                     /* THE SIGHT FIGURES (WIKICASTDEF's): absent 0 */
     uint64_t    builds;             /* bit i: its build list names type i of the entry */
@@ -485,6 +488,7 @@ typedef struct {
     int      canstop;               /* (canstop & 1), as WIKIDEF's */
     int      activate_when_built;   /* (activatewhenbuilt & 1), as WIKIDEF's */
     int      canreclamate;          /* (canreclamate & 1), as WIKIDEF's */
+    int      armed;                 /* as WIKIDEF's: a weapon named in some slot */
     /* THE SIGHT FIGURES, an absent one 0. sight_distance, radar_distance and sonar_distance are the
        FBI's SightDistance, RadarDistance and SonarDistance as the def holds them, the words +0x202,
        +0x204 and +0x206 (the FBI reader stores the number's low 16 bits, 0x42C3B3), read signed as

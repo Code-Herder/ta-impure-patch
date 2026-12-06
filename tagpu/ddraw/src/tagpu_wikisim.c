@@ -1488,8 +1488,89 @@ static void place_click(WIKISIM* s, int shift)
     else ST(s).shift_placed = 1;
 }
 
-/* box: the release that ends a press on the map outside the click window selects what the box
-   from the press holds */
+/* THE BOX IS SMART SELECT'S, the play default (tagpu_smartsel.c, research/notes/modules/smart-select.md):
+   the acting seat's units in the box from the press to the cursor, fully built, are its catch; a
+   plain box takes the first class the catch holds any of -- the army (mobile, no WorkerTime), then
+   the mobile builders, then the buildings -- and keys held at the release change it: Shift adds the
+   whole catch to the selection, Alt keeps the army's armed units (WIKIDEF.armed), Z the types
+   already selected, Ctrl deselects the catch and is narrowed by neither. The game's classes come
+   from the def's builder bit and the engine's structure bit; here from WorkerTime and MaxVelocity,
+   the two figures the stage's other rules already read them by (is_builder, tasim_mobile). */
+enum { BOX_ARMY, BOX_BUILDER, BOX_BUILDING, BOX_CLASSES };
+#define BOX_ALL   ((1u << BOX_CLASSES) - 1)
+#define BOX_ARMED 0x100u
+
+typedef struct {
+    double   x0, x1, z0, z1;
+    int      shift, ctrl, alt, same;
+    uint64_t types;              /* Z: the types selected before the box, bit t for type t (< 64, WIKIDEF.builds' width) */
+    unsigned rule;               /* the classes taken, BOX_ARMED for Alt; none under Ctrl */
+} SBOX;
+
+static int box_class(const WIKISIM* s, const WIKIUNIT* u)
+{
+    if (!tasim_mobile(&s->defs, u->type)) return BOX_BUILDING;
+    return tasim_def(&s->defs, u->type)->worker_time > 0 ? BOX_BUILDER : BOX_ARMY;
+}
+
+static int box_caught(const WIKISIM* s, const SBOX* b, const WIKIUNIT* u)
+{
+    return u->owner == s->act && u->built >= 1 && u->x >= b->x0 && u->x <= b->x1 && u->z >= b->z0 && u->z <= b->z1
+        && (!b->same || ((b->types >> u->type) & 1));
+}
+
+static int box_taken(const WIKISIM* s, const SBOX* b, const WIKIUNIT* u)
+{
+    if (!(b->rule & (1u << box_class(s, u)))) return 0;
+    return !(b->rule & BOX_ARMED) || tasim_def(&s->defs, u->type)->armed;
+}
+
+/* whether `u` is selected once the box is let go: the rule, from the selection now */
+static int box_after(const WIKISIM* s, const SBOX* b, const WIKIUNIT* u)
+{
+    const int hit = box_caught(s, b, u);
+    if (u->owner != s->act) return u->sel;
+    if (b->ctrl) return u->sel && !hit;
+    if (b->shift) return u->sel || (hit && box_taken(s, b, u));
+    return hit && box_taken(s, b, u);
+}
+
+/* the box from the press to the cursor, the acting seat's keys held now, Z's types and the rule */
+static void box_make(const WIKISIM* s, SBOX* b)
+{
+    const XZ m = map_cursor((WIKISIM*)s);
+    unsigned held = 0;
+    int i;
+    b->x0 = ST(s).drag_x0 < m.x ? ST(s).drag_x0 : m.x; b->x1 = ST(s).drag_x0 > m.x ? ST(s).drag_x0 : m.x;
+    b->z0 = ST(s).drag_z0 < m.z ? ST(s).drag_z0 : m.z; b->z1 = ST(s).drag_z0 > m.z ? ST(s).drag_z0 : m.z;
+    b->shift = ST(s).held[WIKI_KEY_SHIFT];
+    b->ctrl = ST(s).held[WIKI_KEY_CTRL];
+    b->alt = !b->ctrl && ST(s).held[WIKI_KEY_ALT];
+    b->same = !b->ctrl && ST(s).held[WIKI_KEY_Z];
+    b->types = 0;
+    for (i = 0; i < s->sim.nunit; i++) {
+        const WIKIUNIT* u = s->sim.unit[i];
+        if (u->sel && u->owner == s->act && u->type < 64) b->types |= (uint64_t)1 << u->type;
+    }
+    b->rule = 0;
+    if (b->ctrl) return;
+    if (b->alt) { b->rule = (1u << BOX_ARMY) | BOX_ARMED; return; }
+    if (b->shift) { b->rule = BOX_ALL; return; }
+    for (i = 0; i < s->sim.nunit; i++)
+        if (box_caught(s, b, s->sim.unit[i])) held |= 1u << box_class(s, s->sim.unit[i]);
+    for (i = 0; i < BOX_CLASSES; i++)
+        if (held & (1u << i)) { b->rule = 1u << i; return; }
+}
+
+/* the press would end as a box rather than a click: outside the click window (CLICK_TIME, CLICK_BOX) */
+static int box_open(const WIKISIM* s)
+{
+    const XZ c = map_cursor((WIKISIM*)s);
+    return ST(s).has_drag && !(s->feeding - ST(s).drag_t < CLICK_TIME && fabs(c.x - ST(s).drag_x0) < CLICK_BOX &&
+                                fabs(c.z - ST(s).drag_z0) < CLICK_BOX);
+}
+
+/* box: the release that ends a press on the map outside the click window selects by the rule above */
 static void select_units(WIKISIM* s, int shift, int box)
 {
     const XZ m = map_cursor(s);
@@ -1497,27 +1578,19 @@ static void select_units(WIKISIM* s, int shift, int box)
     WIKIUNIT* u;
     int i;
     if (box) {
-        const double x0 = ST(s).drag_x0 < x ? ST(s).drag_x0 : x, x1 = ST(s).drag_x0 > x ? ST(s).drag_x0 : x;
-        const double z0 = ST(s).drag_z0 < z ? ST(s).drag_z0 : z, z1 = ST(s).drag_z0 > z ? ST(s).drag_z0 : z;
+        SBOX b;
         const WIKIUNIT* last = NULL;
-        int any_mobile = 0, picked = 0;
+        int count = 0;
+        box_make(s, &b);
         for (i = 0; i < s->sim.nunit; i++) {
             u = s->sim.unit[i];
-            if (u->owner == s->act && u->x >= x0 && u->x <= x1 && u->z >= z0 && u->z <= z1 && tasim_mobile(&s->defs, u->type)) any_mobile = 1;
+            u->sel = box_after(s, &b, u);
+            if (u->sel && u->owner == s->act && u->built >= 1) { last = u; count++; }
         }
-        if (!shift) deselect(s);
-        for (i = 0; i < s->sim.nunit; i++) {
-            u = s->sim.unit[i];
-            if (u->owner == s->act && u->x >= x0 && u->x <= x1 && u->z >= z0 && u->z <= z1 && (!any_mobile || tasim_mobile(&s->defs, u->type))) {
-                u->sel = 1;
-                last = u;
-                picked++;
-            }
-        }
-        /* the box's sound (0x48C65A..0x48C681): one unit selected says its select, more the allsound
-           SelectMultipleUnits, none nothing */
-        if (picked == 1) tasim_notice(&s->sim, last, WIKI_SND_SELECT);
-        else if (picked > 1) tasim_sound_named(&s->sim, WIKI_SNDNAME_MULTI);
+        /* the box's sound (0x48C65A..0x48C681): the selection left, one unit its select, more the
+           allsound SelectMultipleUnits, none nothing */
+        if (count == 1) tasim_notice(&s->sim, last, WIKI_SND_SELECT);
+        else if (count > 1) tasim_sound_named(&s->sim, WIKI_SNDNAME_MULTI);
         return;
     }
     u = unit_at(s, x, z);
@@ -1685,7 +1758,7 @@ static void input(WIKISIM* s, const WIKIINPUT* ev)
                 const int shift = ST(s).held[WIKI_KEY_SHIFT];
                 const int click = s->feeding - ST(s).drag_t < CLICK_TIME && fabs(c.x - ST(s).drag_x0) < CLICK_BOX &&
                                   fabs(c.z - ST(s).drag_z0) < CLICK_BOX;
-                if (!click) select_units(s, shift, 1);
+                if (!click) select_units(s, 0, 1);
                 else {
                     click_action(s);
                     if (s->iface) select_units(s, shift, 0);
@@ -1934,7 +2007,8 @@ const WIKIVIEW* tagpu_wikisim_view_as(WIKISIM* s, int seat)
 {
     WIKIVIEW* v = &s->view;
     WIKIVSEAT m;
-    int i, j, k;
+    SBOX pb;
+    int i, j, k, preview;
     s->act = seat_in(s, seat) ? seat : 0;
     seat_block(s, &m, s->vsite);
 
@@ -1946,6 +2020,10 @@ const WIKIVIEW* tagpu_wikisim_view_as(WIKISIM* s, int seat)
     v->nvent = s->sim.nvent;
     v->vent = s->sim.vent_centre;
 
+    /* SMART SELECT'S PREVIEW, as the game draws it (tagpu_smartsel.c): while the seat drags a box the
+       release would run, each unit is shown as the release would leave it */
+    preview = box_open(s);
+    if (preview) box_make(s, &pb);
     v->nunit = 0;
     if (tasim_grow(&s->sim, (void**)&s->vunit, &s->cvunit, s->sim.nunit, sizeof *s->vunit))
         for (i = 0; i < s->sim.nunit; i++) {
@@ -1960,7 +2038,7 @@ const WIKIVIEW* tagpu_wikisim_view_as(WIKISIM* s, int seat)
             w->hz = u->hz;
             w->fx = tasim_fpx(&s->defs, u->type);
             w->fz = tasim_fpz(&s->defs, u->type);
-            w->selected = u->sel;
+            w->selected = preview ? box_after(s, &pb, u) : u->sel;
             w->built = u->built;
             w->reclaimed = u->reclaimed;
             w->label = u->label;
@@ -2632,6 +2710,7 @@ static int bind(WIKISIM* s, const WIKIENTRY* e, const WIKICASTING* k, const WIKI
         memcpy(d->g, c->g, sizeof d->g);
         d->canstop = c->canstop;
         d->canreclamate = c->canreclamate;
+        d->armed = c->armed;
         d->activate_when_built = c->activate_when_built;
         d->sight_distance = c->sight_distance;
         d->radar_distance = c->radar_distance;
