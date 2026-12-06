@@ -1,0 +1,7 @@
+landing-review: 9f87d949..55d59518 (ImpAI wind: calm wind generators, wind spent at its least), high, a dedicated read-only reviewer (ta-reviewer).
+Findings: 1 HIGH, 8 LOW.
+- HIGH, fixed in 55d59518: the dipped income fed pe_in, so the ladder's want counted finished wind at the least and never closed on a map whose least is 0. pe_in now builds on e_in_plan (wind at the mean); a test of ten generators in a calm fails on the old base and passes on the new.
+- LOW, fixed: the stall reads the store, not the income (texts corrected); IMPAI_TINFO 56 bytes in impai.h and modules/impai.md; the engine caps the ratio at 1 and the floor is ours; 5 to 14 s; measured income 26.44..26.68; LoadMap's >= 0x2000 test, v1 gravity scaling and 0x1FDB fallback, the reader's 0 for a missing key; the CORWIN rationale restated as not established (the quickest plant skips THE FIT); the calm-gate test now has a control (wind ordered at calm 0); the dips gaps (switched-off generator, a newer draw) named.
+- LOW, kept: "the owner's rule, <date>" matches the code's existing usage.
+Checked sound by the reviewer: 0x1425B/0x1425F/0x37EC8/0x37EDE against LoadMap and the draw; wkey mirrors THE GAIN's wind term and every producer memsets; IMPAI_DEC memset per decision; wind_dips before every energy_in reader; impai_tinfo_calm's bounds and algebra; keys.md's field claims.
+Verified after the fixes: brain test (native, asan, wine); both DLL builds and the coarse sim; retail Comet Catcher to GameTime 21 607: 16 ARMSOLAR, no wind; Painted Desert: 18 ARMWIN, as before the fix.
