@@ -241,7 +241,7 @@ static const unsigned char POST_STOLEN[6] = { 0x8B, 0x15, 0xE8, 0x1D, 0x51, 0x00
    the render thread reads the store every frame and the lane rebuilds its
    swapchain when the answer changes (render_vk.c). */
 enum { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, R_FPS, R_VSYNC, R_EDGE, R_RESOURCE, R_QUICK,
-       R_FORMATION, R_WHEEL, R_MEGAZOOM, R_RADARDOTS, R_MARKLIFE, R_DRAWKEY,
+       R_FORMATION, R_SMARTSEL, R_WHEEL, R_MEGAZOOM, R_RADARDOTS, R_MARKLIFE, R_DRAWKEY,
        R_RANGES, R_RSHIFT, R_RCURSOR, R_RSVIEW, R_RSENSOR, R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC, R_COUNT };
 
 /* the rows a column holds: the left one takes the odd row */
@@ -277,6 +277,9 @@ static const Row s_row[R_COUNT] = {
     /* the drag that lays the selection out along a line (tagpu_formation.c,
        read at each press). The in-game panel's alone, as Mega map zoom in is. */
     { "FORMATION", "Formation move",    "Off|On",                   2 },
+    /* a box takes the army first, then builders, then buildings (tagpu_smartsel.c, read at each
+       release). The in-game panel's alone, as Formation move is. */
+    { "SMARTSEL",  "Smart select",      "Off|On",                   2 },
     /* which wheel engages the mega map; the other one zooms (tagpu_zoom.c,
        wheel_is_mega). The second stage is TADR's binding. A play option of
        the mod's, held per mod in profiles\<id>.ini as Quick Build is. */
@@ -395,6 +398,8 @@ static const int SHADOWQ_VAL[4] = { 512, 1024, 2048, 4096 };
 #define EDGE_OFF   "tagpu_mirror.off"
 #define FORM_ON    "tagpu_formation.on"
 #define FORM_OFF   "tagpu_formation.off"
+#define SMART_ON   "tagpu_smartsel.on"
+#define SMART_OFF  "tagpu_smartsel.off"
 #define POLL_MS    250
 
 /* The trigger's ink walks the SAME ramp, re-hung around a lighter ground than
@@ -1136,6 +1141,7 @@ static void read_state(void)
     /* formation move in force, in tagpu_opt.c's order as the map edge is: on
        by default, off under tagpu_defaults.off */
     s_stage[R_FORMATION] = tagpu_opt_on(FORM_ON) ? 1 : 0;
+    s_stage[R_SMARTSEL] = tagpu_opt_on(SMART_ON) ? 1 : 0;
     s_stage[R_WHEEL] = tagpu_profiles_wheel();
     if (!tagpu_settings_get(TS_MEGAZOOM, &s_stage[R_MEGAZOOM]) ||
         s_stage[R_MEGAZOOM] < 0 || s_stage[R_MEGAZOOM] > 1) s_stage[R_MEGAZOOM] = 0;
@@ -1191,6 +1197,7 @@ static int row_held(int row)
     case R_FPS:   return exists(FPS_ON);
     case R_EDGE:  return exists(EDGE_ON) || exists(EDGE_OFF);
     case R_FORMATION: return exists(FORM_ON) || exists(FORM_OFF);
+    case R_SMARTSEL: return exists(SMART_ON) || exists(SMART_OFF);
     case R_RESOURCE: return !tagpu_resource_live() || !tagpu_profiles_policy()->manual;
     case R_QUICK: return !tagpu_resource_live() || !tagpu_profiles_policy()->quick;
     case R_WHEEL: return !tagpu_profiles_policy()->wheel;
@@ -1217,7 +1224,7 @@ static int row_greyed(int row)
        (fps_limiter.c). */
     if (row == R_STYLE || row == R_SS || row == R_FPS || row == R_VSYNC ||
         row == R_SHADOWS || row == R_EDGE || row == R_RESOURCE || row == R_QUICK ||
-        row == R_FORMATION || row == R_WHEEL || row == R_MEGAZOOM || row == R_RADARDOTS ||
+        row == R_FORMATION || row == R_SMARTSEL || row == R_WHEEL || row == R_MEGAZOOM || row == R_RADARDOTS ||
         row == R_MARKLIFE || row == R_DRAWKEY || row == R_RANGES || row == R_RSVIEW ||
         row == R_RSENSOR) return 0;
     /* the rings' own options bite only while the rings are on; the sensor
@@ -1575,6 +1582,7 @@ static void commit_one(int row)
     case R_RESOURCE: tagpu_profiles_set_radius(s_stage[R_RESOURCE]); break;
     case R_QUICK: tagpu_profiles_set_quick(s_stage[R_QUICK]); break;
     case R_FORMATION: tagpu_settings_set(TS_FORMATION, s_stage[R_FORMATION]); break;
+    case R_SMARTSEL: tagpu_settings_set(TS_SMARTSEL, s_stage[R_SMARTSEL]); break;
     case R_WHEEL:   tagpu_profiles_set_wheel(s_stage[R_WHEEL]); break;
     case R_MEGAZOOM: tagpu_settings_set(TS_MEGAZOOM, s_stage[R_MEGAZOOM]); break;
     case R_RADARDOTS: tagpu_settings_set(TS_RADARDOTS, s_stage[R_RADARDOTS]); break;
@@ -2251,7 +2259,7 @@ static const short VC0_SLD[2] = { 244, 336 };
    one slot each, top down, closing up over the gaps they leave. */
 static int vis_shown(int row)
 {
-    return row != R_FORMATION && row != R_MEGAZOOM && row != R_RADARDOTS && row != R_MARKLIFE &&
+    return row != R_FORMATION && row != R_SMARTSEL && row != R_MEGAZOOM && row != R_RADARDOTS && row != R_MARKLIFE &&
            row != R_DRAWKEY && row < R_RANGES;
 }
 
@@ -3112,6 +3120,7 @@ static void vis_restore(void)
     s_stage[R_RESOURCE] = tagpu_profiles_policy()->radius;
     s_stage[R_QUICK] = tagpu_profiles_policy()->quick_default;
     s_stage[R_FORMATION] = 1;
+    s_stage[R_SMARTSEL] = 1;
     s_stage[R_WHEEL]   = tagpu_profiles_policy()->wheel_default;
     s_stage[R_MEGAZOOM] = 0;
     s_stage[R_RADARDOTS] = 1;

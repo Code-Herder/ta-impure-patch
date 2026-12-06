@@ -1,0 +1,288 @@
+/* tagpu_smartsel.c -- smart box select (tagpu_smartsel.h).
+
+   THE ENGINE'S BOX, 0x48C390 (stdcall, the mouse record, `ret 4`; DISASSEMBLED 0x48C390..0x48C692).
+   Its one caller is the box release at 0x49944C; a 0 answer makes the caller deselect everything
+   (0x48BD00, then 0x491D70(1), 0x499459). In order:
+   - Without Shift (record +8 bit 2, the only modifier it reads) it clears bits 4, 6 and 7 of
+     +0x110 on every slot of the unit array and calls 0x491D70(0).
+   - It walks the controlled player's block (main+0x1B63 + 0x14B x main[0x2A42], slots +0x67 to
+     +0x6B) and takes a unit that is selectable (+0x110 bit 5), fully built (the float +0x104, the
+     fraction left to build, == 0.0), not give-locked (+0xFB == 0) and carried by nothing or by an
+     air pad (+0x86 NULL, or its +0x110 bit 30), and whose anchor lies inside the box, edges
+     included. A unit taken gets bit 4 set, or TOGGLED under Shift. It tests no type, no sight,
+     no alive bit.
+   - It counts the block's selected units among those passing the four tests, wherever they are.
+   - Then: main+0x37E9C (the shown unit) = 0; bits 6 and 7 cleared on every slot; bit 6 set (and
+     7 cleared) on the controlled player's units in HotUnits, the marks the `n` key 0x48D4D0
+     cycles by; main+0x37EBE |= 0x10, the page router's request, when the box took any unit.
+   - A count of 0 answers 0. One selected unit plays its own reply 0x47F780(unit, 1, 0), more the
+     sound "SelectMultipleUnits" through 0x47F1A0(name, 0); either answers 1. Neither sends
+     anything: 0x47F1A0 reaches the network only with a nonzero second argument (0x47F129..0x47F14C).
+
+   THIS FILE IS THAT FUNCTION with the take decided per unit by the class rule below and the held
+   keys, and the box's write made an OR (or a clear under Ctrl) rather than Shift's toggle. The
+   tests, the walk, the count, the marks, the router's request and the sound are the engine's, in
+   its order, so the GUI, the `n` key and the selection's readers see what a stock box leaves.
+
+   THE BOX, WITHOUT THE EYE. The engine projects both box corners and each anchor into view units
+   (x - eyeX + 0x80; z - altitude/2 - eyeY + 0x20) and compares inclusively; the eye and the
+   offsets are added to both sides of every compare, so comparing x with x and z - altitude/2 with
+   the same of the corners is the same test (input.md: 0x48C390 is zoom-independent). Altitude is
+   halved by an arithmetic shift (`sar`), as here.
+
+   The selected bit is the viewer's own: replay-layout.tsv drops it, the recorder writes the
+   selection as a presentation stream (RK_SELECT), and the box sends nothing over the network. */
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
+#include "tagpu_smartsel.h"
+#include "tagpu_route.h"
+#include "tagpu_engine.h"
+#include "tagpu_limits.h"
+#include "tagpu_opt.h"
+#include "tagpu_weapons.h"
+#include "winapi_hooks.h"
+
+#define SM_ON "tagpu_smartsel.on"
+
+/* the main block */
+#define M_BOX_A      0x2C92     /* i32 x, altitude, z: the press's world point            */
+#define M_BOX_B      0x2C9E     /* i32 x, altitude, z: the last one before the release     */
+#define M_SHOWN      0x37E9C    /* u16: the unit the page router shows alone              */
+#define M_GUIREQ     0x37EBE    /* u8: bit 4, the page router's request (0x4969B4)        */
+#define M_HOT        0x1435F    /* u16*: HotUnits, the slots the cull 0x48BAE0 keeps       */
+#define M_NHOT       0x14367    /* i32: their count                                        */
+
+/* the unit record */
+#define U_ANCHOR_X   0x6C       /* s16: the integer word of the 16.16 x                   */
+#define U_ANCHOR_ALT 0x70       /* s16: altitude                                          */
+#define U_ANCHOR_Z   0x74       /* s16: map depth                                         */
+#define U_GIVELOCK   0xFB       /* u32: nonzero while the unit is being given              */
+#define ST_SELECTED  0x10u
+#define ST_TAKEABLE  0x20u      /* "selectable": cleared by the destructor and the mission loader */
+#define ST_MARK6     0x40u
+#define ST_MARK7     0x80u
+#define ST_AIRBASE   0x40000000u  /* on a carrier: def +0x241 bit 9, isairbase              */
+
+/* the def: +0x241 bit 6, builder (keys.md, *Unit FBI keys*) */
+#define UD_BUILDER   0x40u
+
+#define MK_SHIFT_BIT 0x04       /* MK_SHIFT and MK_CONTROL in the record's wParam, +8 */
+#define MK_CTRL_BIT  0x08
+
+typedef int  (__stdcall* PFN_GuiPop)(int force);                       /* 0x491D70, `ret 4`   */
+typedef void (__stdcall* PFN_UnitReply)(char* unit, int kind, int text); /* 0x47F780, `ret 0xC` */
+typedef void (__stdcall* PFN_Sound)(const char* name, int send);       /* 0x47F1A0, `ret 8`   */
+#define E_GuiPop    ((PFN_GuiPop)0x00491D70u)
+#define E_UnitReply ((PFN_UnitReply)0x0047F780u)
+#define E_Sound     ((PFN_Sound)0x0047F1A0u)
+#define S_SELECT_MANY ((const char*)0x00508D8Cu)  /* "SelectMultipleUnits" */
+
+/* THE CLASS RULE, from the type's own data so that every mod's units are classed without a list
+   (the owner's design, .data/smart-select/design.md). A building is what the engine itself calls
+   one: +0x110 bit 29, set at creation from bmcode 0 (0x485A9E) -- so a mod's nano tower is one.
+   A builder is the def's builder flag, which the commander carries. Everything else moves and is
+   army: scouts, radar and jammer units, transports. */
+enum { C_ARMY, C_BUILDER, C_BUILDING, C_COUNT };
+
+typedef struct {
+    TagpuWorld w;
+    int ax, az, bx, bz;         /* the box, x and z - altitude/2, edges included */
+    int shift, ctrl, alt, same;
+} Box;
+
+/* The types selected before this box, for Z. The engine's type count is held to TAGPU_LIM_TYPES
+   by tagpu_route_world. */
+static uint32_t s_types[TAGPU_LIM_TYPES / 32];
+
+static int key_held(int vk) { return (fake_GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+static uint32_t flags_of(const char* u) { return *(const uint32_t*)(u + U_STATE); }
+
+static char* slot_unit(const TagpuWorld* w, unsigned slot)
+{
+    return w->units + (size_t)slot * UNIT_STRIDE;
+}
+
+/* the unit's def, or NULL when +0x92 is not one of the level's defs */
+static const char* def_of(const TagpuWorld* w, const char* u)
+{
+    const uintptr_t d = (uintptr_t)*(char* const*)(u + U_TYPE), base = (uintptr_t)w->defs;
+    if (d < base || (d - base) % UDEF_STRIDE || (d - base) / UDEF_STRIDE >= w->ndefs) return NULL;
+    return (const char*)d;
+}
+
+/* The engine's four tests before the box test (0x48C4AD..0x48C4EF). The carrier pointer is
+   bounded to a slot of the array before it is read; one that is not a slot fails the test, where
+   the engine would read it. */
+static int takeable(const TagpuWorld* w, const char* u)
+{
+    const uint32_t f = flags_of(u);
+    const uintptr_t c = (uintptr_t)*(char* const*)(u + U_CARRIER), base = (uintptr_t)w->units;
+    if (!(f & ST_TAKEABLE) || *(const float*)(u + U_NANO) != 0.0f ||
+        *(const uint32_t*)(u + U_GIVELOCK)) return 0;
+    if (!c) return 1;
+    if (c < base || (c - base) % UNIT_STRIDE || (c - base) / UNIT_STRIDE >= w->nslots) return 0;
+    return (flags_of((const char*)c) & ST_AIRBASE) != 0;
+}
+
+static int in_box(const Box* b, const char* u)
+{
+    const int x = *(const int16_t*)(u + U_ANCHOR_X);
+    const int z = *(const int16_t*)(u + U_ANCHOR_Z) - (*(const int16_t*)(u + U_ANCHOR_ALT) >> 1);
+    return x >= b->ax && x <= b->bx && z >= b->az && z <= b->bz;
+}
+
+static int class_of(const char* u, const char* def)
+{
+    if (flags_of(u) & ST_STRUCTURE) return C_BUILDING;
+    if (!def) return C_BUILDING;
+    return (*(const uint32_t*)(def + UD_TYPEMASK) & UD_BUILDER) ? C_BUILDER : C_ARMY;
+}
+
+/* Any weapon the type names, the extra slots 4 and up included: the engine's own armed bit
+   (+0x241 bit 16, copied to +0x110 bit 31) covers weapon1..3 alone (extra-weapons.md, *Known
+   gaps*). An unnamed slot holds the no-weapon entry, index 0. */
+static int armed(const char* def)
+{
+    unsigned i;
+    const char* wp;
+    if (!def) return 0;
+    for (i = 0; (wp = tagpu_weapons_type_weapon(def, i)) != NULL; i++)
+        if (tagpu_limits_weapon_index(wp) > 0) return 1;
+    return 0;
+}
+
+static int same_type(const Box* b, const char* def)
+{
+    unsigned id;
+    if (!def) return 0;
+    id = (unsigned)((def - b->w.defs) / UDEF_STRIDE);
+    return (s_types[id >> 5] >> (id & 31)) & 1;
+}
+
+/* A unit the box catches before the class rule: the engine's tests, the box, and Z's type. */
+static int caught(const Box* b, const char* u, const char* def)
+{
+    return takeable(&b->w, u) && in_box(b, u) && (!b->same || same_type(b, def));
+}
+
+/* the types of the controlled player's selected units, before the box changes anything */
+static void note_selected_types(Box* b)
+{
+    unsigned s;
+    memset(s_types, 0, sizeof s_types);
+    for (s = b->w.first; s <= b->w.last; s++) {
+        const char* u = slot_unit(&b->w, s);
+        const char* def;
+        unsigned id;
+        if (!(flags_of(u) & ST_SELECTED) || !(def = def_of(&b->w, u))) continue;
+        id = (unsigned)((def - b->w.defs) / UDEF_STRIDE);
+        s_types[id >> 5] |= 1u << (id & 31);
+    }
+}
+
+/* Which caught units the box takes: under Alt the armed army; under Shift every one; else the
+   first class the box holds any of, army before builders before buildings. Returns a mask of
+   classes taken, with ALL_CLASSES meaning no class test. */
+#define ALL_CLASSES ((1u << C_COUNT) - 1)
+#define ARMED_ONLY  0x100u
+
+static unsigned take_rule(const Box* b)
+{
+    unsigned s, held = 0;
+    if (b->alt) return (1u << C_ARMY) | ARMED_ONLY;
+    if (b->shift) return ALL_CLASSES;
+    for (s = b->w.first; s <= b->w.last; s++) {
+        const char* u = slot_unit(&b->w, s);
+        const char* def = def_of(&b->w, u);
+        if (caught(b, u, def)) held |= 1u << class_of(u, def);
+    }
+    for (s = 0; s < C_COUNT; s++)
+        if (held & (1u << s)) return 1u << s;
+    return 0;
+}
+
+static int taken(const char* u, const char* def, unsigned rule)
+{
+    if (!(rule & (1u << class_of(u, def)))) return 0;
+    return !(rule & ARMED_ONLY) || armed(def);
+}
+
+static void clear_all_slots(const TagpuWorld* w, uint32_t bits)
+{
+    unsigned s;
+    for (s = 0; s < w->nslots; s++) *(uint32_t*)(slot_unit(w, s) + U_STATE) &= ~bits;
+}
+
+/* The engine's marks after a box (0x48C5A2..0x48C639): every slot's bits 6 and 7 cleared, then
+   bit 6 on the controlled player's units HotUnits lists. HotUnits is the cull's list of slot
+   numbers, its count bounded by the slot count as the cull writes it (0x48BAE0), and each slot
+   number by the array before it addresses anything. */
+static void mark_on_screen(const TagpuWorld* w)
+{
+    const int n = *(const int*)(w->ta + M_NHOT);
+    const uint16_t* hot = *(const uint16_t* const*)(w->ta + M_HOT);
+    int i;
+    clear_all_slots(w, ST_MARK6 | ST_MARK7);
+    if (n <= 0 || (unsigned)n > w->nslots || !hot) return;
+    for (i = 0; i < n; i++) {
+        char* u;
+        if (hot[i] >= w->nslots) continue;
+        u = slot_unit(w, hot[i]);
+        if (*(const uint8_t*)(u + U_OWNER) == (uint8_t)w->player)
+            *(uint32_t*)(u + U_STATE) = (flags_of(u) & ~ST_MARK7) | ST_MARK6;
+    }
+}
+
+int tagpu_smartsel_box(const int* rec)
+{
+    Box b;
+    const int* pa;
+    const int* pb;
+    unsigned s, rule = 0, count = 0;
+    char* last = NULL;
+    int any = 0;
+
+    if (!tagpu_opt_on(SM_ON) || !tagpu_route_world(&b.w)) return -1;
+    b.shift = (rec[2] & MK_SHIFT_BIT) != 0;
+    b.ctrl = (rec[2] & MK_CTRL_BIT) != 0;
+    /* Ctrl deselects everything in the box: no class rule, no key narrows it */
+    b.alt = !b.ctrl && key_held(VK_MENU);
+    b.same = !b.ctrl && key_held('Z');
+    pa = (const int*)(b.w.ta + M_BOX_A);
+    pb = (const int*)(b.w.ta + M_BOX_B);
+    b.ax = pa[0]; b.bx = pb[0];
+    b.az = pa[2] - (pa[1] >> 1); b.bz = pb[2] - (pb[1] >> 1);
+    if (b.ax > b.bx) { const int t = b.ax; b.ax = b.bx; b.bx = t; }
+    if (b.az > b.bz) { const int t = b.az; b.az = b.bz; b.bz = t; }
+
+    /* Z's types come from the selection the box replaces, so they are read before it is cleared */
+    if (b.same) note_selected_types(&b);
+    if (!b.ctrl) rule = take_rule(&b);
+    if (!b.shift && !b.ctrl) {
+        clear_all_slots(&b.w, ST_SELECTED | ST_MARK6 | ST_MARK7);
+        E_GuiPop(0);
+    }
+
+    for (s = b.w.first; s <= b.w.last; s++) {
+        char* u = slot_unit(&b.w, s);
+        const char* def;
+        if (!takeable(&b.w, u)) continue;
+        def = def_of(&b.w, u);
+        if (caught(&b, u, def)) {
+            any = 1;
+            if (b.ctrl) *(uint32_t*)(u + U_STATE) &= ~ST_SELECTED;
+            else if (taken(u, def, rule)) *(uint32_t*)(u + U_STATE) |= ST_SELECTED;
+        }
+        if (flags_of(u) & ST_SELECTED) { count++; last = u; }
+    }
+
+    *(uint16_t*)(b.w.ta + M_SHOWN) = 0;
+    mark_on_screen(&b.w);
+    if (any) *(uint8_t*)(b.w.ta + M_GUIREQ) |= 0x10;
+    if (!count) return 0;
+    if (count == 1) E_UnitReply(last, 1, 0);
+    else E_Sound(S_SELECT_MANY, 0);
+    return 1;
+}

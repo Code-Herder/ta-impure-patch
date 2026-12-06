@@ -83,6 +83,7 @@ typedef enum {
                        time, 0 until erased (tagpu_board.c) */
     TS_DRAWKEY,     /* a virtual key tagpu_settings_drawkey_ok takes: the drawing board's key,
                        0xDC (VK_OEM_5, `\` on a US layout) by default */
+    TS_SMARTSEL,    /* 1 on | 0 off: smart box select (tagpu_smartsel.c) */
     TS_NKEYS
 } TagpuSetting;
 

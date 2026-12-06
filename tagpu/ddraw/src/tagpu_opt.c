@@ -47,6 +47,14 @@ static int store_formation(void)
     return v != 0;
 }
 
+/* The Smart select row: on or off. */
+static int store_smartsel(void)
+{
+    int v;
+    if (!tagpu_settings_get(TS_SMARTSEL, &v)) return -1;
+    return v != 0;
+}
+
 /* The table: the ta-drive skill's default arm set and Classic++. Order is the order
    the log line lists them in. Nothing that changes the simulation is here: the extra
    weapons are always on, in the fail-closed table (tagpu_weapons.h). */
@@ -113,6 +121,9 @@ static const Def s_defs[] = {
        unit is sent and issues those orders through the engine's own order
        roots, as a click does (tagpu_formation.c). */
     { "tagpu_formation.on", "", 0, 0, store_formation },    /* a drag lays the selection out along the line */
+    /* SMART SELECT IS INPUT too: it decides which of the player's units a box selects, the
+       viewer's own state, never recorded as simulation (tagpu_smartsel.c). */
+    { "tagpu_smartsel.on",  "", 0, 0, store_smartsel },     /* a box takes the army before builders and buildings */
     /* `tagpu_gui.on` IS A DRAW. The layer it arms has no composite -- the
        twins and the device-resolution sharp layer are ours, and `LAY_FS`
        declares no sampler for TA's own frame -- so it is the UI and belongs on

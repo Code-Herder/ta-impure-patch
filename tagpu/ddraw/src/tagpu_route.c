@@ -30,6 +30,7 @@
 #include "tagpu_sweep.h"
 #include "tagpu_formation.h"
 #include "tagpu_board.h"
+#include "tagpu_smartsel.h"
 #include "tagpu_zoom.h"
 #include "tagpu_engine.h"
 #include "tagpu_limits.h"
@@ -53,6 +54,8 @@
 #define VA_CURSOR      0x00499296u   /* push eax; call 0x48D220 (0x499297) */
 #define VA_HOVERQ      0x0048CD80u   /* GetUnitAtMouse: no argument, a unit's +0xA8 in AX */
 #define VA_HOVER       0x00499278u   /* call 0x48CD80 */
+#define VA_BOXSEL      0x0048C390u   /* the box's selection: the record, a selected count's verdict */
+#define VA_BOX         0x0049944Cu   /* call 0x48C390 */
 
 static unsigned s_ok;
 
@@ -315,20 +318,38 @@ static unsigned short __cdecl hover_handler(void)
 /* `E8 03 3B FF FF` at 0x499278, decoded to 0x48CD80 before anything is written; then the rel32
    is rewritten to reach `fn`, relative to the call's own end. Nothing else in the tree writes
    the call (a grep of src/). */
-static int hover_matches(unsigned va)
+static int call_matches(unsigned va, unsigned target)
 {
     const unsigned char* p = (const unsigned char*)(uintptr_t)va;
     int32_t rel;
     if (p[0] != 0xE8) return 0;
     memcpy(&rel, p + 1, 4);
-    return va + 5 + (unsigned)rel == VA_HOVERQ;
+    return va + 5 + (unsigned)rel == target;
 }
 
-static int hover_write(unsigned va, void* fn)
+static int call_write(unsigned va, void* fn)
 {
     int32_t rel = (int32_t)((unsigned)(uintptr_t)fn - (va + 5));
     return tagpu_detour_write(va + 1, (const unsigned char*)&rel, 4);
 }
+
+/* THE BOX RELEASE'S CALL. 0x48C390(rec) is stdcall, `ret 4`; the release pushes the handler's
+   record copy and reads no register but EAX after the call (0x499451 `test eax,eax`; the
+   deselect 0x48BD00 and the frame's 0x4995B8 load main from 0x511DE8 themselves), so a
+   stdcall function of one pointer returning in EAX, which preserves what the C ABI preserves,
+   stands in for it exactly (DISASSEMBLED 0x499447..0x499465). tagpu_smartsel.c answers the box,
+   or -1 to have the engine's function answer it. */
+typedef int (__stdcall* BoxSelect)(const int*);
+
+static int __stdcall box_handler(const int* rec)
+{
+    const int r = tagpu_smartsel_box(rec);
+    return r >= 0 ? r : ((BoxSelect)VA_BOXSEL)(rec);
+}
+
+/* `E8 3F 2F FF FF` at 0x49944C, the function's only caller (input.md), decoded to 0x48C390 before
+   anything is written and its rel32 rewritten as the hover query's is. Nothing else in the tree
+   writes the call (a grep of src/). */
 
 void tagpu_route_init(void)
 {
@@ -350,13 +371,18 @@ void tagpu_route_init(void)
     else if (!cursor_write(VA_CURSOR, (void*)cursor_handler))
         tagpu_logf("route: the cursor chooser's call could not be written; not installed");
     else s_ok |= TAGPU_ROUTE_CURSOR;
-    if (!hover_matches(VA_HOVER))
+    if (!call_matches(VA_HOVER, VA_HOVERQ))
         tagpu_logf("route: the hover query's call (0x499278) holds other bytes; not installed");
-    else if (!hover_write(VA_HOVER, (void*)hover_handler))
+    else if (!call_write(VA_HOVER, (void*)hover_handler))
         tagpu_logf("route: the hover query's call could not be written; not installed");
     else s_ok |= TAGPU_ROUTE_HOVER;
+    if (!call_matches(VA_BOX, VA_BOXSEL))
+        tagpu_logf("route: the box release's call (0x49944C) holds other bytes; not installed");
+    else if (!call_write(VA_BOX, (void*)box_handler))
+        tagpu_logf("route: the box release's call could not be written; not installed");
+    else s_ok |= TAGPU_ROUTE_BOX;
     if (s_ok == (TAGPU_ROUTE_STUB | TAGPU_ROUTE_ENTRY | TAGPU_ROUTE_CURSOR | TAGPU_ROUTE_RIGHT |
-                 TAGPU_ROUTE_HOVER))
+                 TAGPU_ROUTE_HOVER | TAGPU_ROUTE_BOX))
         tagpu_logf("route: armed (stub 0x4993BF, right 0x49939B, entry 0x499200, cursor 0x499297, "
-                   "hover 0x499278)");
+                   "hover 0x499278, box 0x49944C)");
 }

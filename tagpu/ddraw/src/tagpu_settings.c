@@ -168,6 +168,7 @@ static const Key s_key[TS_NKEYS] = {
     { "netai",       O_NETAI, N(O_NETAI), 1 },
     { "marklife",    O_MARKLIFE, N(O_MARKLIFE), 60 },
     { "drawkey",     NULL,       0,             0xDC },
+    { "smartselect", O_ONOFF,    N(O_ONOFF),    1 },
 };
 
 static volatile LONG s_val[TS_NKEYS];
