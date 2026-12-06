@@ -1184,8 +1184,9 @@ unfinished building of the player's with no builder selected is selected.
   build brings its own builder into the map's top left and stands the far solar collector in the
   bottom right, 615 world units away, so every side's builder is still walking at the ring click
   (tick 336; TA Zero's builders start the far one at 349 and 357). Quick Build's helpers demo walks
-  its walker toward the far corner, so a walker of up to 2.8 world units a tick stays in the box
-  and keeps walking at both types. The geothermal demo's tail is 465 ticks, set by Twilight
+  its walker toward the far corner and adds the two constructors to it with a Shift box round them
+  alone (a plain box would take the walker alone, the army), so a walker of up to 2.8 world units a
+  tick keeps walking at both types. The geothermal demo's tail is 465 ticks, set by Twilight
   CORE's plant (decision 26).
 
 ### The side, the Interface Type and the text in the game
@@ -1467,6 +1468,26 @@ state it, all 2 × 2:
 The rocks and trees all block units; every feature is reclaimable. A rock takes ARMCK `2 ⌈⌊15 + metal/2⌋ / 2⌉` ticks once it
 touches it (52 for rock4, 66 for rock2), a tree 140: the countdown is not scaled by WorkerTime
 (`exe-reverse-engineering.md`, the Reclaim handler `0x404AD0`).
+
+## The fourth entry: Smart Select
+
+The feature is [smart select](modules/smart-select.html) (`tagpu_smartsel.c`), under *Quality of
+Life* › *Selecting*; its generator is `tools/wiki/gen-smartselect.mjs`. The `green` scene stands,
+left to right, three ARMPW, two ARMCK, an ARMLLT and an ARMSOLAR, nothing selected; each demo
+holds one box open long enough to read its marks before the release.
+
+| # | Demo | What the player sees |
+|---|---|---|
+| 1 | The army first | a box over everything marks and selects the three ARMPW alone |
+| 2 | No army: the builders | a box from the ARMCK on selects the two ARMCK, not the buildings |
+| 3 | Only buildings | a box over the ARMLLT and the ARMSOLAR selects both |
+| 4 | Shift adds everything | the ARMPW selected, a Shift box over everything adds the other four |
+| 5 | Ctrl deselects | everything selected, a Ctrl box over the ARMPW leaves the other four |
+| 6 | Z: the same types | one ARMCK selected, a Z box over everything selects both ARMCK |
+
+**Mods that lock it off:** none. Alt has no demo: the ten casts hold no unarmed army type for an
+Alt box to leave out, so the text states it. `simcheck.mjs` checks each demo's selection held open
+before the release, after it and at the end, in every casting and at both types.
 
 ## A text entry: Mega map and strategic icons
 
@@ -2577,6 +2598,13 @@ A node is a category (`title`, `children`) or a leaf (`entry`, the id of `entrie
   the player a mobile builder. No demo sets it today.
 - **A unit's `canstop`** (a boolean, or a number whose integer part's bit 0 counts) is the FBI key; absent, it is 0, as the
   engine's FBI reader defaults it. The entries give it to ARMCK, ARMACK, ARMPW and ARMLLT.
+- **A unit's `armed`** (a boolean, or a number whose integer part's bit 0 counts; a casting's must
+  be an integer) is 1 when any weapon slot of the unit's FBI names a weapon -- `weapon1` to
+  `weapon16`, the engine's three and Impure's extra ones -- and is read by the stage's Alt box
+  alone; absent, it is 0. The entries give it to ARMPW, ARMLLT, ARMCOM, CORAK and CORCOM, and the
+  castings carry it for every cast (`gfx.py` `unit_record`, `tagpu_wikiasset.c` `fbi_armed`,
+  `casting-fixture.json`). [INFERRED] that a named slot is a weapon the unit fires: a slot naming
+  a weapon no `weapons\*.tdf` defines is counted too.
 - **A unit's `activatewhenbuilt`** (a boolean, or a number whose integer part's bit 0 counts; a
   casting's must be an integer) is the FBI key, def `+0x241` bit 18; absent, it is 0. A structure
   finished, or made whole in a scene, with it set is switched on: its script's `Activate` runs
@@ -3117,7 +3145,12 @@ simulations*, above):
 - **Fog**: unexplored (black) cells do not count; grey-fogged ones do.
 - **Selection**: left-click a unit, left-drag a box; a left release is a click only inside the
   click window (under 25 ticks and under 32 world units on each axis), else a box; at type 1 a
-  left click on empty ground deselects, at type 0 a right press does.
+  left click on empty ground deselects, at type 0 a right press does. The box is smart select's
+  (`tagpu_wikisim.c`, *THE BOX IS SMART SELECT'S*; [smart select](modules/smart-select.html)): of
+  the acting seat's finished units in it, the army (moves, no WorkerTime) before the mobile
+  builders before the buildings; Shift adds the whole catch, Alt keeps the armed army, Z the types
+  already selected, Ctrl deselects. While a box that would run is dragged, the view marks each unit
+  as the release would leave it.
 - **Orders**: the order click with nothing to build is a move, or the assist over an unfinished
   building of the player's.
 

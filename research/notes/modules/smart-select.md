@@ -2,7 +2,8 @@
 
 A left box selects the army in it before anything else: the units that move and are not builders.
 Only a box with no army in it selects its mobile builders, and only a box with neither its
-buildings. A port of BAR's *SmartSelect* widget, with BAR's keys held at the release.
+buildings. A port of BAR's *SmartSelect* widget, with BAR's keys held at the release; while the
+box is dragged, the units the release would leave selected are drawn selected.
 
 *A module note: it states the module as it is now. A landing that changes the module edits its section here in place; what the landing measured and what its review found go to the commit, its `landing-review:` note and the gate's plan note.*
 
@@ -67,6 +68,33 @@ would read it. HotUnits' count is held below the slot count -- the list is alloc
 **Keys.** Shift and Ctrl come from the release's mouse record (`+8`, `MK_SHIFT` and `MK_CONTROL`);
 Alt and Z from `fake_GetAsyncKeyState`, which answers injected input through the shield.
 
+## The preview (`tagpu_smartsel.c`, `tagpu_packet_pub.c`, `tagpu_native.c`)
+
+**While a box is dragged, the selected look follows what the release would leave**, keys and all:
+a plain box over a mixed group marks its army alone, a Ctrl box unmarks what it covers, and the
+mark moves with the cursor and the keys.
+
+**The game thread decides, the packet carries it.** The frame packet's publisher
+(`tagpu_packet_pub.c`, on the game thread) calls `tagpu_smartsel_preview_frame` once per draw,
+before its units walk. It answers only when the release in front of it would run the box: the
+same tests, read from the main block, that the release decision `0x499348..0x499441` makes --
+no minimap drag (`+0x2CC6` bit `0x10`), no view mode owning the mouse (`+0x2CDF`), nothing armed
+(`+0x2CC3` = 1), a box open (`+0x2CC6` bit `0x08`), the graphics block present (`*0x51FBD0`), and
+past the click window: the press stamp `+0x2CB6` plus `0x19` reached by the clock `0x4B6340`, or
+the corners `+0x2C92`/`+0x2C9E` 32 or more apart in x or z. Then it runs the box's own setup and
+rule over every slot, with Shift and Ctrl read the way Alt and Z are (the release's mouse record
+does not exist yet), and keeps one bit a slot. Each unit's packet entry gets `bsel`: `IN`, `OUT`,
+or `NONE` when no box would run; a slot outside the world view's range is `OUT` for a plain box
+(it clears the rest of the selection) and `NONE` under Shift or Ctrl. The renderer
+(`tagpu_native.c` `shown_selected`) draws the selection rect and the strategic icon's selected
+frame from `bsel` when it is not `NONE`, from bit 4 otherwise.
+
+**It writes nothing of the engine's**, and it adds no cross-thread read: the main block and the
+unit array are read on the game thread, as the release reads them, and the answer reaches the
+render thread inside the packet the exchange already hands over. The bit array is sized for the
+largest slot count the unit limit allows (`10 × TAGPU_LIM_UNITS + 1`); a world view with more
+slots gets no preview.
+
 ## Not simulation
 
 The selected bit is the viewer's own: `replay-layout.tsv` drops `+0x110` bit 4 and the marks, and
@@ -87,10 +115,26 @@ two Peewees, a Seer, a construction kbot, a solar collector and a light laser to
 Catcher's plateau, the world held. Each case is a left drag at zoom 1, and the selection is read
 from every unit's bit 4 in one snapshot: the army (the unarmed Seer included) and the group page;
 the builder and its build page; the buildings; Alt's armed army; Shift's add with the earlier
-selection kept; Ctrl's deselect; Z's types; the row off (stock's box, all six) and on again.
+selection kept; Ctrl's deselect; Z's types; the row off (stock's box, all six) and on again. The
+preview's cases hold a drag open across the six and read the selection rects the unit pass drew
+from its heartbeat (`native: vulkan lane handed over frame N: ... sel=drawn/selected`): with
+nothing selected the army's three rects held open and three units selected after the release, and
+with everything selected a Ctrl box over the army leaving the other three's rects.
+
+## In the in-game wiki
+
+The wiki stage's box is the same rule (`tagpu_wikisim.c`, *THE BOX IS SMART SELECT'S*), so a
+demo's box selects as the game does, and the stage marks a dragged box's catch as the preview
+does. The stage classes a unit by the figures its other rules read -- WorkerTime for a builder,
+MaxVelocity for a building -- and Alt reads the unit's `armed` figure, set when any of its weapon
+slots names a weapon ([ingame-wiki](../ingame-wiki.html), the data format). The *Smart Select* entry
+(`tools/wiki/gen-smartselect.mjs`, under *Quality of Life* › *Selecting*) plays a plain box, a box
+with no army, one of buildings, Shift, Ctrl and Z; Alt has no demo, as the ten casts hold no
+unarmed army type for one to leave out.
 
 ## Gaps
 
-- The keys are read at the release. BAR reads them as the box is dragged and shows what the
-  release would take; the band box here does not preview the filter.
+- The preview changes the selected look alone. The weapon range rings, the build panel and an
+  order given during the drag follow the selection as it is until the release.
+- Under the GDI oracle the engine draws its own selection marks, and there is no preview.
 - A Z box with nothing selected takes nothing, as BAR's does: there are no types to match.
