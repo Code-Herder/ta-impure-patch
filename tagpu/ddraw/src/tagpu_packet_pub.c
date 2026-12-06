@@ -130,6 +130,7 @@
 #include "tagpu_icontype.h"  /* the icons' type table, built here at the in-play fill */
 #include "tagpu_iconset.h"   /* a mod's icon set: its files' parsers, pure */
 #include "tagpu_prof.h"      /* the frame profiler: the game lane's frame and phase marks */
+#include "tagpu_smartsel.h"  /* the box's preview, PK_UNIT.bsel */
 
 /* DrawGameScreen's prologue, `sub esp,0x214` — the same six bytes
    tagpu_menu.c observes */
@@ -377,9 +378,11 @@ typedef char pk_maxpiece_agrees[(TAGPU_PK_MAXPIECE == TAGPU_PBMAXPIECE) ? 1 : -1
 typedef char pk_units_design[(TAGPU_PK_MAX_UNITS >= TAGPU_PK_DESIGN_SLOTS) ? 1 : -1];
 typedef char pk_limit_design[(10u * TAGPU_LIM_UNITS + 1u <= TAGPU_PK_DESIGN_SLOTS) ? 1 : -1];
 typedef char pk_unit_size  [(sizeof(TAGPU_PK_UNIT)   == 104) ? 1 : -1];
-typedef char pk_unit_rsel  [(offsetof(TAGPU_PK_UNIT, pad0) == 85 &&
+typedef char pk_unit_rsel  [(offsetof(TAGPU_PK_UNIT, bsel) == 85 &&
                              offsetof(TAGPU_PK_UNIT, rsel) == 86) ? 1 : -1];
 typedef char pk_overlay_size[(sizeof(TAGPU_PK_OVERLAY) == 16) ? 1 : -1];
+typedef char pk_bsel_codes [(TAGPU_PK_BSEL_NONE == SMARTSEL_PV_NONE && TAGPU_PK_BSEL_OUT == SMARTSEL_PV_OUT &&
+                             TAGPU_PK_BSEL_IN == SMARTSEL_PV_IN) ? 1 : -1];
 /* the place table is tagpu_place.h's site byte for byte: fill_place hands the
    module's own array to append_table as the packet's rows */
 typedef char pk_place_size [(sizeof(TAGPU_PK_PLACE) == 28 &&
@@ -1702,6 +1705,7 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
     unsigned slots = p->unit_slots;
     int mapW = p->map_w16, mapH = p->map_h16;
     unsigned nu = 0, nw = 0, na = 0, pk = 0, i, dup = 0, walk;
+    int pv;
     /* what the arena WOULD have taken if everything fitted. `pk` stops at the
        first run that did not, so growing on it would add one unit's worth per
        publish and take as many publishes as there are units to converge; this
@@ -1738,6 +1742,8 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
     /* ---- the units, and their pieces ---- */
     walk = slots;
     s_slotWalk = 0;
+    /* the box's preview, decided once for the walk from the state this draw reads */
+    pv = tagpu_smartsel_preview_frame();
     if (ptr_ok(beg) && slots > 1) {
         if (walk > TAGPU_PK_MAX_UNITS) { walk = TAGPU_PK_MAX_UNITS; s_cUnitTrunc++; p->truncated |= TAGPU_PK_TRUNC_UNITS; }
         /* THE RELATION, ASSERTED RATHER THAN RELIED ON. `end` is stored once in
@@ -1762,6 +1768,7 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
             /* the recorded selections this slot is in, as the replay's frame visit left them
                before this draw (fill_overlay below states the ordering) */
             ue->rsel = (uint16_t)tagpu_replay_rsel(i);
+            ue->bsel = pv ? (uint8_t)tagpu_smartsel_preview_slot(i) : (uint8_t)TAGPU_PK_BSEL_NONE;
             /* the ground height under the anchor: the shadow's height, and the
                one feature-grid read a unit needs.
 

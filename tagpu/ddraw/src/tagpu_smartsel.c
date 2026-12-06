@@ -30,6 +30,11 @@
    the same of the corners is the same test (input.md: 0x48C390 is zoom-independent). Altitude is
    halved by an arithmetic shift (`sar`), as here.
 
+   THE PREVIEW. While the box is dragged, each draw's frame packet asks what the release would
+   leave selected (tagpu_smartsel_preview_frame), from the same corners, the same keys and the same
+   rule, and the renderer draws the selected look from that answer rather than from bit 4. It
+   writes nothing of the engine's: the answer lives in this file and in the packet.
+
    The selected bit is the viewer's own: replay-layout.tsv drops it, the recorder writes the
    selection as a presentation stream (RK_SELECT), and the box sends nothing over the network. */
 #include <windows.h>
@@ -48,6 +53,10 @@
 /* the main block */
 #define M_BOX_A      0x2C92     /* i32 x, altitude, z: the press's world point            */
 #define M_BOX_B      0x2C9E     /* i32 x, altitude, z: the last one before the release     */
+#define M_PRESSED    0x2CB6     /* i32: the press's time on 0x4B6340's clock (0x4994BC)   */
+#define M_MODE       0x2CC3     /* u8: the cursor mode, 1 = nothing armed                  */
+#define M_REGION     0x2CC6     /* u8: bit 3 a box is open, bit 4 a button held on the minimap */
+#define M_MOUSEMODE  0x2CDF     /* u8: nonzero while a view mode owns the mouse (0x499387)  */
 #define M_SHOWN      0x37E9C    /* u16: the unit the page router shows alone              */
 #define M_GUIREQ     0x37EBE    /* u8: bit 4, the page router's request (0x4969B4)        */
 #define M_HOT        0x1435F    /* u16*: HotUnits, the slots the cull 0x48BAE0 keeps       */
@@ -77,6 +86,10 @@ typedef void (__stdcall* PFN_Sound)(const char* name, int send);       /* 0x47F1
 #define E_UnitReply ((PFN_UnitReply)0x0047F780u)
 #define E_Sound     ((PFN_Sound)0x0047F1A0u)
 #define S_SELECT_MANY ((const char*)0x00508D8Cu)  /* "SelectMultipleUnits" */
+/* the press's clock, cdecl, no argument: GetTickCount x (*0x51FBD0)+0xE8 / 1000 (0x4B6340..0x4B6361),
+   reading through the graphics globals' pointer, which is tested first */
+#define GFX_PP      0x0051FBD0u
+#define E_Clock     ((int (__cdecl*)(void))0x004B6340u)
 
 /* THE CLASS RULE, from the type's own data so that every mod's units are classed without a list
    (the owner's design, .data/smart-select/design.md). A building is what the engine itself calls
@@ -236,31 +249,34 @@ static void mark_on_screen(const TagpuWorld* w)
     }
 }
 
+/* The box from its two corners, the keys, Z's types and the take rule; the world view already in
+   b->w. Ctrl deselects everything in the box: no class rule, no key narrows it. Z's types come from
+   the selection the box replaces, so they are read before anything changes it. */
+static unsigned box_setup(Box* b, int shift, int ctrl)
+{
+    const int* pa = (const int*)(b->w.ta + M_BOX_A);
+    const int* pb = (const int*)(b->w.ta + M_BOX_B);
+    b->shift = shift;
+    b->ctrl = ctrl;
+    b->alt = !ctrl && key_held(VK_MENU);
+    b->same = !ctrl && key_held('Z');
+    b->ax = pa[0]; b->bx = pb[0];
+    b->az = pa[2] - (pa[1] >> 1); b->bz = pb[2] - (pb[1] >> 1);
+    if (b->ax > b->bx) { const int t = b->ax; b->ax = b->bx; b->bx = t; }
+    if (b->az > b->bz) { const int t = b->az; b->az = b->bz; b->bz = t; }
+    if (b->same) note_selected_types(b);
+    return ctrl ? 0 : take_rule(b);
+}
+
 int tagpu_smartsel_box(const int* rec)
 {
     Box b;
-    const int* pa;
-    const int* pb;
-    unsigned s, rule = 0, count = 0;
+    unsigned s, rule, count = 0;
     char* last = NULL;
     int any = 0;
 
     if (!tagpu_opt_on(SM_ON) || !tagpu_route_world(&b.w)) return -1;
-    b.shift = (rec[2] & MK_SHIFT_BIT) != 0;
-    b.ctrl = (rec[2] & MK_CTRL_BIT) != 0;
-    /* Ctrl deselects everything in the box: no class rule, no key narrows it */
-    b.alt = !b.ctrl && key_held(VK_MENU);
-    b.same = !b.ctrl && key_held('Z');
-    pa = (const int*)(b.w.ta + M_BOX_A);
-    pb = (const int*)(b.w.ta + M_BOX_B);
-    b.ax = pa[0]; b.bx = pb[0];
-    b.az = pa[2] - (pa[1] >> 1); b.bz = pb[2] - (pb[1] >> 1);
-    if (b.ax > b.bx) { const int t = b.ax; b.ax = b.bx; b.bx = t; }
-    if (b.az > b.bz) { const int t = b.az; b.az = b.bz; b.bz = t; }
-
-    /* Z's types come from the selection the box replaces, so they are read before it is cleared */
-    if (b.same) note_selected_types(&b);
-    if (!b.ctrl) rule = take_rule(&b);
+    rule = box_setup(&b, (rec[2] & MK_SHIFT_BIT) != 0, (rec[2] & MK_CTRL_BIT) != 0);
     if (!b.shift && !b.ctrl) {
         clear_all_slots(&b.w, ST_SELECTED | ST_MARK6 | ST_MARK7);
         E_GuiPop(0);
@@ -287,4 +303,69 @@ int tagpu_smartsel_box(const int* rec)
     if (count == 1) E_UnitReply(last, 1, 0);
     else E_Sound(S_SELECT_MANY, 0);
     return 1;
+}
+
+/* ---- the preview ---- */
+
+/* The slots a preview covers: the largest unit array this build allows (10 x MaxUnits + 1). A world
+   whose slot count is larger shows no preview. */
+#define PV_SLOTS (10u * TAGPU_LIM_UNITS + 1u)
+static uint32_t s_pvIn[(PV_SLOTS + 31u) / 32u];   /* the player's block: selected after the release */
+static unsigned s_pvFirst, s_pvLast;
+static int      s_pvOn;
+static int      s_pvClearsRest;                   /* the release clears every slot outside the block */
+
+/* The release would run the box, not a click and not another mode's handling: the handler's own
+   order at a left release (0x499348..0x499441) -- no minimap drag (main+0x2CC6 bit 4), no view
+   mode owning the mouse (+0x2CDF), nothing armed (+0x2CC3 == 1), a box open (+0x2CC6 bit 3) --
+   and outside the click window, which is a press 25 ticks old or more on 0x4B6340's clock, or 32
+   world units of travel or more on x or on z between the press's corner and the last one
+   (0x4993F7..0x499441, signed compares, the distances absolute). */
+static int box_would_release(const char* ta)
+{
+    const uint8_t region = *(const uint8_t*)(ta + M_REGION);
+    const int* pa = (const int*)(ta + M_BOX_A);
+    const int* pb = (const int*)(ta + M_BOX_B);
+    int dx, dz;
+    if ((region & 0x10) || *(const uint8_t*)(ta + M_MOUSEMODE) || *(const uint8_t*)(ta + M_MODE) != 1 ||
+        !(region & 0x08) || !*(void* const*)GFX_PP) return 0;
+    dx = pa[0] - pb[0]; if (dx < 0) dx = -dx;
+    dz = pa[2] - pb[2]; if (dz < 0) dz = -dz;
+    return *(const int*)(ta + M_PRESSED) + 0x19 <= E_Clock() || dx >= 0x20 || dz >= 0x20;
+}
+
+int tagpu_smartsel_preview_frame(void)
+{
+    Box b;
+    unsigned s, rule;
+    s_pvOn = 0;
+    if (!tagpu_opt_on(SM_ON) || !tagpu_route_world(&b.w) || b.w.nslots > PV_SLOTS ||
+        !box_would_release(b.w.ta)) return 0;
+    /* the keys the release's record will carry, read the way Alt and Z are */
+    rule = box_setup(&b, key_held(VK_SHIFT), key_held(VK_CONTROL));
+    memset(s_pvIn, 0, sizeof s_pvIn);
+    for (s = b.w.first; s <= b.w.last; s++) {
+        const char* u = slot_unit(&b.w, s);
+        const char* def = def_of(&b.w, u);
+        const int was = (flags_of(u) & ST_SELECTED) != 0;
+        const int hit = caught(&b, u, def);
+        int after;
+        if (b.ctrl) after = was && !hit;
+        else if (b.shift) after = was || (hit && taken(u, def, rule));
+        else after = hit && taken(u, def, rule);
+        if (after) s_pvIn[s >> 5] |= 1u << (s & 31);
+    }
+    s_pvFirst = b.w.first;
+    s_pvLast = b.w.last;
+    s_pvClearsRest = !b.shift && !b.ctrl;
+    s_pvOn = 1;
+    return 1;
+}
+
+unsigned tagpu_smartsel_preview_slot(unsigned slot)
+{
+    if (!s_pvOn || slot >= PV_SLOTS) return SMARTSEL_PV_NONE;
+    if (slot >= s_pvFirst && slot <= s_pvLast)
+        return ((s_pvIn[slot >> 5] >> (slot & 31)) & 1u) ? SMARTSEL_PV_IN : SMARTSEL_PV_OUT;
+    return s_pvClearsRest ? SMARTSEL_PV_OUT : SMARTSEL_PV_NONE;
 }

@@ -142,7 +142,11 @@ typedef struct TAGPU_PK_UNIT {
                                 player's chosen colour and is NOT the owner id;
                                 TAGPU_PK_LOGO_NONE when the read did not
                                 validate                                        */
-    uint8_t  pad0;
+    uint8_t  bsel;           /* SMART SELECT'S PREVIEW while a box is dragged:
+                                TAGPU_PK_BSEL_IN / _OUT, the selected bit the
+                                release would leave; TAGPU_PK_BSEL_NONE outside
+                                a preview, when the unit's own bit 4 is shown
+                                (tagpu_smartsel.h)                              */
     uint16_t rsel;           /* THE REPLAY'S SELECTION OVERLAY: bit p set = the
                                 recorded player p's selection holds this unit,
                                 p in 0..9 (tagpu_replay.c, THE OVERLAYS); 0
@@ -153,6 +157,9 @@ typedef struct TAGPU_PK_UNIT {
                                 field's own width; a longer name is truncated    */
 } TAGPU_PK_UNIT;
 
+#define TAGPU_PK_BSEL_NONE    0u     /* PK_UNIT.bsel: no preview, the state's bit 4 */
+#define TAGPU_PK_BSEL_OUT     1u     /* the release would leave the unit unselected  */
+#define TAGPU_PK_BSEL_IN      2u     /* the release would leave it selected          */
 #define TAGPU_PK_LOGO_NONE    0xFFu  /* PK_UNIT.logo / PACKET.local_logo: no colour read */
 #define TAGPU_PK_U_DEPTHPLANE 0x01u  /* the composite has a depth plane (path B) */
 #define TAGPU_PK_U_NATIVE     0x02u  /* tagpu_native_owns_unit() said yes, on the

@@ -18,9 +18,16 @@ The cases, each a left drag across the named units at zoom 1, the selection read
   (stock's Shift toggles it off);  (f) all selected, Ctrl, pw1 pw2 seer: ck solar llt left;
   (g) pw1 selected, Z, all six: pw1 pw2;  (h) the in-game row SMARTSEL 0, all six: all six
   (stock's box), then the row back to 1 and (a) again.
+
+The preview, each a drag held open across the six while the unit pass's heartbeat
+(`native: vulkan lane handed over frame N: ... sel=drawn/selected`) reports the selection rects
+it drew, then released:
+  (p) nothing selected: three rects held open, the army's, and three selected after the release;
+  (p1) all selected, Ctrl, pw1 pw2 seer: three rects held open, ck solar llt's.
 """
 import argparse
 import json
+import re
 import struct
 import sys
 
@@ -84,6 +91,34 @@ class SmartSel(Check):
                   "up:lbutton"] + [f"up:{m}" for m in reversed(mods)]
         self.keys(*tokens)
 
+    def held_box(self, first, last, mods=()):
+        """box() without its release: the drag left open at its far corner, `mods` held."""
+        x0 = json_pos(first)[0] - 60
+        x1 = json_pos(last)[0] + 60
+        a, b = self.screen_at(x0, ROW_Z - 50), self.screen_at(x1, ROW_Z + 50)
+        self.keys(*[f"down:{m}" for m in mods], f"pmove:{a[0]},{a[1]}", "down:lbutton",
+                  f"pmove:{(a[0] + b[0]) // 2},{(a[1] + b[1]) // 2}", f"pmove:{b[0]},{b[1]}")
+
+    def let_go(self, mods=()):
+        self.keys("up:lbutton", *[f"up:{m}" for m in reversed(mods)])
+
+    def heartbeat(self):
+        """The unit pass's last heartbeat: (frame, rects drawn, units drawn selected), or None."""
+        got = self.call("log", "--grep", "handed over frame", "--tail", 1, "--json")["lines"]
+        m = re.search(r"frame (\d+):.* sel=(\d+)/(\d+)", got[-1]) if got else None
+        return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+    def rects(self, case, want):
+        """The selection rects of a heartbeat drawn after this call: `want` of them, each a unit
+        drawn selected. A heartbeat comes every 300 frames, so the first one past the frame of the
+        call's own is a frame drawn after the input that came before it."""
+        now = self.heartbeat()
+        assert now, f"({case}) no unit-pass heartbeat: is the Vulkan lane drawing?"
+        hb = self.until(lambda: (h := self.heartbeat()) and h[0] > now[0] and h,
+                        f"({case}) no heartbeat after frame {now[0]}")
+        self.once(hb[1] == hb[2] == want, f"({case}) {hb[1]} rects drawn for {hb[2]} units, want {want}")
+        print(f"smartsel ({case}): {hb[1]} rects")
+
     def page(self, case, want):
         """The page router's answer to the box (main+0x37EBE bit 4, 0x41B2E0): the top GUI."""
         self.until(lambda: self.call("ui", "--json")["gui"].upper().startswith(want),
@@ -138,6 +173,19 @@ def run(c):
     c.menu(SMARTSEL=1)
     c.box("pw1", "llt")
     c.expect("h1", ("pw1", "pw2", "seer"))
+    c.keys("esc")
+    c.held_box("pw1", "llt")
+    c.expect("p-", ())
+    c.rects("p", 3)
+    c.let_go()
+    c.expect("p", ("pw1", "pw2", "seer"))
+    c.rects("p+", 3)
+    c.box("pw1", "llt", mods=("shift",))
+    c.held_box("pw1", "seer", mods=("ctrl",))
+    c.expect("p1-", ALL)
+    c.rects("p1", 3)
+    c.let_go(mods=("ctrl",))
+    c.expect("p1", ("ck", "solar", "llt"))
 
 
 def take_smartsel_key(gamedir):

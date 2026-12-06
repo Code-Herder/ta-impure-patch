@@ -835,6 +835,15 @@ static void pose_rest_block_init(void)
     filled = 1;
 }
 
+/* The selected look a unit is drawn with: its own bit 4, or, while smart select previews a box
+   being dragged, the bit the release would leave (PK_UNIT.bsel, tagpu_smartsel.h). The rect and
+   the strategic icon's white both read it, so a box shows what it would take before it is let go. */
+static int shown_selected(const TAGPU_PK_UNIT* pu)
+{
+    if (pu->bsel != TAGPU_PK_BSEL_NONE) return pu->bsel == TAGPU_PK_BSEL_IN;
+    return (pu->state & 0x10u) != 0;
+}
+
 /* ---- THE SELECTION RECT (`DrawUnitSelectBoxRect 0x46A530`, ui-markers.md §1) ----
    Drawn by tagpu_vk_mark.c out of tagpu_mark.c's bucket. The geometry below
    was measured against the engine's own box (ui-markers.md §1, "what it took
@@ -2389,7 +2398,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
            no shadow, no selection rect (BAR draws no footprint for an icon). */
         if (tagpu_icon_suppressed(pui)) continue;
         if (tagpu_icon_alpha(pui))
-            tagpu_icon_push(pui, pu, ax, ay, (st & 0x10) && (uiGates & 4), 0);
+            tagpu_icon_push(pui, pu, ax, ay, shown_selected(pu) && (uiGates & 4), 0);
         if (tagpu_icon_hidden(pui)) continue;
         if (!pc) continue;
         /* sub-pixel evidence: with tagpu_spxlog.on present, log the emitted
@@ -2490,7 +2499,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
         n2->air = ((st & 3) != 1);
         n2->feat = 0;
         n2->mdBias = 0.0f;                    /* the cargo loop sets it */
-        n2->sel = ((st & 0x10) && (uiGates & 4));
+        n2->sel = shown_selected(pu) && (uiGates & 4);
         if (n2->sel) nsel++;
         /* GROUND height under the unit (engine: GetPosHeight); terrain height
            byte = PLOT_MEMORY tile +0x04 (16-px grid).
