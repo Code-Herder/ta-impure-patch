@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Smart box select (tagpu_smartsel.c): a left box takes the army in it, else its mobile builders,
+else its buildings; Shift adds everything in the box, Alt keeps the armed army, Z the types already
+selected, Ctrl deselects what is in the box.
+
+    smartsel_regression.py <instance> [--launch]
+
+Plays on scenarios/smartsel-basic.json -- two Peewees and a Seer (army, the Seer unarmed), a
+construction kbot, a solar collector and a light laser tower in one row -- with the world held
+(tagpu_hold.on) and the play defaults. `--launch` holds the run lock (tools/runlock.py), launches
+the instance on the scenario and stops it afterwards.
+
+The cases, each a left drag across the named units at zoom 1, the selection read from each unit's
++0x110 bit 4 in one snapshot:
+  (a) all six: the army, pw1 pw2 seer, and the panel the group's page;  (b) ck, solar, llt: the
+  builder ck, and the panel its build page;  (c) solar, llt: both;
+  (d) Alt, all six: the armed army pw1 pw2;  (e) pw1 selected, Shift, all six: all six, pw1 kept
+  (stock's Shift toggles it off);  (f) all selected, Ctrl, pw1 pw2 seer: ck solar llt left;
+  (g) pw1 selected, Z, all six: pw1 pw2;  (h) the in-game row SMARTSEL 0, all six: all six
+  (stock's box), then the row back to 1 and (a) again.
+"""
+import argparse
+import json
+import struct
+import sys
+
+from resource_regression import CHECK_FAILURES, TACLI, TREE, Check, cap_failure, hold_instance, tacli_api
+from formation_regression import tacli
+
+SCENARIO = TREE / "scenarios/smartsel-basic.json"
+MAIN = "*0x511DE8"
+UNIT_STRIDE = 0x118
+NEED = {"ARMPW", "ARMSEER", "ARMCK", "ARMSOLAR", "ARMLLT"}
+EYE = (1000, 6000)      # every unit of the row in view at 1024x768, zoom 1
+HEIGHT = 55             # the plateau's height: a world point's screen row is z - 55 / 2
+ROW_Z = 6300
+ALL = ("pw1", "pw2", "seer", "ck", "solar", "llt")
+
+
+class SmartSel(Check):
+    def __init__(self, name):
+        super().__init__(name, NEED)
+        self.ids = self.identify()
+        self.units = self.ids
+        got = self.call("log", "--grep", "route: armed", "--tail", 1, "--json")["lines"]
+        assert got and "box 0x49944C" in got[-1], f"the install: {got[-1] if got else 'no line this run'}"
+        self.eye(*EYE)
+
+    def identify(self):
+        """Each scenario unit's engine index: the owner-0 unit of its type nearest its scenario
+        position (the world is held, so none has moved)."""
+        units = json.loads(SCENARIO.read_text())["units"]
+        roster = [u for u in self.call("roster", "--json")["units"] if u["owner"] == 0]
+        ids = {}
+        for u in units:
+            cands = [r["engine_index"] for r in roster
+                     if r["type"].upper() == u["type"] and r["engine_index"] not in ids.values()]
+            assert cands, f"no {u['type']} in the roster for {u['id']}"
+
+            def dist(idx, want=u["pos"]):
+                b = self.bytes(f"0x{self.base + idx * UNIT_STRIDE + 0x6a:x}:xc")
+                x, _, z = struct.unpack("<iii", b)
+                return ((x >> 16) - want[0]) ** 2 + ((z >> 16) - want[1]) ** 2
+            ids[u["id"]] = min(cands, key=dist)
+        return ids
+
+    def screen_at(self, x, z):
+        ex, ez = self.values(f"{MAIN}+0x1431f", f"{MAIN}+0x14323")
+        return x - ex + 128, z - HEIGHT // 2 - ez + 32
+
+    def selection(self):
+        got = self.snapshot(*(f"0x{self.address(u) + 0x110:x}" for u in ALL))
+        return {u for u, v in zip(ALL, got) if int(v.split()[0]) & 0x10}
+
+    def box(self, first, last, mods=(), margin=60):
+        """A left drag from `margin` wu west of `first` to `margin` wu east of `last`, 50 wu
+        either side of the row (a box, not a click, whatever its width: 100 wu tall), `mods` held
+        from before the press to after the release."""
+        x0 = json_pos(first)[0] - margin
+        x1 = json_pos(last)[0] + margin
+        a, b = self.screen_at(x0, ROW_Z - 50), self.screen_at(x1, ROW_Z + 50)
+        tokens = [f"down:{m}" for m in mods] + [f"pmove:{a[0]},{a[1]}", "down:lbutton",
+                  f"pmove:{(a[0] + b[0]) // 2},{(a[1] + b[1]) // 2}", f"pmove:{b[0]},{b[1]}",
+                  "up:lbutton"] + [f"up:{m}" for m in reversed(mods)]
+        self.keys(*tokens)
+
+    def page(self, case, want):
+        """The page router's answer to the box (main+0x37EBE bit 4, 0x41B2E0): the top GUI."""
+        self.until(lambda: self.call("ui", "--json")["gui"].upper().startswith(want),
+                   f"({case}) the panel is {self.call('ui', '--json')['gui']}, want {want}*")
+
+    def expect(self, case, want):
+        got = self.selection()
+        self.once(got == set(want), f"({case}) the selection is {sorted(got)}, want {sorted(want)}")
+        print(f"smartsel ({case}): {sorted(got)}")
+
+
+_POS = {}
+
+
+def json_pos(uid):
+    if not _POS:
+        _POS.update({u["id"]: u["pos"] for u in json.loads(SCENARIO.read_text())["units"]})
+    return _POS[uid]
+
+
+def run(c):
+    c.keys("esc")
+    c.box("pw1", "llt")
+    c.expect("a", ("pw1", "pw2", "seer"))
+    c.page("a", "ARMGEN")
+    c.keys("esc")
+    c.box("ck", "llt")
+    c.expect("b", ("ck",))
+    c.page("b", "ARMCK")
+    c.keys("esc")
+    c.box("solar", "llt")
+    c.expect("c", ("solar", "llt"))
+    c.keys("esc")
+    c.box("pw1", "llt", mods=("alt",))
+    c.expect("d", ("pw1", "pw2"))
+    c.keys("esc")
+    c.box("pw1", "pw1", margin=20)
+    c.expect("e0", ("pw1",))
+    c.box("pw1", "llt", mods=("shift",))
+    c.expect("e", ALL)
+    c.box("pw1", "seer", mods=("ctrl",))
+    c.expect("f", ("ck", "solar", "llt"))
+    c.keys("esc")
+    c.box("pw1", "pw1", margin=20)
+    c.box("pw1", "llt", mods=("z",))
+    c.expect("g", ("pw1", "pw2"))
+    c.keys("esc")
+    c.menu(SMARTSEL=0)
+    c.box("pw1", "llt")
+    c.expect("h", ALL)
+    c.keys("esc")
+    c.menu(SMARTSEL=1)
+    c.box("pw1", "llt")
+    c.expect("h1", ("pw1", "pw2", "seer"))
+
+
+def no_smartsel_key(gamedir):
+    """The instance's store without a `smartselect=` line: (h) writes it through the menu, and a
+    failed run must not hand the next launch the module off."""
+    store = gamedir / "impure.cfg"
+    if store.exists():
+        kept = [ln for ln in store.read_text().splitlines(keepends=True)
+                if not ln.strip().lower().startswith("smartselect=")]
+        store.write_text("".join(kept))
+
+
+def launched(instance):
+    hold_instance(f"smartsel_regression on {instance}", instance)
+    gamedir = tacli_api().Instance(instance).gamedir
+    had = (gamedir / "tagpu_hold.on").exists()
+    (gamedir / "tagpu_hold.on").write_text("")
+    (gamedir / "tagpu_smartsel.off").unlink(missing_ok=True)
+    no_smartsel_key(gamedir)
+    tacli("scenario", "load", instance, SCENARIO, "--defaults", timeout=900)
+
+    def stop():
+        try:
+            tacli("stop", instance, timeout=300)
+        finally:
+            no_smartsel_key(gamedir)
+            if not had:
+                (gamedir / "tagpu_hold.on").unlink(missing_ok=True)
+    return stop
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("instance")
+    p.add_argument("--launch", action="store_true",
+                   help="launch the instance on smartsel-basic.json first (run lock)")
+    a = p.parse_args()
+    stop = None
+    try:
+        if a.launch:
+            stop = launched(a.instance)
+        c = SmartSel(a.instance)
+        try:
+            run(c)
+        finally:
+            c.release()
+    except CHECK_FAILURES as e:
+        print(f"smartsel regression FAILED: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if stop:
+            stop()
+    refused = cap_failure(a.instance) if stop else None
+    if refused:
+        print(f"smartsel regression FAILED: {refused}", file=sys.stderr)
+        return 1
+    print("smartsel regression: all cases pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
