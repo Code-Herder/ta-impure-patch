@@ -25,7 +25,7 @@ order.
 | nothing armed (mode 1), right drag | **formation** | **formation** |
 | nothing armed, right click (under the threshold) | stock's order, at the release | stock's deselect, at the release |
 | Move armed (mode 2), left drag | **formation** | **formation** |
-| nothing armed, left drag | stock: the selection box | stock: the selection box |
+| nothing armed, left drag | the selection box ([smart select](smart-select.html)) | the selection box ([smart select](smart-select.html)) |
 
 In the left-click scheme the left drag is the engine's selection box (the press opens it and the
 release decides, `0x4994AC` / `0x4993E9`), so the right button carries the gesture there, as it

@@ -11,7 +11,7 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 Every pass is armed by a file beside `TotalA.exe`, `tagpu_<x>.on`, whose contents are its tokens.
 **With no file at all, the play set is on.** A pass that is also a menu row
 (`tagpu_classicpp.on`, the Renderer row; `tagpu_mirror.on`, Map edge; `tagpu_formation.on`,
-Formation move) asks the settings store in between: its own `.on`/`.off` first, then
+Formation move; `tagpu_smartsel.on`, Smart select) asks the settings store in between: its own `.on`/`.off` first, then
 `impure.cfg`, then `tagpu_defaults.off`, then this table ([renderers](../renderers.html) §2.10b).
 `tagpu_opt.c` answers two questions for the files below — *is the pass on*
 (`tagpu_opt_on`) and *what are its tokens* (`tagpu_opt_read`) — and every reader of those files,
@@ -29,12 +29,14 @@ the parsers, the polls, the `*own` install-at-attach rule.
 | `tagpu_zoom.on`, `tagpu_vpwide.on` | | `vpwide` with `zoom` |
 | `tagpu_mirror.on`, `tagpu_gui.on`, `tagpu_classicpp.on` | | |
 | `tagpu_formation.on` | | |
+| `tagpu_smartsel.on` | | |
 | `tagpu_recorder.on` | | |
 
 Nothing on it changes the simulation: the extra weapons are always on, in the fail-closed table
 ([extra weapons](../extra-weapons.html), *Layer 1*). The formation move is input: it chooses where
 each selected unit is sent and gives those orders through the engine's own roots, as a click does
-([formation](formation.html)). The engine's units, features and effects are not levers at all:
+([formation](formation.html)), and smart select decides which of the player's units a box selects,
+the viewer's own state ([smart select](smart-select.html)). The engine's units, features and effects are not levers at all:
 a Vulkan launch removes their draws outright (`tagpu_owndraw.c`, `tagpu_featown.c`,
 `tagpu_fxown.c`; [units](units.html), *The engine draws no unit on a Vulkan launch*), and the
 reference with them in it is GDI's, under `tagpu_gdi.on`.
