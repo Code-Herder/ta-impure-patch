@@ -1,12 +1,13 @@
 {
   "format": "ta-scenario/1",
-  "description": "13,500 units of ten seats on [M] Zombie Kingdom (Total Mayhem 11.3.0): one human against nine AIs at the 1500-unit cap, from the last unit dump of a player's game -- the large-game performance case",
+  "description": "13,500 units of ten seats on [M] Zombie Kingdom (Total Mayhem 11.3.0): one human against nine AIs at the 1500-unit cap, from the last unit dump of a player's game -- the large-game performance case; permanent line of sight, so every seat sees every enemy whatever the instance's own skirmish setting",
   "on_error": "abort",
   "setup": {
     "map": "[M] Zombie Kingdom",
     "res": "1920x1080",
     "unit_limit": 1500,
     "clear_existing": true,
+    "los": "permanent",
     "switches": {
       "shootall": false,
       "noshake": false

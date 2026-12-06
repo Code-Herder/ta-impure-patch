@@ -354,7 +354,10 @@ It is the situation, not the game: health, facing, orders, wrecks and resources 
 log, a unit in flight is created on the ground, and a seat past its 1 499 free slots or a type
 the instance's catalogue lacks is left out and counted. Files a player sends are untrusted: keep
 them in a folder of their own and read them with the tool, never run anything from there.
-`scenarios/zombie-kingdom-13k.json` is one such, 13 526 units of ten seats on Total Mayhem.
+`scenarios/zombie-kingdom-13k.json` is one such, 13 526 units of ten seats on Total Mayhem. It sets
+`los` to `permanent`: a scenario that sets none plays the instance's own skirmish setting, and line of
+sight decides how many enemies each seat's target lists hold (about 11 000 under permanent sight, 50 to
+1 000 under true sight, MEASURED 2026-12-06 under TADR), so two instances measure different battles.
 
 **The process's memory is read from the host, not from the DLL's line.** For a 32-bit game under
 Wine, `vk: VA map` under-reports the free space (*A pass refused its memory*, the Vulkan backend
