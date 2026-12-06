@@ -140,32 +140,45 @@ def run(c):
     c.expect("h1", ("pw1", "pw2", "seer"))
 
 
-def no_smartsel_key(gamedir):
-    """The instance's store without a `smartselect=` line: (h) writes it through the menu, and a
-    failed run must not hand the next launch the module off."""
+def take_smartsel_key(gamedir):
+    """The instance's store without its `smartselect=` lines, which are returned: the run starts
+    from the default, (h) writes the key through the menu, and stop() puts the owner's back."""
     store = gamedir / "impure.cfg"
-    if store.exists():
-        kept = [ln for ln in store.read_text().splitlines(keepends=True)
-                if not ln.strip().lower().startswith("smartselect=")]
-        store.write_text("".join(kept))
+    if not store.exists():
+        return []
+    lines = store.read_text().splitlines(keepends=True)
+    key = [ln for ln in lines if ln.strip().lower().startswith("smartselect=")]
+    store.write_text("".join(ln for ln in lines if ln not in key))
+    return key
 
 
 def launched(instance):
+    """The instance on the scenario, held, smart select at its default; the callable that stops it
+    and gives back the hold lever, the `.off` lever and the store's key as they were."""
     hold_instance(f"smartsel_regression on {instance}", instance)
     gamedir = tacli_api().Instance(instance).gamedir
-    had = (gamedir / "tagpu_hold.on").exists()
-    (gamedir / "tagpu_hold.on").write_text("")
-    (gamedir / "tagpu_smartsel.off").unlink(missing_ok=True)
-    no_smartsel_key(gamedir)
+    hold, off = gamedir / "tagpu_hold.on", gamedir / "tagpu_smartsel.off"
+    had_hold = hold.exists()
+    old_off = off.read_bytes() if off.exists() else None
+    hold.write_text("")
+    off.unlink(missing_ok=True)
+    old_key = take_smartsel_key(gamedir)
     tacli("scenario", "load", instance, SCENARIO, "--defaults", timeout=900)
 
     def stop():
         try:
             tacli("stop", instance, timeout=300)
         finally:
-            no_smartsel_key(gamedir)
-            if not had:
-                (gamedir / "tagpu_hold.on").unlink(missing_ok=True)
+            take_smartsel_key(gamedir)
+            if old_key:
+                store = gamedir / "impure.cfg"
+                text = store.read_text() if store.exists() else ""
+                store.write_text(text + ("" if not text or text.endswith("\n") else "\n")
+                                 + "".join(old_key))
+            if old_off is not None:
+                off.write_bytes(old_off)
+            if not had_hold:
+                hold.unlink(missing_ok=True)
     return stop
 
 

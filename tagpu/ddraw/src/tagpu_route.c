@@ -38,6 +38,7 @@
 #include "tagpu_detour.h"
 #include "tagpu_puppet.h"
 #include "tagpu_log.h"
+#include "lodepng.h"
 
 #define D_STRIDE 0x249u
 #define U_FLAGS  0x110
@@ -315,9 +316,11 @@ static unsigned short __cdecl hover_handler(void)
     return id ? id : tagpu_zoom_radar_pick();
 }
 
-/* `E8 03 3B FF FF` at 0x499278, decoded to 0x48CD80 before anything is written; then the rel32
-   is rewritten to reach `fn`, relative to the call's own end. Nothing else in the tree writes
-   the call (a grep of src/). */
+/* A redirected call site: `E8 rel32` at `va`, decoded to `target` before anything is written; then
+   the rel32 is rewritten to reach `fn`, relative to the call's own end. The two sites are the
+   hover query's `E8 03 3B FF FF` at 0x499278 (to 0x48CD80) and the box release's
+   `E8 3F 2F FF FF` at 0x49944C (to 0x48C390, its only caller, input.md). Nothing else in the tree
+   writes either call (a grep of src/). */
 static int call_matches(unsigned va, unsigned target)
 {
     const unsigned char* p = (const unsigned char*)(uintptr_t)va;
@@ -347,9 +350,17 @@ static int __stdcall box_handler(const int* rec)
     return r >= 0 ? r : ((BoxSelect)VA_BOXSEL)(rec);
 }
 
-/* `E8 3F 2F FF FF` at 0x49944C, the function's only caller (input.md), decoded to 0x48C390 before
-   anything is written and its rel32 rewritten as the hover query's is. Nothing else in the tree
-   writes the call (a grep of src/). */
+/* Smart select replaces 0x48C390 whole, so the box is redirected only onto the function it was
+   written from: its 0x305 bytes 0x48C390..0x48C694, entry to `ret 4`, are the retail exe's (their
+   CRC-32 read from pristine/TotalA.exe.pristine). An exe whose box differs -- a mod's, another
+   patch's -- keeps its own. Nothing in the tree writes inside the function (a grep of src/). */
+#define BOXSEL_BYTES 0x305u
+#define BOXSEL_CRC   0xD74D0B8Eu
+
+static int boxsel_is_stock(void)
+{
+    return lodepng_crc32((const unsigned char*)(uintptr_t)VA_BOXSEL, BOXSEL_BYTES) == BOXSEL_CRC;
+}
 
 void tagpu_route_init(void)
 {
@@ -378,6 +389,9 @@ void tagpu_route_init(void)
     else s_ok |= TAGPU_ROUTE_HOVER;
     if (!call_matches(VA_BOX, VA_BOXSEL))
         tagpu_logf("route: the box release's call (0x49944C) holds other bytes; not installed");
+    else if (!boxsel_is_stock())
+        tagpu_logf("route: the box selection (0x48C390) is not the retail function; smart select "
+                   "not installed");
     else if (!call_write(VA_BOX, (void*)box_handler))
         tagpu_logf("route: the box release's call could not be written; not installed");
     else s_ok |= TAGPU_ROUTE_BOX;

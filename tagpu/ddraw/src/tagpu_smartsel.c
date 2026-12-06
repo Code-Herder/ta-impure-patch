@@ -217,15 +217,16 @@ static void clear_all_slots(const TagpuWorld* w, uint32_t bits)
 
 /* The engine's marks after a box (0x48C5A2..0x48C639): every slot's bits 6 and 7 cleared, then
    bit 6 on the controlled player's units HotUnits lists. HotUnits is the cull's list of slot
-   numbers, its count bounded by the slot count as the cull writes it (0x48BAE0), and each slot
-   number by the array before it addresses anything. */
+   numbers, allocated with the unit array at 10 x MaxUnits words (0x485568..0x485596) -- one
+   fewer than the slot count, 10 x MaxUnits + 1 (0x4854E3..0x4854EF) -- so its count is held
+   below the slot count, and each slot number to the array before it addresses anything. */
 static void mark_on_screen(const TagpuWorld* w)
 {
     const int n = *(const int*)(w->ta + M_NHOT);
     const uint16_t* hot = *(const uint16_t* const*)(w->ta + M_HOT);
     int i;
     clear_all_slots(w, ST_MARK6 | ST_MARK7);
-    if (n <= 0 || (unsigned)n > w->nslots || !hot) return;
+    if (n <= 0 || (unsigned)n >= w->nslots || !hot) return;
     for (i = 0; i < n; i++) {
         char* u;
         if (hot[i] >= w->nslots) continue;
@@ -270,10 +271,11 @@ int tagpu_smartsel_box(const int* rec)
         const char* def;
         if (!takeable(&b.w, u)) continue;
         def = def_of(&b.w, u);
-        if (caught(&b, u, def)) {
+        /* `any` as the engine's flag: set by a write only (0x48C55A..0x48C560) */
+        if (caught(&b, u, def) && (b.ctrl || taken(u, def, rule))) {
             any = 1;
             if (b.ctrl) *(uint32_t*)(u + U_STATE) &= ~ST_SELECTED;
-            else if (taken(u, def, rule)) *(uint32_t*)(u + U_STATE) |= ST_SELECTED;
+            else *(uint32_t*)(u + U_STATE) |= ST_SELECTED;
         }
         if (flags_of(u) & ST_SELECTED) { count++; last = u; }
     }

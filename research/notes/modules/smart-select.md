@@ -42,7 +42,9 @@ none of them goes through `0x48C390`.
 that call to `box_handler`, which asks `tagpu_smartsel_box` and calls `0x48C390` itself when the
 answer is -1: the option off, or no world view (out of play, or the watched seat is a replay
 puppet, which `tagpu_route_world` refuses). Off, the box is stock's byte for byte, Shift's toggle
-included.
+included. The redirect is installed only over the retail function: the call must decode to
+`0x48C390` and the function's 0x305 bytes, entry to `ret 4`, must carry the retail exe's CRC-32, so
+an exe whose box another patch has changed keeps its own (the log says which).
 
 **The engine's function with the take changed.** `tagpu_smartsel_box` is `0x48C390` in C: the same
 four tests per unit (selectable, fully built, not give-locked, carried by nothing or by an air
@@ -60,7 +62,7 @@ x and `z − altitude/2` with the same of the corners, which is the same test.
 **Bounds.** The world view bounds the unit array, the player's block and the def array against the
 engine's counts. A unit's def pointer and its carrier pointer are bounded to a record of their
 array before they are read through; a carrier that is not a slot fails the test where the engine
-would read it. HotUnits' count is held to the slot count and each slot number to the array.
+would read it. HotUnits' count is held below the slot count -- the list is allocated at 10 × MaxUnits entries, one fewer than the slots (`0x485568..0x485596`) -- and each slot number to the array.
 
 **Keys.** Shift and Ctrl come from the release's mouse record (`+8`, `MK_SHIFT` and `MK_CONTROL`);
 Alt and Z from `fake_GetAsyncKeyState`, which answers injected input through the shield.

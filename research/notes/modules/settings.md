@@ -261,10 +261,10 @@ Renderer read `Custom`. For the same reason it is the one row **not** greyed und
 `tagpu_defaults.off`: there it plates the engine's bit 2 and sets bits 2–4 directly, the stock
 `BSHADOWS` write, and Restore and Undo are forwarded to the engine's branches again.
 
-The in-game panel is 496×412: **two columns of `COL_W` 248** (`PANEL_W` = 2·`COL_W`), twenty-seven
+The in-game panel is 496×412: **two columns of `COL_W` 248** (`PANEL_W` = 2·`COL_W`), twenty-eight
 rows on a 24 px pitch filling the left column first (`row_pos`: `COL_ROWS` = `(R_COUNT + 1)/2` =
-14 on the left, 13 on the right), each row a label at `x0 + 12` (112 wide) beside a control at
-`x0 + 128` (108 wide), `x0` its column's left edge. The left column's last row (Mega map zoom in)
+14 on the left, 14 on the right), each row a label at `x0 + 12` (112 wide) beside a control at
+`x0 + 128` (108 wide), `x0` its column's left edge. The left column's last row (Mega map wheel)
 starts at `ROW_Y0 34 + ROW_PITCH 24 × 13 = 346` and ends at 364; a row's recess is
 `ROW_H + 2·PAD` = 22 px, leaving 2 px of face between two. The floor rule `DIV_BOT` sits 8 px
 under the last row, at 372, the Resource profile caption under it at 380, and the bottom bolts at
