@@ -116,17 +116,29 @@ in-play handler as a record with message `0x203`. The `0x203` opens no box -- in
 route sends anything but a `0x201` to the frame (`0x4993C5`).
 
 **The first press decides.** Windows sends a `0x203` only in place of the press that follows a
-press and its release, so the press before it is the double-click's first, and only that press
-tells what the gesture was: with an order armed (Guard, Move, Repair, Reclaim) the press itself is
+press and its release, so the window's press before it is the double-click's first, and only that
+press tells what the gesture was: with an order armed (Guard, Move, Repair, Reclaim) the press itself is
 the click, which places the order and, without Shift, sets the mode back to 1 (`0x4990AE`), so the
 `0x203` that follows arrives in mode 1 under `cursorselect` like a selecting one. The module keeps
 the first press's verdict: the slot it was over when it came with nothing armed (`main+0x2CC3` =
 1), on the world view with no box open (`main+0x2CC6` bit 1 set, bit 3 clear) and under
 `cursorselect` (`main+0x2CBE` = `0x0F`) -- a press that opens the box whose short, still release is
-the click `0x48C7F0` on the hovered unit -- else none. The router's entry observer on `0x499200`
-clears it for every left or right press and every right double-click, before the stub can set it
-again, so a press the stub never sees (a minimap hold, a view mode owning the mouse) leaves no
-verdict behind. A slow first press that became a box is not told apart: Windows pairs two presses
+the click `0x48C7F0` on the hovered unit -- else none.
+
+**Which press is the first: the mouse ring's tags.** Not every press reaches the handler: the GUI
+pump pops a press inside its panel, an Impure control (the sprocket, the share tick, the HUD, the
+drawing board, the reclaim popup) consumes one before the engine sees it, a full ring drops one,
+and the handler is not run for a minimap hold or a view mode. So the verdict is kept with the
+press's identity, which the router reads off the game thread's own order (`tagpu_route.c`, *THE
+RING'S TAGS*): `tagpu_shield_wndproc`, which `fake_WndProc` calls first for every message, counts
+the window's presses, real and injected; the ring's one push `0x4B5F51`, redirected, gives each
+record the ring takes a new id in a tag of its slot, and a `0x203` the id of its first press when
+the last press the ring took was a `0x201` under the window's previous press; IdleTick's peek
+`0x49999C` and pop `0x4999C4`, redirected, name the record the handler is then called with
+([input](../engine/input.html), *Which record IdleTick hands the in-play handler*). A `0x203` acts
+only on the verdict of the press it names, so a press the stub never saw -- whoever took it --
+cannot lend its verdict to a later one. A `0x203` acts once: the handler can be handed the same
+record twice. A slow first press that became a box is not told apart: Windows pairs two presses
 only inside the double-click time, normally shorter than the click window's 25 ticks.
 
 **Where it runs.** The router's stub on the right-press branch `0x49939B`, which every record
@@ -151,7 +163,8 @@ after the click's own reply. HotUnits' slots and count are bounded as the box's 
 **Driving it.** Injected clicks do not pair: tacli's `dblclick` token (`tagpu_input.c`) posts what
 Windows sends -- press, release, `WM_LBUTTONDBLCLK`, release -- through the shield, which hands the
 `0x203` to the engine, to the wiki as a press and to the share tick, and not to the
-render-options sprocket, as the real path does.
+render-options sprocket, as the real path does. `dblpress` posts the `0x203` and its release
+alone: a double-click whose first press something else took.
 
 ## Not simulation
 
@@ -183,7 +196,11 @@ double-click's cases, each a `dblclick` at a unit's anchor: with nothing selecte
 two Peewees in view and leaves pw3, a third Peewee 650 world units north of the row and out of
 view; with the builder selected, a Shift double-click on pw2 adds the two Peewees; with the
 *Smart select* row off, the double-click still takes them; with the builder selected and Move
-armed (`m`), a double-click on pw1 places the order and leaves the builder alone selected.
+armed (`m`), a double-click on pw1 places the order and leaves the builder alone selected. Then
+the `0x203` alone (`dblpress`) after a click on pw1: with a press on the side panel between,
+which the GUI pump takes, pw1 stays alone selected (the `0x203`'s first press is the panel's);
+with nothing between, it takes the two Peewees. With the id check removed, the first of those
+takes the two Peewees (a negative control, run once).
 
 ## In the in-game wiki
 
