@@ -5,16 +5,24 @@
    army the mobile builders, and only when it holds neither the buildings; while the box is dragged
    the units it would take are drawn selected. Keys held at the release: Shift adds everything in
    the box (no filter, never deselects); Alt keeps only the army's armed units; Z keeps only the
-   types already selected; Ctrl deselects everything in the box. Everything here runs on the GAME
-   thread: the box inside the in-play mouse handler 0x499200, the preview inside the draw.
-   Toggled by `smartselect=` in impure.cfg (tagpu_smartsel.on / .off); off, the box is stock's,
-   Shift's toggle included. */
+   types already selected; Ctrl deselects everything in the box. A left double-click on a unit
+   selects its type on screen. Everything here runs on the GAME thread: the box and the
+   double-click inside the in-play mouse handler 0x499200, the preview inside the draw.
+   The box is toggled by `smartselect=` in impure.cfg (tagpu_smartsel.on / .off); off, it is
+   stock's, Shift's toggle included. The double-click has no switch. */
 
 /* The box release's selection, in 0x48C390's place (tagpu_route.c's redirect of its one call,
    0x49944C): `rec` is the handler's copy of the mouse record. Returns 0x48C390's answer -- 0 when
    nothing is left selected, else 1 -- or -1 when the box is stock's (the option off, or no world
    view: out of play, or a puppet seat watched), and then the caller runs 0x48C390 itself. */
 int tagpu_smartsel_box(const int* rec);
+
+/* THE DOUBLE-CLICK: a left double-click (WM_LBUTTONDBLCLK) on one of the player's units selects
+   every unit of its type on screen -- the engine's HotUnits list -- and under Shift adds them to
+   the selection. Always on. `rec` is the in-play handler's copy of the 0x203 record, handed over
+   by tagpu_route.c's stub at 0x49939B; 1 when it took the record, 0 when it is stock's, which
+   does nothing with a double-click. */
+int tagpu_smartsel_double(const int* rec);
 
 /* THE PREVIEW, for the frame packet's publisher on the GAME thread. preview_frame decides, once a
    draw, whether a box is being dragged that the release would run through tagpu_smartsel_box, and

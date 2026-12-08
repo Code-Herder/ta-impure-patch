@@ -1,4 +1,4 @@
-/* tagpu_smartsel.c -- smart box select (tagpu_smartsel.h).
+/* tagpu_smartsel.c -- smart box select and the double-click's type select (tagpu_smartsel.h).
 
    THE ENGINE'S BOX, 0x48C390 (stdcall, the mouse record, `ret 4`; DISASSEMBLED 0x48C390..0x48C692).
    Its one caller is the box release at 0x49944C; a 0 answer makes the caller deselect everything
@@ -54,6 +54,8 @@
 #define M_BOX_A      0x2C92     /* i32 x, altitude, z: the press's world point            */
 #define M_BOX_B      0x2C9E     /* i32 x, altitude, z: the last one before the release     */
 #define M_PRESSED    0x2CB6     /* i32: the press's time on 0x4B6340's clock (0x4994BC)   */
+#define M_HOVER      0x2CBA     /* u16: the slot under the pointer, the hover query's (0x499283) */
+#define M_CURSOR     0x2CBE     /* u8: the cursor index the chooser gave this record (0x4992AD) */
 #define M_MODE       0x2CC3     /* u8: the cursor mode, 1 = nothing armed                  */
 #define M_REGION     0x2CC6     /* u8: bit 3 a box is open, bit 4 a button held on the minimap */
 #define M_MOUSEMODE  0x2CDF     /* u32: nonzero while a view mode owns the mouse (0x499387)  */
@@ -75,6 +77,9 @@
 
 /* the def: +0x241 bit 6, builder (keys.md, *Unit FBI keys*) */
 #define UD_BUILDER   0x40u
+
+#define CUR_SELECT   0x0F       /* cursorselect: the cursor of a click that selects (0x49902D) */
+#define REG_WORLD    0x02       /* main+0x2CC6 bit 1: the pointer is on the world view (0x4994AC) */
 
 #define MK_SHIFT_BIT 0x04       /* MK_SHIFT and MK_CONTROL in the record's wParam, +8 */
 #define MK_CTRL_BIT  0x08
@@ -303,6 +308,89 @@ int tagpu_smartsel_box(const int* rec)
     if (!count) return 0;
     if (count == 1) E_UnitReply(last, 1, 0);
     else E_Sound(S_SELECT_MANY, 0);
+    return 1;
+}
+
+/* ---- the double-click ---- */
+
+/* THE ENGINE'S CLICK ON A UNIT, 0x48C7F0 (stdcall, the mouse record, `ret 4`; DISASSEMBLED
+   0x48C7F0..0x48C9AC), which a left click reaches through 0x498F70 when the cursor index is
+   cursorselect (0x49902D). It takes the slot main+0x2CBA only when its owner byte is the
+   controlled player main+0x2A42 and it passes the box's four tests. Under Shift it toggles the
+   unit's bit 4, plays its reply when that set it, zeroes the shown unit and sets main+0x37EBE
+   bit 4. Without Shift it clears bits 4, 6 and 7 on every slot, calls 0x491D70(0), sets bit 6
+   on the controlled player's units in HotUnits, sets the unit's bit 4, plays its reply and sets
+   main+0x37EBE bit 4.
+
+   TA's window class has CS_DBLCLKS (the style 8 stored at 0x4B5B89), so Windows sends the second
+   press of a double-click as WM_LBUTTONDBLCLK, and the in-play handler drops it: in mode 1 only
+   a 0x201 opens a box (0x4994A0), and in every other mode the route sends anything but a 0x201
+   to the frame (0x4993C5). The first press has clicked by the time the 0x203 arrives, and taking
+   the record leaves nothing undone that stock would do.
+
+   The double-click is that click widened to the type: the unit the same cursor and the same
+   tests take, then every unit of its type that HotUnits lists -- what the last draw culled into
+   view -- and that passes them too. HotUnits is bounded as mark_on_screen bounds it. */
+static int same_kind(const TagpuWorld* w, const char* u, const char* def)
+{
+    return *(const uint8_t*)(u + U_OWNER) == (uint8_t)w->player && takeable(w, u) && def_of(w, u) == def;
+}
+
+int tagpu_smartsel_double(const int* rec)
+{
+    TagpuWorld w;
+    const uint16_t* hot;
+    const char* def;
+    char* clicked;
+    char* last = NULL;
+    unsigned slot, s, count = 0;
+    int n, i, adds;
+    const int shift = (rec[2] & MK_SHIFT_BIT) != 0;
+
+    /* the record a click on this unit would select it from: nothing armed, the pointer on the
+       world and no box open, and the chooser's cursorselect for this very record */
+    if (!tagpu_route_world(&w) || *(const uint8_t*)(w.ta + M_MODE) != 1 ||
+        *(const uint8_t*)(w.ta + M_CURSOR) != CUR_SELECT ||
+        (*(const uint8_t*)(w.ta + M_REGION) & (REG_WORLD | 0x08)) != REG_WORLD) return 0;
+    slot = *(const uint16_t*)(w.ta + M_HOVER);
+    if (!slot || slot >= w.nslots) return 0;
+    clicked = slot_unit(&w, slot);
+    if (!(def = def_of(&w, clicked)) || !same_kind(&w, clicked, def)) return 0;
+
+    n = *(const int*)(w.ta + M_NHOT);
+    hot = *(const uint16_t* const*)(w.ta + M_HOT);
+    if (n <= 0 || (unsigned)n >= w.nslots || !hot) n = 0;
+
+    /* what the double-click adds to the click's selection, read before it changes anything: the
+       sound answers a selection that changed, so a type with one unit in view stays silent */
+    adds = !(flags_of(clicked) & ST_SELECTED);
+    for (i = 0; i < n && !adds; i++)
+        adds = hot[i] < w.nslots && same_kind(&w, slot_unit(&w, hot[i]), def) &&
+               !(flags_of(slot_unit(&w, hot[i])) & ST_SELECTED);
+
+    if (!shift) {
+        clear_all_slots(&w, ST_SELECTED | ST_MARK6 | ST_MARK7);
+        E_GuiPop(0);
+    }
+    *(uint32_t*)(clicked + U_STATE) |= ST_SELECTED;
+    for (i = 0; i < n; i++) {
+        char* u;
+        if (hot[i] >= w.nslots) continue;
+        u = slot_unit(&w, hot[i]);
+        if (same_kind(&w, u, def)) *(uint32_t*)(u + U_STATE) |= ST_SELECTED;
+    }
+    for (s = w.first; s <= w.last; s++) {
+        char* u = slot_unit(&w, s);
+        if (takeable(&w, u) && (flags_of(u) & ST_SELECTED)) { count++; last = u; }
+    }
+
+    *(uint16_t*)(w.ta + M_SHOWN) = 0;
+    mark_on_screen(&w);
+    *(uint8_t*)(w.ta + M_GUIREQ) |= 0x10;
+    if (adds && last) {
+        if (count == 1) E_UnitReply(last, 1, 0);
+        else E_Sound(S_SELECT_MANY, 0);
+    }
     return 1;
 }
 

@@ -4,7 +4,8 @@
    clients use. The handler 0x499200 is the engine's per-mode call for a mouse record in play;
    four clients act inside it: tagpu_place.c (cursor mode 14, a building armed), tagpu_sweep.c
    (12, RECLAIM armed), tagpu_formation.c (mode 2, Move armed, and the right press in
-   mode 1 at either Interface Type) and tagpu_smartsel.c (the left box's release). Everything here runs on the GAME thread. */
+   mode 1 at either Interface Type) and tagpu_smartsel.c (the left box's release, and a left
+   double-click in mode 1). Everything here runs on the GAME thread. */
 #include <stdint.h>
 
 /* The sites, for tagpu_route_ok: the click routing's stub at 0x4993BF, the before-observer on

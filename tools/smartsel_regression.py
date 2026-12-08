@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Smart box select (tagpu_smartsel.c): a left box takes the army in it, else its mobile builders,
 else its buildings; Shift adds everything in the box, Alt keeps the armed army, Z the types already
-selected, Ctrl deselects what is in the box.
+selected, Ctrl deselects what is in the box. And the double-click: every unit of the clicked
+unit's type on screen, Shift adding them.
 
     smartsel_regression.py <instance> [--launch]
 
 Plays on scenarios/smartsel-basic.json -- two Peewees and a Seer (army, the Seer unarmed), a
-construction kbot, a solar collector and a light laser tower in one row -- with the world held
+construction kbot, a solar collector and a light laser tower in one row, and a third Peewee pw3
+north of the row and out of view -- with the world held
 (tagpu_hold.on) and the play defaults. `--launch` holds the run lock (tools/runlock.py), launches
 the instance on the scenario and stops it afterwards.
 
@@ -17,7 +19,13 @@ The cases, each a left drag across the named units at zoom 1, the selection read
   (d) Alt, all six: the armed army pw1 pw2;  (e) pw1 selected, Shift, all six: all six, pw1 kept
   (stock's Shift toggles it off);  (f) all selected, Ctrl, pw1 pw2 seer: ck solar llt left;
   (g) pw1 selected, Z, all six: pw1 pw2;  (h) the in-game row SMARTSEL 0, all six: all six
-  (stock's box), then the row back to 1 and (a) again.
+  (stock's box), then the row back to 1 and (a) again. pw3 is outside every box.
+
+The double-click, a left double-click at a unit's anchor (the `dblclick` token: press, release,
+WM_LBUTTONDBLCLK, release):
+  (k) nothing selected, pw1: pw1 pw2, and pw3, of the same type but out of view, left out;
+  (k1) ck selected, Shift, pw2: ck pw1 pw2;  (k2) the in-game row SMARTSEL 0, pw1: pw1 pw2 still
+  (the double-click has no switch), the row back to 1.
 
 The preview, each a drag held open across the six while the unit pass's heartbeat
 (`native: vulkan lane handed over frame N: ... sel=drawn/selected`) reports the selection rects
@@ -42,6 +50,7 @@ EYE = (1000, 6000)      # every unit of the row in view at 1024x768, zoom 1
 HEIGHT = 55             # the plateau's height: a world point's screen row is z - 55 / 2
 ROW_Z = 6300
 ALL = ("pw1", "pw2", "seer", "ck", "solar", "llt")
+READ = ALL + ("pw3",)   # every scenario unit: pw3 is in no box and out of view
 
 
 class SmartSel(Check):
@@ -76,8 +85,8 @@ class SmartSel(Check):
         return x - ex + 128, z - HEIGHT // 2 - ez + 32
 
     def selection(self):
-        got = self.snapshot(*(f"0x{self.address(u) + 0x110:x}" for u in ALL))
-        return {u for u, v in zip(ALL, got) if int(v.split()[0]) & 0x10}
+        got = self.snapshot(*(f"0x{self.address(u) + 0x110:x}" for u in READ))
+        return {u for u, v in zip(READ, got) if int(v.split()[0]) & 0x10}
 
     def box(self, first, last, mods=(), margin=60):
         """A left drag from `margin` wu west of `first` to `margin` wu east of `last`, 50 wu
@@ -90,6 +99,13 @@ class SmartSel(Check):
                   f"pmove:{(a[0] + b[0]) // 2},{(a[1] + b[1]) // 2}", f"pmove:{b[0]},{b[1]}",
                   "up:lbutton"] + [f"up:{m}" for m in reversed(mods)]
         self.keys(*tokens)
+
+    def double(self, uid, mods=()):
+        """A left double-click at the unit's anchor, `mods` held from before the first press to
+        after the last release."""
+        x, y = self.screen_at(*json_pos(uid))
+        self.keys(*[f"down:{m}" for m in mods], f"pmove:{x},{y}", "dblclick",
+                  *[f"up:{m}" for m in reversed(mods)])
 
     def held_box(self, first, last, mods=()):
         """box() without its release: the drag left open at its far corner, `mods` held."""
@@ -186,6 +202,19 @@ def run(c):
     c.rects("p1", 3)
     c.let_go(mods=("ctrl",))
     c.expect("p1", ("ck", "solar", "llt"))
+    c.keys("esc")
+    c.double("pw1")
+    c.expect("k", ("pw1", "pw2"))
+    c.keys("esc")
+    c.box("ck", "ck", margin=20)
+    c.expect("k1-", ("ck",))
+    c.double("pw2", mods=("shift",))
+    c.expect("k1", ("ck", "pw1", "pw2"))
+    c.keys("esc")
+    c.menu(SMARTSEL=0)
+    c.double("pw1")
+    c.expect("k2", ("pw1", "pw2"))
+    c.menu(SMARTSEL=1)
 
 
 def take_smartsel_key(gamedir):

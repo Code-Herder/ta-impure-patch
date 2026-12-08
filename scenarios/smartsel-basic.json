@@ -1,6 +1,6 @@
 {
  "format": "ta-scenario/1",
- "description": "Smart box select (tools/smartsel_regression.py): one row of Arm units on Comet Catcher's plateau west of the centre (cells 66..124 x 350..415 all at height 55; its one feature, at cell 111,379, lies north of the row) -- two Peewees and a Seer (the army, the Seer unarmed), a construction kbot (a builder), a solar collector and a light laser tower (buildings, the tower armed). The commanders stay, so the seats keep their storage; the nearest start position lies over 1100 world units from the plateau.",
+ "description": "Smart box select (tools/smartsel_regression.py): one row of Arm units on Comet Catcher's plateau west of the centre (cells 66..124 x 350..415 all at height 55; its one feature, at cell 111,379, lies north of the row) -- two Peewees and a Seer (the army, the Seer unarmed), a construction kbot (a builder), a solar collector and a light laser tower (buildings, the tower armed) -- and a third Peewee 650 world units north of the row, out of the test's view, for the double-click's on-screen rule. The commanders stay, so the seats keep their storage; the nearest start position lies over 1100 world units from the plateau.",
  "seed": 20261206,
  "on_error": "abort",
  "setup": {
@@ -30,6 +30,7 @@
  "units": [
   { "id": "pw1",   "type": "ARMPW",    "owner": 0, "pos": [1150, 6300] },
   { "id": "pw2",   "type": "ARMPW",    "owner": 0, "pos": [1200, 6300] },
+  { "id": "pw3",   "type": "ARMPW",    "owner": 0, "pos": [1150, 5650] },
   { "id": "seer",  "type": "ARMSEER",  "owner": 0, "pos": [1270, 6300] },
   { "id": "ck",    "type": "ARMCK",    "owner": 0, "pos": [1350, 6300] },
   { "id": "solar", "type": "ARMSOLAR", "owner": 0, "pos": [1550, 6300] },

@@ -401,7 +401,7 @@ class HudSpot(unittest.TestCase):
                   "pmove:1,2": 1, "mouse:3,4": 1, "dmove:5,6": 1, "mouserel:-1,2": 1,
                   "wheel:+64": 64, "wheel:-3": 3, "tab": 2, "ctrl+d": 4, "ctrl+shift+a": 6,
                   "char:x": 1, "down:shift": 1, "up:lbutton": 1, "keydown:65": 1,
-                  "mouselock": 1, "click": 2, "ddown:1,2": 2, "dup:3,4": 2,
+                  "mouselock": 1, "click": 2, "dblclick": 4, "ddown:1,2": 2, "dup:3,4": 2,
                   "dwheel:5,6,-3": 4, "dwheel:5,6,0": 1}
         self.assertEqual({t: tacli._token_events(t) for t in counts}, counts)
 

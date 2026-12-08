@@ -2347,6 +2347,8 @@ def _token_events(tok: str) -> int:
         return abs(int(m[1]))
     if t == "mouselock" or t.startswith(("char:", "down:", "up:", "keydown:", "keyup:")):
         return 1
+    if t == "dblclick":
+        return 4
     return 2
 
 

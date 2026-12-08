@@ -9,7 +9,8 @@
    routing itself:
 
    - the stub at 0x49939B, the right-press branch, which every record not diverted before it
-     passes in every mode, and which asks tagpu_formation.c what to do with it;
+     passes in every mode, and which asks tagpu_formation.c what to do with it, and
+     tagpu_smartsel.c what to do with a left double-click;
    - the stub at 0x4993BF, which asks the armed mode's client what to do with the record;
    - a before-observer on the handler's entry, where each client ends its own gesture when a
      record is handled in another mode;
@@ -212,11 +213,15 @@ static int install_route(void)
 }
 
 /* The drawing board reads the record's world point first and never consumes it: the buttons it
-   takes never reach the handler (tagpu_board.c). */
+   takes never reach the handler (tagpu_board.c). A left double-click that formation move leaves
+   is the type select's (tagpu_smartsel_double), which answers 0 outside mode 1. */
 static int __cdecl right_button(const int* rec, unsigned msg)
 {
+    int r;
     tagpu_board_record(rec, msg);
-    return tagpu_formation_right(rec, msg);
+    r = tagpu_formation_right(rec, msg);
+    if (!r && msg == WM_LBUTTONDBLCLK) r = tagpu_smartsel_double(rec);
+    return r;
 }
 
 /* THE RIGHT-PRESS BRANCH AT 0x49939B. The click routing's first test, DISASSEMBLED:

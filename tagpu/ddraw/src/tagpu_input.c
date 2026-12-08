@@ -17,8 +17,8 @@
                       keys` waits for. Tokens: a..z 0..9 space return escape
                       plus minus up down left right f1..f12 tab and the rest
                       of token_vk below, `ctrl+`/`shift+`/`alt+` prefixes, the
-                      pointer tokens, `down:`/`up:`, `keydown:`/`keyup:`,
-                      `char:`, `wheel:` and `mouselock`.
+                      pointer tokens, `dblclick`, `down:`/`up:`,
+                      `keydown:`/`keyup:`, `char:`, `wheel:` and `mouselock`.
 
      tagpu_keys.<id>.abandon
                       its presence ends batch <id>, running or still standing
@@ -388,6 +388,21 @@ static const char* parse_token(const char* p)
         PUSH(EV_LOCK, 0, 0, 0, 0);
         return NULL;
     }
+    /* `dblclick`: a left double-click at the pointer, the four messages Windows sends a
+       CS_DBLCLKS class such as TA's -- a press, a release, WM_LBUTTONDBLCLK in place of the
+       second press, a release. Disarmed, two SendInput clicks, which Windows pairs itself. */
+    if (!lstrcmpiA(p, "dblclick")) {
+        if (!on) {
+            PUSH(EV_UNTRACKED, 0, SI_LBUTTON, 0, 0);
+            PUSH(EV_UNTRACKED, 0, SI_LBUTTON, 0, 0);
+            return NULL;
+        }
+        PUSH(EV_MOUSE, 0, TAGPU_M_LDOWN, TAGPU_M_HERE, TAGPU_M_HERE);
+        PUSH(EV_MOUSE, 0, TAGPU_M_LUP, TAGPU_M_HERE, TAGPU_M_HERE);
+        PUSH(EV_MOUSE, 0, TAGPU_M_LDBL, TAGPU_M_HERE, TAGPU_M_HERE);
+        PUSH(EV_MOUSE, 0, TAGPU_M_LUP, TAGPU_M_HERE, TAGPU_M_HERE);
+        return NULL;
+    }
     if (!lstrcmpiA(p, "click") || !lstrcmpiA(p, "rclick")) {
         int right = (p[0] == 'r' || p[0] == 'R');
         if (!on) {
@@ -552,6 +567,7 @@ static int event_vk(const InEvent* e, int* up)
     if (e->kind != EV_MOUSE) return 0;
     switch (e->code & ~TAGPU_M_DEV) {
     case TAGPU_M_LDOWN: *up = 0; return VK_LBUTTON;
+    case TAGPU_M_LDBL:  *up = 0; return VK_LBUTTON;
     case TAGPU_M_LUP:   *up = 1; return VK_LBUTTON;
     case TAGPU_M_RDOWN: *up = 0; return VK_RBUTTON;
     case TAGPU_M_RUP:   *up = 1; return VK_RBUTTON;

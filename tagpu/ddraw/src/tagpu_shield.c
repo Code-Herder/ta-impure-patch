@@ -317,7 +317,8 @@ static int deliver_mouse(HWND hwnd, int code, int gx, int gy)
        (tagpu_wiki.c). Closed, it takes a press on its button and the release of a press it took.
        The release of a button the engine holds, made while it is open, goes on at the frozen
        point, which g_ddraw.cursor already holds, with no client point. */
-    switch (tagpu_wiki_mouse(code, dev_x, dev_y, gx, gy))
+    /* a double-click is a press to the wiki, as on the real path */
+    switch (tagpu_wiki_mouse(code == TAGPU_M_LDBL ? TAGPU_M_LDOWN : code, dev_x, dev_y, gx, gy))
     {
     case 0:
         break;
@@ -351,6 +352,7 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
     switch (code)
     {
     case TAGPU_M_LDOWN: msg = WM_LBUTTONDOWN; vk = VK_LBUTTON; down = 1; break;
+    case TAGPU_M_LDBL:  msg = WM_LBUTTONDBLCLK; vk = VK_LBUTTON; down = 1; break;
     case TAGPU_M_LUP:   msg = WM_LBUTTONUP;   vk = VK_LBUTTON;           break;
     case TAGPU_M_RDOWN: msg = WM_RBUTTONDOWN; vk = VK_RBUTTON; down = 1; break;
     case TAGPU_M_RUP:   msg = WM_RBUTTONUP;   vk = VK_RBUTTON;           break;
@@ -375,10 +377,11 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
        A press one consumes is dropped whole -- no message and
        no virtual key state, which the engine polls -- and its release is
        dropped too, but always clears the key so the engine is never left
-       holding a button. The HUD is hit in client pixels, so only a device
+       holding a button. The sprocket takes no double-click, as on the real path below. The HUD
+       is hit in client pixels, so only a device
        injection can reach it; a click in the engine's own space passes under
        it to the engine. */
-    if ((vk == VK_LBUTTON && tagpu_menu_click(gx, gy, down)) ||
+    if ((vk == VK_LBUTTON && msg != WM_LBUTTONDBLCLK && tagpu_menu_click(gx, gy, down)) ||
         ((vk == VK_LBUTTON || vk == VK_RBUTTON) && tagpu_hudinput_button(dev_x, dev_y, gx, gy, down, vk == VK_RBUTTON)) ||
         (vk && tagpu_board_mouse(msg)) ||
         ((vk == VK_LBUTTON || vk == VK_RBUTTON) && tagpu_sweep_mouse(gx, gy, down, vk == VK_RBUTTON)))
