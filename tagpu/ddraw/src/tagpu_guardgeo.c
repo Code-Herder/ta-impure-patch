@@ -105,6 +105,7 @@ static void bit_set(uint8_t* b, int i) { b[i >> 3] = (uint8_t)(b[i >> 3] | 1u <<
 typedef struct LaneQ {
     const GgBox* box; const GgRect* plant; const uint8_t* fit; const int32_t* sums; const GgWork* wk;
     int s, n;
+    GgRect clip;                       /* the plant grown by `keep`: the lane's cells lie inside it */
 } LaneQ;
 
 /* place (x, z) queued, reached from queue index `from` (-1 a start), when its square is in the box, not seen,
@@ -124,14 +125,20 @@ static void lane_push(LaneQ* q, int x, int z, int from)
     q->n++;
 }
 
-/* r grown by m and clipped to the box, into out unless a rectangle already there holds it: 0 when out is full */
-static int lane_add(const GgBox* box, GgRect r, int m, GgRect* out, int* nout, int cap)
+/* r grown by m and clipped to the box and to `clip`, into out unless it is empty or a rectangle already there
+   holds it: 0 when out is full */
+static int lane_add(const GgBox* box, const GgRect* clip, GgRect r, int m, GgRect* out, int* nout, int cap)
 {
     int k;
     r.x0 = (int16_t)(r.x0 - m > box->x0 ? r.x0 - m : box->x0);
     r.z0 = (int16_t)(r.z0 - m > box->z0 ? r.z0 - m : box->z0);
     r.x1 = (int16_t)(r.x1 + m < box->x0 + box->w - 1 ? r.x1 + m : box->x0 + box->w - 1);
     r.z1 = (int16_t)(r.z1 + m < box->z0 + box->h - 1 ? r.z1 + m : box->z0 + box->h - 1);
+    if (r.x0 < clip->x0) r.x0 = clip->x0;
+    if (r.z0 < clip->z0) r.z0 = clip->z0;
+    if (r.x1 > clip->x1) r.x1 = clip->x1;
+    if (r.z1 > clip->z1) r.z1 = clip->z1;
+    if (r.x0 > r.x1 || r.z0 > r.z1) return 1;
     for (k = 0; k < *nout; k++)
         if (out[k].x0 <= r.x0 && out[k].z0 <= r.z0 && out[k].x1 >= r.x1 && out[k].z1 >= r.z1) return 1;
     if (*nout >= cap) return 0;
@@ -161,7 +168,7 @@ static int lane_rects(const LaneQ* q, int end, int m, GgRect* out, int* nout, in
                 continue;
             }
         }
-        if (!lane_add(q->box, cur, m, out, nout, cap)) return 0;
+        if (!lane_add(q->box, &q->clip, cur, m, out, nout, cap)) return 0;
         if (k < 0) return 1;
         cur = square_at(q->wk->qx[k], q->wk->qz[k], s);
         steps = 0;
@@ -188,20 +195,15 @@ int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, 
     LaneQ q;
     int k, head;
     q.box = box; q.plant = plant; q.fit = fit; q.sums = sums; q.wk = wk; q.s = s; q.n = 0;
+    q.clip.x0 = (int16_t)(plant->x0 - keep); q.clip.z0 = (int16_t)(plant->z0 - keep);
+    q.clip.x1 = (int16_t)(plant->x1 + keep); q.clip.z1 = (int16_t)(plant->z1 + keep);
     memset(wk->seen, 0, (size_t)box->w * box->h / 8 + 1);
     if (start >= 0 && start < L->n) lane_starts(&q, L, start);
     for (k = 0; k < L->n; k++)
         if (k != start) lane_starts(&q, L, k);
     for (head = 0; head < q.n; head++) {
         const GgRect r = square_at(wk->qx[head], wk->qz[head], s);
-        if (clear_of(&r, plant) >= open) {
-            int end = head;                    /* the path's first square `keep` clear, walking back to its start */
-            for (k = head; k >= 0; k = wk->qf[k]) {
-                const GgRect c = square_at(wk->qx[k], wk->qz[k], s);
-                if (clear_of(&c, plant) >= keep) end = k;
-            }
-            return lane_rects(&q, end, margin, out, nout, cap);
-        }
+        if (clear_of(&r, plant) >= open) return lane_rects(&q, head, margin, out, nout, cap);
         for (k = 0; k < 4; k++) lane_push(&q, wk->qx[head] + DX[k], wk->qz[head] + DZ[k], head);
     }
     return 0;

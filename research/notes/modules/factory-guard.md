@@ -10,7 +10,10 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 
 ## What it does (`tagpu_guard.c`, `tagpu_guardgeo.c`)
 
-**Who it acts for.** A ground builder (def `+0x241` bit `0x40`, a mover, not a flier) whose guard
+**Who it acts for.** A ground builder that can assist (def `+0x241` bit `0x40`, `+0x245` bit `0x200` --
+the copy of canreclamate the FBI loader writes at `0x42CA3B..0x42CA4F` ([orders](../engine/orders.html))
+-- and a workertime above 0; a
+mover, not a flier: the builders `s_reach` counts) whose guard
 order targets a **finished plant** whose build menu, for its owner's side, makes at least one mobile
 unit. Anything else -- a tank guarding a plant, a builder guarding a commander, an air constructor,
 a nanoframe -- runs as stock. A plant that makes only aircraft gets seats and no lane; a plant that
@@ -40,20 +43,22 @@ the footprint edges holding cells a product walks off -- over the places where t
 product fits the class's content map and covers no structure, to the first place clear of the plant
 by the level's widest assisting builddistance (at most 400 px) plus the largest product's rin and two
 cells (`lane_route`; the box is grown to hold it). The exit nearest the plant's rally point (a QMove
-on its list) is tried first. The path is kept from its start only to its first square `lane_open`
-cells clear of the plant: the most that any live row needs whose plant's box holds this plant's first
-cell, its own guards' included -- the row builder's builddistance (at most the level's) plus the
-largest product's rin, plus half the builder's footprint, the lane's margin and a cell. A seat's cells
-lie at most its band plus half its footprint less one clear of the plant, so a lane kept to that need
-ends past every seat of the plant's own guards. With no such row the lane ends two cells past the
-largest product's rin. The search is the same whatever the length kept, so over the same ground the
-route is one and a longer lane only adds squares past a shorter one's end: when a guard with a longer
-reach comes, the lane grows past every seat already taken and moves none of the plant's own guards;
-when the longest-reaching one leaves, it shrinks back along the route. The plant row's `open` byte
-holds the length the lanes were kept to (0: to plan), and a visit plans them again when it differs; a
-plant no guard of its own visits is planned only as a neighbour (below). The path is kept as
-rectangles grown by one cell either side. Other exits may be covered. A class with no way out keeps no
-lane: nothing it builds could leave.
+on its list) is tried first. The path is kept as rectangles grown by one cell either side, and each is
+clipped to the plant grown by `lane_open` cells: the most that any live row needs whose plant's box
+holds this plant's first cell, its own guards' included. A seat lies at most its band's radius from
+its goal, which the frame in the yard puts in the plant, so its cells are at most that radius plus
+half the builder's footprint less one clear of the plant; a row needs the lane to hold a product's
+square past that: the builder's builddistance plus the largest product's rin, in cells, plus half
+its footprint, the largest product's side and the margin. With no such row the lane holds a
+product's square past the largest product's rin. The search and the rectangles do not depend on the
+length kept, so over the same ground a longer lane holds a shorter one's and every cell it adds lies
+past the shorter one's length: when a guard with a longer reach comes, the lane gains ground only past
+every seat of the guards it counted before, and moves none of them; when the longest-reaching one
+leaves, it is clipped back. The plant row's `open` byte holds the length the lanes were clipped to
+(0: to plan), and a visit of the plant's own guards plans them again when it differs, before the
+visiting builder is seated; a plant no guard of its own visits is planned only as a neighbour
+(below), when a plant whose box holds it is. Other exits may be covered. A class with no way out
+keeps no lane: nothing it builds could leave.
 
 **The seats.** A seat is a place in the plant's box that the builder's class can stand on, inside
 its band, covering no building's footprint (its open yard included: those cells are held by no unit
@@ -66,11 +71,12 @@ leads out for every builder already seated. The way out goes round everything a 
 but the lanes: a lane is kept free of builders standing in it, not of builders crossing it, and a
 plant in a pocket whose only mouth is its own exit has every seat's way out across its lane. Seats are
 taken from the band's outer edge inward, so a builder never boxes in one seated before it. The band is
-measured with the builder's builddistance at most the level's widest assisting one, as the lanes are.
+measured with the builder's builddistance at most the level's widest assisting one (it is more only
+past 400 px), as the lanes are.
 A seated builder keeps its seat; it is re-planned only when a structure in the box appears or goes,
 and then only the seats that no longer hold go back to waiting. A lane that grows for a newcomer covers
-none of the plant's own seats; a seat of another plant's guard it now covers goes back to waiting, as
-at any plan (*Neighbours*).
+no seat of a guard it counted; a seat of another plant's guard it did not count goes back to waiting,
+as at any plan (*Neighbours*).
 
 **Waiting.** A builder with no seat stands where it is when that is free of lanes, seats and
 footprints, else at the nearest free place within 8 cells, and takes a seat at a later visit when one

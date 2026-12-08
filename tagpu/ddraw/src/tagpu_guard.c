@@ -386,11 +386,19 @@ static GuardPlant* plant_row(const Eng* e, const char* p, unsigned slot, unsigne
     return &s_plant[free_i];
 }
 
+/* the side of the plant's largest ground product's square */
+static int largest_product(const GuardType* g)
+{
+    int c, smax = 0;
+    for (c = 0; c < g->nclass; c++) if (g->csize[c] > smax) smax = g->csize[c];
+    return smax;
+}
+
 /* a plant's box: its footprint grown on every side by how far its seats and its lanes reach, clipped to the map */
 static void plant_box(const Eng* e, GuardPlant* r, const GuardType* g, int fx, int fz)
 {
-    int smax = 0, c, grow, x0, z0, x1, z1;
-    for (c = 0; c < g->nclass; c++) if (g->csize[c] > smax) smax = g->csize[c];
+    const int smax = largest_product(g);
+    int grow, x0, z0, x1, z1;
     grow = (s_reach + g->rin_max) / 16 + 4 + smax + LANE_MARGIN;
     if (2 * grow + (fx > fz ? fx : fz) > GUARD_BOX) grow = (GUARD_BOX - (fx > fz ? fx : fz)) / 2;
     x0 = r->cx - grow; z0 = r->cz - grow; x1 = r->cx + fx - 1 + grow; z1 = r->cz + fz - 1 + grow;
@@ -537,20 +545,23 @@ static int rally_exit(const Eng* e, const char* p, const GuardPlant* r, const Gg
 }
 
 /* HOW FAR A PLANT'S LANES RUN. Every lane is searched to one distance, `lane_route`, the level's widest assisting
-   builddistance past the plant (the box is grown to hold it), and kept only up to its first square `lane_open`
-   cells clear of the plant (gg_lane's `keep`): one route over the same ground, whatever its length.
+   builddistance past the plant (the box is grown to hold it), grouped into rectangles, and clipped to the plant
+   grown by `lane_open` cells (gg_lane's `keep`): one route and one grouping over the same ground, whatever the
+   length kept, so a longer lane holds a shorter one's and every cell it adds is at least the shorter one's length
+   clear of the plant.
 
    lane_open is the most any live row needs whose plant's box holds this plant's first cell, its own guards'
-   included: the row builder's reach (at most the level's, so the lane fits the box) plus the largest product's
-   rin, plus half its footprint, the lane's margin and a cell. A seat lies at most (reach + rin_min) / 16 from its
-   goal, which stands in the plant, so its cells are at most that plus half its footprint less one clear of the
-   plant; a lane cell kept past a row's need is at least that need less the margin clear. So when a guard with a
-   longer reach comes the lane grows only past every seat of the plant's guards, and a seated guard is never moved
-   off by it; when the longest-reaching one leaves the lane shrinks back along the same route. A seat of another
-   plant's guard that a longer lane covers goes back to waiting, as at any plan. With no such row the lane runs two
-   cells past the largest product's rin. A lane walls off no seat's way out (GG_LANE); its length is what it keeps
-   free: no seat or wait spot stands on it, and build scatter sends no unit there (tagpu_guard_mark). 2 to
-   lane_route cells. */
+   included. A seat lies at most R = (reach + rin_min) / 16 from its goal, which the frame in the yard puts in the
+   plant, so its cells are at most R + fx / 2 - 1 clear of the plant (fx the builder's larger side); a row needs
+   the lane to hold every cell up to a product's square past that, R' + (fx + 1) / 2 + the largest product's
+   side + the margin, with R' = (reach + rin_max) / 16 >= R. So when a guard with a longer reach comes, the cells
+   the lane gains lie past every seat of the rows it counted before, and none of those guards is moved off by it;
+   when the longest-reaching one leaves, the lane is clipped back. A seat of a plant whose guards were not counted
+   that a longer lane covers goes back to waiting, as at any plan (Neighbours). Reach is at most the level's
+   (s_reach), which counts every builder guard_visit admits. A lane walls off no seat's way out (GG_LANE);
+   what its length keeps is ground no seat or wait spot stands on and build scatter sends no unit to
+   (tagpu_guard_mark). With no counted row the lane holds a product's square past the plant's largest product's
+   rin. */
 static int builder_foot(const Eng* e, const char* b, int* fx, int* fz, unsigned* mclass);
 
 static int lane_route(const GuardType* g)
@@ -561,8 +572,8 @@ static int lane_route(const GuardType* g)
 
 static int lane_open(Eng* e, const GuardPlant* o, const GuardType* g)
 {
-    const int route = lane_route(g);
-    int i, open = g->rin_max / 16 + 2;
+    const int tail = largest_product(g) + LANE_MARGIN, most = lane_route(g) + tail;
+    int i, open = g->rin_max / 16 + 2 + tail;
     for (i = 0; i < GUARD_SEATS; i++) {
         const GuardSeat* t = &s_seat[i];
         const GuardPlant* pr;
@@ -577,11 +588,11 @@ static int lane_open(Eng* e, const GuardPlant* o, const GuardType* g)
             continue;
         if (!(b = unit_at(e, t->builder)) || !alive(b) || birth_of(t->builder) != t->birth) continue;
         if (!e->q.ops->def(&e->q, (int)type_of(e, b), &d) || !builder_foot(e, b, &fx, &fz, &mc)) continue;
-        need = ((d.reach < s_reach ? d.reach : s_reach) + g->rin_max) / 16 + ((fx > fz ? fx : fz) + 1) / 2 +
-               LANE_MARGIN + 1;
+        need = ((d.reach < s_reach ? d.reach : s_reach) + g->rin_max) / 16 + ((fx > fz ? fx : fz) + 1) / 2 + tail;
         if (need > open) open = need;
     }
-    return open < route ? open : route;
+    if (open > most) open = most;
+    return open > 255 ? 255 : open;
 }
 
 /* THE LANES of a plant: one per ground class, from its yard's exits over the class's content map and around the
@@ -846,7 +857,7 @@ static void recheck_seats(const Eng* e, const GuardPlant* r, const GuardType* g,
             continue;
         }
         lo = g->rin_max / 16;
-        hi = (od.reach + g->rin_min) / 16;
+        hi = ((od.reach < s_reach ? od.reach : s_reach) + g->rin_min) / 16;
         if (!seat_holds(r, o, ofx, ofz, foot, gg_goal_place(r->spot_x, ofx), gg_goal_place(r->spot_z, ofz), lo * lo,
                         hi * hi))
             o->state = GS_WAITING;
@@ -1143,7 +1154,9 @@ static int __cdecl guard_visit(unsigned* regs)
     if ((bslot = slot_of(&e, b)) < 0 || (pslot = slot_of(&e, p)) < 0) return 0;
     if (!alive(b) || !alive(p) || structure(b) || !structure(p)) return 0;
     if (tagpu_puppet_seat(*(const uint8_t*)(b + U_OWNER))) return 0;
-    if (!e.q.ops->def(&e.q, (int)type_of(&e, b), &bd) || !(bd.flags & WQ_DF_BUILDER) || (bd.flags & WQ_DF_VTOL))
+    /* the builders s_reach counts (tagpu_guard_level_init), so every band and lane length is bounded by it */
+    if (!e.q.ops->def(&e.q, (int)type_of(&e, b), &bd) || !(bd.flags & WQ_DF_ASSIST) || !(bd.flags & WQ_DF_MOVER) ||
+        (bd.flags & WQ_DF_VTOL))
         return 0;
     memcpy(&nano, p + U_NANO, 4);
     if (nano != 0.0f) return 0;
@@ -1180,7 +1193,7 @@ static int __cdecl guard_visit(unsigned* regs)
     gx = gg_goal_place(r->spot_x, bfx);
     gz = gg_goal_place(r->spot_z, bfz);
     r2min = (g->rin_max / 16) * (g->rin_max / 16);
-    reach = bd.reach < s_reach ? bd.reach : s_reach;   /* the lanes run past no wider band (lane_open) */
+    reach = bd.reach < s_reach ? bd.reach : s_reach;   /* above it only past REACH_MAX (lane_open) */
     r2max = ((reach + g->rin_min) / 16) * ((reach + g->rin_min) / 16);
     cur_x = *(const int16_t*)(b + U_CELLX);
     cur_z = *(const int16_t*)(b + U_CELLZ);

@@ -154,28 +154,49 @@ static void test_lane_crossing(void)
     CHECK(!gg_way_out(&box, 4, 4, 2, 2, s_pass, s_taken, &s_wk), "a wall where the lane was is crossed");
 }
 
-/* one route whatever the kept length: a shorter `keep` is the start of a longer one's lane */
+static int in_rects(const GgRect* r, int n, int x, int z)
+{
+    int j;
+    for (j = 0; j < n; j++) if (x >= r[j].x0 && x <= r[j].x1 && z >= r[j].z0 && z <= r[j].z1) return 1;
+    return 0;
+}
+
+/* one route and one grouping whatever the length kept: a corridor south of the plant that jogs east forces a bend
+   whose rectangles straddle the shorter lane's end; the longer lane holds the shorter, and each cell it adds is at
+   least the shorter `keep` clear of the plant */
 static void test_lane_keep(void)
 {
     GgBox box;
     GgRect plant, a[16], b[16];
     GgExits L;
     uint8_t blocked[W * H];
-    int na = 0, nb = 0, i, k, x, z;
+    int na = 0, nb = 0, k, x, z;
     plant_box(&box, &plant, &L);
     memset(blocked, 0, sizeof blocked);
-    for (i = 21; i <= 26; i++) memset(blocked + i * W + 21, 1, 6);
-    for (i = 10; i <= 30; i++) blocked[i * W + 33] = 1;                  /* a wall the route bends round */
+    for (z = 21; z < H; z++)
+        for (x = 0; x < W; x++) {
+            const int in_plant = z <= 26 && x >= 21 && x <= 26;
+            const int corridor = (z <= 33 && x >= 22 && x <= 24) || (z >= 31 && z <= 36 && x >= 22 && x <= 27) ||
+                                 (z >= 34 && x >= 25 && x <= 27);
+            if (in_plant || (z >= 27 && !corridor)) blocked[z * W + x] = 1;
+        }
     gg_sums(blocked, W, H, s_bsums);
     memset(s_fit, 1, sizeof s_fit);
     CHECK(gg_lane(&box, &plant, &L, -1, 3, 14, 4, 1, s_fit, s_bsums, &s_wk, a, &na, 16) == 1, "short lane");
     CHECK(gg_lane(&box, &plant, &L, -1, 3, 14, 10, 1, s_fit, s_bsums, &s_wk, b, &nb, 16) == 1, "long lane");
+    CHECK(in_rects(b, nb, 26, 35), "the long lane takes the jog");
     for (k = 0; k < na; k++)
         for (z = a[k].z0; z <= a[k].z1; z++)
-            for (x = a[k].x0; x <= a[k].x1; x++) {
-                int in = 0, j;
-                for (j = 0; j < nb && !in; j++) in = x >= b[j].x0 && x <= b[j].x1 && z >= b[j].z0 && z <= b[j].z1;
-                CHECK(in, "cell %d,%d of the short lane is off the long one", x, z);
+            for (x = a[k].x0; x <= a[k].x1; x++) CHECK(in_rects(b, nb, x, z), "short cell %d,%d off the long", x, z);
+    for (k = 0; k < nb; k++)
+        for (z = b[k].z0; z <= b[k].z1; z++)
+            for (x = b[k].x0; x <= b[k].x1; x++) {
+                int gap = x - plant.x1 - 1;
+                if (plant.x0 - x - 1 > gap) gap = plant.x0 - x - 1;
+                if (z - plant.z1 - 1 > gap) gap = z - plant.z1 - 1;
+                if (plant.z0 - z - 1 > gap) gap = plant.z0 - z - 1;
+                CHECK(gap < 10, "long cell %d,%d past its keep", x, z);
+                CHECK(in_rects(a, na, x, z) || gap >= 4, "added cell %d,%d only %d clear", x, z, gap);
             }
 }
 

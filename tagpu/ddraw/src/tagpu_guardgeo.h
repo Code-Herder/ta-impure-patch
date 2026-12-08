@@ -34,14 +34,14 @@ void gg_square_fit(uint8_t* m, int bw, int bh, int ex, int ez);
 /* THE LANE of one ground class: a breadth-first search, four-connected, over the places where the class's
    largest product, an s x s square, fits -- `fit`, the class's map after gg_square_fit(s - cfx, s - cfz) --
    covers no blocked cell (`sums`) and does not overlap the plant, from every place just beyond an exit's run, to
-   the first place whose square stands `open` cells clear of the plant. The path is kept from its start to its
-   first square `keep` cells clear (keep <= open), so lanes searched with one `open` over the same ground follow
-   one route whatever their `keep`, and a longer `keep` only adds squares past a shorter one's end. Its squares,
-   each grown by
-   `margin` cells and clipped to the box, are added to `out` as rectangles, a square joining the rectangle before
-   it while their union has at most twice the cells its squares cover (impai_build.c, way_rects). `start` is the
-   exit to try first (its index in L), -1 none: starts are queued in that exit's order first, so of two equally
-   short paths the preferred exit's is found. Work: `seen` w h bits / 8 + 1 bytes, `qx`, `qz`, `qf` w h entries
+   the first place whose square stands `open` cells clear of the plant. The path's squares, each grown by
+   `margin` cells, are grouped as rectangles, a square joining the rectangle before it while their union has at
+   most twice the cells its squares cover (impai_build.c, way_rects), and each rectangle is clipped to the box and
+   to the plant grown by `keep` cells, and added to `out` unless that leaves it empty. The search and the grouping
+   do not depend on `keep`, so over the same ground a larger `keep` gives a lane holding a smaller one's, and every
+   cell it adds is at least the smaller `keep` clear of the plant (clear_of: the gap along the axis that
+   separates them most). `start` is the exit to try first (its index in L), -1 none: starts are queued in that
+   exit's order first, so of two equally short paths the preferred exit's is found. Work: `seen` w h bits / 8 + 1 bytes, `qx`, `qz`, `qf` w h entries
    each, `sums` (w + 1) (h + 1). 1 with the lane added; 0 no path, or `out` full (cap rectangles). */
 typedef struct GgWork { uint8_t* seen; int16_t* qx; int16_t* qz; int32_t* qf; int32_t* sums; } GgWork;
 int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, int s, int open, int keep,
