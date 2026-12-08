@@ -41,8 +41,8 @@ void gg_square_fit(uint8_t* m, int bw, int bh, int ex, int ez);
    do not depend on `keep`, so over the same ground a larger `keep` gives a lane holding a smaller one's, and every
    cell it adds is at least the smaller `keep` clear of the plant (clear_of: the gap along the axis that
    separates them most). `start` is the exit to try first (its index in L), -1 none: starts are queued in that
-   exit's order first, so of two equally short paths the preferred exit's is found. Work: `seen` w h bits / 8 + 1 bytes, `qx`, `qz`, `qf` w h entries
-   each, `sums` (w + 1) (h + 1). 1 with the lane added; 0 no path, or `out` full (cap rectangles). */
+   exit's order first, so of two equally short paths the preferred exit's is found. Work: `seen` w h bits / 8 + 1
+   bytes, `qx`, `qz`, `qf` w h entries each, `sums` (w + 1) (h + 1). 1 with the lane added; 0 no path, or `out` full (cap rectangles). */
 typedef struct GgWork { uint8_t* seen; int16_t* qx; int16_t* qz; int32_t* qf; int32_t* sums; } GgWork;
 int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, int s, int open, int keep,
             int margin, const uint8_t* fit, const int32_t* sums, const GgWork* wk, GgRect* out, int* nout, int cap);
