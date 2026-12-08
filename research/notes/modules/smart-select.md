@@ -111,20 +111,33 @@ the last draw culled into view; Ctrl+Z, stock's, takes the type across the map. 
 
 **Stock receives the double-click and drops it.** TA's window class has `CS_DBLCLKS` (style 8,
 stored at `0x4B5B89`), so Windows sends the second press as `WM_LBUTTONDBLCLK`, which reaches the
-in-play handler as a record with message `0x203`. The first press has already clicked: a short,
-still press and release is the click `0x498F70`, which under `cursorselect` (`0x0F`) calls
-`0x48C7F0` on the hovered unit. The `0x203` then opens no box -- in mode 1 only a `0x201` does
-(`0x4994A0`, whose `jne` goes to the frame `0x4995B8`) -- and in every other mode the route sends
-anything but a `0x201` to the frame (`0x4993C5`).
+in-play handler as a record with message `0x203`. The `0x203` opens no box -- in mode 1 only a
+`0x201` does (`0x4994A0`, whose `jne` goes to the frame `0x4995B8`) -- and in every other mode the
+route sends anything but a `0x201` to the frame (`0x4993C5`).
+
+**The first press decides.** Windows sends a `0x203` only in place of the press that follows a
+press and its release, so the press before it is the double-click's first, and only that press
+tells what the gesture was: with an order armed (Guard, Move, Repair, Reclaim) the press itself is
+the click, which places the order and, without Shift, sets the mode back to 1 (`0x4990AE`), so the
+`0x203` that follows arrives in mode 1 under `cursorselect` like a selecting one. The module keeps
+the first press's verdict: the slot it was over when it came with nothing armed (`main+0x2CC3` =
+1), on the world view with no box open (`main+0x2CC6` bit 1 set, bit 3 clear) and under
+`cursorselect` (`main+0x2CBE` = `0x0F`) -- a press that opens the box whose short, still release is
+the click `0x48C7F0` on the hovered unit -- else none. The router's entry observer on `0x499200`
+clears it for every left or right press and every right double-click, before the stub can set it
+again, so a press the stub never sees (a minimap hold, a view mode owning the mouse) leaves no
+verdict behind. A slow first press that became a box is not told apart: Windows pairs two presses
+only inside the double-click time, normally shorter than the click window's 25 ticks.
 
 **Where it runs.** The router's stub on the right-press branch `0x49939B`, which every record
-reaches after the hover query and the cursor chooser have run for it, asks `tagpu_formation_right`
-first and, when that answers 0 for a `0x203`, `tagpu_smartsel_double`. It takes the record only
-when a click there would have selected the unit: nothing armed (`main+0x2CC3` = 1), the pointer on
-the world view and no box open (`main+0x2CC6` bit 1 set, bit 3 clear), the cursor the chooser gave
-this very record `cursorselect` (`main+0x2CBE` = `0x0F`), and the hovered slot `main+0x2CBA` one of
-the controlled player's units that passes the box's four tests. Taking it sends the record to the
-frame, where stock would have sent it. A replay's puppet seat is refused, as for the box.
+reaches but a minimap hold's (`0x499350`) and a view mode's (`0x49938F`), asks
+`tagpu_formation_right` first and, when that answers 0, `tagpu_smartsel_button`, which notes a
+left press's verdict and takes a `0x203` only when its own record would select the same unit the
+first press was over: the same mode, region and cursor tests, which hold for a record on the world
+view in mode 1 because the handler's head ran the hover query and the cursor chooser for it, and
+the hovered slot `main+0x2CBA` one of the controlled player's units that passes the box's four
+tests. Taking it sends the record to the frame, where stock would have sent it. A replay's puppet
+seat is refused, as for the box.
 
 **`0x48C7F0` widened to the type.** What it writes is what the engine's click on a unit writes:
 without Shift every slot's bits 4, 6 and 7 cleared and `0x491D70(0)`; then bit 4 on the clicked
@@ -137,8 +150,8 @@ after the click's own reply. HotUnits' slots and count are bounded as the box's 
 
 **Driving it.** Injected clicks do not pair: tacli's `dblclick` token (`tagpu_input.c`) posts what
 Windows sends -- press, release, `WM_LBUTTONDBLCLK`, release -- through the shield, which hands the
-`0x203` to the engine as a press everywhere but the render-options sprocket, as the real path
-does.
+`0x203` to the engine, to the wiki as a press and to the share tick, and not to the
+render-options sprocket, as the real path does.
 
 ## Not simulation
 
@@ -169,7 +182,8 @@ with everything selected a Ctrl box over the army leaving the other three's rect
 double-click's cases, each a `dblclick` at a unit's anchor: with nothing selected, pw1 takes the
 two Peewees in view and leaves pw3, a third Peewee 650 world units north of the row and out of
 view; with the builder selected, a Shift double-click on pw2 adds the two Peewees; with the
-*Smart select* row off, the double-click still takes them.
+*Smart select* row off, the double-click still takes them; with the builder selected and Move
+armed (`m`), a double-click on pw1 places the order and leaves the builder alone selected.
 
 ## In the in-game wiki
 

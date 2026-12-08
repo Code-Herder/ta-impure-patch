@@ -208,8 +208,8 @@ as well. By hand: `ui t1 set Mapping 1`, `ui t1 set LineOfSight 0` before `Start
   across frames, `mouse:x,y`, `pmove:x,y`, `click:x,y`/`rclick:x,y`/`pclick:x,y`, `wheel:n`; **device** pixels:
   `dmove:` `dclick:` `drclick:` `ddown:` `dup:` (`x,y`), `dwheel:x,y,n`. Drag-select: `down:lbutton`, `mouse:x,y`, `up:lbutton`.
   `dblclick` is a left double-click at the pointer (aim with `pmove:` first): press, release,
-  `WM_LBUTTONDBLCLK`, release, as Windows sends them to TA's window. Two `click`s never make one:
-  injected presses bypass Windows' pairing.
+  `WM_LBUTTONDBLCLK`, release, as Windows sends them to TA's window. With the shield on, two
+  `click`s never make one: injected presses bypass Windows' pairing.
 - **Injected modifiers need the shield ON.** A polled modifier reaches TA only through the
   shield's `GetAsyncKeyState`; with `--no-shield` your `down:shift` is invisible, so anything
   gated on a held modifier (the order markers, `Ctrl+C` follow) is untestable with the shield

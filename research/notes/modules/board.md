@@ -84,7 +84,8 @@ release the board never saw cannot leave a drag running. Focus loss ends the hol
 the box (`tagpu_board_cancel`).
 
 **Double clicks** are the board's own timing — two presses inside `GetDoubleClickTime` and 4
-screen px — because the injected path delivers no `DBLCLK` and the engine's routing ignores one.
+screen px — so that two plain presses pair whatever delivered them: injected presses never become
+a `DBLCLK`, only tacli's `dblclick` token makes one.
 
 **Lines.** A drag adds a segment each time the pointer has moved 6 screen px from the last end,
 however fast it moved, and one more from the last end to the release point when that is on the
