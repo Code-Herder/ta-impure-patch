@@ -57,13 +57,19 @@ int  gg_rin(int fx, int fz);
    0x80000) >> 20), the shift arithmetic as the engine's `sar` */
 int  gg_goal_place(int32_t c, int bf);
 
+/* A `taken` cell that holds only a lane: no seat or wait spot covers it, and a builder walks across it to leave.
+   A lane is kept free of builders standing in it, not of builders passing through, so a seat whose one way out
+   crosses the lane still has one. */
+#define GG_LANE 0x80
+
 /* ONE BUILDER'S SEAT SEARCH. A place (x, z) is a seat for the builder when
    - its footprint lies in the box and `pass` (the builder's class map, nonzero passable) holds it;
    - its footprint covers no cell of `taken` (nonzero: the plant, a structure, a unit standing still, a lane,
      another builder's seat);
    - |(x, z) - (gx, gz)|^2 lies in [r2min, r2max];
    - and a way leads out of the box for it and for every builder already seated: from its place, over places
-     its own footprint fits on `pass` and covers no `taken` cell but its own seat's, four-connected, to a place
+     its own footprint fits on `pass` and covers no `taken` cell but its own seat's and GG_LANE's, four-connected,
+     to a place
      whose footprint touches the box's edge (THE WAY OUT FOR A SEAT, tagpu_guardgeo.c).
    The places are ranked by r2max - |(x, z) - (gx, gz)|^2, the band's outer edge first, then z, then x, and the
    first that is a seat is taken. `seated` lists the builders already seated: their places, footprints and
@@ -76,7 +82,7 @@ int gg_seat(const GgBox* box, int fx, int fz, const uint8_t* pass, const uint8_t
 
 #ifdef GUARDGEO_TEST
 /* A way out of the box for a builder of footprint fx x fz at place (x, z), over `pass` and around `taken`, its own
-   footprint's cells excepted: 1 found. Work: `wk` as gg_lane's. Only the self-test asks it from outside
+   footprint's cells and GG_LANE's excepted: 1 found. Work: `wk` as gg_lane's. Only the self-test asks it from outside
    (tests/guardtest.py defines GUARDGEO_TEST): gg_seat makes the same test itself, so no DLL build compiles it. */
 int gg_way_out(const GgBox* box, int x, int z, int fx, int fz, const uint8_t* pass, const uint8_t* taken,
                const GgWork* wk);

@@ -220,8 +220,8 @@ static int in_box(const GgBox* box, int x, int z, int fx, int fz)
 }
 
 /* THE WAY OUT FOR A SEAT. A breadth-first search over the places a footprint fx x fz fits on `pass` and covers
-   no `taken` cell but those of its own place (ox, oz), from that place, to one whose footprint touches the box's
-   edge. The sums are of `taken` less the own footprint, made once a search; each place enters the queue at most
+   no `taken` cell but those of its own place (ox, oz) and those holding only a lane (GG_LANE: a builder crosses
+   a lane to leave), from that place, to one whose footprint touches the box's edge. The sums are of `taken` less the own footprint, made once a search; each place enters the queue at most
    once (the seen bits). Box-relative throughout. */
 static int way_out_rel(const GgBox* box, int ox, int oz, int fx, int fz, const uint8_t* pass, const uint8_t* taken,
                        const GgWork* wk)
@@ -235,7 +235,7 @@ static int way_out_rel(const GgBox* box, int ox, int oz, int fx, int fz, const u
         wk->sums[(z + 1) * W] = 0;
         for (x = 0; x < w; x++) {
             const int own = x >= ox && x < ox + fx && z >= oz && z < oz + fz;
-            row += taken[z * w + x] != 0 && !own;
+            row += taken[z * w + x] != 0 && taken[z * w + x] != GG_LANE && !own;
             wk->sums[(z + 1) * W + x + 1] = wk->sums[z * W + x + 1] + row;
         }
     }

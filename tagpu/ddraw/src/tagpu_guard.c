@@ -147,7 +147,8 @@ SIM_VAR(s_reach, SIM_CONTENT);
 typedef struct GuardPlant {
     uint16_t slot, type;              /* the plant's unit slot and def index                                */
     uint32_t birth;
-    uint8_t  used, spot_known, planned, nlane;
+    uint8_t  used, spot_known, open, nlane;   /* open: 0 the lanes are to plan, else the cells they run clear of
+                                                 the plant (lane_open)                                         */
     int16_t  cx, cz;                  /* the plant's first cell                                             */
     int32_t  spot_x, spot_z;          /* the frame's centre, 16.16 world px                                 */
     int16_t  bx0, bz0, bw, bh;        /* the box                                                            */
@@ -535,6 +536,33 @@ static int rally_exit(const Eng* e, const char* p, const GuardPlant* r, const Gg
     return best;
 }
 
+/* HOW FAR A PLANT'S LANES RUN: clear of the plant by the reach of the builders that could seat near it -- every
+   live row whose plant's box holds this plant's first cell, its own guards' included -- plus its largest product's
+   rin, so no seat in their bands stands past a lane's end in the way out. Not the level's widest builddistance: a
+   mod with one long-range builder made every lane run 25 cells and wall off every seat beyond it. In cells, 2 to
+   255; a plant with no such builder keeps a lane two cells past its largest product. */
+static int lane_open(Eng* e, const GuardPlant* o, const GuardType* g)
+{
+    int32_t reach = 0;
+    int i, open;
+    for (i = 0; i < GUARD_SEATS; i++) {
+        const GuardSeat* t = &s_seat[i];
+        const GuardPlant* pr;
+        const char* b;
+        WQ_DEF d;
+        if (t->state == GS_FREE || t->plant >= GUARD_PLANTS) continue;
+        pr = &s_plant[t->plant];
+        if (!pr->used || !pr->bw || o->cx < pr->bx0 || o->cz < pr->bz0 || o->cx >= pr->bx0 + pr->bw ||
+            o->cz >= pr->bz0 + pr->bh)
+            continue;
+        if (!(b = unit_at(e, t->builder)) || !alive(b) || birth_of(t->builder) != t->birth) continue;
+        if (!e->q.ops->def(&e->q, (int)type_of(e, b), &d)) continue;
+        if (d.reach > reach) reach = d.reach > REACH_MAX ? REACH_MAX : d.reach;
+    }
+    open = (reach + g->rin_max) / 16 + 2;
+    return open > 255 ? 255 : open;
+}
+
 /* THE LANES of a plant: one per ground class, from its yard's exits over the class's content map and around the
    structures of its box. A class with no way out keeps no lane: nothing it builds can leave, whatever the
    builders do. Lanes of more than GUARD_LANES rectangles keep the first ones found. */
@@ -545,10 +573,10 @@ static void plan_lanes(Eng* e, const char* p, GuardPlant* r, const GuardType* g,
     GgBox box = { r->bx0, r->bz0, r->bw, r->bh };
     GgRect plant;
     const int fx = *(const int16_t*)(p + U_FX), fz = *(const int16_t*)(p + U_FZ);
-    const int open = (s_reach + g->rin_max) / 16 + 2;
+    const int open = lane_open(e, r, g);
     int c, start, n = 0;
     r->nlane = 0;
-    r->planned = 1;
+    r->open = (uint8_t)open;
     if (!g->nclass || e->q.ops->yard(&e->q, r->type, yard, (int)sizeof yard) != fx * fz) return;
     gg_exits(yard, fx, fz, &L);
     plant.x0 = r->cx; plant.z0 = r->cz;
@@ -568,6 +596,7 @@ static void plan_lanes(Eng* e, const char* p, GuardPlant* r, const GuardType* g,
                r->bw, r->bh);
 }
 
+/* a GG_LANE mark takes only cells nothing holds yet: a lane over a footprint is still a wall to walk round */
 static void mark_rect(uint8_t* t, const GuardPlant* r, int x0, int z0, int x1, int z1, uint8_t v)
 {
     int x, z;
@@ -576,7 +605,10 @@ static void mark_rect(uint8_t* t, const GuardPlant* r, int x0, int z0, int x1, i
     if (x1 > r->bx0 + r->bw - 1) x1 = r->bx0 + r->bw - 1;
     if (z1 > r->bz0 + r->bh - 1) z1 = r->bz0 + r->bh - 1;
     for (z = z0; z <= z1; z++)
-        for (x = x0; x <= x1; x++) t[(z - r->bz0) * r->bw + (x - r->bx0)] = v;
+        for (x = x0; x <= x1; x++) {
+            uint8_t* c = &t[(z - r->bz0) * r->bw + (x - r->bx0)];
+            if (v != GG_LANE || !*c) *c = v;
+        }
 }
 
 /* the builder's own footprint and movement class; 0 when the footprint is not 1..WQ_FOOT_MAX a side, which the
@@ -603,7 +635,8 @@ static int still_guards(const Eng* e, const GuardSeat* t, const char* p, unsigne
 }
 
 /* TAKEN, for builder `self`'s search: the structures, the build sites its owner's builders are refused on and
-   the places build scatter has sent that owner's units to (A BUILD SITE), every plant's lanes in the box, every other row's seat or
+   the places build scatter has sent that owner's units to (A BUILD SITE), every plant's lanes in the box (GG_LANE:
+   no seat covers one, a way out crosses it), every other row's seat or
    wait spot in it, and every other unit standing still -- a mover that has not changed cell for 30 ticks, which
    the pathfinder takes as an obstacle (the per-cell rule 0x47DE60 at 0x47DEF8..0x47DF32) */
 static void build_taken(const Eng* e, const GuardPlant* r, Scratch* s, unsigned self)
@@ -617,7 +650,7 @@ static void build_taken(const Eng* e, const GuardPlant* r, Scratch* s, unsigned 
         const GuardPlant* o = &s_plant[i];
         if (!o->used) continue;
         for (k = 0; k < o->nlane; k++)
-            mark_rect(s->taken, r, o->lane[k].x0, o->lane[k].z0, o->lane[k].x1, o->lane[k].z1, 1);
+            mark_rect(s->taken, r, o->lane[k].x0, o->lane[k].z0, o->lane[k].x1, o->lane[k].z1, GG_LANE);
     }
     for (z = 0; z < r->bh; z++)
         for (x = 0; x < r->bw; x++) {
@@ -1115,7 +1148,7 @@ static int __cdecl guard_visit(unsigned* regs)
     if (!r->bw) { plant_box(&e, r, g, pfx, pfz); replan = 1; }
     if (r->sig_tick != e.now) {
         const uint32_t sig = box_sig(&e, r);
-        if (sig != r->sig || !r->planned) replan = 1;
+        if (sig != r->sig || r->open != lane_open(&e, r, g)) replan = 1;
         r->sig = sig;
         r->sig_tick = e.now;
     }
@@ -1152,7 +1185,7 @@ static int __cdecl guard_visit(unsigned* regs)
 
     if (replan || t->state != GS_SEATED) {
         if (!scratch_get(&s, r->bw, r->bh)) {
-            if (replan) r->planned = 0;          /* the next visit plans it again */
+            if (replan) r->open = 0;             /* the next visit plans it again */
             return 0;
         }
         box_blocked(&e, r, &s);

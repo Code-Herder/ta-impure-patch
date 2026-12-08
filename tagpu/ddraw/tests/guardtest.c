@@ -132,12 +132,35 @@ static void test_wait(void)
           abs(wx - 10) <= 1 && abs(wz - 10) <= 1, "moved one ring: %d %d", wx, wz);
 }
 
+/* a pocket walled by impassable ground whose one way out crosses a lane: the lane is no seat, and no wall */
+static void test_lane_crossing(void)
+{
+    GgBox box = { 0, 0, W, H };
+    int x, z, sx, sz;
+    memset(s_pass, 1, sizeof s_pass);
+    memset(s_taken, 0, sizeof s_taken);
+    for (z = 0; z < 20; z++)                             /* the pocket x 1..16, z 1..16; its mouth x 6..9 */
+        for (x = 0; x < 20; x++)
+            if ((x == 0 || x >= 17 || z == 0 || z >= 17) && !(z >= 17 && x >= 6 && x <= 9)) s_pass[z * W + x] = 0;
+    for (z = 17; z < 20; z++)                            /* the pass map is of top-left places: a 2 x 2 fits  */
+        for (x = 6; x <= 8; x++) s_pass[z * W + x] = 1;
+    for (z = 14; z <= 19; z++)                           /* the lane across the pocket's mouth                */
+        for (x = 1; x <= 16; x++) s_taken[z * W + x] = GG_LANE;
+    CHECK(gg_way_out(&box, 4, 4, 2, 2, s_pass, s_taken, &s_wk), "no way out across the lane");
+    CHECK(gg_seat(&box, 2, 2, s_pass, s_taken, 8, 8, 0, 9, NULL, 0, 400, &s_wk, s_taken2, &sx, &sz) &&
+          sz + 2 <= 14, "no seat in the pocket off the lane: %d %d", sx, sz);
+    for (z = 14; z <= 19; z++)
+        for (x = 1; x <= 16; x++) s_taken[z * W + x] = 1;
+    CHECK(!gg_way_out(&box, 4, 4, 2, 2, s_pass, s_taken, &s_wk), "a wall where the lane was is crossed");
+}
+
 int main(void)
 {
     test_exits();
     test_band();
     test_lane();
     test_seats();
+    test_lane_crossing();
     test_wait();
     printf("guardtest: %s\n", s_fail ? "FAILED" : "ok");
     return s_fail != 0;
