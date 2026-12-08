@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 effort=high reviewers=2 range=f38b5fe0..38985984 findings=9 acted=8 rejected=0 info=1 date=2026-12-08 (no code defect above LOW; a press seen twice kept its first verdict; wording of the ring calls; the double-click needs TAGPU_ROUTE_RING, stated; input.md table repaired; nits removed)
