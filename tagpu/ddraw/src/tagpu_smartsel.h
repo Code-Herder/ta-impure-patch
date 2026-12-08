@@ -19,7 +19,9 @@ int tagpu_smartsel_box(const int* rec);
 
 /* THE DOUBLE-CLICK: a left double-click (WM_LBUTTONDBLCLK) on one of the player's units selects
    every unit of its type on screen -- the engine's HotUnits list -- and under Shift adds them to
-   the selection, when its first press was one that selects that unit. Always on.
+   the selection, when its first press was one that selects that unit. No switch; it needs the
+   router's stub on 0x49939B and its three mouse-ring calls (TAGPU_ROUTE_RING), and without them a
+   double-click is stock's.
    tagpu_smartsel_button runs at tagpu_route.c's stub on 0x49939B with the handler's copy of the
    record and its message, and answers 1 when it took the record, 0 when it is stock's, which does
    nothing with a double-click. Which press is the 0x203's first is the mouse ring's tags'

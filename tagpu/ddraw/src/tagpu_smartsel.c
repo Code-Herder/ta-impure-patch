@@ -342,8 +342,9 @@ int tagpu_smartsel_box(const int* rec)
    a press the stub never saw -- one the GUI pump took, one an Impure control consumed, one the full
    ring dropped, one diverted at 0x499350 or 0x49938F -- cannot lend its verdict to another: the
    0x203 after it names a press with no verdict, or none. The handler can see a record twice (the
-   peek path and then the pop, 0x4999CB..0x499A04); the second 0x201 judges the same press again,
-   and a 0x203 acts once, which consumes the verdict. */
+   peek path and then the pop, 0x4999CB..0x499A04); the verdict is the first sighting's, because
+   by the second the first has opened the box (main+0x2CC6 bit 3, 0x4994B4) and the press no longer looks
+   like one that selects. A 0x203 acts once, which consumes the verdict. */
 static struct { unsigned id, slot; } s_press;
 
 static int same_kind(const TagpuWorld* w, const char* u, const char* def)
@@ -420,6 +421,7 @@ int tagpu_smartsel_button(const int* rec, unsigned msg)
     unsigned first, pressed;
     const unsigned id = (unsigned)tagpu_route_press_id(rec, &first);
     if (msg == WM_LBUTTONDOWN) {
+        if (id && id == s_press.id) return 0;
         s_press.id = id;
         s_press.slot = id && tagpu_route_world(&w) ? selecting_slot(&w) : 0;
         return 0;

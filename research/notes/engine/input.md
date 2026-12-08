@@ -264,7 +264,8 @@ differently on the input path (`gpu-status.md` §2.3d).
 | `0x4C2360(rec*)` | copy 6 dwords **into** `[obj+0x196]`. Two call sites: `0x4B5A88` (an init/reset path) and `0x4B5EA4`, the `WM_MOUSEMOVE` arm |
 | `0x4C2E30(rec*)` | ring **push**: writes at `[obj+0x18A] + head*24`, advances and wraps head, and **drops the event when the ring is full** (`head+1 == tail`). One call site in `.text`, `0x4B5F51` — the button arms; no jump reaches it. Our router redirects that call (`tagpu_route.c`, *THE RING'S TAGS*; [hook map](../modules/hook-map.html)) |
 | `0x4C2D60(rec*)` | ring **pop**: copies the tail entry out and advances the tail; when `head == tail` it copies `[obj+0x196]` instead. Returns 1 for a ring entry, 0 for the move record. `ret 4`. Two call sites: the GUI pump's `0x4AB654` (in `0x4AB5D0`) and IdleTick's `0x4999C4`, which our router redirects |
-| `0x4C2DE0(rec*)` | the same **without** advancing the tail — a peek. Returns 1 when it took a real ring entry, 0 when it fell back to `[obj+0x196]`. Three call sites: IdleTick's `0x499982` and `0x49999C` (redirected by our router), and `0x4AB60F` in the GUI pump |
+| `0x4C2DE0(rec*)` | the same **without** advancing the tail — a peek. Returns 1 when it took a real ring entry, 0 when it fell back to `[obj+0x196]`. Three call sites: IdleTick's `0x499982` and `0x49999C` (the second redirected by our router), and `0x4AB60F` in the GUI pump |
+| `0x4C2340(rec*)` | copy 6 dwords **out of** `[obj+0x196]`, no ring, no poll. 5 call sites |
 
 **Which record IdleTick hands the in-play handler [DISASSEMBLED 0x499982..0x499A2A].** IdleTick
 peeks the head into a stack record A (`0x499982`), runs the GUI pump `0x4A9FD0(main+0x519)`
@@ -278,7 +279,6 @@ Then `0x4B6370`, and the handler `[main+0x391F5]` at `0x499A1C` — its one call
 So a press record the handler is called with is B or the popped head, and the same press can reach
 the handler twice; a press the pump pops never does. The pump pops only a head inside its top
 screen's panel or with wParam 0 (*sim* page, *Who pushes the two rings*).
-| `0x4C2340(rec*)` | copy 6 dwords **out of** `[obj+0x196]`, no ring, no poll. 5 call sites |
 
 **After a press, IdleTick re-reads the move made before it.** With the ring empty, IdleTick's peek
 and pop copy `[obj+0x196]` (`0x4C2D73`, `0x4C2DF3`) into `main+0x2C76`, and only a later

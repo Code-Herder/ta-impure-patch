@@ -138,7 +138,9 @@ the last press the ring took was a `0x201` under the window's previous press; Id
 ([input](../engine/input.html), *Which record IdleTick hands the in-play handler*). A `0x203` acts
 only on the verdict of the press it names, so a press the stub never saw -- whoever took it --
 cannot lend its verdict to a later one. A `0x203` acts once: the handler can be handed the same
-record twice. A slow first press that became a box is not told apart: Windows pairs two presses
+record twice, and the verdict is the first sighting's (by the second, the press has opened the box,
+`0x4994B4`). The double-click needs all three ring calls installed: an exe whose bytes at any of
+them differ keeps stock's double-click, which does nothing. A slow first press that became a box is not told apart: Windows pairs two presses
 only inside the double-click time, normally shorter than the click window's 25 ticks.
 
 **Where it runs.** The router's stub on the right-press branch `0x49939B`, which every record

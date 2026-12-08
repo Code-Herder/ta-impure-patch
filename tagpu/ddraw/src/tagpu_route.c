@@ -68,7 +68,6 @@
 #define VA_PEEK_CALL   0x0049999Cu   /* call 0x4C2DE0: IdleTick's peek after its GUI pump */
 #define VA_POP_CALL    0x004999C4u   /* call 0x4C2D60: IdleTick's pop into main+0x2C76 */
 #define GFX_PP         0x0051FBD0u   /* the mouse object, the static 0x51F320          */
-#define MR_CAP         0x186         /* i32: the ring's capacity, 20 (0x4C2BD0 at 0x4B5A67) */
 #define MR_WRITE       0x18E         /* i32: the write index                           */
 #define MR_READ        0x192         /* i32: the read index                            */
 
@@ -511,7 +510,10 @@ void tagpu_route_init(void)
     else if (!call_write(VA_BOX, (void*)box_handler))
         tagpu_logf("route: the box release's call could not be written; not installed");
     else s_ok |= TAGPU_ROUTE_BOX;
-    /* the three ring calls together or none: a tag is only as good as the peek that reads it */
+    /* the three ring calls matched together, and armed only once all three are written: a tag is
+       only as good as the peek that reads it. A call written before a later write failed stays
+       redirected and harmless -- each wrapper calls the original and returns its answer -- and
+       tagpu_route_press_id answers 0 without TAGPU_ROUTE_RING. */
     if (!call_matches(VA_PUSH_CALL, VA_RING_PUSH) || !call_matches(VA_PEEK_CALL, VA_RING_PEEK) ||
         !call_matches(VA_POP_CALL, VA_RING_POP))
         tagpu_logf("route: the mouse ring's calls (0x4B5F51, 0x49999C, 0x4999C4) hold other bytes; "
