@@ -19,10 +19,12 @@ int tagpu_smartsel_box(const int* rec);
 
 /* THE DOUBLE-CLICK: a left double-click (WM_LBUTTONDBLCLK) on one of the player's units selects
    every unit of its type on screen -- the engine's HotUnits list -- and under Shift adds them to
-   the selection. Always on. `rec` is the in-play handler's copy of the 0x203 record, handed over
-   by tagpu_route.c's stub at 0x49939B; 1 when it took the record, 0 when it is stock's, which
-   does nothing with a double-click. */
-int tagpu_smartsel_double(const int* rec);
+   the selection, when its first press was one that selects that unit. Always on.
+   tagpu_smartsel_entry runs at the in-play handler's entry for every record; tagpu_smartsel_button
+   at tagpu_route.c's stub on 0x49939B with the handler's copy of the record and its message, and
+   answers 1 when it took the record, 0 when it is stock's, which does nothing with a double-click. */
+void tagpu_smartsel_entry(void);
+int  tagpu_smartsel_button(const int* rec, unsigned msg);
 
 /* THE PREVIEW, for the frame packet's publisher on the GAME thread. preview_frame decides, once a
    draw, whether a box is being dragged that the release would run through tagpu_smartsel_box, and

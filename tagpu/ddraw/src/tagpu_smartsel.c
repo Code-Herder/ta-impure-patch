@@ -51,6 +51,7 @@
 #define SM_ON "tagpu_smartsel.on"
 
 /* the main block */
+#define M_RECORD     0x2C76     /* the six-dword mouse record the handler is called for; +0x10 its message */
 #define M_BOX_A      0x2C92     /* i32 x, altitude, z: the press's world point            */
 #define M_BOX_B      0x2C9E     /* i32 x, altitude, z: the last one before the release     */
 #define M_PRESSED    0x2CB6     /* i32: the press's time on 0x4B6340's clock (0x4994BC)   */
@@ -330,13 +331,46 @@ int tagpu_smartsel_box(const int* rec)
 
    The double-click is that click widened to the type: the unit the same cursor and the same
    tests take, then every unit of its type that HotUnits lists -- what the last draw culled into
-   view -- and that passes them too. HotUnits is bounded as mark_on_screen bounds it. */
+   view -- and that passes them too. HotUnits is bounded as mark_on_screen bounds it.
+
+   ITS FIRST PRESS DECIDES. The 0x203's own state does not tell what the first press did: with an
+   order armed the press is the click, which places the order and, without Shift, sets the mode
+   back to 1 (0x4990AE), so the 0x203 arrives in mode 1 under cursorselect like any other. Windows
+   sends a 0x203 only in place of the press that follows a press and its release, so the press
+   before it is the double-click's first. s_pressSlot is that press's verdict: the slot it was
+   over when it came in mode 1, on the world, under cursorselect -- a press that opens a box whose
+   short release is the click 0x48C7F0 -- else 0. Every left or right press and every right
+   double-click clears it at the handler's entry, before the stub can set it again, so a press the
+   stub never sees (diverted at 0x499350 or 0x49938F) leaves no verdict behind; a 0x203 uses it
+   once. */
+static unsigned s_pressSlot;
+
 static int same_kind(const TagpuWorld* w, const char* u, const char* def)
 {
     return *(const uint8_t*)(u + U_OWNER) == (uint8_t)w->player && takeable(w, u) && def_of(w, u) == def;
 }
 
-int tagpu_smartsel_double(const int* rec)
+void tagpu_smartsel_entry(void)
+{
+    const char* ta = *(const char* const*)TA_MAIN_PP;
+    unsigned msg;
+    if (!ta) return;
+    msg = *(const unsigned*)(ta + M_RECORD + 0x10);
+    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK)
+        s_pressSlot = 0;
+}
+
+/* The hovered slot when the record is one a click would select from: nothing armed, the pointer
+   on the world and no box open, the chooser's cursorselect for this very record; else 0. */
+static unsigned selecting_slot(const TagpuWorld* w)
+{
+    const unsigned slot = *(const uint16_t*)(w->ta + M_HOVER);
+    if (*(const uint8_t*)(w->ta + M_MODE) != 1 || *(const uint8_t*)(w->ta + M_CURSOR) != CUR_SELECT ||
+        (*(const uint8_t*)(w->ta + M_REGION) & (REG_WORLD | 0x08)) != REG_WORLD) return 0;
+    return slot < w->nslots ? slot : 0;
+}
+
+static int double_click(const int* rec, unsigned pressed)
 {
     TagpuWorld w;
     const uint16_t* hot;
@@ -347,13 +381,8 @@ int tagpu_smartsel_double(const int* rec)
     int n, i, adds;
     const int shift = (rec[2] & MK_SHIFT_BIT) != 0;
 
-    /* the record a click on this unit would select it from: nothing armed, the pointer on the
-       world and no box open, and the chooser's cursorselect for this very record */
-    if (!tagpu_route_world(&w) || *(const uint8_t*)(w.ta + M_MODE) != 1 ||
-        *(const uint8_t*)(w.ta + M_CURSOR) != CUR_SELECT ||
-        (*(const uint8_t*)(w.ta + M_REGION) & (REG_WORLD | 0x08)) != REG_WORLD) return 0;
-    slot = *(const uint16_t*)(w.ta + M_HOVER);
-    if (!slot || slot >= w.nslots) return 0;
+    /* the unit the first press selected, and a click on it now would select it too */
+    if (!pressed || !tagpu_route_world(&w) || (slot = selecting_slot(&w)) != pressed) return 0;
     clicked = slot_unit(&w, slot);
     if (!(def = def_of(&w, clicked)) || !same_kind(&w, clicked, def)) return 0;
 
@@ -392,6 +421,20 @@ int tagpu_smartsel_double(const int* rec)
         else E_Sound(S_SELECT_MANY, 0);
     }
     return 1;
+}
+
+int tagpu_smartsel_button(const int* rec, unsigned msg)
+{
+    TagpuWorld w;
+    unsigned pressed;
+    if (msg == WM_LBUTTONDOWN) {
+        if (tagpu_route_world(&w)) s_pressSlot = selecting_slot(&w);
+        return 0;
+    }
+    if (msg != WM_LBUTTONDBLCLK) return 0;
+    pressed = s_pressSlot;
+    s_pressSlot = 0;
+    return double_click(rec, pressed);
 }
 
 /* ---- the preview ---- */

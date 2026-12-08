@@ -25,7 +25,8 @@ The double-click, a left double-click at a unit's anchor (the `dblclick` token: 
 WM_LBUTTONDBLCLK, release):
   (k) nothing selected, pw1: pw1 pw2, and pw3, of the same type but out of view, left out;
   (k1) ck selected, Shift, pw2: ck pw1 pw2;  (k2) the in-game row SMARTSEL 0, pw1: pw1 pw2 still
-  (the double-click has no switch), the row back to 1.
+  (the double-click has no switch), the row back to 1;  (k3) ck selected, Move armed (`m`), pw1:
+  ck alone -- the first press placed the order, so the double-click is stock's.
 
 The preview, each a drag held open across the six while the unit pass's heartbeat
 (`native: vulkan lane handed over frame N: ... sel=drawn/selected`) reports the selection rects
@@ -215,6 +216,12 @@ def run(c):
     c.double("pw1")
     c.expect("k2", ("pw1", "pw2"))
     c.menu(SMARTSEL=1)
+    c.keys("esc")
+    c.box("ck", "ck", margin=20)
+    c.keys("m")
+    c.double("pw1")
+    c.expect("k3", ("ck",))
+    c.keys("esc")
 
 
 def take_smartsel_key(gamedir):

@@ -377,11 +377,13 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
        A press one consumes is dropped whole -- no message and
        no virtual key state, which the engine polls -- and its release is
        dropped too, but always clears the key so the engine is never left
-       holding a button. The sprocket takes no double-click, as on the real path below. The HUD
+       holding a button. A double-click goes to the share tick alone, not through the
+       sprocket's test, as on the real path below. The HUD
        is hit in client pixels, so only a device
        injection can reach it; a click in the engine's own space passes under
        it to the engine. */
-    if ((vk == VK_LBUTTON && msg != WM_LBUTTONDBLCLK && tagpu_menu_click(gx, gy, down)) ||
+    if ((vk == VK_LBUTTON && (msg == WM_LBUTTONDBLCLK ? tagpu_sharetick_click(gx, gy, 1)
+                                                      : tagpu_menu_click(gx, gy, down))) ||
         ((vk == VK_LBUTTON || vk == VK_RBUTTON) && tagpu_hudinput_button(dev_x, dev_y, gx, gy, down, vk == VK_RBUTTON)) ||
         (vk && tagpu_board_mouse(msg)) ||
         ((vk == VK_LBUTTON || vk == VK_RBUTTON) && tagpu_sweep_mouse(gx, gy, down, vk == VK_RBUTTON)))

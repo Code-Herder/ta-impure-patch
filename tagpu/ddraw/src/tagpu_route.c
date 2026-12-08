@@ -157,13 +157,14 @@ static int __cdecl route_button(const int* rec, unsigned msg)
 /* THE IN-PLAY HANDLER'S ENTRY, 0x499200 (IdleTick's per-mode call at 0x499A1C, through
    main+0x391F5): each client ends its own gesture when the record is handled in another mode
    (tagpu_place_entry, tagpu_sweep_entry, tagpu_formation_entry, which say why that is enough
-   for each). A before-observer: the handler runs unchanged. */
+   for each), and smart select forgets a double-click's first press (tagpu_smartsel_entry). A before-observer: the handler runs unchanged. */
 static int __cdecl handler_entry(void* entry_esp)
 {
     (void)entry_esp;
     tagpu_place_entry();
     tagpu_sweep_entry();
     tagpu_formation_entry();
+    tagpu_smartsel_entry();
     return 0;
 }
 
@@ -214,13 +215,13 @@ static int install_route(void)
 
 /* The drawing board reads the record's world point first and never consumes it: the buttons it
    takes never reach the handler (tagpu_board.c). A left double-click that formation move leaves
-   is the type select's (tagpu_smartsel_double), which answers 0 outside mode 1. */
+   and a left press, the type select's first, are smart select's (tagpu_smartsel_button). */
 static int __cdecl right_button(const int* rec, unsigned msg)
 {
     int r;
     tagpu_board_record(rec, msg);
     r = tagpu_formation_right(rec, msg);
-    if (!r && msg == WM_LBUTTONDBLCLK) r = tagpu_smartsel_double(rec);
+    if (!r) r = tagpu_smartsel_button(rec, msg);
     return r;
 }
 
