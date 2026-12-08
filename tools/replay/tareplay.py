@@ -6466,7 +6466,8 @@ def main(argv=None):
     m.set_defaults(func=cmd_measure, dll=None, stock_dll=None, keep=True)
     la = sub.add_parser("landing", help="the landing tier: the changed features' fixtures on the "
                                         "coverage builds, and their reach")
-    la.add_argument("--base", default="main", help="the branch the landing goes to")
+    la.add_argument("--base", default="main",
+                    help="what the change is measured against: origin/main at /git_publish")
     la.add_argument("--check", action="store_true",
                     help="exit 0 when a passing replay-roundtrip note covers HEAD")
     la.add_argument("-j", type=int, default=12, help="games at once (default 12)")

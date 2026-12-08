@@ -2,16 +2,20 @@
 
 ## Commit freely, land locally, merge to main once
 
-A feature is worked on its own worktree branch, in three acts:
+A feature is worked on its own worktree branch, in three acts, and reaches GitHub in a fourth:
 
 - **Commit** — cheap checkpoints, as many as are useful, work in progress included.
 - **A local landing** — one finished unit of the feature (one landing of its plan note), on the
   branch: built, verified by running it, documented, reviewed, the review's findings fixed and the
   review recorded as a `landing-review:` note. `main` does not move. `/git_commit_merge_wt local`.
-- **Landing on main** — once, when the feature is complete: `main` merged in, the replay gate run
-  over the whole feature (`main...HEAD`), then local `main` fast-forwarded. `/git_commit_merge_wt`.
+- **Landing on main** — once, when the feature is complete: `main` merged in, every gate checked
+  again over the whole feature (`main...HEAD`), then local `main` fast-forwarded. `/git_commit_merge_wt`.
+- **Publishing** — the human's act, `/git_publish`: the replay gate over everything about to leave
+  (`origin/main..main`), the content scan, the push. No landing runs the replay gate: it plays
+  games for a long time on a busy machine, and one run over what is pushed covers every
+  landing in it.
 
-A local landing is the act with the bar below; landing on main adds the replay gate to it:
+A local landing is the act with the bar below; landing on main checks it again over the feature:
 
 - **Land one finished unit of work, not one commit.** If the next thing you would do is "…and
   now correct what I just landed", it was not finished. Batch the commits and land once.
@@ -87,8 +91,8 @@ wrappers and what the build check cannot prove:
   `tagpu_placegeo.c`, which it calls) is listed `engine-free sim`: the class grants no engine
   read, which `thread-split-check.sh` holds it to, and the scope gives it the state rule,
   `SIM_FEATURE` regions and the coverage build.
-- **A feature's landing on main runs the replay test groups for everything the feature changed**
-  (`main...HEAD`); its local landings do not run them. A **test group** is one
+- **Publishing runs the replay test groups for everything it pushes** (`origin/main..main`,
+  `/git_publish`); no landing runs them, local or on main. A **test group** is one
   scripted game and the **tests** played on it (record, puppet, roundtrip, seek, takeover, follow,
   forks, rewind, watch), each test one game on one worker; a **scenario** is the game setup in
   `scenarios/` a test group loads. The code still says *fixture* for a test group and *lane* for a
@@ -98,7 +102,7 @@ wrappers and what the build check cannot prove:
   sought from a fresh process, on the coverage build — plays a two-player game on both coverage
   builds when the recorder changed, checks that they reached every changed
   function, and records a `replay-roundtrip:` note. A changed line no declaration covers, or a
-  changed function nothing reached, fails by name; landing it anyway is the owner's decision. A
+  changed function nothing reached, fails by name; publishing it anyway is the owner's decision. A
   function no game can be made to reach carries `SIM_UNTESTED` with its reason
   (`inc/tagpu_simreg.h`) and is asked no reach. The broad tier,
   `tareplay.py broad`, is a command, not a schedule: it runs before every `v*` tag beside the
@@ -250,9 +254,9 @@ on the exact edge pixel — and the session's most reused new page was the funct
 
 Full conditions and rationale: `.claude/commands/git_commit_merge_wt.md`, which **checks each
 gate and runs whichever is missing** — for a local landing: commit, build, the documentation pass
-(Step 4) and the dedicated review (Step 5); for the landing on main: merge main in, the replay gate
-(Step 4b), every earlier gate checked again, then the fast-forward. These lines exist so the rules
-still apply when landing by hand.
+(Step 4) and the dedicated review (Step 5); for the landing on main: merge main in, every earlier
+gate checked again, then the fast-forward. The replay gate is `/git_publish`'s. These lines exist
+so the rules still apply when landing by hand.
 
 ## Comments say why, in the present tense — the story goes to git
 

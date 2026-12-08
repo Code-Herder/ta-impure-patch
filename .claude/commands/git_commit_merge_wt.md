@@ -1,6 +1,6 @@
 ---
 allowed-tools: Bash(git:*), Bash(make:*), Bash(.venv-undither/bin/python:*), Bash(grep:*), Bash(tools/tarun.py:*), Read, Edit, Write, Agent
-description: A local landing on the feature branch (`local`: commit, build, docs, review) or a finished feature's landing on local main (merge main in, every gate checked again, the replay gate, then the fast-forward)
+description: A local landing on the feature branch (`local`: commit, build, docs, review) or a finished feature's landing on local main (merge main in, every gate checked again, then the fast-forward). The replay gate is /git_publish's.
 ---
 
 # Git Commit + Merge Worktree — the landing, with its gates checked
@@ -10,12 +10,15 @@ Arguments: `$ARGUMENTS` — `local` first for a local landing; the rest is an op
 **Two modes** (CLAUDE.md, *Commit freely, land locally, merge to main once*):
 
 - **`local` — a local landing**: one finished unit of the feature, on its branch. Steps 1, 3, 4 and
-  5 only: commit, build, documentation, review. Steps 2, 4b and 6 are skipped and `main` does not
+  5 only: commit, build, documentation, review. Steps 2 and 6 are skipped and `main` does not
   move. The review reads the diff since the previous local landing.
 - **No `local` — the feature's landing on main**, once, when the feature is complete: every step.
   Step 2 merges main in, Steps 3 to 5 are checked again against the whole feature (each local
-  landing's gates count, so this costs little when they were met), Step 4b runs the replay gate over
-  `main...HEAD`, and Step 6 fast-forwards local `main`.
+  landing's gates count, so this costs little when they were met), and Step 6 fast-forwards local
+  `main`.
+
+**Neither mode runs the replay gate.** `/git_publish` runs it once over everything about to be
+pushed (`origin/main..main`): a landing never waits on the machine's game runs (Step 4b).
 
 **Invoking this command declares the work ready to land** — by the human directly, or by
 an agent that owns the landing. The review runs from inside this command without asking
@@ -29,20 +32,19 @@ The gates, in order:
 2. Merge `main` into this branch (fast-forward, or a merge commit if diverged). *Landing on main only.*
 3. Build gate — the DLL compiles on the post-merge tree.
 4. Documentation gate — the pass CLAUDE.md requires, checked against the diff.
-4b. Replay gate — the changed simulation features' test groups, checked against a
-   `replay-roundtrip:` note. *Landing on main only.*
+4b. Replay gate — not run here: `/git_publish` runs it before the push.
 5. Review gate — `medium` (or `high`) dedicated review, checked against a record of what was
    reviewed; findings verified and fixed as new commits; build re-run if anything changed.
 6. Fast-forward local `main` to this branch. *Landing on main only.* Landing is local: publishing to GitHub is the
    separate `/git_publish`, with the content scan in front of it — this command never pushes.
 
 **The landing is a run in the runs viewer** (`/runs`, `.claude/skills/ta-runs`): its gates are
-the steps, and the replay gate's `tareplay` run files itself under the step that is running. Begin
-it before Step 1, mark each gate as it starts and ends, and end it with the landing:
+the steps. Begin it before Step 1, mark each gate as it starts and ends, and end it with the
+landing:
 
 ```bash
 tools/tarun.py begin landing --title "landing $(git branch --show-current) -> main" \
-    commit merge build docs replay review ff      # local: --title "local landing ..." commit build docs review
+    commit merge build docs review ff      # local: --title "local landing ..." commit build docs review
 tools/tarun.py step landing build start
 tools/tarun.py step landing build pass        # fail, or skipped --detail "already met: <record>"
 tools/tarun.py end landing pass               # fail; unrun when it stops on an escalation
@@ -384,26 +386,13 @@ fire under injected input" (it does; the trigger is an exact equality on the out
 The most reused output of that landing was the page for functions we only *read* — the camera
 stepper `0x41CA10`, the scroll poll `0x41CE90`, the dead clamp `0x41C450`.
 
-## Step 4b — Replay gate
+## Step 4b — Replay gate: not a landing's
 
-**Landing on main only.** A local landing skips this step and says so in the summary; the gate runs
-once, when the finished feature lands on main, over everything it changed (`main...HEAD`).
-
-It applies when `git diff --name-only main...HEAD` touches a gated file (a `sim` file of
-`thread-split.allow`, the recorder's own files or its multiplayer half, a replay TSV, a test group or a
-scenario a test group names; `tools/replay/tareplay.py landing --check` lists them). It passes when that
-command exits 0: a `replay-roundtrip:` note on a commit R whose result is `pass` or
-`uncovered-accepted-by-owner`, and nothing gated changed in `R..HEAD`. Otherwise run
-`tools/replay/tareplay.py landing` on HEAD; it builds each DLL it plays that is missing or older than
-its sources (the coverage builds among them) through the run lock before its first game. An owner's
-decision to land a run's named `UNCOVERED` is recorded by hand as a `replay-roundtrip:` note on the
-graded commit with `result=uncovered-accepted-by-owner`, the run's folder and the names. A failure is the change's own, a
-`MULTIPLAYER <build>:` line included: fix it in a new commit and re-run, three attempts. A game that
-cannot start at all (no X server, Wine, an instance) is escalation reason 3. An `UNFEATURED` line or an
-`UNCOVERED` function is fixed with a declaration or a test group that reaches it; landing without one
-is the owner's decision, and so is a `SIM_UNTESTED` mark on a function no game can be made to reach
-(`inc/tagpu_simreg.h`), which is then asked no reach. Run it
-before Step 5; a review fix that touches a gated file runs it again.
+**Neither mode runs it.** The replay gate (`tools/replay/tareplay.py landing`, CLAUDE.md
+*Simulation changes stay replayable*) runs once at `/git_publish`, over everything about to be
+pushed (`origin/main..main`), so a landing never waits for the machine's game runs. Say in the
+summary whether the feature touches a gated file (`tools/replay/tareplay.py landing --check`
+says whether it does), so the publish knows what it will play; do not run the gate here.
 
 ## Step 5 — Review gate: check it, then run it if it is missing
 
@@ -503,7 +492,8 @@ The brief must contain, in the agent's own prompt (it starts with no context):
    TRANSIENT, PRIVATE or INSTALL is the silent kind; **new direct calls to an effect sink and new
    engine writes on a puppet**; and **every loosening** (an exclusion, a `presentation` mark,
    TRANSIENT or PRIVATE on memory the simulation reads), and **each new or moved `SIM_FEATURE`
-   region, and whether its test groups reach it** (the Step 4b note's `reached=`).
+   region, and whether its test groups reach it** (the publish's replay gate measures the reach;
+   the reviewer reads the declarations).
 6. **The report format**: a ranked list, most severe first; per finding the file and line, a
    one-sentence defect, the concrete failure scenario (inputs/state → wrong output), and
    `CONFIRMED` (verified in code or disassembly) or `PLAUSIBLE`; an explicit "nothing survived

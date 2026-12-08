@@ -22,8 +22,10 @@ judges) over the code as it stood; the product decisions it serves are on the
 are in the [state design evidence](demo-recorder-state-evidence.md). Addresses below come from that
 panel's readers and were checked against the pristine binary by its judges unless marked
 [INFERRED]. Every decision is taken ([below](#decisions-taken)). The rules are in CLAUDE.md
-(*Simulation changes stay replayable*), the replay gate among them, and the landing command's
-Step 4b enforces it ([below](#the-claudemd-section-and-landing-gate)).
+(*Simulation changes stay replayable*), the replay gate among them, and `/git_publish` enforces
+it over everything a push carries (`origin/main..main`); no landing runs it
+([below](#the-claudemd-section-and-landing-gate) tells how it was first built, as Step 4b of the
+landing command).
 
 ## The problem
 
