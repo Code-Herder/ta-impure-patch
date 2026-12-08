@@ -3,11 +3,13 @@
 A left box selects the army in it before anything else: the units that move and are not builders.
 Only a box with no army in it selects its mobile builders, and only a box with neither its
 buildings. A port of BAR's *SmartSelect* widget, with BAR's keys held at the release; while the
-box is dragged, the units the release would leave selected are drawn selected.
+box is dragged, the units the release would leave selected are drawn selected. And a left
+double-click on one of the player's units selects every unit of its type on screen, as in TADR
+and BAR.
 
 *A module note: it states the module as it is now. A landing that changes the module edits its section here in place; what the landing measured and what its review found go to the commit, its `landing-review:` note and the gate's plan note.*
 
-Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1f5988624c52048f5b20cd`). `main` = `*(void**)0x511DE8`. The engine side is in the engine map: the box release and `0x48C390` in [input](../engine/input.html) (*The in-game mouse buttons*), the unit record's `+0x110` bits in [units](../engine/units.html), the FBI flags in [keys](../engine/keys.html) (*Unit FBI keys*).
+Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1f5988624c52048f5b20cd`). `main` = `*(void**)0x511DE8`. The engine side is in the engine map: the box release, `0x48C390`, the click on a unit `0x48C7F0` and the double-click's message in [input](../engine/input.html) (*The in-game mouse buttons*), the unit record's `+0x110` bits in [units](../engine/units.html), the FBI flags in [keys](../engine/keys.html) (*Unit FBI keys*).
 
 ## What it does (`tagpu_smartsel.c`, `tagpu_route.c`)
 
@@ -35,7 +37,7 @@ here**: held, it shows the stock Kills/Losses box and slides the scoreboard out 
 is down (`0x4C1B80(0x20)` polled at `0x4689F5` and `0x494944`), so a drag would carry it.
 
 A single click, Ctrl+Z, the Ctrl+digit groups and the select-all keys are stock's:
-none of them goes through `0x48C390`.
+none of them goes through `0x48C390`. A double-click is the module's (below).
 
 ## How it works
 
@@ -100,10 +102,48 @@ render thread inside the packet the exchange already hands over. The bit array i
 largest slot count the unit limit allows (`10 × TAGPU_LIM_UNITS + 1`); a world view with more
 slots gets no preview.
 
+## The double-click (`tagpu_smartsel.c`, `tagpu_route.c`)
+
+**A left double-click on one of the player's units selects every unit of its type on screen**;
+with Shift held it adds them to the selection. On screen is the engine's HotUnits list, the units
+the last draw culled into view; Ctrl+Z, stock's, takes the type across the map. It has no switch:
+`smartselect=` governs the box alone.
+
+**Stock receives the double-click and drops it.** TA's window class has `CS_DBLCLKS` (style 8,
+stored at `0x4B5B89`), so Windows sends the second press as `WM_LBUTTONDBLCLK`, which reaches the
+in-play handler as a record with message `0x203`. The first press has already clicked: a short,
+still press and release is the click `0x498F70`, which under `cursorselect` (`0x0F`) calls
+`0x48C7F0` on the hovered unit. The `0x203` then opens no box -- in mode 1 only a `0x201` does
+(`0x4994A0`, whose `jne` goes to the frame `0x4995B8`) -- and in every other mode the route sends
+anything but a `0x201` to the frame (`0x4993C5`).
+
+**Where it runs.** The router's stub on the right-press branch `0x49939B`, which every record
+reaches after the hover query and the cursor chooser have run for it, asks `tagpu_formation_right`
+first and, when that answers 0 for a `0x203`, `tagpu_smartsel_double`. It takes the record only
+when a click there would have selected the unit: nothing armed (`main+0x2CC3` = 1), the pointer on
+the world view and no box open (`main+0x2CC6` bit 1 set, bit 3 clear), the cursor the chooser gave
+this very record `cursorselect` (`main+0x2CBE` = `0x0F`), and the hovered slot `main+0x2CBA` one of
+the controlled player's units that passes the box's four tests. Taking it sends the record to the
+frame, where stock would have sent it. A replay's puppet seat is refused, as for the box.
+
+**`0x48C7F0` widened to the type.** What it writes is what the engine's click on a unit writes:
+without Shift every slot's bits 4, 6 and 7 cleared and `0x491D70(0)`; then bit 4 on the clicked
+unit and on every HotUnits slot of the controlled player whose def pointer is the clicked unit's
+and which passes the four tests; the shown unit zeroed, the marks rebuilt from HotUnits as after a
+box, and the page router's request set, so the panel shows the page the selection calls for. The
+sound is the selection's -- the one unit's reply, or "SelectMultipleUnits" -- and only when the
+double-click selected a unit the click had not, so a type with one unit in view stays silent
+after the click's own reply. HotUnits' slots and count are bounded as the box's marks bound them.
+
+**Driving it.** Injected clicks do not pair: tacli's `dblclick` token (`tagpu_input.c`) posts what
+Windows sends -- press, release, `WM_LBUTTONDBLCLK`, release -- through the shield, which hands the
+`0x203` to the engine as a press everywhere but the render-options sprocket, as the real path
+does.
+
 ## Not simulation
 
 The selected bit is the viewer's own: `replay-layout.tsv` drops `+0x110` bit 4 and the marks, and
-the recorder keeps the selection as a presentation stream (RK_SELECT). The box sends nothing: the
+the recorder keeps the selection as a presentation stream (RK_SELECT). The box and the double-click send nothing: the
 sound's second argument is 0, and `0x47F0C0` sends only when it is non-zero. A replay's puppet seat
 gets stock's box.
 
@@ -111,7 +151,8 @@ gets stock's box.
 
 `smartselect=` in `impure.cfg`, `on` by default, and the in-game panel's *Smart select* row; its
 levers `tagpu_smartsel.on`/`.off` win over the key, and under `tagpu_defaults.off` the store is
-ignored and the box is stock's ([settings](settings.html)). Read at each release.
+ignored and the box is stock's ([settings](settings.html)). Read at each release. The
+double-click has no switch: neither the key nor the levers reach it.
 
 ## Tested by
 
@@ -124,7 +165,11 @@ selection kept; Ctrl's deselect; Z's types; the row off (stock's box, all six) a
 preview's cases hold a drag open across the six and read the selection rects the unit pass drew
 from its heartbeat (`native: vulkan lane handed over frame N: ... sel=drawn/selected`): with
 nothing selected the army's three rects held open and three units selected after the release, and
-with everything selected a Ctrl box over the army leaving the other three's rects.
+with everything selected a Ctrl box over the army leaving the other three's rects. The
+double-click's cases, each a `dblclick` at a unit's anchor: with nothing selected, pw1 takes the
+two Peewees in view and leaves pw3, a third Peewee 650 world units north of the row and out of
+view; with the builder selected, a Shift double-click on pw2 adds the two Peewees; with the
+*Smart select* row off, the double-click still takes them.
 
 ## In the in-game wiki
 
@@ -143,3 +188,7 @@ unarmed army type for one to leave out.
   order given during the drag follow the selection as it is until the release.
 - Under the GDI oracle the engine draws its own selection marks, and there is no preview.
 - A Z box with nothing selected takes nothing, as BAR's does: there are no types to match.
+- The in-game wiki's stage has no double-click, and its *Smart Select* entry does not show one.
+- The double-click is driven through the injected path alone: the hardware path (Windows pairing
+  two presses into `WM_LBUTTONDBLCLK` for TA's class) reaches the same record and was not driven,
+  since the tests never move the desktop's pointer. Interface Type 0 was not driven either.
