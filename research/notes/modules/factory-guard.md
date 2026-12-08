@@ -38,7 +38,12 @@ plant -- and a mod's longer builddistances give more. Builddistance and every he
 **The lane.** For each ground class the plant builds, a breadth-first search from the yard's exits --
 the footprint edges holding cells a product walks off -- over the places where the class's largest
 product fits the class's content map and covers no structure, to the first place clear of the plant
-by the seats' reach. The exit nearest the plant's rally point (a QMove on its list) is tried first.
+by the seats' reach: the widest builddistance (at most 400 px) of the builders that could seat near
+it -- every live row whose plant's box holds this plant, its own guards' included -- plus its
+largest product's rin, and two cells (`lane_open`). The lanes are planned again when that distance
+changes, as a guard with a longer reach arrives or the last one leaves; the plant row's `open` byte
+holds the distance they were planned with (0: to plan). With no such builder a lane runs two cells past
+the largest product. The exit nearest the plant's rally point (a QMove on its list) is tried first.
 The path is kept as rectangles grown by one cell either side. Other exits may be covered. A class
 with no way out keeps no lane: nothing it builds could leave.
 
@@ -48,7 +53,9 @@ in the map, so a test of the cells alone would seat a builder inside the plant; 
 yard in the box is found from its held cells outside it), no build site one of the builder's owner's builders is being refused on (*A build site*, below), no lane of any plant in the box, no other row's seat or wait spot
 and no unit standing still (a mover that has not changed cell for 30 ticks, which the pathfinder
 itself treats as an obstacle), and from which a way leads out of the box for the builder -- and still
-leads out for every builder already seated. Seats are taken from the band's outer edge inward, so a
+leads out for every builder already seated. The way out goes round everything a seat may not cover
+but the lanes: a lane is kept free of builders standing in it, not of builders crossing it, and a
+plant in a pocket whose only mouth is its own exit has every seat's way out across its lane. Seats are taken from the band's outer edge inward, so a
 builder never boxes in one seated before it. A seated builder keeps its seat; it is re-planned only
 when a structure in the box appears or goes, and then only the seats
 that no longer hold go back to waiting.
@@ -120,7 +127,8 @@ held arm, the heading of its last StartBuilding and since when its plant has bee
 SIM_STATE; a row names a unit by slot and birth, so a recycled slot never matches, and a builder's row is
 freed at the next visit after its builder dies or stops guarding its plant. `s_type` (the
 level's plant types by side: their ground classes, each class's largest product, the band's terms)
-and `s_reach` (the widest builddistance of a mobile assisting builder, at most 400 px) are
+and `s_reach` (the widest builddistance of a mobile assisting builder, at most 400 px; it sizes the
+plant's box, not its lanes) are
 SIM_CONTENT, read at the level init from the defs and the build menus. When a table is full, a
 further guard runs as stock. The visit runs only on the builder's owner's machine (the order run's
 owner test) and never on a puppet level: a replay's builders move as the recording says.
