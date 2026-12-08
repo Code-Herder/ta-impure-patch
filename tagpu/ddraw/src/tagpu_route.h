@@ -11,14 +11,16 @@
 /* The sites, for tagpu_route_ok: the click routing's stub at 0x4993BF, the before-observer on
    the handler's entry 0x499200, the cursor chooser 0x48D220's call 0x499297 in the handler, the
    right-press branch's stub at 0x49939B, the hover query 0x48CD80's call 0x499278, which
-   asks tagpu_zoom_radar_pick when the engine found no unit, and the box release's call 0x49944C
-   of 0x48C390, which asks tagpu_smartsel_box. */
+   asks tagpu_zoom_radar_pick when the engine found no unit, the box release's call 0x49944C
+   of 0x48C390, which asks tagpu_smartsel_box, and the mouse ring's push 0x4B5F51, peek 0x49999C
+   and pop 0x4999C4, which tag its records (tagpu_route_press_id). */
 #define TAGPU_ROUTE_STUB   1u
 #define TAGPU_ROUTE_ENTRY  2u
 #define TAGPU_ROUTE_CURSOR 4u
 #define TAGPU_ROUTE_RIGHT  8u
 #define TAGPU_ROUTE_HOVER  16u
 #define TAGPU_ROUTE_BOX    32u
+#define TAGPU_ROUTE_RING   64u
 
 /* DLL attach, before tagpu_place_init, tagpu_sweep_init and tagpu_formation_init: byte-matches
    and writes the sites.
@@ -47,5 +49,14 @@ unsigned tagpu_route_def_id(const TagpuWorld* w, const char* u);
 void     tagpu_route_stale_move(int out[6]);
 /* the two move records are one move, whatever their x and y say */
 int      tagpu_route_same_move(const int a[6], const int b[6]);
+
+/* THE PRESS A RECORD IS. tagpu_route_window_press: tagpu_shield_wndproc calls it for every press
+   message the window has, real or injected, before anything can consume it. tagpu_route_press_id:
+   for a press record the in-play handler was called with (`rec`, its copy), the id the mouse
+   ring's push gave it, never 0 and never reused, and in `first` the id of a 0x203's first press
+   when that press is the one before it in the window's stream and in the ring, else 0; 0 when the
+   record is not one the ring tagged (the ring's calls not installed, or not a ring record). */
+void     tagpu_route_window_press(void);
+int      tagpu_route_press_id(const int* rec, unsigned* first);
 
 #endif

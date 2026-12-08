@@ -27,6 +27,9 @@ WM_LBUTTONDBLCLK, release):
   (k1) ck selected, Shift, pw2: ck pw1 pw2;  (k2) the in-game row SMARTSEL 0, pw1: pw1 pw2 still
   (the double-click has no switch), the row back to 1;  (k3) ck selected, Move armed (`m`), pw1:
   ck alone -- the first press placed the order, so the double-click is stock's.
+And the 0x203 alone (the `dblpress` token: WM_LBUTTONDBLCLK and its release), after a click on pw1:
+  (k4) a press on the side panel between, which the GUI pump takes: pw1 alone -- the 0x203's first
+  press is the panel's, not pw1's;  (k5) nothing between: pw1 pw2.
 
 The preview, each a drag held open across the six while the unit pass's heartbeat
 (`native: vulkan lane handed over frame N: ... sel=drawn/selected`) reports the selection rects
@@ -50,6 +53,7 @@ NEED = {"ARMPW", "ARMSEER", "ARMCK", "ARMSOLAR", "ARMLLT"}
 EYE = (1000, 6000)      # every unit of the row in view at 1024x768, zoom 1
 HEIGHT = 55             # the plateau's height: a world point's screen row is z - 55 / 2
 ROW_Z = 6300
+PANEL = (64, 470)       # the side panel's (0,128 128x352) empty foot: the GUI pump takes a press there
 ALL = ("pw1", "pw2", "seer", "ck", "solar", "llt")
 READ = ALL + ("pw3",)   # every scenario unit: pw3 is in no box and out of view
 
@@ -108,6 +112,11 @@ class SmartSel(Check):
         self.keys(*[f"down:{m}" for m in mods], f"pmove:{x},{y}", "dblclick",
                   *[f"up:{m}" for m in reversed(mods)])
 
+    def lone_second_press(self, uid, between=()):
+        """A click at the unit's anchor, the tokens `between`, then the 0x203 alone at the anchor."""
+        x, y = self.screen_at(*json_pos(uid))
+        self.keys(f"pmove:{x},{y}", "click", *between, f"pmove:{x},{y}", "dblpress")
+
     def held_box(self, first, last, mods=()):
         """box() without its release: the drag left open at its far corner, `mods` held."""
         x0 = json_pos(first)[0] - 60
@@ -128,11 +137,11 @@ class SmartSel(Check):
     def rects(self, case, want):
         """The selection rects of a heartbeat drawn after this call: `want` of them, each a unit
         drawn selected. A heartbeat comes every 300 frames, so the first one past the frame of the
-        call's own is a frame drawn after the input that came before it."""
-        now = self.heartbeat()
-        assert now, f"({case}) no unit-pass heartbeat: is the Vulkan lane drawing?"
+        call's own is a frame drawn after the input that came before it; before the first one
+        (frame 300), any heartbeat is."""
+        now = self.heartbeat() or (0, 0, 0)
         hb = self.until(lambda: (h := self.heartbeat()) and h[0] > now[0] and h,
-                        f"({case}) no heartbeat after frame {now[0]}")
+                        f"({case}) no heartbeat after frame {now[0]}: is the Vulkan lane drawing?")
         self.once(hb[1] == hb[2] == want, f"({case}) {hb[1]} rects drawn for {hb[2]} units, want {want}")
         print(f"smartsel ({case}): {hb[1]} rects")
 
@@ -221,6 +230,12 @@ def run(c):
     c.keys("m")
     c.double("pw1")
     c.expect("k3", ("ck",))
+    c.keys("esc")
+    c.lone_second_press("pw1", between=(f"pmove:{PANEL[0]},{PANEL[1]}", "click"))
+    c.expect("k4", ("pw1",))
+    c.keys("esc")
+    c.lone_second_press("pw1")
+    c.expect("k5", ("pw1", "pw2"))
     c.keys("esc")
 
 

@@ -19,7 +19,10 @@
      value in the file inside it (DISASSEMBLED), so it is left alone;
    - the hover query's call 0x499278, whose answer the handler stores in main+0x2CBA
      (0x499283): when the engine finds no unit, the radar dot under the pointer answers
-     (tagpu_zoom_radar_pick). Its other in-game call, 0x491D18, is in the same dead 0x491CC0.
+     (tagpu_zoom_radar_pick). Its other in-game call, 0x491D18, is in the same dead 0x491CC0;
+   - the mouse ring's push 0x4B5F51 and IdleTick's peek 0x49999C and pop 0x4999C4, which tag
+     each record with the window press it came from, so the handler can ask which press a
+     record is and whether a double-click's first press is the press before it (THE RING'S TAGS).
 
    Cursor modes are exclusive, so each record has at most one client, and in every other mode the
    record is stock's. Everything here is game-thread state: the simulation never reads it. */
@@ -58,6 +61,16 @@
 #define VA_HOVER       0x00499278u   /* call 0x48CD80 */
 #define VA_BOXSEL      0x0048C390u   /* the box's selection: the record, a selected count's verdict */
 #define VA_BOX         0x0049944Cu   /* call 0x48C390 */
+#define VA_RING_PUSH   0x004C2E30u   /* the mouse ring's push, stdcall(rec), `ret 4`  */
+#define VA_RING_POP    0x004C2D60u   /* its pop: 1 for a ring entry, 0 for the move record */
+#define VA_RING_PEEK   0x004C2DE0u   /* the pop without advancing the read index      */
+#define VA_PUSH_CALL   0x004B5F51u   /* call 0x4C2E30: the button arms' one push      */
+#define VA_PEEK_CALL   0x0049999Cu   /* call 0x4C2DE0: IdleTick's peek after its GUI pump */
+#define VA_POP_CALL    0x004999C4u   /* call 0x4C2D60: IdleTick's pop into main+0x2C76 */
+#define GFX_PP         0x0051FBD0u   /* the mouse object, the static 0x51F320          */
+#define MR_CAP         0x186         /* i32: the ring's capacity, 20 (0x4C2BD0 at 0x4B5A67) */
+#define MR_WRITE       0x18E         /* i32: the write index                           */
+#define MR_READ        0x192         /* i32: the read index                            */
 
 static unsigned s_ok;
 
@@ -139,6 +152,104 @@ int tagpu_route_same_move(const int a[6], const int b[6])
     return !memcmp(a + 2, b + 2, 4 * sizeof(int));
 }
 
+/* THE RING'S TAGS. Which window press a mouse record came from is not in the record: its clock
+   counts thirtieths of a second, vpwide rewrites its x and y, and nothing else of it is unique. It
+   is in the order of things on the game thread, which this follows:
+   - fake_WndProc hands every message to tagpu_shield_wndproc first, real or injected, so
+     tagpu_route_window_press counts each press the window has, whoever then consumes it;
+   - TA's button arms push the record through the ring's one push call, 0x4B5F51, inside that
+     message's own dispatch (DISASSEMBLED 0x4B5EB2..0x4B5F51: no other call of 0x4C2E30 in .text).
+     The push takes it, or drops it when the next write index would meet the read index
+     (0x4C2E4A..0x4C2E50); a write index that moved is a record taken, into the slot it was at;
+   - every record taken gets a new id (never 0, never reused within 2^32 pushes) in that slot's
+     tag. A 0x203 is tagged with the id of its first press when the last press the ring took was
+     a 0x201 under the window's previous press: Windows sends a 0x203 only in place of the press
+     after a press and its release, so then that 0x201 is its first press, and the ring holds the
+     two in order. A second record under one window press pairs with nothing;
+   - IdleTick runs the handler 0x499200 only from 0x499A1C (its one call), after its second peek
+     0x49999C and, when the GUI pump left the head, the pop 0x4999C4 (DISASSEMBLED
+     0x499982..0x499A1C, no branch in from outside). The handler's record is that peek's or that
+     pop's, or a release the pump took (0x4999CB..0x4999D7), or the move record of an empty ring.
+     The peek copies the tag of the slot it read; the pop keeps it only when it took the record
+     that tag names (the same id), so a record moved between them is never misnamed.
+   The read and write indices are bounded by MR_TAGS; a slot past it is never tagged. */
+#define MR_TAGS 32u
+
+typedef struct { unsigned id, msg, first; } RingTag;
+
+static RingTag  s_tags[MR_TAGS];
+static RingTag  s_handled;          /* the record IdleTick hands the handler this tick */
+static unsigned s_lastId;           /* the last id given                                */
+static unsigned s_windowPresses;    /* presses the window has had                       */
+static struct { unsigned press, id, msg; } s_lastPush;   /* the last press the ring took */
+
+typedef void (__stdcall* RingPush)(const int*);
+typedef int  (__stdcall* RingRead)(int*);
+
+static int is_press(unsigned msg)
+{
+    return msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDOWN ||
+           msg == WM_RBUTTONDBLCLK;
+}
+
+static unsigned ring_index(unsigned off)
+{
+    return *(const unsigned*)(*(const char* const*)GFX_PP + off);
+}
+
+void tagpu_route_window_press(void)
+{
+    s_windowPresses++;
+}
+
+static void __stdcall ring_push(const int* rec)
+{
+    const unsigned w = ring_index(MR_WRITE);
+    const unsigned msg = (unsigned)rec[4];
+    RingTag t;
+    ((RingPush)VA_RING_PUSH)(rec);
+    if (ring_index(MR_WRITE) == w) return;
+    if (!++s_lastId) s_lastId = 1;
+    t.id = s_lastId; t.msg = msg; t.first = 0;
+    if (is_press(msg)) {
+        if (msg == WM_LBUTTONDBLCLK && s_lastPush.msg == WM_LBUTTONDOWN &&
+            s_lastPush.press + 1 == s_windowPresses)
+            t.first = s_lastPush.id;
+        s_lastPush.msg = s_lastPush.press == s_windowPresses ? 0 : msg;
+        s_lastPush.press = s_windowPresses;
+        s_lastPush.id = t.id;
+    }
+    if (w < MR_TAGS) s_tags[w] = t;
+}
+
+static int __stdcall ring_peek(int* out)
+{
+    const unsigned r = ring_index(MR_READ);
+    const int real = ((RingRead)VA_RING_PEEK)(out);
+    if (real && r < MR_TAGS && s_tags[r].msg == (unsigned)out[4]) s_handled = s_tags[r];
+    else memset(&s_handled, 0, sizeof s_handled);
+    return real;
+}
+
+static int __stdcall ring_pop(int* out)
+{
+    const unsigned r = ring_index(MR_READ);
+    const int real = ((RingRead)VA_RING_POP)(out);
+    if (!real || r >= MR_TAGS || s_tags[r].id != s_handled.id || s_handled.msg != (unsigned)out[4])
+        memset(&s_handled, 0, sizeof s_handled);
+    return real;
+}
+
+int tagpu_route_press_id(const int* rec, unsigned* first)
+{
+    const unsigned msg = (unsigned)rec[4];
+    if (first) *first = 0;
+    if (!tagpu_route_ok(TAGPU_ROUTE_RING) || !is_press(msg) || !s_handled.id || s_handled.msg != msg)
+        return 0;
+    if (first) *first = s_handled.first;
+    return (int)s_handled.id;
+}
+
 /* The click routing's verdict for the record `rec` (the handler's stack copy) with message
    `msg`: 0 stock, 1 consumed, 2 run stock's click on this record. Modes are exclusive, so each
    record has at most one client, and every other mode is stock's. */
@@ -157,14 +268,13 @@ static int __cdecl route_button(const int* rec, unsigned msg)
 /* THE IN-PLAY HANDLER'S ENTRY, 0x499200 (IdleTick's per-mode call at 0x499A1C, through
    main+0x391F5): each client ends its own gesture when the record is handled in another mode
    (tagpu_place_entry, tagpu_sweep_entry, tagpu_formation_entry, which say why that is enough
-   for each), and smart select forgets a double-click's first press (tagpu_smartsel_entry). A before-observer: the handler runs unchanged. */
+   for each). A before-observer: the handler runs unchanged. */
 static int __cdecl handler_entry(void* entry_esp)
 {
     (void)entry_esp;
     tagpu_place_entry();
     tagpu_sweep_entry();
     tagpu_formation_entry();
-    tagpu_smartsel_entry();
     return 0;
 }
 
@@ -323,10 +433,10 @@ static unsigned short __cdecl hover_handler(void)
 }
 
 /* A redirected call site: `E8 rel32` at `va`, decoded to `target` before anything is written; then
-   the rel32 is rewritten to reach `fn`, relative to the call's own end. The two sites are the
-   hover query's `E8 03 3B FF FF` at 0x499278 (to 0x48CD80) and the box release's
-   `E8 3F 2F FF FF` at 0x49944C (to 0x48C390, its only caller, input.md). Nothing else in the tree
-   writes either call (a grep of src/). */
+   the rel32 is rewritten to reach `fn`, relative to the call's own end. The sites are the
+   hover query's `E8 03 3B FF FF` at 0x499278 (to 0x48CD80), the box release's
+   `E8 3F 2F FF FF` at 0x49944C (to 0x48C390, its only caller, input.md) and the mouse ring's
+   three (THE RING'S TAGS). Nothing else in the tree writes any of them (a grep of src/). */
 static int call_matches(unsigned va, unsigned target)
 {
     const unsigned char* p = (const unsigned char*)(uintptr_t)va;
@@ -401,8 +511,17 @@ void tagpu_route_init(void)
     else if (!call_write(VA_BOX, (void*)box_handler))
         tagpu_logf("route: the box release's call could not be written; not installed");
     else s_ok |= TAGPU_ROUTE_BOX;
+    /* the three ring calls together or none: a tag is only as good as the peek that reads it */
+    if (!call_matches(VA_PUSH_CALL, VA_RING_PUSH) || !call_matches(VA_PEEK_CALL, VA_RING_PEEK) ||
+        !call_matches(VA_POP_CALL, VA_RING_POP))
+        tagpu_logf("route: the mouse ring's calls (0x4B5F51, 0x49999C, 0x4999C4) hold other bytes; "
+                   "not installed");
+    else if (!call_write(VA_PUSH_CALL, (void*)ring_push) || !call_write(VA_PEEK_CALL, (void*)ring_peek) ||
+             !call_write(VA_POP_CALL, (void*)ring_pop))
+        tagpu_logf("route: the mouse ring's calls could not be written; not installed");
+    else s_ok |= TAGPU_ROUTE_RING;
     if (s_ok == (TAGPU_ROUTE_STUB | TAGPU_ROUTE_ENTRY | TAGPU_ROUTE_CURSOR | TAGPU_ROUTE_RIGHT |
-                 TAGPU_ROUTE_HOVER | TAGPU_ROUTE_BOX))
+                 TAGPU_ROUTE_HOVER | TAGPU_ROUTE_BOX | TAGPU_ROUTE_RING))
         tagpu_logf("route: armed (stub 0x4993BF, right 0x49939B, entry 0x499200, cursor 0x499297, "
-                   "hover 0x499278, box 0x49944C)");
+                   "hover 0x499278, box 0x49944C, ring 0x4B5F51 0x49999C 0x4999C4)");
 }

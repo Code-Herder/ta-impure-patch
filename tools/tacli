@@ -2349,6 +2349,8 @@ def _token_events(tok: str) -> int:
         return 1
     if t == "dblclick":
         return 4
+    if t == "dblpress":
+        return 2
     return 2
 
 

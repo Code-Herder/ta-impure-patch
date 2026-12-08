@@ -17,7 +17,7 @@
                       keys` waits for. Tokens: a..z 0..9 space return escape
                       plus minus up down left right f1..f12 tab and the rest
                       of token_vk below, `ctrl+`/`shift+`/`alt+` prefixes, the
-                      pointer tokens, `dblclick`, `down:`/`up:`,
+                      pointer tokens, `dblclick`, `dblpress`, `down:`/`up:`,
                       `keydown:`/`keyup:`, `char:`, `wheel:` and `mouselock`.
 
      tagpu_keys.<id>.abandon
@@ -399,6 +399,16 @@ static const char* parse_token(const char* p)
         }
         PUSH(EV_MOUSE, 0, TAGPU_M_LDOWN, TAGPU_M_HERE, TAGPU_M_HERE);
         PUSH(EV_MOUSE, 0, TAGPU_M_LUP, TAGPU_M_HERE, TAGPU_M_HERE);
+        PUSH(EV_MOUSE, 0, TAGPU_M_LDBL, TAGPU_M_HERE, TAGPU_M_HERE);
+        PUSH(EV_MOUSE, 0, TAGPU_M_LUP, TAGPU_M_HERE, TAGPU_M_HERE);
+        return NULL;
+    }
+    /* `dblpress`: WM_LBUTTONDBLCLK and its release alone -- the second press of a double-click
+       whose first press went to something else before the engine's handler, which is what the
+       mouse ring's tags tell apart (tagpu_route.c, THE RING'S TAGS). Only the shield delivers a
+       message Windows would not have made. */
+    if (!lstrcmpiA(p, "dblpress")) {
+        if (!on) return BAD;
         PUSH(EV_MOUSE, 0, TAGPU_M_LDBL, TAGPU_M_HERE, TAGPU_M_HERE);
         PUSH(EV_MOUSE, 0, TAGPU_M_LUP, TAGPU_M_HERE, TAGPU_M_HERE);
         return NULL;

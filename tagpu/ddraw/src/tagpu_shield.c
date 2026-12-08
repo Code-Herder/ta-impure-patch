@@ -27,6 +27,7 @@
 #include "tagpu_board.h"
 #include "tagpu_gui.h"
 #include "tagpu_input.h"
+#include "tagpu_route.h"
 #include "tagpu_log.h"
 
 #define SHIELD_TRIGGER  "tagpu_shield.on"
@@ -425,8 +426,28 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
 /* the capture a share-tick press took, until its release or until another window takes it */
 static BOOL s_tickCapture;
 
+/* A press of any button, real or injected: the window's press stream, which the mouse ring's tags
+   pair a double-click against (tagpu_route.h, THE PRESS A RECORD IS). */
+static int is_window_press(UINT msg, WPARAM wparam)
+{
+    unsigned code;
+    switch (msg) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+        return 1;
+    case WM_TAGPU_MOUSE:
+        code = (unsigned)(wparam & TAGPU_M_CODE) & ~(unsigned)TAGPU_M_DEV;
+        return code == TAGPU_M_LDOWN || code == TAGPU_M_LDBL || code == TAGPU_M_RDOWN ||
+               code == TAGPU_M_MDOWN;
+    }
+    return 0;
+}
+
 BOOL tagpu_shield_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT* result)
 {
+    /* first, before anything below can take the press: fake_WndProc calls this for every message */
+    if (is_window_press(msg, wparam)) tagpu_route_window_press();
+
     /* Each tagged message reports its sequence number once its delivery has returned: TA's
        window procedure has pushed whatever the message pushes into the engine's rings by then,
        which is the half of consumption tagpu_input.c cannot read from the rings themselves. */

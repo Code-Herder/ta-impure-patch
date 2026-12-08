@@ -51,7 +51,6 @@
 #define SM_ON "tagpu_smartsel.on"
 
 /* the main block */
-#define M_RECORD     0x2C76     /* the six-dword mouse record the handler is called for; +0x10 its message */
 #define M_BOX_A      0x2C92     /* i32 x, altitude, z: the press's world point            */
 #define M_BOX_B      0x2C9E     /* i32 x, altitude, z: the last one before the release     */
 #define M_PRESSED    0x2CB6     /* i32: the press's time on 0x4B6340's clock (0x4994BC)   */
@@ -335,29 +334,21 @@ int tagpu_smartsel_box(const int* rec)
 
    ITS FIRST PRESS DECIDES. The 0x203's own state does not tell what the first press did: with an
    order armed the press is the click, which places the order and, without Shift, sets the mode
-   back to 1 (0x4990AE), so the 0x203 arrives in mode 1 under cursorselect like any other. Windows
-   sends a 0x203 only in place of the press that follows a press and its release, so the press
-   before it is the double-click's first. s_pressSlot is that press's verdict: the slot it was
-   over when it came in mode 1, on the world, under cursorselect -- a press that opens a box whose
-   short release is the click 0x48C7F0 -- else 0. Every left or right press and every right
-   double-click clears it at the handler's entry, before the stub can set it again, so a press the
-   stub never sees (diverted at 0x499350 or 0x49938F) leaves no verdict behind; a 0x203 uses it
-   once. */
-static unsigned s_pressSlot;
+   back to 1 (0x4990AE), so the 0x203 arrives in mode 1 under cursorselect like any other. So the
+   stub judges each left press it sees and keeps the verdict with the press's ring id
+   (tagpu_route_press_id): the slot it was over when it came in mode 1, on the world, under
+   cursorselect -- a press that opens a box whose short release is the click 0x48C7F0 -- else 0.
+   A 0x203 acts only when the ring names that very press as its first. The id is never reused, so
+   a press the stub never saw -- one the GUI pump took, one an Impure control consumed, one the full
+   ring dropped, one diverted at 0x499350 or 0x49938F -- cannot lend its verdict to another: the
+   0x203 after it names a press with no verdict, or none. The handler can see a record twice (the
+   peek path and then the pop, 0x4999CB..0x499A04); the second 0x201 judges the same press again,
+   and a 0x203 acts once, which consumes the verdict. */
+static struct { unsigned id, slot; } s_press;
 
 static int same_kind(const TagpuWorld* w, const char* u, const char* def)
 {
     return *(const uint8_t*)(u + U_OWNER) == (uint8_t)w->player && takeable(w, u) && def_of(w, u) == def;
-}
-
-void tagpu_smartsel_entry(void)
-{
-    const char* ta = *(const char* const*)TA_MAIN_PP;
-    unsigned msg;
-    if (!ta) return;
-    msg = *(const unsigned*)(ta + M_RECORD + 0x10);
-    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK)
-        s_pressSlot = 0;
 }
 
 /* The hovered slot when the record is one a click would select from: nothing armed, the pointer
@@ -426,14 +417,16 @@ static int double_click(const int* rec, unsigned pressed)
 int tagpu_smartsel_button(const int* rec, unsigned msg)
 {
     TagpuWorld w;
-    unsigned pressed;
+    unsigned first, pressed;
+    const unsigned id = (unsigned)tagpu_route_press_id(rec, &first);
     if (msg == WM_LBUTTONDOWN) {
-        if (tagpu_route_world(&w)) s_pressSlot = selecting_slot(&w);
+        s_press.id = id;
+        s_press.slot = id && tagpu_route_world(&w) ? selecting_slot(&w) : 0;
         return 0;
     }
-    if (msg != WM_LBUTTONDBLCLK) return 0;
-    pressed = s_pressSlot;
-    s_pressSlot = 0;
+    if (msg != WM_LBUTTONDBLCLK || !id || !first || first != s_press.id) return 0;
+    pressed = s_press.slot;
+    s_press.id = 0;
     return double_click(rec, pressed);
 }
 
