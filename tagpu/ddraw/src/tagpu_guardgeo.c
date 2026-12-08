@@ -181,8 +181,8 @@ static void lane_starts(LaneQ* q, const GgExits* L, int k)
     }
 }
 
-int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, int s, int open, int margin,
-            const uint8_t* fit, const int32_t* sums, const GgWork* wk, GgRect* out, int* nout, int cap)
+int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, int s, int open, int keep,
+            int margin, const uint8_t* fit, const int32_t* sums, const GgWork* wk, GgRect* out, int* nout, int cap)
 {
     static const int DX[4] = { 1, -1, 0, 0 }, DZ[4] = { 0, 0, 1, -1 };
     LaneQ q;
@@ -194,7 +194,14 @@ int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, 
         if (k != start) lane_starts(&q, L, k);
     for (head = 0; head < q.n; head++) {
         const GgRect r = square_at(wk->qx[head], wk->qz[head], s);
-        if (clear_of(&r, plant) >= open) return lane_rects(&q, head, margin, out, nout, cap);
+        if (clear_of(&r, plant) >= open) {
+            int end = head;                    /* the path's first square `keep` clear, walking back to its start */
+            for (k = head; k >= 0; k = wk->qf[k]) {
+                const GgRect c = square_at(wk->qx[k], wk->qz[k], s);
+                if (clear_of(&c, plant) >= keep) end = k;
+            }
+            return lane_rects(&q, end, margin, out, nout, cap);
+        }
         for (k = 0; k < 4; k++) lane_push(&q, wk->qx[head] + DX[k], wk->qz[head] + DZ[k], head);
     }
     return 0;
@@ -221,8 +228,9 @@ static int in_box(const GgBox* box, int x, int z, int fx, int fz)
 
 /* THE WAY OUT FOR A SEAT. A breadth-first search over the places a footprint fx x fz fits on `pass` and covers
    no `taken` cell but those of its own place (ox, oz) and those holding only a lane (GG_LANE: a builder crosses
-   a lane to leave), from that place, to one whose footprint touches the box's edge. The sums are of `taken` less the own footprint, made once a search; each place enters the queue at most
-   once (the seen bits). Box-relative throughout. */
+   a lane to leave), from that place, to one whose footprint touches the box's edge. The sums are of `taken` less
+   the own footprint and the lanes, made once a search; each place enters the queue at most once (the seen bits).
+   Box-relative throughout. */
 static int way_out_rel(const GgBox* box, int ox, int oz, int fx, int fz, const uint8_t* pass, const uint8_t* taken,
                        const GgWork* wk)
 {

@@ -60,7 +60,7 @@ static void test_lane(void)
     gg_sums(blocked, W, H, s_bsums);
     memset(s_fit, 1, sizeof s_fit);
     gg_square_fit(s_fit, W, H, 0, 0);
-    CHECK(gg_lane(&box, &plant, &L, -1, 3, 8, 1, s_fit, s_bsums, &s_wk, out, &n, 16) == 1, "open lane");
+    CHECK(gg_lane(&box, &plant, &L, -1, 3, 8, 8, 1, s_fit, s_bsums, &s_wk, out, &n, 16) == 1, "open lane");
     CHECK(n >= 1, "lane rects %d", n);
     for (i = 0; i < n; i++)
         CHECK(out[i].z0 >= 26, "lane %d runs below the plant: %d %d %d %d", i, out[i].x0, out[i].z0, out[i].x1,
@@ -69,13 +69,13 @@ static void test_lane(void)
     memset(blocked + 27 * W + 15, 1, 18);
     gg_sums(blocked, W, H, s_bsums);
     n = 0;
-    CHECK(gg_lane(&box, &plant, &L, -1, 3, 8, 1, s_fit, s_bsums, &s_wk, out, &n, 16) == 0,
+    CHECK(gg_lane(&box, &plant, &L, -1, 3, 8, 8, 1, s_fit, s_bsums, &s_wk, out, &n, 16) == 0,
           "a wall across the only exit's mouth leaves no lane");
     memset(blocked + 27 * W + 15, 0, 18);
     memset(blocked + 30 * W + 18, 1, 12);
     gg_sums(blocked, W, H, s_bsums);
     n = 0;
-    CHECK(gg_lane(&box, &plant, &L, -1, 3, 8, 1, s_fit, s_bsums, &s_wk, out, &n, 16) == 1, "a wall further out");
+    CHECK(gg_lane(&box, &plant, &L, -1, 3, 8, 8, 1, s_fit, s_bsums, &s_wk, out, &n, 16) == 1, "a wall further out");
 }
 
 static int in_band(int x, int z, int gx, int gz, int r2min, int r2max)
@@ -98,7 +98,7 @@ static void test_seats(void)
     for (i = 21; i <= 26; i++) memset(blocked + i * W + 21, 1, 6);
     gg_sums(blocked, W, H, s_bsums);
     memset(s_fit, 1, sizeof s_fit);
-    CHECK(gg_lane(&box, &plant, &L, -1, 3, 12, 1, s_fit, s_bsums, &s_wk, lane, &nl, 16) == 1, "lane");
+    CHECK(gg_lane(&box, &plant, &L, -1, 3, 12, 12, 1, s_fit, s_bsums, &s_wk, lane, &nl, 16) == 1, "lane");
     memset(s_pass, 1, sizeof s_pass);
     memcpy(s_taken, blocked, sizeof s_taken);
     for (k = 0; k < nl; k++)
@@ -154,11 +154,37 @@ static void test_lane_crossing(void)
     CHECK(!gg_way_out(&box, 4, 4, 2, 2, s_pass, s_taken, &s_wk), "a wall where the lane was is crossed");
 }
 
+/* one route whatever the kept length: a shorter `keep` is the start of a longer one's lane */
+static void test_lane_keep(void)
+{
+    GgBox box;
+    GgRect plant, a[16], b[16];
+    GgExits L;
+    uint8_t blocked[W * H];
+    int na = 0, nb = 0, i, k, x, z;
+    plant_box(&box, &plant, &L);
+    memset(blocked, 0, sizeof blocked);
+    for (i = 21; i <= 26; i++) memset(blocked + i * W + 21, 1, 6);
+    for (i = 10; i <= 30; i++) blocked[i * W + 33] = 1;                  /* a wall the route bends round */
+    gg_sums(blocked, W, H, s_bsums);
+    memset(s_fit, 1, sizeof s_fit);
+    CHECK(gg_lane(&box, &plant, &L, -1, 3, 14, 4, 1, s_fit, s_bsums, &s_wk, a, &na, 16) == 1, "short lane");
+    CHECK(gg_lane(&box, &plant, &L, -1, 3, 14, 10, 1, s_fit, s_bsums, &s_wk, b, &nb, 16) == 1, "long lane");
+    for (k = 0; k < na; k++)
+        for (z = a[k].z0; z <= a[k].z1; z++)
+            for (x = a[k].x0; x <= a[k].x1; x++) {
+                int in = 0, j;
+                for (j = 0; j < nb && !in; j++) in = x >= b[j].x0 && x <= b[j].x1 && z >= b[j].z0 && z <= b[j].z1;
+                CHECK(in, "cell %d,%d of the short lane is off the long one", x, z);
+            }
+}
+
 int main(void)
 {
     test_exits();
     test_band();
     test_lane();
+    test_lane_keep();
     test_seats();
     test_lane_crossing();
     test_wait();

@@ -34,15 +34,18 @@ void gg_square_fit(uint8_t* m, int bw, int bh, int ex, int ez);
 /* THE LANE of one ground class: a breadth-first search, four-connected, over the places where the class's
    largest product, an s x s square, fits -- `fit`, the class's map after gg_square_fit(s - cfx, s - cfz) --
    covers no blocked cell (`sums`) and does not overlap the plant, from every place just beyond an exit's run, to
-   the first place whose square stands `open` cells clear of the plant. The path's squares, each grown by
+   the first place whose square stands `open` cells clear of the plant. The path is kept from its start to its
+   first square `keep` cells clear (keep <= open), so lanes searched with one `open` over the same ground follow
+   one route whatever their `keep`, and a longer `keep` only adds squares past a shorter one's end. Its squares,
+   each grown by
    `margin` cells and clipped to the box, are added to `out` as rectangles, a square joining the rectangle before
    it while their union has at most twice the cells its squares cover (impai_build.c, way_rects). `start` is the
    exit to try first (its index in L), -1 none: starts are queued in that exit's order first, so of two equally
    short paths the preferred exit's is found. Work: `seen` w h bits / 8 + 1 bytes, `qx`, `qz`, `qf` w h entries
    each, `sums` (w + 1) (h + 1). 1 with the lane added; 0 no path, or `out` full (cap rectangles). */
 typedef struct GgWork { uint8_t* seen; int16_t* qx; int16_t* qz; int32_t* qf; int32_t* sums; } GgWork;
-int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, int s, int open, int margin,
-            const uint8_t* fit, const int32_t* sums, const GgWork* wk, GgRect* out, int* nout, int cap);
+int gg_lane(const GgBox* box, const GgRect* plant, const GgExits* L, int start, int s, int open, int keep,
+            int margin, const uint8_t* fit, const int32_t* sums, const GgWork* wk, GgRect* out, int* nout, int cap);
 
 /* the rectangle r overlaps the footprint fx x fz at place (x, z) */
 int gg_overlaps(const GgRect* r, int x, int z, int fx, int fz);
@@ -69,8 +72,7 @@ int  gg_goal_place(int32_t c, int bf);
    - |(x, z) - (gx, gz)|^2 lies in [r2min, r2max];
    - and a way leads out of the box for it and for every builder already seated: from its place, over places
      its own footprint fits on `pass` and covers no `taken` cell but its own seat's and GG_LANE's, four-connected,
-     to a place
-     whose footprint touches the box's edge (THE WAY OUT FOR A SEAT, tagpu_guardgeo.c).
+     to a place whose footprint touches the box's edge (THE WAY OUT FOR A SEAT, tagpu_guardgeo.c).
    The places are ranked by r2max - |(x, z) - (gx, gz)|^2, the band's outer edge first, then z, then x, and the
    first that is a seat is taken. `seated` lists the builders already seated: their places, footprints and
    class maps (`spass[k]`). At most `budget` candidates are tested for the way out; 1 with (*sx, *sz), 0 none
