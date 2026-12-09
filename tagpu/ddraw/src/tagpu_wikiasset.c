@@ -5418,9 +5418,12 @@ static void tech_weapon_figures(const TAGPU_GUIFILE* g, int sec, int dmg, WIKITE
     size_t nn;
     int k;
 #define NUM(key) fbi_strtod(tagpu_guifile_get(g, sec, key))
-    py_strip(&label, &nn);
-    if (label) snprintf(x->name, sizeof x->name, "%.*s", (int)nn, label);
-    else scopy(x->name, tagpu_guifile_name(g, sec), sizeof x->name);
+    /* gfx.py: the name= key when the section has one, else the section's own name; py_strip makes
+       a missing key "", so the test comes first */
+    if (label) {
+        py_strip(&label, &nn);
+        snprintf(x->name, sizeof x->name, "%.*s", (int)nn, label);
+    } else scopy(x->name, tagpu_guifile_name(g, sec), sizeof x->name);
     tagpu_guifile_num(tagpu_guifile_get(g, sec, "range"), &n, NULL);
     x->range = sat32(n);
     tagpu_guifile_num(dmg >= 0 ? tagpu_guifile_get(g, dmg, "default") : NULL, &n, NULL);

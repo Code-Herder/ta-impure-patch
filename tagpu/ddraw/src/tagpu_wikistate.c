@@ -419,12 +419,31 @@ static double tech_measure(void* ctx, int role, double size, const char* s)
                                s, strlen(s));
 }
 
-/* the side's pictures into the sheet, from row 0 */
+/* tallest first, then widest, then by index: an insertion sort of idx[a .. b) over a side's few hundred */
+static void tech_sheet_sort(const WIKITECH* t, int* idx, int a, int b)
+{
+    int i, j;
+    for (i = a + 1; i < b; i++) {
+        const int v = idx[i];
+        const WIKITECHPIC* p = &t->pic[v];
+        for (j = i; j > a; j--) {
+            const WIKITECHPIC* q = &t->pic[idx[j - 1]];
+            if (q->h > p->h || (q->h == p->h && (q->w > p->w || (q->w == p->w && idx[j - 1] < v)))) break;
+            idx[j] = idx[j - 1];
+        }
+        idx[j] = v;
+    }
+}
+
+/* The side's pictures into the sheet, from row 0, then in the rows left the pictures of the other
+   units its weapons' damage lists name (the Weapons section's chips of another side): the sheet
+   too full for them all leaves out the others', never the side's own. */
 static void tech_sheet(const WIKITECHTREE* T)
 {
     const WIKITECH* t = T->t;
     int* idx;
-    int n = 0, i, j, x = 0, y = 0, shelf = 0;
+    unsigned char* in;
+    int n = 0, nown, i, j, x = 0, y = 0, shelf = 0;
     if (!s_tsheet && !(s_tsheet = (unsigned char*)calloc((size_t)HUD_TECH_W * HUD_TECH_H, 4))) goto nomem;
     if (s_tnuv < t->npic) {
         float* v = (float*)realloc(s_tuv, (size_t)t->npic * 4 * sizeof *v);
@@ -435,24 +454,40 @@ static void tech_sheet(const WIKITECHTREE* T)
     if (s_tuv) memset(s_tuv, 0, (size_t)s_tnuv * 4 * sizeof *s_tuv);
     memset(s_tsheet, 0, (size_t)s_trows * HUD_TECH_W * 4);
     s_trows = 0;
-    if (!(idx = (int*)malloc((size_t)(T->n + 1) * sizeof *idx))) goto nomem;
+    /* each picture once (`in`), so `idx` holds at most npic */
+    idx = (int*)malloc((size_t)(t->npic + 1) * sizeof *idx);
+    in = (unsigned char*)calloc((size_t)t->npic + 1, 1);
+    if (!idx || !in) { free(idx); free(in); goto nomem; }
     for (i = 0; i < T->n; i++) {
         const int p = t->unit[T->unit[i]].pic;
-        if (p < 0 || p >= t->npic) continue;
-        for (j = 0; j < n && idx[j] != p; j++) {}
-        if (j == n) idx[n++] = p;
+        if (p < 0 || p >= t->npic || in[p]) continue;
+        in[p] = 1;
+        idx[n++] = p;
     }
-    /* tallest first, then widest, then by index: an insertion sort over a side's few hundred */
-    for (i = 1; i < n; i++) {
-        const int v = idx[i];
-        const WIKITECHPIC* a = &t->pic[v];
-        for (j = i; j > 0; j--) {
-            const WIKITECHPIC* b = &t->pic[idx[j - 1]];
-            if (b->h > a->h || (b->h == a->h && (b->w > a->w || (b->w == a->w && idx[j - 1] < v)))) break;
-            idx[j] = idx[j - 1];
+    nown = n;
+    /* every index is the block's and bounded before it is used: a weapon against nweap, its list
+       against nvs, a unit against nunit (tagpu_wikiasset.h) */
+    for (i = 0; i < T->n; i++) {
+        const WIKITECHUNIT* u = &t->unit[T->unit[i]];
+        for (j = 0; j < u->nweapon && j < WIKITECH_WEAPONS; j++) {
+            const int wi = u->weapon[j].weap;
+            const WIKITECHWEAP* w;
+            uint32_t q;
+            if (wi < 0 || wi >= t->nweap) continue;
+            w = &t->weap[wi];
+            if (w->vs > t->nvs || w->nvs > t->nvs - w->vs) continue;
+            for (q = 0; q < w->nvs; q++) {
+                const uint16_t ui = t->vs[w->vs + q].unit;
+                const int p = ui < t->nunit ? t->unit[ui].pic : -1;
+                if (p < 0 || p >= t->npic || in[p]) continue;
+                in[p] = 1;
+                idx[n++] = p;
+            }
         }
-        idx[j] = v;
     }
+    free(in);
+    tech_sheet_sort(t, idx, 0, nown);
+    tech_sheet_sort(t, idx, nown, n);
     for (i = 0; i < n; i++) {
         const WIKITECHPIC* P = &t->pic[idx[i]];
         const int w = P->w, h = P->h;
@@ -462,8 +497,8 @@ static void tech_sheet(const WIKITECHTREE* T)
         if (y + h + 2 > HUD_TECH_H) {
             if (!s_tsaidFit) {
                 s_tsaidFit = 1;
-                tagpu_logf("wiki: the tech tree's pictures do not all fit its sheet - %d are drawn as their black square "
-                           "(said once)", n - i);
+                tagpu_logf("wiki: the tech tree's pictures do not all fit its sheet - %d are drawn as their black square, "
+                           "%d of them the side's own (said once)", n - i, i < nown ? nown - i : 0);
             }
             break;
         }

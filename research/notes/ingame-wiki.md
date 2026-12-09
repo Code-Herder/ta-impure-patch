@@ -2552,15 +2552,20 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   opens its group only where the panel's clip shows it (`fade_begin`), and the elements of one row
   that do not overlap -- the flags, a list's names, a row's chips of another side -- share one.
 - **The pictures** are a sheet of their own (`HUD_TEX_TECH`, 2048 × 2048 RGBA8): the side's
-  pictures through the tree's palette, its colour key transparent, shelf-packed tallest first with
+  pictures, then those of the other sides' units its weapons' damage lists name (the Weapons
+  section's faded chips), each set through the tree's palette, its colour key transparent,
+  shelf-packed tallest first, the side's own packed before the others' so a sheet too full for
+  them all leaves out only the others', with
   their edge texels repeated one texel out, so a filtered draw clamps at a picture's edge as
   `drawImage` does. `HOP_PIC` draws one nearest, or filtered (the glyphs' sampler, no mips) when it
   is drawn smaller than itself. The sheet is larger than a frame slot's staging (2 MB), so
   `tagpu_vk_hud.c` sends a new one in bands of whole rows, as many as the staging holds, and hides
   its pictures until the last band is on the device. MEASURED 2026-11-17 over the six setups'
   trees: Escalation's sides use 916 of the 2048 rows (274 and 271 pictures, four bands), Total
-  Mayhem's 656 and 592, TA Twilight's 560, stock's and ProTA's 362, TA Zero's 230; no picture
-  left off.
+  Mayhem's 656 and 592, TA Twilight's 560, stock's and ProTA's 362, TA Zero's 230. With the
+  other sides' units the damage lists name, packed the same way from the packs' picture sizes
+  (2026-12-09): Escalation 1436 and 1830 (CORE's 271 own and 253 others), Total Mayhem 1182 and
+  1118, TA Twilight 1054, ProTA 692, stock 658 and 526, TA Zero 526; no picture left off.
 - **The checks.** `tools/wiki/techcheck.mjs` pairs the drawing and the hit test with
   `techtree.js` call for op over every setup's pack (four cameras and selections a side, every
   card's centre, corner and first icon), measured in the game's faces; `assetcheck.py --side`
