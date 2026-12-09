@@ -69,7 +69,9 @@
    written). Copied on the game thread (tagpu_replays_asset_names). The sidebar's are `gui` to
    `guipal`; `palette` is the palette files' base name and `guipal` the GUI palette's. The
    resource bars' are `fonts` and `fnt_ext`, the folder and extension a side's font is read with,
-   and `logos_seq`, the badge's sequence in <textures>\<logos>.GAF. */
+   and `logos_seq`, the badge's sequence in <textures>\<logos>.GAF. `weapons` is the weapon
+   files' folder (Escalation's exe `weaponE`, TA Zero's `ZWeapon`; Mayhem's loader `WeaponM`,
+   ProTA's `weaponP`). */
 typedef struct WIKI3DNAMES {
     char language[64];
     char units[WIKI3D_NAMEMAX], textures[WIKI3D_NAMEMAX], logos[WIKI3D_NAMEMAX],
@@ -79,6 +81,7 @@ typedef struct WIKI3DNAMES {
          download[WIKI3D_NAMEMAX], commongui[WIKI3D_NAMEMAX], palettes[WIKI3D_NAMEMAX],
          palette[WIKI3D_NAMEMAX], guipal[WIKI3D_NAMEMAX];
     char fonts[WIKI3D_NAMEMAX], fnt_ext[WIKI3D_NAMEMAX], logos_seq[WIKI3D_NAMEMAX];
+    char weapons[WIKI3D_NAMEMAX];
 } WIKI3DNAMES;
 
 /* What the load reads, all by value except `data`, which is immutable and never freed. */
@@ -493,7 +496,8 @@ typedef struct WIKISIDE {
    ONE BLOCK, IMMUTABLE ONCE PUBLISHED AND NEVER FREED (the native test frees it). Every index in it
    is one the load made and is bounded by the count beside it: a side's `first` + `norder` is within
    `norder` of the block, an order entry's `mfirst` + `mcount` within `nmenu`, every unit index
-   below `nunit`, every picture's `off` + w * h within `npx`. */
+   below `nunit`, every picture's `off` + w * h within `npx`, every slot's `weap` -1 or below
+   `nweap`, every weapon's `vs` + `nvs` within `nvs` of the block. */
 #define WIKITECH_NAME    32             /* a UnitName or a weapon's id, as the def's 0x20 bytes     */
 #define WIKITECH_TITLE   32             /* a display name's code-page bytes: def+0x00's 0x20        */
 #define WIKITECH_DESC    256            /* a description's code-page bytes and the terminator       */
@@ -502,12 +506,41 @@ typedef struct WIKISIDE {
 #define WIKITECH_SIDES   WIKI_SIDE_SIDES
 #define WIKITECH_UNITS   4096           /* units walked over every side: the order's uint16 index   */
 #define WIKITECH_PIC     256            /* a picture's side at most                                */
+#define WIKITECH_CATS    128            /* a category list's bytes and the terminator               */
+
+/* A WEAPON's section of <weapons>\*.tdf as the unit panel's cards read it (weapons.js `read`; gfx.py
+   `tech_weapons` holds every key, these are the ones the cards show). A number is gfx.py's `strtod`
+   of the key's value (weapons.js `num`), 0 for a missing key; `damage` and `range` are atoi's. Each
+   WTW_ bit is its key's number other than 0; the WTW_HAS_ bits say the key is given at all. */
+enum {
+    WTW_INTERCEPTOR = 1u << 0, WTW_PARALYZER = 1u << 1, WTW_COMMANDFIRE = 1u << 2, WTW_STOCKPILE = 1u << 3,
+    WTW_TOAIR = 1u << 4, WTW_WATER = 1u << 5, WTW_DROPPED = 1u << 6, WTW_VLAUNCH = 1u << 7,
+    WTW_BEAM = 1u << 8, WTW_BALLISTIC = 1u << 9, WTW_SELFPROP = 1u << 10, WTW_GUIDANCE = 1u << 11,
+    WTW_TRACKS = 1u << 12, WTW_NOEXPLODE = 1u << 13, WTW_UNITSONLY = 1u << 14, WTW_BURNBLOW = 1u << 15,
+    WTW_TARGETABLE = 1u << 16, WTW_TURRET = 1u << 17,
+    WTW_HAS_EDGE = 1u << 24, WTW_HAS_TOLERANCE = 1u << 25, WTW_HAS_ACCURACY = 1u << 26, WTW_HAS_SPRAY = 1u << 27
+};
+#define WIKITECH_TRAITS 17              /* WTW_INTERCEPTOR .. WTW_TARGETABLE: weapons.js TRAITS' keys, in order */
 
 typedef struct {
-    char    id[WIKITECH_NAME];          /* the FBI's WeaponN, trimmed                               */
-    char    name[WIKITECH_WNAME];       /* the section's name=, else its own name                   */
-    int32_t range, damage;              /* atoi of range= and [DAMAGE] default=                     */
-    uint8_t known;                      /* a weapons\*.tdf section has the id                      */
+    char     name[WIKITECH_WNAME];      /* the section's name=, else its own name                   */
+    int32_t  range, damage;             /* atoi of range= and [DAMAGE] default=                     */
+    uint32_t flags;                     /* WTW_*                                                    */
+    double   burst, burstrate, reload, aoe, edge, velocity, turnrate, flight;
+    double   eshot, mshot, metal, energy;          /* energypershot, metalpershot; stockpile's metal, energy */
+    double   tolerance, accuracy, spray, coverage, fire;
+    uint32_t vs, nvs;                   /* its damage against particular units: vs[vs .. vs + nvs)  */
+} WIKITECHWEAP;
+
+/* one entry of a weapon's [DAMAGE] section other than `default`: a walked unit and the damage dealt
+   to it. A weapon's entries are those whose damage is not its default's, most damage first, entries
+   of one damage in the section's order (weapons.js `read` `vs`, less the units no side walks). */
+typedef struct { uint16_t unit; int32_t damage; } WIKITECHVS;
+
+typedef struct {
+    char    id[WIKITECH_NAME];          /* the FBI's key, trimmed; empty: none                      */
+    int8_t  slot;                       /* 0..2 Weapon1..3, -1 a death explosion                    */
+    int32_t weap;                       /* its section, an index of `weap`; -1 none has the id      */
 } WIKITECHWEAPON;
 
 typedef struct {
@@ -523,7 +556,12 @@ typedef struct {
     double        energymake;           /* EnergyMake less EnergyUse                               */
     double        metalmake, extracts, mstore, estore;
     int32_t       nweapon;
-    WIKITECHWEAPON weapon[WIKITECH_WEAPONS];
+    WIKITECHWEAPON weapon[WIKITECH_WEAPONS];           /* Weapon1..3 given, in slot order           */
+    WIKITECHWEAPON death[2];            /* ExplodeAs, SelfDestructAs                                */
+    char          badtarget[4][WIKITECH_CATS];         /* BadTargetCategory, WPri_, WSec_, WTer_ ...  */
+    double        armour;               /* DamageModifier, gfx.py `strtod`                          */
+    int8_t        aims;                 /* bit i: its script names Aim{Primary,Secondary,Tertiary}
+                                           (gfx.py AIM_SCRIPTS); -1 it has no script the engine reads */
     int32_t       pic;                  /* its picture, an index of `pic`; -1 none                  */
 } WIKITECHUNIT;
 
@@ -551,6 +589,10 @@ typedef struct WIKITECH {
     const uint16_t*     menu;           /* the menus' unit indices, in (page, gadget) order         */
     int32_t             nunit;
     const WIKITECHUNIT* unit;
+    int32_t             nweap;
+    const WIKITECHWEAP* weap;           /* every weapon a unit's slot or death names               */
+    uint32_t            nvs;
+    const WIKITECHVS*   vs;
     int32_t             npic;
     const WIKITECHPIC*  pic;
     uint32_t            npx;

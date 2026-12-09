@@ -934,6 +934,34 @@ def native_side(doc):
             "bar": art["bar"], "logos": art["logos"], "gui": art["gui"]}
 
 
+# weapons.js TRAITS' keys in its order, then the turret (tagpu_wikiasset.h WTW_)
+WTW_KEYS = ("interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+            "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow",
+            "targetable", "turret")
+
+
+def tech_weapon_ref(w, slot, units):
+    """A slot's or a death's weapon of gfx.py's pack in `wikiassettest tech`'s shape: weapons.js `read`'s inputs from
+    its tdf keys (each number gfx.py's strtod, which is weapons.js `num`), its damage list as `read` sorts it, the
+    units the pack lacks left out"""
+    import gfx as gfxpy  # noqa: E402  (beside this file)
+    out = {"id": w["id"], "slot": slot, "name": w["name"]}
+    if "tdf" not in w:
+        return out
+    t, num = w["tdf"], lambda k: gfxpy.strtod(w["tdf"].get(k))
+    out.update({"range": w["range"], "damage": w["damage"], "flags": [k for k in WTW_KEYS if num(k) != 0],
+                **{f: num(k) for f, k in (("burst", "burst"), ("burstrate", "burstrate"), ("reload", "reloadtime"),
+                                          ("aoe", "areaofeffect"), ("velocity", "weaponvelocity"),
+                                          ("turnrate", "turnrate"), ("flight", "flighttime"), ("eshot", "energypershot"),
+                                          ("mshot", "metalpershot"), ("metal", "metal"), ("energy", "energy"),
+                                          ("coverage", "coverage"), ("fire", "firestarter"))},
+                **{f: num(k) if k in t else None for f, k in (("edge", "edgeeffectiveness"), ("tolerance", "tolerance"),
+                                                             ("accuracy", "accuracy"), ("spray", "sprayangle"))},
+                "vs": sorted(([k, d] for k, d in w["vs"].items() if d != w["damage"] and k in units),
+                             key=lambda e: -e[1])})
+    return out
+
+
 def tech_ref(tech_dir):
     """gfx.py `tech_pack`'s tree.json and pictures in `wikiassettest tech`'s shape: the title by display_name's rule
     left as the file's text, every flag an integer, the category's first LEVELn as `level`, a picture's palette
@@ -957,7 +985,10 @@ def tech_ref(tech_dir):
                                                                      "workertime", "energymake", "metalmake",
                                                                      "extracts")},
                     "storage": [float(x) for x in u["storage"]],
-                    "weapons": [{k2: w[k2] for k2 in ("id", "name", "range", "damage") if k2 in w} for w in u["weapons"]],
+                    "weapons": [tech_weapon_ref(w, w["slot"], doc["units"]) for w in u["weapons"]],
+                    "death": {d: tech_weapon_ref(w, -1, doc["units"]) for d, w in u["death"].items()},
+                    "badtarget": u["badtarget"], "armour": u["armour"],
+                    "aims": [int(a) for a in u["aims"]] if u["aims"] is not None else None,
                     "pic": pic}
     return {"sides": [{k: sd[k] for k in ("name", "prefix", "commander", "order", "menus")} for sd in doc["sides"]],
             "units": units}

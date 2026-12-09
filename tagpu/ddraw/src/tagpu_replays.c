@@ -1832,6 +1832,10 @@ int tagpu_replays_archive_count(void)
    (both pushed at 0x431BCF..0x431BF1 for 0x4290F0, the side's font then read by 0x4BBE50), and
    the badge's sequence 32xlogos 0x504728 (pushed at 0x4318EF for 0x4B8D40, called at 0x431906
    over the logos.GAF 0x4318C0 opened).
+   The weapon files' folder, DISASSEMBLED: Weapons 0x50392C, each listed file's open in the two
+   weapon loads (0x42A98B, 0x42E39B; engine/process.md). Its listing pattern 0x503934 is a
+   separate string; every setup that renames the folder renames both alike (MEASURED 2026-12-08,
+   tools/wiki/sidepacks.py RECORDS and the setups' executables).
    BOUND: each string within its buffer; one that is not terminated there is given as "", which
    resolves nothing. */
 #define VA_LANGUAGE   0x0051FB50u
@@ -1865,6 +1869,7 @@ void tagpu_replays_asset_names(struct WIKI3DNAMES* n)
     engine_name(n->fonts, sizeof n->fonts, 0x0050338Cu);
     engine_name(n->fnt_ext, sizeof n->fnt_ext, 0x00503394u);
     engine_name(n->logos_seq, sizeof n->logos_seq, 0x00504728u);
+    engine_name(n->weapons, sizeof n->weapons, 0x0050392Cu);
 }
 
 /* The main menu's version text as RT_GAME_VERSION takes it: printable, 1 to 7 characters, else

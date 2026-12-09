@@ -1795,7 +1795,7 @@ static void death_load(LOADER* L, SNDLOAD* S, WIKI3DUNIT* unit, const UNITREC* r
         LOG("wiki3d: no death sound - out of memory");
         return;
     }
-    tagpu_vfs_enum(L->vfs, "weapons", "*.tdf", 0, weapon_each, &w);
+    tagpu_vfs_enum(L->vfs, L->in->names.weapons, "*.tdf", 0, weapon_each, &w);
     for (i = 0; i < nunit; i++) {
         const WEAPONSLOT* s;
         if (!unit[i].ok) continue;
@@ -2062,12 +2062,19 @@ typedef struct {
     int       ntitle;
     /* THE TECH TREE'S KEYS (gfx.py `tech_fbi`), each trimmed: Description's code-page bytes (cut
        at WIKITECH_DESC - 1, `desc_cut` set), MaxDamage, the category's first LEVELn (-1 none),
-       init_cloaked, stealth and hidedamage `and 1`, and Weapon1..3's names (empty: none) */
+       init_cloaked, stealth and hidedamage `and 1`, Weapon1..3's names (empty: none); the weapon
+       cards' keys: ExplodeAs and SelfDestructAs (empty: none), BadTargetCategory and
+       WPri_/WSec_/WTer_BadTargetCategory (each cut at WIKITECH_CATS - 1, `cats_cut` set), and
+       DamageModifier by fbi_strtod */
     unsigned char desc[WIKITECH_DESC];
     int       ndesc, desc_cut;
     long long maxdamage;
     int       level, cloaked, stealth, hidedamage;
     char      weapon[WIKITECH_WEAPONS][WIKITECH_NAME];
+    char      death[2][WIKITECH_NAME];
+    char      badtarget[4][WIKITECH_CATS];
+    int       cats_cut;
+    double    armour;
 } SUNIT;
 typedef struct { char unitmenu[SNAME], unitname[SNAME]; uint32_t menu; long long button; int file; } SENTRY;
 /* a [SIDEn] of sidedata: the layout's names, and the resource bar's raw values (read with the
@@ -2698,6 +2705,9 @@ static int category_level(const char* v)
 static void tech_keys(const TAGPU_GUIFILE* g, int sec, SUNIT* u)
 {
     static const char* const WKEY[WIKITECH_WEAPONS] = { "weapon1", "weapon2", "weapon3" };
+    static const char* const DKEY[2] = { "explodeas", "selfdestructas" };
+    static const char* const BKEY[4] = { "badtargetcategory", "wpri_badtargetcategory", "wsec_badtargetcategory",
+                                         "wter_badtargetcategory" };
     const char* t = tagpu_guifile_get(g, sec, "description");
     uint32_t bits;
     size_t nn;
@@ -2719,6 +2729,19 @@ static void tech_keys(const TAGPU_GUIFILE* g, int sec, SUNIT* u)
         py_strip(&t, &nn);
         snprintf(u->weapon[k], WIKITECH_NAME, "%.*s", (int)(nn < WIKITECH_NAME ? nn : WIKITECH_NAME - 1), t);
     }
+    for (k = 0; k < 2; k++) {
+        t = tagpu_guifile_get(g, sec, DKEY[k]);
+        py_strip(&t, &nn);
+        snprintf(u->death[k], WIKITECH_NAME, "%.*s", (int)(nn < WIKITECH_NAME ? nn : WIKITECH_NAME - 1), t);
+    }
+    u->cats_cut = 0;
+    for (k = 0; k < 4; k++) {
+        t = tagpu_guifile_get(g, sec, BKEY[k]);
+        py_strip(&t, &nn);
+        if (nn > WIKITECH_CATS - 1) { u->cats_cut = 1; nn = WIKITECH_CATS - 1; }
+        snprintf(u->badtarget[k], WIKITECH_CATS, "%.*s", (int)nn, t);
+    }
+    u->armour = fbi_strtod(tagpu_guifile_get(g, sec, "damagemodifier"));
 }
 
 /* a TDF number stored in a 16-bit field and read back signed: atoi's low 16 bits, sign-extended
@@ -5373,18 +5396,62 @@ done:
 
 /* ---- THE TECH TREE'S LOAD (tagpu_wikiasset.h, THE TECH TREE'S DATA; gfx.py `tech_pack`) ---- */
 
-/* a weapons\*.tdf section, by its name lowered */
-typedef struct { char key[WIKITECH_NAME], name[WIKITECH_WNAME]; int32_t range, damage; int order; } TWEAPON;
-typedef struct { SIDE* S; TWEAPON* w; int n, cap; } TWEAPONS;
+/* a weapons\*.tdf section, by its name lowered: the cards' figures (`fig`, its `vs` unset), and its
+   [DAMAGE] entries other than `default` at vs[vs .. vs + nvs), each name lowered */
+typedef struct { char key[WIKITECH_NAME]; WIKITECHWEAP fig; int order, vs, nvs; } TWEAPON;
+typedef struct { char key[WIKITECH_NAME]; int32_t damage; } TVS;
+typedef struct { SIDE* S; TWEAPON* w; int n, cap; TVS* vs; int nvs, cvs; } TWEAPONS;
 
 static int32_t sat32(long long v) { return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v; }
 
-/* gfx.py `tech_weapons`: every top-level section of every `weapons\*.tdf`, the first listed winning
-   a name; `damage` its first [DAMAGE] sub-section's `default`. The folder is the literal
-   `weapons`, as the 3D load's weapon_each reads it: the executable's own name, `Weapons` at
-   0x50392C with its pattern `Weapons\*.tdf` at 0x503934 (writable .data, pushed by the weapon load
-   at 0x42A8EC and 0x42E350, engine/process.md), is not read, so a mod that renames it is not
-   followed. A name of WIKITECH_NAME bytes or more is one no FBI's weapon id can match. */
+/* weapons.js TRAITS' keys in its order, then the turret, each the WTW_ bit of its index */
+static const char* const WTW_KEY[WIKITECH_TRAITS + 1] = {
+    "interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+    "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow", "targetable",
+    "turret" };
+
+/* weapons.js `read`'s inputs of section `sec`, its [DAMAGE] sub-section `dmg` (-1 none) */
+static void tech_weapon_figures(const TAGPU_GUIFILE* g, int sec, int dmg, WIKITECHWEAP* x)
+{
+    const char *label = tagpu_guifile_get(g, sec, "name"), *v;
+    long long n;
+    size_t nn;
+    int k;
+#define NUM(key) fbi_strtod(tagpu_guifile_get(g, sec, key))
+    py_strip(&label, &nn);
+    if (label) snprintf(x->name, sizeof x->name, "%.*s", (int)nn, label);
+    else scopy(x->name, tagpu_guifile_name(g, sec), sizeof x->name);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "range"), &n, NULL);
+    x->range = sat32(n);
+    tagpu_guifile_num(dmg >= 0 ? tagpu_guifile_get(g, dmg, "default") : NULL, &n, NULL);
+    x->damage = sat32(n);
+    for (k = 0; k <= WIKITECH_TRAITS; k++)
+        if (NUM(WTW_KEY[k]) != 0) x->flags |= 1u << k;
+    if ((v = tagpu_guifile_get(g, sec, "edgeeffectiveness")) != NULL) { x->flags |= WTW_HAS_EDGE; x->edge = fbi_strtod(v); }
+    if ((v = tagpu_guifile_get(g, sec, "tolerance")) != NULL) { x->flags |= WTW_HAS_TOLERANCE; x->tolerance = fbi_strtod(v); }
+    if ((v = tagpu_guifile_get(g, sec, "accuracy")) != NULL) { x->flags |= WTW_HAS_ACCURACY; x->accuracy = fbi_strtod(v); }
+    if ((v = tagpu_guifile_get(g, sec, "sprayangle")) != NULL) { x->flags |= WTW_HAS_SPRAY; x->spray = fbi_strtod(v); }
+    x->burst = NUM("burst");
+    x->burstrate = NUM("burstrate");
+    x->reload = NUM("reloadtime");
+    x->aoe = NUM("areaofeffect");
+    x->velocity = NUM("weaponvelocity");
+    x->turnrate = NUM("turnrate");
+    x->flight = NUM("flighttime");
+    x->eshot = NUM("energypershot");
+    x->mshot = NUM("metalpershot");
+    x->metal = NUM("metal");
+    x->energy = NUM("energy");
+    x->coverage = NUM("coverage");
+    x->fire = NUM("firestarter");
+#undef NUM
+}
+
+/* gfx.py `tech_weapons`: every top-level section of every `<weapons>\*.tdf`, the first listed
+   winning a name; `damage` its first [DAMAGE] sub-section's `default`, the sub-section's other keys
+   the damage dealt to the unit each names. The folder is the running process's name for it (the
+   load's `names.weapons`, 0x50392C: tagpu_replays_asset_names), so a mod that renames it is
+   followed. A name of WIKITECH_NAME bytes or more is one no FBI's weapon id, nor a unit, can match. */
 static int tech_weapon_each(void* ctx, const TAGPU_VFILE* f)
 {
     TWEAPONS* W = (TWEAPONS*)ctx;
@@ -5400,18 +5467,27 @@ static int tech_weapon_each(void* ctx, const TAGPU_VFILE* f)
     n = tagpu_guifile_count(g, 0);
     for (i = 0; i < n && !S->failed; i++) {
         const int sec = tagpu_guifile_child(g, 0, i), dmg = tagpu_guifile_find(g, sec, "DAMAGE");
-        const char *nm = tagpu_guifile_name(g, sec), *label = tagpu_guifile_get(g, sec, "name");
+        const char *nm = tagpu_guifile_name(g, sec), *dk;
         long long v;
         TWEAPON* x;
+        int q;
         if (sec < 0 || !nm[0] || strlen(nm) >= WIKITECH_NAME) continue;
         if (!side_grow(S, (void**)&W->w, &W->cap, W->n + 1, sizeof *W->w)) break;
         x = &W->w[W->n];
+        memset(x, 0, sizeof *x);
         lowcpy(x->key, nm, sizeof x->key);
-        scopy(x->name, label ? label : nm, sizeof x->name);
-        tagpu_guifile_num(tagpu_guifile_get(g, sec, "range"), &v, NULL);
-        x->range = sat32(v);
-        tagpu_guifile_num(dmg >= 0 ? tagpu_guifile_get(g, dmg, "default") : NULL, &v, NULL);
-        x->damage = sat32(v);
+        tech_weapon_figures(g, sec, dmg, &x->fig);
+        x->vs = W->nvs;
+        for (q = 0; dmg >= 0 && (dk = tagpu_guifile_key(g, dmg, q)) != NULL && !S->failed; q++) {
+            TVS* e;
+            if (!tagpu_hpi_stricmp(dk, "default", (size_t)-1) || strlen(dk) >= WIKITECH_NAME) continue;
+            if (!side_grow(S, (void**)&W->vs, &W->cvs, W->nvs + 1, sizeof *W->vs)) break;
+            e = &W->vs[W->nvs++];
+            lowcpy(e->key, dk, sizeof e->key);
+            tagpu_guifile_num(tagpu_guifile_get(g, dmg, dk), &v, NULL);
+            e->damage = sat32(v);
+        }
+        x->nvs = W->nvs - x->vs;
         x->order = W->n++;
     }
     tagpu_guifile_free(g);
@@ -5436,6 +5512,66 @@ static const TWEAPON* tech_weapon_get(const TWEAPONS* W, const char* id)
         if (c < 0) hi = mid - 1; else lo = mid + 1;
     }
     return NULL;
+}
+
+/* gfx.py `cob_names` and AIM_SCRIPTS: which of AimPrimary, AimSecondary and AimTertiary the script
+   of unit `name` (<scripts>\<name>.COB, the UnitName: 0x42D8E5) names, bit i for slot i, matched as
+   the engine's lookup matches a name (0x4B0A8E..0x4B0AB4, an exact byte compare to the NUL); -1 when
+   there is no file, or it is no version-4 COB, or its name table runs outside it. A slot of a turret
+   or vlaunch weapon whose aim script is missing never fires (gfx.py AIM_SCRIPTS gives the
+   addresses), which the unit panel shows. */
+static int8_t tech_aims(SIDE* S, const char* name)
+{
+    static const char* const AIM[WIKITECH_WEAPONS] = { "AimPrimary", "AimSecondary", "AimTertiary" };
+    TAGPU_VFILE f;
+    unsigned char* b;
+    int32_t h[11], o;
+    uint32_t i, n;
+    int8_t r = -1;
+    int k;
+    if (!side_find(S, S->in->names.scripts, name, "COB", &f) || !(b = side_read(S, &f, CAP_COB, name))) return -1;
+    if (f.size >= sizeof h) {
+        memcpy(h, b, sizeof h);                     /* the header's eleven words, little-endian */
+        n = (uint32_t)h[1];
+        /* BOUND: the count below 4096 and the table's every word inside the file, its offset not
+           negative; each name's first byte inside it */
+        if (h[0] == 4 && h[1] > 0 && h[1] < 4096 && h[7] >= 0 && (uint64_t)(uint32_t)h[7] + 4ull * n <= f.size) {
+            r = 0;
+            for (i = 0; i < n; i++) {
+                memcpy(&o, b + (uint32_t)h[7] + 4u * i, 4);
+                if (o < 0 || (uint32_t)o >= f.size) { r = -1; break; }
+                for (k = 0; k < WIKITECH_WEAPONS; k++) {
+                    const size_t L = strlen(AIM[k]);
+                    if ((uint32_t)o + L <= f.size && !memcmp(b + o, AIM[k], L) && ((uint32_t)o + L == f.size || !b[o + L]))
+                        r = (int8_t)(r | (1 << k));
+                }
+            }
+        }
+    }
+    free(b);
+    return r;
+}
+
+/* weapons.js `read` `vs` of section `x`, the units no side walks left out (`row_of` -1): its
+   [DAMAGE] entries whose damage is not its default's, as walked units, most damage first, one
+   damage's in the section's order. Written at `out` when it is not NULL; returns the count. */
+static uint32_t tech_vs(const SIDE* S, const TWEAPONS* W, const TWEAPON* x, const int* row_of, WIKITECHVS* out)
+{
+    uint32_t n = 0, i, j;
+    int q;
+    for (q = x->vs; q < x->vs + x->nvs; q++) {
+        const SUNIT* u;
+        if (W->vs[q].damage == x->fig.damage || !(u = unit_get(S, W->vs[q].key)) || row_of[u - S->unit] < 0) continue;
+        if (out) {
+            /* a stable insertion: past every entry of as much damage or more */
+            for (i = n; i > 0 && out[i - 1].damage < W->vs[q].damage; i--) {}
+            for (j = n; j > i; j--) out[j] = out[j - 1];
+            out[i].unit = (uint16_t)row_of[u - S->unit];
+            out[i].damage = W->vs[q].damage;
+        }
+        n++;
+    }
+    return n;
 }
 
 /* gfx.py `side_walk`: breadth-first from `root` over the menus, each unit where it is first met;
@@ -5507,9 +5643,11 @@ const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
     unsigned char pal[1024], *seen = NULL, **own = NULL;
     int *mine = NULL, *walk = NULL, *row_of = NULL, *pic = NULL, *rows = NULL, *orders = NULL, *pcx_w = NULL,
         *pcx_h = NULL;
+    int *wmap = NULL, *wfrom = NULL;
+    int8_t* aims = NULL;
     int nrow = 0, norder = 0, i, k, nside = 0, closed = 0, kept[WIKITECH_SIDES];
-    uint32_t nmenu = 0, npx = 0;
-    int32_t npic = 0;
+    uint32_t nmenu = 0, npx = 0, nvs = 0;
+    int32_t npic = 0, nweap = 0;
     WIKITECHSIDE sides[WIKITECH_SIDES];
     memset(&S, 0, sizeof S);
     memset(&WP, 0, sizeof WP);
@@ -5532,7 +5670,7 @@ const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
     units_index(&S);
     if (!sides_read(&S)) { snprintf(err, sizeof err, "no sides: sidedata.tdf is missing, refused or empty"); goto done; }
     tagpu_vfs_enum(vfs, in->names.download, "*.tdf", 0, dl_each, &S);
-    tagpu_vfs_enum(vfs, "weapons", "*.tdf", 0, tech_weapon_each, &WP);
+    tagpu_vfs_enum(vfs, in->names.weapons, "*.tdf", 0, tech_weapon_each, &WP);
     if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
     qsort(WP.w, (size_t)WP.n, sizeof *WP.w, tech_weapon_cmp);
     for (i = k = 0; i < WP.n; i++) if (!k || strcmp(WP.w[k - 1].key, WP.w[i].key)) WP.w[k++] = WP.w[i];
@@ -5617,17 +5755,48 @@ const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
         npic++;
         npx += (uint32_t)(w * h);
     }
+    /* THE WEAPONS the walked units name, in slot and death order of the rows: `wmap` the table's
+       index of each section, -1 unnamed; `wfrom` the section of each of the table's; and each row's
+       aim scripts, read while the report is open */
+    if (!(wmap = (int*)malloc((size_t)(WP.n ? WP.n : 1) * sizeof *wmap)) ||
+        !(wfrom = (int*)malloc((size_t)(WP.n ? WP.n : 1) * sizeof *wfrom)) ||
+        !(aims = (int8_t*)malloc((size_t)(nrow ? nrow : 1)))) {
+        snprintf(err, sizeof err, "out of memory");
+        goto done;
+    }
+    for (i = 0; i < WP.n; i++) wmap[i] = -1;
+    for (i = 0; i < nrow; i++) {
+        const SUNIT* u = &S.unit[rows[i]];
+        const char* id[WIKITECH_WEAPONS + 2];
+        int q;
+        if (u->cats_cut) side_rep(&S, "note", "a BadTargetCategory is cut at %d bytes", u->name, WIKITECH_CATS - 1);
+        aims[i] = tech_aims(&S, u->name);
+        for (q = 0; q < WIKITECH_WEAPONS; q++) id[q] = u->weapon[q];
+        id[WIKITECH_WEAPONS] = u->death[0];
+        id[WIKITECH_WEAPONS + 1] = u->death[1];
+        for (q = 0; q < WIKITECH_WEAPONS + 2; q++) {
+            const TWEAPON* d = id[q][0] ? tech_weapon_get(&WP, id[q]) : NULL;
+            if (d && wmap[d - WP.w] < 0) {
+                wfrom[nweap] = (int)(d - WP.w);
+                wmap[d - WP.w] = nweap++;
+                nvs += tech_vs(&S, &WP, d, row_of, NULL);
+            }
+        }
+    }
     sb_raw(&S.rep, "]");
     closed = 1;
     {
-        /* ONE BLOCK: the header, the units and pictures, the 32-bit and 16-bit arrays, the pixels
-           and the report, each array at its own alignment */
-        const size_t o_unit = (sizeof(WIKITECH) + 7) & ~(size_t)7, o_pic = o_unit + (size_t)nrow * sizeof(WIKITECHUNIT),
+        /* ONE BLOCK: the header, the units, weapons and pictures, the 32-bit and 16-bit arrays, the
+           pixels and the report, each array at its own alignment */
+        const size_t o_unit = (sizeof(WIKITECH) + 7) & ~(size_t)7, o_weap = o_unit + (size_t)nrow * sizeof(WIKITECHUNIT),
+                     o_vs = o_weap + (size_t)nweap * sizeof(WIKITECHWEAP), o_pic = o_vs + (size_t)nvs * sizeof(WIKITECHVS),
                      o_mfirst = o_pic + (size_t)npic * sizeof(WIKITECHPIC), o_order = o_mfirst + (size_t)norder * 4,
                      o_mcount = o_order + (size_t)norder * 2, o_menu = o_mcount + (size_t)norder * 2,
                      o_px = o_menu + (size_t)nmenu * 2, o_rep = o_px + npx;
         unsigned char* blk;
         WIKITECHUNIT* U;
+        WIKITECHWEAP* WT;
+        WIKITECHVS* VS;
         WIKITECHPIC* P;
         uint32_t* mf;
         uint16_t *od, *mc, *mn;
@@ -5639,7 +5808,19 @@ const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
         if (S.rep.oom || !(blk = (unsigned char*)calloc(1, o_rep + S.rep.n + 1))) { snprintf(err, sizeof err, "out of memory"); goto done; }
         out = (WIKITECH*)blk;
         U = (WIKITECHUNIT*)(blk + o_unit);
+        WT = (WIKITECHWEAP*)(blk + o_weap);
+        VS = (WIKITECHVS*)(blk + o_vs);
         P = (WIKITECHPIC*)(blk + o_pic);
+        {
+            uint32_t at_vs = 0;
+            for (k = 0; k < nweap; k++) {
+                const TWEAPON* d = &WP.w[wfrom[k]];
+                WT[k] = d->fig;
+                WT[k].vs = at_vs;
+                WT[k].nvs = tech_vs(&S, &WP, d, row_of, VS + at_vs);
+                at_vs += WT[k].nvs;
+            }
+        }
         mf = (uint32_t*)(blk + o_mfirst);
         od = (uint16_t*)(blk + o_order);
         mc = (uint16_t*)(blk + o_mcount);
@@ -5683,19 +5864,19 @@ const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
             x->extracts = u->extracts;
             x->mstore = u->metalstorage;
             x->estore = u->energystorage;
-            for (w = 0; w < WIKITECH_WEAPONS; w++) {
+            for (w = 0; w < WIKITECH_WEAPONS + 2; w++) {
+                const char* id = w < WIKITECH_WEAPONS ? u->weapon[w] : u->death[w - WIKITECH_WEAPONS];
                 const TWEAPON* d;
                 WIKITECHWEAPON* y;
-                if (!u->weapon[w][0]) continue;
-                y = &x->weapon[x->nweapon++];
-                scopy(y->id, u->weapon[w], sizeof y->id);
-                if ((d = tech_weapon_get(&WP, u->weapon[w])) != NULL) {
-                    scopy(y->name, d->name, sizeof y->name);
-                    y->range = d->range;
-                    y->damage = d->damage;
-                    y->known = 1;
-                } else scopy(y->name, u->weapon[w], sizeof y->name);
+                if (!id[0]) continue;
+                y = w < WIKITECH_WEAPONS ? &x->weapon[x->nweapon++] : &x->death[w - WIKITECH_WEAPONS];
+                scopy(y->id, id, sizeof y->id);
+                y->slot = (int8_t)(w < WIKITECH_WEAPONS ? w : -1);
+                y->weap = (d = tech_weapon_get(&WP, id)) != NULL ? wmap[d - WP.w] : -1;
             }
+            for (w = 0; w < 4; w++) scopy(x->badtarget[w], u->badtarget[w], sizeof x->badtarget[w]);
+            x->armour = u->armour;
+            x->aims = aims[i];
             x->pic = -1;
             if (pic[rows[i]] >= 0 || own[rows[i]]) {
                 const SFRAME* fr = pic[rows[i]] >= 0 ? &S.fr[pic[rows[i]]] : NULL;
@@ -5733,6 +5914,10 @@ const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
         out->menu = mn;
         out->nunit = nrow;
         out->unit = U;
+        out->nweap = nweap;
+        out->weap = WT;
+        out->nvs = nvs;
+        out->vs = VS;
         out->npic = npic;
         out->pic = P;
         out->npx = npx;
@@ -5770,6 +5955,10 @@ done:
     free(pcx_w);
     free(pcx_h);
     free(WP.w);
+    free(WP.vs);
+    free(wmap);
+    free(wfrom);
+    free(aims);
     free(mine);
     free(walk);
     free(seen);

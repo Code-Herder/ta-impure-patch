@@ -948,11 +948,12 @@ static double unit_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
         y += unit_h4(c, "Weapons", x, y, w, clip, emit);
         for (i = 0; i < x0->nweapon && i < WIKITECH_WEAPONS; i++) {
             const WIKITECHWEAPON* wp = &x0->weapon[i];
+            const WIKITECHWEAP* d = wp->weap >= 0 && wp->weap < T->t->nweap ? &T->t->weap[wp->weap] : NULL;
             char nm[WIKITECH_WNAME * 2 + 4];
-            tagpu_wikitech_utf8(nm, sizeof nm, (const unsigned char*)wp->name, 0);
+            tagpu_wikitech_utf8(nm, sizeof nm, (const unsigned char*)(d ? d->name : wp->id), 0);
             say(c, R_TEXT, nm, x, y, ink, clip, emit);
-            if (wp->known) {
-                snprintf(s, sizeof s, "range %d \xC2\xB7 damage %d", (int)wp->range, (int)wp->damage);
+            if (d) {
+                snprintf(s, sizeof s, "range %d \xC2\xB7 damage %d", (int)d->range, (int)d->damage);
                 say(c, R_TEXT, s, x + w - say(c, R_TEXT, s, 0, 0, 0, NULL, 0), y, ink, clip, emit);
             }
             y += L;

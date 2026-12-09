@@ -2385,7 +2385,7 @@ def cob_names(blob):
     try:
         h = ta3do.COB_HEADER.unpack_from(blob, 0)
         version, n, off = h[0], h[1], h[7]           # the version, the script count, the name table's offset
-        if version != 4 or not 0 < n < 4096:
+        if version != 4 or not 0 < n < 4096 or off < 0:
             return None
         out = []
         for o in struct.unpack_from(f"<{n}i", blob, off):

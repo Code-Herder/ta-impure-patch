@@ -243,6 +243,18 @@ const char* tagpu_guifile_get(const TAGPU_GUIFILE* f, int sec, const char* key)
     return hit;
 }
 
+const char* tagpu_guifile_key(const TAGPU_GUIFILE* f, int sec, int i)
+{
+    int k, e;
+    if (!f || sec < 0 || sec >= f->nsec || i < 0) return NULL;
+    for (k = f->sec[sec].key; k >= 0; k = f->key[k].next) {
+        for (e = f->sec[sec].key; e != k; e = f->key[e].next)
+            if (same(f->text + f->key[e].k, f->text + f->key[k].k)) break;
+        if (e == k && i-- == 0) return f->text + f->key[k].k;
+    }
+    return NULL;
+}
+
 int tagpu_guifile_num(const char* v, long long* num, uint32_t* bits)
 {
     long long m = 0;
