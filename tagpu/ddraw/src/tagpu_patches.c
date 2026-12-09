@@ -18375,7 +18375,7 @@ static int fix_effect_pools(void)
    (0x437A96..0x437A9D, 0x437AC8..0x437ACF), so a block orphaned here is reclaimed later without
    touching a reused slot. 1 cleared, 0 when there is no main block or the raise is not in. */
 #define FX_ENDLESS_MAX  512              /* endless smoke emitters a seek fires again          */
-#define FX_SMOKE1_AT    0x28             /* a Smoke1 object's point, three dwords (0x475161)   */
+#define FX_SMOKE1_AT    0x28             /* a Smoke1 object's point, three dwords (0x47515D)   */
 typedef struct FxEndless { int32_t at[3]; int32_t layer; uint32_t born; } FxEndless;
 /* 0x472C50(pos, layer): stdcall, `ret 8`, the layer a word sign-extended (0x472CB6); it copies the
    point and keeps no pointer to it (0x47515D..0x475178) */

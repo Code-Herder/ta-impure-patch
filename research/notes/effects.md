@@ -531,7 +531,14 @@ install's PALETTE.ALP or the generator put there, so a mod's table is a mod's.
   format, since the swapchain's format is BGRA and no GLSL qualifier names it), and each
   fragment of the effects pass loads the pixel, blends — the table for an ALP texel, the fixed
   function's premultiplied rule or a flash's addition for every other — and stores it inside
-  the interlock; the depth test runs early, so a hidden fragment never stores. The effects
+  the interlock; the depth test runs early, so a hidden fragment never stores. **The image is
+  declared `coherent`**: the interlock orders the critical sections, not the caches, and
+  without the qualifier a later fragment's load can be served from a cache that has not seen
+  the earlier one's store, so which of two overlapping sprites wins changes from frame to frame.
+  MEASURED 2026-12-08 on the reference setup, a vent's steam with the game paused at zoom 3:
+  18 different pictures in 91 frames without it, 1 in 300 at 60 frames a second with it, as
+  the GDI oracle's 1 in 91 (`tools/spirv-gen.py` takes the memory qualifiers after the storage
+  one, `uniform coherent image2D`). The effects
   pass suspends the world render pass, draws in an ordered pass with the depth attachment
   alone (the colour written two ways in one subpass would be undefined), and resumes the world
   after it (`tagpu_vk_world.c` `build_ordered`); the passes are separated by explicit pipeline
@@ -812,9 +819,15 @@ purged after each particle walk (`particle_walk` → `pevt_walked`) of every eve
 layer cap's trim, cleared at a seek (`tagpu_effects_clear`) and at each level's start
 (`prand_level_begin`). A Smoke1 event has no D: it ends only by its layer's trim or the level's end,
 as the engine's object, which never answers empty, does. So a seek fires the endless smoke again: it
-notes each Smoke1 made at or before the seek's GameTime (the engine's objects where the pool holds
-them, by their seed row's emission tick; else the events), clears everything, and calls the emitter
-`0x472C50` with each one's point and layer, so the object and its event start together at the seek.
+notes each Smoke1 first made at or before the seek's GameTime (the engine's objects where the pool
+holds them, by their seed row's `born`; else the events, by the row's `born`), clears everything,
+and calls the emitter `0x472C50` with each one's point and layer, so the object and its event start
+together at the seek. The emissions it makes keep the noted `born` (`prand_born`), not the seek's
+GameTime, so a second seek to before the first still finds the map's steam (MEASURED 2026-12-08: a
+seek to 9901 and then back to 5000 keeps it, and the oracle finds 0 differing of 231 987 particles
+over 919 ticks after; with `born` the seek's tick, the vent is bare after the second seek). The
+emitter is the engine's sink, called because its root, the spawn `0x423C50`, would make a second
+feature; the seek runs inside the puppet rebuild, which no recorder count sees.
 Kept across the seek, an object would go on puffing on the rhythm of the walks it has seen, which
 the jump in GameTime moves off its event's: the oracle then found every Smoke1 puff different
 (MEASURED 2026-12-08, a takeover at 9901 of an Escalation game on Wretched Ridges: smoke1 5/6 a
@@ -822,8 +835,13 @@ tick; fired again, 0 differing particles of 697 140 over 924 ticks). A Smoke1 is
 vent's steam, made by the feature spawn when the map loads
 ([map](engine/map.html), *the spawn's smoke*); without this, a takeover or a seek left every vent
 without steam for the rest of the level. A Smoke1 made in play (a geothermal feature spawned as a
-successor or a corpse, which no stock feature or unit is) is fired again only when the host had
-already made it: a forward seek past one leaves it unmade. Its layer table pointer `main+0x38D77` is
+successor or a corpse; [INFERRED] no stock feature or unit is, not checked against the data) is
+fired again only when the host had already made it: a forward seek past one leaves it unmade. With
+the engine's SFX switched off (`0x51E608`, the console's toggle) the emitter makes nothing
+(`0x472C5E`), so a seek made then leaves the vents without steam until the next level, where stock
+keeps the objects it has. No replay test group plays a map with a vent: `effect_pools`'s groups
+(`battle`, `stock-impai-fight`) reach the clear but not the re-fire, and the vents' group,
+`particle-check-smoke` (Two Continents), plays no seek. Its layer table pointer `main+0x38D77` is
 NULLed by the teardown `0x471DE0`, and the packet copies no event while it is NULL, so a level's
 vents are not drawn over the next level's loading screen. The list holds `6·(TAGPU_LIM_SFX + 1)`
 rows of 88 B, each with its 10-B box beside it in an array of its own (about 12.0 MB in the raised
