@@ -110,7 +110,7 @@ typedef struct {
     int shift, ctrl, alt, same;
 } Box;
 
-/* The types selected before this box, for Z. The engine's type count is held to TAGPU_LIM_TYPES
+/* The types selected before the box being dragged, for Z. The engine's type count is held to TAGPU_LIM_TYPES
    by tagpu_route_world. */
 static uint32_t s_types[TAGPU_LIM_TYPES / 32];
 
