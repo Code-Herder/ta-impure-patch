@@ -26,7 +26,7 @@ const SIDEBARS = ['mod', 'fixture', 'tall', 'off'];
    theatre's About panel */
 const S = { res: '1920x1080', size: LAY.window.share, mode: 'sp', mod: 'stock', side: null, iface: 1, skin: 'kit', sidebar: 'mod', rewind: true,
   open: false, entry: null, demo: 0, try: false, playing: true, speed: 1, fold: new Set(), theatre: false, about: false,
-  unit: null, links: false };
+  unit: null, links: false, weapons: '' };
 { const q = new URLSearchParams(location.search);
   if (RES.includes(q.get('res'))) S.res = q.get('res');
   if (q.get('size')) S.size = clamp(Math.round(+q.get('size')) || LAY.window.share, 50, 100);
@@ -42,6 +42,8 @@ const S = { res: '1920x1080', size: LAY.window.share, mode: 'sp', mod: 'stock', 
   // the tech tree entry's unit picked (its panel open) and its All links switch
   if (/^[a-z0-9_]+$/i.test(q.get('unit') || '')) S.unit = q.get('unit').toLowerCase();
   S.links = q.has('links');
+  // the panel's Weapons section in one of weapons.js's prototype looks; none is the game's
+  if (q.get('weapons') in WikiWeapons.LOOKS) S.weapons = q.get('weapons');
   if (q.get('demo')) S.demo = Math.max(0, (+q.get('demo') || 1) - 1);
   if (/^[-0-9.,e]+$/i.test(q.get('ucam') || '')) S.ucam = q.get('ucam'); }
 function syncURL() {
@@ -54,6 +56,7 @@ function syncURL() {
     if (techEntry() && S.unit) q.set('unit', S.unit);
     if (techEntry() && S.unit && S.ucam) q.set('ucam', S.ucam);   // the check's camera (unitview.js), kept
     if (techEntry() && S.links) q.set('links', ''); }
+  if (S.weapons) q.set('weapons', S.weapons);
   if (window.WikiGfx) WikiGfx.url(q);
   history.replaceState(null, '', '?' + q.toString().replace(/=(?=&|$)/g, ''));
 }
@@ -636,9 +639,9 @@ function techPanel() {
   const box = el.querySelector('.scr');
   if (!u) { box.innerHTML = ''; return; }
   const pic = k => M.units[k].pic ? techBase() + M.units[k].pic : 'data:,';
-  const chip = k => { const v = M.units[k];
+  const chip = (k, label) => { const v = M.units[k];
     return `<span class="chip${v.upgrade ? ' up' : v.upgrades.length ? ' has' : ''}${k === S.unit ? ' sel' : ''}" data-unit="${k}" title="${esc(v.title)} — ${esc(v.description)}">`
-      + `<img src="${pic(k)}" alt=""><span>${esc(v.title)}</span></span>`; };
+      + `<img src="${pic(k)}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
   const groups = ks => { const g = {}; for (const k of ks) (g[M.units[k].kind] ||= []).push(k);
     return WikiTech.KINDS.filter(n => g[n]).map(n => `<h4>${n}</h4><div class="chips">${g[n].map(chip).join('')}</div>`).join(''); };
   const f = v => v >= 10000 ? `${Math.round(v / 1000)}k` : Math.round(v).toLocaleString('en');
@@ -662,13 +665,23 @@ function techPanel() {
     ${body !== u ? `<div class="vnote">An upgrade has no body of its own. Shown is the ${esc(body.title)} that builds it.</div>` : ''}
     <div class="view"></div><div class="acts"></div>
     ${sec('Figures', `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`)}
-    ${u.weapons.length ? sec('Weapons', u.weapons.map(w => `<div class="weap"><span>${esc(w.name)}</span><span>${w.range != null ? `range ${w.range} · damage ${w.damage}` : ''}</span></div>`).join('')) : ''}
+    ${u.weapons.length || (S.weapons && Object.keys(u.death || {}).length) ? sec('Weapons', S.weapons ? weaponLook(M, u, chip) : u.weapons.map(w => `<div class="weap"><span>${esc(w.name)}</span><span>${w.range != null ? `range ${w.range} · damage ${w.damage}` : ''}</span></div>`).join('')) : ''}
     ${sec('How to get it', `<div class="chips">${WikiTech.pathTo(M, S.unit).map(chip).join('<span class="sep">»</span>')}</div>`)}
     ${u.parents.length ? sec(`Built by (${u.parents.length})`, `<div class="chips">${u.parents.map(chip).join('')}</div>`) : ''}
     ${u.upgrades.length ? sec(`Upgrades (${u.upgrades.length})`, `<div class="chips">${u.upgrades.map(chip).join('')}</div>`) : ''}
     ${u.builds.length ? sec(`Builds (${u.builds.length})`, groups(u.builds)) : ''}`;
   chipCut(box);
   TT.view = WikiUnitView.mount(el.querySelector('.view'), el.querySelector('.acts'), body, techBase(), `tools/wiki/mockup/${techBase().replace(/\/$/, '')}`);
+}
+/* THE WEAPONS SECTION IN A PROTOTYPE LOOK (weapons.js): a unit of the player's side is the panel's own chip; a unit of
+   another side, which a weapon's damage list may name, a chip that picks nothing */
+function weaponLook(M, u, chip) {
+  const d = techData(), U = d.units || {};
+  const other = (k, label) => { const v = U[k];
+    return `<span class="chip foe" title="${esc(v.title)} — ${esc(v.description || '')}"><img src="${v.pic ? techBase() + v.pic : 'data:,'}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
+  TT.spread ||= {};
+  const spread = TT.spread[S.mod] ||= WikiWeapons.spread(U);
+  return WikiWeapons.LOOKS[S.weapons](u, { chip: (k, label) => M.units[k] ? chip(k, label) : other(k, label), has: k => !!U[k], spread });
 }
 /* A CHIP'S LABEL CUT TO ITS WIDTH with three periods, as the game cuts it (the HUD faces have no ellipsis character): the
    most characters that fit with them. Again once the faces have loaded and the text styles are set, since a label
@@ -1082,6 +1095,7 @@ $('#res').value = S.res; $('#res').onchange = e => { S.res = e.target.value; lay
 $('#size').value = S.size; $('#sizev').textContent = S.size + ' %';
 $('#size').oninput = e => { S.size = +e.target.value; $('#sizev').textContent = S.size + ' %'; frame.style.setProperty('--s', S.size); syncURL(); };
 $('#mode').value = S.mode; $('#mode').onchange = e => { S.mode = e.target.value; syncURL(); };
+$('#weapons').value = S.weapons; $('#weapons').onchange = e => { S.weapons = e.target.value; TT.panel = null; techPanel(); syncURL(); };
 $('#rewind').value = +S.rewind; $('#rewind').onchange = e => { S.rewind = e.target.value === '1'; frame.classList.toggle('norewind', !S.rewind); syncURL(); };
 frame.classList.toggle('norewind', !S.rewind);
 $('#skin').value = S.skin; $('#skin').onchange = e => { S.skin = e.target.value; applySkin(); syncURL(); };

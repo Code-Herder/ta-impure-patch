@@ -208,6 +208,37 @@ p.note { color: var(--muted); max-width: 90ch; margin: 12px auto 0; }
 #unit dl { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 0 calc(5 * var(--u)); margin: 0; }
 #unit dt { opacity: .7; } #unit dd { margin: 0; }
 #unit .weap { display: flex; justify-content: space-between; gap: calc(4 * var(--u)); }
+/* the Weapons section's prototype looks (weapons.js) */
+#unit .wp-card { border: 1px solid #ffffff22; background: #0000002a; padding: calc(2.5 * var(--u)) calc(3 * var(--u)); margin-bottom: calc(2.5 * var(--u));
+  display: flex; flex-direction: column; gap: calc(1.5 * var(--u)); }
+#unit .wp-h { display: flex; align-items: baseline; gap: calc(3 * var(--u)); }
+#unit .wp-h em { margin-left: auto; font-style: normal; color: #e8c66a; }
+#unit .wp-slot { font-weight: 700; color: #e8c66a; }
+#unit .wp-n { font-weight: 700; }
+#unit .wp-big { display: grid; grid-template-columns: repeat(4, 1fr); gap: calc(2 * var(--u)); }
+#unit .wp-big div { display: flex; flex-direction: column; align-items: center; background: #ffffff0d; padding: calc(1.5 * var(--u)) 0; }
+#unit .wp-big b { font-size: 1.45em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+#unit .wp-big span { opacity: .7; font-size: .85em; }
+#unit .wp-note { opacity: .8; }
+#unit .wp-sub { opacity: .7; margin-top: calc(1 * var(--u)); }
+#unit details summary { cursor: pointer; opacity: .75; }
+#unit details dl { margin-top: calc(1 * var(--u)); }
+#unit .wp-vs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 calc(3 * var(--u)); }
+#unit .wp-vs span { opacity: .7; }
+#unit .wp-vs .chips { flex-basis: 100%; }
+#unit .wp-more { opacity: .7; padding: 0 calc(2 * var(--u)); }
+#unit .chip.foe { cursor: default; opacity: .75; }
+#unit .wp-t { border-collapse: collapse; width: 100%; margin-bottom: calc(2.5 * var(--u)); }
+#unit .wp-t th, #unit .wp-t td { text-align: left; vertical-align: top; padding: calc(.8 * var(--u)) calc(2 * var(--u)); border-bottom: 1px solid #ffffff14; font-weight: normal; }
+#unit .wp-t tbody th { opacity: .7; white-space: nowrap; }
+#unit .wp-t thead th { font-weight: 700; }
+#unit .wp-bar { display: grid; grid-template-columns: calc(40 * var(--u)) 1fr calc(34 * var(--u)); align-items: center; gap: calc(3 * var(--u)); }
+#unit .wp-bar span { opacity: .75; }
+#unit .wp-bar i { height: calc(4 * var(--u)); background: #ffffff14; position: relative; }
+#unit .wp-bar s { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, #8a6d2a, #e8c66a); }
+#unit .wp-bar b { text-align: right; font-variant-numeric: tabular-nums; font-weight: normal; }
+#unit .wp-death { display: grid; grid-template-columns: calc(56 * var(--u)) auto 1fr; gap: calc(3 * var(--u)); align-items: baseline; }
+#unit .wp-death span { opacity: .7; } #unit .wp-death em { font-style: normal; opacity: .8; text-align: right; }
 #unit .chips { display: flex; flex-wrap: wrap; gap: calc(1 * var(--u)); align-items: center; }
 #unit .chip { display: inline-flex; flex-direction: column; align-items: center; width: calc(30 * var(--u)); cursor: pointer; padding: calc(1 * var(--u)); }
 #unit .chip img { width: calc(24 * var(--u)); height: calc(24 * var(--u)); image-rendering: pixelated; background: #000; }

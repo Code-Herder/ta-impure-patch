@@ -130,9 +130,12 @@ VA = {"units": 0x503920, "objects3d": 0x5036E4, "scripts": 0x503740, "textures":
       "commongui": 0x50925C, "guipal": 0x5031C8,
       # the resource bar's: the folder and extension 0x431A60 loads a side's `font` with (0x431BCF..0x431BF1), and
       # the badge sequence 0x4318C0 looks up in logos.GAF (0x431906) -- DISASSEMBLED
-      "fonts": 0x50338C, "fnt_ext": 0x503394, "logos_seq": 0x504728}
+      "fonts": 0x50338C, "fnt_ext": 0x503394, "logos_seq": 0x504728,
+      # the weapon TDFs' folder: the weapon load 0x42E310 and the pre-scan open each listed file from it (0x42E39B,
+      # 0x42A98B) and list `<it>\\*.tdf`, the pattern at 0x503934 (engine/process.md, the folder table) -- DISASSEMBLED
+      "weapons": 0x50392C}
 # the folders --folders may override: the ones a mod's loader renames in memory, after the exe file was read
-FOLDERS = ("gui", "unitpics", "gamedata", "download")
+FOLDERS = ("gui", "unitpics", "gamedata", "download", "weapons")
 
 
 def fnv1a32(data: bytes) -> str:
@@ -853,11 +856,11 @@ def weapon_table(eng):
     in the listing's order (0x42E371) goes to the slot its `ID` names (0x42E440, read at 0x42E463 as the engine reads
     a TDF number, `atoi`; absent -1), a later section of the same ID overwriting an earlier one: per slot
     0..WEAPON_SLOTS - 1 None or {"name": the section's name (0x42E490), "soundhit": its value or None}. An ID outside
-    the slots fills none [INFERRED]. The folder is the literal the load lists: the executable's folder names the
-    wiki reads (VA) hold no copy of it. A file the engine's parser refuses holds no section."""
+    the slots fills none [INFERRED]. The folder is the executable's (VA "weapons", 0x50392C), or the setup record's
+    where a mod's loader renames it in memory. A file the engine's parser refuses holds no section."""
     if getattr(eng, "_weapons", None) is None:
         slots = [None] * WEAPON_SLOTS
-        for path, where in eng.vfs.enumerate("weapons", "*.tdf", False):
+        for path, where in eng.vfs.enumerate(eng.dirs["weapons"], "*.tdf", False):
             try:
                 secs = tavfs.tdf_sections(eng.vfs.read_from(path, where))
             except tavfs.TdfError:
@@ -2358,7 +2361,8 @@ def bar_art(eng, art, s, fonts, report):
 # techtree.js, so the pack holds facts and no classification.
 
 TECH_KEYS = ("description", "maxdamage", "category", "tedclass", "weapon1", "weapon2", "weapon3", "init_cloaked",
-             "stealth", "hidedamage")
+             "stealth", "hidedamage", "explodeas", "selfdestructas", "badtargetcategory", "wpri_badtargetcategory",
+             "wsec_badtargetcategory", "wter_badtargetcategory", "nochasecategory", "damagemodifier")
 
 
 def tech_fbi(eng, u):
@@ -2369,20 +2373,24 @@ def tech_fbi(eng, u):
 
 
 def tech_weapons(eng, report):
-    """Every `weapons\\*.tdf` section by its name without case: {name lowered: {name, range, damage}}, the first file
-    listed winning a name. `damage` is the [DAMAGE] sub-section's `default`. The folder is the stock name [INFERRED: its
-    string's address in the executable is not mapped, so a mod that renames it is not followed]."""
+    """Every `weapons\\*.tdf` section by its name without case: {name lowered: {name, range, damage, tdf, vs}}, the
+    first file listed winning a name. `damage` is the [DAMAGE] sub-section's `default`, `vs` its other keys (a unit's
+    name lowered: the damage dealt to that unit), `tdf` every key of the section, lowered, its value trimmed.
+    The folder is weapon_table's."""
     out = {}
-    for path, where in eng.vfs.enumerate("weapons", "*.tdf", False):
+    for path, where in eng.vfs.enumerate(eng.dirs["weapons"], "*.tdf", False):
         try:
             secs = tavfs.tdf_sections(eng.vfs.read_from(path, where))
         except (tavfs.TdfError, tavfs.VfsError, ta3do.HpiError, struct.error, OSError) as e:
             report.append({"element": f"weapons {path}", "refused": str(e)})
             continue
         for s in secs:
-            dmg = next((x["keys"].get("default") for x in s["sub"] if x["_name"].lower() == "damage"), None)
+            dsec = next((x["keys"] for x in s["sub"] if x["_name"].lower() == "damage"), {})
+            dmg = next((v for k, v in dsec.items() if k.lower() == "default"), None)
             out.setdefault(s["_name"].lower(), {"name": s["keys"].get("name", s["_name"]).strip(),
-                                               "range": atoi(s["keys"].get("range")), "damage": atoi(dmg)})
+                                               "range": atoi(s["keys"].get("range")), "damage": atoi(dmg),
+                                               "tdf": {k.lower(): v.strip() for k, v in s["keys"].items()},
+                                               "vs": {k.lower(): atoi(v) for k, v in dsec.items() if k.lower() != "default"}})
     return out
 
 
@@ -2454,6 +2462,9 @@ def tech_pack(eng, out, palette, report):
                 if x.get(k):
                     w = weapons.get(x[k].lower())
                     ws.append({"id": x[k], **(w or {"name": x[k]})})
+            # its death: the ExplodeAs weapon when it dies, SelfDestructAs when told to self-destruct
+            death = {k: {"id": x[k], **(weapons.get(x[k].lower()) or {"name": x[k]})}
+                     for k in ("explodeas", "selfdestructas") if x.get(k)}
             rows[t] = {"name": u["name"], "title": u["title"], "description": x.get("description", ""),
                        "structure": is_structure(u), "mobile": is_mobile(u), "builder": is_builder(u),
                        "canfly": bool(u["canfly"]),
@@ -2463,7 +2474,12 @@ def tech_pack(eng, out, palette, report):
                        "radar": u["radardistance"], "workertime": u["workertime"], "energymake": net_energy(u),
                        "metalmake": u["metalmake"], "extracts": u["extractsmetal"],
                        "storage": [u["metalstorage"], u["energystorage"]], "category": x.get("category", ""),
-                       "weapons": ws, "cloaked": atoi(x.get("init_cloaked")) & 1 == 1,
+                       "weapons": ws, "death": death,
+                       # the categories each weapon slot avoids, any slot's (BadTargetCategory) then W1..W3's own
+                       "badtarget": [x.get(k, "") for k in ("badtargetcategory", "wpri_badtargetcategory",
+                                                            "wsec_badtargetcategory", "wter_badtargetcategory")],
+                       "nochase": x.get("nochasecategory", ""), "armour": strtod(x.get("damagemodifier")),
+                       "cloaked": atoi(x.get("init_cloaked")) & 1 == 1,
                        "stealth": atoi(x.get("stealth")) & 1 == 1, "hidedamage": atoi(x.get("hidedamage")) & 1 == 1,
                        "fp": [u["fx"], u["fz"]], "pic": None}
             fr = pictures.get(t)
