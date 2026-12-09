@@ -536,6 +536,7 @@ static void tech_page(const TAGPU_PK_WIKI* w, const WIKIART* art)
     s_page.tech_title[0] = 0;
     s_page.tech = NULL;
     s_page.tech_sel = -1;
+    s_page.tech_more = 0;
     s_page.tech_act = w->tv_act & TAGPU_TV_ALL;
     s_tentry = w->open && art->data && w->entry >= 0 && w->entry < art->data->nentry && art->data->entry[w->entry].techtree;
     if (!s_tentry) return;
@@ -544,6 +545,7 @@ static void tech_page(const TAGPU_PK_WIKI* w, const WIKIART* art)
     /* the unit's panel: this thread's tree and the pick bounded by its walk, as the stage bounds it */
     s_page.tech = s_tcur;
     s_page.tech_sel = w->tech_sel >= 0 && w->tech_sel < s_tcur->n ? w->tech_sel : -1;
+    s_page.tech_more = w->tech_more;
     for (i = 0; i < s_tcur->n; i++) nu += s_tcur->upgrade[i] != 0;
     latin1(side, sizeof side, s_tcur->t->side[s_tcur->side].name);
     n = snprintf(s_page.tech_title, sizeof s_page.tech_title, "%s \xC2\xB7 %d units \xC2\xB7 %d builders and factories", side,

@@ -641,7 +641,7 @@ function techPanel() {
     return `<span class="chip${v.upgrade ? ' up' : v.upgrades.length ? ' has' : ''}${k === S.unit ? ' sel' : ''}" data-unit="${k}" title="${esc(v.title)} — ${esc(v.description)}">`
       + `<img src="${pic(k)}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
   const groups = ks => { const g = {}; for (const k of ks) (g[M.units[k].kind] ||= []).push(k);
-    return WikiTech.KINDS.filter(n => g[n]).map(n => `<h4>${n}</h4><div class="chips">${g[n].map(chip).join('')}</div>`).join(''); };
+    return WikiTech.KINDS.filter(n => g[n]).map(n => `<h4>${n}</h4><div class="chips">${g[n].map(k => chip(k)).join('')}</div>`).join(''); };
   const f = v => v >= 10000 ? `${Math.round(v / 1000)}k` : Math.round(v).toLocaleString('en');
   const rows = [['Metal', f(u.metal)], ['Energy', f(u.energy)], ['Build time', f(u.buildtime)], ['Health', f(u.health)],
     u.speed && ['Speed', u.speed.toFixed(2)], ['Sight', u.sight], u.radar && ['Radar', u.radar],
@@ -664,9 +664,9 @@ function techPanel() {
     <div class="view"></div><div class="acts"></div>
     ${sec('Figures', `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`)}
     ${WikiWeapons.shown(u) ? `<section class="wps"><h4>Weapons</h4>${weaponsHTML(M, u, chip)}</section>` : ''}
-    ${sec('How to get it', `<div class="chips">${WikiTech.pathTo(M, S.unit).map(chip).join('<span class="sep">»</span>')}</div>`)}
-    ${u.parents.length ? sec(`Built by (${u.parents.length})`, `<div class="chips">${u.parents.map(chip).join('')}</div>`) : ''}
-    ${u.upgrades.length ? sec(`Upgrades (${u.upgrades.length})`, `<div class="chips">${u.upgrades.map(chip).join('')}</div>`) : ''}
+    ${sec('How to get it', `<div class="chips">${WikiTech.pathTo(M, S.unit).map(k => chip(k)).join('<span class="sep">»</span>')}</div>`)}
+    ${u.parents.length ? sec(`Built by (${u.parents.length})`, `<div class="chips">${u.parents.map(k => chip(k)).join('')}</div>`) : ''}
+    ${u.upgrades.length ? sec(`Upgrades (${u.upgrades.length})`, `<div class="chips">${u.upgrades.map(k => chip(k)).join('')}</div>`) : ''}
     ${u.builds.length ? sec(`Builds (${u.builds.length})`, groups(u.builds)) : ''}`;
   chipCut(box);
   TT.weapons = () => { const w = box.querySelector('.wps'); w.innerHTML = `<h4>Weapons</h4>${weaponsHTML(M, u, chip)}`; chipCut(w); };
@@ -678,7 +678,7 @@ function techPanel() {
 function weaponsHTML(M, u, chip) {
   const U = techData().units || {};
   const other = (k, label) => { const v = U[k];
-    return `<span class="chip foe" title="${esc(v.title)} — ${esc(v.description || '')}"><img src="${v.pic ? techBase() + v.pic : 'data:,'}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
+    return `<span class="chip foe" data-foe="${k}" title="${esc(v.title)} — ${esc(v.description || '')}"><img src="${v.pic ? techBase() + v.pic : 'data:,'}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
   return WikiWeapons.html(u, TT.more, (k, label) => M.units[k] ? chip(k, label) : other(k, label), k => !!U[k]);
 }
 /* A CHIP'S LABEL CUT TO ITS WIDTH with three periods, as the game cuts it (the HUD faces have no ellipsis character): the
@@ -700,8 +700,8 @@ function chipCut(box) {
 document.fonts.addEventListener('loadingdone', () => { const b = $('#unit .scr'); if (b) chipCut(b); });
 $('#unit').addEventListener('click', e => {
   if (e.target.closest('[data-close]')) { buttonSound(); techPick(null, false); return; }
-  const fold = e.target.closest('[data-fold]');
-  if (fold) { buttonSound(); const i = +fold.dataset.fold; TT.more.has(i) ? TT.more.delete(i) : TT.more.add(i); TT.weapons(); return; }
+  const fold = e.target.closest('[data-wfold]');
+  if (fold) { buttonSound(); const i = +fold.dataset.wfold; TT.more.has(i) ? TT.more.delete(i) : TT.more.add(i); TT.weapons(); return; }
   const c = e.target.closest('[data-unit]');
   if (c) { buttonSound(); techPick(c.dataset.unit, true); }
 });
@@ -1155,7 +1155,7 @@ function settled() {
 // pixels, its size in game pixels, Leave's question's rects, the viewer's cursor and the emblems' boxes, in canvas pixels
 window.WikiPage = { state: S, sim: () => sim, replay: () => rep, frame: () => FR && FR.rec, frameDrawn: () => FR && FR.hud,
   stageId, image: () => IMG, layout: () => simLayout, context: () => simCtx, settled, tech: () => TT.M,
-  techSide: () => { const d = techData(); return d && d.sides ? techSide(d) : 0; } };
+  techSide: () => { const d = techData(); return d && d.sides ? techSide(d) : 0; }, techMore: () => TT.more };
 })().catch(x => {
   // the page's own start failed (layout.json, say): settled() will never be there to ask, so the failure is kept for a
   // scripted check to read instead of waiting on it

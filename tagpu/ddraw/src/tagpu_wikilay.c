@@ -26,9 +26,10 @@ static const char* const PART[P_N] = { "window", "close", "close_down", "panel",
 
 /* layout.json `roles`, the text of each element */
 enum { R_WINDOW_TITLE, R_ENTRY_TITLE, R_CATEGORY, R_ENTRY, R_DEMO, R_DEMO_NUM, R_SUBTITLE, R_TEXT,
-       R_CHIP, R_CAPTION, R_CONTROL, R_BADGE, R_KEYCAP, R_KEYS, R_N };
+       R_CHIP, R_CAPTION, R_CONTROL, R_BADGE, R_KEYCAP, R_KEYS, R_WEAPON, R_FIGURE, R_FIGURE_LABEL, R_N };
 static const char* const ROLE[R_N] = { "window_title", "entry_title", "category", "entry", "demo",
-    "demo_num", "subtitle", "text", "chip", "caption", "control", "badge", "keycap", "keys" };
+    "demo_num", "subtitle", "text", "chip", "caption", "control", "badge", "keycap", "keys", "weapon", "figure",
+    "figure_label" };
 
 /* The mockup's strings: index.html and wiki.js. wikilaycheck.py compares every text, so one that
    drifts from the mockup's is named there. */
@@ -651,34 +652,53 @@ static double say(C* c, int role, const char* s, double x, double top, int ink, 
     return ui_ceil64(c->u.pen[n]);
 }
 
+/* An opacity group for what is drawn from `y` to `y + h`, opened only when that meets the clip: a
+   frame holds HUD_MAXGRP groups, and what the clip hides draws nothing. Returns whether it opened;
+   the caller draws, and ends it, only then. */
+static int in_clip(const UIR* clip, double y, double h) { return !clip || (y < clip->y + clip->h && y + h > clip->y); }
+static int fade_begin(C* c, double alpha, double y, double h, const UIR* clip)
+{
+    if (!in_clip(clip, y, h)) return 0;
+    ui_group_begin(&c->u, alpha);
+    return 1;
+}
+
 /* the chip's height (#unit .chip: its padding, the picture, its label's line) */
 static double chip_h(const C* c)
 {
     return U(c, 1) + U(c, 24) + ts(c, R_CHIP, c->l->g.line).L + U(c, 1);
 }
 
-/* A chip for unit `k` at (x, y): its picture over its label, the label cut with three periods to
-   the chip's width; its outline by what the unit is (.chip.up, .has, .sel). Returns its width. */
-static double chip(C* c, int k, double x, double y, const UIR* clip, int emit)
+/* A chip for unit `ui` (an index of the tree's units) at (x, y): its picture over its label --
+   `label`, else its title -- the label cut with three periods to the chip's width. A unit of the
+   side's walk, its order index `k`, picks it, outlined by what the unit is (.chip.up, .has,
+   .sel); a unit of another side (`k` -1, which a weapon's damage list may name) is .chip.foe,
+   picking nothing, drawn inside the caller's group that fades it. Returns its width. */
+static double chip_of(C* c, int ui, int k, const char* label, double x, double y, const UIR* clip, int emit)
 {
     const WIKITECHTREE* T = c->st->tech;
     const double pad = U(c, 1), cw = U(c, 30), pic = U(c, 24), h = chip_h(c);
     if (emit && (!clip || (y < clip->y + clip->h && y + h > clip->y))) {
-        const WIKITECHUNIT* x0 = &T->t->unit[T->unit[k]];
+        const WIKITECHUNIT* x0 = &T->t->unit[ui];
         UITS t = ts(c, R_CHIP, c->l->g.line);
         char title[WIKITECH_TITLE * 3 + 4], key[HUD_KEYLEN];
         const UIR pr = ui_rect(x + pad + ui_half(cw - pic), y + pad, pic, pic);
         const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
         int n, m = 0;
         double tw;
-        snprintf(key, sizeof key, "unit:%d", k);
-        ui_hot(&c->u, ui_rect(x, y, cw + 2 * pad, h), clip, key);
+        if (k >= 0) {
+            snprintf(key, sizeof key, "unit:%d", k);
+            ui_hot(&c->u, ui_rect(x, y, cw + 2 * pad, h), clip, key);
+        }
         ui_solid(&c->u, HOP_SOLID, pr, 0, 1, clip);
         if (x0->pic >= 0) ui_pic(&c->u, x0->pic, pr, clip);
-        if (k == c->st->tech_sel) frame_px(c, ui_rect(pr.x - 2, pr.y - 2, pr.w + 4, pr.h + 4), 2, 0, SEL_RGB, 0, clip);
+        if (k < 0) {}
+        else if (k == c->st->tech_sel) frame_px(c, ui_rect(pr.x - 2, pr.y - 2, pr.w + 4, pr.h + 4), 2, 0, SEL_RGB, 0, clip);
         else if (T->upgrade[k]) frame_px(c, pr, 1, 0, UP_RGB, 1, clip);
         else if (T->upgrades[k].n) frame_px(c, pr, 1, 0, UP_RGB, 0, clip);
-        unit_title(T, k, title, sizeof title);
+        if (label) snprintf(title, sizeof title, "%s", label);
+        else if (x0->title[0]) tagpu_wikitech_utf8(title, sizeof title, x0->title, 1);
+        else snprintf(title, sizeof title, "%s", x0->name);
         n = ui_pens(&c->u, &t, title, strlen(title));
         tw = ui_ceil64(c->u.pen[n]);
         if (tw <= cw) {
@@ -702,6 +722,12 @@ static double chip(C* c, int k, double x, double y, const UIR* clip, int emit)
     return cw + 2 * pad;
 }
 
+/* the chip of order index `k` of the side's walk */
+static double chip(C* c, int k, double x, double y, const UIR* clip, int emit)
+{
+    return chip_of(c, c->st->tech->unit[k], k, NULL, x, y, clip, emit);
+}
+
 /* `n` chips of order indices `ks` as a wrapping flex row, `w` wide at (x, y), the chips' gap between,
    with `sep` (the walk's ») between each two; returns its height */
 static double chips(C* c, const int32_t* ks, int n, int sep, double x, double y, double w, const UIR* clip, int emit)
@@ -716,8 +742,7 @@ static double chips(C* c, const int32_t* ks, int n, int sep, double x, double y,
     for (i = 0; i < n; i++) {
         if (sep && i) {
             if (cx > 0 && cx + sw > w) { cx = 0; cy += ch + gap; }
-            if (emit) {
-                ui_group_begin(&c->u, 0.6);
+            if (emit && fade_begin(c, 0.6, y + cy, ch, clip)) {
                 say(c, R_TEXT, S_SEP, x + cx, y + cy + ui_half(ch - t.L), ink, clip, 1);
                 ui_group_end(&c->u);
             }
@@ -744,6 +769,39 @@ static int unit_list(const WIKITECHTREE* T, WTLIST L, int32_t* out)
     return (int)q;
 }
 
+/* `n` flags `f` as a wrapping flex row `w` wide at (x, y), the flags' gap across and down, each a 1 px
+   border round its padded text (#unit .flags, .flag), an upgrade's (`up[i]`) in its purple; returns
+   its height */
+static double flag_row(C* c, const char* const* f, const int* up, int n, double x, double y, double w, const UIR* clip, int emit)
+{
+    const double fgap = U(c, 2), fpad = U(c, 2), L = ts(c, R_TEXT, c->l->g.line).L;
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    const uint32_t frgb = unit_ink_rgb(c, R_TEXT);
+    double fx, fy = 0;
+    int i, pass;
+    /* the row's height first, then the flags in one group: they do not overlap, so one group's
+       opacity is each one's */
+    for (pass = 0; pass < 2; pass++) {
+        if (pass && !(emit && n && fade_begin(c, 0.85, y, fy + L + 2, clip))) break;
+        fx = fy = 0;
+        for (i = 0; i < n; i++) {
+            const double fw = 1 + fpad + say(c, R_TEXT, f[i], 0, 0, 0, NULL, 0) + fpad + 1;
+            if (fx > 0 && fx + fw > w) { fx = 0; fy += L + 2 + fgap; }
+            if (pass) {
+                const uint32_t rgb = up && up[i] ? UP_RGB : frgb;
+                int n0;
+                frame_px(c, ui_rect(x + fx, y + fy, fw, L + 2), 1, 0, rgb, 0, clip);
+                n0 = c->u.o->n;
+                say(c, R_TEXT, f[i], x + fx + 1 + fpad, y + fy + 1, ink, clip, 1);
+                if (up && up[i]) recolour(c, n0, UP_RGB);
+            }
+            fx += fw + fgap;
+        }
+        if (pass) ui_group_end(&c->u);
+    }
+    return n ? fy + L + 2 : 0;
+}
+
 /* #unit .uh: the picture, then the name, description and flags taking what is left, then the close
    button at the row's top; centred in the row's height. Returns its height. */
 static double unit_head(C* c, int k, double x, double y, double w, const UIR* clip, int emit)
@@ -751,13 +809,12 @@ static double unit_head(C* c, int k, double x, double y, double w, const UIR* cl
     const WIKITECHTREE* T = c->st->tech;
     const WIKITECHUNIT* x0 = &T->t->unit[T->unit[k]];
     const double pic = U(c, 32), gap = U(c, 4), bw = U(c, 17), bh = U(c, c->l->g.ctl.h);
-    const double dw = fmax(0, w - pic - gap - gap - bw), fgap = U(c, 2), fpad = U(c, 2);
+    const double dw = fmax(0, w - pic - gap - gap - bw);
     const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
-    const uint32_t frgb = unit_ink_rgb(c, R_TEXT);
     char title[WIKITECH_TITLE * 3 + 4], desc[WIKITECH_DESC * 2 + 4];
     const char* flag[5];
-    int up[5], nf = 0, i, pass;
-    double th, dh, fh = 0, h, dy, L = ts(c, R_TEXT, c->l->g.line).L;
+    int up[5], nf = 0;
+    double th, dh, fh, h, dy;
     unit_title(T, k, title, sizeof title);
     tagpu_wikitech_utf8(desc, sizeof desc, x0->desc, 0);
     flag[nf] = tagpu_wikitech_kind_name(T->kind[k]); up[nf++] = T->upgrade[k] != 0;
@@ -767,29 +824,10 @@ static double unit_head(C* c, int k, double x, double y, double w, const UIR* cl
     if (x0->water) { flag[nf] = "Naval"; up[nf++] = 0; }
     th = block(c, R_ENTRY_TITLE, c->l->g.line, title, 0, 0, dw, ink, NULL, 0);
     dh = block(c, R_SUBTITLE, c->l->g.line, desc, 0, 0, dw, ink, NULL, 0);
-    /* the flags wrap, the flags' gap across and down; each a 1 px border round its padded text */
-    for (pass = 0; pass < 2; pass++) {
-        double fx = 0, fy = 0;
-        h = fmax(fmax(pic, th + dh + U(c, 1) + fh), bh);
-        dy = y + ui_half(h - (th + dh + U(c, 1) + fh));
-        for (i = 0; i < nf; i++) {
-            const double fw = 1 + fpad + say(c, R_TEXT, flag[i], 0, 0, 0, NULL, 0) + fpad + 1;
-            if (fx > 0 && fx + fw > dw) { fx = 0; fy += L + 2 + fgap; }
-            if (pass && emit) {
-                const double ax = x + pic + gap + fx, ay = dy + th + dh + U(c, 1) + fy;
-                const uint32_t rgb = up[i] ? UP_RGB : frgb;
-                int n0;
-                ui_group_begin(&c->u, 0.85);
-                frame_px(c, ui_rect(ax, ay, fw, L + 2), 1, 0, rgb, 0, clip);
-                n0 = c->u.o->n;
-                say(c, R_TEXT, flag[i], ax + 1 + fpad, ay + 1, ink, clip, 1);
-                if (up[i]) recolour(c, n0, UP_RGB);
-                ui_group_end(&c->u);
-            }
-            fx += fw + fgap;
-        }
-        fh = nf ? fy + L + 2 : 0;
-    }
+    fh = flag_row(c, flag, up, nf, 0, 0, dw, NULL, 0);
+    h = fmax(fmax(pic, th + dh + U(c, 1) + fh), bh);
+    dy = y + ui_half(h - (th + dh + U(c, 1) + fh));
+    if (emit) flag_row(c, flag, up, nf, x + pic + gap, dy + th + dh + U(c, 1), dw, clip, 1);
     if (emit) {
         const UIR pr = ui_rect(x, y + ui_half(h - pic), pic, pic);
         ui_solid(&c->u, HOP_SOLID, pr, 0, 1, clip);
@@ -809,6 +847,565 @@ static double unit_head(C* c, int k, double x, double y, double w, const UIR* cl
     return h;
 }
 
+/* `n` names and values as a grid of four columns, auto 1fr auto 1fr, gap 0 5u: a name (faded) and
+   its value twice a row (#unit dl); returns its height */
+static double dl_grid(C* c, const char* const* name, char (*val)[64], int n, double x, double y, double w, const UIR* clip,
+                      int emit)
+{
+    const double cg = U(c, 5), L = ts(c, R_TEXT, c->l->g.line).L;
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    double c1 = 0, c3 = 0, fr;
+    int i;
+    for (i = 0; i < n; i++) {
+        const double nw = say(c, R_TEXT, name[i], 0, 0, 0, NULL, 0);
+        if (i % 2) c3 = fmax(c3, nw);
+        else c1 = fmax(c1, nw);
+    }
+    fr = fmax(0, (w - c1 - c3 - 3 * cg) / 2);
+    /* the names in one group, then the values */
+    if (emit && n && fade_begin(c, 0.7, y, ((n + 1) / 2) * L, clip)) {
+        for (i = 0; i < n; i++) say(c, R_TEXT, name[i], x + (i % 2 ? c1 + cg + fr + cg : 0), y + (i / 2) * L, ink, clip, 1);
+        ui_group_end(&c->u);
+        for (i = 0; i < n; i++)
+            say(c, R_TEXT, val[i], x + (i % 2 ? c1 + cg + fr + cg + c3 : c1) + cg, y + (i / 2) * L, ink, clip, 1);
+    }
+    return ((n + 1) / 2) * L;
+}
+
+/* ---- THE WEAPONS SECTION (weapons.js): a card per weapon that fires, then the markers and the
+   explosions. Every figure is formatted as weapons.js formats it, in JS's own rounding. ---- */
+
+#define SLOT_RGB   0xE8C66Au    /* a weapon's slot (#unit .wp-slot)                              */
+#define S_NONE     "\xE2\x88\x92"   /* a missing figure: U+2212, the HUD faces have no en dash  */
+#define WP_TRAITS  (WIKITECH_TRAITS + 2)  /* the traits' labels, Fixed aim and Burst ×N        */
+#define WP_GROUP   4            /* a damage this many units share is a row of its own (GROUP)  */
+#define WP_SHOWN   6            /* ... showing this many chips, then how many more (SHOWN)     */
+
+/* weapons.js TRAITS' labels, in the order of their WTW_ bits */
+static const char* const WP_TRAIT[WIKITECH_TRAITS] = {
+    "Intercepts missiles", "Paralyses", "Manual fire", "Stockpiled", "Anti-air", "Underwater", "Dropped",
+    "Vertical launch", "Beam", "Arcs", "Self-propelled", "Homing", "Homing", "Passes through", "Units only",
+    "Bursts at range", "Can be shot down" };
+static const char* const WP_AIM[WIKITECH_WEAPONS] = { "AimPrimary", "AimSecondary", "AimTertiary" };
+
+/* weapons.js `read` of one of a unit's slots, or a death (`slot` -1) */
+typedef struct {
+    const WIKITECHWEAP* d;              /* its section; NULL when none has the id (`known` false)   */
+    char   name[WIKITECH_WNAME * 2 + 4];
+    int    slot, paralyse, intercept, inert, ntrait, has_dps;
+    char   trait[WP_TRAITS][48];
+    double burst, dps;
+    char   avoid[4 * WIKITECH_CATS * 2 + 8];   /* "a, b, c", UTF-8; empty: none */
+} WREAD;
+
+/* String(v) of a number the text read as an integer or a short fraction: its shortest digits */
+static void js_str(char* d, size_t n, double v)
+{
+    int p;
+    if (v == floor(v) && fabs(v) < 1e21) { snprintf(d, n, "%.0f", v); return; }
+    for (p = 1; p <= 17; p++) {
+        snprintf(d, n, "%.*g", p, v);
+        if (strtod(d, NULL) == v) return;
+    }
+}
+
+/* +v.toFixed(f), as String() sets it: the trailing zeros of toFixed's digits dropped */
+static void js_fixed_num(char* d, size_t n, double v, int f)
+{
+    size_t k;
+    js_fixed(d, n, v, f);
+    if (!strchr(d, '.')) return;
+    k = strlen(d);
+    while (k && d[k - 1] == '0') d[--k] = 0;
+    if (k && d[k - 1] == '.') d[--k] = 0;
+}
+
+/* weapons.js `f(v, dec)`: from ten thousand, whole thousands with "k"; else +v.toFixed(dec) as
+   toLocaleString('en') sets it, thousands separated by commas */
+static void wp_f(char* d, size_t n, double v, int dec)
+{
+    char b[64], g[80];
+    const char *p, *dot;
+    size_t o = 0, lead, k;
+    if (v >= 10000) { snprintf(d, n, "%.0fk", floor(v / 1000 + 0.5)); return; }
+    js_fixed_num(b, sizeof b, v, dec);
+    p = b[0] == '-' ? b + 1 : b;
+    dot = strchr(p, '.');
+    lead = dot ? (size_t)(dot - p) : strlen(p);
+    if (p != b) g[o++] = '-';
+    for (k = 0; k < lead; k++) {
+        if (k && (lead - k) % 3 == 0) g[o++] = ',';
+        g[o++] = p[k];
+    }
+    g[o] = 0;
+    snprintf(d, n, "%s%s", g, dot ? dot : "");
+}
+
+/* weapons.js `sec`: seconds, two decimals under one, else one */
+static void wp_sec(char* d, size_t n, double s)
+{
+    char b[64];
+    wp_f(b, sizeof b, s, s < 1 ? 2 : 1);
+    snprintf(d, n, "%s s", b);
+}
+
+/* JS's whitespace (\s) within Latin-1 */
+static int js_space(unsigned char ch) { return ch == ' ' || (ch >= 0x09 && ch <= 0x0D) || ch == 0xA0; }
+
+static void wp_read(const WIKITECHTREE* T, const WIKITECHUNIT* u, const WIKITECHWEAPON* y, WREAD* r)
+{
+    const WIKITECHWEAP* d = y->weap >= 0 && y->weap < T->t->nweap ? &T->t->weap[y->weap] : NULL;
+    const uint32_t fl = d ? d->flags : 0;
+    int k, j;
+    memset(r, 0, sizeof *r);
+    r->d = d;
+    r->slot = y->slot;
+    tagpu_wikitech_utf8(r->name, sizeof r->name, (const unsigned char*)(d ? d->name : y->id), 0);
+    for (k = 0; k < WIKITECH_TRAITS; k++) {
+        if (!(fl & (1u << k))) continue;
+        for (j = 0; j < r->ntrait && strcmp(r->trait[j], WP_TRAIT[k]); j++) {}
+        if (j == r->ntrait) snprintf(r->trait[r->ntrait++], sizeof r->trait[0], "%s", WP_TRAIT[k]);
+    }
+    if (d && !(fl & (WTW_TURRET | WTW_DROPPED | WTW_VLAUNCH | WTW_INTERCEPTOR)))
+        snprintf(r->trait[r->ntrait++], sizeof r->trait[0], "Fixed aim");
+    r->burst = d && d->burst > 1 ? d->burst : 1;
+    if (r->burst > 1) {
+        char b[24];
+        js_str(b, sizeof b, r->burst);
+        snprintf(r->trait[r->ntrait++], sizeof r->trait[0], "Burst \xC3\x97%s", b);
+    }
+    /* a slot that never fires (gfx.py AIM_SCRIPTS): a turret or vlaunch slot whose aim script the
+       unit's script lacks */
+    r->inert = d && (fl & (WTW_TURRET | WTW_VLAUNCH)) && y->slot >= 0 && y->slot < WIKITECH_WEAPONS && u->aims >= 0 &&
+               !((u->aims >> y->slot) & 1);
+    r->paralyse = (fl & WTW_PARALYZER) != 0;
+    r->intercept = (fl & WTW_INTERCEPTOR) != 0;
+    r->has_dps = !r->intercept && d && d->reload > 0;
+    r->dps = r->has_dps ? d->damage * r->burst / d->reload : 0;
+    /* the categories it holds fire on: any slot's, then its own, each word once */
+    if (y->slot >= 0 && y->slot < WIKITECH_WEAPONS) {
+        const char* src[2] = { u->badtarget[0], u->badtarget[y->slot + 1] };
+        char word[2 * WIKITECH_CATS][WIKITECH_CATS], raw[sizeof r->avoid];
+        size_t o = 0;
+        int nw = 0, q;
+        for (q = 0; q < 2; q++) {
+            const unsigned char* p = (const unsigned char*)src[q];
+            while (*p) {
+                size_t a = 0;
+                while (*p && js_space(*p)) p++;
+                while (p[a] && !js_space(p[a])) a++;
+                if (a && nw < 2 * WIKITECH_CATS) {
+                    snprintf(word[nw], WIKITECH_CATS, "%.*s", (int)a, (const char*)p);
+                    for (j = 0; j < nw && strcmp(word[j], word[nw]); j++) {}
+                    if (j == nw) nw++;
+                }
+                p += a;
+            }
+        }
+        raw[0] = 0;
+        for (j = 0; j < nw && o < sizeof raw; j++) o += (size_t)snprintf(raw + o, sizeof raw - o, "%s%s", j ? ", " : "", word[j]);
+        tagpu_wikitech_utf8(r->avoid, sizeof r->avoid, (const unsigned char*)raw, 0);
+    }
+}
+
+/* a line of text, faded to `alpha` (1: not), wrapped in `w`; returns its height */
+static double wp_text(C* c, const char* s, double alpha, double x, double y, double w, const UIR* clip, int emit)
+{
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    const double h = block(c, R_TEXT, c->l->g.line, s, x, y, w, ink, NULL, 0);
+    if (emit && alpha >= 1) block(c, R_TEXT, c->l->g.line, s, x, y, w, ink, clip, 1);
+    else if (emit && fade_begin(c, alpha, y, h, clip)) {
+        block(c, R_TEXT, c->l->g.line, s, x, y, w, ink, clip, 1);
+        ui_group_end(&c->u);
+    }
+    return h;
+}
+
+/* a chips row of the damage list (#unit .chips: wrap, gap 1u, centred): the chips of units `vs[0 ..
+   n)`, each labelled `lab` (NULL: its title), then "+N more" when `more`. `ord` maps a unit index
+   to its order index in the side's walk, -1 a unit of another side. The side's chips are drawn
+   first, then the others' in one group that fades them all: chips do not overlap, so the group's
+   opacity is each one's. */
+static double wp_chips(C* c, const int32_t* ord, const WIKITECHVS* const* vs, char (*lab)[24], int n, int more, double x,
+                       double y, double w, const UIR* clip, int emit)
+{
+    const double gap = U(c, 1), ch = chip_h(c), cw = U(c, 32), L = ts(c, R_TEXT, c->l->g.line).L;
+    char s[32];
+    double cx = 0, cy = 0, tw = 0;
+    int i, pass, foes = 0;
+    if (more > 0) {
+        snprintf(s, sizeof s, "+%d more", more);
+        tw = U(c, 2) + say(c, R_TEXT, s, 0, 0, 0, NULL, 0) + U(c, 2);
+    }
+    for (pass = 0; pass < 2; pass++) {
+        if (pass == 1 && !(emit && foes && fade_begin(c, 0.75, y, cy + ch, clip))) break;
+        cx = cy = 0;
+        for (i = 0; i < n; i++) {
+            const int k = ord[vs[i]->unit];
+            if (cx > 0 && cx + cw > w) { cx = 0; cy += ch + gap; }
+            if (pass == 0) foes += k < 0;
+            if ((pass == 0 && k >= 0) || (pass == 1 && k < 0))
+                chip_of(c, vs[i]->unit, k, lab ? lab[i] : NULL, x + cx, y + cy, clip, emit);
+            cx += cw + gap;
+        }
+        if (pass == 1) ui_group_end(&c->u);
+    }
+    if (more > 0) {
+        if (cx > 0 && cx + tw > w) { cx = 0; cy += ch + gap; }
+        if (emit && fade_begin(c, 0.7, y + cy, ch, clip)) {
+            say(c, R_TEXT, s, x + cx + U(c, 2), y + cy + ui_half(ch - L), ui_light(&c->u, c->l->part[P_PANEL]), clip, 1);
+            ui_group_end(&c->u);
+        }
+    }
+    return cy + ch;
+}
+
+/* the damage weapon `r` deals to particular units (weapons.js vsHTML): the heading, a row and its
+   chips for each damage WP_GROUP units or more share, then one row of the rest's chips, each
+   labelled with its damage. Each item is one of the card's, `gap` before it; returns the height */
+static double wp_vs(C* c, const int32_t* ord, const WREAD* r, double x, double y0, double w, double gap, const UIR* clip, int emit)
+{
+    const WIKITECHTREE* T = c->st->tech;
+    const WIKITECHWEAP* d = r->d;
+    const WIKITECHVS* list = T->t->vs;
+    const double L = ts(c, R_TEXT, c->l->g.line).L;
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    const WIKITECHVS** loose;
+    char (*lab)[24];
+    char s[160], a[64];
+    double y = y0;
+    uint32_t i, j;
+    int nl = 0;
+    if (!d || !d->nvs || d->vs + d->nvs > T->t->nvs) return 0;
+    /* each entry names a unit of the block: the load bounds them (tagpu_wikiasset.h) and so does this */
+    for (i = 0; i < d->nvs; i++)
+        if (list[d->vs + i].unit >= T->t->nunit) return 0;
+    loose = (const WIKITECHVS**)malloc(d->nvs * sizeof *loose);
+    lab = (char (*)[24])malloc(d->nvs * sizeof *lab);
+    if (!loose || !lab) { free(loose); free(lab); c->u.o->overflow = 1; return 0; }
+    wp_f(a, sizeof a, d->damage, 0);
+    snprintf(s, sizeof s, r->paralyse ? "Stun against particular units (default %s s)" : "Damage against particular units (default %s)", a);
+    y += wp_text(c, s, 0.7, x, y, w, clip, emit);
+    /* the entries are sorted by damage, so a damage's units are one run */
+    for (i = 0; i < d->nvs; i = j) {
+        const int32_t dm = list[d->vs + i].damage;
+        for (j = i; j < d->nvs && list[d->vs + j].damage == dm; j++) {}
+        if (j - i >= WP_GROUP) {
+            const WIKITECHVS* row[WP_SHOWN];
+            char x2[40] = "", v[112];
+            uint32_t q;
+            int nr = 0;
+            wp_f(a, sizeof a, dm, 0);
+            if (d->damage && !r->paralyse) {
+                char m[32];
+                js_fixed_num(m, sizeof m, (double)dm / d->damage, dm < d->damage ? 2 : 1);
+                snprintf(x2, sizeof x2, " (\xC3\x97%s)", m);
+            } else if (r->paralyse) snprintf(x2, sizeof x2, " s");
+            snprintf(v, sizeof v, "%s%s", a, x2);
+            y += gap;
+            if (emit) {
+                const double vw = say(c, R_TEXT, v, x, y, ink, clip, 1);
+                snprintf(s, sizeof s, "against %u units", (unsigned)(j - i));
+                if (fade_begin(c, 0.7, y, L, clip)) {
+                    say(c, R_TEXT, s, x + vw + U(c, 3), y, ink, clip, 1);
+                    ui_group_end(&c->u);
+                }
+            }
+            y += L + gap;
+            for (q = i; q < j && nr < WP_SHOWN; q++) row[nr++] = &list[d->vs + q];
+            y += wp_chips(c, ord, row, NULL, nr, (int)(j - i) - nr, x, y, w, clip, emit);
+        } else {
+            uint32_t q;
+            for (q = i; q < j; q++) {
+                loose[nl] = &list[d->vs + q];
+                wp_f(lab[nl++], sizeof lab[0], dm, 0);
+            }
+        }
+    }
+    if (nl) y += gap + wp_chips(c, ord, loose, lab, nl, 0, x, y + gap, w, clip, emit);
+    free(loose);
+    free(lab);
+    return y - y0;
+}
+
+/* weapons.js `details`: the figures under More, as names and values; returns how many */
+static int wp_details(const WREAD* r, const char** name, char (*val)[64])
+{
+    const WIKITECHWEAP* d = r->d;
+    char b[48];
+    int n = 0;
+    if (!d) return 0;
+    if (d->reload) { name[n] = "Reload"; wp_sec(val[n++], 64, d->reload); }
+    if (r->burst > 1) {
+        char bs[16], br[32];
+        js_str(bs, sizeof bs, r->burst);
+        wp_sec(br, sizeof br, d->burstrate);
+        name[n] = "Burst";
+        snprintf(val[n++], 64, "%s \xC3\x97 %s", bs, br);
+    }
+    if (d->aoe) { name[n] = "Area"; wp_f(val[n++], 64, d->aoe, 0); }
+    if (d->flags & WTW_HAS_EDGE) {
+        const double e = floor(d->edge * 100 + 0.5);      /* Math.round; String(-0) is "0" */
+        name[n] = "Edge damage";
+        snprintf(val[n++], 64, "%.0f %%", e == 0 ? 0.0 : e);
+    }
+    if (d->velocity) { name[n] = "Speed"; wp_f(val[n++], 64, d->velocity, 0); }
+    if (d->turnrate) { name[n] = "Turn rate"; wp_f(val[n++], 64, d->turnrate, 0); }
+    if (d->flight) { name[n] = "Flight time"; wp_sec(val[n++], 64, d->flight); }
+    if (d->flags & WTW_HAS_TOLERANCE) { wp_f(b, sizeof b, d->tolerance * 360 / 65536, 1); name[n] = "Aim tolerance"; snprintf(val[n++], 64, "%s\xC2\xB0", b); }
+    if (d->flags & WTW_HAS_ACCURACY) { wp_f(b, sizeof b, d->accuracy * 360 / 65536, 1); name[n] = "Inaccuracy"; snprintf(val[n++], 64, "%s\xC2\xB0", b); }
+    if (d->flags & WTW_HAS_SPRAY) { wp_f(b, sizeof b, d->spray * 360 / 65536, 1); name[n] = "Spray"; snprintf(val[n++], 64, "%s\xC2\xB0", b); }
+    if (d->fire) { wp_f(b, sizeof b, d->fire, 0); name[n] = "Starts fires"; snprintf(val[n++], 64, "%s %%", b); }
+    return n;
+}
+
+/* a box's fill and its 1 px border, each white or black at an alpha (#unit .wp-card: the background
+   under the border, the border over it) */
+static void wp_box(C* c, UIR r, uint32_t fill, double fa, uint32_t edge, double ea, const UIR* clip)
+{
+    ui_solid(&c->u, HOP_SOLID, r, fill, fa, clip);
+    ui_solid(&c->u, HOP_SOLID, ui_rect(r.x, r.y, r.w, 1), edge, ea, clip);
+    ui_solid(&c->u, HOP_SOLID, ui_rect(r.x, r.y + r.h - 1, r.w, 1), edge, ea, clip);
+    ui_solid(&c->u, HOP_SOLID, ui_rect(r.x, r.y + 1, 1, r.h - 2), edge, ea, clip);
+    ui_solid(&c->u, HOP_SOLID, ui_rect(r.x + r.w - 1, r.y + 1, 1, r.h - 2), edge, ea, clip);
+}
+
+/* text wrapped in `w`, each line set against the right edge (text-align: right); returns its height */
+static double block_right(C* c, int role, const char* s, double x, double y, double w, const UIR* clip, int emit)
+{
+    const UITS t = ts(c, role, c->l->g.line);
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    int n = ui_pens(&c->u, &t, s, strlen(s)), nl, i;
+    if (!n) return 0;
+    nl = ui_wrap(&c->u, n, w);
+    for (i = 0; emit && i < nl; i++)
+        ui_line(&c->u, &t, s, c->u.ls[i], c->u.le[i], x + w - (c->u.pen[c->u.le[i]] - c->u.pen[c->u.ls[i]]), y + i * t.L, ink, clip);
+    return nl * t.L;
+}
+
+/* a row of the markers or the explosions (#unit .wp-row): a grid of 56u, auto and 1fr, 3u apart --
+   `a` (gold when `gold`, else faded), `b`, and `z` faded and set right. The auto column takes its
+   text's whole line when the 1fr one keeps its narrowest piece, as CSS grid sizes them. Returns its
+   height. */
+static double wp_row(C* c, const char* a, int gold, const char* b, const char* z, double x, double y, double w, const UIR* clip, int emit)
+{
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    const double c1 = U(c, 56), cg = U(c, 3), avail = fmax(0, w - c1 - 2 * cg);
+    const UITS t = ts(c, R_TEXT, c->l->g.line);
+    double max2 = 0, min2 = 0, max3 = 0, min3 = 0, c2, h;
+    int n;
+    if ((n = ui_pens(&c->u, &t, b, strlen(b))) > 0) ui_intrinsic(&c->u, n, &max2, &min2);
+    if ((n = ui_pens(&c->u, &t, z, strlen(z))) > 0) ui_intrinsic(&c->u, n, &max3, &min3);
+    c2 = min2 + fmin(max2 - min2, fmax(0, avail - min2 - min3));
+    h = block(c, R_TEXT, c->l->g.line, a, 0, 0, c1, ink, NULL, 0);
+    h = fmax(h, block(c, R_TEXT, c->l->g.line, b, 0, 0, c2, ink, NULL, 0));
+    h = fmax(h, block_right(c, R_TEXT, z, 0, 0, fmax(min3, avail - c2), NULL, 0));
+    /* the gold slot and the name, then what is faded in one group */
+    if (emit && in_clip(clip, y, h)) {
+        if (gold) {
+            const int n0 = c->u.o->n;
+            block(c, R_TEXT, c->l->g.line, a, x, y, c1, ink, clip, 1);
+            recolour(c, n0, SLOT_RGB);
+        }
+        block(c, R_TEXT, c->l->g.line, b, x + c1 + cg, y, c2, ink, clip, 1);
+        ui_group_begin(&c->u, 0.7);
+        if (!gold) block(c, R_TEXT, c->l->g.line, a, x, y, c1, ink, clip, 1);
+        block_right(c, R_TEXT, z, x + c1 + cg + c2 + cg, y, fmax(min3, avail - c2), clip, 1);
+        ui_group_end(&c->u);
+    }
+    return h;
+}
+
+/* weapons.js `costText`: what a shot costs, " · " between; empty when nothing */
+static void wp_cost(const WREAD* r, char* d, size_t n)
+{
+    const WIKITECHWEAP* w = r->d;
+    char a[48], b[48];
+    size_t o = 0;
+    d[0] = 0;
+    if (!w) return;
+    if (w->eshot) {
+        wp_f(a, sizeof a, w->eshot, 0);
+        wp_f(b, sizeof b, w->eshot / (w->reload ? w->reload : 1), 0);
+        o += (size_t)snprintf(d + o, n - o, "%s energy a shot (%s/s)", a, b);
+    }
+    if (w->mshot && o < n) {
+        wp_f(a, sizeof a, w->mshot, 0);
+        o += (size_t)snprintf(d + o, n - o, "%s%s metal a shot", o ? " \xC2\xB7 " : "", a);
+    }
+    if ((w->flags & WTW_STOCKPILE) && (w->metal || w->energy) && o < n) {
+        wp_f(a, sizeof a, w->metal, 0);
+        wp_f(b, sizeof b, w->energy, 0);
+        snprintf(d + o, n - o, "%seach shot built for %s metal, %s energy", o ? " \xC2\xB7 " : "", a, b);
+    }
+}
+
+/* A WEAPON'S CARD (weapons.js `card`), `w` wide at (x, y): its slot and name, four big figures, its
+   traits, what a shot costs, what it holds fire on, its details folded under More (`open`:
+   unfolded, the fold's hot key wfold:<slot>), then the damage it deals to particular units. A flex
+   column 1.5u apart, padded 2.5u by 3u in a 1 px frame. Returns its height, its 2.5u margin under
+   it not counted. */
+static double wp_card_body(C* c, const int32_t* ord, const WREAD* r, int open, double x, double y0, double w, const UIR* clip, int emit)
+{
+    const WIKITECHWEAP* d = r->d;
+    const int ink = ui_light(&c->u, c->l->part[P_PANEL]);
+    const double g = U(c, 1.5), ix = x + 1 + U(c, 3), iw = fmax(0, w - 2 - 2 * U(c, 3)), L = ts(c, R_TEXT, c->l->g.line).L;
+    const char* dn[16];
+    char dv[16][64], s[1200], fig[4][48];
+    const char* lab[4];
+    double y = y0 + 1 + U(c, 2.5);
+    int i, nd = wp_details(r, dn, dv);
+
+    /* the slot and the name, 3u apart; the name wraps in what is left */
+    {
+        char sl[16];
+        double sw, nh;
+        int n0;
+        snprintf(sl, sizeof sl, "W%d", r->slot + 1);
+        sw = say(c, R_WEAPON, sl, 0, 0, 0, NULL, 0);
+        if (emit) {
+            n0 = c->u.o->n;
+            say(c, R_WEAPON, sl, ix, y, ink, clip, 1);
+            recolour(c, n0, SLOT_RGB);
+        }
+        nh = block(c, R_WEAPON, c->l->g.line, r->name, ix + sw + U(c, 3), y, fmax(0, iw - sw - U(c, 3)), ink, clip, emit);
+        y += fmax(ts(c, R_WEAPON, c->l->g.line).L, nh);
+    }
+
+    /* four cells of a grid, 2u apart: a figure over its label, centred, on a faint fill */
+    if (r->paralyse) { char v[40]; lab[0] = "Stun"; wp_f(v, sizeof v, d ? d->damage : 0, 0); snprintf(fig[0], 48, "%s s", v); }
+    else if (r->intercept) { lab[0] = "Covers"; if (d && d->coverage) wp_f(fig[0], 48, d->coverage, 0); else snprintf(fig[0], 48, S_NONE); }
+    else { lab[0] = "Damage"; if (d) wp_f(fig[0], 48, d->damage, 0); else snprintf(fig[0], 48, S_NONE); }
+    lab[1] = "DPS";
+    if (!r->paralyse && r->has_dps) wp_f(fig[1], 48, r->dps, 0);
+    else snprintf(fig[1], 48, S_NONE);
+    lab[2] = "Range";
+    if (d) wp_f(fig[2], 48, d->range, 0);
+    else snprintf(fig[2], 48, S_NONE);
+    lab[3] = "Reload";
+    if (d && d->reload) wp_sec(fig[3], 48, d->reload);
+    else snprintf(fig[3], 48, S_NONE);
+    y += g;
+    {
+        const double cg = U(c, 2), cw = fmax(0, (iw - 3 * cg) / 4), pad = U(c, 1.5);
+        const double fl = ts(c, R_FIGURE, c->l->g.line).L, ll = ts(c, R_FIGURE_LABEL, c->l->g.line).L, ch = pad + fl + ll + pad;
+        for (i = 0; emit && i < 4; i++) {
+            const double cx = ix + i * (cw + cg);
+            ui_solid(&c->u, HOP_SOLID, ui_rect(cx, y, cw, ch), 0xFFFFFFu, 0x0D / 255.0, clip);
+            say(c, R_FIGURE, fig[i], cx + ui_half(cw - say(c, R_FIGURE, fig[i], 0, 0, 0, NULL, 0)), y + pad, ink, clip, 1);
+            say(c, R_FIGURE_LABEL, lab[i], cx + ui_half(cw - say(c, R_FIGURE_LABEL, lab[i], 0, 0, 0, NULL, 0)), y + pad + fl, ink,
+                clip, 1);
+        }
+        y += ch;
+    }
+
+    if (r->ntrait) {
+        const char* f[WP_TRAITS];
+        for (i = 0; i < r->ntrait; i++) f[i] = r->trait[i];
+        y += g + flag_row(c, f, NULL, r->ntrait, ix, y + g, iw, clip, emit);
+    }
+    wp_cost(r, s, sizeof s);
+    if (s[0]) y += g + wp_text(c, s, 0.7, ix, y + g, iw, clip, emit);
+    if (r->avoid[0]) {
+        snprintf(s, sizeof s, "Holds fire on: %s", r->avoid);
+        y += g + wp_text(c, s, 0.7, ix, y + g, iw, clip, emit);
+    }
+    if (nd) {
+        const char* t = open ? "\xE2\x88\x92 Less" : "+ More";
+        y += g;
+        if (emit) {
+            char key[HUD_KEYLEN];
+            const double tw = say(c, R_TEXT, t, 0, 0, 0, NULL, 0);
+            snprintf(key, sizeof key, "wfold:%d", r->slot);
+            ui_hot(&c->u, ui_rect(ix, y, tw, L), clip, key);
+            if (fade_begin(c, 0.75, y, L, clip)) {
+                say(c, R_TEXT, t, ix, y, ink, clip, 1);
+                ui_group_end(&c->u);
+            }
+        }
+        y += L;
+        if (open) y += g + dl_grid(c, dn, dv, nd, ix, y + g, iw, clip, emit);
+    }
+    if (d && d->nvs) y += g + wp_vs(c, ord, r, ix, y + g, iw, g, clip, emit);
+    return y + U(c, 2.5) + 1 - y0;
+}
+
+static double wp_card(C* c, const int32_t* ord, const WREAD* r, int open, double x, double y, double w, const UIR* clip, int emit)
+{
+    const double h = wp_card_body(c, ord, r, open, x, y, w, clip, 0);
+    if (emit && in_clip(clip, y, h)) {
+        wp_box(c, ui_rect(x, y, w, h), 0, 0x2A / 255.0, 0xFFFFFFu, 0x22 / 255.0, clip);
+        wp_card_body(c, ord, r, open, x, y, w, clip, 1);
+    }
+    return h;
+}
+
+/* THE SECTION (weapons.js `html`) of unit `x0`, `w` wide at (x, y): a card for each slot that fires,
+   the markers, the explosions and the armour it has closed. Returns its height; 0, nothing drawn,
+   when the unit has none of them (weapons.js `shown`). */
+static double unit_weapons(C* c, const WIKITECHUNIT* x0, double x, double y0, double w, const UIR* clip, int emit)
+{
+    static const char* const DEATH[2] = { "When destroyed", "Self-destruct" };
+    const WIKITECHTREE* T = c->st->tech;
+    WREAD r;
+    char s[256], a[48], b[48];
+    double y = y0;
+    int i, nmark = 0, ndeath = 0;
+    const int armour = x0->armour != 0 && x0->armour != 1;
+    for (i = 0; i < 2; i++) ndeath += x0->death[i].id[0] != 0;
+    int32_t* ord;
+    if (!x0->nweapon && !ndeath && !armour) return 0;
+    /* each unit's order index in the side's walk, -1 a unit of another side: the damage lists'
+       chips */
+    if (!(ord = (int32_t*)malloc((size_t)(T->t->nunit > 0 ? T->t->nunit : 1) * sizeof *ord))) { c->u.o->overflow = 1; return 0; }
+    for (i = 0; i < T->t->nunit; i++) ord[i] = -1;
+    for (i = 0; i < T->n; i++)
+        if (T->unit[i] < T->t->nunit) ord[T->unit[i]] = i;
+    y += unit_h4(c, "Weapons", x, y, w, clip, emit);
+    for (i = 0; i < x0->nweapon && i < WIKITECH_WEAPONS; i++) {
+        wp_read(T, x0, &x0->weapon[i], &r);
+        if (r.inert) { nmark++; continue; }
+        y += wp_card(c, ord, &r, (c->st->tech_more >> (r.slot & 7)) & 1, x, y, w, clip, emit) + U(c, 2.5);
+    }
+    free(ord);
+    if (nmark) {
+        y += wp_text(c, "Markers: never fired", 0.7, x, y, w, clip, emit);
+        for (i = 0; i < x0->nweapon && i < WIKITECH_WEAPONS; i++) {
+            wp_read(T, x0, &x0->weapon[i], &r);
+            if (!r.inert) continue;
+            snprintf(a, sizeof a, "W%d", r.slot + 1);
+            s[0] = 0;
+            if (r.intercept && r.d->coverage) {
+                wp_f(b, sizeof b, r.d->coverage, 0);
+                snprintf(s, sizeof s, "shows a range of %s \xC2\xB7 ", b);
+            }
+            snprintf(s + strlen(s), sizeof s - strlen(s), "no %s in its script", WP_AIM[r.slot]);
+            y += wp_row(c, a, 1, r.name, s, x, y, w, clip, emit);
+        }
+    }
+    if (ndeath || armour) {
+        y += wp_text(c, "Explosions", 0.7, x, y, w, clip, emit);
+        for (i = 0; i < 2; i++) {
+            if (!(x0->death[i].id[0] != 0)) continue;
+            wp_read(T, x0, &x0->death[i], &r);
+            if (r.paralyse) { wp_f(a, sizeof a, r.d->damage, 0); snprintf(s, sizeof s, "stuns %s s", a); }
+            else if (r.d) { wp_f(a, sizeof a, r.d->damage, 0); snprintf(s, sizeof s, "%s damage", a); }
+            else snprintf(s, sizeof s, S_NONE " damage");
+            if (r.d && r.d->aoe) {
+                wp_f(a, sizeof a, r.d->aoe, 0);
+                snprintf(s + strlen(s), sizeof s - strlen(s), " \xC2\xB7 area %s", a);
+            }
+            y += wp_row(c, DEATH[i], 0, r.name, s, x, y, w, clip, emit);
+        }
+        if (armour) {
+            const double e = floor(x0->armour * 100 + 0.5);
+            snprintf(s, sizeof s, "takes %.0f %% damage", e == 0 ? 0.0 : e);
+            y += wp_row(c, "Armour closed", 0, s, "", x, y, w, clip, emit);
+        }
+    }
+    return y - y0;
+}
+
 /* #unit .scr's column, the entry's gap between its items */
 static double unit_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
 {
@@ -821,7 +1418,6 @@ static double unit_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
     const WIKITECHUNIT* body = T->upgrade[k] && T->parents[k].n ? &T->t->unit[T->unit[T->pool[T->parents[k].at]]] : x0;
     const double gap = U(c, g->entry_gap), x = p->cx;
     const UIR* clip = &p->view;
-    const double L = ts(c, R_TEXT, g->line).L;
     double y = p->cy;
     int32_t* ks = (int32_t*)malloc(UNIT_MAXLIST * sizeof *ks);
     char s[256], a[24], b[24];
@@ -904,8 +1500,6 @@ static double unit_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
         const char* name[16];
         char val[16][64];
         int nr = 0;
-        double c1 = 0, c3 = 0, fr;
-        const double cg = U(c, 5);
 #define ROW(nm) (name[nr] = (nm), val[nr++])
         js_amount(ROW("Metal"), 64, x0->metal);
         js_amount(ROW("Energy"), 64, x0->energy);
@@ -927,38 +1521,13 @@ static double unit_rows(UI* u, const UIPANEL* p, double w, int emit, void* user)
         snprintf(ROW("Tier"), 64, "%d", T->tier[k]);
 #undef ROW
         y += unit_h4(c, "Figures", x, y, w, clip, emit);
-        for (i = 0; i < nr; i++) {
-            const double nw = say(c, R_TEXT, name[i], 0, 0, 0, NULL, 0);
-            if (i % 2) c3 = fmax(c3, nw);
-            else c1 = fmax(c1, nw);
-        }
-        fr = fmax(0, (w - c1 - c3 - 3 * cg) / 2);
-        for (i = 0; emit && i < nr; i++) {
-            const double cx = x + (i % 2 ? c1 + cg + fr + cg : 0), ry = y + (i / 2) * L;
-            ui_group_begin(&c->u, 0.7);
-            say(c, R_TEXT, name[i], cx, ry, ink, clip, 1);
-            ui_group_end(&c->u);
-            say(c, R_TEXT, val[i], cx + (i % 2 ? c3 : c1) + cg, ry, ink, clip, 1);
-        }
-        y += ((nr + 1) / 2) * L + gap;
+        y += dl_grid(c, name, val, nr, x, y, w, clip, emit) + gap;
     }
 
-    /* Weapons: each its name, and its range and damage at the row's right when the files know it */
-    if (x0->nweapon) {
-        y += unit_h4(c, "Weapons", x, y, w, clip, emit);
-        for (i = 0; i < x0->nweapon && i < WIKITECH_WEAPONS; i++) {
-            const WIKITECHWEAPON* wp = &x0->weapon[i];
-            const WIKITECHWEAP* d = wp->weap >= 0 && wp->weap < T->t->nweap ? &T->t->weap[wp->weap] : NULL;
-            char nm[WIKITECH_WNAME * 2 + 4];
-            tagpu_wikitech_utf8(nm, sizeof nm, (const unsigned char*)(d ? d->name : wp->id), 0);
-            say(c, R_TEXT, nm, x, y, ink, clip, emit);
-            if (d) {
-                snprintf(s, sizeof s, "range %d \xC2\xB7 damage %d", (int)d->range, (int)d->damage);
-                say(c, R_TEXT, s, x + w - say(c, R_TEXT, s, 0, 0, 0, NULL, 0), y, ink, clip, emit);
-            }
-            y += L;
-        }
-        y += gap;
+    /* the Weapons section: the cards, the markers, the explosions */
+    {
+        const double h = unit_weapons(c, x0, x, y, w, clip, emit);
+        if (h > 0) y += h + gap;
     }
 
     /* How to get it: the walk from the commander, › between */

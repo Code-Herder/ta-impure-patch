@@ -490,6 +490,8 @@ static WTCAM        s_tcam;                     /* the camera when not fitted   
 static int          s_tfit = 1;                 /* the tree is fitted to the canvas drawn         */
 static int          s_tsel = -1;                /* the picked unit, an order index; -1 none       */
 static int          s_tall;                     /* All links                                     */
+static unsigned     s_tmore;                    /* the weapon cards unfolded, a bit a slot        */
+static int          s_tmore_sel = -1;           /* ... of this pick: a new pick folds them all    */
 static int          s_tside = -1;               /* the side the pick and the camera are of        */
 static int          s_tdrag;                    /* a left press on the tree's stage is held       */
 static int          s_tdragReal, s_tmoved;      /* by the real path; it has moved past the slop   */
@@ -930,7 +932,11 @@ static int tech_press(const char* key)
     else if (!strncmp(key, "unit:", 5)) {
         if (!tech_pick_chip(atoi(key + 5))) return 1;
     } else if (!strncmp(key, "act:", 4)) tv_action(key + 4);
-    else if (!strcmp(key, "uview")) return 1;
+    else if (!strncmp(key, "wfold:", 6)) {
+        const int slot = atoi(key + 6);
+        if (slot < 0 || slot >= 8) return 1;
+        s_tmore ^= 1u << slot;
+    } else if (!strcmp(key, "uview")) return 1;
     else return 0;
     button_sound();
     return 1;
@@ -949,7 +955,13 @@ static void tech_fill(TAGPU_PK_WIKI* w)
     }
     /* the panel's column opens at its top: wiki.js empties it when the panel closes */
     if (s_tsel < 0) s_scroll[TAGPU_WIKI_SCROLL_UNIT] = 0;
+    /* the panel is built afresh for a new pick, its weapon cards folded (wiki.js techPanel) */
+    if (s_tsel != s_tmore_sel) {
+        s_tmore = 0;
+        s_tmore_sel = s_tsel;
+    }
     w->tech_side = (int8_t)side;
+    w->tech_more = (uint8_t)s_tmore;
     w->tech_fit = (uint8_t)s_tfit;
     w->tech_all = (uint8_t)s_tall;
     w->tech_sel = (int16_t)(side >= 0 ? s_tsel : -1);
@@ -1636,7 +1648,7 @@ static int entry_relative(const char* key)
     return !strncmp(key, "demo:", 5) || !strcmp(key, "play") || !strcmp(key, "replay") || !strcmp(key, "try") ||
            !strcmp(key, "about") || !strcmp(key, "fit") || !strcmp(key, "zin") || !strcmp(key, "zout") ||
            !strcmp(key, "links") || !strncmp(key, "unit:", 5) || !strcmp(key, "uclose") || !strncmp(key, "act:", 4) ||
-           !strcmp(key, "uview");
+           !strncmp(key, "wfold:", 6) || !strcmp(key, "uview");
 }
 
 /* A left press on control `key` of the last frame drawn (wiki.js's handlers). Selecting an entry
@@ -3044,6 +3056,7 @@ static void dump(const TAGPU_PK_WIKI* w, uint32_t carried)
                 tech_entry(), T ? T->side : -1, T ? T->n : 0, T ? T->nspine : 0, s_tfit, s_tall, s_tsel);
         if (T && s_tsel >= 0 && s_tsel < T->n) jstr(f, T->t->unit[T->unit[s_tsel]].name, WIKITECH_NAME);
         else fputs("\"\"", f);
+        fprintf(f, ",\"more\":%u", s_tmore);
         fprintf(f, ",\"drawn\":%d,\"drawn_side\":%d,\"cam\":[%.6f,%.6f,%.6f],\"lo\":%.6f,\"cv\":[%.1f,%.1f,%.1f,%.1f],"
                    "\"sent\":%u,\"dsel\":%d,\"dev\":%d",
                 s_hit.tech, s_hit.tech_side, s_hit.tech_cam[0], s_hit.tech_cam[1], s_hit.tech_cam[2], s_hit.tech_lo,

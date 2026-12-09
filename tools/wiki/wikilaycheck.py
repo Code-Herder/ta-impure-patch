@@ -61,7 +61,7 @@ TOL_CURSOR_PX = 1e-6
 # control held down; tick -- the demo paused and stepped to that tick, so its caption and keys
 # show; scroll -- each panel's scroll, in pixels, or "max" or "half" of its limit; try -- Try it
 # yourself pressed; about -- the theatre's About opened (#c-about clicked); question -- a game entry's replay paused at the first tick its Leave question
-# is open
+# is open; wfold -- the unit panel's weapon cards whose details are unfolded, by slot
 CASES = [
     ("1080-stock-quickbuild", (1920, 1080), "mod=stock&entry=quickbuild", {}),
     ("1080-esc-quickbuild-locked", (1920, 1080), "mod=escalation&entry=quickbuild", {"tick": 75}),
@@ -132,6 +132,12 @@ CASES = [
     ("1024-mayhem-unit-ship", (1024, 768), "mod=mayhem&entry=techtree&unit=armcs", {"scroll": {"unit": "max"}}),
     # 21:9: the panel at theatre.about_max, not its share; ARMCK's speed 1.325 is 1.32 in toFixed, a figure the product rounds up
     ("3440-esc-unit-builder", (3440, 1440), "mod=escalation&entry=techtree&unit=armck", {}),
+    # the Weapons section (weapons.js): the Annihilator's card unfolded, its Range Ring a marker, its explosions and its
+    # armour closed; the EMP launcher's stun card, its damage list's rows and chips; the Tron's list of units of either
+    # side at 4:3, scrolled to its end
+    ("1440-esc-unit-weapons", (2560, 1440), "mod=escalation&entry=techtree&unit=armanni", {"wfold": [0], "scroll": {"unit": "max"}}),
+    ("1080-stock-unit-stun", (1920, 1080), "mod=stock&entry=techtree&unit=armemp", {"wfold": [0], "scroll": {"unit": "half"}}),
+    ("1024-mayhem-unit-foes", (1024, 768), "mod=mayhem&entry=techtree&side=core&unit=cortron", {"scroll": {"unit": "max"}}),
 ]
 
 KEYNAME = {"Shift": "shift", "Alt": "alt", "Ctrl": "ctrl", "Z": "z", "X": "x", "E": "e", "Left-click": "lmb", "Right-click": "rmb"}
@@ -166,6 +172,8 @@ COLLECT = r"""async () => {
     const t0 = performance.now();
     while (!document.querySelector('#unit .acts button') && performance.now() - t0 < 20000) await new Promise(r => setTimeout(r, 50));
   }
+  // the weapon cards' details unfolded, by slot (weapons.js `card`)
+  for (const s of A.wfold || []) $(`#unit [data-wfold="${s}"]`).click();
   if (A.held) $('#' + A.held).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   await raf(); await raf();
   const SCR = { tree: '#tree', demos: '#demos', text: '#text', unit: '#unit .scr' };
@@ -214,13 +222,15 @@ COLLECT = r"""async () => {
   const TM = WikiPage.tech && WikiPage.tech(), ord = TM ? Object.fromEntries(TM.order.map((k, i) => [k, i])) : {};
   for (const e of document.querySelectorAll('#unit [data-unit]')) hot(e, 'unit:' + ord[e.dataset.unit]);
   hot($('#unit .ux'), 'uclose');
+  for (const e of document.querySelectorAll('#unit [data-wfold]')) hot(e, 'wfold:' + e.dataset.wfold);
   for (const e of document.querySelectorAll('#unit .acts button')) hot(e, 'act:' + e.textContent);
   hot($('#unit .view'), 'uview');
   for (const e of document.querySelectorAll('#unit img')) {
     if (!shown(e)) continue;
-    const r = B(e), k = clipOf(e), ch = e.closest('[data-unit]');
+    // a chip's picture by its unit: one of the side's (data-unit), or of another side that a weapon's damage list names
+    const r = B(e), k = clipOf(e), ch = e.closest('[data-unit], [data-foe]');
     if (k && !overlapY(r, k)) continue;
-    els.push({ kind: 'pic', key: ch ? ch.dataset.unit : S.unit, r, top: true });
+    els.push({ kind: 'pic', key: ch ? ch.dataset.unit ?? ch.dataset.foe : S.unit, r, top: true });
   }
   // the discs: a 1 px border round a fill
   for (const e of document.querySelectorAll('#win .lock, #badge i, #t-badge i')) {
@@ -317,7 +327,9 @@ COLLECT = r"""async () => {
     // the tech tree's row: the tree's title as drawTech set it, and All links
     tech_title: $('#win.techtree') ? $('#t-title').textContent : '', tech_all: !!S.links,
     // the unit's panel: the picked unit's order index in the side's walk, the side's index, the mod whose pack it is
-    tech_sel: TM && S.unit && !$('#unit').hidden ? ord[S.unit] : -1, tech_side: TM ? WikiPage.techSide() : 0 };
+    tech_sel: TM && S.unit && !$('#unit').hidden ? ord[S.unit] : -1, tech_side: TM ? WikiPage.techSide() : 0,
+    // the weapon cards' unfolded details, a bit a slot
+    tech_more: [...(WikiPage.techMore ? WikiPage.techMore() : [])].reduce((b, s) => b | 1 << s, 0) };
   return JSON.stringify({ state, els, u, scroll, frame: [f.left, f.top] });
 }"""
 
@@ -706,8 +718,10 @@ def main():
                     miss.append(pn)
                 elif d:
                     worst = max(worst, abs(cands[0]["y"] - d[0]), abs(cands[0]["h"] - d[1]))
-            flag = " <-- DIFFERS" if miss or worst * u > TOL_THUMB_PX else ""
-            bad += bool(miss) or worst * u > TOL_THUMB_PX
+            # in whole pixels: a pixel's difference comes back through the units as 1.00005
+            worst_px = round(worst * u, 6)
+            flag = " <-- DIFFERS" if miss or worst_px > TOL_THUMB_PX else ""
+            bad += bool(miss) or worst_px > TOL_THUMB_PX
             print(f"  thumb {len(dom['thumbs']):4d} painted, worst {worst * u:.2f} px{', only one side: ' + ', '.join(miss) if miss else ''}{flag}")
     finally:
         run("close")

@@ -71,7 +71,8 @@ const WikiWeapons = (() => {
     .filter(([k]) => u.death?.[k]).map(([k, what]) => ({ what, ...read(u.death[k], u, -1) }));
 
   /* ---- the section ---- */
-  const f = (v, d = 0) => v == null ? '–' : v >= 10000 ? `${Math.round(v / 1000)}k` : (+v.toFixed(d)).toLocaleString('en');
+  // a figure: the HUD faces have no en dash, so a missing one is U+2212 (tools/hudart/fonts.py TEXT)
+  const f = (v, d = 0) => v == null ? '−' : v >= 10000 ? `${Math.round(v / 1000)}k` : (+v.toFixed(d)).toLocaleString('en');
   const sec = s => `${f(s, s < 1 ? 2 : 1)} s`;
   const slotName = w => w.slot >= 0 ? `W${w.slot + 1}` : '';
   const flagsHTML = w => w.traits.length ? `<div class="flags">${w.traits.map(t => `<span class="flag">${esc(t)}</span>`).join('')}</div>` : '';
@@ -79,9 +80,10 @@ const WikiWeapons = (() => {
      row; a damage GROUP-many units share is a row of its own, the first SHOWN chips and how many more */
   const GROUP = 4, SHOWN = 6;
   function vsHTML(w, chip, has) {
-    if (!w.vs.length) return '';
+    const vs = w.vs.filter(([k]) => has(k));
+    if (!vs.length) return '';
     const groups = new Map();
-    for (const [k, d] of w.vs) if (has(k)) (groups.get(d) || groups.set(d, []).get(d)).push(k);
+    for (const [k, d] of vs) (groups.get(d) || groups.set(d, []).get(d)).push(k);
     const x = d => w.damage && !w.paralyse ? ` (×${+(d / w.damage).toFixed(d < w.damage ? 2 : 1)})` : w.paralyse ? ' s' : '';
     const big = [...groups].filter(([, ks]) => ks.length >= GROUP), loose = [...groups].filter(([, ks]) => ks.length < GROUP);
     const rows = big.map(([d, ks]) => `<div class="wp-vs"><span>${f(d)}${x(d)}</span><span class="wp-dim">against ${ks.length} units</span></div>`
@@ -92,7 +94,7 @@ const WikiWeapons = (() => {
   const costText = w => [w.eshot && `${f(w.eshot)} energy a shot (${f(w.eshot / (w.reload || 1))}/s)`, w.mshot && `${f(w.mshot)} metal a shot`,
     w.stock && `each shot built for ${f(w.stock.metal)} metal, ${f(w.stock.energy)} energy`].filter(Boolean).join(' · ');
   const big = w => [w.paralyse ? ['Stun', `${f(w.damage)} s`] : w.intercept ? ['Covers', f(w.coverage)] : ['Damage', f(w.damage)],
-    ['DPS', w.paralyse ? '–' : f(w.dps)], ['Range', f(w.range)], ['Reload', w.reload ? sec(w.reload) : '–']];
+    ['DPS', w.paralyse ? '−' : f(w.dps)], ['Range', f(w.range)], ['Reload', w.reload ? sec(w.reload) : '−']];
   function details(w) {
     return [['Reload', w.reload && sec(w.reload)], ['Burst', w.burst > 1 && `${w.burst} × ${sec(w.burstrate)}`],
       ['Area', w.aoe && f(w.aoe)], ['Edge damage', w.edge != null && `${Math.round(w.edge * 100)} %`],
@@ -109,14 +111,14 @@ const WikiWeapons = (() => {
     return `<div class="wp-card"><div class="wp-h"><span class="wp-slot">${slotName(w)}</span><span>${esc(w.name)}</span></div>
       <div class="wp-big">${big(w).map(([a, b]) => `<div><b>${b}</b><span>${a}</span></div>`).join('')}</div>
       ${flagsHTML(w)}${cost ? `<div class="wp-dim">${cost}</div>` : ''}${w.avoid.length ? `<div class="wp-dim">Holds fire on: ${w.avoid.map(esc).join(', ')}</div>` : ''}
-      ${more.length ? `<div class="wp-fold" data-fold="${w.slot}">${open ? '− Less' : '+ More'}</div>${open ? dl(more) : ''}` : ''}${vsHTML(w, chip, has)}</div>`;
+      ${more.length ? `<div class="wp-fold" data-wfold="${w.slot}">${open ? '− Less' : '+ More'}</div>${open ? dl(more) : ''}` : ''}${vsHTML(w, chip, has)}</div>`;
   }
 
   // the markers: what each shows, and why it never fires
   function markersHTML(u) {
     const ms = markers(u);
-    return ms.length ? `<div class="wp-dim">Markers: never fired</div>` + ms.map(m => `<div class="wp-row"><span><span class="wp-slot">${slotName(m)}</span> ${esc(m.name)}</span>`
-      + `<span>${m.intercept && m.coverage ? `shows a range of ${f(m.coverage)}` : ''}</span><span class="wp-dim">no ${m.aim} in its script</span></div>`).join('') : '';
+    return ms.length ? `<div class="wp-dim">Markers: never fired</div>` + ms.map(m => `<div class="wp-row"><span class="wp-slot">${slotName(m)}</span>`
+      + `<span>${esc(m.name)}</span><span class="wp-dim">${m.intercept && m.coverage ? `shows a range of ${f(m.coverage)} · ` : ''}no ${m.aim} in its script</span></div>`).join('') : '';
   }
 
   // its death explosions, the same few figures for each, and the armour it has when closed

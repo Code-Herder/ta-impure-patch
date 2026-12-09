@@ -2373,7 +2373,7 @@ def tech_fbi(eng, u):
 
 
 # the aim scripts by weapon slot, as the engine names them (the table at 0x509688): a turret or vlaunch slot starts its
-# one (AutoAim 0x49E31C / 0x49E347) and fires only once it has returned nonzero (0x49D596, 0x49DB7B; the callback 0x481490
+# one (AutoAim 0x49E31C / 0x49E386) and fires only once it has returned nonzero (0x49D596, 0x49DB7B; the callback 0x481490
 # sets the slot's aimed flag only for a nonzero value). The start looks the name up by an exact byte compare over the
 # script's name table (0x4B0A8E..0x4B0AB4): a missing name is refused and answered 0 (0x4B0B11..0x4B0B1D) -- DISASSEMBLED
 AIM_SCRIPTS = (b"AimPrimary", b"AimSecondary", b"AimTertiary")
