@@ -233,7 +233,12 @@ caller `0x4164BD`), kill-all `0x486F10` (`0x486FB4`) and the reaper).
   The spawn copies the position's 12 bytes into the record's `+0x08` (`0x423E28..0x423E38`) and
   the turn's 6 bytes into `+0x20` (`0x423E9B..0x423EA6`), and the owner byte reaches only the
   anchor cell's flag bits 3–6 (`and al,0xF; shl al,3` at `0x423EFB`). The spawn's smoke
-  `0x472C50` (called at `0x423FE3`) builds an emitter of class `0x4FD638` through `0x4750B0`
+  is made for a **geothermal** def only: FeatureDef `+0xFE` bit 5 (`shr cl,5; test cl,1`,
+  `0x423F73..0x423F7F`), at the position the caller passed when it passed one (`[esp+0x44]`,
+  `0x423F81..0x423F8B`), else at the footprint's centre, `(2·cell + footprint) << 19` on each axis,
+  at the ground's height `0x485070` (`0x423F8D..0x423FDC`) [DISASSEMBLED 2026-12-08]: a vent's steam.
+  `0x472C50(pos, layer)` is stdcall, `ret 8` (`0x472D2C`), the layer a word it sign-extends
+  (`0x472CB6`); the spawn passes layer 4, and it is the emitter's only caller. It builds an emitter of class `0x4FD638` through `0x4750B0`
   (`0x472C8E`) and calls its slot `+0x18`, `0x475150`, which copies the 12-byte point into the
   emitter's `+0x28` (`0x47515D..0x475178`). The helper's smoke `0x472630` (`0x48644B`, with
   `(pos, 0xF, 0x384, 9)` when `smoke` is set, skipped after an underwater spawn that made a

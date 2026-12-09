@@ -395,7 +395,9 @@ the harness have to:
 explosions are not wanted). A seek empties them through `tagpu_effects_clear`
 (`tagpu_patches.c`): the particle layers, the explosions, the debris records and the
 flying-piece slots, so a sought game shows no explosion, debris or flying piece that was in the
-air at T, and the playing makes the next ones as the recording's events start them. On the stock
+air at T, and the playing makes the next ones as the recording's events start them. The endless
+smoke, a geothermal vent's steam, which only the map's load makes, is then fired again through its
+emitter ([effects](../effects.html), *The list*). On the stock
 build those pools are in the images: the explosion count and its 300 records `main[0x1491B,
 0x1AB8F)`, the 300 debris records and their vertex and face blocks `main[0x1AB9F, 0x33A0F)`, and
 the 100 slots `.data[0x511DF0, 0x511F80)`. The images gate classes a difference there as

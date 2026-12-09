@@ -786,7 +786,9 @@ and on the loader thread at the allocator ownership boundary and the level init'
   instances freed through `0x45AAA0` and made through `0x45A8D0` into `+0x04`; the particles
   destroyed through their own `[vt+0](../1)` and removed from the ten layers, the explosion pool,
   the debris records and the flying-piece slots emptied as every level load empties them
-  (`tagpu_effects_clear`, both builds); the declared tables and the sim files' restores; the
+  (`tagpu_effects_clear`, both builds), and then the endless smoke made at or before T -- the
+  geothermal vents' steam, which the map's load makes and nothing makes again -- fired again
+  through its emitter `0x472C50`; the declared tables and the sim files' restores; the
   globals, the pool and the explored map as above; the viewed record's temporary sight records made
   again through the engine's add `0x482910`, one for each recorded death of a live viewed-seat unit
   under true LOS whose 60 ticks a playing still holds, the reader having started at least 123

@@ -49,7 +49,8 @@ landing 0). The ones the design rests on:
   the layer table or the objects; scans of every reference show none. The recorder leaves the pool
   (`replay-globals.tsv`, `leave particlepool`) and has no row for the layer table. It records only the two
   nano emitters as `RK_EV_SPRAY` and re-makes the teleport flare from the recorded move. The replayed
-  simulation fires the other ten emitters again. A seek empties the layers (`tagpu_effects_clear`).
+  simulation fires the other ten emitters again. A seek empties the layers (`tagpu_effects_clear`) and
+  then fires the endless smoke again, which nothing else would ([effects](effects.html), *The list*).
 - **The update is closed-form for four classes:**
   - fire, flare and nano particles move by a fixed step a tick and die at a fixed tick;
   - wake also dies where the ground under it reaches sea level, a terrain lookup along a straight path;

@@ -886,7 +886,7 @@ shower and the network start shuffle `0x4568C0` read later, and Smoke1's spawn d
 thread's. On the loader thread the order is: the loader seeds at `0x4971AE`, calls `LoadGameData_Main
 0x4917D0` at `0x497581`, which allocates the particle layers (`0x471D90` at `0x4918B1`) and loads the
 map (`0x483610` at `0x4918C0`), which spawns its features (`0x423C50` at `0x483A7E`, `0x483ADE`,
-`0x483B38`); a smoking feature calls `SmokeInfinite 0x472C50` (`0x423FE3`, layer 4), whose init
+`0x483B38`); a geothermal feature (FeatureDef `+0xFE` bit 5, [map](map.html)) calls `SmokeInfinite 0x472C50` (`0x423FE3`, layer 4), whose init
 `0x475150` spawns at once and draws once (`0x4752D4`). The explosion-art generator's draws follow
 (`0x4919D2`), and back in the loader the random starts draw the same stream (`0x4979E7`, `0x497A32`).
 **MEASURED 2026-11-22** (`tagpu_seeds.on`, so the loader's stream starts from one seed; four seats,

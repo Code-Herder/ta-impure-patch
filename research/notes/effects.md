@@ -811,7 +811,19 @@ bound themselves*).
 purged after each particle walk (`particle_walk` → `pevt_walked`) of every event past its D and by the
 layer cap's trim, cleared at a seek (`tagpu_effects_clear`) and at each level's start
 (`prand_level_begin`). A Smoke1 event has no D: it ends only by its layer's trim or the level's end,
-as the engine's object, which never answers empty, does. Its layer table pointer `main+0x38D77` is
+as the engine's object, which never answers empty, does. So a seek fires the endless smoke again: it
+notes each Smoke1 made at or before the seek's GameTime (the engine's objects where the pool holds
+them, by their seed row's emission tick; else the events), clears everything, and calls the emitter
+`0x472C50` with each one's point and layer, so the object and its event start together at the seek.
+Kept across the seek, an object would go on puffing on the rhythm of the walks it has seen, which
+the jump in GameTime moves off its event's: the oracle then found every Smoke1 puff different
+(MEASURED 2026-12-08, a takeover at 9901 of an Escalation game on Wretched Ridges: smoke1 5/6 a
+tick; fired again, 0 differing particles of 697 140 over 924 ticks). A Smoke1 is a geothermal
+vent's steam, made by the feature spawn when the map loads
+([map](engine/map.html), *the spawn's smoke*); without this, a takeover or a seek left every vent
+without steam for the rest of the level. A Smoke1 made in play (a geothermal feature spawned as a
+successor or a corpse, which no stock feature or unit is) is fired again only when the host had
+already made it: a forward seek past one leaves it unmade. Its layer table pointer `main+0x38D77` is
 NULLed by the teardown `0x471DE0`, and the packet copies no event while it is NULL, so a level's
 vents are not drawn over the next level's loading screen. The list holds `6·(TAGPU_LIM_SFX + 1)`
 rows of 88 B, each with its 10-B box beside it in an array of its own (about 12.0 MB in the raised
