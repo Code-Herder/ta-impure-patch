@@ -4,8 +4,15 @@
 
    The data is the pack's (tools/wiki/gfx.py tech_weapons): each weapon of a unit carries `tdf`, every key of its
    section lowered, and `vs`, its [DAMAGE] section's keys other than `default` (a unit's name lowered: the damage dealt
-   to it). A unit carries `death` (its ExplodeAs and SelfDestructAs weapons), `badtarget` (BadTargetCategory, then
-   WPri_, WSec_ and WTer_BadTargetCategory), `nochase` and `armour` (DamageModifier).
+   to it), and `slot`, its FBI slot (Weapon1..3 is 0..2). A unit carries `death` (its ExplodeAs and SelfDestructAs
+   weapons), `badtarget` (BadTargetCategory, then WPri_, WSec_ and WTer_BadTargetCategory), `nochase`, `armour`
+   (DamageModifier) and `aims`, whether its script has AimPrimary, AimSecondary and AimTertiary (null: no script).
+
+   A SLOT THAT NEVER FIRES is the engine's rule, read from facts the mod's own files hold (gfx.py AIM_SCRIPTS, the
+   addresses there; DISASSEMBLED 2026-12-09): a turret or vlaunch slot fires only once its Aim script has returned
+   nonzero, and the unit's script lacking that script answers 0, so the slot never fires. Mods use such slots as
+   markers: an interceptor's coverage is a radius the game shows (Escalation's Range Ring, TA Zero's Minimap
+   Umbrella), and nothing is ever fired from it.
 
    Values are read as the engine reads a TDF number: C's atoi or strtod over the value. An angle is the engine's
    65536 to a turn [INFERRED for tolerance, accuracy and sprayangle: the unit the engine's headings use].
@@ -49,10 +56,12 @@ const WikiWeapons = (() => {
     if (known && !num(t.turret) && !num(t.dropped) && !num(t.vlaunch) && !num(t.interceptor))
       traits.push({ label: 'Fixed aim', why: 'Aims by turning the whole unit towards its target.' });
     if (burst > 1) traits.push({ label: `Burst ×${burst}`, why: `Fires ${burst} shots ${num(t.burstrate)} s apart each time it fires.` });
+    const aimed = num(t.turret) !== 0 || num(t.vlaunch) !== 0;
+    const inert = known && aimed && slot >= 0 && slot < 3 && Array.isArray(unit?.aims) && !unit.aims[slot];
     const avoid = unit && slot >= 0 ? [unit.badtarget?.[0], unit.badtarget?.[slot + 1]].filter(Boolean).join(' ') : '';
     const paralyse = num(t.paralyzer) !== 0, intercept = num(t.interceptor) !== 0;
     return {
-      id: w.id, name: w.name, known, slot, paralyse, intercept, traits,
+      id: w.id, name: w.name, known, slot, paralyse, intercept, traits, inert, aim: AIM[slot],
       damage: dmg, burst, burstrate: num(t.burstrate), reload: reload || null,
       dps: !intercept && dmg != null && reload > 0 ? dmg * burst / reload : null,
       range: w.range ?? null, aoe: num(t.areaofeffect) || null, edge: t.edgeeffectiveness != null ? num(t.edgeeffectiveness) : null,
@@ -65,14 +74,19 @@ const WikiWeapons = (() => {
       avoid: [...new Set(avoid.split(/\s+/).filter(Boolean))],
     };
   }
-  const weapons = u => (u.weapons || []).map((w, i) => read(w, u, i));
+  const AIM = ['AimPrimary', 'AimSecondary', 'AimTertiary'];
+  const all = u => (u.weapons || []).map((w, i) => read(w, u, w.slot ?? i));
+  // the slots that can fire, and the markers: the slots the engine never fires from
+  const weapons = u => all(u).filter(w => !w.inert);
+  const markers = u => all(u).filter(w => w.inert);
   const deaths = u => [['explodeas', 'When destroyed'], ['selfdestructas', 'Self-destruct']]
     .filter(([k]) => u.death?.[k]).map(([k, what]) => ({ what, ...read(u.death[k], u, -1) }));
 
   /* THE MOD'S SPREAD: every distinct weapon a unit of the pack carries, for the bars' "better than N % of its weapons" */
   function spread(units) {
     const all = new Map();
-    for (const u of Object.values(units)) for (const w of u.weapons || []) if (w.tdf && !all.has(w.id.toLowerCase())) all.set(w.id.toLowerCase(), read(w, null, 0));
+    for (const u of Object.values(units))
+      for (const w of weapons(u)) if (w.known && !all.has(w.id.toLowerCase())) all.set(w.id.toLowerCase(), w);
     const ws = [...all.values()].filter(w => !w.intercept);
     const col = f => ws.map(f).filter(v => v != null && v > 0).sort((a, b) => a - b);
     return { n: ws.length, damage: col(w => w.paralyse ? null : w.damage), dps: col(w => w.paralyse ? null : w.dps),
@@ -123,7 +137,7 @@ const WikiWeapons = (() => {
         ${traitsHTML(w)}${cost ? `<div class="wp-note">${cost}</div>` : ''}${avoidHTML(w)}
         <details><summary>More</summary>${dl(details(w))}</details>${vsHTML(w, ctx.chip, ctx.has)}</div>`;
     };
-    return weapons(u).map(one).join('') + deathHTML(u);
+    return weapons(u).map(one).join('') + markersHTML(u) + deathHTML(u);
   }
 
   /* B -- TABLE: the unit's weapons side by side, a row a figure, so two weapons of one unit compare at a glance */
@@ -137,7 +151,7 @@ const WikiWeapons = (() => {
     return `<table class="wp-t"><thead><tr><th></th>${ws.map(w => `<th><span class="wp-slot">${slotName(w)}</span> ${esc(w.name)}</th>`).join('')}</tr></thead>
       <tbody>${used.map(([a, g]) => `<tr><th>${a}</th>${ws.map(w => `<td>${g(w)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
       + ws.map(w => vsHTML(w, ctx.chip, ctx.has) && `<div class="wp-card"><div class="wp-h"><span class="wp-slot">${slotName(w)}</span><span class="wp-n">${esc(w.name)}</span></div>${vsHTML(w, ctx.chip, ctx.has)}</div>`).join('')
-      + deathHTML(u);
+      + markersHTML(u) + deathHTML(u);
   }
 
   /* C -- BARS: each figure as a bar of where it ranks among every weapon of the mod: "better than N % of them" */
@@ -156,7 +170,15 @@ const WikiWeapons = (() => {
         ${w.paralyse ? `<em>stuns ${f(w.damage)} s</em>` : w.intercept ? `<em>covers ${f(w.coverage)}</em>` : ''}</div>${rows.join('')}
         ${traitsHTML(w)}${cost ? `<div class="wp-note">${cost}</div>` : ''}${avoidHTML(w)}${vsHTML(w, ctx.chip, ctx.has)}</div>`;
     };
-    return `<div class="wp-note">Bars: where it ranks among the ${S.n} weapons of this mod.</div>` + weapons(u).map(one).join('') + deathHTML(u);
+    return `<div class="wp-note">Bars: where it ranks among the ${S.n} weapons of this mod.</div>` + weapons(u).map(one).join('') + markersHTML(u) + deathHTML(u);
+  }
+
+  // the markers: what each shows, and why it never fires
+  function markersHTML(u) {
+    const ms = markers(u);
+    if (!ms.length) return '';
+    return `<div class="wp-sub">Markers: never fired</div>` + ms.map(m => `<div class="wp-death" title="A ${m.slot >= 0 ? 'turret or vertical-launch' : ''} slot fires only once its ${m.aim} script says it may, and this unit's script has none.">`
+      + `<span><span class="wp-slot">${slotName(m)}</span> ${esc(m.name)}</span><b>${m.intercept && m.coverage ? `shows a range of ${f(m.coverage)}` : ''}</b><em>no ${m.aim} in its script</em></div>`).join('');
   }
 
   // its death explosions, the same few figures for each, and the armour it has when closed
@@ -168,6 +190,6 @@ const WikiWeapons = (() => {
   }
 
   const LOOKS = { cards, table, bars };
-  return { read, weapons, deaths, spread, rank, LOOKS, TRAITS };
+  return { read, weapons, markers, deaths, spread, rank, LOOKS, TRAITS, AIM };
 })();
 if (typeof module !== 'undefined') module.exports = WikiWeapons;

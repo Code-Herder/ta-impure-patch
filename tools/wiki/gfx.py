@@ -2372,6 +2372,31 @@ def tech_fbi(eng, u):
     return {k: ui["keys"][k].strip() for k in TECH_KEYS if k in ui["keys"]}
 
 
+# the aim scripts by weapon slot, as the engine names them (the table at 0x509688): a turret or vlaunch slot starts its
+# one (AutoAim 0x49E31C / 0x49E347) and fires only once it has returned nonzero (0x49D596, 0x49DB7B; the callback 0x481490
+# sets the slot's aimed flag only for a nonzero value). The start looks the name up by an exact byte compare over the
+# script's name table (0x4B0A8E..0x4B0AB4): a missing name is refused and answered 0 (0x4B0B11..0x4B0B1D) -- DISASSEMBLED
+AIM_SCRIPTS = (b"AimPrimary", b"AimSecondary", b"AimTertiary")
+
+
+def cob_names(blob):
+    """The script names of a COB as its name table holds them, byte for byte (the engine's compare keeps case), or None
+    for a blob that is no version-4 COB."""
+    try:
+        h = ta3do.COB_HEADER.unpack_from(blob, 0)
+        version, n, off = h[0], h[1], h[7]           # the version, the script count, the name table's offset
+        if version != 4 or not 0 < n < 4096:
+            return None
+        out = []
+        for o in struct.unpack_from(f"<{n}i", blob, off):
+            if not 0 <= o < len(blob):
+                return None
+            out.append(blob[o:blob.index(b"\0", o)] if b"\0" in blob[o:] else blob[o:])
+        return out
+    except struct.error:
+        return None
+
+
 def tech_weapons(eng, report):
     """Every `weapons\\*.tdf` section by its name without case: {name lowered: {name, range, damage, tdf, vs}}, the
     first file listed winning a name. `damage` is the [DAMAGE] sub-section's `default`, `vs` its other keys (a unit's
@@ -2458,10 +2483,14 @@ def tech_pack(eng, out, palette, report):
             u = units[t]
             x = tech_fbi(eng, u)
             ws = []
-            for k in ("weapon1", "weapon2", "weapon3"):
+            for i, k in enumerate(("weapon1", "weapon2", "weapon3")):
                 if x.get(k):
                     w = weapons.get(x[k].lower())
-                    ws.append({"id": x[k], **(w or {"name": x[k]})})
+                    ws.append({"id": x[k], "slot": i, **(w or {"name": x[k]})})
+            # which slots' aim scripts the unit's script has (AIM_SCRIPTS); None when it has no script the engine reads
+            cob = eng.open(eng.dirs["scripts"], u["name"], "COB")
+            names = cob_names(cob[0]) if cob else None
+            aims = [a in names for a in AIM_SCRIPTS] if names is not None else None
             # its death: the ExplodeAs weapon when it dies, SelfDestructAs when told to self-destruct
             death = {k: {"id": x[k], **(weapons.get(x[k].lower()) or {"name": x[k]})}
                      for k in ("explodeas", "selfdestructas") if x.get(k)}
@@ -2474,7 +2503,7 @@ def tech_pack(eng, out, palette, report):
                        "radar": u["radardistance"], "workertime": u["workertime"], "energymake": net_energy(u),
                        "metalmake": u["metalmake"], "extracts": u["extractsmetal"],
                        "storage": [u["metalstorage"], u["energystorage"]], "category": x.get("category", ""),
-                       "weapons": ws, "death": death,
+                       "weapons": ws, "death": death, "aims": aims,
                        # the categories each weapon slot avoids, any slot's (BadTargetCategory) then W1..W3's own
                        "badtarget": [x.get(k, "") for k in ("badtargetcategory", "wpri_badtargetcategory",
                                                             "wsec_badtargetcategory", "wter_badtargetcategory")],

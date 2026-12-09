@@ -466,6 +466,7 @@ A strip above the stage, outside the game frame:
 | Skin | the kit, or the flat whitebox | `skin=kit` / `skin=whitebox` |
 | Sidebar | the detected mod's pack (the fixture where it has none), the fixture, the 768-row fixture, or none | `sidebar=mod` / `fixture` / `tall` / `off` |
 | Graphics | the stage's whitebox, or the stage in 3D from `gfx/`, supersampled `ss` times (default 2) | `gfx=whitebox` / `gfx=game`, `ss=2` |
+| Weapons look | the unit panel's Weapons section: the game's list, or a prototype of a weapon's stats (`weapons.js`) as cards, a table or bars ranked among the mod's weapons | `weapons=cards` / `table` / `bars` (absent: the game's) |
 
 Behind the window: the replay HUD mockup's backdrop (`research/notes/assets/hud-art/backdrop.png`),
 scaled to the resolution, under a whitebox of Impure's top bar: metal and energy on the left, and
@@ -2324,13 +2325,48 @@ download picture, then `<unitpics>\<UnitName>.PCX`), and the PCX alone for a uni
 `scene.json` and `units/`,
 every unit's model and COB script (`write_units`, owner 0) for the panel's view and the COB host;
 `pal.bin`. A weapon's name, range and damage come from the first `weapons\*.tdf` section of its
-name, in the folder `weapons` as a literal: the executable's own name for it, `Weapons` at
-`0x50392C` with its pattern at `0x503934`, is not read, so a mod that renames it is not followed. MEASURED 2026-11-16: stock 132 + 134 units, ProTA 149 + 149, Total Mayhem 237 + 236,
+name. The pack reads the folder the game reads: the executable's own name for it, `Weapons` at
+`0x50392C` (its pattern `Weapons\*.tdf` at `0x503934`), as the setup's exe holds it and as its loader
+patches it (`sidepacks.py` RECORDS): Escalation's exe holds `weaponE` and TA Zero's `ZWeapon`;
+Total Mayhem's loader writes `WeaponM`, ProTA's `weaponP`. MEASURED 2026-12-08, weapons resolved by
+name of those the units name: stock 163 of 163, Total Mayhem 427 of 431, ProTA 181 of 181, TA
+Twilight 354 of 354, Escalation 572 of 576, TA Zero 239 of 239. **The game's port does not yet**:
+`tagpu_wikiasset.c` `weapon_each` and `tech_weapon_each` enumerate `weapons` as a literal, so in
+the four setups that rename it the in-game panel names no weapon's figures. The pack's row also carries
+each weapon's every TDF key and its damage against particular units, the slot it sits in, the
+unit's death explosions, its bad-target and no-chase categories, its closed armour, and `aims`:
+whether its script has `AimPrimary`, `AimSecondary`, `AimTertiary` (the weapon prototype's inputs). MEASURED 2026-11-16: stock 132 + 134 units, ProTA 149 + 149, Total Mayhem 237 + 236,
 TA Twilight 248 + 257, TA Escalation 274 + 271, TA Zero 66 + 72 + 72, every unit with its model
 and a picture of more than one colour.
 
 **The rules** (`techtree.js` `model`), which the pack does not hold, so the game's port applies the
 same ones:
+
+- **A slot that never fires is a marker, not a weapon** (`weapons.js` `read`, `inert`). A turret or
+  vertical-launch slot fires only once its aim script has returned nonzero, and a unit whose script
+  has no aim script for that slot never fires from it. DISASSEMBLED 2026-12-09:
+  - AutoAim starts `AimPrimary` / `AimSecondary` / `AimTertiary` by slot, from the table at
+    `0x509688`, through `0x4B0A70` (`0x49E31C`).
+  - The turret fire `0x49D580` and the vlaunch fire `0x49DB70` return without firing while the
+    slot's aim result `+8` is 0 (`0x49D596`, `0x49DB7B`).
+  - The callback `0x481490` sets it only for a nonzero value.
+  - A name the script's table lacks (an exact byte compare, `0x4B0A8E..0x4B0AB4`) is refused and
+    answered 0 (`0x4B0B11..0x4B0B1D`).
+  - Impure keeps all of that: its COB host refuses index -1 and calls the completion with 0
+    (`tagpu_cobvm.c` `alloc`, `tagpu_cobvm_start`), and its AutoAim for units of more than three
+    weapons starts slots 0–2 by the same names through `0x4B0A70` (`tagpu_weapons.c`).
+  - In the six setups' exes the aim path (`0x49E1A0..0x49E560`, the two fires' heads, the callback,
+    the start and the lookup, `0x4B19B0` RETURN, the name table) is byte-identical to retail, and
+    no loader patches it. Escalation's fire choice `0x49E010` differs: it tests vlaunch before
+    turret, both aim-gated.
+
+  Mods use such slots to make the game show a radius: an interceptor's coverage circle (Escalation's
+  *Range Ring*, TA Zero's *Minimap Umbrella*), or a dummy weapon on a radar or jammer. MEASURED
+  2026-12-09 over the packs' units: stock 0 marker slots, Total Mayhem 17, ProTA 8 (*Null Weapon*),
+  TA Twilight 9, Escalation 80 (49 Range Rings), TA Zero 34 (all Umbrellas). Every stockpiled
+  interceptor, the anti-nukes, sits in slot 0 with `AimPrimary` and stays a weapon. The rule claims nothing of a slot whose aim script exists (whether it ever returns
+  nonzero is the script's flow), of a line-of-sight or dropped weapon (no aim script runs), of a
+  unit with no script, or of Impure's slots past the third.
 
 - **The walk.** A unit's `first` is the builder the walk reached it from: the first in walk order
   whose menu holds it. What a builder is the first to reach are its `unlocks`. Its `parents` are
