@@ -2352,9 +2352,8 @@ same ones:
 - **The cards** are the commander and every builder and factory; a card's parent is the nearest
   card up the `first` chain. **A card's icons** (`cardIcons`) are its whole menu, its builds in
   menu order then its upgrades: every unit it can build, cards and units another builder reached
-  first included, so one card answers what its builder can build (the owner's choice, 2026-12-08,
-  over a card of its unlocks alone, which left a constructor's card without the buildings the
-  commander reaches first). The footer still counts what it is the first to reach (`N new`) and
+  first included, so one card answers what its builder can build: a constructor's card shows the
+  buildings the commander reaches first too. The footer still counts what it is the first to reach (`N new`) and
   the rest (`also built elsewhere`). **Upgradable** is a unit with upgrades, or whose description says it
   is (Escalation writes "(Upgradable)" on units its labs' upgrades act on); an upgrade never is.
 
@@ -2381,9 +2380,10 @@ pieces and the fragment stage strokes with butt ends and, for an "also built by"
 units on and 2 off from its start, as the canvas's `setLineDash` does, at any zoom; and the dot
 grid is one `HOP_GRID` over the canvas. So the tree's ops are bounded by its cards and edges,
 whatever the zoom or the window: `techcheck`'s budget case, every card at the game's stage size
-and the most zoom (so every line of text is drawn) with every link, is 2 833 ops and 5 182 bytes
+and the most zoom (so every line of text is drawn) with every link, the commander picked and the
+unit on the most cards picked (each of its icons ringed), is 2 848 ops and 5 182 bytes
 of text at most (TA Twilight, MEASURED 2026-12-08), of the stage's 16 384 ops, and the device's
-copy of it (`tagpu_vk_hud.c` `TREE_MAXINST`, `TREE_MAXBATCH`) at most 7 701 quads of 16 384 and
+copy of it (`tagpu_vk_hud.c` `TREE_MAXINST`, `TREE_MAXBATCH`) at most 7 761 quads of 16 384 and
 268 batches of 1 024 (Escalation), counted by `tagpu_huddraw.c`'s rules -- a ring four quads, a
 text one a code point, any other op one; a fill joins the run before it -- and failed past either. A dimmed card
 (opacity 0.28, the prototype's) has its frame drawn in opaque colours mixed with the stage, so its

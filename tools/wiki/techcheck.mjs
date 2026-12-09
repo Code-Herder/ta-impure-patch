@@ -230,13 +230,17 @@ function cases(tree) {
     const up = M.order.find(k => M.units[k].upgrade) || M.spine.at(-1);
     const icon = WikiTech.cardIcons(M, root)[0] || root;
     const [rx, ry] = L.pos[root];
+    // the unit on the most cards: picked, each of its icons gains a ring, four quads apiece
+    const on = x => M.spine.filter(k => WikiTech.cardIcons(M, k).includes(x)).length;
+    const most = M.order.reduce((a, x) => on(x) > on(a) ? x : a, root);
     out.push({ side, u: 2, stage: [40, 30, 600, 340], cam: 'fit', sel: null, all: false, hits });
     out.push({ side, u: 1.5, stage: [40, 30, 800, 400], cam: 'fit', sel: root, all: true });
     /* THE BUDGET: the stage at its size in the game (1404 x 842 pixels at 1080p), every card drawn whatever the pan, at
-       the most zoom (four times 1:1, so every line of text is drawn) with every link -- the most ops and text a frame
-       of the entry makes, which must fit WIKI_MAXOP (a drop is a DIFFER) and the device's copy of the tree
-       (TREE_MAXINST, `quads` below) */
+       the most zoom (four times 1:1, so every line of text is drawn) with every link, the commander picked and the unit
+       on the most cards picked -- the most ops and text a frame of the entry makes, which must fit WIKI_MAXOP (a drop
+       is a DIFFER) and the device's copy of the tree (TREE_MAXINST, `quads` below) */
     out.push({ side, u: 1.5, stage: [40, 30, 936, 561], cam: { z: 6, x: rx - 20, y: ry - 20 }, sel: root, all: true, budget: true });
+    out.push({ side, u: 1.5, stage: [40, 30, 936, 561], cam: { z: 6, x: rx - 20, y: ry - 20 }, sel: most, all: true, budget: true });
     out.push({ side, u: 2, stage: [40, 30, 600, 340], cam: { z: 8, x: rx - 20, y: ry - 20 }, sel: up, all: false });
     out.push({ side, u: 2, stage: [40, 30, 600, 340], cam: { z: 2, x: L.w / 3, y: L.h / 3 }, sel: icon, all: true });
   });
