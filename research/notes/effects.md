@@ -537,7 +537,7 @@ install's PALETTE.ALP or the generator put there, so a mod's table is a mod's.
   the earlier one's store, so which of two overlapping sprites wins changes from frame to frame.
   MEASURED 2026-12-08 on the reference setup, a vent's steam with the game paused at zoom 3:
   18 different pictures in 91 frames without it, 1 in 300 at 60 frames a second with it, as
-  the GDI oracle's 1 in 91 (`tools/spirv-gen.py` takes the memory qualifiers after the storage
+  the 50 % mix's 1 in 91 and the GDI oracle's 1 in 91 (`tools/spirv-gen.py` takes the memory qualifiers after the storage
   one, `uniform coherent image2D`). The effects
   pass suspends the world render pass, draws in an ordered pass with the depth attachment
   alone (the colour written two ways in one subpass would be undefined), and resumes the world
@@ -824,8 +824,8 @@ holds them, by their seed row's `born`; else the events, by the row's `born`), c
 and calls the emitter `0x472C50` with each one's point and layer, so the object and its event start
 together at the seek. The emissions it makes keep the noted `born` (`prand_born`), not the seek's
 GameTime, so a second seek to before the first still finds the map's steam (MEASURED 2026-12-08: a
-seek to 9901 and then back to 5000 keeps it, and the oracle finds 0 differing of 231 987 particles
-over 919 ticks after; with `born` the seek's tick, the vent is bare after the second seek). The
+seek to 9901 and then back to 5000 keeps it, and the oracle finds 0 differing of 232 491 particles
+over 921 ticks after; with `born` the seek's tick, the vent is bare after the second seek). The
 emitter is the engine's sink, called because its root, the spawn `0x423C50`, would make a second
 feature; the seek runs inside the puppet rebuild, which no recorder count sees.
 Kept across the seek, an object would go on puffing on the rhythm of the walks it has seen, which
@@ -844,7 +844,7 @@ keeps the objects it has. No replay test group plays a map with a vent: `effect_
 `particle-check-smoke` (Two Continents), plays no seek. Its layer table pointer `main+0x38D77` is
 NULLed by the teardown `0x471DE0`, and the packet copies no event while it is NULL, so a level's
 vents are not drawn over the next level's loading screen. The list holds `6·(TAGPU_LIM_SFX + 1)`
-rows of 88 B, each with its 10-B box beside it in an array of its own (about 12.0 MB in the raised
+rows of 92 B, each with its 10-B box beside it in an array of its own (about 12.5 MB in the raised
 build): the six layers the stock callers use, each at its cap plus the
 one the trim leaves; only events in a seventh layer could fill it, which no caller makes, and then
 `pevt_room` drops the oldest sixteenth of the list (`PEVT_CAP / 16` rows) at once, counts them in the

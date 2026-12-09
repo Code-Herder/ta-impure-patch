@@ -300,7 +300,10 @@ static const char* VS =
    itself (`uDst`, a storage image) inside the pixel interlock, which runs the critical sections
    of every fragment on one pixel in primitive order -- so a stack of sprites applies the table
    one after another, as the engine's blits do -- and the depth test is early, so a fragment the
-   depth hides never reaches its write. The source's index is the index atlas's texel (`uIdx`,
+   depth hides never reaches its write. `uDst` IS `coherent`: the interlock orders the critical
+   sections, not the caches, and without it a fragment's load can miss an earlier fragment's store
+   on the same pixel, so overlapping sprites blend differently from frame to frame (effects.md,
+   *How the pixel underneath is read*). The source's index is the index atlas's texel (`uIdx`,
    the base atlas's texels unexpanded); the destination's index is the palette entry the
    engine's own search 0x4BA9D0 picks for the pixel -- the entries whose R+G+B lies within 40 of
    the pixel's, walked in 0x4BA920's sorted order (row 256 of `uAlpT`), the first strict minimum

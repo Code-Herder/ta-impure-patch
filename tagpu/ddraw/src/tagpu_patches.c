@@ -12486,7 +12486,7 @@ typedef struct PevtRow {
 
 /* WHERE A ROW'S PARTICLES CAN BE, apart from the row: world x and y - alt / 2, set at its add and
    constant over its life, and its kind. The packet's copy tests these 10 bytes a row and reads the
-   row's 88 only when its box meets the view (tagpu_pevt_copy): in the 13 500-unit battle at 1080p
+   row only when its box meets the view (tagpu_pevt_copy): in the 13 500-unit battle at 1080p
    the view met 2 100 to 5 000 of 17 600 to 29 800 live rows (MEASURED 2026-11-22, means of 600
    fills). box[i] is row[i]'s, and every move of a row moves its box with it. */
 enum { PEVT_BOX_GONE, PEVT_BOX_PLAIN, PEVT_BOX_SMOKE };

@@ -474,12 +474,14 @@ def extract(cfile):
 
 OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage|texture|'
                     r'itexture|utexture|subpassInput)')
+MEMORY = re.compile(r'\b(coherent|volatile|restrict|readonly|writeonly)\b')
 
-# One declaration: qualifiers, storage qualifier, an optional PRECISION
-# qualifier, type, name, optional array.
+# One declaration: qualifiers, storage qualifier, the qualifiers after it (a
+# precision, or an opaque uniform's memory qualifiers: `uniform coherent
+# image2D`), type, name, optional array.
 #
-# THE PRECISION QUALIFIER IS CAPTURED SEPARATELY BECAUSE IT SITS ON THE OTHER
-# SIDE OF THE STORAGE ONE. GLSL takes it either way round: `flat out vec2`
+# THE QUALIFIERS AFTER THE STORAGE ONE ARE CAPTURED SEPARATELY BECAUSE THEY SIT
+# ON THE OTHER SIDE OF IT. GLSL takes it either way round: `flat out vec2`
 # puts the qualifier first, `uniform highp sampler2DArray x` puts the precision
 # after the storage qualifier. Folding the second into `quals` would put it back
 # in the FIRST position, which is legal but is not what the shader said, and the
@@ -625,6 +627,9 @@ def parse(sh):
                 if not m:
                     continue
                 quals, kind, _prec, ty, name, arr = m.groups()
+                if MEMORY.search(_prec) and not (kind == "uniform" and OPAQUE.match(ty)):
+                    die("%s: `%s`: a memory qualifier on anything but an opaque uniform; "
+                        "the transform would drop it" % (sh.key, body.strip()))
                 n = arr_size(arr)
                 if kind == "uniform":
                     if OPAQUE.match(ty):
