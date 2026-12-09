@@ -20,6 +20,8 @@
 #include "tagpu_wikiframe.h"
 #include "tagpu_modslay.h"
 #include "tagpu_modsui.h"
+#include "tagpu_perpetual.h"
+#include "mouse.h"
 #include "tagpu_wikitech.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,6 +110,12 @@ static const WIKIART* s_art;
 static UIFACES     s_faces;
 static int         s_mods;     /* this frame's page is the Mods screen's */
 static unsigned    s_modsGen;  /* ...and its generation */
+/* THE MAIN MENU'S WIDGET'S BOX, kept level with what is on screen (tagpu_perpetual_drawn): posted
+   by the frame that draws the widget, withdrawn by the first present whose frame is not going to
+   draw it, and by the present after a frame that meant to and did not (the pass refused). */
+static int         s_menu;     /* this frame's page is the main menu's widget (menu_present)   */
+static int         s_menuDrew; /* ...and the pass drew it                                       */
+static int         s_menuOut;  /* a box is posted                                               */
 static WIKISTAGEART  s_sart;
 static int           s_toastFace;
 static WTART         s_tart;            /* the tech tree's text: its roles' styles and measure     */
@@ -1001,7 +1009,74 @@ static void mods_present(const TAGPU_FRAME* f)
     s_modsGen = s_mp.gen;
 }
 
+/* THE MAIN MENU'S WIDGET (tagpu_perpetual.h), in the shell with the Mods screen closed: the same
+   layer, its page the widget alone. THE COMPOSITE SAYS WHETHER THIS FRAME IS THE MAIN MENU'S:
+   tagpu_gui_shell_menu is the word of the flip the UI layer draws this frame, published by
+   tagpu_gui_present earlier in this same overlay draw, so the widget lies over the main menu's
+   picture and over no other screen's, the intro's movie included. The pointer lights the button
+   from where the sharp cursor is drawn, the last client point. */
+static void menu_present(const TAGPU_FRAME* f)
+{
+    static PERPLAY s_pl;
+    static const HUDLAY* s_plOf;        /* the kit s_pl is resolved against */
+    static int s_plOk;
+    static UI s_ui;                     /* the build's scratch, 26 KB */
+    PERPPAGE st;
+    const WIKIART* art;
+    char err[160];
+    int vw = f->vp_w, vh = f->vp_h, cx, cy;
+    if (tagpu_modsui_is_open() || !tagpu_perpetual_page(&st) || !tagpu_gui_shell_menu(f->frame_counter)) return;
+    if (!(art = tagpu_wikiart_get())) {
+        tagpu_hudart_start();
+        return;
+    }
+    if (art != s_art && !art_bind(art)) {
+        InterlockedExchange(&s_refused, 1);
+        tagpu_logf("wiki: the kit has no `toast` style for the stage - the wiki is not drawn this session");
+        return;
+    }
+    if (art->draw.lay != s_plOf) {
+        s_plOf = art->draw.lay;
+        if (!(s_plOk = tagpu_perplay_load(&s_pl, s_plOf, err, sizeof err)))
+            tagpu_logf("perpetual: the main menu's widget is not drawn - %s", err);
+    }
+    if (!s_plOk) return;
+    if (vw > 0 && vh > 0) { s_ox = f->vp_x; s_oy = f->win_height - f->vp_y - vh; }
+    else { vw = f->win_width; vh = f->win_height; s_ox = s_oy = 0; }
+    if (vw <= 0 || vh <= 0 || s_oy < 0) return;
+    st.W = (float)vw;
+    st.H = (float)vh;
+    st.mx = st.my = -1;
+    if (mouse_last_client(&cx, &cy) && cx >= s_ox && cy >= s_oy) {
+        st.mx = (float)(cx - s_ox);
+        st.my = (float)(cy - s_oy);
+    }
+    tagpu_perplay_build(&s_pl, &s_faces, &st, &s_ui, &s_ops);
+    memset(&s_fr, 0, sizeof s_fr);
+    memset(&s_page, 0, sizeof s_page);
+    s_px = (float)vh / 720.0f;
+    s_frame = f->frame_counter;
+    s_open = 0;
+    s_ptr = 0;
+    s_tryPtr = 0;
+    s_have = 1;
+    s_menu = 1;
+}
+
+static void present(const TAGPU_FRAME* f);
+
 void tagpu_wikistate_present(const TAGPU_FRAME* f)
+{
+    const int meant = s_menu, drew = s_menuDrew;
+    s_menu = s_menuDrew = 0;
+    present(f);
+    if (s_menuOut && (!s_menu || (meant && !drew))) {
+        tagpu_perpetual_drawn(NULL);
+        s_menuOut = 0;
+    }
+}
+
+static void present(const TAGPU_FRAME* f)
 {
     const struct TAGPU_PACKET* pk = f->packet;
     const TAGPU_PK_WIKI* w;
@@ -1022,6 +1097,7 @@ void tagpu_wikistate_present(const TAGPU_FRAME* f)
     if (s_refused) return;
     if (!pk || !pk->in_game) {
         mods_present(f);
+        if (!s_have) menu_present(f);
         return;
     }
     if (!(w = tagpu_pk_wiki(pk))) return;
@@ -1431,6 +1507,10 @@ void tagpu_wikistate_drawn(int drew, int cursor, unsigned tree_sent, int tree_de
     if (s_mods) {
         s_map.rep_serial = s_modsGen;   /* for the screen, the generation of the page this map was drawn from */
         tagpu_modsui_drawn(&s_map);
+    }
+    if (s_menu) {
+        tagpu_perpetual_drawn(&s_map);
+        s_menuOut = s_menuDrew = 1;
     }
     s_drew = 1;
 }

@@ -145,6 +145,7 @@ static TWIN   s_twins[MAX_TWINS];
 static int    s_ntwins = 0;
 static unsigned s_presented = 0;        /* the last PK_FRAME's surface         */
 static short    s_panelBox[4] = { 0, 0, -1, -1 };   /* and its Config panel box, r < l none */
+static int      s_shellMenu = 0;        /* and whether it showed the shell's main menu */
 
 static TAGPU_GAFATLAS s_atlas;
 static TAGPU_GAFENT   s_ents[ATLAS_MAX];
@@ -946,6 +947,7 @@ static void twins_reset(void)
     while (s_ntwins) twin_drop(&s_twins[0]);
     s_presented = 0;
     s_panelBox[0] = s_panelBox[1] = 0; s_panelBox[2] = s_panelBox[3] = -1;
+    s_shellMenu = 0;
     tagpu_gaf_atlas_reset(&s_atlas);
 }
 
@@ -1485,6 +1487,7 @@ static void drain(void)
         case PK_FRAME:
             s_presented = o->surf;
             s_panelBox[0] = o->l; s_panelBox[1] = o->t; s_panelBox[2] = o->r; s_panelBox[3] = o->b;
+            s_shellMenu = o->ck != 0;
             break;
         case PK_RESET:  twins_reset();
             tagpu_gui_reset_record(&s_mirReset);
@@ -2611,6 +2614,7 @@ static void draw_layer(const TAGPU_FRAME* f)
         s_mHand.surfW = t->w; s_mHand.surfH = t->h;
         s_mHand.panelL = s_panelBox[0]; s_mHand.panelT = s_panelBox[1];
         s_mHand.panelR = s_panelBox[2]; s_mHand.panelB = s_panelBox[3];
+        s_mHand.shellMenu = s_shellMenu;
         s_mHand.vpKey = tagpu_terrown_filled() ? key : -1;
         s_mHand.vpL = (float)L; s_mHand.vpT = (float)T;
         s_mHand.vpW = (float)W; s_mHand.vpH = (float)H;
@@ -2888,6 +2892,7 @@ static void mir_finish(const TAGPU_FRAME* f)
     if (!s_mLayer) {
         s_mHand.presented = 0; s_mHand.surfW = s_mHand.surfH = 0;
         s_mHand.panelL = s_mHand.panelT = 0; s_mHand.panelR = s_mHand.panelB = -1;
+        s_mHand.shellMenu = 0;
         s_mHand.sharpOn = 0;
         s_mHand.colourTwins = 0;
         s_mHand.colValid = 0;
@@ -3046,6 +3051,11 @@ void tagpu_gui_mirror_want(int on)
        token echoed in `mir_finish`, and a stale read here costs one frame of
        delay or one unacked offer, never a lost asset. */
     g_guiq.mirArmed = s_mirWant ? 1u : 0u;
+}
+
+int tagpu_gui_shell_menu(unsigned now)
+{
+    return s_mHave && s_mFrame == now && s_mHand.shellMenu;
 }
 
 int tagpu_gui_handover(TAGPU_GUIHAND* out, unsigned now)

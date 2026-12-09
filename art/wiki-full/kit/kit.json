@@ -170,6 +170,30 @@
     255
    ],
    "xtile": true
+  },
+  "perpetual_plate": {
+   "kind": "whole",
+   "scale": 5.29
+  },
+  "perpetual_enter": {
+   "kind": "whole",
+   "scale": 5.29
+  },
+  "perpetual_enter_hover": {
+   "kind": "whole",
+   "scale": 5.29
+  },
+  "perpetual_enter_down": {
+   "kind": "whole",
+   "scale": 5.29
+  },
+  "perpetual_status_on": {
+   "kind": "whole",
+   "scale": 5.29
+  },
+  "perpetual_status_off": {
+   "kind": "whole",
+   "scale": 5.29
   }
  }
 }

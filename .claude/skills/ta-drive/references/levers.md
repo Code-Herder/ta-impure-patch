@@ -487,6 +487,10 @@ that map's size.
 | `presentcap.on=N` | **test only, a tacli test launch**: at most N presents a second (10..60); `frame cap: a test launch's N fps present cap (tagpu_presentcap.on)` |
 | `ghostq.off` | **test only**: the ghost-commander queue holds and notes nothing, so a create refused during the load waits for the round robin as on stock; the dirty create's position still applies, which is how that half is measured alone. Logs `enginefix: ghost commander: TEST LEVER …` |
 
+### The main menu's widget
+
+- `tagpu_perpetual.on`: read once at attach; draws the Perpetual Obliteration Online widget in the upper right corner of the shell's main menu (`MAINMENU.GUI`), on the Vulkan lane with `gui.on`. The token `online` makes its status line read online, anything else offline; no server is contacted. `perpetual: ARMED - …` at attach. Its ENTER button lights under the pointer, is held by `ddown:` and logs `perpetual: ENTER` on a release inside it. It takes **device** pixels only (`dmove:`/`ddown:`/`dup:`/`dclick:`): the button's centre is 124.7 units left of the viewport's right edge and 135.4 below its top, a unit being viewport height / 720 (1114,181 in a 1280x960 window); the lugs at its sides are not the button.
+
 ### The Mods screen
 
 - `tagpu_modsui.dump`: touching it writes `tagpu_modsui.json`, the screen's state with the hit map of the frame last drawn in client pixels (`open`, `holds`, `drawn`, `tab`, `rows`, `opts`, `mutators`, `hits`, `note`, `running`, `chosen`).

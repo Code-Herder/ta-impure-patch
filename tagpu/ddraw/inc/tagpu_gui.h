@@ -48,6 +48,9 @@ void tagpu_gui_init(void);                          /* DllMain                */
 void tagpu_gui_flush(unsigned int frame_counter);   /* render thread: the heartbeat line */
 int  tagpu_gui_installed(void);
 unsigned tagpu_gui_flips(void);                     /* the publisher's flip count, game thread */
+/* 1 when the shell's main menu (MAINMENU.GUI) is the screen on top, now. GAME THREAD ONLY; 0 on
+   any other thread. */
+int  tagpu_gui_menu_on_top(void);
 /* GAME THREAD, a game frame that is not drawn (tagpu_nodraw.c, NO DRAW): the flip's game-frame
    work such a frame still needs -- the profiles' match latch and the trigger family, under the
    flip's own 16 ms gate (tagpu_gui_hook.c, triggers_tick). */
@@ -463,6 +466,10 @@ typedef struct TAGPU_GUIHAND {
        the composite and the composite again over it inside the panel's
        rect (tagpu_vk_gui_record_whole). */
     int   panelL, panelT, panelR, panelB;
+    /* 1 when the flip this composite shows had the shell's main menu on top (PK_FRAME's `ck`).
+       It came with that flip's ops, as the panel's box does, so what is drawn over the main menu
+       alone is drawn over this composite exactly when it is that screen. */
+    int   shellMenu;
 
     /* the A/B claim: nonzero on the ONE frame `tagpu_gui.ab` latched it, the
        frame the Vulkan pass captures. */
@@ -519,5 +526,10 @@ void tagpu_gui_mirror_reseed(void);
    `now` -- the fork's monotonic render-thread counter, which a Vulkan pass has
    as TAGPU_VKPASS::frame. Render thread only. */
 int tagpu_gui_handover(TAGPU_GUIHAND* out, unsigned now);
+
+/* TAGPU_GUIHAND::shellMenu of the hand-over published on frame `now`, taken or not; 0 when none
+   stands for that frame. For a producer that lays out before the Vulkan pass takes the
+   hand-over (tagpu_wikistate.c). Render thread only. */
+int tagpu_gui_shell_menu(unsigned now);
 #endif
 

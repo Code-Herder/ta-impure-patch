@@ -2909,6 +2909,7 @@ static void publish_window(unsigned flipSurf)
             if (s && seed_due(s) && !pub_seed(s)) return;
             o = pub_op(PK_FRAME, op->base); if (!o) return;
             o->l = op->l; o->t = op->t; o->r = op->r; o->b = op->b;
+            o->ck = op->ck;
             pub_commit();
             continue;
         }
@@ -3553,6 +3554,20 @@ static const char* top_screen_name(void)
     return ctrls + 0x02;                            /* its name[16] is the screen's */
 }
 
+/* The shell's main menu is the screen on top: the test the engine's own GUICONTROL_IsOnTop
+   0x4AB060 makes, 16 bytes of the top screen's record-0 name against the name the builder loads
+   it by (0x426422). GAME THREAD ONLY: the GUI stack is pushed and popped by this thread's own
+   pump, so at a flip and inside a window message the top screen and its records are whole. */
+static int shell_menu_on_top(void)
+{
+    return !strncmp(top_screen_name(), "MAINMENU.GUI", 16);
+}
+
+int tagpu_gui_menu_on_top(void)
+{
+    return on_game_thread() && shell_menu_on_top();
+}
+
 static void census_surface(SURF* s, int isGame, int subtractVp, int vl, int vt, int vr, int vb,
                            unsigned* outChanged, unsigned* outUnexpl)
 {
@@ -3969,6 +3984,11 @@ static int __cdecl before_flip(void* entry_esp)
         OP* o = &s_ops[s_nops++];
         memset(o, 0, sizeof *o);
         o->kind = OP_FLIP; o->base = s->base;
+        /* THE MAIN MENU, TAKEN WITH THE FRAME THAT DREW IT, as the panel's box below is: what is
+           drawn over the main menu alone (tagpu_perpetual.c) is drawn over this flip's composite
+           and no other. An in-play flip has the level's screens on top; the intro's movie plays
+           with the main menu still on top, so its flips are named. */
+        o->ck = (unsigned char)(!isGame && !isMovie && shell_menu_on_top());
         /* THE CONFIG PANEL'S BOX, TAKEN WITH THE FRAME THAT DREW IT. The panel opens and closes
            only at DrawGameScreen's entry (tagpu_menu.c, menu_tick), before the frame draws, and the
            retained GUI blit draws it on every frame it is open, so at this flip the box says

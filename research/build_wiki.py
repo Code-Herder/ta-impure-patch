@@ -91,6 +91,7 @@ PAGES = [
 
     ("modules/hook-map",                  "Hook map & fields we write", "Modules"),
     ("modules/mods",                      "Mods: a mod run from its package", "Modules"),
+    ("modules/perpetual",                 "The main menu's Perpetual Obliteration widget", "Modules"),
     ("modules/camera-zoom",               "Camera & zoom", "Modules"),
     ("modules/markers",                   "World-space markers", "Modules"),
     ("modules/engine-ui",                 "The engine's UI", "Modules"),

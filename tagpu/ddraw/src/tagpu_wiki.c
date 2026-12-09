@@ -78,6 +78,7 @@
 #include <string.h>
 #include "dd.h"
 #include "tagpu_modsui.h"
+#include "tagpu_perpetual.h"
 #include "config.h"
 #include "mouse.h"
 #include "tagpu_opt.h"
@@ -2544,6 +2545,9 @@ int tagpu_wiki_message(UINT msg, WPARAM wp, LPARAM lp)
         const int up = msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP;
         return up && !tagpu_modsui_is_open() ? paired_up(took) : took;
     }
+    /* THE MAIN MENU'S WIDGET (tagpu_perpetual.h), after the Mods screen, which lies over it: a
+       press on its button and that press's release */
+    if (tagpu_perpetual_message(msg, wp, lp)) return msg == WM_LBUTTONUP ? paired_up(1) : 1;
     switch (msg) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
@@ -2613,6 +2617,7 @@ int tagpu_wiki_message(UINT msg, WPARAM wp, LPARAM lp)
 int tagpu_wiki_mouse(int code, int cx, int cy, int gx, int gy)
 {
     if (tagpu_modsui_is_open()) return tagpu_modsui_mouse(code, cx, cy);
+    if (tagpu_perpetual_mouse(code, cx, cy)) return 1;
     switch (code) {
     case TAGPU_M_MOVE:
         if (s_open) { note_client(cx, cy); if (cx >= 0) bar_drag(cy); tech_move(cx, cy); tv_move(cx, cy); try_pointer(cx, cy, 0, 0); }
