@@ -47,6 +47,9 @@
   "control": "face_big",
   "badge": "face_chip",
   "keycap": "face_num_sm",
-  "keys": "label"
+  "keys": "label",
+  "weapon": "name",
+  "figure": "title",
+  "figure_label": "label"
  }
 }
