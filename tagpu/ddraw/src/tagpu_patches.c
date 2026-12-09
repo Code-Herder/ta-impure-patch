@@ -12318,9 +12318,9 @@ enum { PRK_EMIT, PRK_FLARE, PRK_NANO, PRK_WAKE, PRK_PUFF, PRK_FRAME };
 /* a smoke site's code carries, in place of a draw number, how many alt bits its puff carries */
 enum { PRAND_ALT_SMOKE2 = 2, PRAND_ALT_SMOKE1 = 4 };
 
-/* next: particles begun; t0: the GameTime of the emission that made the object, which a seek's clear
-   reads (tagpu_effects_clear) */
-typedef struct PrandObj { unsigned seed; unsigned next; unsigned t0; } PrandObj;
+/* next: particles begun; born: the GameTime its emission first happened (prand_born), which a
+   seek's clear reads (tagpu_effects_clear) */
+typedef struct PrandObj { unsigned seed; unsigned next; unsigned born; } PrandObj;
 
 static struct {
     unsigned level;                     /* the level's particle seed                         */
@@ -12330,9 +12330,16 @@ static struct {
     unsigned draws;                     /* this level: values answered by the rule            */
     unsigned emissions;                 /*   allocs counted                                   */
     unsigned outside;                   /*   objects outside the pool's block (drawn from 0)  */
+    unsigned refire;                    /* a seek's clear is firing an emitter again...       */
+    unsigned refireBorn;                /*   ...whose emission first happened at this GameTime */
     PrandObj obj[TAGPU_LIM_SFXPOOL];    /* by pool slot                                       */
 } s_prand;
 SIM_VAR(s_prand, SIM_PRIVATE);
+
+/* WHEN THE EMISSION FIRST HAPPENED: its own GameTime, or, for an emitter a seek's clear fires again,
+   the one the emission it stands for was first made at, so that a later seek still finds it made
+   at or before its GameTime (tagpu_effects_clear) */
+static unsigned prand_born(void) { return s_prand.refire ? s_prand.refireBorn : s_prand.tick; }
 
 static unsigned prand_gametime(void)
 {
@@ -12474,6 +12481,7 @@ typedef struct PevtRow {
     TAGPU_PEVT e;
     uint32_t   gone;                     /* D, the walk that destroys its object; 0 = removed  */
     uint32_t   serial;                   /* the level's emission count at the row: increasing  */
+    uint32_t   born;                     /* prand_born at the row, which e.t0 may not be       */
 } PevtRow;
 
 /* WHERE A ROW'S PARTICLES CAN BE, apart from the row: world x and y - alt / 2, set at its add and
@@ -12674,6 +12682,7 @@ static void pevt_add(const TAGPU_PEVT* e, uint32_t gone, const int* lo, const in
     r->e = *e;
     r->gone = gone;
     r->serial = ++s_pevt.serial;
+    r->born = prand_born();
     x->x0 = pevt_clamp16(lo[0] - slack);
     x->x1 = pevt_clamp16(hi[0] + slack);
     x->z0 = pevt_clamp16(lo[2] - (hi[1] >> 1) - slack);
@@ -13700,7 +13709,7 @@ static void __cdecl prand_alloc(unsigned obj)
     }
     row->seed = seed;
     row->next = 0;
-    row->t0 = s_prand.tick;
+    row->born = prand_born();
 }
 
 /* one draw at a redirected site: `code` is PRK_* << 8 | the draw's number (a smoke site's: its
@@ -18333,21 +18342,30 @@ static int fix_effect_pools(void)
      map's load spawns the vent and never again. No walk ends it (THE SMOKE: SMOKE1 HAS NO END),
      so a playing at GameTime T holds every one made at or before T, and one the clear took would
      be gone for the rest of the level. So before the clear each one made at or before T is noted,
-     its point and its layer, and after it the emitter is called again with them, the engine's
-     own root: the object (on GDI and the oracle) and the event (on Vulkan) are then made together
-     at T, as any emission after a seek is. Kept instead, an object would go on puffing on the
-     rhythm of the walks it has seen, which a seek's jump in GameTime moves off the one its event
-     reads from GameTime, and the oracle finds every puff of it different. Where the pool holds
-     objects they are read -- vtable 0x4FD638, the point the init copies to +0x28
-     (0x47515D..0x475178), made at or before T by its seed row's t0 (prand_alloc; an object outside
-     the pool's block has none and is not fired again) -- and where it holds none, the events:
-     class Smoke1, t0 at or before T, the point `at`. On the oracle the two are the same set in the
-     same order. The draws the emitter makes are the particles' rule's (0x4752D4, a puff site),
-     never the simulation's. One made after T, which a backward seek finds, is not fired again. One
-     the host has not yet made, which a forward seek passes, is not made: the map's are made at the
-     load, so that is a geothermal feature spawned in play (a successor or a corpse whose def has
-     the bit), which no stock feature or unit makes. BOUND: FX_ENDLESS_MAX noted; past it the rest
-     are not fired again and the clear says how many.
+     its point, its layer and when it was first made, and after it the emitter is called again with
+     them: the object (on GDI and the oracle) and the event (on Vulkan) are then made together at
+     T, as any emission after a seek is. Kept instead, an object would go on puffing on the rhythm
+     of the walks it has seen, which a seek's jump in GameTime moves off the one its event reads
+     from GameTime, and the oracle finds every puff of it different. Where the pool holds objects
+     they are read -- vtable 0x4FD638, the point the init copies to +0x28 (0x47515D..0x475178), its
+     seed row's `born` (an object outside the pool's block has none and is not fired again) -- and
+     where it holds none, the events: class Smoke1, the point `at`, the row's `born`. On the oracle
+     the two are the same set in the same order.
+     WHEN IT WAS MADE IS THE FIRST EMISSION'S GameTime, NOT THE RE-FIRE'S: the emissions the clear
+     makes take the noted one (prand_born, s_prand.refire around each call), so a second seek, to a
+     GameTime before the first, still finds the map's steam made at the load and fires it again.
+     The event's t0, which its closed form reads, is the re-fire's GameTime as for any emission.
+     The emitter is the engine's sink, not a root: the root, the spawn 0x423C50, would make a
+     second feature. Called here it makes what the root's call made and nothing else, it is counted
+     by no recorder (the seek runs inside tagpu_puppet_rebuild, which the counts skip), and its
+     draws are the particles' rule's (0x4752D4, a puff site), never the simulation's.
+     One made after T, which a backward seek finds, is not fired again. One the host has not yet
+     made, which a forward seek passes, is not made: the map's are made at the load, so that is a
+     geothermal feature spawned in play (a successor or a corpse whose def has the bit) [INFERRED:
+     no stock feature or unit makes one; not checked against the data]. With the engine's SFX off
+     (0x51E608, the console's toggle) the emitter makes nothing (0x472C5E), so a seek made then
+     leaves the vents without steam until the next level, where stock keeps the objects it has.
+     BOUND: FX_ENDLESS_MAX noted; past it the rest are not fired again and the clear says how many.
    - The explosions, the debris records and the flying-piece slots, emptied as a level load empties
      them (fx_pools_empty), after the particles: the pools then hold what a fresh process playing
      the same level would hold at its start, whatever this process played before the seek.
@@ -18358,7 +18376,7 @@ static int fix_effect_pools(void)
    touching a reused slot. 1 cleared, 0 when there is no main block or the raise is not in. */
 #define FX_ENDLESS_MAX  512              /* endless smoke emitters a seek fires again          */
 #define FX_SMOKE1_AT    0x28             /* a Smoke1 object's point, three dwords (0x475161)   */
-typedef struct FxEndless { int32_t at[3]; int32_t layer; } FxEndless;
+typedef struct FxEndless { int32_t at[3]; int32_t layer; uint32_t born; } FxEndless;
 /* 0x472C50(pos, layer): stdcall, `ret 8`, the layer a word sign-extended (0x472CB6); it copies the
    point and keeps no pointer to it (0x47515D..0x475178) */
 typedef void (__stdcall* PFN_Smoke1)(const int32_t* pos, int layer);
@@ -18373,11 +18391,12 @@ static unsigned fx_endless_note(const unsigned char* layers, uint32_t T, FxEndle
         for (i = s_pevt.head; i < s_pevt.tail; i++) {
             const PevtRow* r = &s_pevt.row[i];
             if (!r->gone || TAGPU_PEVT_CLASS(r->e.flags) != TAGPU_PEVT_C_SMOKE1 ||
-                (int32_t)(T - r->e.t0) < 0)
+                (int32_t)(T - r->born) < 0)
                 continue;
             if (n < max) {
                 memcpy(out[n].at, r->e.at, sizeof out[n].at);
                 out[n].layer = (int32_t)TAGPU_PEVT_LAYER(r->e.flags);
+                out[n].born = r->born;
             }
             n++;
         }
@@ -18392,10 +18411,11 @@ static unsigned fx_endless_note(const unsigned char* layers, uint32_t T, FxEndle
             const PrandObj* row;
             if (!object || *(const uint32_t*)object != PEVT_VT_SMOKE1) continue;
             row = prand_row((unsigned)(size_t)object);
-            if (!row || (int32_t)(T - row->t0) < 0) continue;
+            if (!row || (int32_t)(T - row->born) < 0) continue;
             if (n < max) {
                 memcpy(out[n].at, object + FX_SMOKE1_AT, sizeof out[n].at);
                 out[n].layer = (int32_t)i;
+                out[n].born = row->born;
             }
             n++;
         }
@@ -18428,8 +18448,12 @@ int tagpu_effects_clear(void)
         }
     }
     if (layers)
-        for (k = 0; k < nendless && k < FX_ENDLESS_MAX; k++)
+        for (k = 0; k < nendless && k < FX_ENDLESS_MAX; k++) {
+            s_prand.refire = 1;
+            s_prand.refireBorn = endless[k].born;
             E_Smoke1(endless[k].at, endless[k].layer);
+            s_prand.refire = 0;
+        }
     if (nendless > FX_ENDLESS_MAX)
         tagpu_logf("particles: a seek fired %u of %u endless smoke emitters again (FX_ENDLESS_MAX)",
                    FX_ENDLESS_MAX, nendless);
