@@ -238,7 +238,9 @@ caller `0x4164BD`), kill-all `0x486F10` (`0x486FB4`) and the reaper).
   `0x423F81..0x423F8B`), else at the footprint's centre, `(2·cell + footprint) << 19` on each axis,
   at the ground's height `0x485070` (`0x423F8D..0x423FDC`) [DISASSEMBLED 2026-12-08]: a vent's steam.
   `0x472C50(pos, layer)` is stdcall, `ret 8` (`0x472D2C`), the layer a word it sign-extends
-  (`0x472CB6`); the spawn passes layer 4, and it is the emitter's only caller. It builds an emitter of class `0x4FD638` through `0x4750B0`
+  (`0x472CB6`); the spawn passes layer 4, and it is the emitter's only caller. While the byte
+  `0x51E608` is nonzero (the console's SFX toggle, [sim](sim.html)) it asks no object (`0x472C5E..0x472C69`)
+  and returns at `0x472D29` having made nothing [DISASSEMBLED 2026-12-08]. It builds an emitter of class `0x4FD638` through `0x4750B0`
   (`0x472C8E`) and calls its slot `+0x18`, `0x475150`, which copies the 12-byte point into the
   emitter's `+0x28` (`0x47515D..0x475178`). The helper's smoke `0x472630` (`0x48644B`, with
   `(pos, 0xF, 0x384, 9)` when `smoke` is set, skipped after an underwater spawn that made a
