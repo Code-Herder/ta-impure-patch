@@ -70,7 +70,8 @@ int tagpu_wpn_replay_intercept(const unsigned char* point, unsigned int weapon);
 /* A seek on a level that plays a recording (tagpu_replay.c, seek_run), on the game thread between
    two sim steps, after its kills and creates:
    - tagpu_effects_clear: every particle, explosion, debris record and flying piece gone, in
-     either build. 1 cleared, 0 when nothing could be (no main block, or the raise not in).
+     either build; then the endless smoke made at or before the seek's GameTime (a geothermal
+     vent's steam, which no later step would make again) fired again through its emitter. 1 cleared, 0 when nothing could be (no main block, or the raise not in).
    - tagpu_patches_restore_begin, then the rebuild writes this file's declared tables, then
      tagpu_patches_restored re-establishes what their layouts cannot express: the air pool's
      triple, the hit delay queue's bounds and the ghost sweep's count. Nothing but C code may run
