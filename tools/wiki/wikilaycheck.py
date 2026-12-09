@@ -718,8 +718,8 @@ def main():
                     miss.append(pn)
                 elif d:
                     worst = max(worst, abs(cands[0]["y"] - d[0]), abs(cands[0]["h"] - d[1]))
-            # in whole pixels: a pixel's difference comes back through the units as 1.00005
-            worst_px = round(worst * u, 6)
+            # the DLL's ops carry units to 4 decimals, so a pixel's difference comes back as up to 1.00005
+            worst_px = round(worst * u, 3)
             flag = " <-- DIFFERS" if miss or worst_px > TOL_THUMB_PX else ""
             bad += bool(miss) or worst_px > TOL_THUMB_PX
             print(f"  thumb {len(dom['thumbs']):4d} painted, worst {worst * u:.2f} px{', only one side: ' + ', '.join(miss) if miss else ''}{flag}")
