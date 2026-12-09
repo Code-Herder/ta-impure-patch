@@ -487,7 +487,7 @@ OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage|texture|'
 # declaration would pass through untouched and reach glslang with no binding.
 _VAR = re.compile(r'^\s*((?:(?:flat|smooth|noperspective|centroid|highp|mediump|lowp)\s+)*)'
                   r'(in|out|uniform)\s+'
-                  r'((?:(?:highp|mediump|lowp)\s+)?)'
+                  r'((?:(?:highp|mediump|lowp|coherent|volatile|restrict|readonly|writeonly)\s+)*)'
                   r'([A-Za-z_]\w*)\s+'
                   r'([A-Za-z_]\w*)\s*'
                   r'((?:\[[^\]]*\])?)\s*$')

@@ -318,7 +318,7 @@ static const char* VS =
 #define TAGPU_FX_ALP_DECL \
     "uniform usampler2D uIdx;\n" \
     "uniform usampler2D uAlpT;\n" \
-    "uniform image2D uDst;\n"
+    "uniform coherent image2D uDst;\n"
 #define TAGPU_FX_ALP_FN \
     "vec3 taAlp(vec4 d, uint s){\n" \
     "  ivec3 c = ivec3(round(clamp(d.rgb, 0.0, 1.0) * 255.0));\n" \
