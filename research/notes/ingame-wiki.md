@@ -2292,8 +2292,8 @@ draws it.
 ## The tech tree entry
 
 **What it is.** *Tech tree*, the wiki's first entry, shows everything the player's side of the running mod can
-build, from its commander up: each builder and factory a card, under it the units it is the first
-to unlock, a line from each card back to whatever builds it. A unit picked -- a card, an icon on
+build, from its commander up: each builder and factory a card, under it everything it can build,
+a line from each card back to whatever builds it. A unit picked -- a card, an icon on
 one, a chip in a panel -- lights the walk to it from the commander, what it builds and what else
 builds it, and opens its panel. Nothing in it is authored per mod: the tree is the mod's own files,
 read by the rules the sidebar is read by.
@@ -2350,7 +2350,12 @@ same ones:
 - **The tier**: the category's `LEVELn` where the mod writes one, else one more than the builders
   crossed on the walk from the commander, at most 4.
 - **The cards** are the commander and every builder and factory; a card's parent is the nearest
-  card up the `first` chain. **Upgradable** is a unit with upgrades, or whose description says it
+  card up the `first` chain. **A card's icons** (`cardIcons`) are its whole menu, its builds in
+  menu order then its upgrades: every unit it can build, cards and units another builder reached
+  first included, so one card answers what its builder can build (the owner's choice, 2026-12-08,
+  over a card of its unlocks alone, which left a constructor's card without the buildings the
+  commander reaches first). The footer still counts what it is the first to reach (`N new`) and
+  the rest (`also built elsewhere`). **Upgradable** is a unit with upgrades, or whose description says it
   is (Escalation writes "(Upgradable)" on units its labs' upgrades act on); an upgrade never is.
 
 **The layout** (`layout`). A card is 118 units wide, its columns 150 apart, its height a function
@@ -2376,8 +2381,11 @@ pieces and the fragment stage strokes with butt ends and, for an "also built by"
 units on and 2 off from its start, as the canvas's `setLineDash` does, at any zoom; and the dot
 grid is one `HOP_GRID` over the canvas. So the tree's ops are bounded by its cards and edges,
 whatever the zoom or the window: `techcheck`'s budget case, every card at the game's stage size
-and the most zoom (so every line of text is drawn) with every link, is 1 348 ops and 4 976 bytes
-of text at most (Escalation), of the stage's 16 384 ops. A dimmed card
+and the most zoom (so every line of text is drawn) with every link, is 2 833 ops and 5 182 bytes
+of text at most (TA Twilight, MEASURED 2026-12-08), of the stage's 16 384 ops, and the device's
+copy of it (`tagpu_vk_hud.c` `TREE_MAXINST`, `TREE_MAXBATCH`) at most 7 701 quads of 16 384 and
+268 batches of 1 024 (Escalation), counted by `tagpu_huddraw.c`'s rules -- a ring four quads, a
+text one a code point, any other op one; a fill joins the run before it -- and failed past either. A dimmed card
 (opacity 0.28, the prototype's) has its frame drawn in opaque colours mixed with the stage, so its
 overlapping shapes fade as one layer; an edge under a dimmed card is hidden rather than seen
 through it, and its pictures and text are drawn at the opacity, so a picture over its black

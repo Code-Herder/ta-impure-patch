@@ -80,8 +80,9 @@ const WikiTech = (() => {
   const pathTo = (M, k) => { const p = []; for (let x = k; x; x = M.units[x].first) p.unshift(x); return p; };
   // the card a unit is shown on: itself when it is one, else the card that first unlocks it
   const home = (M, k) => { let x = k; while (x && !M.sp.hasOwnProperty(x)) x = M.units[x].first; return x; };
-  // what a card shows under its header: what it first unlocks that is no card of its own, then its upgrades
-  const cardIcons = (M, k) => [...M.units[k].unlocks.filter(x => !M.sp.hasOwnProperty(x)), ...M.units[k].upgrades];
+  /* what a card shows under its header: its whole menu, its builds then its upgrades -- every unit it can build, cards
+     and units another builder reached first included, so a builder's card answers "what can this build" alone */
+  const cardIcons = (M, k) => [...M.units[k].builds, ...M.units[k].upgrades];
 
   /* ---- THE LAYOUT, in units ----
      A CARD is W wide; its height is a function of its icon count alone -- the header, the icon rows, the footer line --

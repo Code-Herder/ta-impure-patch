@@ -213,9 +213,10 @@ static VkRect2D              s_top;             /* the top layer's device pixels
    take them keeps them due and does not draw the tree: never an older tree at another zoom. They
    come after the frame's own instances in the staging, so a staging smaller than the two
    (tagpu_vk_stage_begin halves a refused mapping) never can, and says so once. TREE_MAXINST bounds
-   the copy: techcheck's budget case, every card at the most zoom with every link, is at most
-   1 348 ops and 4 976 bytes of text (Escalation), some 10 600 quads, 1.0 MB, at the most; a quad
-   past it is dropped and said. The tree's entry draws a page of a few thousand quads beside it,
+   the copy: techcheck's budget case, every card at the most zoom with every link, counts the
+   tree's quads and batches by tagpu_huddraw.c's rules and fails past TREE_MAXINST or
+   TREE_MAXBATCH -- at most 7 701 quads (0.7 MB) and 268 batches over the six compatibility
+   setups (MEASURED 2026-12-08, TA Twilight and TA Escalation); a quad past it is dropped and said. The tree's entry draws a page of a few thousand quads beside it,
    inside a full staging's 2 MB (TAGPU_VK_STAGE_CAP). */
 #define TREE_MAXINST  16384
 #define TREE_MAXBATCH 1024

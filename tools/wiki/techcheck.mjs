@@ -41,6 +41,9 @@ const SRCS = ['src/tagpu_wikitech.c', 'src/tagpu_wikitechdraw.c', 'src/tagpu_wik
 const TOL = 1 / 64;
 // the stage's op list, tagpu_wikistage.h WIKI_MAXOP, read from the header so the budget is the DLL's own
 const WIKI_MAXOP = +/#define WIKI_MAXOP\s+(\d+)/.exec(fs.readFileSync(path.join(DDRAW, 'src/tagpu_wikistage.h'), 'utf8'))[1];
+// the device's copy of the tree, tagpu_vk_hud.c TREE_MAXINST, read from the source for the same reason
+const VKHUD = fs.readFileSync(path.join(DDRAW, 'src/tagpu_vk_hud.c'), 'utf8');
+const TREE_MAXINST = +/#define TREE_MAXINST\s+(\d+)/.exec(VKHUD)[1], TREE_MAXBATCH = +/#define TREE_MAXBATCH\s+(\d+)/.exec(VKHUD)[1];
 const ROLES = ['title', 'body', 'label'];
 
 class CannotRun extends Error {}
@@ -163,6 +166,23 @@ function recorder(em, asked, W, H, U) {
 
 /* ---- the C ops read back as the same shapes, in the canvas's device pixels ---- */
 const HOP = { SOLID: 1, DOT: 2, TEXT: 3, LINE: 5, PIC: 10, CURVE: 11, GRID: 12 }, RING = 4, DROP = 8, BASE = 16, INK = 64;
+/* THE TREE'S QUADS AT MOST, as tagpu_huddraw.c draw_op builds them: a ring four sides, an ink text (the tree's every
+   text: no shadow or outline copies) a glyph a code point, every other op one instance (a curve too, its strip laid
+   by the vertex stage) */
+const quads = fr => fr.ops.reduce((a, [kind, flags, , , , , , , , , , , , , , text], i) =>
+  i < fr.tree0 ? a : a + (kind === HOP.SOLID && flags === RING ? 4 : kind === HOP.TEXT ? [...text].length : 1), 0);
+/* AND ITS BATCHES AT MOST, by tagpu_huddraw.c emit_nv's rule: a fill joins the run before it unless that run is a curve's
+   (another vertex count), a text, a picture (nearest or filtered) or a curve starts a run unless the one before is its
+   own kind. An op that emits nothing only joins two runs, so the count is never short */
+const batches = fr => {
+  let n = 0, prev = null;
+  fr.ops.forEach(([kind, , , , , , , , , , , , , , centre], i) => {
+    if (i < fr.tree0) return;
+    const key = kind === HOP.TEXT ? 'glyph' : kind === HOP.PIC ? `pic${centre}` : kind === HOP.CURVE ? 'curve' : null;
+    if (key === null ? prev === null || prev === 'curve' : key !== prev) { n++; prev = key || 'glyph'; }
+  });
+  return n;
+};
 function shapes(fr, u, roleOf) {
   // the tree's ops [tree0, n) are drawn at a pan of 0 and moved by the shift (WTSHIFT); the canvas they clip to is not
   const CX = v => v * u - fr.x0, CY = v => v * u - fr.y0, out = [];
@@ -215,7 +235,7 @@ function cases(tree) {
     /* THE BUDGET: the stage at its size in the game (1404 x 842 pixels at 1080p), every card drawn whatever the pan, at
        the most zoom (four times 1:1, so every line of text is drawn) with every link -- the most ops and text a frame
        of the entry makes, which must fit WIKI_MAXOP (a drop is a DIFFER) and the device's copy of the tree
-       (tagpu_vk_hud.c TREE_MAXINST: an op a quad or four, a text a quad a byte at most) */
+       (TREE_MAXINST, `quads` below) */
     out.push({ side, u: 1.5, stage: [40, 30, 936, 561], cam: { z: 6, x: rx - 20, y: ry - 20 }, sel: root, all: true, budget: true });
     out.push({ side, u: 2, stage: [40, 30, 600, 340], cam: { z: 8, x: rx - 20, y: ry - 20 }, sel: up, all: false });
     out.push({ side, u: 2, stage: [40, 30, 600, 340], cam: { z: 2, x: L.w / 3, y: L.h / 3 }, sel: icon, all: true });
@@ -292,7 +312,7 @@ try {
         strings.forEach((t, j) => em[r].set(t, v[j]));
       });
     }
-    let nops = 0, nd = 0, ntext = 0, npic = 0, nhit = 0, most = 0, bytes = 0;
+    let nops = 0, nd = 0, ntext = 0, npic = 0, nhit = 0, most = 0, bytes = 0, nquad = 0, nbatch = 0;
     cs.forEach((c, i) => {
       const fr = frames[i];
       if (fr.dropped) { code = 1; nd++; console.log(`DIFFER ${mod} case ${i}: the C side dropped ${fr.dropped} ops`); return; }
@@ -311,6 +331,13 @@ try {
       nops += got.length; ntext += got.filter(s => s.k === 'text').length; npic += got.filter(s => s.k === 'pic').length;
       if (c.budget) {
         most = Math.max(most, fr.ops.length);
+        nquad = Math.max(nquad, quads(fr));
+        nbatch = Math.max(nbatch, batches(fr));
+        if (quads(fr) > TREE_MAXINST || batches(fr) > TREE_MAXBATCH) {
+          code = 1; nd++;
+          console.log(`DIFFER ${mod} case ${i}: the tree is up to ${quads(fr)} quads in ${batches(fr)} batches, past the device's ` +
+            `TREE_MAXINST ${TREE_MAXINST} or TREE_MAXBATCH ${TREE_MAXBATCH}`);
+        }
         bytes = Math.max(bytes, got.filter(s => s.k === 'text').reduce((a, s) => a + Buffer.byteLength(s.t), 0));
       }
       const n = Math.max(want.length, got.length);
@@ -324,7 +351,7 @@ try {
       }
     });
     console.log(`techcheck: ${mod}: ${cs.length} cases over ${tree.sides.length} sides, ${nops} ops (${ntext} texts, ${npic} pictures), ${nhit} hits` +
-      `, the game's stage at the most zoom with every link ${most} ops of its ${WIKI_MAXOP} and ${bytes} bytes of text` + (nd ? `, ${nd} DIFFER` : ', every op paired'));
+      `, the game's stage at the most zoom with every link ${most} ops of its ${WIKI_MAXOP}, ${bytes} bytes of text and ${nquad} quads in ${nbatch} batches at most of the device's ${TREE_MAXINST} and ${TREE_MAXBATCH}` + (nd ? `, ${nd} DIFFER` : ', every op paired'));
   }
   console.log(`techcheck: ${code ? 'DIFFER' : 'all equal'} -- ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 } catch (e) {
