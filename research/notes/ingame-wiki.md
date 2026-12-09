@@ -466,7 +466,6 @@ A strip above the stage, outside the game frame:
 | Skin | the kit, or the flat whitebox | `skin=kit` / `skin=whitebox` |
 | Sidebar | the detected mod's pack (the fixture where it has none), the fixture, the 768-row fixture, or none | `sidebar=mod` / `fixture` / `tall` / `off` |
 | Graphics | the stage's whitebox, or the stage in 3D from `gfx/`, supersampled `ss` times (default 2) | `gfx=whitebox` / `gfx=game`, `ss=2` |
-| Weapons look | the unit panel's Weapons section: the game's list, or a prototype of a weapon's stats (`weapons.js`) as cards, a table or bars ranked among the mod's weapons | `weapons=cards` / `table` / `bars` (absent: the game's) |
 
 Behind the window: the replay HUD mockup's backdrop (`research/notes/assets/hud-art/backdrop.png`),
 scaled to the resolution, under a whitebox of Impure's top bar: metal and energy on the left, and
@@ -2330,12 +2329,14 @@ name. The pack reads the folder the game reads: the executable's own name for it
 patches it (`sidepacks.py` RECORDS): Escalation's exe holds `weaponE` and TA Zero's `ZWeapon`;
 Total Mayhem's loader writes `WeaponM`, ProTA's `weaponP`. MEASURED 2026-12-08, weapons resolved by
 name of those the units name: stock 163 of 163, Total Mayhem 427 of 431, ProTA 181 of 181, TA
-Twilight 354 of 354, Escalation 572 of 576, TA Zero 239 of 239. **The game's port does not yet**:
-`tagpu_wikiasset.c` `weapon_each` and `tech_weapon_each` enumerate `weapons` as a literal, so in
-the four setups that rename it the in-game panel names no weapon's figures. The pack's row also carries
+Twilight 354 of 354, Escalation 572 of 576, TA Zero 239 of 239. The game's load reads the same
+name: `tagpu_replays_asset_names` takes it from `0x50392C` into `names.weapons` (the engine opens the
+folder through it at `0x42A98B` and `0x42E39B`), and `tagpu_wikiasset.c` `weapon_each` and
+`tech_weapon_each` enumerate that, so `assetcheck.py --side` pairs every setup's weapons with the
+pack's. The pack's row also carries
 each weapon's every TDF key and its damage against particular units, the slot it sits in, the
 unit's death explosions, its bad-target and no-chase categories, its closed armour, and `aims`:
-whether its script has `AimPrimary`, `AimSecondary`, `AimTertiary` (the weapon prototype's inputs). MEASURED 2026-11-16: stock 132 + 134 units, ProTA 149 + 149, Total Mayhem 237 + 236,
+whether its script has `AimPrimary`, `AimSecondary`, `AimTertiary` (the Weapons section's inputs). MEASURED 2026-11-16: stock 132 + 134 units, ProTA 149 + 149, Total Mayhem 237 + 236,
 TA Twilight 248 + 257, TA Escalation 274 + 271, TA Zero 66 + 72 + 72, every unit with its model
 and a picture of more than one colour.
 
@@ -2453,8 +2454,25 @@ heading stepped every 45 ticks), Fire (`FirePrimary`, `Shot1`), Build (`StartBui
 `StopBuilding`), On / off (the state setter), Take off -- and Reset. An upgrade has no body of its
 own (Escalation's ARMHLT_UPGRADE shows only its empty base once Create has run, MEASURED
 2026-11-16; its abilities have no faces at all), so the panel shows the builder it is built onto and
-says so. Then its figures and weapons, the walk to it, who builds it, its upgrades and what it
-builds, by kind; each a chip that picks its unit and brings its card to the stage's middle. The
+says so. Then its figures and its Weapons, the walk to it, who builds it, its upgrades and what it
+builds, by kind; each a chip that picks its unit and brings its card to the stage's middle.
+
+**The Weapons section** (`weapons.js`) is a card for each slot that fires: its slot (`W1`..`W3`)
+and name; four big figures -- Damage (Stun, in seconds, for a paralyser; Covers, its coverage, for
+an interceptor), DPS (damage × burst ÷ reload, none for an interceptor or a paralyser), Range and
+Reload; its traits, each a key of its own TDF section (*Intercepts missiles*, *Paralyses*, *Manual
+fire*, *Stockpiled*, *Anti-air*, *Vertical launch*, *Homing*, ...; *Fixed aim* when it has no
+turret, *Burst ×N*); what a shot costs; the categories it holds fire on (the FBI's
+`BadTargetCategory` and the slot's own); its details folded under *+ More* (reload, burst, area,
+edge damage, speed, turn rate, flight time, aim tolerance, inaccuracy, spray, the chance to start
+fires); and the damage it deals to particular units, from its `[DAMAGE]` section: a damage four or
+more units share is a row of its own -- the figure, its ratio to the default, how many units, the
+first six chips and how many more -- and the rest one row of chips, each labelled with its damage. A
+unit of another side is a faded chip that picks nothing. Then the unit's markers (below) and its
+explosions: ExplodeAs, SelfDestructAs, and the share of damage it takes closed (DamageModifier).
+Every card is folded again when another unit is picked. The figures are read as the engine reads
+a TDF number (`strtod`); an angle is in the engine's 65536 to a turn [INFERRED for tolerance,
+accuracy and sprayangle]. The
 walk's chips are joined by `»`, and a chip's label too long for it is cut to the most characters
 that fit with three periods (`chipCut`): the HUD faces have neither `›` nor `…` (nor the card's
 clip, which cuts with three periods too).
@@ -2503,14 +2521,15 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   `theatre.about_max` units wide (400, the mockup's `max-width`), so a row holds at most 12
   chips at any aspect and the page's hits (`WIKI_MAXHOT`, 448) hold every control a frame can
   show; `wikilaycheck.py --check-only` builds every unit's panel of every setup, at every scroll
-  and on screens from 4:3 to 48:9 and 4K, and measures the most a frame took (MEASURED
-  2026-11-17: 93 hits, 397 ops of 4096, 122 runs of 2048). A press on its padding, which has no
+  and on screens from 4:3 to 48:9 and 4K, every weapon card unfolded, and measures the most a frame
+  took (MEASURED 2026-12-09, 17 754 frames: 95 hits, 508 ops of 4096, 159 runs of 2048, 2128 text
+  bytes of 32 768, 37 opacity groups of 128). A press on its padding, which has no
   control, is not the tree's (`tech_down` takes only the uncovered canvas). The figures are set
   as `toFixed` sets them, from the double's exact value (`js_fixed`), and the amounts as
   `toLocaleString('en')`. The render thread hands the layout its own tree and the
   pick bounded by its walk (`WIKIPAGE.tech`, `tech_sel`), and the layout sets wiki.js
   `techPanel`'s column -- the header, the view's rect and its actions, the figures' grid, the
-  weapons, the walk, the builders, the upgrades and the builds by kind -- scrolling as one panel
+  Weapons section (`unit_weapons`), the walk, the builders, the upgrades and the builds by kind -- scrolling as one panel
   (`scroll:unit`, the fourth `TAGPU_WIKI_NSCROLL`). Its pictures are `HOP_PIC` ops of the tree's
   sheet on the page's list (`ui_pic`); a chip's label is in its own style, `unit_chip` (the body
   text's face at 0.85 of its size, role `chip`). A chip (`unit:<order>`) picks its unit and
@@ -2518,6 +2537,20 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   side the frame drew; the close button (`uclose`) closes it, and it opens at its top again. The
   view's rect (`uview`) is the dark ground the 3D view will draw in, and the actions
   (`act:<label>`) are laid out and inert: both are T4's.
+- **The Weapons section in the game** is `weapons.js` rule for rule (`tagpu_wikilay.c` `wp_read`,
+  `wp_card`, `unit_weapons`), from the tech load's weapons (`WIKITECH.weap`, each a unit's slot or
+  death by its section: the figures, the trait bits `WTW_*` in `TRAITS` order, the damage list
+  `vs`) and the unit's `aims`, `badtarget`, `armour` and `death`. Its texts are three roles of
+  their own beside `text` (art/wiki/layout.json: `weapon`, the card's slot and name; `figure` and
+  `figure_label`, the big figures), and its figures are formatted as `weapons.js` formats them:
+  `toFixed` from the double's exact value, `toLocaleString('en')`'s commas, thousands as `k`, a
+  missing figure U+2212 (the faces have no en dash). A card's *+ More* (`wfold:<slot>`) toggles its
+  bit in the game thread's `s_tmore`, which a new pick clears; the packet carries it
+  (`TAGPU_PK_WIKI.tech_more`) to the page (`WIKIPAGE.tech_more`). A chip of the damage list is the
+  panel's chip (`chip_of`) of any unit of the tree, picking its unit when it is on the side's walk,
+  else faded and inert. A frame holds 128 opacity groups (`HUD_MAXGRP`), so every faded element
+  opens its group only where the panel's clip shows it (`fade_begin`), and the elements of one row
+  that do not overlap -- the flags, a list's names, a row's chips of another side -- share one.
 - **The pictures** are a sheet of their own (`HUD_TEX_TECH`, 2048 × 2048 RGBA8): the side's
   pictures through the tree's palette, its colour key transparent, shelf-packed tallest first with
   their edge texels repeated one texel out, so a filtered draw clamps at a picture's edge as
@@ -2532,13 +2565,17 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   `techtree.js` call for op over every setup's pack (four cameras and selections a side, every
   card's centre, corner and first icon), measured in the game's faces; `assetcheck.py --side`
   pairs the data with `gfx.py`'s pack and the model and layout with `techtree.js`;
-  `wikilaycheck.py`'s tech tree cases pair the window, six of them with a unit's panel open (a
+  `wikilaycheck.py`'s tech tree cases pair the window, ten of them with a unit's panel open (a
   commander, a factory, an Escalation upgrade and the tower it upgrades, a TA Zero flier, a Total
-  Mayhem ship scrolled to its end): every box, line, picture and control, the panel's tree made
+  Mayhem ship scrolled to its end, an Escalation builder at 21:9, and three Weapons sections: the
+  Annihilator's card unfolded with its Range Ring marker, its explosions and its armour, the EMP
+  launcher's stun and its damage list, the Core Tron's list of units of either side at 4:3): every
+  box, line, picture and control, the panel's tree made
   from the same pack (`tests/techpack.h`); `wiki_regression.py techtree` plays it in the game:
   the open on the tree, fitted, a click that picks, a drag, a notch about the pointer and a click
   on the zoomed tree, the panel a pick opens with a chip, the wheel and its close, Fit, All links
-  and About narrowing the fit; and `tools/wiki/treecheck.py` holds the lane's two shots of the
+  and About narrowing the fit, and the commander's first weapon card unfolded by its More and
+  folded again by the close; and `tools/wiki/treecheck.py` holds the lane's two shots of the
   fitted tree, with and without every link, to the mockup's canvas at the same camera, pixel for
   pixel -- the shader's rounded boxes, curves, dashes and grid against Chrome's paths. MEASURED
   2026-11-17 at 1920 x 1080, stock: 0.76 and 0.80 levels apart on average, 0.4 % of the canvas more

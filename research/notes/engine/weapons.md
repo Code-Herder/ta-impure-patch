@@ -1528,7 +1528,7 @@ fire state, `+0x110` bits 20–21: at reload 0 its gates are `0x49AA80` and, for
   read at `0x499CE3` (`mov cx,[eax+0xD4]`), written at `0x42EFA9` (the `[DAMAGE]` section's
   `default`) or `0x42F326` (0, no section).
 - **`0x49DB70`**, the vertical-launch fire, fires only when the slot's `+8`, the aim script's
-  result, is non-zero. A unit whose COB has no `AimPrimary` never fires such a weapon. MEASURED:
+  result, is non-zero (`0x49DB7B`, returning while it is 0) [DISASSEMBLED 2026-12-09]. A unit whose COB has no `AimPrimary` never fires such a weapon. MEASURED:
   `ARMSUB`'s scripts are `Create`, `StartMoving`, `StopMoving`, `FirePrimary`, `QueryPrimary`,
   `SweetSpot` and `Killed`, and it never launched until one was added.
 - **The guidance `0x49B9EB`** (`test eax,0x10000; je 0x49BA16`, `esi` the weapon): in

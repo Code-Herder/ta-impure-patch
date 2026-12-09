@@ -232,7 +232,12 @@ the file for each entry's address as a dword.
 | `0x4B18BB` | the VM's START | inside a slice (the caller key `0x4B18C0`) |
 | `0x4B1928` | the VM's CALL | inside a slice (the caller key `0x4B192D`) |
 
-The start by name with arguments `0x4B0A70` calls `0x4B0B00` (`0x4B0AEE`). A start by name of a
+The start by name with arguments `0x4B0A70` calls `0x4B0B00` (`0x4B0AEE`). It finds the name by a
+first-match walk of its own over the loaded script's name pointers (`+0x1C`, `0x4B0A85..0x4B0AC1`),
+each compared byte for byte to the NUL, two bytes a step (`0x4B0A8E..0x4B0AB4`): no case folding.
+A name the script lacks forwards index -1 (`0x4B0AC3`), the start by index's allocator refuses it,
+and the refusal calls the callback with 0 (`0x4B0B11..0x4B0B1D`), so a missing `AimPrimary` reads
+as not aimed and its slot never fires [DISASSEMBLED 2026-12-09]. A start by name of a
 script the COB lacks still reaches the allocator, with -1 (`0x4B0995..0x4B099F`; the name is found
 by the start's own first-match byte compare over the file's names, `0x4B0957..0x4B0993`, not by
 Name2Index `0x4B07C0`), which refuses it; the allocator's return address there is `0x4B09A4`, the
