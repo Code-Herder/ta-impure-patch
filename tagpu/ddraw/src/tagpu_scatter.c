@@ -1,7 +1,8 @@
 #include "tagpu_simreg.h"
 SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter build-scatter-guard stock-build-scatter-guard build-scatter-air stock-build-scatter-air build-scatter-busy stock-build-scatter-busy");
-/* BUILD SCATTER: a builder that reaches its build site and finds its owner's idle units standing on it has them
-   moved off, each to the nearest place it can reach and stand on (research/notes/build-scatter-plan.md; the
+/* BUILD SCATTER: a builder that reaches its build site and finds its owner's units standing on it has them
+   moved off, each to the nearest place it can reach and stand on, a busy one keeping its order, and the site
+   closed to the owner's other units until the frame holds it (research/notes/build-scatter-plan.md; the
    module note research/notes/modules/build-scatter.md). The geometry is tagpu_scattergeo.c's; this file reads the
    engine, keeps the rows and gives the moves.
 
@@ -21,7 +22,10 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    walk no list, and the thread is the game thread, the one that links, unlinks and frees order nodes. A move is
    given there through the root a player's click uses, 0x43ADC0 with no Shift (WQ_CMD_NEW), to an idle unit:
    what the engine then does to that unit's list is what it does at every click, which a player makes between two
-   steps on the same thread (0x499200 before the frame 0x496790).
+   steps on the same thread (0x499200 before the frame 0x496790). A busy unit's move is put in front of its list
+   by the engine's own put-first 0x43ACB0 (WQ_CMD_FIRST), the call the damage path makes for a Paralyze, and a
+   plant's help is taken off by the removal a click's cancel uses, 0x439F80 (WQ_CMD_REMOVE): the same thread and
+   the same moment.
 
    A ROW OWNS ONE ORDER, NEVER A UNIT. A row names its unit by slot and birth and the move it gave by value: the
    action byte and the point. At every step a row is live only while that slot holds that incarnation, alive and
@@ -46,6 +50,17 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    builder waits and gives up on them as stock. The owner is a seat a local human controls
    (view_open); an AI's builders and units are left to stock.
 
+   BUSY (busy_kind). A busy unit on the site is told apart by its head's action, matched by the engine's names
+   through ActionOf 0x438760. Under a move that changed its cell within STUCK_TICKS and is not failed, or a
+   Paralyze, it is left: it leaves or ends by itself. On one-time work -- MobileBuild, HelpBuild on a frame,
+   Reclaim, ReclaimUnit, RepairUnit, Capture -- it is waited for (THE HOLD, WAIT_MAX), because the engine resumes
+   such a node under a finished front move from where the unit then stands, with no range test
+   (engine/orders.md, *A node put in front*): a step aside would not get it off the work. A HelpBuild whose next
+   node is a Follow_Ground of a structure is a plant's help, which may never end: it is removed and the unit
+   stepped aside, and its guard puts a help back from wherever it then stands. Every other head is stepped aside:
+   a move put in front, after which its own order is the head again (a Patrol node goes to the list's end, so one
+   point is skipped; a Move_Ground with a successor is freed by the engine, so a Shift queue loses a point).
+
    THE HOLD. While a unit this file moved stands on the site and has changed cell within STUCK_TICKS, or
    another of the owner's units is crossing it under a move, the builder's refusal does not count: the stub takes
    one off the counter before stock adds one, never below 1, so the first refusal's reply is said once. A site
@@ -54,6 +69,7 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    for a node whose counter is already past 1 (its earlier row timed out while the builder's order was put
    aside) holds none. A refusal is held only at a counter past 1, so an order's node is held HOLD_MAX times at
    most and its builder gives up at the latest on refusal HOLD_MAX + 12, stock's twelfth plus the held ones.
+   While a unit BUSY waits for stands on the site, the bound is WAIT_MAX instead (progress answers 2).
 
    THE GUARD'S. A builder the factory guard seats (tagpu_guard.h) is never ordered here: a unit has one manager.
    A site row is taken ground for the guard's own search, which gives up a seat or wait spot the site covers at
@@ -67,7 +83,7 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    build_site_test) refuses a cell the structure stamps when its unit word names a unit other than the ignore
    argument's (0x47D54C..0x47D561, `cmp cx,[esp+0x48]` at 0x47D554). tagpu_scatter_site_test asks stock first and,
    refused, asks once more with SITE_MOVES set in that argument: the stub at the compare then passes a cell whose
-   unit is one this file would move for the placing player (movable, the one rule both the cursor and the tick
+   unit is one this file would move for the placing player (standing, the one rule both the cursor and the tick
    apply), and every other test of the site is stock's. The flag and the placing seat ride in the call's own
    argument, bits 16 and 17..20, so nothing is kept between calls and a nested call cannot see another's: the
    compare reads the argument's low word, the test's tail its low byte (0x47D7F2..0x47D7F6), every stock caller
@@ -93,7 +109,9 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 
    THREADS. The rows are cleared and the yard read on the LOADER thread at the PLAYERS call (0x4919C8), before the
    game thread's first step; the stubs run on the game thread inside the order run, the tick on the game thread
-   in the players phase. */
+   in the players phase, the keep-out zone's step gate on the game thread inside the stepping unit's movement
+   pass. tagpu_scatter_zones may run on the pathfinder's helper threads, but only while the game thread waits in
+   the scheduler for their jobs (tagpu_pathfind.c), so nothing writes the rows it reads meanwhile. */
 
 #include <windows.h>
 #include <stdint.h>
@@ -303,7 +321,7 @@ static unsigned char action_of(uintptr_t name)
 static unsigned char move_action(void) { return action_of(S_MOVE_GROUND); }
 
 /* IDLE (the header): the list empty, its head the type's default order as the controller made it, a lone Park,
-   or a lone move the engine has failed on a unit that stands still: 2 for that last. `u` has a mover (movable). */
+   or a lone move the engine has failed on a unit that stands still: 2 for that last. `u` has a mover (standing). */
 static int idle(const View* v, unsigned slot, const char* u)
 {
     WQ_ORDER o[2];

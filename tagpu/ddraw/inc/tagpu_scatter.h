@@ -1,10 +1,12 @@
 #ifndef TAGPU_SCATTER_H
 #define TAGPU_SCATTER_H
-/* tagpu_scatter -- clearing a build site: a builder's idle units standing on the site it has come to build on are
-   moved off it (research/notes/build-scatter-plan.md; research/notes/modules/build-scatter.md). */
+/* tagpu_scatter -- clearing a build site: a builder's own units standing on the site it has come to build on are
+   moved off it, idle or busy, and the site kept clear of the others until the frame holds it
+   (research/notes/build-scatter-plan.md; research/notes/modules/build-scatter.md). */
 
-/* At DllMain: MobileBuild's blocked-site branch 0x403CD0, its VTOL twin 0x41400D and the yard test's occupant
-   compare 0x47D554, each byte-matched. Without the first nothing is installed. */
+/* At DllMain: MobileBuild's blocked-site branch 0x403CD0, its VTOL twin 0x41400D, the yard test's occupant
+   compare 0x47D554 and the relink's step test call 0x43D912, each byte-matched. Without the first nothing is
+   installed. */
 void tagpu_scatter_init(void);
 /* The level init, on the LOADER thread at the PLAYERS call (tagpu_replay.c): every row cleared, the level's
    widest yard read. */
