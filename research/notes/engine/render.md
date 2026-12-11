@@ -404,11 +404,12 @@ drops the back ones.
 `[prim+0x00]`, loaded at `0x45998B`):
 
 - From face 1 when `node+0x0C` is not −1, else from face 0 (`0x459AA2..0x459AB4`) — the rule
-  `0x45A610`, `0x46BAE0` and `0x458FA0` share. Which face the loader leaves at index 0 was not
+  `0x45A610`, `0x46BAE0` and `0x458FA0` share — the wire's at `0x459084..0x459099`, a compare of
+  `PrimitiveInfo+0x0C` with −1 [DISASSEMBLED]. Which face the loader leaves at index 0 was not
   read. In the files, 538 of the 3 014 pieces of the 608 stock models carry a selection
-  primitive and in 302 of them it is not primitive 0; `tagpu_posebake.c`'s body and wire ranges
-  start at face 0 and only its slant range skips it, so if the loader keeps the file's order, the
-  engine skips a real face on those pieces and we draw it. [OPEN — a live read of a node's faces
+  primitive and in 302 of them it is not primitive 0; `tagpu_posebake.c`'s body range starts at
+  face 0 and its slant and wire ranges skip it, so if the loader keeps the file's order, the
+  engine skips a real face of the body on those pieces and we draw it. [OPEN — a live read of a node's faces
   settles it.]
 - Each face's projected vertices are copied **in index order** (`0x459AD5..0x459B02`, 12 bytes a
   vertex from the piece's projected array at `[esp+0x154]`), so the winding the rasteriser sees is
