@@ -23,7 +23,8 @@
 
 /* A BUILD SIMULATED HERE IS EXACT EVERY TICK, and is timed over its last `window` ticks.
    A REMOTE ALLY'S IS ITS OWNER'S, AND ARRIVES HERE ONCE A ROUND OF THE OWNER'S BLOCK: the copy in
-   slot s is whole as of the owner's GameTime g, g % block_slots == s, in 255ths rounded down (the
+   slot s is whole as of the owner's GameTime g, g % block_slots == s, its fraction f sent as the byte
+   1 + floor(254 f), 0 for none, and read here as a 255th (0x48B246..0x48B275; `sent`) (the
    packet's stream_time; engine/network.md, *The round robin's carrier*). MEASURED 2026-12-11, two peers,
    1500 slots: a plant 165 s in the building changed on its ally's machine four times, 1500 ticks apart,
    each time to the owner's fraction of that tick. So a remote build has one sample a refresh, on its
@@ -172,6 +173,14 @@ static int refresh(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u, unsigned* at)
     return 1;
 }
 
+/* THE FRACTION A REMOTE COPY WAS SENT FROM, at the least: its owner sends f as the byte 1 + floor(254 f)
+   and the copy is that byte over 255, so f is at least (255 v - 1) / 254; 1.0 comes back 1.0. */
+static float sent(float v)
+{
+    const float f = (v * 255.0f - 1.0f) / 254.0f;
+    return f > 0.0f ? f : 0.0f;
+}
+
 /* a remote ally's build, sampled once a refresh; 0 while it has no span to tell a time from */
 static int sample_far(TRACK* t, PACE* p, const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u, unsigned* now)
 {
@@ -187,11 +196,11 @@ static int sample_far(TRACK* t, PACE* p, const TAGPU_PACKET* pk, const TAGPU_PK_
         /* a copy made this frame is whole as of now, at nothing built; any other is as its refresh left it */
         const int made = s_whole && u->nano == 1.0f;
         t->at = at;
-        sample(t, p, made ? *now : at, u->nano);
+        sample(t, p, made ? *now : at, sent(u->nano));
     } else if (at != t->at) {
         if (at < t->at) t->n = 0;       /* the owner's clock went back: what was measured is of another time */
         t->at = at;
-        sample(t, p, at, u->nano);
+        sample(t, p, at, sent(u->nano));
     }
     return t->n >= 2 && t->s[t->n - 1].t - t->s[0].t >= p->span;
 }
@@ -401,7 +410,8 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
         const TAGPU_PK_UNIT* u = &uu[ui];
         const TAGPU_PK_UNIT* on;
         const int mine = u->owner == pk->local_player;
-        const int local = mine || (u->owner < TAGPU_PK_PLAYERS && (pk->sim_here >> u->owner & 1));
+        /* the watched player may be a remote one: what times a build is whether its copy is exact */
+        const int local = u->owner < TAGPU_PK_PLAYERS && (pk->sim_here >> u->owner & 1);
         PACE theirs;
         const PACE* p = &LOCAL;
         unsigned now = pk->tick;

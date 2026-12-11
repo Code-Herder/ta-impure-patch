@@ -1161,11 +1161,6 @@ typedef struct TAGPU_PK_HUDSTAT {
    first 65 536 in row order, and TAGPU_PK_TRUNC_MAPFEAT says so. */
 #define TAGPU_PK_MAX_MAPFEAT  TAGPU_PK_MAX_ANCHORS
 
-/* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
-   frame packet below and the command record after it — starts with these
-   three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
-   before the fill and the tail after it, and validates every record against
-   the slot's committed size, whatever the record's own layout is. */
 #define TAGPU_PK_PLAYERS 10     /* the engine's player records */
 
 /* 16 B, at most TAGPU_PK_MAX_JOBS: a reclaim or a resurrection the controlled player's constructors
@@ -1181,6 +1176,11 @@ typedef struct TAGPU_PK_JOB {
 } TAGPU_PK_JOB;
 #define TAGPU_PK_MAX_JOBS 32
 
+/* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
+   frame packet below and the command record after it — starts with these
+   three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
+   before the fill and the tail after it, and validates every record against
+   the slot's committed size, whatever the record's own layout is. */
 typedef struct TAGPU_PACKET {
     uint32_t head_seq;          /* the publish counter, stored BEFORE the fill;
                                    0 = this slot never held a packet            */
@@ -1224,12 +1224,14 @@ typedef struct TAGPU_PACKET {
                                    done, bit2/3 the handshake): for the level log */
     uint16_t allies;            /* bit p: the local player's own alliance row
                                    (+0x108) marks player p, p in 0..9           */
-    uint16_t sim_here;          /* bit p: player p's units are simulated on this
-                                   end: a local human's or an AI's              */
+    uint16_t sim_here;          /* bit p: player p's units are exact here every
+                                   tick: a local human's or AI's, and in a replay
+                                   a seat that was one where it was recorded    */
     /* THE COPY OF A REMOTE PLAYER'S UNIT IS WHOLE ONCE A ROUND OF ITS BLOCK: the
        owner's stream carries the full state of slot `GameTime % block_slots`
        (engine/network.md, *The round robin's carrier*), so the copy in slot s holds
-       its owner's state as of the last such GameTime below stream_time. The three
+       its owner's state as of the last such GameTime below stream_time (0 for a
+       seat a recording drives, whose +0x18 is the replay's pacing stamp). The three
        are DATA: the reader does arithmetic on them and indexes nothing. */
     uint16_t block_slots;       /* MaxUnits: the slots of each player's block   */
     uint16_t block_first[TAGPU_PK_PLAYERS];  /* player p's +0x6F: its block's

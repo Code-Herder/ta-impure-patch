@@ -97,6 +97,7 @@
 #include "tagpu_resource.h"
 #include "tagpu_place.h"
 #include "tagpu_sweep.h"
+#include "tagpu_puppet.h"
 #include "tagpu_board.h"
 #include "tagpu_rangeown.h"
 #include "tagpu_impai.h"
@@ -585,13 +586,16 @@ static uint16_t player_allies(const char* ta, unsigned id)
     return m;
 }
 
+/* THE PLAYERS WHOSE UNITS ARE EXACT HERE EVERY TICK: those simulated here, and in a replay the seats
+   that were simulated where the segment was recorded -- a puppet seat's record is type 3 whatever it
+   was, and the recording carries such a seat's units tick for tick (tagpu_puppet_local). */
 static uint16_t players_sim_here(const char* ta)
 {
     uint16_t m = 0;
     unsigned p;
     for (p = 0; p < PLAYER_COUNT; p++) {
         const unsigned c = RDU8(ta + OFF_PLAYERS + p * PLAYER_STRIDE, PL_CONTROL);
-        if (c == 1 || c == 2) m |= (uint16_t)(1u << p);
+        if (tagpu_puppet_seat(p) ? tagpu_puppet_local(p) : c == 1 || c == 2) m |= (uint16_t)(1u << p);
     }
     return m;
 }
@@ -608,7 +612,9 @@ static void players_stream(const char* ta, TAGPU_PACKET* p)
     for (i = 0; i < PLAYER_COUNT; i++) {
         const char* pl = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
         p->block_first[i] = RDU16(pl, PL_BLOCKFIRST);
-        p->stream_time[i] = RDU32(pl, PL_STREAMTIME);
+        /* a puppet seat's +0x18 is the replay's own stamp of every step (tagpu_replay.c, pace), no
+           clock of its owner's: none is told */
+        p->stream_time[i] = tagpu_puppet_seat(i) ? 0 : RDU32(pl, PL_STREAMTIME);
     }
 }
 

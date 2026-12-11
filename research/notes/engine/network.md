@@ -614,12 +614,15 @@ incremented at `0x4954C0`; `UNITINFOCount` is `main+0x1438F` (the type bound `[1
 
 **What the round robin means for a copy.** N is the slots of a player's block, the word
 `main+0x37EE6` (`0x48BAA3`), so a unit's full state reaches a peer once every N ticks, its build
-fraction `+0x104` among it as fraction × 255 truncated to a byte (the sender's `fmul [0x4FD74C]`
-and `_ftol` at `0x48B265`; the receiver divides by 255, `0x4FD750`). A structure's copy, which
+fraction `+0x104` among it as a byte (`0x48B246..0x48B275`): 0 for 0.0 (`fcomp [0x4FD748]`, `0x48B24C..0x48B257`), else
+`1 − _ftol(f × −254.0)`, which is 1 + ⌊254 f⌋ (`0x48B259..0x48B26F`, the −254.0 at `0x4FD74C`);
+the receiver multiplies it by 1/255 (`0x4FD750`), so a copy of f > 0 reads (1 + ⌊254 f⌋) / 255
+[DISASSEMBLED 2026-12-11]. A structure's copy, which
 the dirty list never carries, is still between two turns. MEASURED 2026-12-11, two peers on
 loopback, 1500 slots, an ARMVP the host built in 164 s, both machines' `+0x104` read about every
 0.5 s: the joiner's changed at 6.09, 55.19, 105.27 and 155.76 s, to 245, 168, 92 and 15 255ths,
-the owner's fraction truncated; it went to 0.0 within one reading of the owner's. A second build:
+each within a 255th of the owner's at that reading; it went to 0.0 within one reading of the
+owner's. A second build:
 9.23, 59.20, 109.32 and 158.91 s. The message's GameTime is its owner's, and the receiver keeps
 it at the owner's player record `+0x18` (`0x48B963`). Two peers' own GameTimes differ (MEASURED
 the same day: 35 178 on the joiner while its record of the host read 35 220), so the turn a copy

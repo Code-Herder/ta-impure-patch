@@ -652,15 +652,18 @@ static void box_item(TAGPU_PK_SWEEPITEM* e, unsigned kind, unsigned char colour,
      Resurrect 0x404DB0, state 4: the count N (+0x3A) loses 1 a tick; the unit is made at W + N.
      ReclaimUnit 0x404730 state 5, VTOL_ReclaimUnit 0x414A80 state 2: a hit of the step (+0x36)
        when the counter (+0x3A, 2 a call, a call every 2 ticks) reaches 16, so at W + 16 - counter
-       and every 16 ticks after. The hit the target takes is the sender's (0x489BB0): the step by
-       the target type's damage modifier while its armoured bit is set, then less a 25th for each
-       level of the target's (tagpu_datakeys_vet_taken_level, the level the patched site takes),
-       kept to the hit's word (B7, 0x489C71); it dies when its hit points reach 0 (0x489EB5).
+       and every 16 ticks after. The hit the target takes is the sender's (0x489BB0): a step
+       below 30 000 by the target type's damage modifier while its armoured bit is set, then
+       less a 25th for each level of the target's (tagpu_datakeys_vet_taken_level, the level the
+       patched site takes; a step of 30 000 or more takes neither, B7 at 0x489BF3), kept to the
+       hit's word (B7, 0x489C71); it dies when its hit points reach 0 (0x489EB5). Only a target
+       of the controlled player's own is timed: another player's hit points here are a copy.
 
    A node lives until its unit's controller frees it, on this thread, so the head read here cannot go
    under the read; every value taken from it is DATA: a point is bounded to the feature grid, a unit
    pointer to the unit array's slots, a count to a sane range. */
 #define U_ORDERS   0x5C
+#define U_DEF      0x92        /* the unit's def, a pointer into the def array */
 #define U_ARMOUR   0x10E       /* bit 1: the type's damage modifier applies */
 #define UD_DMGMOD  0x1AA       /* i32, 16.16 */
 #define N_TYPE     0x04
@@ -758,7 +761,7 @@ unsigned tagpu_sweep_jobs(TAGPU_PK_JOB* out, unsigned max)
         if (handler == H_RECLAIMUNIT || handler == H_VRECLAIMUNIT) {
             const char* t = *(const char* const*)(node + N_UNIT);
             size_t d;
-            unsigned slot, def;
+            unsigned slot;
             int64_t hit;
             Job* j;
             if (state != (handler == H_RECLAIMUNIT ? 5u : 2u)) continue;
@@ -766,12 +769,18 @@ unsigned tagpu_sweep_jobs(TAGPU_PK_JOB* out, unsigned max)
             d = (size_t)(t - w.units);
             if (d % UNIT_STRIDE) continue;
             slot = (unsigned)(d / UNIT_STRIDE);
-            if (!(t = tagpu_route_unit(&w, slot)) || !(def = tagpu_route_def_id(&w, t))) continue;
+            if (slot < w.first || slot > w.last || !(t = tagpu_route_unit(&w, slot))) continue;
             hit = count;
             if (hit < 1) continue;
-            if ((*(const unsigned char*)(t + U_ARMOUR) & 2u) && hit < 30000)
-                hit = (*(const int*)(w.defs + (size_t)def * UDEF_STRIDE + UD_DMGMOD) * hit) >> 16;
-            hit = (25 - (int64_t)tagpu_datakeys_vet_taken_level(t)) * hit * 4 / 100;
+            if (hit < 30000) {
+                if (*(const unsigned char*)(t + U_ARMOUR) & 2u) {
+                    /* the target's def, a row of the def array before its modifier is read */
+                    const size_t d0 = (size_t)w.defs, d1 = (size_t)*(const char* const*)(t + U_DEF);
+                    if (d1 < d0 || (d1 - d0) % UDEF_STRIDE || (d1 - d0) / UDEF_STRIDE >= w.ndefs) continue;
+                    hit = (*(const int*)(d1 + UD_DMGMOD) * hit) >> 16;
+                }
+                hit = (25 - (int64_t)tagpu_datakeys_vet_taken_level(t)) * hit * 4 / 100;
+            }
             if (hit > 0xFFFF) hit = 0xFFFF;
             if (hit < 1 || !(j = job_for(jobs, &n, max, -1, slot)) || j->nhand >= JOB_HANDS) continue;
             if (count2 < 0) count2 = 0;

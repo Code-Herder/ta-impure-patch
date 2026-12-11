@@ -34,7 +34,7 @@ once the estimate is well into it, so a wavering estimate does not flicker.
 **A remote ally's fraction is another machine's.** Its owner sends one unit's full state a tick,
 the slot `GameTime % MaxUnits` of its block ([network](../engine/network.html), *What the round
 robin means for a copy*), so the copy here changes once every MaxUnits ticks, 50 s at 1500 units,
-in 255ths, and is still between. Each turn is one sample, dated on the owner's clock: the packet
+and is still between; the fraction is sent as a byte and taken back from it (`sent`). Each turn is one sample, dated on the owner's clock: the packet
 carries the slots of a block, each player's first slot and the GameTime of each player's last
 stream message (`block_slots`, `block_first`, `stream_time`), and the turn a copy holds is the
 last tick below that GameTime whose slot is the copy's (`refresh`). A copy that appears while
@@ -47,12 +47,21 @@ no change. A stream message that is lost reads as one round still and the next a
 MEASURED 2026-12-11, two allied peers on loopback, an ARMVP the host's ARMCK built in 164 s under
 a metal stall, both screens captured every 0.8 s: at 500 units the joiner's time was 2 s long at
 most from 45 s into the build to its end, and 8 to 14 s long on 126 to 148 s before that, while
-the sample at the copy's appearance was one of the two; at 1500 units, before the 450-tick rule,
-1 to 4 s long after the second turn.
+the sample at the copy's appearance was one of the two; at 1500 units, no readout before the
+first turn, then until the second 4 s long on 79 to 122 s when the first came 50 s after the copy
+appeared and 18 to 19 s long on 112 to 147 s when it came 21 s after, and within a second from
+the second turn to the end in both.
 
-An allied AI is simulated here and is timed as the player's own (`sim_here`, the player record's
-controller byte `+0x73`). The packet's `allies` mask is the local player's alliance row, the
-player record's `+0x108` ([units](../engine/units.html)).
+**What times a build is whether its copy is exact every tick** (the packet's `sim_here`): a
+local human's or AI's units, by the player record's controller byte `+0x73`, so an allied AI is
+timed as the player's own; and in a replay the seats that were local where the segment was
+recorded (`tagpu_puppet_local`), whose units the recording carries tick for tick. A seat that was
+remote there has the recorder's copies and no clock of its owner's — a puppet seat's `+0x18` is
+the replay's own stamp — so its builds have no readout in a replay. MEASURED 2026-12-11, the two
+peers' recordings of one game played back from each recorder's seat: the host's own plant read
+"ETA 02:28" falling in the host's file, and had no readout in the joiner's. The packet's `allies`
+mask is the local player's alliance row, the player record's `+0x108`
+([units](../engine/units.html)).
 
 A build is followed by its unit id and forgotten when it leaves the packet, when its id comes back
 as another type or owner or at a lower fraction built, when the level changes, and when the tick
@@ -72,7 +81,8 @@ and up to 8 reclaimers on one unit are counted. The packet carries at most 32 jo
 (`TAGPU_PK_JOB`): the ticks left and, for a feature, where its readout stands; for a unit, its
 slot.
 
-A constructor on its way has no job: the readout appears when the work starts. A repair or a
+A constructor on its way has no job: the readout appears when the work starts. Only a unit of
+the controlled player's own is timed: another player's hit points here are a copy. A repair or a
 build order on the target at the same time is not weighed: the time is what the reclaimers alone
 would take. MEASURED 2026-12-11 on Two Continents against the game's own clock, each capture
 1.2 to 5 s apart: for each of the five orders the readout agreed with the tick the wreck went,
@@ -137,14 +147,18 @@ Off, no readout is drawn. Off under `tagpu_defaults.off`.
 ## What is not covered
 
 - **An ally's reclaim or resurrection** has no readout: its orders are on its owner's peer, and
-  an allied AI's, which are here, are not read. A replay shows none either: the seat it watches is
-  a puppet, whose orders are not run.
+  an allied AI's, which are here, are not read. Nor has the reclaim of another player's unit. A
+  replay shows none either: the seat it watches is a puppet, whose orders are not run.
+- **A replay's whole-battlefield view has no readout at all**: the readouts are the watched
+  player's and its allies', and that view watches none. Nor has a seat that was remote where the
+  replay was recorded.
 - **An aircraft's readout stands on the aircraft**: it hovers over what it reclaims.
 - A remote ally's time was measured with two peers on loopback, at 500 and 1500 units; a lost
-  stream message was not.
+  stream message, and a first turn less than 450 ticks after the copy appeared, were not run.
 - **A remote ally's first time is long by the constructor's opening over the span it is told
-  from**, 13 % at the shortest span, until a second turn has come; and a build shorter than a
-  round may have no readout at all, the one turn it gets being less than 450 ticks after it
-  appeared.
+  from** — 12 % from a span of 21 s, more from a shorter one — and drops to the true time at the
+  second turn; and a build shorter than a round may have no readout at all, the one turn it gets
+  being less than 450 ticks after it appeared. When the owner's constructor starts its progress
+  is not in what the copy carries.
 - The estimate says nothing of the units still queued in a plant.
 - The in-game wiki's stage shows no readout.
