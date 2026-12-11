@@ -1309,12 +1309,12 @@ returns.** So:
 
 | Case | ids | Handler | What it writes |
 |---|---|---|---|
-| 0 | `ACTIVATION` | `0x480B49` | `UNITS_SetStateMask 0x48B090(unit, 1, value)` — the same call `Activate`/`Deactivate` take |
+| 0 | `ACTIVATION` | `0x480B49` | `UNITS_SetStateMask 0x48B090(unit, 1, value)` — the same call `Activate`/`Deactivate` take; the case is `0x480B49..0x480B5E`, its call at `0x480B52` returning to `0x480B57` |
 | 1 | `INBUILDSTANCE` | `0x480B62` | `unit+0x10F` bit 0 |
 | 2 | `BUSY` | `0x480B84` | `unit+0x10F` bit 1 |
 | 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)`, on every call: `0x480B26..0x480BAE` is straight-line, so a call `0x47DAC0`'s refusal `0x47D970` then refuses has still passed SET's entry, where the puppet gate counts it (*THE YARD'S NUMBER*, `tagpu_recfmt.h`) |
 | 4 | `BUGGER_OFF` | `0x480BBE` | `unit+0x10F` bit 3 |
-| 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work |
+| 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work; the case is `0x480BE3..0x480BF8`, its call at `0x480BEC` returning to `0x480BF1` |
 | 6 | the other **fourteen** | `0x480BF1` | nothing but the dirty bit |
 
 The five other bits are written on every call, with no test before the write: cases 1, 2 and 4
@@ -1332,8 +1332,8 @@ script GETs any of the five** (MEASURED 2026-12-11, every stock script decompile
 INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads one back); a mod's
 script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
 BITS*). A change of `+0x10E` bit 0 makes the setter start Activate or Deactivate through
-`0x4B0940` with run-now clear (`push 0` at `0x48B0FD`, the call at `0x48B106`; the opposite's
-call at `0x48B12B`), so no script runs inside a SET. The start takes the first record whose
+`0x4B0940` with run-now clear (the bit-0 branch at `0x48B0F7`, `push 0` at `0x48B0FD`, the call
+at `0x48B106`; the opposite's call at `0x48B12B`), so no script runs inside a SET. The start takes the first record whose
 status is 0, from record 0 (`0x4B08C0`, its walk `0x4B08D2..0x4B08E6`), and sets it running
 (`0x01000000` at `0x4B08F9`); DoScriptsNow `0x4B0D60` gives records 0 to 7 their turn in order
 (`0x4B0D73..0x4B0D82`, then the stepper `0x4B1C00`), and the runner `0x4B0DA0` reads a record's
