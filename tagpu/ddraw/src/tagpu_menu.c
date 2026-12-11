@@ -258,7 +258,7 @@ typedef char menu_panel_is_a_frame[(PANEL_WL <= TAGPU_GAF_DECMAX && PANEL_HL <= 
    thread and tagpu_vk_fps.c builds its pipeline on first use. Vsync does too:
    the render thread reads the store every frame and the lane rebuilds its
    swapchain when the answer changes (render_vk.c). */
-enum { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, R_FPS, R_VSYNC, R_EDGE, R_RESOURCE, R_QUICK,
+enum { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, R_FPS, R_VSYNC, R_EDGE, R_RESOURCE, R_QUICK, R_BUILDTIME,
        R_FORMATION, R_SMARTSEL, R_WHEEL, R_MEGAZOOM, R_RADARDOTS, R_MARKLIFE, R_DRAWKEY,
        R_RANGES, R_RSHIFT, R_RCURSOR, R_RSVIEW, R_RSENSOR, R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC, R_COUNT };
 
@@ -301,6 +301,10 @@ static const Row s_row[R_COUNT] = {
       "How far an extractor jumps to reach a deposit." },
     { "QUICKBUILD", "Quick mex/geo",    "Off|On",                   2,
       "A click on a deposit or vent orders the extractor for it." },
+    /* the time left over what is being built (tagpu_buildtime.c, read every frame). The in-game
+       panel's alone, as Mega map zoom in is. */
+    { "BUILDTIME", "Build time left",   "Off|On",                   2,
+      "Shows how long each thing being built still needs." },
     /* the drag that lays the selection out along a line (tagpu_formation.c,
        read at each press). The in-game panel's alone, as Mega map zoom in is. */
     { "FORMATION", "Formation move",    "Off|On",                   2,
@@ -377,7 +381,7 @@ static const struct { int tab, col; const char* title; signed char row[SECT_ROWS
     { T_GRAPHICS, 0, "Picture",  { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, -1 } },
     { T_GRAPHICS, 1, "Display",  { R_VSYNC, R_FPS, R_EDGE, -1 } },
     { T_CONTROLS, 0, "Orders",   { R_FORMATION, R_SMARTSEL, -1 } },
-    { T_CONTROLS, 1, "Building", { R_RESOURCE, R_QUICK, -1 } },
+    { T_CONTROLS, 1, "Building", { R_RESOURCE, R_QUICK, R_BUILDTIME, -1 } },
     { T_MAP,      0, "Mega map", { R_WHEEL, R_MEGAZOOM, R_RADARDOTS, -1 } },
     { T_MAP,      1, "Drawing",  { R_MARKLIFE, R_DRAWKEY, -1 } },
     { T_RANGES,   0, "Rings",    { R_RANGES, R_RSHIFT, R_RCURSOR, -1 } },
@@ -1299,6 +1303,7 @@ static void read_state(void)
     if (!tagpu_settings_get(TS_MEGAZOOM, &s_stage[R_MEGAZOOM]) ||
         s_stage[R_MEGAZOOM] < 0 || s_stage[R_MEGAZOOM] > 1) s_stage[R_MEGAZOOM] = 0;
     s_stage[R_RADARDOTS] = tagpu_settings_radardots() ? 1 : 0;
+    s_stage[R_BUILDTIME] = tagpu_settings_buildtime() ? 1 : 0;
     s_stage[R_MARKLIFE] = tagpu_settings_marklife() ? 0 : 1;
     s_stage[R_RANGES]  = setting_or(TS_RANGES, 1) ? 1 : 0;
     s_stage[R_RSHIFT]  = setting_or(TS_RANGESHIFT, 0) ? 1 : 0;
@@ -1378,6 +1383,7 @@ static int row_greyed(int row)
     if (row == R_STYLE || row == R_SS || row == R_FPS || row == R_VSYNC ||
         row == R_SHADOWS || row == R_EDGE || row == R_RESOURCE || row == R_QUICK ||
         row == R_FORMATION || row == R_SMARTSEL || row == R_WHEEL || row == R_MEGAZOOM || row == R_RADARDOTS ||
+        row == R_BUILDTIME ||
         row == R_MARKLIFE || row == R_DRAWKEY || row == R_RANGES || row == R_RSVIEW ||
         row == R_RSENSOR) return 0;
     /* the rings' own options bite only while the rings are on; the sensor
@@ -1823,6 +1829,7 @@ static void commit_one(int row)
     case R_WHEEL:   tagpu_profiles_set_wheel(s_stage[R_WHEEL]); break;
     case R_MEGAZOOM: tagpu_settings_set(TS_MEGAZOOM, s_stage[R_MEGAZOOM]); break;
     case R_RADARDOTS: tagpu_settings_set(TS_RADARDOTS, s_stage[R_RADARDOTS]); break;
+    case R_BUILDTIME: tagpu_settings_set(TS_BUILDTIME, s_stage[R_BUILDTIME]); break;
     case R_MARKLIFE: tagpu_settings_set(TS_MARKLIFE, s_stage[R_MARKLIFE] ? 0 : 60); break;
     case R_DRAWKEY: break;                  /* a binding writes the key (tagpu_board_bind) */
     case R_RANGES:  tagpu_settings_set(TS_RANGES, s_stage[R_RANGES]); break;
@@ -1913,7 +1920,7 @@ static int row_default(int row)
     case R_WHEEL:    return tagpu_profiles_policy()->wheel_default;
     case R_RNUKE:    return 3;          /* BAR's defaults: enemies ground, air, */
     case R_LIGHT: case R_SS: case R_VSYNC: case R_EDGE: case R_FORMATION: case R_SMARTSEL:
-    case R_RADARDOTS: case R_RANGES: case R_RCURSOR: case R_RSVIEW: case R_RSENSOR:
+    case R_BUILDTIME: case R_RADARDOTS: case R_RANGES: case R_RCURSOR: case R_RSVIEW: case R_RSENSOR:
     case R_RGROUND: case R_RAIR: case R_RCANNON:    /* nuke and cannon; allies nuke alone */
         return 1;
     default:         return 0;          /* FPS, MEGAZOOM, MARKLIFE, RSHIFT, RLRPC */
@@ -2584,7 +2591,7 @@ static const short VC0_SLD[2] = { 244, 336 };
    one slot each, top down, closing up over the gaps they leave. */
 static int vis_shown(int row)
 {
-    return row != R_FORMATION && row != R_SMARTSEL && row != R_MEGAZOOM && row != R_RADARDOTS && row != R_MARKLIFE &&
+    return row != R_BUILDTIME && row != R_FORMATION && row != R_SMARTSEL && row != R_MEGAZOOM && row != R_RADARDOTS && row != R_MARKLIFE &&
            row != R_DRAWKEY && row < R_RANGES;
 }
 

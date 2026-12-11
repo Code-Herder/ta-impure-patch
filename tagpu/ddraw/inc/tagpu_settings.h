@@ -84,6 +84,7 @@ typedef enum {
     TS_DRAWKEY,     /* a virtual key tagpu_settings_drawkey_ok takes: the drawing board's key,
                        0xDC (VK_OEM_5, `\` on a US layout) by default */
     TS_SMARTSEL,    /* 1 on | 0 off: smart box select (tagpu_smartsel.c) */
+    TS_BUILDTIME,   /* 1 on | 0 off: the time left over what is being built (tagpu_buildtime.c) */
     TS_NKEYS
 } TagpuSetting;
 
@@ -271,6 +272,9 @@ void tagpu_settings_icons(int* scale, int* dist, int* fade);
    distance. The store's, else 1; 0 under tagpu_defaults.off, whose frame is the stock one at 1x.
    Any thread; the render thread asks every frame, the pick every hover query. */
 int  tagpu_settings_radardots(void);
+/* Build time (TS_BUILDTIME): 1 = the time left is drawn over what is being built. The store's, else
+   1; 0 under tagpu_defaults.off. Any thread; the render thread asks every frame. */
+int  tagpu_settings_buildtime(void);
 /* The drawing board's lifetime (TS_MARKLIFE), seconds of game time, 0 until erased: the store's;
    60 when the store is ignored (tagpu_defaults.off) or not read. Each player's own: nothing sends
    it, so allies can keep marks for different times. Game thread, every frame. */
