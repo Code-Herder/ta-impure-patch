@@ -501,6 +501,13 @@ the depth tie (`gpu-status.md` §2.98).
   clipped at 0, with u, v and the third coordinate advanced by as many steps
   (`0x4C7A80..0x4C7AB9`), and xr is clamped to the frame's last column, its `u16 +0x00` less one
   (`0x4C7ABC..0x4C7ACD`).
+- **The depth test is the height, highest wins.** For each pixel the span loads the depth plane's
+  byte into `dl` and the third coordinate's integer part into `al`, and skips the pixel on
+  `cmp dl,al; ja` (`0x4C7B53`, `0x4C7BBB`, `0x4C7C23`, one per unrolled copy): a pixel is written
+  when its height byte is at least the plane's, ties to the later face. The third coordinate is
+  the bake's height, `floor(vy) + 0x32` ([build-state](../build-state.html) §5), so a nanoframe's
+  composite holds the highest surface at each pixel, and its recolour `0x458D30` sees that one
+  surface alone. [DISASSEMBLED 2026-12-11]
 
 So the texture is linear along each edge and along each screen row. That is the quad's bilinear
 map in two cases: when two opposite sides lie along rows, and for a parallelogram whichever way

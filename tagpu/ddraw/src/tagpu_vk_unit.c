@@ -201,7 +201,7 @@
                (uPass), and an effects model's, which receives no shadow
                (uShadowOn 0) */
 enum { VP_BODY = 0, VP_SHADOW, VP_CAST, VP_MASK, VP_HOLE, VP_N };
-enum { FP_BODY = 0, FP_SHADOW, FP_WIRE, FP_FX, FP_MASK, FP_N };
+enum { FP_BODY = 0, FP_SHADOW, FP_WIRE, FP_FX, FP_MASK, FP_ABOVE, FP_N };
 
 /* the two vertex bindings, which are the bake's two streams */
 #define GEOM_STRIDE (TAGPU_PB_GEOMST * 4)  /* 56 */
@@ -275,11 +275,14 @@ static VkPipeline            s_pipeShMark, s_pipeShDraw;
 static int                   s_shOk;       /* the pair built, stencil and all */
 /* A NANOFRAME'S STENCIL DRAWS (`build_nano_pipelines`): the hole its whole
    model punches in its slant, set, marked around and cleared -- and its
-   wire, marked into the depth, hidden by its whole model, then drawn. Each
-   group is built whole or not at all; `s_holeOk` and `s_hideOk` say which. */
+   wire, marked into the depth, hidden by its whole model, then drawn -- and
+   its body, drawn only where nothing erased above the band covers it. Each
+   group is built whole or not at all; `s_holeOk`, `s_hideOk` and `s_frontOk`
+   say which. */
 static VkPipeline            s_pipeHoleSet, s_pipeHoleClr, s_pipeShMarkHole;
 static VkPipeline            s_pipeWireMark, s_pipeWireHide, s_pipeWireDraw;
-static int                   s_holeOk, s_hideOk;
+static VkPipeline            s_pipeAboveSet, s_pipeFrontBody, s_pipeAboveClr;
+static int                   s_holeOk, s_hideOk, s_frontOk;
 static VkRenderPass          s_castRp;     /* what s_pipeCast was built against */
 static VkDescriptorPool      s_dpool;
 static VkSampler             s_samp, s_sampCmp, s_sampTwin;
@@ -1645,6 +1648,29 @@ done:
                model (MASK) is drawn against that depth and clears the bit
                where it stands nearer, and the wire is drawn where the bit
                survives, taking it down as it goes.
+     bit 0x08  the body's nearest surface. The engine bakes the whole model
+               into the composite first, keeping at each pixel the surface
+               whose height byte is highest -- the depth plane IS the height,
+               floor(vy) + 0x32, and the span writer 0x4C7A20 skips a pixel
+               only when the plane's byte is above the new one (`cmp dl,al;
+               ja` at 0x4C7B53, 0x4C7BBB, 0x4C7C23; DISASSEMBLED) -- and
+               recolours that one
+               pixel afterwards (0x458D30): an erased surface takes the pixel
+               with it, and what it covered never shows. Ours recolours every
+               fragment, so the model's fragments that the recolour erases as
+               ABOVE the band (uNanoC.x, stages A to C) set the bit first, depth
+               untested, and the body is drawn only where it is clear, then
+               the model (MASK) clears it. That is the engine's rule exactly,
+               and needs no depth: along one screen ray of the projection a
+               point's depth key grows with its height (the posed key is
+               2 my - mz over 256 and the screen row -mz - my/2, so at a
+               fixed row the key is 2.5 my plus a constant), so the nearest
+               surface is the highest; a kept fragment lies below the band's
+               top, so an erased-above fragment on its ray is nearer, and
+               the erased-below ones of stages A and B lie under every kept
+               one and cannot cover it. Neither draw writes depth, so an
+               erased surface still hides nothing that another unit or the
+               effects draw.
 
    WHAT THE MARK LEAVES: the depth of every wire pixel it wrote, the hidden
    ones too. A hidden back edge of an erased model therefore stays in the
@@ -1765,7 +1791,7 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
 {
     VkShaderModule vs, wvs, fs;
     VkStencilOpState so;
-    s_holeOk = s_hideOk = 0;
+    s_holeOk = s_hideOk = s_frontOk = 0;
     if (!d->stencilok) return;
     vs = mk_module(d, tagpu_spv_tagpu_posedraw_VS, sizeof tagpu_spv_tagpu_posedraw_VS / 4);
     wvs = mk_module(d, tagpu_spv_tagpu_posedraw_WVS, sizeof tagpu_spv_tagpu_posedraw_WVS / 4);
@@ -1815,6 +1841,26 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
         if (!s_hideOk) {
             nano_drop(d, &s_pipeWireMark); nano_drop(d, &s_pipeWireHide);
             nano_drop(d, &s_pipeWireDraw);
+        }
+
+        /* the body's nearest surface: the erased-above fragments set the bit,
+           the body is drawn as s_pipeBody draws it where the bit is clear,
+           and the whole model clears it */
+        so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
+        so.compareMask = 0xFF; so.writeMask = 0x08; so.reference = 0x08;
+        s_pipeAboveSet = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
+                                       VK_COMPARE_OP_ALWAYS, 0, &so);
+        so.passOp = VK_STENCIL_OP_ZERO;
+        s_pipeAboveClr = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
+                                       VK_COMPARE_OP_ALWAYS, 0, &so);
+        so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_KEEP;
+        so.compareMask = 0x08; so.writeMask = 0; so.reference = 0;
+        s_pipeFrontBody = nano_pipeline(d, vs, fs, 0, 1, VK_TRUE, VK_TRUE,
+                                        VK_COMPARE_OP_LESS, 0, &so);
+        s_frontOk = s_pipeAboveSet && s_pipeAboveClr && s_pipeFrontBody;
+        if (!s_frontOk) {
+            nano_drop(d, &s_pipeAboveSet); nano_drop(d, &s_pipeAboveClr);
+            nano_drop(d, &s_pipeFrontBody);
         }
     }
     if (vs) vkDestroyShaderModule(d->dev, vs, NULL);
@@ -2401,7 +2447,7 @@ static int build(const TAGPU_VKPASS* d)
     plog(d, "unit: up - %u frame slots, uniform offset alignment %u, %u bytes "
             "of blocks a frame and %u per unit and per effects model, pose storage "
             "limit %u, compare sampler %s, hard shadows %s, nanoframe wire %s, "
-            "nanoframe slant hole %s",
+            "nanoframe slant hole %s, nanoframe nearest surface %s",
          (unsigned)d->slots, (unsigned)s_ualign,
          (unsigned)pass_bytes(), (unsigned)align_up(UNIT_SZ, s_ualign),
          (unsigned)(s_ssboMax > 0xFFFFFFFFu ? 0xFFFFFFFFu : s_ssboMax),
@@ -2412,7 +2458,8 @@ static int build(const TAGPU_VKPASS* d)
          !s_pipeWire ? "OFF - the pipeline was refused"
                      : s_hideOk ? "on (hidden lines)"
                                 : "on (no hidden lines: the stencil pipelines were refused)",
-         s_holeOk ? "on" : "OFF - a nanoframe structure casts no slant");
+         s_holeOk ? "on" : "OFF - a nanoframe structure casts no slant",
+         s_frontOk ? "on" : "OFF - a part erased above the band shows what it covers");
     /* the stand-ins, in the map's own format so that one compare sampler is
        valid against both (tagpu_vk_shadow_format, and tagpu_vk_terr.c's note) */
     dfmt = tagpu_vk_shadow_format(d, NULL);
@@ -2633,6 +2680,8 @@ static void pass_blocks(unsigned char* ub, const TAGPU_PDHAND* h)
     memcpy(ub + fp_off(FP_WIRE), b.f, FPASS_SZ);
     b.i[14] = TAGPU_GLSL_PASS_MASK;
     memcpy(ub + fp_off(FP_MASK), b.f, FPASS_SZ);
+    b.i[14] = TAGPU_GLSL_PASS_ABOVE;
+    memcpy(ub + fp_off(FP_ABOVE), b.f, FPASS_SZ);
     /* an effects model receives no shadow: neither effects draw reads one */
     b.i[14] = TAGPU_GLSL_PASS_BODY;
     b.i[21] = 0;
@@ -4363,6 +4412,27 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         vbs[0] = q->geom; vbs[1] = q->mat;
         offs[0] = 0;      offs[1] = 0;
         vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
+        if (kind == RS_BODY && q->nano && s_frontOk) {
+            /* the body where nothing erased above the band covers it
+               (`build_nano_pipelines`, bit 0x08): set, drawn, cleared */
+            dyn[2] = (uint32_t)fp_off(FP_ABOVE);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeAboveSet);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            dyn[2] = (uint32_t)fp_off(FP_BODY);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeFrontBody);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            dyn[2] = (uint32_t)fp_off(FP_MASK);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeAboveClr);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            bound = VK_NULL_HANDLE;
+            continue;
+        }
         vkCmdDraw(cb, q->count, 1, q->first, 0);
     }
 }
@@ -4462,7 +4532,8 @@ void tagpu_vk_unit_down(const TAGPU_VKPASS* d)
     s_shOk = 0;
     nano_drop(d, &s_pipeHoleSet); nano_drop(d, &s_pipeHoleClr); nano_drop(d, &s_pipeShMarkHole);
     nano_drop(d, &s_pipeWireMark); nano_drop(d, &s_pipeWireHide); nano_drop(d, &s_pipeWireDraw);
-    s_holeOk = s_hideOk = 0;
+    nano_drop(d, &s_pipeAboveSet); nano_drop(d, &s_pipeAboveClr); nano_drop(d, &s_pipeFrontBody);
+    s_holeOk = s_hideOk = s_frontOk = 0;
     if (s_pipeCast) { vkDestroyPipeline(d->dev, s_pipeCast, NULL); s_pipeCast = VK_NULL_HANDLE; }
     s_castRp = VK_NULL_HANDLE;
     if (s_ploMain) { vkDestroyPipelineLayout(d->dev, s_ploMain, NULL); s_ploMain = VK_NULL_HANDLE; }

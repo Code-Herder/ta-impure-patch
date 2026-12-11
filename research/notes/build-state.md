@@ -593,6 +593,15 @@ commander or factory building it. Reported from play, reproduced on a scripted
   whose erased pixels are transparent, shows it. Restoring it needs the depth from before the
   mark, which the shared buffer does not keep. A device that cannot build
   these pipelines draws the wire unhidden (`s_hideOk`; the `unit: up` log line names both states).
+- **The body shows its nearest surface only.** The bake keeps the highest surface at each pixel
+  (the span `0x4C7A20` tests height, highest wins; [render](engine/render.html)) and the recolour
+  sees that one, so a surface it erases takes the pixel and what it covered never shows. The unit
+  pass recolours every fragment instead, so each nanoframe's fragments erased as above the band
+  (stages A to C) set stencil bit 8 first, depth untested and none written, the body is drawn
+  where the bit is clear, and its whole model clears it (`build_nano_pipelines`). No depth is
+  needed: at a fixed screen point the depth key grows with height (2.5 · y plus a constant), so an
+  erased-above fragment on a kept one's ray is nearer. A device that cannot build the three
+  pipelines draws the body as before (`s_frontOk`, on the `unit: up` line).
 - **The slant of a nanoframe structure** is cut the same way, through stencil bit 2: the
   whole model, as `uPass` 3 on the shadow's ground line (the vertex stage's HOLE: the punch lays
   the composite on the slant's own frame, whose y is the ground's) with the depth test off, marks its

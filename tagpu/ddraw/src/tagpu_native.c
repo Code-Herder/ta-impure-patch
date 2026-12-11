@@ -548,6 +548,13 @@ static const char* FS =
     "  if (vVY <= digT) discard;\n"
     "  if (hard) { if (digT < -1.0e8 && vVY <= waterT) discard;\n"
     "              frag = vec4(0.0, 0.0, 0.0, 0.5); return; }\n"
+    /* ABOVE: only the fragments the recolour below erases as ABOVE the band
+       (uNanoC.x, stages A to C), for the stencil (tagpu_vk_unit.c
+       `build_nano_pipelines`, bit 0x08) */
+    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") {\n"
+    "    if (uNanoOn == 1 && vVY + 50.0 >= uNanoT && uNanoC.x < -1.5) { frag = vec4(0.0); return; }\n"
+    "    discard;\n"
+    "  }\n"
     /* build-state (nanoframe) recolour, engine 0x458D30 semantics
        (build-state.md): classify the fragment by its composite DEPTH byte —
        the model height plus 0x32 — against the threshold that sweeps with the
@@ -559,10 +566,11 @@ static const char* FS =
        nearly the whole model; the cargo on a factory's pad sorts against
        its far wall by md alone, and the nanolathe spray and later-indexed
        units would be culled the same way. What the engine still owes the
-       erased model -- its pixels punched out of the slant shadow, and its
+       erased model -- its pixels punched out of the slant shadow, its
        heights hiding the wire's back edges, since 0x458D30 never writes the
-       depth plane -- is given back through the stencil, per unit, by the
-       MASK draw above (tagpu_vk_unit.c `record_stage`). */
+       depth plane, and the surfaces it covers, since the bake kept only the
+       nearest -- is given back through the stencil, per unit, by the MASK
+       and ABOVE draws (tagpu_vk_unit.c `build_nano_pipelines`). */
     /* a flat face's colour is an index, and so is a nanoframe band's */
     "  float idx = vFC.x;\n"
     "  bool band = false;\n"

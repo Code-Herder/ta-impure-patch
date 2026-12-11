@@ -390,8 +390,9 @@ line grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts t
 walked on the game-pixel grid, each pixel the whole `ss` × `ss` block, over a band of 3 game pixels (`taWireBandR`).
 An edge of a face wound against the screen (the posed area `n`, `n · (0, 1, −1/2) <= 0`), on a
 hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses outside the clip volume. The unit's
-own whole model hides its back lines through stencil bit 4 (`build_nano_pipelines`;
-[build-state](../build-state.html) §7).
+own whole model hides its back lines through stencil bit 4, and its body shows only where no part
+erased above the band covers it, through stencil bit 8, as the engine's bake keeps only the highest
+surface (`build_nano_pipelines`; [build-state](../build-state.html) §7).
 
 **The ends are exact by construction against a CPU reference.** `tagpu_line.h`'s rule is
 `floor(ss·Z(anchor + q))`, `q` the posed end's offset from the anchor. `Z` is affine, so the rule
