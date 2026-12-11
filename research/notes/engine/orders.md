@@ -638,6 +638,43 @@ already registered Impure stub; its first-install path does not match the
 engine's bytes. A mismatch therefore leaves all three new observers uninstalled,
 and the harness refuses AI activity observation.
 
+#### A node put in front, and what the order under it does [DISASSEMBLED 2026-12-10]
+
+**The put-first `0x43ACB0(unit, node)`** (stdcall `ret 8`, `0x43ACB0..0x43AD04`) links `node` before the head of
+the main list (`unit+0x5C`, or `+0x60` when the node's `+0x42` has `0x40000`): owner `+0x0E = unit`, `+0x4A` = the
+old head, and the old head's `0x4000` ORed onto the node. **It writes nothing of the old head**: its state `+0x05`,
+mask `+0x06`, deadline `+0x0A` and events `+0x4E` keep their values. The engine's own pattern is the damage path's
+Paralyze (`0x489E72..0x489E97`): `MEM_Alloc 0x4B4F10(0x56)` (cdecl), the constructor
+`0x43A0C0(action, target, point*, p36, p3A, p3E)` (thiscall, `ret 0x18`: state 0, mask 0, events 0, deadline -1,
+`+0x42` from the descriptor, `+0x46` = GameTime, `+0x52` = 0), then the put-first; a failed allocation puts a NULL
+node (`0x489EA6`). Impure's worldq makes the same three calls for `WQ_CMD_FIRST` (`tagpu_worldq.c`), with a point
+and no target.
+
+**When the front node ends (result 5 or 8), the old head runs in the same tick** at its saved state, with its saved
+mask, deadline and accumulated `+0x4E` (the controller `0x43B7C0` loops back to the head at `0x43B99F`). What it
+then does depends on whether the front node installed a goal on the course. Paralyze `0x402D10` does not (its
+`0x4388D0(node, 0)` is a no-op with its own `+0x52` 0), so the order under it resumes as it was. **A front
+Move_Ground does**: its state 0 calls `0x438930` (`0x40323F`), whose set goal `0x44F2A0` first ORs `0x80` into the
+course's current goal's node (`0x44F2BA..0x44F2C6` -> `0x44CED0`), i.e. into the interrupted order when it was
+walking. Per handler, resumed under a finished front move:
+
+| handler | interrupted in | what it does once it is the head again |
+|---|---|---|
+| Move_Ground `0x4031D0` | state 1, mask `0xE0` (`0x403244`) | the pending `0x80` wakes it; state 1 returns 5 only on `0x20` (`0x4031EB`), else 9 (`0x403209`): a lone node is marked `0x800000` and restarts at state 0 after 30-59 ticks (`0x43B8E5..0x43B970`); **a node with a successor (a Shift queue) is unlinked and freed: that point is dropped** |
+| Patrol `0x4033A0` | state 2, mask `0xE0` + timer 15 (`0x403441..0x40344F`) | `0x80` -> result 6 (`0x4033C4..0x4033D6`): the node goes to the list's end, so **one patrol point is skipped**; a lone Patrol re-issues its goal |
+| Follow_Ground `0x406300` | state 1, mask `0x18` + timer 30 (`0x4066E5..0x4066F6`) | `0x80` is outside its mask; on its timer it re-issues the home move from the target's position: resumes |
+| Attack_Chase `0x4034A0` | state 3 (`0x40381C..0x403835`) or 1 (`0x40360B`) | state 3: `0x80` -> state 1, result 4 (`0x4037B6..0x4037CE`), aims or chases from where it stands: resumes, and ends on its leash `+0x3E` if the step took it past |
+| MobileBuild `0x403A20` | state 1 walking, mask `0xE0` (`0x403B2F`) | `0x80` and no `0x40` -> the site test at once from where the builder stands (`0x403B63` -> `0x403CC7`); a pass **starts the frame with no distance test** (`0x403D24..0x403DE6`) |
+| MobileBuild | state 3 building, mask `0x0B` (`0x403EFE..0x403F0C`) | works on through `0x41BA60` from the new position: none of the build path reads the distance |
+| HelpBuild `0x403F70` | state 1 walking, mask `0xE8` (`0x404053`) | `0x80` -> StartBuilding from where it stands (`0x40408E..0x4040DF`), no range test |
+| Reclaim `0x404AD0` | state 1 walking, mask `0xE0` (`0x404B8E`) | `0x80` -> reclaims from where it stands (`0x404BBA..0x404C43`) |
+| Standby `0x405FE0` | state 1, mask `0x10001` (`0x406022..0x40603A`) | `0x80` is outside its mask: resumes on its timer |
+| Park `0x4061A0` | state 1, mask `0xE0` (`0x4062E6`) | a lone Park sleeps 30 and makes a new ring around its **current** position (`0x40625B..0x4062E1`) |
+
+So a work order resumed under a step aside works from wherever the step left the unit, with no range test: build
+scatter waits for one-time work rather than stepping it aside (`modules/build-scatter.md`, *Busy units*).
+**Not read:** ReclaimUnit `0x404730`'s resume (it has an in-range test at `0x404961`), Capture, RepairUnit, QMove.
+
 #### The AI object, its lifecycle and its ten planners [DISASSEMBLED 2026-11-11]
 
 **The object** at record `+0x74`, `0x3D` bytes, constructed by `0x408CB0` (`thiscall(obj, rec)`,

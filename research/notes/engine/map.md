@@ -1853,7 +1853,13 @@ unit's turn on another unit. Just before it the handler makes the flare `0x471FD
 object (`0x4736F3..0x47371E`, the init at vtable `0x4FD588` + `0x18`) and keeps neither pointer.
 
 **The relink `0x43D6D0` has one caller**, `0x43DD55` in the movement pass `0x43DD20`, whose
-callers are the unit tick's `0x48AFAA` and the `0x2C` receiver's `0x48BA46`. It relinks only on a
+callers are the unit tick's `0x48AFAA` and the `0x2C` receiver's `0x48BA46`. Its step test is the stdcall
+`0x47DB70(def, own number +0xA8, cell x | z<<16, layer)` at `0x43D912` (`E8 rel32`), asked only for an owner of
+type 1 or 2 and only when the footprint cell or layer changed; a refusal holds the unit as described below, and
+the course step then sets wants-search (`0x44F245`), which opens 60 ticks after the last search began. It is the
+only per-unit test of a step: the class maps serve every unit of a class [DISASSEMBLED 2026-12-10]. Impure
+redirects the call to build scatter's step gate (`tagpu_scatter.c`, *the keep-out zone*), which runs it first and
+then may refuse more. It relinks only on a
 cell or layer change (`0x43D898..0x43D8BF`: the clear `0x43DA0F` and the stamp `0x43DA41`, or the
 set-position at `0x43D775` for a carried unit). So a unit relinks at most once a step, in its own
 turn.
@@ -1878,7 +1884,8 @@ blocks on its boom's waits, so the unit's COB can attach or drop (`0x4813A6`, `0
 `0x48AAC0`; the drop first asks `0x47DB70` at `0x481412`) or open a yard after its relink, and the
 reaper's death (`0x48AFD1`) comes after it too. A blocked unit makes the walk class's pass and
 the relink meet: when the relink finds the next cell taken (`0x47DB70` at `0x43D912`) it sets the
-mover's `+0x2E` bit 2 and clamps the position to its cell's edge (`0x43D917..0x43D9F7`); the walk
+mover's `+0x2E` bit 2 and clamps the position to its cell's edge (`0x43D917..0x43D9F7`), stores it, sets unit
+`+0x110` bit 16 and returns without relinking (`0x43D9F1..0x43DA0B`); the walk
 class reads that bit as stopped (`0x43DA79`); the step the cell frees, the relink moves the unit
 into it and the walk class starts StartMoving. MEASURED 2026-10-24 with
 `scenarios/replay-transport-turn.gen.py`: hover transports blocked by scout cars attached their

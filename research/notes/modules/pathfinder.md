@@ -122,7 +122,7 @@ they find: a search reads nothing another writes. It decides which searches of a
 in it and which tick a long one's result arrives in.
 
 A tick hands tasks out twice. **The first**, inside the scheduler (`run_send`, `run_wait`): the
-jobs' queries and patches and the tick's copies, which read engine memory — the scheduler's thread
+jobs' queries, patches and zones and the tick's copies, which read engine memory — the scheduler's thread
 stays inside `run_wait` while any helper is in that handing-out, so while a helper reads, the
 thread that owns the engine's memory is in that call. **The second**, the searches, the game
 thread does not wait for: its tasks read their job, the pages the job pins and their scratch, all
@@ -188,6 +188,14 @@ the scratch and the result and nothing else; a search leaves nothing in the scra
   reads those entries from a private copy instead (`TS_PFPATCH`), recomputed by the engine's rule
   `0x47E1F0` over the engine's own cells with that one unit left out (`pv_refresh`, `patch_of`).
   A searcher that is no obstacle has no patch and reads the map as it stands, as the engine does.
+- **The zones** — Impure's own, with no engine counterpart. A query may carry up to 32 rectangles
+  (`TS_PFZONES`) that lower the code of every cell under them: a cell reads the least of its map or
+  patch code and each covering zone's, and a blocked cell stays blocked. Build scatter fills them for
+  a searcher whose owner has a keep-out zone open that the searcher does not stand in
+  (`tagpu_scatter_zones`, [build scatter](build-scatter.html), *The keep-out zone*): code 0, closed, or
+  1 for the zone's own units, which then cross it only at the bad cell's +30 a step. The scheduler
+  fills them in the first handing-out, beside the patch, from the site rows and the searcher's head;
+  no zone, and the search reads the map as the engine does.
 
 **What a search costs** [MEASURED 2026-11-20, the 3152 searches captured from the battle below,
 built natively, the best of three runs]: 53 µs a search at 3 times the base weight, 44 at 6
