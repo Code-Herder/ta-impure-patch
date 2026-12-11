@@ -409,13 +409,13 @@ corner). The wiki's stage, whose ground is 0, sprays from the same box (`tasim_f
 work ends, with W the node's wake tick `+0xA` (a GameTime; `0x439E80(n)` sets `node+6 |= 1` and
 `+0xA = now + n`, `0x439E80..0x439E9D`) [DISASSEMBLED 2026-12-11]:
 
-| the handler | working state | the count | done at |
+| the order | its handler's working state | the count | done at |
 |---|---|---|---|
-| Reclaim `0x404AD0` | 3 | `+0x36`, i32, 2 off every 2 ticks | W + 2 · ceil(C / 2) + 2; in state 4, W + 2; in state 5, W |
-| VTOL_Reclaim `0x414770` (table `0x414A6C`, states 0..4) | 3 (`0x414955`) | `+0x36`, set in state 2 to `_ftol(30 + (energy + metal) / 2)` (`0x414919..0x414936`, 30.0 at `0x4FCC50`, −0.5 at `0x4FCC54`), 2 off every 2 ticks (`0x41495E..0x41496B`) | W + 2 · ceil(C / 2), state 4's payout `0x4237D0` at `0x414A4A`; in state 4, W |
-| Resurrect `0x404DB0` | 4 | `+0x3A`, 1 off a tick; `+0x36` holds the unit type | W + N |
-| ReclaimUnit `0x404730` | 5 | `+0x36` the step, `+0x3A` the hit counter | a hit at W + 16 − counter and every 16 ticks after |
-| VTOL_ReclaimUnit `0x414A80` | 2 | the same two (`cmp [order+0x3A],0xF; jl` at `0x414B7A`, the hit at `0x414B8D`, `+0x3A += 2` at `0x414C51..0x414C57`) | the same |
+| Reclaim | 3 of `0x404AD0` | `+0x36`, i32, 2 off every 2 ticks | W + 2 · ceil(C / 2) + 2; in state 4, W + 2; in state 5, W |
+| VTOL_Reclaim | 3 of `0x414770` (`0x414955`; table `0x414A6C`, states 0..4) | `+0x36`, set in state 2 to `_ftol(30 + (energy + metal) / 2)` (`0x414919..0x414936`, 30.0 at `0x4FCC50`, −0.5 at `0x4FCC54`), 2 off every 2 ticks (`0x41495E..0x41496B`) | W + 2 · ceil(C / 2), state 4's payout `0x4237D0` at `0x414A4A`; in state 4, W |
+| Resurrect | 4 of `0x404DB0` | `+0x3A`, 1 off a tick; `+0x36` holds the unit type | W + N |
+| ReclaimUnit | 5 of `0x404730` | `+0x36` the step, `+0x3A` the hit counter | a hit at W + 16 − counter and every 16 ticks after |
+| VTOL_ReclaimUnit | 2 of `0x414A80` | the same two (`cmp [order+0x3A],0xF; jl` at `0x414B7A`, the hit at `0x414B8D`, `+0x3A += 2` at `0x414C51..0x414C57`) | the same |
 
 The hit counter grows by 2 a call from 0, a call every 2 ticks, and the hit is sent when it is 15
 or more (`0x40496E`), which is at 16: **a hit every 16 ticks**. What the target loses is the
