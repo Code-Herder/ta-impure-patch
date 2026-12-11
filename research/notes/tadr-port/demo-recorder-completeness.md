@@ -1377,7 +1377,7 @@ that opens its own yard: a stock lab opens it from its build scripts, after its 
 **The script's yard.** A puppet's SET is inert and its yard is written at the event's place, after
 the slice whose SET made it, so the script's own next GET YARD_OPEN in that slice read the bit
 from before: a lab's `CloseYard` (`set YARD_OPEN to 0; while (get YARD_OPEN) { ... sleep 1500; }`)
-slept once more than the live lab, and its `Stop` called `deactivatescr` 45 ticks late (MEASURED
+slept once more than the live lab, and its `Stop` called `deactivatescr` 47 ticks late (MEASURED
 2026-12-11: cob-verify, lab slot `0x5DF`, GameTime 2240 live, 2287 on the puppet). From format 30
 every `RK_EV_YARD` carries the number of the SET YARD_OPEN call that made it, counted at SET's gate
 `0x480B26` before `0x47D970` can refuse the call, and the playing counts its puppet's calls at the

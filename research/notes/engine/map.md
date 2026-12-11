@@ -1706,7 +1706,7 @@ passability (`0x47DB0A`); it calls no clear. The structure's re-claim walks its 
 mask `+0x10F` bit 2 selects (`0x47C804..0x47C817`: 2 open, 4 closed): a cell its byte sets is taken
 or contested, and a cell it does not set is let go only if it names the structure
 (`0x47C8AE..0x47C8B7`). Its own call graph -- the refusal `0x47D970`, the re-claim `0x47C790`,
-the passability refresh `0x440A40` and five functions below them, eight in all -- reaches no COB
+the passability refresh `0x440A40` and four functions below them, eight with `0x47DAC0` itself -- reaches no COB
 entry (`0x4B0940`, `0x4B0A70`, `0x4B0B00`, `0x4B0BC0`, `0x4B0C40`, `0x4B0D60`, the setup
 `0x485D40`) and makes no indirect call, so no script runs between a SET YARD_OPEN and its yard
 write [DISASSEMBLED, a direct-call crawl from `0x47DAC0`, 2026-12-11]; the recorder numbers the
