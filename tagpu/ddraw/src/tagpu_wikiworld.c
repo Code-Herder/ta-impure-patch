@@ -707,7 +707,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     q.castSkip = 1;                           /* there is no cast-shadow map on the stage      */
     /* THE ENGINE'S TWO HARD SHADOWS under its option word, tagpu_native.c's test with Classic's
        `hard`: a structure's slant under Shadow, a mobile unit's silhouette under Shadow and
-       TShadow, a mobile Digger's under Shadow alone. The record carries the type's and the
+       TShadow, a ZBuffer Digger's under Shadow alone. The record carries the type's and the
        nanoframe's refusals already. */
     q.shKind = TAGPU_PDSH_NONE;
     if ((s_gfx & 4u) && m->shadow == WSCENE_SH_SLANT) q.shKind = TAGPU_PDSH_SLANT;

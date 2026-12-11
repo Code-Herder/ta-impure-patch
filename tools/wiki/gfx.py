@@ -569,9 +569,9 @@ def resolve_unit(eng, name, report):
         return (fbi.get(k, "0") or "0").strip() not in ("", "0")
     mobile = (fbi.get("bmcode", "1") or "1").strip() != "0"
     slant = not mobile and not flag("digger")
-    # a mobile Digger's silhouette takes the blit's digger branch: no canhover/floater test, no TShadow bit
-    # (tagpu_wikiasset.h WIKI3DUNIT `digsil`)
-    digsil = mobile and flag("digger")
+    # a Digger with ZBuffer has a depth plane, so its silhouette takes path B's digger branch: no
+    # canhover/floater test, no TShadow bit (tagpu_wikiasset.h WIKI3DUNIT `digsil`)
+    digsil = flag("digger") and flag("zbuffer")
     facts = {"shadow": bool(not flag("noshadow") and (slant or digsil or
                                                       (not flag("canhover") and not flag("floater")))),
              "slant": slant, "mobile": mobile, "digsil": digsil}

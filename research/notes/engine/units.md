@@ -772,7 +772,8 @@ index `+0xA6` holds.
   read 1, an ARMRAD 0 after its on/off button, an idle ARMAP 0 and `0x09` while it produces.
 - **`+0x10F`** bits 0–3 (COB `0x480B7A`, `0x480B9E`, `0x480BD9`; YARD_OPEN `0x47DAF1`); **`+0x114`**
   bit 0 = def `+0x241` bit 7, the `zbuffer` key, at create (`0x485AE1`), read by the composite
-  builder `0x4586A0` (`0x4586D6`), which then gives the unit a depth plane and so sends its blit
+  builder `0x4586A0` (`0x4586D6`) and by the draw `0x458810` (`0x4588DD`: set, with no composite
+  yet, it forces the build), and the builder then gives the unit a depth plane and so sends its blit
   down path B ([render](render.html), *The unit blit's shadow branches*) [DISASSEMBLED 2026-12-10].
 
 **`+0x110`, bit by bit** (MEASURED share of the live records set):

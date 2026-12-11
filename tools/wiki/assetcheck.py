@@ -600,7 +600,7 @@ def reference(gamedir, exe, language, mounts=None, casting=None):
                 u["unitname"], u["object"] = un or None, low(obj) or None
                 mobile = atoi(sec.get("bmcode"), 1) != 0
                 slant = not mobile and atoi(sec.get("digger"), 0) == 0
-                digsil = mobile and atoi(sec.get("digger"), 0) != 0
+                digsil = atoi(sec.get("digger"), 0) != 0 and atoi(sec.get("zbuffer"), 0) != 0
                 u["soundcategory"] = sec.get("soundcategory")
                 u["facts"] = {"mobile": mobile, "slant": slant,
                               "shadow": atoi(sec.get("noshadow"), 0) == 0 and

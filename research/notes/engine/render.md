@@ -2169,8 +2169,10 @@ disassembly in this session.]
 
 **`0x459200` — the per-unit composite blit** (`ret 0x18`), reached from `0x458810` under
 `DrawUnit 0x45AC20`. It splits on the composite's depth-plane pointer at `0x45927E..0x459282`
-(the builder `0x4586A0` allocates one for unit `+0x114` bit 0, the `zbuffer` key, or an unfinished
-unit, `0x4586D6..0x4586F0`; it has no caller outside the draw `0x458810` and this blit)
+(the builder `0x4586A0` allocates one when its second argument is nonzero -- path B's cargo walk
+passes 1 at `0x459670`, the draw 0 at `0x4588FE` -- or for unit `+0x114` bit 0, the `zbuffer` key,
+or an unfinished unit, `0x4586D2..0x4586F0`; it has no caller outside the draw `0x458810` and this
+blit)
 (`mov eax,[esi+0x14]; test eax,eax; jne 0x45949D`): **path A** (colour-only composite) at
 `0x459288`, **path B** (colour + depth) at `0x45949D`. Both open with the same shadow decision
 tree, drawn before the body. Every site in it:

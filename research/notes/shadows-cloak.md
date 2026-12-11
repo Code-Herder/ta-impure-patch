@@ -237,9 +237,15 @@ takes an inline branch (`0x4594D8..0x45951D`: silhouette, ground clip
 `0x7D`, straight to the shared blit) that applies neither test. That is the
 mods' hovercraft shadow: Escalation and TA Zero set `digger=1` on every
 hovercraft, which keeps `canhover` (its movement) and still casts the
-silhouette ([shadows](modules/shadows.html)). Path B is a unit whose type sets
-`zbuffer` (unit `+0x114` bit 0) or one that is unfinished: the builder
-`0x4586A0` gives only those a depth plane (`0x4586D6..0x4586F0`).
+silhouette ([shadows](modules/shadows.html)) -- every one of them also sets
+`zbuffer`. Path B is a unit whose type sets `zbuffer` (unit `+0x114` bit 0) or
+one that is unfinished: the draw's builder call (`0x4586A0` from `0x45890C`,
+second argument 0) gives only those a depth plane (`0x4586D2..0x4586F0`). A
+caller can ask for one outright with a nonzero second argument: path B's cargo
+walk does (`0x459670`), so a carried unit merged there always has one. A
+carried unit casts no shadow of its own in either path: the parent's shadow is
+blitted before its cargo is walked (path A `0x459319`/`0x459353` before
+`0x459415`, path B `0x4595E9` before `0x459646`).
 
 ### `0x45A470` + `0x4B96A0` — the completed-unit shadow builder
 `0x45A470` copies the unit's composite (header W/H/Hot/ColorKey + colour plane +

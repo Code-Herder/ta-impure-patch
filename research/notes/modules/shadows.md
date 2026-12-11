@@ -61,7 +61,11 @@ calls, whose only other caller `0x458430` has no caller [DISASSEMBLED 2026-12-10
 builder's own choice (`0x4586A0`, `0x4586D6..0x4586F0`): unit `+0x114` bit 0 -- the type's
 `zbuffer` key, copied at create -- or a build fraction that is not 0.0. The digger branch, the
 waterline tint and erase and the digger clip of the body all hang on it; before this rule none of
-them ran on Vulkan. Not modelled: a bake the engine keeps from a unit's nanoframe, which would
+them ran on Vulkan. A carried unit takes neither from its own flag: the engine blits the parent's
+shadow before it walks the cargo (path A `0x459319`/`0x459353` before `0x459415`, path B `0x4595E9`
+before `0x459646`) and clips the merged sprite by the parent's waterline and digger test after it
+(`0x4596EB..`), so the native pass gives cargo no shadow and the parent's thresholds, moved into
+the cargo's frame by the two altitudes' difference. Not modelled: a bake the engine keeps from a unit's nanoframe, which would
 draw a finished unit with the depth plane it no longer needs ([INFERRED] in
 [cob](../engine/cob.html)); with no composite, a finished unit's path is its type's.
 

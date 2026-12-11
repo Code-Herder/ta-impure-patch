@@ -160,9 +160,10 @@ typedef struct {
        is not a Digger [INFERRED: the unit's structure bit +0x110 0x20000000 follows BMcode 0, as
        tools/tascene takes it; tagpu_native.c `slant` tests that bit]; `shadow` unless NoShadow,
        and for a mobile unit unless CanHover or Floater (tagpu_native.c, the engine's FBI gates)
-       or it is a Digger; `digsil` for a mobile Digger, whose silhouette takes the blit's digger
-       branch and is cast without the TShadow bit [INFERRED: a mobile unit's composite has the
-       depth plane that sends it down path B, tagpu_native.c `digSil`]. */
+       or it takes `digsil`: a Digger with ZBuffer, whose finished composite has the depth plane
+       (the builder 0x4586A0 gives one for unit +0x114 bit 0, the ZBuffer copy, 0x4586D6) that
+       sends its blit down path B's digger branch, a silhouette cast without the TShadow bit or the
+       CanHover/Floater test (tagpu_native.c `digSil`). */
     uint8_t     mobile, slant, shadow, digsil;
     /* THE SCRIPT the wiki's COB host runs (tagpu_wikicob.h WIKICOBTYPE): the file's bytes, kept in
        the arena, NULL when the type has none or no model; and its posed model, `pieces` primitives

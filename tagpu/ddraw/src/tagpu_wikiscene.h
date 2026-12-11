@@ -115,7 +115,7 @@ typedef struct {
 #define WSCENE_SH_NONE  0
 #define WSCENE_SH_SIL   1               /* a mobile unit's silhouette                              */
 #define WSCENE_SH_SLANT 2               /* a structure's slant                                     */
-#define WSCENE_SH_DIG   3               /* a mobile Digger's silhouette: Shadow alone casts it     */
+#define WSCENE_SH_DIG   3               /* a ZBuffer Digger's silhouette: Shadow alone casts it    */
 
 /* A 3D FEATURE OF THE GROUND (a wreck, a heap: its section names a model), which the unit pass
    draws: its anchor cell and footprint, in the stage description's order. The placements are

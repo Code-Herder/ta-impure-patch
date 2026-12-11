@@ -2576,6 +2576,23 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
             if (!(c->state & ST_NOCARGO)) {
                 for (int b = 0; b < nu; b++)
                     if (units[b].pu == c) {
+                        /* THE CARGO CASTS NO SHADOW AND TAKES ITS PARENT'S
+                           CLIPS: both paths blit the parent's shadow before
+                           they walk its cargo (path A 0x459319/0x459353, its
+                           walk 0x459415; path B 0x4595E9, its walk 0x459646),
+                           and path B's waterline and digger clip run on the
+                           merged scratch after the walk (0x4596EB..), by the
+                           parent's sea test and def +0x241 at the parent's
+                           origin. So the thresholds move into the cargo's own
+                           frame by the two altitudes' difference. */
+                        const float dy = units[a].wy - units[b].wy;
+                        units[b].shadow = 0;
+                        units[b].digSil = 0;
+                        units[b].waterMode = units[a].waterMode;
+                        units[b].waterT = units[a].waterT > -1.0e8f
+                                        ? units[a].waterT + dy : -1e9f;
+                        units[b].digT = units[a].digT > -1.0e8f
+                                      ? units[a].digT + dy : -1e9f;
                         units[b].rel = units[a].rel;
                         units[b].air = units[a].air;
                         units[b].mdBias = units[a].mdBias + cargo_md_bias(parent, c);

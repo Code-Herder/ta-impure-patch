@@ -1601,7 +1601,8 @@ static void unit_load(LOADER* L, const char* type, WIKI3DUNIT* u, UNITREC* r)
             r->info = 1;
             u->mobile = tagpu_tdf_int(t, sec, "BMcode", 1) != 0;
             u->slant = !u->mobile && tagpu_tdf_int(t, sec, "Digger", 0) == 0;
-            u->digsil = u->mobile && tagpu_tdf_int(t, sec, "Digger", 0) != 0;
+            u->digsil = tagpu_tdf_int(t, sec, "Digger", 0) != 0 &&
+                        tagpu_tdf_int(t, sec, "ZBuffer", 0) != 0;
             u->shadow = tagpu_tdf_int(t, sec, "NoShadow", 0) == 0 &&
                         (u->slant || u->digsil ||
                          (tagpu_tdf_int(t, sec, "CanHover", 0) == 0 &&

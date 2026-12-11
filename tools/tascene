@@ -922,9 +922,9 @@ def unit_facts(assets, key, cache):
     (`slant`) takes the engine's cached slant projection, gated by `noshadow`
     alone -- that branch tests neither `canhover` nor `floater` -- except a
     `digger` structure, which the engine sends down the silhouette branch. A
-    mobile `digger` takes path B's digger branch, which tests neither
-    `canhover` nor `floater` (nor the TShadow option): the shadow Escalation and
-    TA Zero give their hovercraft.
+    `digger` with `zbuffer` has a depth plane and takes path B's digger branch,
+    which tests neither `canhover` nor `floater` (nor the TShadow option): the
+    shadow Escalation and TA Zero give their hovercraft.
     `BMcode` is TA's own mobile flag and stands in for the engine's runtime
     `0x20000000` structure bit: checked on the fixtures, ARMSOLAR and ARMMEX
     read 0, ARMCOM and ARMPW read 1.
@@ -952,7 +952,7 @@ def unit_facts(assets, key, cache):
     except ValueError:
         cruise = 0
     slant = not mobile and not flag("digger")
-    digsil = mobile and flag("digger")
+    digsil = flag("digger") and flag("zbuffer")
     fact = {"shadow": bool(not flag("noshadow") and
                            (slant or digsil or (not flag("canhover") and not flag("floater")))),
             "slant": slant,
