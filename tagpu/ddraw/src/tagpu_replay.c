@@ -2763,11 +2763,12 @@ static struct {
     uint32_t img;                    /* the images the playing has put, wrapping past 0 to 1    */
     unsigned char scalls[0x10000];   /* THE SETTER'S STARTS: the slot's SET ACTIVATION and ARMORED
                                         calls in its epoch                                       */
-    uint16_t splay[0x10000];         /* the slot's state events the playing played at their place
-                                        in the step                                              */
+    uint16_t sdone[0x10000];         /* the slot's state events of the step played, at their
+                                        place or at their SET                                    */
+    uint16_t sseen[0x10000];         /* the plan's walk: the slot's state events before here     */
     struct { unsigned ev; uint16_t slot; unsigned char epoch, call, open; } e[YP_MAX];
     unsigned ne;
-    struct { uint16_t slot, after; unsigned char epoch, call, byte, early; } s[YP_MAX];
+    struct { uint16_t slot, before; unsigned char epoch, call, byte, early; } s[YP_MAX];
     unsigned ns;
     struct { unsigned planned, paired, read, differ, over, bset, bread,
                       splanned, sover, searly, sskipped, sdiffer; } c;
@@ -2782,7 +2783,8 @@ static void ys_take(unsigned slot)
     s_ys.view[slot] = 0;
     s_ys.bknown[slot] = 0;
     s_ys.scalls[slot] = 0;
-    s_ys.splay[slot] = 0;
+    s_ys.sdone[slot] = 0;
+    s_ys.sseen[slot] = 0;
 }
 
 static void state_plan(unsigned slot, const unsigned char* b);
@@ -2987,7 +2989,7 @@ static void bits_state_applied(unsigned slot)
 /* THE SETTER'S STARTS. SET ACTIVATION and SET ARMORED go to the state setter 0x48B090, and a change
    of bit 0 makes it start Activate or Deactivate through 0x4B0940 with run-now clear
    (0x48B0F7..0x48B12B): the first free record of the unit's COB from 0 (0x4B08C0), where
-   DoScriptsNow (0x4B0D73..0x4B0D82) and the stepper 0x4B0DA0, which gives record `i` its turn and
+   DoScriptsNow (0x4B0D73..0x4B0D82) and the runner 0x4B0DA0, which gives record `i` its turn and
    tests its status first (0x4B0DB9..0x4B0E49), run it in the same pass when its record comes after
    the running one's, and before any record after its own in the next [DISASSEMBLED]. On a puppet
    the SET is inert and ev_state made the change after the slice, so the started script took the
@@ -3006,34 +3008,35 @@ static void bits_state_applied(unsigned slot)
    at its place (state_played_early).
    THE INVARIANT is an exact pairing, as THE SCRIPT'S YARD's: the two counts start at the same
    points and count the same calls whenever the puppet's scripts make the recording machine's,
-   which the replay's COB counts check. And the change is made only when the setter would make
-   exactly the recorded byte from the byte the puppet holds -- a change, to that byte -- which
-   holds when every earlier change of the slot is in the byte, or when those that are not cancel
-   (THE LIFETIME covers that case); else `sdiffer` is counted and noted and the event keeps its
-   place.
-   THE LIFETIME: an early change stands in for its event while no state event of the slot has been
-   played at its place since (splay against `after`). Later early changes do not count: they are
-   later calls of the same scripts, in recorded order, and each already holds the byte before it.
-   An event played at its place since -- an earlier one played late, or one the byte test let
-   through because its change and a later one's cancel -- writes its own whole byte, which may undo
-   the early change, so the event is then played at its place too, as before. The plan is armed only for the iteration the
+   which the replay's COB counts check. And the change is made early only when (1) every state
+   event of the slot recorded before it in the step has been played, at its place or at its SET
+   (sdone against the entry's `before`), so none can be played after it and write an older byte
+   over it, and none already played is made again (a slice given at the settle, after its events,
+   pairs with nothing); and (2) the setter makes exactly the recorded byte from the byte the
+   puppet holds, a change, and the byte then holds it. Else `sdiffer` is counted and noted, or the
+   event simply keeps its place, as before.
+   THE LIFETIME: an early change stands in for its event to the step's end: at its place the event
+   is skipped. Every event before it has been played and every event after it writes its own
+   whole byte, which is the recording's. The plan is armed only for the iteration the
    host's step is and is disarmed at its end (slice_disarm), and a multiplayer segment plays no
    RK_EV_STATE (mp_owned_event), so neither pairs.
    THE BOUND: a slot is the gate's arithmetic, checked against the plan's count; the unit is the
    plan's array's (slice_unit: live in that slot); an entry is an index into this step's list. */
 static void state_plan(unsigned slot, const unsigned char* b)
 {
-    if (!b[5] || b[5] >= REC_STATE_CALLS_PAST) return;
+    unsigned before = s_ys.sseen[slot];
+    if (s_ys.sseen[slot] < 0xFFFF) s_ys.sseen[slot]++;
+    if (!b[5] || b[5] >= REC_STATE_CALLS_PAST || before == 0xFFFF) return;
     if (s_ys.ns == YP_MAX) {
         s_ys.c.sover++;
         return;
     }
     s_ys.s[s_ys.ns].slot = (uint16_t)slot;
+    s_ys.s[s_ys.ns].before = (uint16_t)before;
     s_ys.s[s_ys.ns].epoch = s_ys.epoch[slot];
     s_ys.s[s_ys.ns].call = b[5];
     s_ys.s[s_ys.ns].byte = b[4];
-    s_ys.s[s_ys.ns].early = 0;
-    s_ys.s[s_ys.ns++].after = 0;
+    s_ys.s[s_ys.ns++].early = 0;
 }
 
 /* the listed change of `slot`'s call `call` in its epoch as it stands: 1 + its entry, or 0 */
@@ -3065,6 +3068,8 @@ void tagpu_replay_state_set(unsigned slot, unsigned mask, int value)
     n = s_ys.scalls[slot];
     if (!n || n >= REC_STATE_CALLS_PAST || !(k = state_entry(slot, n)) || !(u = slice_unit(slot)))
         return;                         /* the live call changed nothing */
+    if (s_ys.s[k - 1].early || s_ys.sdone[slot] != s_ys.s[k - 1].before)
+        return;                         /* an event before it unplayed, or it played already */
     was = (unsigned char)u[U_STATEBYTE];
     now = value ? (unsigned char)(was | mask) : (unsigned char)(was & ~mask);
     if (now == was || now != s_ys.s[k - 1].byte) {
@@ -3075,25 +3080,26 @@ void tagpu_replay_state_set(unsigned slot, unsigned mask, int value)
         return;
     }
     E_SetState(u, mask, (unsigned)value);
+    if ((unsigned char)u[U_STATEBYTE] != now) return;   /* the setter refused it: keep the place */
     s_ys.s[k - 1].early = 1;
-    s_ys.s[k - 1].after = s_ys.splay[slot];
+    s_ys.sdone[slot]++;
     bits_state_applied(slot);
     s_ys.c.searly++;
 }
 
 /* RK_EV_STATE of `slot`, numbered `call`, at its place in iteration `now`: 1 when its change was
-   made at its SET and no state event of the slot has been played at its place since */
+   made at its SET; else it is played here, and counted played */
 static int state_played_early(unsigned now, unsigned slot, unsigned call)
 {
     unsigned k;
     if (!s_ys.armed || now != s_ys.tick || slot < 1 || slot >= s_ys.nslots) return 0;
     ys_take(slot);
     k = call ? state_entry(slot, call) : 0;
-    if (k && s_ys.s[k - 1].early && s_ys.splay[slot] == s_ys.s[k - 1].after) {
+    if (k && s_ys.s[k - 1].early) {
         s_ys.c.sskipped++;
         return 1;
     }
-    s_ys.splay[slot]++;
+    if (s_ys.sdone[slot] < 0xFFFF) s_ys.sdone[slot]++;
     return 0;
 }
 

@@ -2592,7 +2592,7 @@ static void ev_events(RecBytes* b, const uint32_t units[][NDW], int variant)
     put32(e, 2); put32(e + 4, 4);
     rec_put(b, RK_EV_BUILT, e, 8);
     memset(e, 0, 8);
-    put32(e, 4); e[4] = 5; e[5] = variant == EV_PAD;
+    put32(e, 4); e[4] = 5; e[5] = 3; e[6] = variant == EV_PAD;    /* +5: THE STATE'S NUMBER */
     rec_put(b, RK_EV_STATE, e, 8);
     memset(e, 0, 16);
     put32(e, 0x100); put32(e + 4, 0x200); put32(e + 8, 0x300); e[12] = 44;

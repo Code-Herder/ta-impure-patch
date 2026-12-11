@@ -41,8 +41,9 @@
 
 /* 31: format 30 with an RK_EV_STATE a COB SET made numbered: its +5 carries which of its unit's
    SET ACTIVATION and SET ARMORED calls in the step made it (THE STATE'S NUMBER), so that a playing
-   can make the change at its own script's call. A reader takes 26 to 31; only 31's carry the
-   number.
+   can make the change at its own script's call; the events frame's scheme 3 carries it
+   (tagpu_recframe_events.c), and a reader takes scheme 2 as well. A reader takes 26 to 31; only
+   31's carry the number.
    30: format 29 with each RK_EV_YARD numbered: its +4 carries, above the yard bit, which of its
    unit's SET YARD_OPEN calls in the step made it (rec_yard_call), so that a playing knows which of
    its own script's calls the live game refused. A reader takes 26 to 30; only 30's carry the

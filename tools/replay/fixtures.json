@@ -143,7 +143,8 @@
                "research/notes/evidence/cobtrace/script-bits.bos"],
    "end": 900,
    "content": {"run": ["tools/cob_bits_fixture.py", "{gamedir}"], "files": ["cobbits.ufo"]}
-  },  "setter-starts": {
+  },
+  "setter-starts": {
    "load": "replay-setter-starts.json", "cob": "exact",
    "sources": ["tools/cob_start_fixture.py", "tools/cob_ext_fixture.py",
                "research/notes/evidence/cobtrace/setter-starts.bos"],
@@ -157,7 +158,6 @@
    "end": 900,
    "content": {"run": ["tools/cob_start_fixture.py", "{gamedir}"], "files": ["cobstart.ufo"]}
   },
-
   "cob-verify": {
    "load": "replay-slice-walkers.json",
    "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_cobverify.on"], "files": ["tagpu_cobverify.on"]},

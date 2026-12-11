@@ -2574,7 +2574,7 @@ _WHY[E_EV_KIND] = "record kind {0} in the events frame"
 _WHY[E_EV_BODY] = "a body of {0} bytes, under the longest event"
 E_EV_TURN = 213
 _WHY[E_EV_TURN] = "spray selector {0} turns a point 2^28 or more from its unit"
-_EVENTS_SCHEME = 2
+_EVENTS_SCHEME = 3                       # 2: RK_EV_STATE carries +4 alone (tagpu_recframe_events.c)
 (_EV_ID, _EV_SH_TGT, _EV_SH_START, _EV_SH_TARGET, _EV_SH_RAW,
  _EV_ST_IDX, _EV_ST_ARGC, _EV_ST_RZ, _EV_ST_ARGS,
  _EV_NM_HEAD, _EV_NM_NAME, _EV_LIT,
@@ -2606,6 +2606,7 @@ assert max(24 + NAME_MAX, 12 + TEXT_MAX, 8 + int(_ROOT_ARGS.max()), NET_CREATE) 
     tarec.RK_EV_DEATH_END, tarec.RK_EV_NET_CREATE, tarec.RK_EV_SLICE, tarec.RK_EV_QUERY,
     tarec.RK_EV_YARD)
 _M_LAST, _M_NAMES, _M_TEXTS, _M_DEATHS = range(4)
+_EV_SCHEME_AT = 13                         # _events_new's element holding the open section's scheme
 
 
 def _events_new(prm):
@@ -2617,11 +2618,12 @@ def _events_new(prm):
             np.zeros((n, _EV_STARTS, 5), np.int64), np.zeros((n, 2), np.int64),
             np.zeros((n, _EV_SPRAYS, _EV_SPRAY_BYTES), np.uint8), np.zeros(n, np.int64),
             np.zeros(FR_ROOTS, np.int64), np.zeros(FR_ROOTS, np.bool_),
-            np.zeros(DEATHS_MAX, np.int64), np.zeros((n, _EV_SPRAYS, 4), np.int64))
+            np.zeros(DEATHS_MAX, np.int64), np.zeros((n, _EV_SPRAYS, 4), np.int64),
+            np.zeros(1, np.int64))                 # the open section's scheme: a reset keeps it
 
 
 def _events_restart(st):
-    for a in st:
+    for a in st[:_EV_SCHEME_AT]:
         a[...] = 0
 
 
@@ -2631,7 +2633,9 @@ def _events_clone(st):
 
 @_jit
 def _events_open(st, cols, sec, at, end, iters, err):
-    return _frame_open(sec, at, end, _EVENTS_SCHEME, _EV_COLS, cols, err, RCS_EVENTS)
+    scheme = 2 if at < end and sec[at] == 2 else _EVENTS_SCHEME
+    st[_EV_SCHEME_AT][0] = scheme
+    return _frame_open(sec, at, end, scheme, _EV_COLS, cols, err, RCS_EVENTS)
 
 
 @_jit
@@ -2980,7 +2984,8 @@ def _events_rec(st, cols, sec, it, gt, events, copy, live, kind, body, err):
             return -_fail(err, E_EV_CUT, kind, _EV_ID)
         body[:8] = 0
         _put_le32(body, 0, i)
-        if not _col_bytes(sec, cols, _EV_RAW, body, 4, 4 if kind == RK_EV_BUILT else 1):
+        n = 4 if kind == RK_EV_BUILT else 2 if kind == RK_EV_STATE and st[_EV_SCHEME_AT][0] >= 3 else 1
+        if not _col_bytes(sec, cols, _EV_RAW, body, 4, n):
             return -_fail(err, E_EV_CUT, kind, _EV_RAW)
         return 8
     if kind == RK_EV_INTERCEPT:
