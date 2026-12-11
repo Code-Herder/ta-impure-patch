@@ -3,3 +3,5 @@ Fixed in the two commits after it: the GPU fallback read the choice at the failu
 The finding "clamp the target with 0x41C450" was wrong with the zoom's eye range and left the eye one pixel short for good; replaced by the engine's own idiom, the target set to the clamped eye.
 Not acted on: the chrome's flip during a switch reads as a shell flip (a queued mod install may start in a match), PLAUSIBLE, no failure shown.
 Verified on the reference setup: 1024x768 -> 2560x1600 at the map corner at HUD scale 150 %, the eye steady; the named card's fallback. Not run: Windows, a network game, two graphics cards, a replay's follow, a refused allocation, the replay gate.
+
+Run since, 2026-12-11 (commit fd4d935f9 records it): a two-player network game on Wine (host and joiner each switched, the joiner to fullscreen and back; both kept stepping, no ErrorLog) and the Windows test setup (AMD, borderless fullscreen 1920x1080: six switches 31-47 ms, window and back; no ErrorLog; no picture captured). Still not run: two graphics cards, a replay's follow, a refused allocation, the replay gate.
