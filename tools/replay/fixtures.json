@@ -132,13 +132,15 @@
   },
   "script-bits": {
    "load": "replay-script-bits.json", "cob": "exact",
-   "sources": ["tools/cob_bits_fixture.py", "research/notes/evidence/cobtrace/script-bits.bos"],
+   "sources": ["tools/cob_bits_fixture.py", "tools/cob_ext_fixture.py",
+               "research/notes/evidence/cobtrace/script-bits.bos"],
    "end": 900,
    "content": {"run": ["tools/cob_bits_fixture.py", "{gamedir}"], "files": ["cobbits.ufo"]}
   },
   "stock-script-bits": {
    "load": "replay-script-bits.json", "cob": "exact", "dll": "stock",
-   "sources": ["tools/cob_bits_fixture.py", "research/notes/evidence/cobtrace/script-bits.bos"],
+   "sources": ["tools/cob_bits_fixture.py", "tools/cob_ext_fixture.py",
+               "research/notes/evidence/cobtrace/script-bits.bos"],
    "end": 900,
    "content": {"run": ["tools/cob_bits_fixture.py", "{gamedir}"], "files": ["cobbits.ufo"]}
   },

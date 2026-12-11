@@ -1413,7 +1413,10 @@ GETs from them; `main` without the change fails both groups, every witness live 
 witness called between the SET and the clear would not test this: a call-script waits a slice for
 its child, the bit then stays set across a step, and a puppet whose passes run out of phase with
 the recording's reads the recorded 1 (on v0.7.2's DLL 70 of 74 such witnesses were called on the
-puppet).
+puppet). **Not covered:** a script the setter starts, Activate or Deactivate on a change of bit 0,
+runs on a puppet only when the playing applies the state event, after the slice, where the
+recording machine may have run it in that slice [INFERRED]; a later thread reading a bit that
+script set there reads the view instead.
 
 Answered while planning S2 (2026-09-30): **`0x48B090` plays unit replies, never a network sound.**
 A change of `+0x10E` bit 0 queues reply kind 3 or 4 and of bit 2 kind 14 or 15 through `0x47F780`

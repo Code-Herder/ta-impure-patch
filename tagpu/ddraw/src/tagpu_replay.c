@@ -2759,7 +2759,7 @@ static struct {
     unsigned char bknown[0x10000];   /* THE SCRIPT'S BITS: the SB_ bits the slot's script set    */
     unsigned char bval[0x10000];     /* their values, as the live SET wrote them                 */
     uint32_t bimg[0x10000];          /* the image count they were set under (img)               */
-    uint32_t img;                    /* the images the playing has put: never 0                 */
+    uint32_t img;                    /* the images the playing has put, wrapping past 0 to 1    */
     struct { unsigned ev; uint16_t slot; unsigned char epoch, call, open; } e[YP_MAX];
     unsigned ne;
     struct { unsigned planned, paired, read, differ, over, bset, bread; } c;
@@ -2891,10 +2891,12 @@ static void yard_applied(unsigned tick, unsigned slot, unsigned i)
    send ACTIVATION and ARMORED to the setter 0x48B090(1 or 2, value), which sets the bit when the
    value is not 0 and clears it when it is (0x48B09A..0x48B0D8), with no test before the write
    [DISASSEMBLED]. And while a level plays, nothing else writes those bits but the setter and
-   the create's init (0x485B52 for +0x10F, 0x485B7F for +0x10E): every other store to +0x10E or
-   +0x10F in .text is the saved-game restore 0x487080 (0x4872D9..0x487346), and the dword stores
-   over +0x10C at 0x4309B8, 0x47B78C and 0x492905 are main+0x29A0's, not a unit's [DISASSEMBLED, a
-   scan of every store to +0x10C..+0x10F, 2026-12-11]. The recorder logs every setter call that
+   the create's init (0x485B52 for +0x10F, 0x485B7F for +0x10E). The other stores to +0x10E or
+   +0x10F in .text are YARD_OPEN's 0x47DAF1, which writes back the byte it read with bit 2 alone
+   changed (0x47DAD5..0x47DAF1), the saved-game restore 0x487080 (0x4872D9..0x487346) and a
+   weapon parse's 0x42E788 ([ebp+0x10E]); the dword stores over +0x10C at 0x4309B8, 0x4309C0,
+   0x47B78C and 0x492905 are main+0x29A0's, not a unit's [DISASSEMBLED, a scan of every store to
+   +0x10C..+0x10F, 2026-12-11]. The recorder logs every setter call that
    changes the byte (RK_EV_STATE, tagpu_recorder.c's ev_state), so on the recording machine a bit
    the script set stayed as it set it until a later event of the slot or the step's end.
    THE LIFETIME of a view: from the SET to the playing's next RK_EV_STATE in the slot for the two
@@ -2903,6 +2905,12 @@ static void yard_applied(unsigned tick, unsigned slot, unsigned i)
    the image is the byte after the step), a create or death in the slot (yard_slot_reset), or the
    step's end (the plan's disarm), whichever comes first. A view ended early is the bit as it
    stands, which is what a puppet read before.
+   NOT COVERED: a script the setter starts. A change of bit 0 starts Activate or Deactivate through
+   0x4B0940 with run-now clear (0x48B0FD..0x48B12B), and DoScriptsNow walks records 0 to 7 in order
+   (0x4B0D73..0x4B0D82), so on the recording machine a start in a later record runs in the same
+   slice [INFERRED]; on a puppet it starts only when ev_state plays the event, after the slice. A
+   later thread that reads a bit such a script set in that slice reads the view where the live one
+   read the script's write. That lag is the setter's starts', not this view's.
    THE BOUND: as the yard's -- a slot is the gate's arithmetic, checked against the plan's count,
    and only an armed plan, the host's own iteration's, takes or answers a view. */
 #define SB_ACTIVATION    0x01u

@@ -1324,10 +1324,11 @@ store `value & 1` into their bit of `+0x10F` (`0x480B62..0x480B7A`, `0x480B84..0
 clears it when it is (`0x48B09A..0x48B0D8`), so ACTIVATION and ARMORED read back as `value != 0`
 [DISASSEMBLED]. While a level plays nothing else writes those bits but `0x48B090`'s other callers
 and the create's init (`0x485B52` for `+0x10F`, `0x485B7F` for `+0x10E`): the only other stores to
-`+0x10E` or `+0x10F` in `.text` are the saved-game restore's (`0x487080`, at `0x4872D9..0x487346`),
-`0x42E788` is a weapon parse's (`[ebp+0x10E]` beside its `color`, `color2` and `soundtrigger`
-keys), and the dword stores over `+0x10C` at `0x4309B8`, `0x47B78C` and `0x492905` go through
-`main+0x29A0` [DISASSEMBLED, a scan of every store to `+0x10C..+0x10F`, 2026-12-11]. **No stock
+`+0x10E` or `+0x10F` in `.text` are YARD_OPEN's `0x47DAF1`, which writes back the byte it read
+with bit 2 alone changed (`0x47DAD5..0x47DAF1`), the saved-game restore's (`0x487080`, at
+`0x4872D9..0x487346`) and a weapon parse's `0x42E788` (`[ebp+0x10E]` beside its `color`, `color2`
+and `soundtrigger` keys), and the dword stores over `+0x10C` at `0x4309B8`, `0x4309C0`,
+`0x47B78C` and `0x492905` go through `main+0x29A0` [DISASSEMBLED, a scan of every store to `+0x10C..+0x10F`, 2026-12-11]. **No stock
 script GETs any of the five** (MEASURED 2026-12-11, every stock script decompiled: 49 SET
 INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads one back); a mod's
 script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
