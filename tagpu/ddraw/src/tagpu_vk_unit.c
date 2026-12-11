@@ -1651,26 +1651,26 @@ done:
      bit 0x08  the body's nearest surface. The engine bakes the whole model
                into the composite first, keeping at each pixel the surface
                whose height byte is highest -- the depth plane IS the height,
-               floor(vy) + 0x32, and the span writer 0x4C7A20 skips a pixel
+               floor(vy) + 0x32, and the bake's spans (0x4C7A20 unlit, one
+               copy per texture width, and the lit 0x4C8020) skip a pixel
                only when the plane's byte is above the new one (`cmp dl,al;
-               ja` at 0x4C7B53, 0x4C7BBB, 0x4C7C23; DISASSEMBLED) -- and
-               recolours that one
-               pixel afterwards (0x458D30): an erased surface takes the pixel
-               with it, and what it covered never shows. Ours recolours every
-               fragment, so the model's fragments that the recolour erases as
-               ABOVE the band (uNanoC.x, stages A to C) set the bit first, depth
-               untested, and the body is drawn only where it is clear, then
-               the model (MASK) clears it. That is the engine's rule exactly,
-               and needs no depth: along one screen ray of the projection a
-               point's depth key grows with its height (the posed key is
-               2 my - mz over 256 and the screen row -mz - my/2, so at a
-               fixed row the key is 2.5 my plus a constant), so the nearest
-               surface is the highest; a kept fragment lies below the band's
-               top, so an erased-above fragment on its ray is nearer, and
-               the erased-below ones of stages A and B lie under every kept
-               one and cannot cover it. Neither draw writes depth, so an
-               erased surface still hides nothing that another unit or the
-               effects draw.
+               ja`, e.g. 0x4C7B53 and 0x4C8187; DISASSEMBLED), with no key
+               test, so a keyed texel takes its pixel too -- and recolours
+               that one pixel afterwards (0x458D30): an erased surface takes
+               the pixel with it, and what it covered never shows. Ours
+               recolours every fragment, so the model's fragments that the
+               recolour erases as ABOVE the band (uNanoC.x, stages A to C),
+               keyed texels included, set the bit first, depth untested, the
+               body is drawn only where it is clear, and the same draw's
+               fragments clear it. No depth is needed, by class: an
+               erased-above fragment has a height at or over the band's top
+               and every kept one lies below it, so the erased one is the
+               higher and the engine keeps it; the erased-below ones of
+               stages A and B lie under every kept one and cannot cover it.
+               Neither draw writes depth, so an erased surface still hides
+               nothing that another unit or the effects draw. The body's own
+               keyed texels are discarded, as for a finished unit, where the
+               engine's bake would keep them over what lies below.
 
    WHAT THE MARK LEAVES: the depth of every wire pixel it wrote, the hidden
    ones too. A hidden back edge of an erased model therefore stays in the
@@ -1850,6 +1850,8 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
         so.compareMask = 0xFF; so.writeMask = 0x08; so.reference = 0x08;
         s_pipeAboveSet = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
                                        VK_COMPARE_OP_ALWAYS, 0, &so);
+        /* the clear draws the setter's own fragments (FP_ABOVE), so it
+           covers every bit the setter set */
         so.passOp = VK_STENCIL_OP_ZERO;
         s_pipeAboveClr = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
                                        VK_COMPARE_OP_ALWAYS, 0, &so);
@@ -4394,7 +4396,8 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         VkBuffer vbs[2];
         VkDeviceSize offs[2];
         uint32_t dyn[4];
-        if (want != bound) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
+        if (kind == RS_BODY && q->nano && s_frontOk) want = VK_NULL_HANDLE;
+        else if (want != bound) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
         /* the body's shared blocks, but for a model's fragment stage, which
            is the one that receives no shadow */
         dyn[0] = (uint32_t)vp_off(VP_BODY); dyn[1] = q->uoff;
@@ -4425,7 +4428,7 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
                                     0, 1, &s_slot[slot].dsMain, 4, dyn);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeFrontBody);
             vkCmdDraw(cb, q->count, 1, q->first, 0);
-            dyn[2] = (uint32_t)fp_off(FP_MASK);
+            dyn[2] = (uint32_t)fp_off(FP_ABOVE);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
                                     0, 1, &s_slot[slot].dsMain, 4, dyn);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeAboveClr);

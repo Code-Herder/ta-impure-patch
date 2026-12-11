@@ -518,7 +518,7 @@ static const char* FS =
     "  if (vUV.x >= 0.0) {\n"
     "    vec4 b = texture(uBase, uv);\n"
     "    if (uRestored == 1) t = textureGrad(uAtlasRGB, uv, uvX, uvY);\n"
-    "    if (b.a < 0.5) discard;\n"
+    "    if (b.a < 0.5 && uPass != " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") discard;\n"
     "    base = b.rgb;\n"
     "  }\n"
     /* A NANOFRAME'S WHOLE MODEL, for the stencil alone (colour writes are
@@ -549,8 +549,8 @@ static const char* FS =
     "  if (hard) { if (digT < -1.0e8 && vVY <= waterT) discard;\n"
     "              frag = vec4(0.0, 0.0, 0.0, 0.5); return; }\n"
     /* ABOVE: only the fragments the recolour below erases as ABOVE the band
-       (uNanoC.x, stages A to C), for the stencil (tagpu_vk_unit.c
-       `build_nano_pipelines`, bit 0x08) */
+       (uNanoC.x, stages A to C), keyed texels included, for the stencil
+       (tagpu_vk_unit.c `build_nano_pipelines`, bit 0x08) */
     "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") {\n"
     "    if (uNanoOn == 1 && vVY + 50.0 >= uNanoT && uNanoC.x < -1.5) { frag = vec4(0.0); return; }\n"
     "    discard;\n"

@@ -326,7 +326,7 @@ window.WikiGfx = (() => {
         gl.depthMask(true);
         /* A NANOFRAME'S BODY ONLY WHERE NOTHING ERASED ABOVE THE BAND COVERS IT, through stencil bit 8
            (tagpu_vk_unit.c `build_nano_pipelines`): its erased-above fragments (uPass 5) set the bit, depth
-           untested, the body is drawn where it is clear, and the whole model (uPass 3) clears it. */
+           untested, keyed texels included, the body is drawn where it is clear, and the same fragments clear it. */
         for (const r of look.unitRanges) {
           if (r.inst.ghost || !r.count) continue;
           const nn = r.inst.nano;
@@ -343,7 +343,7 @@ window.WikiGfx = (() => {
           gl.drawArrays(gl.TRIANGLES, r.first, r.count);
           gl.colorMask(false, false, false, false); gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
           gl.stencilMask(0x08); gl.stencilFunc(gl.ALWAYS, 0, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
-          gl.uniform1i(cu.U.uPass, 3);
+          gl.uniform1i(cu.U.uPass, 5);
           gl.drawArrays(gl.TRIANGLES, r.first, r.count);
           gl.uniform1i(cu.U.uPass, 0);
           gl.colorMask(true, true, true, true); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);

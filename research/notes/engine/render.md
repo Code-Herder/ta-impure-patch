@@ -503,8 +503,12 @@ the depth tie (`gpu-status.md` §2.98).
   (`0x4C7ABC..0x4C7ACD`).
 - **The depth test is the height, highest wins.** For each pixel the span loads the depth plane's
   byte into `dl` and the third coordinate's integer part into `al`, and skips the pixel on
-  `cmp dl,al; ja` (`0x4C7B53`, `0x4C7BBB`, `0x4C7C23`, one per unrolled copy): a pixel is written
-  when its height byte is at least the plane's, ties to the later face. The third coordinate is
+  `cmp dl,al; ja`, in each of its copies, one per texture width chosen through the table at
+  `0x4C7EF4` (8: `0x4C7CF3`, 16: `0x4C7C8B`, 32: `0x4C7C23`, 64: `0x4C7BBB`, 128: `0x4C7B53`, any
+  other: `0x4C7D5B`): a pixel is written when its height byte is at least the plane's, ties to the
+  later face, with no key test, so a keyed texel takes its pixel's height too. With no plane
+  (`ecx` 0) it branches at `0x4C7B10` to a copy with no test (`0x4C7DBC`). The lit span `0x4C8020`
+  tests the same way (`0x4C8187`, `0x4C821E`, `0x4C82B0`). The third coordinate is
   the bake's height, `floor(vy) + 0x32` ([build-state](../build-state.html) §5), so a nanoframe's
   composite holds the highest surface at each pixel, and its recolour `0x458D30` sees that one
   surface alone. [DISASSEMBLED 2026-12-11]
