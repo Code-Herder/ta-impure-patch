@@ -318,7 +318,8 @@ table — are the format's. The engine facts are the engine map's
 `_orders.c`, `_events.c` and `_state.c`, whose opening comments hold THE BYTES, THE STATE and THE
 BOUNDS) make the bodies of their kinds, in payload order, from a section of columns: a `u8` scheme,
 a varint column count (1..32), each column's varint length, then the columns, which fill the
-section. A reader takes only its own scheme (2 in the cells and events frames, 1 in the state frame, and in
+section. A reader takes only its own scheme (2 in the cells frame; 3 in the events frame, which takes 2 as
+well, RK_EV_STATE without its +5; 1 in the state frame; and in
 the orders frame 2 in a segment whose header has `RT_HOLD`, else 1) and column count, and reads every
 column to its end, so a file of another build's coding is refused, never misread. The orders
 frame's scheme is each segment's: the codec takes it at every restart from that segment's own

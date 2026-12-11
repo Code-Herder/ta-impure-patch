@@ -616,7 +616,8 @@ static __inline int rec_yard_byte_ok(unsigned format, unsigned char v) { return 
    capture point and from the record of its slot's last create or death, at SET's entry 0x480B26.
    Neither call can be refused, and a call that leaves the byte as it was makes no event, so its
    number names none. 0 is no number: a file before format 31, a call of the setter from elsewhere,
-   a network game's recording, or a call at or past REC_STATE_CALLS_PAST. [DISASSEMBLED: SET's
+   or a network game's recording; REC_STATE_CALLS_PAST (255), which a call at or past it carries,
+   names none either. [DISASSEMBLED: SET's
    cases 1 and 20 are 0x480B49..0x480B5E and 0x480BE3..0x480BF8, straight to the setter, whose
    starts are run-now clear (0x48B0FD..0x48B12B), so no other SET of the unit runs between the
    count and the event.] */
