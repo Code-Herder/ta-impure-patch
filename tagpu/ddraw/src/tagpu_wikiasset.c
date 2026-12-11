@@ -62,7 +62,7 @@
 #define MISS_COLOR  0xD1u       /* what 0x42A207 writes into a face whose texture no bank has */
 #define MAXPIECE    256         /* TAGPU_PBMAXPIECE: the readers' piece bound                  */
 #define MAXNODEV    4096        /* tagpu_posebake.c's PB_MAXNODEV                              */
-#define MAXFACE     512         /* the bake's face bound per piece                             */
+#define MAXFACE     4096        /* TAGPU_PBMAXFACE: the bake's face bound per piece            */
 #define NAMEMAX     256         /* a piece or texture name in a 3DO, with its terminator      */
 /* THE GAF FILE: a sequence {u16 frames, u8 @2, ..., char name[32] @8, {frame, u32} @0x28 stride 8}
    and a frame {u16 w, h, i16 hotspot, u8 key @8, u8 compressed @9, u8 sub-frames @0x0A, ...,
@@ -84,7 +84,7 @@ typedef char check_node[(N_VCOUNT == O_NVERT && N_FCOUNT == O_NFACE && N_SELPRIM
                          N_CHILD == O_CHILD && FACE_STRIDE == PR_SIZE && F_VCOUNT == PR_NIDX &&
                          F_INDICES == PR_IDX && F_TEXFRAME == PR_TEX && F_FLAGS == PR_FLAGS &&
                          FF_FLAT == PF_FLAT && FF_ANIM == PF_ANIM && FF_TEAM == PF_TEAM &&
-                         TAGPU_PBMAXPIECE == MAXPIECE && WIKI3D_MAXPIECE == MAXPIECE) ? 1 : -1];
+                         TAGPU_PBMAXPIECE == MAXPIECE && TAGPU_PBMAXFACE == MAXFACE && WIKI3D_MAXPIECE == MAXPIECE) ? 1 : -1];
 #endif
 
 /* size caps on whole reads, a sanity bound per kind of file; the stock files' largest are far

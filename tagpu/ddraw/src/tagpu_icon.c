@@ -112,15 +112,17 @@ void tagpu_icon_frame(const TAGPU_PACKET* pk, float zoom, int on)
     s_n = pk->n_units;
     units = tagpu_pk_units(pk);
     /* NEVER AN ICON: a unit the unit pass does not draw -- it keeps the
-       engine's sprite, its bar and its digit --, a nanoframe -- it is the
-       build's own picture -- or a unit with no health left. The type row is
+       engine's sprite, its bar and its digit --, a unit in a transport's hold
+       -- it has no picture (tagpu_pk_held), and keeps the bar the engine draws
+       it --, a nanoframe -- it is the build's own picture -- or a unit with no
+       health left. The type row is
        bounded by the table's count, the class by the class count and a set
        picture by the art's (tagpu_icon_type); anything else is drawn as its
        model. */
     for (i = 0; i < s_n; i++) {
         const TAGPU_PK_UNIT* u = &units[i];
         int a = 0, h = 0;
-        if ((u->flags & TAGPU_PK_U_NATIVE) && u->type_row < s_ntypes && !(u->nano > 0.0f) && u->health > 0) {
+        if ((u->flags & TAGPU_PK_U_NATIVE) && !tagpu_pk_held(u) && u->type_row < s_ntypes && !(u->nano > 0.0f) && u->health > 0) {
             const TAGPU_PK_UTYPE* t = &s_types[u->type_row];
             int size, edge;
             if (t->cls < TAGPU_ICLS_N) {
