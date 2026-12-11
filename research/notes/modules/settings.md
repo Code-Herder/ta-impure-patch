@@ -123,7 +123,7 @@ one small archive.
 
 | site | what we do there | thread |
 |---|---|---|
-| `DLL_PROCESS_ATTACH` | write `impure-patch.ufo` unconditionally, with a version stamp: six files — the panel (`impure/render.gui`, `anims/render.gaf`), the front end's `impure/visuals.gui` + `anims/visuals.gaf`, and the in-game `impure/visualrt.gui` + `anims/visualrt.gaf`, which replaces the stock screen — or a mod's — with Gamma, Restore and Undo. The four Visuals files go in only when the dialog-build observer can arm — not under `tagpu_menu.off` — and the redirect below sends GUI_Load to them only once it has, since they drop the stock toggles and route Restore/Undo to us. `DDRAW.dll` is TotalA.exe's first static import, so this precedes `InitTAHPIAry 0x41D4C0`'s `*.UFO` glob by the loader's rules | — |
+| `DLL_PROCESS_ATTACH` | write `impure-patch.ufo` unconditionally, with a version stamp: five files — the panel (`impure/render.gui`), the front end's `impure/visuals.gui` + `anims/visuals.gaf`, and the in-game `impure/visualrt.gui` + `anims/visualrt.gaf`, which replaces the stock screen — or a mod's — with Gamma, Restore and Undo. The four Visuals files go in only when the dialog-build observer can arm — not under `tagpu_menu.off` — and the redirect below sends GUI_Load to them only once it has, since they drop the stock toggles and route Restore/Undo to us. `DDRAW.dll` is TotalA.exe's first static import, so this precedes `InitTAHPIAry 0x41D4C0`'s `*.UFO` glob by the loader's rules | — |
 | `0x4AA99F` (observer in `GUI_Load`, no return hijack) | **the redirect**: for `RENDER.GUI`, and for `VISUALS.GUI` / `VISUALRT.GUI` while their handlers are in, rewrite GUI_Load's local copy of the gui prefix (`[esp]`, checked to be `esp+0x38`) to `impure\`, so our screens load from a folder only our archive has — whatever a mod calls its gui folder (`guiE`, `guiM`, `guiP`) and whatever it ships there. `gi+0x9B6` itself is never written. It lands only after the archive was written, and nothing of ours is armed without it: GUI_Load faults on a missing file | game |
 | `DrawGameScreen 0x468CF0` (observer) | the per-frame tick: sample the trigger file on its edges, open or close, re-assert `main+0x37EA0`, and recover if the screen was freed under us | game |
 | `0x46A308` (observer, post-GUI) | first the share ticks ([share](share.html), `tagpu_sharetick_draw`), then blit the sprocket into the back buffer with `CopyGafToContext 0x4B7F90(NULL, frame, x, y)` -- on GDI, or while the wiki cannot draw it; otherwise blit nothing and leave the sprocket to the wiki's layer, up or down (`tagpu_menu_bar_cog`, carried by the same frame's wiki record) | game |
@@ -212,7 +212,7 @@ from the model rather than re-reading levers the deferred write has not reached 
 restores every row the screen opened with: the rendering rows, Gamma and Screen Size to the
 store's values at open, and the Window rows the visit touched — Display mode and Monitor
 included, since it is the escape hatch for a mode the player cannot see the menu on. **Restore**
-sets the rendering rows to the Classic++ defaults, UI scale off, the cap to 60, Gamma 12 and the
+sets the rendering rows to the Classic++ defaults (undithering off among them), UI scale off, the cap to 60, Gamma 12 and the
 screen size to native, clears DitheredFog as the engine's own Restore did, and deliberately
 leaves Display mode and Monitor alone: a default that moves the window to a monitor the player
 cannot see would hide the button that undoes it. The in-game `VISUALRT` screen has the same two
@@ -232,11 +232,9 @@ the engine's own setter `GUIGADGET_SetGrayed 0x4A1250(gi, name, grayed)` — **n
 field write. (An earlier revision stored a 32-bit 0/1 into `+0x13C` and cited `0x477416` as the
 precedent. Both were wrong: `0x477416`'s writes are `mov BYTE [esi+0x137],0/1` at `0x47743B`
 and `0x47746A` — `status_curnt`, a different field — and `+0x13C` is a **u16 whose bit 0 is the
-flag**, which the engine read-modify-writes so bits 1..15 survive.) The panel record's
-`xpos`/`ypos` (`+0x13`/`+0x15`),
-because the panel is right-aligned and a `.GUI` written at attach cannot know the resolution.
-`gi+0xCCA`, the repaint flag. The loaded GAF frame's colour plane (`+0x10 PtrFrameBits`),
-repainted in place with the composed ground. The `+0x144` callback of `GAMMA` and `VIDSLDR`.
+flag**, which the engine read-modify-writes so bits 1..15 survive.) Every record of the
+in-game panel, as *The in-game panel* below says: its place and size, its help string, its art,
+its font and whether it is shown. `gi+0xCCA`, the repaint flag. The `+0x144` callback of `GAMMA` and `VIDSLDR`.
 And the engine's Visuals options — the option word `main+0x37F06` (bits 1..5), Gamma
 `main+0x37F08` and the screen size `main+0x37F1B/+0x37F1F` — from the settings store (§2.5).
 **Nothing sim-side, and nothing that replicates** beyond what stock already sends: the
@@ -261,25 +259,63 @@ Renderer read `Custom`. For the same reason it is the one row **not** greyed und
 `tagpu_defaults.off`: there it plates the engine's bit 2 and sets bits 2–4 directly, the stock
 `BSHADOWS` write, and Restore and Undo are forwarded to the engine's branches again.
 
-The in-game panel is 496×412: **two columns of `COL_W` 248** (`PANEL_W` = 2·`COL_W`), twenty-eight
-rows on a 24 px pitch filling the left column first (`row_pos`: `COL_ROWS` = `(R_COUNT + 1)/2` =
-14 on the left, 14 on the right), each row a label at `x0 + 12` (112 wide) beside a control at
-`x0 + 128` (108 wide), `x0` its column's left edge. The left column's last row (Mega map wheel)
-starts at `ROW_Y0 34 + ROW_PITCH 24 × 13 = 346` and ends at 364; a row's recess is
-`ROW_H + 2·PAD` = 22 px, leaving 2 px of face between two. The floor rule `DIV_BOT` sits 8 px
-under the last row, at 372, the Resource profile caption under it at 380, and the bottom bolts at
-`PANEL_H − 10`. **The height follows the left column's count**: `DIV_BOT` is
-`ROW_Y0 + ROW_PITCH·(COL_ROWS − 1) + ROW_H + 8` and `PANEL_H` is `DIV_BOT + 40`, and a
-compile-time check (`menu_panel_fits_480`) refuses a build whose panel, hanging from engine row
-`BAR_H` 32, would end past row 480 — fourteen rows a column end at 444, fifteen would end at 468.
-**The width keeps it off the side bar**: a second check, `menu_panel_clears_side`, requires
-`SIDE_W 128 + PANEL_W + MARGIN ≤ 640`, so at 640×480 the panel covers x 128..623 and rows 32..443
-and never reaches the side bar. The reason is a strip of the side bar, between the minimap and the
-ORDERS buttons, that belongs to no GUI window: the engine draws it once a level and never again,
-so a panel over it leaves its pixels there after it closes — MEASURED 2026-11-09 at 640×480 with
-304-px columns, two labels stayed through the close, a select and a deselect, and the engine's
-own surface (`tacli shot`) showed them too. The generated `.GUI` is written into a 24 KB buffer;
-the twenty-seven rows take 17 384 bytes (the log's `rows=27 gui=17384`, 2026-11-16). *Formation move*, *Mega map zoom
+### The in-game panel
+
+`RENDER.GUI` is a window in the middle of the view with **one tab of options shown at a time**:
+the title, four tabs, the shown tab's rows in two columns under section headings, a help line, and
+*Restore Tab Defaults*, the mod's profile and *Done* along its foot.
+
+| tab | left column | right column |
+|---|---|---|
+| **Graphics** | *Picture*: Renderer, Undithered assets, Dynamic lighting, Shadows, Shadow quality, Supersampling | *Display*: Vsync, FPS counter, Map edge |
+| **Controls** | *Orders*: Formation move, Smart select | *Building*: Resource snapping, Quick mex/geo |
+| **Map** | *Mega map*: Mega map wheel, Mega map zoom in, Radar dots | *Drawing*: Board marks, Draw key |
+| **Ranges** | *Rings*: Range rings, Attack rings, Cursor range; *Sensors*: Sensor ranges, Sensor preview | *Defenses*: Ground, Air, Nuke, Cannon, LRPC defense |
+
+**A new option** is a row in `s_row` and its number in a section of `s_sect`; a new group is a
+section, or a tab in `s_tabs`. A column holds nine rows under one
+heading, eight under two. `panel_layout` refuses a table
+that leaves a row out, names one twice or overfills a column, and then the menu does not arm and
+the log names the fault (`menu: NOT armed - the panel's table:`).
+
+**Two sizes, centred.** 640 × 424 where the view between the bars holds it with a 16 px margin,
+496 × 404 otherwise, chosen at each open (`panel_large`); the window is centred between the side
+bar and the screen's edge and between the two bars, at the sizes the bars have on the screen under
+a HUD scale (`panel_rect`). 640 is the widest a GAF frame may be (`TAGPU_GAF_DECMAX`). Two
+compile-time checks hold the small size inside 640 × 480 (`menu_panel_clears_bars`,
+`menu_panel_clears_side`): **the panel never reaches the side bar**, because the strip of it
+between the minimap and the ORDERS buttons belongs to no GUI window -- the engine draws it once a
+level and never again, so a panel over it leaves its pixels there after it closes (MEASURED
+2026-11-09 at 640×480: two labels stayed through the close, a select and a deselect, and the
+engine's own surface showed them too).
+
+**All four tabs are in the one screen**, 87 gadgets of the 200 a screen may have, and a tab shows
+its own by the engine's `active` byte `+0x29` (`panel_show_tab`): an inactive gadget is neither
+drawn nor hit. A click on a tab flips the bytes and asks for a redraw, so nothing is loaded and the
+engine's screen stack does not move. The tab shown is kept between opens, and through the re-open
+after a world click.
+
+**The help line is the engine's.** The pump copies the hovered gadget's `+0x33` into the gadget
+named `HELPTEXT` ([GUI gadgets](../gui-gadgets.html) §7); the panel writes each row's sentence
+there after the load, and *Point at an option to see what it does* in the panel's other gadgets. With
+the pointer off the panel the line is blank.
+
+**Its art and fonts** are given to the loaded records after stage 1 (`panel_dress`), all of it
+composed in memory from the player's own install (`compose_panel`): the ground is `frontend.gaf`'s
+`back*` nine-slice with commongui's `lightbar` for the help line; a tab's plate is `BUTTONS0`'s
+96 × 31 art widened to the tab, and the tab shown wears the lit one with `checkbox`'s lamp; *Restore
+Tab Defaults* is the 321 × 20 plate cut to 156. A mod's own art gives a mod's own look (Escalation's
+dark plates). A part the install does not hold leaves the engine's stock plate, and then the tab
+shown is the greyed one; with no `frontend.gaf` the drawn ground stands (`draw_panel`). The title,
+the headings, and the help and profile lines use `hatt14`, `hatt12` and `smlfont`, through three
+`id 7` records, and the engine's own face when any of the three is missing.
+
+***Restore Tab Defaults*** puts the shown tab's rows back to their defaults and no others
+(`restore_rows`, which the front end's *Restore Default* runs over every row): a row a lever holds
+keeps the lever's value, the Draw key goes back to its key, and a mod's play option goes back to the
+mod's default by removing the player's choice. ***Done*** closes the panel, as the cog does.
+
+*Formation move*, *Smart select*, *Mega map zoom
 in*, *Radar dots*, *Board marks*, *Draw key* and the ten range-ring rows are this panel's alone: the front-end screen's two
 columns are full (`vis_shown`), so a player sets them in game or in `impure.cfg`. *Radar dots* (Zoomed out \|
 Always) is `radardots=` (`TS_RADARDOTS`, `zoomed` or `always`, default `always`): a radar
@@ -300,28 +336,24 @@ width). The generated `.GUI` carries the caption at attach; while the panel is u
 rewrites it through the engine's label setter `0x4A07D0` whenever the key or the binding changes
 (`drawkey_tick`). **The row has no accelerator**: the engine gives a plain button one from its
 caption (`0x4A05E0`, [UI](../engine/ui.html)), so a caption of `\` or `Q` would make that key arm a
-binding; the menu zeroes the gadget's quickkey `+0x13A` after the panel's load, after each caption
-and at every frame the panel is up. A click arms the board's binding (`tagpu_board_bind`) and the
+binding, and *Restore Tab Defaults* would answer to `R`; the menu zeroes every button's quickkey
+`+0x13A` after the panel's load, after each caption and at every frame the panel is up
+(`panel_noaccel`). A click arms the board's binding (`tagpu_board_bind`) and the
 caption reads *Press a key*; the next key pressed — not one already held when the binding was
 armed, whose repeats and release go on as before — that `tagpu_settings_drawkey_ok` takes is
 stored, and that key's press, repeats and release reach nothing else (a release the board does
 not see, under Alt or in the wiki, ends that from the key's state). Esc ends the binding with the
-key unchanged, as do a second click, the panel closing, the window losing the keyboard and the
+key unchanged, as do a second click, a click on a tab or on *Restore Tab Defaults*, the panel closing, the window losing the keyboard and the
 level's end; any other key the rule refuses goes on as without a binding: Tab, Return, Backspace,
 the modifiers, Caps, Num and Scroll Lock, F10 (a `WM_SYSKEYDOWN`) and Print Screen (no key-down).
 Greyed only under `tagpu_defaults.off`, where the key is 0xDC, and set back to 0xDC by Restore
 defaults.
-`PANEL_W` and `PANEL_H` size the GAF frame header, the ground, the ramp, the border and the corner
-bolts, and the panel is **composed at runtime** from the player's install rather than shipped, so
-no art is regenerated. `tools/guipanel.py` draws a six-row panel 304×212; the columns, the row
-pitch and the size are `tagpu_menu.c`'s alone.
-
 **The strategic icons' three keys have no row on either panel** — `iconscale`, `icondist`,
 `iconfade` in `impure.cfg` ([renderers](../renderers.html) §2.10b, [strategic icons](icons.html)).
 The keys are set in the file and read live.
 
-**The weapon range rings' rows** ([range rings](range-rings.html), *Settings*), the right column's
-last ten, in game only: *Range rings* (Off \| On, `ranges`; Off brings the engine's `ShowRanges`
+**The weapon range rings' rows** ([range rings](range-rings.html), *Settings*), the Ranges tab, in
+game only: *Range rings* (Off \| On, `ranges`; Off brings the engine's `ShowRanges`
 circles back), *Attack rings* (Always \| Shift held, `rangeshift`), *Cursor range* (Off \| On,
 `rangecursor`), *Sensor ranges* (Off \| On, `sensorview`: the radar, sonar and jammer coverage of
 the viewed player and its allies, always), *Sensor preview* (Off \| On, `rangesensor`: the
@@ -351,9 +383,7 @@ already writes seven files from seventeen create-for-write sites.
 **The trigger is not a gadget and cannot be one.** No GUI screen owns the top bar (every
 in-game panel is the side panel at `(0,128) 128×352`) and a gadget is drawn into its panel's
 own `w×h` surface at panel-relative coordinates, so a gadget at `x=1876` has nowhere to be
-drawn. It is 28×28 at `(w−16−28, 2)`, sharing `MARGIN = 16` with the panel at `(w−16−496, 32)`
-so the two right edges land on one line, at `w − 16`; the panel's left edge is 512 at 1024 and
-1408 at 1920.
+drawn. It is 28×28 at `(w−16−28, 2)`.
 
 **Who draws it.** On GDI the engine's blitter draws the code-made sprocket (`sprocket`,
 `build_trigger`: eight teeth in palette indices, normal, hover and pressed). On the Vulkan lane

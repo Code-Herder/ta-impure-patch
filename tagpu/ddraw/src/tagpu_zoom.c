@@ -1992,6 +1992,8 @@ float tagpu_zoom_game_floor(void)
 #define U_CLOAKF         0x10E         /* u8, bit 2 = actively cloaked          */
 #define U_NANO           0x104         /* float, the build fraction remaining   */
 #define U_HEALTH         0x108         /* s16                                   */
+#define U_STATEW         0x110         /* u32: bit 28 alive, 17 held, 14 excluded, 9 sonar, 8 radar */
+#define ST_HELD          0x20000u      /* in a carrier's hold, drawn by nobody (tagpu_pk_held) */
 #define OFF_UNITBEG      0x14357       /* UnitStruct* the unit array starts at  */
 #define OFF_UNITSLOTS    0x14351       /* u16: its slot count, 10 x MaxUnits + 1 */
 #define OFF_HOTUNITS     0x1435F       /* u16*: HotUnits, the ids GetUnitAtMouse walks */
@@ -2081,6 +2083,8 @@ static int icon_hides(const TAGPU_PK_UTYPE* tab, unsigned n, const char* unit,
     const TAGPU_ICONRECT* pic;
     int hide, size;
     if (row >= n || tab[row].cls >= TAGPU_ICLS_N) return -1;
+    /* never an icon, as the picture's rule has it (tagpu_icon_frame) */
+    if (*(const unsigned*)(unit + U_STATEW) & ST_HELD) return -1;
     if (*(const float*)(unit + U_NANO) > 0.0f || *(const short*)(unit + U_HEALTH) <= 0) return -1;
     pic = tagpu_icon_type(v, tagpu_icontype_art(), tab[row].cls, tab[row].icon, &size, edge);
     tagpu_icon_eval(v, z, size, *edge, tagpu_icon_cover_r(pic, tab[row].cls, tab[row].r_px), &hide);
@@ -2337,7 +2341,6 @@ int __stdcall tagpu_zoom_hit_guard(const char* unit, const int* point)
 #define OFF_VIEWRECT     0x37E27       /* RECT L,T,R,B, inclusive: 0x48CDB0's viewport test */
 #define OFF_POINT        0x2C76        /* the dispatched point, x then y (+0x2C7A)  */
 #define OFF_REGION       0x2CC6        /* u8: bit 0 the minimap, bit 1 the world    */
-#define U_STATEW         0x110         /* u32: bit 28 alive, 14 excluded, 8 radar, 9 sonar */
 #define U_INDEXW         0xA8          /* u16: the id the hover query answers      */
 #define RP_ALIVE         0x10000000u
 #define RP_EXCLUDED      0x4000u

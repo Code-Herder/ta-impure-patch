@@ -212,6 +212,7 @@ def run(name, scenario, out, ticks):
     c.call("arm", "menu.open")
     c.until(lambda: {"RESOURCE", "QUICKBUILD"} <=
             {g["name"] for g in c.call("ui", "--json")["gadgets"]}, "resource controls did not open")
+    c.call("ui", "click", "TABCONTROLS")
     c.call("ui", "set", "RESOURCE", 3)
     c.call("ui", "set", "QUICKBUILD", 1)
     c.call("arm", "menu.open=off")

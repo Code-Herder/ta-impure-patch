@@ -113,7 +113,6 @@
                                /* not a palette index: 0xA reads 233 in      */
                                /* stock TA, and 10 used raw is a dark colour */
 #define U_TYPE       0x92
-#define ST_NOCARGO   0x20000u  /* the blit's own skip on a chain member      */
 #define ST_STRUCT    0x20000000u /* state bit: engine takes the cached-shadow */
                                  /* (nanoframe/structure) blit path          */
 #define ST_SONAR     0x200u    /* state bit: submerged enemy shown tinted    */
@@ -2395,6 +2394,12 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
             if ((st & ST_RADARSEEN) && pu->model_id) tagpu_icon_push(pui, pu, ax, ay, 0, 1);
             continue;
         }
+        /* A UNIT IN ITS CARRIER'S HOLD (tagpu_pk_held) has no picture: no
+           model, no shadow, no icon (tagpu_icon_frame) and no selection rect,
+           which would frame nothing: the engine deselects what is loaded
+           (0x48C9B0), but for an air pad's. Its radar dot above stays, as the
+           minimap's does. */
+        if (tagpu_pk_held(pu)) continue;
         /* THE ICON, and the model it may hide: cargo of a hidden unit is
            neither; a unit past the rule's distance gets its class icon; one
            whose model is smaller than that icon gets no NU at all -- no model,
@@ -2560,9 +2565,8 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
        hanging under a transport sits below it and is covered by it, as in the
        engine, and a unit on a factory pad, level with its factory, gets none.
        It is an APPROXIMATION of the merge rather than a port: md's z term has
-       no counterpart there. The engine's own chain skip
-       (0x459657, state & 0x20000) is mirrored so a member it does not draw
-       does not get moved either. */
+       no counterpart there. A held member, which the engine's walk steps
+       over (tagpu_pk_held), was not gathered. */
     for (int a = 0; a < nu; a++) {
         const TAGPU_PK_UNIT* parent = units[a].pu;
         int ci, guard = 0;
@@ -2574,7 +2578,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
            stops, where a head test alone would not. */
         for (ci = parent->cargo_first; ci >= 0 && guard < 64; guard++) {
             const TAGPU_PK_UNIT* c = &pkUnits[ci];
-            if (!(c->state & ST_NOCARGO)) {
+            if (!tagpu_pk_held(c)) {
                 for (int b = 0; b < nu; b++)
                     if (units[b].pu == c) {
                         /* THE CARGO CASTS NO SHADOW AND TAKES ITS PARENT'S
@@ -3018,8 +3022,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                    a unit that is otherwise posed (`posed_pose`);
                  - the type will not bake at all -> nothing is drawn for it,
                    which is a model past TAGPU_PBMAXPIECE pieces or PB_MAXVERT
-                   vertices — 7x and 85x what the largest stock model asks for,
-                   logged once per model by the bake, and the one honest drop.
+                   vertices, logged once per model by the bake, and the one honest drop.
 
                `pdu` was grown to `nu` above and every unit here takes
                exactly one slot, so `npd < nu <= pduCap`; the test is what

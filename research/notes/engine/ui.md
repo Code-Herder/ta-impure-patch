@@ -644,7 +644,7 @@ positional reader agrees with an instruction-for-instruction emulation of `0x4C2
 **A screen's pictures.**
 
 - **The panel**, the id-0 case of the stage pass (`0x4A84F2..0x4A8658`). It looks up `panel=` in
-  `<anims>\<SCREEN>.GAF`, then in commongui (`0x50925C`), then takes commongui's `BackTile` with
+  `<anims>\<SCREEN>.GAF` (the path built at `0x4A8537`), then in commongui (`0x50925C`), then takes commongui's `BackTile` with
   its hotspots zeroed (`0x4A8638..0x4A8656`). `0x4B0230` (called at `0x4A9127`) draws a
   one-frame picture once, at (0, 0) minus its hotspot, untiled. A picture of two or more frames
   is drawn as a 3 × 3 nine-slice of frame 0's size (`0x4B0344..0x4B0439`), its last row and
@@ -652,8 +652,11 @@ positional reader agrees with an instruction-for-instruction emulation of `0x4C2
 - **A button**, the id-1 case (`0x4A8B4B`). It looks up its name in the screen's bank, then in
   commongui (`0x4A8BA1..0x4A8BF7`), with base frame `+0x13B` 0. When neither has it, it takes
   commongui's generic `CHECKBOX`, `stagebuttn%d` or `BUTTONS0` at the frame nearest the gadget's
-  size (`0x4A8C00..0x4A8DC9`). **The gadget is then resized to its picture's frame**
+  size (`0x4A8C00..0x4A8DC9`). The sequence goes to `+0x2F` (`0x4A8DCD`). **The gadget is then resized to its picture's frame**
   (`0x4A8DCB..0x4A8DF3`), so a pictured button's hit rect is the picture's, not the .GUI's.
+- **What the teardown frees of a record** (stage 2, `0x4A9562..0x4A95C0`): `+0x2B` when `+0xB4` bit 0
+  is set, an id 0's `+0xC0` and the `+0xD6` of ids 7 and 8. Not `+0x2F`, nor an id 12's `+0xB8`: a
+  pointer written there after stage 1 is the writer's own for as long as the screen stands.
 - **A download slot** (`+0xB4` bit 0, set by the fill above or by `gaffile=1;` in COMMON,
   `0x4AD4C1`) takes `<anims>\<NAME>_gadget.GAF`'s sequence named `<NAME>` (`_gadget` is
   `0x509970`), with no fallback (`0x4A83E2..0x4A84D8`).
@@ -694,7 +697,10 @@ Python tool, is `tools/ta3do`'s `gaf_compose`.
   handler's at `0x4A6B79..0x4A6B95` (press) and `0x4A6E84..0x4A6EAC` (release).
 - **The scan.** The pump offers each event to gadgets 1..N in file order and stops at the first
   whose handler returns 1 (`0x4AA549..0x4AA54E`). An inactive gadget (`+0x29` = 0) is skipped
-  before anything else (`0x4AA1CE..0x4AA1D3`). A greyed one's handler, `0x4A6AE0`, returns 0 at
+  before anything else (`0x4AA1CE..0x4AA1D3`), as the draw loop skips it (`0x4A915D`): the in-game
+  options panel's tabs are that byte. The hovered gadget's help string goes to the gadget named
+  `HELPTEXT` (`0x4AA573..0x4AA654`, the search from `0x4AA5B5`; [GUI gadgets](../gui-gadgets.html)
+  §7). A label's font is the screen's n-th id 7 record's (`0x4A56F1..0x4A577D`, §3 there). A greyed one's handler, `0x4A6AE0`, returns 0 at
   once (`0x4A6B10..0x4A6B19`): no capture, no action and no quick key, though the pump still
   records it as hovered.
 - **A plain button** acts on the release. On the press each button holding the point drops the
@@ -2989,8 +2995,9 @@ records 1 to the count `+0xB6` of `[top+4]`, `0x15B` bytes apart, comparing each
 bytes (`0x4E4760`, `0x4A0850`), into that record's `+0xB6`, sets `gi+0xCCA = 1` (`0x4A085E`) and
 calls `0x4A05E0(gi, index)` (`0x4A0868`). It never searches below the top screen, so it is called
 right after the opener has pushed YESORNO. One direct call in the image: `0x4265C9`. Impure calls
-it with `"TITLE"` to retitle Leave's question, and with `"DRAWKEY"` for the in-game panel's Draw
-key caption ([settings](../modules/settings.html)).
+it with `"TITLE"` to retitle Leave's question, with `"DRAWKEY"` for the in-game panel's Draw
+key caption, and at the panel's open for the buttons given a plate of its own, whose captions stage 1
+cut to the plate it found ([settings](../modules/settings.html)).
 
 **`0x4A05E0(gi, index)`: a button's accelerator from its caption** [DISASSEMBLED 2026-11-16,
 `0x4A05E0..0x4A07C4`]. Called by the label setter (`0x4A0868`), GUI_Load's build (`0x4A8B83`, and
@@ -3038,8 +3045,9 @@ button with it answers; the reader responsible was not found -- the pump's click
 (`0x4C69F0`, from `0x4A9071..0x4A907C`), stores it at `+0xBC`, and copies the screen under it from
 `(-x, -y)` (`0x4A9081..0x4A9098`, through `0x4C6B70`); the copy `0x4CBBE0` refuses an origin outside
 either surface and clamps the size to both (`0x4CBBE0..0x4CBC90`). An `id 12` picture resolves its
-frame by NAME in the panel's bank, then the shared one, into `+0xB8` (`0x4A8ACA`), and is drawn by
-`0x4A4660`; a panel's background is `0x4B0230` (one frame blitted at (0,0), several nine-sliced,
+frame by NAME in the panel's bank, then the shared one, into `+0xB8` (`0x4A8ACA`; NULL, and nothing
+drawn, when neither has it; stored at `0x4A8B44`), and is drawn by `0x4A5E50` from that field
+(`0x4A5E86`); a panel's background is `0x4B0230` (one frame blitted at (0,0), several nine-sliced,
 `0x4B039C..0x4B0439`). The GAF blitter's single-frame path `0x4B7F90` intersects the frame's rect
 with the context's clip (`0x4C6AE0`, `0x4B7E60`) and returns on an empty one; an uncompressed frame
 (`+9 == 0`) goes to `0x4CBE70` with the key `+8` (`0x4B8021..0x4B8108`; the clip at

@@ -286,11 +286,11 @@ rather than by luck:
 | a piece's parent link never resolves (`!done[i]`) | the piece tree, not the renderer | **degrade: THAT PIECE at rest**, the rest of the unit posed. `hires_pose` has always done exactly this | identity is a valid matrix for any piece; the unit's other pieces are unaffected |
 | `nparts != g->nparts` | a cache-identity re-read | **redundant.** `tagpu_posebake_unit` already matches the cache entry on `nparts`, so equality holds at every call site. It becomes the loop bound it always was | established by the lookup, one call earlier |
 | `o3` / a node pointer does not read | a **lifetime** question | the lifetime is the argument, and it already exists: the gather re-reads `o3` against `unit+0x9E`, and `tagpu_reclaim` defers `FreeObjectState 0x45AAA0` and the model-template frees until the render thread has completed the pass. `ptr_ok` stays as a cheap filter on a VALUE; **the `IsBadReadPtr` is not the safety argument and is not written as though it were** | [thread-safe destruction](thread-safe-destruction.html); CLAUDE.md's standing debt |
-| the type will not bake — over `TAGPU_PBMAXPIECE` (256) pieces, or past `PB_MAXVERT` (49152) vertices | **content past a bound**, not a renderer failure | **the unit draws nothing, and it is logged once per model.** This is the one honest drop, and it is named as one rather than dressed up | the bounds are 7× and 85× the largest thing stock content asks for (36 pieces, 574 vertices), and a bake that refuses is *remembered*, so the log is one line per model and not one per frame |
+| the type will not bake — over `TAGPU_PBMAXPIECE` (256) pieces, or past `PB_MAXVERT` (262144) vertices | **content past a bound**, not a renderer failure | **the unit draws nothing, and it is logged once per model.** This is the one honest drop, and it is named as one rather than dressed up | the bounds are 1.7× and 3× the largest thing the compatibility suite's mods ask for (150 pieces and 87 568 vertices, Escalation's CORMS; stock's largest is 36 pieces), and a bake that refuses is *remembered*, so the log is one line per model and not one per frame |
 | the material walk disagrees with the geometry walk | an internal invariant violation | unchanged — refuse and log. If it ever fires, the split is broken and a buffer that lies is worse than a missing unit | `mat_bake`'s own `c.nv != g->nvert` |
 
-**The one thing that is genuinely lost** is the ability to draw a >256-piece or >49152-vertex model
-at all. No stock model is within an order of magnitude of either, and the alternative — keeping a
+**The one thing that is genuinely lost** is the ability to draw a >256-piece or >262144-vertex model
+at all. No model of stock or of the compatibility suite's mods passes either, and the alternative — keeping a
 whole second renderer against content that does not exist — is what decision 3 exists to refuse.
 
 #### B. When the pass cannot arm at all

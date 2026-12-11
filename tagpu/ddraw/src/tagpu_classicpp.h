@@ -9,8 +9,8 @@
      tagpu_classicpp.on    the renderer switch, and the master arm: present =
      tagpu_classicpp.off   on, `.off` = off, neither = the store's Renderer
                            row (tagpu_opt.c). Off is Classic, exactly the
-                           1997 pixels; on is the restored atlases, the
-                           lighting below, the RGB fog rule (2.6), and the
+                           1997 pixels; on is the restored atlases (`assets=`),
+                           the lighting below, the RGB fog rule (2.6), and the
                            shadows of 2.12.
      tagpu_classicpp.cfg   numeric knobs, `key=value` tokens separated by
                            whitespace or newlines, keyed like the lab's URL
@@ -21,7 +21,9 @@
                              aniso=N        restored-twin anisotropy, default 4
                                             (1 = off, which is what a pixel
                                             comparison is taken at);
-                             assets=0|1     the restored atlases, default 1;
+                             assets=0|1     the restored atlases: 0 in the
+                                            store's defaults, 1 without the
+                                            store;
                                             0 draws from the base atlases
                                             (every index expanded through
                                             the engine's palette), and

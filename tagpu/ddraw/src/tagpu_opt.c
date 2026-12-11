@@ -138,7 +138,7 @@ static const Def s_defs[] = {
        `gui.off` therefore still gives a fully drivable instance with no UI,
        which is the A/B. */
     { "tagpu_gui.on",       "", 0, 0 },                     /* the UI: panel, bars, minimap, cursor, shell */
-    { "tagpu_classicpp.on", "", 0, 0, store_classicpp },    /* restored true colour, lit, shadowed */
+    { "tagpu_classicpp.on", "", 0, 0, store_classicpp },    /* full colour, lit, shadowed */
     /* THE RECORDER IS A PLAY DEFAULT: every skirmish and multiplayer game is recorded into
        replays\, which is what the Replays browser, a takeover and a live rewind work from, and
        a new recording prunes the old ones (tagpu_recfile.h, THE PRUNE). It records the game; it

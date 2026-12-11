@@ -6,10 +6,10 @@
 
    THE SHAPE IN ONE LINE. `RENDER.GUI` is a real TA `.GUI` screen in a `.ufo`
    the DLL writes itself, pushed by copying Cavedog's own idiom at `0x495207`,
-   with six live rows and no Apply, non-modal, never pausing. The engine does
+   its rows on four tabs, every one live and no Apply, non-modal, never pausing. The engine does
    the hit-testing, the dispatch, the plate art, the fonts and the save-under;
-   we supply two bytes of gadget state, one frame's pixels, one 28x28 trigger
-   and one small archive.
+   we supply the gadgets' state, the panel's plates, one 28x28 trigger and
+   one small archive.
 
    ARMING. The archive is written at `DLL_PROCESS_ATTACH` unconditionally, with
    a version stamp, so it can never be stale after a DLL upgrade. The screen

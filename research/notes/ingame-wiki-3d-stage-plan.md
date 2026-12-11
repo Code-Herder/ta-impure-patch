@@ -395,7 +395,7 @@ batch A, and the reader implements whatever the scouts establish without changin
   offset bounded inside the blob and rebased to a pointer, the selection face swapped to 0 and
   faces 1.. bubble-sorted by mean Y (`0x4CB370`), X and Z negated (`0x4CB590`), every face's
   texture bound by `0x42A140`'s rule to a copied GAF frame or sequence with its flags, the tree
-  walked once with the walk's bounds (256 pieces, 4 096 vertices and 512 faces a piece, a piece
+  walked once with the walk's bounds (256 pieces, 4 096 vertices and 4 096 faces a piece, a piece
   reached twice refused).
 - **The arena** is one `VirtualAlloc(MEM_TOP_DOWN)` block, refused whole unless it lies inside
   (0x600000, `tagpu_user_top()`], so every pointer in it passes the readers' range filters by

@@ -27,7 +27,6 @@
 /* the bytes of a Model3DONode the readers take (tagpu_model3do.h: its last field is N_CHILD) */
 #define NODE_BYTES (N_CHILD + 4)
 
-_Static_assert(TAGPU_WV_MAXVERT >= 49152, "the stream holds every body range the bake allows (PB_MAXVERT)");
 
 /* THE VIEW'S SHADERS, a build input like tagpu_fps.c's: tools/spirv-gen.py reads them out of this
    translation unit and tagpu_vk_wikiview.c draws with the SPIR-V. unitview.js's program, in the

@@ -14,9 +14,8 @@
      compares -- so the `name=` authored in the file is irrelevant, and ours has
      to match the string we leave in `main+0x37EA0`.
    - `flags & 0x400` suppresses GUI_Load's own closing repaint (0x4AACB5), which
-     is what lets us fix the panel's xpos BEFORE the screen is first drawn. The
-     rect has to be patched at runtime because the panel is RIGHT-ALIGNED and
-     the `.GUI` cannot know the resolution.
+     is what lets us place the panel BEFORE the screen is first drawn: it is
+     centred, and the `.GUI` cannot know the resolution.
    - `UpdateIngameGUI 0x491D70` pops until `IsOnTop(gi, main+0x37EA0)`, at 21
      call sites -- so anything pushed over the world is popped again unless that
      buffer names it. We write the buffer, load that same string, and CLOSE by
@@ -129,7 +128,7 @@ enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
 #define VA_FILEOPEN     0x004BBC40u     /* the engine's own path open          */
 #define VA_GAFLOAD      0x004B8C60u     /* -> a bank                           */
 #define VA_GAFFIND      0x004B8D40u     /* (bank, name) -> entry, or NULL      */
-#define P_GAFBANK       0xC0            /* the panel's own loaded bank         */
+#define GI_COMMONGUI    0x04            /* gi + this = commongui's bank        */
 
 #define GM_CTRLS  0x04
 #define GM_ONCMD  0x08
@@ -137,6 +136,18 @@ enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
 #define G_NAME    0x02
 #define G_XPOS    0x13
 #define G_YPOS    0x15
+#define G_WIDTH   0x17
+#define G_HEIGHT  0x19
+#define G_COLORF  0x1F                  /* an id=5's ink in a .fnt face        */
+#define G_FONT    0x28                  /* which id=7 record of the screen     */
+#define G_ACTIVE  0x29
+#define G_SEQ     0x2F                  /* an id=1's picture: a GAF sequence   */
+#define G_HELP    0x33
+#define G_HELP_N  0x80
+#define G_FRAME   0xB8                  /* an id=12's picture: a GAF frame     */
+#define G_FONTPTR 0xD6                  /* an id=7's loaded font               */
+#define G_PRESSED 0x138
+#define G_BASEFRAME 0x13B
 #define G_STATUS  0x137                 /* status_curnt                        */
 #define G_GRAYED  0x13C
 #define GI_UICHANGE 0x60                /* gi+0x60 = main+0x579                */
@@ -200,34 +211,41 @@ static const unsigned char DRAW_STOLEN[6] = { 0x81, 0xEC, 0x14, 0x02, 0x00, 0x00
 static const unsigned char POST_STOLEN[6] = { 0x8B, 0x15, 0xE8, 0x1D, 0x51, 0x00 };
 
 /* ---- the geometry ------------------------------------------------------- */
-/* TWO COLUMNS of COL_W, side by side, the rows filling the left one first
-   (row_pos): the label and control offsets below are a column's own. The
-   runtime ground and its frame header share PANEL_W and PANEL_H (below the
-   rows: the height follows the left column's count).
+/* A WINDOW IN THE MIDDLE OF THE VIEW, one tab of options at a time, at one of two sizes: the large
+   one wherever the view holds it, the small one below that (panel_size). Its tabs, its help line
+   and its two buttons sit at its edges; the rows between them belong to the tab shown
+   (panel_layout), two columns of them under section headings.
 
-   THE PANEL NEVER REACHES THE SIDE BAR, and that is what sizes a column. The
-   strip of the side bar between the minimap and the ORDERS buttons belongs to
-   no GUI window: the engine draws it once a level and never again, so a panel
-   over it leaves its pixels there after it closes -- MEASURED 2026-11-09 at
-   640x480 with 304-px columns: two labels stayed through the close, a select
-   and a deselect. Both columns and the trigger's margin therefore fit the
-   smallest screen's width beside the side bar (menu_panel_clears_side). */
-#define COL_W     248
-#define PANEL_W   (2 * COL_W)
+   THE PANEL NEVER REACHES THE SIDE BAR. The strip of the side bar between the minimap and the
+   ORDERS buttons belongs to no GUI window: the engine draws it once a level and never again, so a
+   panel over it leaves its pixels there after it closes -- MEASURED 2026-11-09 at 640x480 with a
+   608-px panel: two labels stayed through the close, a select and a deselect. The small window
+   fits the smallest screen between its bars, which the two asserts below hold. */
+#define PANEL_WS  496                   /* the small window                    */
+#define PANEL_HS  404
+#define PANEL_WL  640                   /* the large one: a GAF frame may be   */
+#define PANEL_HL  424                   /* no wider (TAGPU_GAF_DECMAX)         */
 #define SIDE_W    128                   /* the side bar's width at 640x480     */
-#define MARGIN     16                   /* the panel and the trigger share it  */
+#define MARGIN     16                   /* the trigger's, and the window's     */
 #define BAR_H      32                   /* the top bar: rows 0..31             */
-#define ROW_Y0     34
-/* 24: a row's recess is ROW_H + 2 * PAD = 22 px, so 2 px of face between two
-   recesses, and fifteen rows a column fit a 640x480 screen (PANEL_H) */
+typedef char menu_panel_clears_bars[(2 * BAR_H + PANEL_HS <= 480) ? 1 : -1];
+typedef char menu_panel_clears_side[(SIDE_W + PANEL_WS + MARGIN <= 640) ? 1 : -1];
+typedef char menu_panel_is_a_frame[(PANEL_WL <= TAGPU_GAF_DECMAX && PANEL_HL <= TAGPU_GAF_DECMAX) ? 1 : -1];
+#define PAD_X      14                   /* the window's own margins            */
+#define PAD_Y      10
+#define TAB_Y      35
+#define TAB_H      31                   /* BUTTONS0's tall plate               */
+#define TAB_GAP     4
+#define BODY_Y     76                   /* the first section's heading         */
+#define SECT_H     20                   /* a heading's height                  */
+#define SECT_GAP    8                   /* under a section's last row          */
+#define RULE_X     64                   /* a heading's rule starts past it     */
 #define ROW_PITCH  24
-#define ROW_H      18
-#define CTL_X     128
-#define CTL_W     108
-#define LBL_X      12
-#define LBL_W     112                   /* the longest label, ~100 px          */
-#define TITLE_Y     9                   /* the caption, above the rule at 30   */
-#define TITLE_W   (PANEL_W - 2 * LBL_X)
+#define ROW_H      20                   /* the stage plate, 120 x 20 whatever  */
+#define CTL_W     120                   /* the gadget says (gui-gadgets 10.2)  */
+#define STRIP_H    32                   /* the help line                       */
+#define REST_W    156                   /* "Restore Tab Defaults" in its plate */
+#define DONE_W     96
 #define TRIG       28                   /* 2 px of bar above and below         */
 
 /* ---- the rows ------------------------------------------------------------ */
@@ -244,60 +262,76 @@ enum { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, R_FPS, R_VSYNC, R
        R_FORMATION, R_SMARTSEL, R_WHEEL, R_MEGAZOOM, R_RADARDOTS, R_MARKLIFE, R_DRAWKEY,
        R_RANGES, R_RSHIFT, R_RCURSOR, R_RSVIEW, R_RSENSOR, R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC, R_COUNT };
 
-/* the rows a column holds: the left one takes the odd row */
-#define COL_ROWS  ((R_COUNT + 1) / 2)
-
 typedef struct {
     const char* name;                   /* the gadget name in the .GUI         */
     const char* label;                  /* its id=5 label, on the SAME line     */
     const char* text;                   /* pipe-separated stage labels          */
     int         stages;
+    const char* help;                   /* the in-game panel's help line        */
 } Row;
 
 static const Row s_row[R_COUNT] = {
-    { "STYLE",   "Renderer",          "Classic|Classic++|Custom", 3 },
+    { "STYLE",   "Renderer",          "Classic|Classic++|Custom", 3,
+      "Classic is the original look. Classic++ adds lighting." },
     /* the third stage is On as the player chose it and Off because the
        restorer turned itself off on this driver (tagpu_restore_guard.h); a
        click on it is the retry (tagpu_menu_oncommand) */
-    { "ASSETS",  "Undithered assets", "Off|On|Off (driver)",      3 },
-    { "LIGHT",   "Dynamic lighting",  "Off|On",                   2 },
-    { "SHADOWS", "Shadows",           "Off|Hard",                 2 },
-    { "SHADOWQ", "Shadow quality",    "Low|Med|High|Ultra",       4 },
-    { "SS",      "Supersampling",     "Off|2x",                   2 },
-    { "FPS",     "FPS counter",       "Off|On",                   2 },
+    { "ASSETS",  "Undithered assets", "Off|On|Off (driver)",      3,
+      "Smooths out the dithering in the original artwork." },
+    { "LIGHT",   "Dynamic lighting",  "Off|On",                   2,
+      "Lights the ground and units by the way they face." },
+    { "SHADOWS", "Shadows",           "Off|Hard",                 2,
+      "Units and buildings cast shadows on the ground." },
+    { "SHADOWQ", "Shadow quality",    "Low|Med|High|Ultra",       4,
+      "Not available with hard shadows." },
+    { "SS",      "Supersampling",     "Off|2x",                   2,
+      "Draws the world at twice the size, then smooths it down." },
+    { "FPS",     "FPS counter",       "Off|On",                   2,
+      "Shows the frame rate in a corner." },
     /* FIFO or IMMEDIATE present (tagpu_vk.c) and the frame limiter's one cap
        (fps_limiter.c); the front-end screen shows it in the WINDOW column
        (build_visuals_gui) */
-    { "VSYNC",   "Vsync",             "Off|On",                   2 },
+    { "VSYNC",   "Vsync",             "Off|On",                   2,
+      "Stops the picture tearing." },
     /* what the view shows past the map: the world reflected, or the engine's
        black (bar-camera-port.md 1.2) */
-    { "EDGE",    "Map edge",          "Black|Mirror",             2 },
-    { "RESOURCE", "Resource snapping", "Off|1|2|3|4|5|6|7|8",      9 },
-    { "QUICKBUILD", "Quick mex/geo",    "Off|On",                   2 },
+    { "EDGE",    "Map edge",          "Black|Mirror",             2,
+      "What you see past the edge of the map." },
+    { "RESOURCE", "Resource snapping", "Off|1|2|3|4|5|6|7|8",      9,
+      "How far an extractor jumps to reach a deposit." },
+    { "QUICKBUILD", "Quick mex/geo",    "Off|On",                   2,
+      "A click on a deposit or vent orders the extractor for it." },
     /* the drag that lays the selection out along a line (tagpu_formation.c,
        read at each press). The in-game panel's alone, as Mega map zoom in is. */
-    { "FORMATION", "Formation move",    "Off|On",                   2 },
+    { "FORMATION", "Formation move",    "Off|On",                   2,
+      "Drag an order to spread the selection along a line." },
     /* a box takes the army first, then builders, then buildings (tagpu_smartsel.c, read at each
        release). The in-game panel's alone, as Formation move is. */
-    { "SMARTSEL",  "Smart select",      "Off|On",                   2 },
+    { "SMARTSEL",  "Smart select",      "Off|On",                   2,
+      "A box takes the army first, then builders, then buildings." },
     /* which wheel engages the mega map; the other one zooms (tagpu_zoom.c,
        wheel_is_mega). The second stage is TADR's binding. A play option of
        the mod's, held per mod in profiles\<id>.ini as Quick Build is. */
-    { "MEGAWHEEL", "Mega map wheel",    "Ctrl+wheel|Wheel",         2 },
+    { "MEGAWHEEL", "Mega map wheel",    "Ctrl+wheel|Wheel",         2,
+      "Which wheel opens the mega map. The other one zooms." },
     /* where leaving it lands (tagpu_zoom.c, NOTCH.tadr). The in-game panel's
        alone: the front-end screen has no slot left (vis_shown). */
-    { "MEGAZOOM", "Mega map zoom in",   "Zoom to mouse|TADR default", 2 },
+    { "MEGAZOOM", "Mega map zoom in",   "Zoom to mouse|TADR default", 2,
+      "Where the view lands when you leave the mega map." },
     /* a radar contact's dot in the world view at every level, or only where the
        icons come in (tagpu_icon.c, read every frame). The in-game panel's
        alone, as Mega map zoom in is. */
-    { "RADARDOTS", "Radar dots",        "Zoomed out|Always",        2 },
+    { "RADARDOTS", "Radar dots",        "Zoomed out|Always",        2,
+      "When radar contacts show as dots." },
     /* how long the drawing board's lines and markers stay (tagpu_board.c, read every frame). The
        in-game panel's alone, as Mega map zoom in is. */
-    { "MARKLIFE",  "Board marks",       "Fade 60 s|Until erased",   2 },
+    { "MARKLIFE",  "Board marks",       "Fade 60 s|Until erased",   2,
+      "How long your drawings stay on the map." },
     /* the drawing board's key: a plain button whose caption is the key's name, rewritten on the
        open panel (drawkey_tick); a click arms the board's binding (tagpu_board_bind), and the next
        key pressed is the key. The in-game panel's alone, as Mega map zoom in is. */
-    { "DRAWKEY",   "Draw key",          "",                         0 },
+    { "DRAWKEY",   "Draw key",          "",                         0,
+      "Click, then press the key to draw with." },
     /* the weapon range rings (tagpu_rangeown.c, which reads the store every
        frame): on, the attack rings only under Shift, the rings of the unit
        under the cursor -- BAR's gui_attackrange_gl4 options --, the own and
@@ -306,17 +340,66 @@ static const Row s_row[R_COUNT] = {
        widgets), and per defense class the sides whose rings show, BAR's
        gui_defenseRange. The two sensor rows are the rings' neighbours and not
        their options. The in-game panel's alone, as Mega map zoom in is. */
-    { "RANGES",    "Range rings",       "Off|On",                   2 },
-    { "RSHIFT",    "Attack rings",      "Always|Shift held",        2 },
-    { "RCURSOR",   "Cursor range",      "Off|On",                   2 },
-    { "RSVIEW",    "Sensor ranges",     "Off|On",                   2 },
-    { "RSENSOR",   "Sensor preview",    "Off|On",                   2 },
-    { "RGROUND",   "Ground defense",    "None|Enemy|Allied|Both",   4 },
-    { "RAIR",      "Air defense",       "None|Enemy|Allied|Both",   4 },
-    { "RNUKE",     "Nuke defense",      "None|Enemy|Allied|Both",   4 },
-    { "RCANNON",   "Cannon defense",    "None|Enemy|Allied|Both",   4 },
-    { "RLRPC",     "LRPC defense",      "None|Enemy|Allied|Both",   4 },
+    { "RANGES",    "Range rings",       "Off|On",                   2,
+      "Shows weapon ranges as rings on the ground." },
+    { "RSHIFT",    "Attack rings",      "Always|Shift held",        2,
+      "When the rings of selected units show." },
+    { "RCURSOR",   "Cursor range",      "Off|On",                   2,
+      "Shows the range of the unit under the cursor." },
+    { "RSVIEW",    "Sensor ranges",     "Off|On",                   2,
+      "Radar, sonar and jammer cover, yours and your allies'." },
+    { "RSENSOR",   "Sensor preview",    "Off|On",                   2,
+      "The cover of a radar, sonar or jammer as you place it." },
+    { "RGROUND",   "Ground defense",    "None|Enemy|Allied|Both",   4,
+      "Whose ground defenses show their range." },
+    { "RAIR",      "Air defense",       "None|Enemy|Allied|Both",   4,
+      "Whose air defenses show their range." },
+    { "RNUKE",     "Nuke defense",      "None|Enemy|Allied|Both",   4,
+      "Whose anti-nukes show their range." },
+    { "RCANNON",   "Cannon defense",    "None|Enemy|Allied|Both",   4,
+      "Whose cannons show their range." },
+    { "RLRPC",     "LRPC defense",      "None|Enemy|Allied|Both",   4,
+      "Whose long range cannons show their range." },
 };
+
+/* THE IN-GAME PANEL'S TABS AND SECTIONS. A new option is a row in s_row and its number in a section
+   here; a new group is a section, or a tab. panel_layout refuses a table that leaves a row out,
+   names one twice or overfills a column, and then the menu does not arm, saying so in the log. */
+enum { T_GRAPHICS, T_CONTROLS, T_MAP, T_RANGES, T_COUNT };
+static const struct { const char* name; const char* text; } s_tabs[T_COUNT] = {
+    { "TABGRAPHICS", "Graphics" },
+    { "TABCONTROLS", "Controls" },
+    { "TABMAP",      "Map"      },
+    { "TABRANGES",   "Ranges"   },
+};
+#define SECT_ROWS 10                    /* a column holds nine; -1 ends a list  */
+static const struct { int tab, col; const char* title; signed char row[SECT_ROWS]; } s_sect[] = {
+    { T_GRAPHICS, 0, "Picture",  { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, -1 } },
+    { T_GRAPHICS, 1, "Display",  { R_VSYNC, R_FPS, R_EDGE, -1 } },
+    { T_CONTROLS, 0, "Orders",   { R_FORMATION, R_SMARTSEL, -1 } },
+    { T_CONTROLS, 1, "Building", { R_RESOURCE, R_QUICK, -1 } },
+    { T_MAP,      0, "Mega map", { R_WHEEL, R_MEGAZOOM, R_RADARDOTS, -1 } },
+    { T_MAP,      1, "Drawing",  { R_MARKLIFE, R_DRAWKEY, -1 } },
+    { T_RANGES,   0, "Rings",    { R_RANGES, R_RSHIFT, R_RCURSOR, -1 } },
+    { T_RANGES,   0, "Sensors",  { R_RSVIEW, R_RSENSOR, -1 } },
+    { T_RANGES,   1, "Defenses", { R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC, -1 } },
+};
+#define SECT_N ((int)(sizeof s_sect / sizeof s_sect[0]))
+
+/* every gadget of the panel but record 0, at its record's own index: what the .GUI is written from
+   at attach and the loaded records are placed from at each open */
+enum { K_GROUND, K_TITLE, K_PROFILE, K_TAB, K_SECT, K_RULE, K_LABEL, K_ROW, K_HELP, K_RESTORE, K_DONE, K_FONT };
+typedef struct {
+    int         kind, id, tab, arg;     /* tab -1: on every tab; arg: a tab, a row, a font */
+    const char* name;
+    const char* text;
+    int         x, y, w, h;
+} Gad;
+#define GAD_MAX 160                     /* GUI_RECORDS bounds it               */
+static Gad s_gad[GAD_MAX];
+static int s_ngad;                      /* records 1..s_ngad                   */
+static int s_pw = PANEL_WS, s_ph = PANEL_HS;   /* the size laid out            */
+static int s_tab;                       /* the tab shown, kept between opens   */
 
 /* A class row's stage is its class's two bits of the store's masks: 1 the
    enemies' (`rangeenemy`), 2 the allies' (`rangeally`). */
@@ -349,33 +432,18 @@ static const int SHADOW_VAL[2] = { TAGPU_SHADOWS_OFF, TAGPU_SHADOWS_HARD };
 static const int SHADOWQ_VAL[4] = { 512, 1024, 2048, 4096 };
 
 /* ---- the panel's own art -------------------------------------------------
-   The ground is a GAF the engine loads by itself -- but NOT through the id=12
-   gadget. The StageUpdateDraw dispatch (`jmp [eax*4+0x4A95F4]`, indexed by id)
-   sends only id 0 and id 11 to the branch at 0x4A84F2 that builds
-   `<prefix at gi+0xAB6 = "anims\\"><gadget name>.GAF` and loads it; id 12 goes
-   to 0x4A8ACA and looks its frame up in a bank it did not load. THE PANEL IS
-   THE LOADER: id 0's own name is the one GUI_Load stamped -- the screen name --
-   and the extension setter turns it into `anims\\<screen>.GAF`, whose frames an
-   id=12 then names.
+   NONE OF IT COMES FROM THE ARCHIVE. The ground, the tabs' plates, the wide
+   plate and the sections' rules are frames of our own in this module's memory
+   (a frame's header with +0x10 a real pointer, as the trigger's is), composed
+   from the player's own install and given to the loaded records after stage 1
+   (panel_dress): an id=12 draws the frame pointer at +0xB8 (0x4A5E86), an id=1
+   the sequence at +0x2F (0x4A6062). Stage 1 looks both up by the gadget's name
+   (0x4A8B44, 0x4A8DCD), finds neither in our screen's bank, which has no file,
+   nor in commongui, and writes NULL to the one and a stock plate to the other;
+   the teardown frees neither field (0x4A9562..0x4A95C0).
 
-   The stock corpus says exactly this and settles it: ARMOPT.GUI's id=12 is
-   named OPTBG and anims/armopt.gaf holds one entry, OPTBG. PREFS.GUI's id=12
-   is IGOPT, which is in the SHARED commongui bank, while its own prefs.gaf
-   holds PREFSBG. VISUALRT.GUI's id=12 is VISUALSRT and there is no
-   anims/visualrt.gaf at all -- commongui again. So a screen's own GAF is
-   optional and the shared bank is the fallback, which is why the archive
-   carries anims/render.gaf (the screen is RENDER.GUI) holding one frame named
-   RENDERDD, and the .GUI's id=12 is named RENDERDD. No surgery on the bank at
-   gi+0x04 is needed, and none is done.
-
-   IT IS DRAWN, NOT SAMPLED, AND IT IS DRAWN IN PALETTE INDICES. A GAF frame is
-   8bpp, and the DLL has no palette at DLL_PROCESS_ATTACH -- so quantising an
-   RGB design at write time is not available. It does not need to be: TA's
-   palette 55..63 is a dark warm ramp and tools/guipanel.py's colours were
-   chosen against it (its GROUND_LO (46,40,29) is index 60 (47,43,27), its
-   RECESS_LO (23,20,14) is 62 (23,19,15), and so on), so the drawn panel is
-   expressible as row indices with no colour of the game's in it. */
-#define ART_NAME   "RENDERDD"
+   THE DRAWN FALLBACK IS IN PALETTE INDICES, the dark warm ramp 55..63 of TA's
+   palette, which is where tools/guipanel.py's colours already sit. */
 #define UFO_FILE   "impure-patch.ufo"
 #define SCREEN     "RENDER.GUI"
 /* OUR SCREENS' FOLDER IN THE ARCHIVE, and the prefix GUI_Load reads them with.
@@ -417,7 +485,7 @@ static const unsigned char TRIG_INK[TS_COUNT][3] = {
 /* Bumped whenever the generated .GUI changes, so a stale archive beside a new
    DLL is impossible: the archive is rewritten every launch anyway, and this is
    what says so in the log. */
-#define UFO_STAMP  "sensors-1"
+#define UFO_STAMP  "tabs-1"
 
 static int    s_installed;
 static int    s_nrows = R_COUNT;
@@ -455,36 +523,15 @@ static int exists(const char* p)
 #define IX_RECESS_HI     61
 #define IX_RECESS_LO     62
 #define IX_RECESS_LIGHT  56     /* a recess's lit bottom/right lip              */
+#define IX_RULE          91     /* a section rule's lit lower line              */
 #define IX_BOLT_HI       55
 #define IX_BOLT_LO       59
 #define IX_KEY            0     /* the frame's transparency index -- never drawn */
 
-#define DIV_TOP    30
-#define DIV_BOT   (ROW_Y0 + ROW_PITCH * (COL_ROWS - 1) + ROW_H + 8)  /* under the last row */
 #define PAD         2
-/* The floor: the Resource profile caption at DIV_BOT + 8, 24 tall, and the
-   bottom bolts at PANEL_H - 10. */
-#define PANEL_H   (DIV_BOT + 40)
-/* THE PANEL FITS THE SMALLEST SCREEN BY CONSTRUCTION. It hangs from engine
-   row BAR_H (panel_rect) and the in-game screen is never smaller than
-   640x480, so a row that would push its floor past row 480 fails the build
-   here instead of hanging off that screen. Fifteen rows a column end at 468.
-   The width likewise: both columns and the sprocket's margin within the
-   640-px screen beside its side bar (the geometry's comment says why). */
-typedef char menu_panel_fits_480[(BAR_H + PANEL_H <= 480) ? 1 : -1];
-typedef char menu_panel_clears_side[(SIDE_W + PANEL_W + MARGIN <= 640) ? 1 : -1];
-
-/* where row i sits on the panel: its column's left edge, and its top */
-static void row_pos(int i, int* x0, int* y)
-{
-    *x0 = (i / COL_ROWS) * COL_W;
-    *y = ROW_Y0 + ROW_PITCH * (i % COL_ROWS);
-}
 
 /* THE FRAMES ARE NOT ALL ONE SIZE, so the pixel helpers carry their
-   surface rather than reading PANEL_W. The front-end screen's recesses are
-   small frames of their own (see `draw_recess_frame`), and a helper that
-   silently strides by 304 would shear every one of them. */
+   surface rather than reading a size of their own. */
 typedef struct { unsigned char* p; int w, h; } Surf;
 
 static void px(Surf* s, int x, int y, unsigned char v)
@@ -534,53 +581,27 @@ static void bolt(Surf* s, int cx, int cy)
         }
 }
 
-static void divider(Surf* s, int y)
+/* The ground when the player's install has no panelling to compose it from: tools/guipanel.py's
+   face -- a vertical ramp, a black keyline and a top-left-lit bevel. */
+static void draw_panel(Surf* s)
 {
-    hline(s, 10, s->w - 11, y,     IX_EDGE);
-    hline(s, 10, s->w - 11, y + 1, IX_BEVEL_HI);
-}
-
-/* tools/guipanel.py draw_panel(), in indices: the face's vertical ramp, the
-   black keyline and its top-left-lit bevel, four bolts, the two rules, and one
-   recess per row. */
-static void draw_panel(unsigned char* f, int rows)
-{
-    Surf s; int y, i;
-    s.p = f; s.w = PANEL_W; s.h = PANEL_H;
-
-    for (y = 0; y < PANEL_H; y++) {
-        int t = y * 3 / PANEL_H;            /* three steps is all the ramp has */
-        fillrect(&s, 0, y, PANEL_W, 1,
+    int y;
+    for (y = 0; y < s->h; y++) {
+        int t = y * 3 / s->h;               /* three steps is all the ramp has */
+        fillrect(s, 0, y, s->w, 1,
                  (unsigned char)(t == 0 ? IX_GROUND_HI :
                                  t == 1 ? IX_GROUND_MID : IX_GROUND_LO));
     }
-
-    hline(&s, 0, PANEL_W - 1, 0, IX_EDGE);
-    hline(&s, 0, PANEL_W - 1, PANEL_H - 1, IX_EDGE);
-    vline(&s, 0, 0, PANEL_H - 1, IX_EDGE);
-    vline(&s, PANEL_W - 1, 0, PANEL_H - 1, IX_EDGE);
-    hline(&s, 1, PANEL_W - 2, 1, IX_EDGE);
-    hline(&s, 1, PANEL_W - 2, PANEL_H - 2, IX_EDGE);
-    vline(&s, 1, 1, PANEL_H - 2, IX_EDGE);
-    vline(&s, PANEL_W - 2, 1, PANEL_H - 2, IX_EDGE);
-    hline(&s, 2, PANEL_W - 3, 2, IX_BEVEL_HI);
-    vline(&s, 2, 2, PANEL_H - 3, IX_BEVEL_HI);
-    hline(&s, 3, PANEL_W - 3, PANEL_H - 3, IX_BEVEL_LO);
-    vline(&s, PANEL_W - 3, 3, PANEL_H - 3, IX_BEVEL_LO);
-
-    bolt(&s, 9, 9);
-    bolt(&s, PANEL_W - 10, 9);
-    bolt(&s, 9, PANEL_H - 10);
-    bolt(&s, PANEL_W - 10, PANEL_H - 10);
-
-    divider(&s, DIV_TOP);
-    divider(&s, DIV_BOT);
-
-    for (i = 0; i < rows; i++) {
-        int x0;
-        row_pos(i, &x0, &y);
-        recess(&s, x0 + CTL_X - PAD, y - PAD, CTL_W + 2 * PAD, ROW_H + 2 * PAD);
+    for (y = 0; y < 2; y++) {
+        hline(s, y, s->w - 1 - y, y, IX_EDGE);
+        hline(s, y, s->w - 1 - y, s->h - 1 - y, IX_EDGE);
+        vline(s, y, y, s->h - 1 - y, IX_EDGE);
+        vline(s, s->w - 1 - y, y, s->h - 1 - y, IX_EDGE);
     }
+    hline(s, 2, s->w - 3, 2, IX_BEVEL_HI);
+    vline(s, 2, 2, s->h - 3, IX_BEVEL_HI);
+    hline(s, 3, s->w - 3, s->h - 3, IX_BEVEL_LO);
+    vline(s, s->w - 3, 3, s->h - 3, IX_BEVEL_LO);
 }
 
 /* ---- the front-end screen's own art ------------------------------------
@@ -598,8 +619,7 @@ static void draw_panel(unsigned char* f, int rows)
 /* One entry, one uncompressed frame (file-formats.md 3). Uncompressed is not
    laziness: the DLL repaints this plane in place at screen-load time, and a
    flat w*h copy is what makes that a memcpy rather than a re-encode. */
-/* ONE ARCHIVE, SEVERAL ENTRIES. The GAF carries the in-game panel and the
-   front-end screen's recess and rule frames, each a one-frame entry:
+/* ONE ARCHIVE, SEVERAL ENTRIES, each a one-frame entry:
 
      header   u32 sig | u32 entries | u32 pad | u32 entryOffset[entries]
      entry    u16 frames | u32 sig | pad | char name[32]          (0x28)
@@ -614,23 +634,13 @@ typedef struct {
     void      (*draw)(unsigned char* f, int w, int h);
 } GafEnt;
 
-static int s_panelRows;                 /* draw_panel's argument, set by build_gaf */
-
-static void draw_panel_frame(unsigned char* f, int w, int h)
-{
-    (void)w; (void)h;
-    draw_panel(f, s_panelRows);
-}
-
 static unsigned build_gaf(unsigned char* out, unsigned cap,
-                          const GafEnt* ent, int n, int rows)
+                          const GafEnt* ent, int n)
 {
     const unsigned HDR = 12 + 4u * (unsigned)n;
     unsigned at = HDR, pix, need = 0;
     int i;
     unsigned v;
-
-    s_panelRows = rows;
 
     /* the fixed part first, so the pixel offsets are known before anything is
        written into them */
@@ -669,22 +679,20 @@ static unsigned build_gaf(unsigned char* out, unsigned cap,
 }
 
 /* ---- the composed ground -------------------------------------------------
-   The frame the archive carries is OURS and drawn; the ground the player sees
-   is composed at runtime from THEIR OWN install, and the composed pixels never
-   leave their machine. `frontend.gaf`'s `back*` nine-slice is the shell's
-   mottled panelling -- rather than TA's dialog kit (`diatile` is one colour,
-   flat black, in a grey bevel) or a hybrid of the two.
+   The ground the player sees is composed at run time from THEIR OWN install,
+   and the composed pixels never leave their machine. `frontend.gaf`'s `back*`
+   nine-slice is the shell's mottled panelling -- rather than TA's dialog kit
+   (`diatile` is one colour, flat black, in a grey bevel) or a hybrid of the two.
 
    USE `backtile` FRAME 4, NOT 0: frame 0 carries a lit bottom edge that puts
    seams through a tiled centre (tools/guipanel.py NINE).
 
-   Only the recesses are drawn over it. `text16*` is a BLUE text-field well,
-   not a neutral recess, which is why they cannot come from the kit either.
+   Over it goes the help line's well, commongui's `lightbar`.
 
    The bank lookup is the engine's own: 0x4B8D40(bank, name) walks
    bank+0x0C as an array of entry POINTERS, bank+0x04 entries of them, and
-   compares entry+0x08 -- read for this. If anything is missing the drawn frame
-   is simply left alone, so the failure mode is a plainer panel, not no panel. */
+   compares entry+0x08 -- read for this. If anything is missing the face
+   of draw_panel stands in, so the failure mode is a plainer panel, not no panel. */
 #define KIT_MAX 64                      /* the corner/edge frames are 64x64    */
 
 static const char* const NINE[9] = {
@@ -696,125 +704,191 @@ static const int NINE_FRAME[9] = { 0, 0, 0, 0, 4, 0, 0, 0, 0 };
 
 typedef struct { unsigned char px[KIT_MAX * KIT_MAX]; int w, h, ok; } Kit;
 
-static void blit_tile(unsigned char* dst, const Kit* k, int x0, int y0, int x1, int y1)
+static void blit_tile(Surf* s, const Kit* k, int x0, int y0, int x1, int y1)
 {
-    Surf s; int x, y, i, j;
-    if (!k->ok || k->w <= 0 || k->h <= 0) return;
-    s.p = dst; s.w = PANEL_W; s.h = PANEL_H;    /* the panel ground, always */
+    int x, y, i, j;
     for (y = y0; y < y1; y += k->h)
         for (x = x0; x < x1; x += k->w)
             for (j = 0; j < k->h && y + j < y1; j++)
                 for (i = 0; i < k->w && x + i < x1; i++)
-                    px(&s, x + i, y + j, k->px[j * k->w + i]);
+                    px(s, x + i, y + j, k->px[j * k->w + i]);
 }
 
-/* The composed ground, built once and kept: our screen is torn down and rebuilt
-   on every world click, and decoding nine frames each time would be waste. */
-static unsigned char s_ground[PANEL_W * PANEL_H];
-static int s_groundOk;
+/* A FAILURE LATCHES, and so does a success. The bank 0x4B8C60 hands back is a FRESH buffer every
+   call -- it is 0x4BBE50's read, pointer-fixed in place, with no cache -- and nothing here gives it
+   back. The engine rebuilds the in-game GUI stack on every world click, which re-pushes this
+   screen, so the nine frames are decoded once for the life of the process. */
+static Kit s_kit[9];
+static int s_kitState;                  /* 0 not asked yet, 1 decoded, -1 cannot be */
 
-static int compose_ground_once(int rows)
+static int kit_load_once(void)
 {
     char path[128];
-    Kit kit[9];
     void* bank;
-    int i, cw, ch;
-
-    if (s_groundOk) return 1;
+    int i;
 
     lstrcpynA(path, "anims\\frontend.gaf", sizeof path);
     if (!((file_open_fn)VA_FILEOPEN)(path)) return 0;
     bank = ((gaf_load_fn)VA_GAFLOAD)(path);
     if (!bank) return 0;
-
     for (i = 0; i < 9; i++) {
         const unsigned char* fr;
+        Kit* k = &s_kit[i];
         void* ent = ((gaf_find_fn)VA_GAFFIND)(bank, NINE[i]);
-        kit[i].ok = 0;
         if (!ent) return 0;
         fr = tagpu_gaf_seq_frame((const char*)ent, NINE_FRAME[i]);
         if (!fr) fr = tagpu_gaf_seq_frame((const char*)ent, 0);
         if (!fr) return 0;
-        kit[i].w = *(const unsigned short*)(fr + TAGPU_GF_W);
-        kit[i].h = *(const unsigned short*)(fr + TAGPU_GF_H);
-        if (kit[i].w <= 0 || kit[i].h <= 0 || kit[i].w > KIT_MAX || kit[i].h > KIT_MAX)
-            return 0;
-        if (!tagpu_gaf_decode(fr, kit[i].w, kit[i].h, kit[i].px)) return 0;
-        kit[i].ok = 1;
+        k->w = *(const unsigned short*)(fr + TAGPU_GF_W);
+        k->h = *(const unsigned short*)(fr + TAGPU_GF_H);
+        if (k->w <= 0 || k->h <= 0 || k->w > KIT_MAX || k->h > KIT_MAX) return 0;
+        if (!tagpu_gaf_decode(fr, k->w, k->h, k->px)) return 0;
     }
-
-    cw = kit[0].w;
-    ch = kit[0].h;
-    if (cw >= PANEL_W || ch >= PANEL_H) return 0;
-
-    memset(s_ground, IX_GROUND_LO, sizeof s_ground);
-    blit_tile(s_ground, &kit[4], cw, ch, PANEL_W - cw, PANEL_H - ch);   /* centre */
-    blit_tile(s_ground, &kit[1], cw, 0, PANEL_W - cw, ch);              /* edges  */
-    blit_tile(s_ground, &kit[7], cw, PANEL_H - ch, PANEL_W - cw, PANEL_H);
-    blit_tile(s_ground, &kit[3], 0, ch, cw, PANEL_H - ch);
-    blit_tile(s_ground, &kit[5], PANEL_W - cw, ch, PANEL_W, PANEL_H - ch);
-    blit_tile(s_ground, &kit[0], 0, 0, cw, ch);                         /* corners */
-    blit_tile(s_ground, &kit[2], PANEL_W - cw, 0, PANEL_W, ch);
-    blit_tile(s_ground, &kit[6], 0, PANEL_H - ch, cw, PANEL_H);
-    blit_tile(s_ground, &kit[8], PANEL_W - cw, PANEL_H - ch, PANEL_W, PANEL_H);
-
-    {
-        Surf s; s.p = s_ground; s.w = PANEL_W; s.h = PANEL_H;
-        for (i = 0; i < rows; i++) {
-            int x0, y;
-            row_pos(i, &x0, &y);
-            recess(&s, x0 + CTL_X - PAD, y - PAD, CTL_W + 2 * PAD, ROW_H + 2 * PAD);
-        }
-    }
-    s_groundOk = 1;
     return 1;
 }
 
-/* Repaint the loaded frame's plane IN PLACE. The archive ships the frame
-   uncompressed for exactly this: +0x10 PtrFrameBits is a flat w*h plane, so
-   this is one copy and not a re-encode. */
-/* A failure LATCHES. The bank 0x4B8C60 hands back is a FRESH buffer every call
-   -- it is 0x4BBE50's read, pointer-fixed in place, with no cache -- and none
-   of the failure paths above can give it back. The engine rebuilds the in-game
-   GUI stack on every world click, which re-pushes this screen, so without the
-   latch a persistent failure would leak one frontend.gaf per click. The
-   documented failure mode is a plainer panel, not no panel, so latching costs
-   the composed ground and nothing else. */
-static int s_groundFailed;
-
-static int compose_ground(int rows)
+/* A loaded frame's header: +0x10 is a real pointer here, not a file offset -- CopyGafToContext
+   takes the loaded form (tagpu_gaf.h). */
+static void frame_init(unsigned char* f, int w, int h, unsigned char key, const unsigned char* pix)
 {
-    int ok;
-    if (s_groundOk) return 1;
-    if (s_groundFailed) return 0;
-    ok = compose_ground_once(rows);
-    if (!ok) {
-        s_groundFailed = 1;
-        mlog("menu: the frontend.gaf ground did not compose - the drawn panel stands");
-    }
-    return ok;
+    memset(f, 0, 0x18);
+    *(unsigned short*)(f + 0x00) = (unsigned short)w;
+    *(unsigned short*)(f + 0x02) = (unsigned short)h;
+    f[0x08] = key;                      /* the transparency index */
+    f[0x09] = 0;                        /* raw 8bpp               */
+    memcpy(f + 0x10, &pix, 4);
 }
 
-static void repaint_ground(char* ctrls)
+/* A PLATE OF OUR OWN WIDTH out of one of the game's, w x h texels into `dst`: its left half from
+   the plate's left edge, its right half from the plate's right one, so both ends keep their bevel
+   and the seam falls under the caption. 0, and nothing written, when the bank's frame is not the
+   size this was drawn for -- another mod's art. */
+#define PLATE_MAX 513
+static int splice(void* bank, const char* name, int idx, int sw, int sh,
+                  unsigned char* dst, int w, unsigned char* key)
 {
-    void* bank;
-    void* ent;
+    static unsigned char src[PLATE_MAX * 32];
     const unsigned char* fr;
-    unsigned char* plane;
+    void* ent = bank ? ((gaf_find_fn)VA_GAFFIND)(bank, name) : NULL;
+    int x, y;
+    if (!ent || sw > PLATE_MAX || sh > 32 || w > 2 * sw) return 0;
+    fr = tagpu_gaf_seq_frame((const char*)ent, idx);
+    if (!fr || *(const unsigned short*)(fr + TAGPU_GF_W) != sw ||
+        *(const unsigned short*)(fr + TAGPU_GF_H) != sh) return 0;
+    if (!tagpu_gaf_decode(fr, sw, sh, src)) return 0;
+    for (y = 0; y < sh; y++)
+        for (x = 0; x < w; x++)
+            dst[y * w + x] = src[y * sw + (x < w / 2 ? x : sw - (w - x))];
+    *key = fr[TAGPU_GF_CK];
+    return 1;
+}
 
-    if (!ctrls || !compose_ground(s_nrows)) return;
-    bank = *(void**)(ctrls + P_GAFBANK);
-    if (!bank) return;
-    ent = ((gaf_find_fn)VA_GAFFIND)(bank, ART_NAME);
-    if (!ent) return;
-    fr = tagpu_gaf_seq_frame((const char*)ent, 0);
-    if (!fr) return;
-    if (*(const unsigned short*)(fr + TAGPU_GF_W) != PANEL_W ||
-        *(const unsigned short*)(fr + TAGPU_GF_H) != PANEL_H ||
-        fr[TAGPU_GF_COMP]) return;                  /* only our own flat plane */
-    plane = *(unsigned char**)(fr + TAGPU_GF_PIX);
-    if (!plane) return;
-    memcpy(plane, s_ground, sizeof s_ground);
+/* Two frames and the sequence an id=1 gadget's +0x2F holds: a u16 count at 0 and, from 0x28, eight
+   bytes a frame of which the first four are its pointer (0x4B7F30). */
+typedef struct {
+    unsigned char seq[0x28 + 2 * 8];
+    unsigned char frame[2][0x18];
+    int           w, h, ok;
+} Skin;
+
+static void skin_init(Skin* k, int w, int h, const unsigned char key[2], unsigned char* const pix[2])
+{
+    int i;
+    memset(k->seq, 0, sizeof k->seq);
+    *(unsigned short*)k->seq = 2;
+    for (i = 0; i < 2; i++) {
+        void* f = k->frame[i];
+        frame_init(k->frame[i], w, h, key[i], pix[i]);
+        memcpy(k->seq + 0x28 + 8 * i, &f, 4);
+    }
+    k->w = w;
+    k->h = h;
+    k->ok = 1;
+}
+
+#define TAB_WL ((PANEL_WL - 2 * PAD_X - (T_COUNT - 1) * TAB_GAP) / T_COUNT)
+static unsigned char s_ground[PANEL_WL * PANEL_HL], s_groundFrame[0x18];
+static unsigned char s_rulePix[PANEL_WL * 2], s_ruleFrame[0x18];
+/* a tab's plate: at rest, pressed, and -- the tab shown -- with its lamp lit */
+static unsigned char s_tabPix[3][TAB_WL * TAB_H], s_widePix[2][REST_W * ROW_H];
+static Skin s_tabSkin, s_tabOnSkin, s_wideSkin;
+static int  s_composedW;                /* the panel width all of it is composed at */
+
+static int tab_w(void) { return (s_pw - 2 * PAD_X - (T_COUNT - 1) * TAB_GAP) / T_COUNT; }
+static int col_gap(void) { return s_pw == PANEL_WL ? 28 : 12; }
+static int col_w(void) { return (s_pw - 2 * PAD_X - col_gap()) / 2; }
+static int strip_y(void) { return s_ph - PAD_Y - ROW_H - 8 - STRIP_H; }
+
+/* THE PANEL'S ART AT THE SIZE LAID OUT, composed once a size. Game thread, and read only there: the
+   GUI's op capture copies what a blit draws as it is drawn. A part the player's install cannot
+   give is left out, and its gadget keeps what stage 1 gave it. */
+static void compose_panel(void* gi)
+{
+    void* common = *(void**)((char*)gi + GI_COMMONGUI);
+    unsigned char key[2];
+    unsigned char* pix[2];
+    Surf s;
+    int i, x, y, w, cw, ch;
+
+    if (s_composedW == s_pw) return;
+    s_composedW = s_pw;
+    if (!s_kitState) {
+        s_kitState = kit_load_once() ? 1 : -1;
+        if (s_kitState < 0) mlog("menu: the frontend.gaf ground did not compose - the drawn panel stands");
+    }
+
+    s.p = s_ground; s.w = s_pw; s.h = s_ph;
+    cw = s_kit[0].w;
+    ch = s_kit[0].h;
+    if (s_kitState < 0 || 2 * cw >= s_pw || 2 * ch >= s_ph) draw_panel(&s);
+    else {
+        memset(s_ground, IX_GROUND_LO, sizeof s_ground);
+        blit_tile(&s, &s_kit[4], cw, ch, s_pw - cw, s_ph - ch);     /* centre */
+        blit_tile(&s, &s_kit[1], cw, 0, s_pw - cw, ch);             /* edges  */
+        blit_tile(&s, &s_kit[7], cw, s_ph - ch, s_pw - cw, s_ph);
+        blit_tile(&s, &s_kit[3], 0, ch, cw, s_ph - ch);
+        blit_tile(&s, &s_kit[5], s_pw - cw, ch, s_pw, s_ph - ch);
+        blit_tile(&s, &s_kit[0], 0, 0, cw, ch);                     /* corners */
+        blit_tile(&s, &s_kit[2], s_pw - cw, 0, s_pw, ch);
+        blit_tile(&s, &s_kit[6], 0, s_ph - ch, cw, s_ph);
+        blit_tile(&s, &s_kit[8], s_pw - cw, s_ph - ch, s_pw, s_ph);
+    }
+    {
+        static unsigned char well[(PANEL_WL - 2 * PAD_X) * STRIP_H];
+        w = s_pw - 2 * PAD_X;
+        if (splice(common, "lightbar", 1, 507, STRIP_H, well, w, key)) {
+            for (y = 0; y < STRIP_H; y++)
+                for (x = 0; x < w; x++)
+                    if (well[y * w + x] != key[0]) px(&s, PAD_X + x, strip_y() + y, well[y * w + x]);
+        } else recess(&s, PAD_X, strip_y(), w, STRIP_H);
+    }
+    frame_init(s_groundFrame, s_pw, s_ph, IX_KEY, s_ground);
+
+    w = col_w() - RULE_X;
+    memset(s_rulePix, IX_EDGE, w);
+    memset(s_rulePix + w, IX_RULE, w);
+    frame_init(s_ruleFrame, w, 2, IX_KEY, s_rulePix);
+
+    w = tab_w();
+    s_tabSkin.ok = s_tabOnSkin.ok = 0;
+    for (i = 0; i < 2 && splice(common, "BUTTONS0", 24 + i, 96, TAB_H, s_tabPix[i], w, &key[i]); i++)
+        pix[i] = s_tabPix[i];
+    if (i == 2) {
+        unsigned char lamp[16 * 16], lk;
+        skin_init(&s_tabSkin, w, TAB_H, key, pix);
+        memcpy(s_tabPix[2], s_tabPix[1], sizeof s_tabPix[2]);
+        if (splice(common, "checkbox", 1, 16, 16, lamp, 16, &lk))
+            for (y = 0; y < 16; y++)
+                for (x = 0; x < 16; x++)
+                    if (lamp[y * 16 + x] != lk) s_tabPix[2][(y + 7) * w + x + 8] = lamp[y * 16 + x];
+        key[0] = key[1];
+        pix[0] = pix[1] = s_tabPix[2];
+        skin_init(&s_tabOnSkin, w, TAB_H, key, pix);
+    }
+    s_wideSkin.ok = 0;
+    for (i = 0; i < 2 && splice(common, "BUTTONS0", 4 + i, 321, ROW_H, s_widePix[i], REST_W, &key[i]); i++)
+        pix[i] = s_widePix[i];
+    if (i == 2) skin_init(&s_wideSkin, REST_W, ROW_H, key, pix);
 }
 
 /* ---- the trigger --------------------------------------------------------
@@ -870,8 +944,7 @@ static void boundary(const unsigned char* m, unsigned char* edge, unsigned char*
     }
 }
 
-/* One in-memory GAF frame per state. +0x10 is a real pointer here, not a file
-   offset -- CopyGafToContext takes the loaded form (tagpu_gaf.h). */
+/* One in-memory GAF frame per state. */
 static void build_trigger(void)
 {
     unsigned char m[TRIG * TRIG], edge[TRIG * TRIG], inner[TRIG * TRIG];
@@ -886,25 +959,18 @@ static void build_trigger(void)
     for (st = 0; st < TS_COUNT; st++) {
         unsigned char* p = s_trigPix[st];
         unsigned char* f = s_trigFrame[st];
-        void* pix = p;
         memset(p, IX_KEY, TRIG * TRIG);
         for (i = 0; i < TRIG * TRIG; i++) {
             if (edge[i])      p[i] = TRIG_INK[st][0];
             else if (ring[i]) p[i] = TRIG_INK[st][1];
             else if (core[i]) p[i] = TRIG_INK[st][2];
         }
-        memset(f, 0, 0x18);
-        *(unsigned short*)(f + 0x00) = TRIG;
-        *(unsigned short*)(f + 0x02) = TRIG;
-        f[0x08] = IX_KEY;               /* transparent: the bore and the surround */
-        f[0x09] = 0;                    /* raw 8bpp                               */
-        memcpy(f + 0x10, &pix, 4);
+        frame_init(f, TRIG, TRIG, IX_KEY, p);   /* transparent: the bore and the surround */
     }
 }
 
-/* Both rects hang off ONE margin, so the icon's right edge and the drop-down's
-   right edge land on one line and the menu visibly drops from the icon. Both
-   are anchored to the frame's RIGHT edge, never to a fixed coordinate.
+/* The sprocket hangs off the frame's RIGHT edge, never a fixed coordinate, and the window is centred
+   in the view.
 
    HUD SCALE (tagpu_hud.h, gui-renderer.md 22) MOVES THEM, and moves them
    differently, because they live in different regions of the composite:
@@ -914,14 +980,12 @@ static void build_trigger(void)
        be taken against the BAR's own width, W/s -- at the screen's width it
        lands past the last source column the bar band samples and is simply not
        there. (Measured 2026-09-11 at s = 2.25: the icon vanished.)
-     * the DROP-DOWN hangs below the bar, in the world region, which the
-       composite leaves alone. It is placed in SCREEN pixels, and only its top
-       edge follows the bar's height -- which is also what keeps it out of the
-       bar band, where half of it would otherwise be magnified and the other
-       half not.
+     * the WINDOW is in the world region, which the composite leaves alone. It
+       is placed in SCREEN pixels, between the bars and the side bar as they
+       are on the screen -- which is also what keeps it out of the bands,
+       where part of it would otherwise be magnified and the rest not.
 
-   The margin is measured ON SCREEN for both, so their right edges still land
-   on one line at every s. And the point each is hit-tested against arrives in
+   The point each is hit-tested against arrives in
    exactly the space it was placed in: tagpu_hud_to_engine divides inside a HUD
    region and does nothing outside one, which is the same division and the same
    nothing as here. At stock scale every line below is the unscaled
@@ -936,33 +1000,128 @@ static void trigger_rect(int* x, int* y)
     *y = 2;
 }
 
-/* The drop-down. `slot_open` writes this into the panel gadget and
-   `tagpu_menu_owns_point` tests against it, so there is one rule.
+/* The window at the size laid out. `slot_open` writes this into the panel
+   gadget and `tagpu_menu_owns_point` tests against it, so there is one rule.
 
    IT IS AN ENGINE-SURFACE RECT THAT NAMES A PLACE ON SCREEN, and under HUD
-   scale (22.6) those are not the same point. The panel hangs below the bar,
-   i.e. in the WORLD region, and the world region is not composited where the
-   engine drew it: it is translated by (128s - 128, 32s - 32). So the screen rect is
-   chosen first -- right edge on the sprocket's line, top edge just under the
-   magnified bar -- and then moved back along that vector to say where the
-   ENGINE has to draw for it to land there.
-
-   Without the subtraction the panel walks right by the whole inset as the
-   scale rises: 124 px of it hang off a 1920 screen at s = 2.25, and at 4K's
-   s = 4.5 it is placed at 3912 on a 3840-wide screen and NEVER APPEARS AT ALL.
+   scale (22.6) those are not the same point. The window is in the WORLD
+   region, and the world region is not composited where the engine drew it: it
+   is translated by (128s - 128, 32s - 32). So the screen rect is chosen first
+   -- centred between the magnified bars -- and then moved back along that
+   vector to say where the ENGINE has to draw for it to land there.
 
    At stock the inset is zero and both lines below are the unscaled
    arithmetic, to the character. */
+static void view_box(int* l, int* t, int* w, int* h)
+{
+    int q8 = 256, sw = SIDE_W, bh = BAR_H;
+    tagpu_hud_live(&sw, &bh, &q8);
+    *l = sw;
+    *t = bh;
+    *w = (int)g_ddraw.width - sw;
+    *h = (int)g_ddraw.height - 2 * bh;
+}
+
 static void panel_rect(int* x, int* y)
 {
-    int q8 = 256, bh = BAR_H, w = (int)g_ddraw.width, dx = 0, dy = 0;
-    tagpu_hud_live(NULL, &bh, &q8);
+    int l, t, w, h, dx = 0, dy = 0;
+    view_box(&l, &t, &w, &h);
     tagpu_hud_shift(&dx, &dy);               /* (0,0) whenever the pass is inert */
-    w -= MARGIN * q8 / 256;                  /* the margin the sprocket leaves */
-    if (w < PANEL_W) w = PANEL_W;            /* never off the left */
-    *x = w - PANEL_W - dx;
-    if (*x < 0) *x = 0;                      /* never off the left, again */
-    *y = bh - dy;                            /* screen bh, i.e. engine row 32 */
+    *x = l + (w > s_pw ? (w - s_pw) / 2 : 0) - dx;   /* never over the side bar */
+    *y = t + (h > s_ph ? (h - s_ph) / 2 : 0) - dy;
+}
+
+/* The larger of the two sizes the view holds with a margin around it. */
+static int panel_large(void)
+{
+    int l, t, w, h;
+    view_box(&l, &t, &w, &h);
+    return w >= PANEL_WL + MARGIN && h >= PANEL_HL + MARGIN;
+}
+
+/* ---- the layout ---------------------------------------------------------- */
+/* AN ID=5 LABEL'S FACE is the screen's n-th id=7 record's font, n its +0x28, drawn in its +0x1F; with
+   no such record it is the engine's GUI font in its own colours (0x4A56F1..0x4A577D). */
+enum { FONT_TITLE, FONT_SECT, FONT_HELP, FONT_N };
+static const char* const FONT_FILE[FONT_N] = { "hatt14", "hatt12", "smlfont" };
+#define FONT_NONE  0x7F                 /* more id=7 records than a screen has */
+#define IX_TITLE    195                 /* amber                               */
+#define IX_SECT     162                 /* green                               */
+#define IX_HELP     161
+#define IX_PROFILE   88                 /* grey                                */
+#define HELP_IDLE "Point at an option to see what it does."
+
+static int gad_add(int kind, int id, int tab, int arg, const char* name, const char* text,
+                   int x, int y, int w, int h)
+{
+    Gad* g;
+    if (s_ngad + 1 >= GAD_MAX) return 0;
+    g = &s_gad[++s_ngad];
+    g->kind = kind; g->id = id; g->tab = tab; g->arg = arg;
+    g->name = name; g->text = text;
+    g->x = x; g->y = y; g->w = w; g->h = h;
+    return 1;
+}
+
+/* Fills s_gad, the panel at one of its two sizes: the same gadgets in the same order at either, so
+   an index is the same record. 0 when the table does not place every row once, inside the body:
+   the text names the fault. */
+static const char* panel_layout(int large)
+{
+    unsigned char seen[R_COUNT];
+    int t, i, k, cw, tw, floor_y, ok = 1;
+
+    s_pw = large ? PANEL_WL : PANEL_WS;
+    s_ph = large ? PANEL_HL : PANEL_HS;
+    s_ngad = 0;
+    memset(seen, 0, sizeof seen);
+    cw = col_w();
+    tw = tab_w();
+    floor_y = strip_y() - 4;
+
+    ok &= gad_add(K_GROUND, 12, -1, 0, "PANELBG", NULL, 0, 0, s_pw, s_ph);
+    ok &= gad_add(K_TITLE, 5, -1, 0, "TITLE", "Impure options", PAD_X, PAD_Y, 130, 18);
+    ok &= gad_add(K_PROFILE, 5, -1, 0, "PROFILE", "Resource profile", PAD_X + REST_W + 8,
+                  s_ph - PAD_Y - ROW_H + 4, s_pw - 2 * PAD_X - REST_W - DONE_W - 16, 14);
+    for (t = 0; t < T_COUNT; t++)
+        ok &= gad_add(K_TAB, 1, -1, t, s_tabs[t].name, s_tabs[t].text,
+                      PAD_X + t * (tw + TAB_GAP), TAB_Y, tw, TAB_H);
+    for (t = 0; t < T_COUNT; t++) {
+        int y[2] = { BODY_Y, BODY_Y };
+        for (k = 0; k < SECT_N; k++) {
+            int col = s_sect[k].col, x = PAD_X + col * (cw + col_gap());
+            if (s_sect[k].tab != t) continue;
+            ok &= gad_add(K_SECT, 5, t, 0, "SECTION", s_sect[k].title, x, y[col], RULE_X, SECT_H);
+            ok &= gad_add(K_RULE, 12, t, 0, "SECTRULE", NULL, x + RULE_X, y[col] + 8, cw - RULE_X, 2);
+            y[col] += SECT_H;
+            for (i = 0; i < SECT_ROWS && s_sect[k].row[i] >= 0; i++) {
+                int r = s_sect[k].row[i];
+                if (r >= R_COUNT || seen[r]) return "a row is in two sections";
+                seen[r] = 1;
+                if (r < s_nrows) {
+                    ok &= gad_add(K_LABEL, 5, t, r, "TEXT", s_row[r].label, x, y[col] + 3, cw - CTL_W, 16);
+                    ok &= gad_add(K_ROW, 1, t, r, s_row[r].name, s_row[r].text,
+                                  x + cw - CTL_W, y[col], CTL_W, ROW_H);
+                }
+                y[col] += ROW_PITCH;
+                if (y[col] > floor_y) return "a tab's column is full";
+            }
+            y[col] += SECT_GAP;
+        }
+    }
+    for (i = 0; i < R_COUNT; i++) if (!seen[i]) return "a row is in no section";
+
+    /* HELPTEXT is the engine's own name for it: the pump writes the hovered gadget's help string
+       into the gadget so named (0x4AA5B5..0x4AA654). */
+    ok &= gad_add(K_HELP, 5, -1, 0, "HELPTEXT", HELP_IDLE, PAD_X + 16, strip_y() + 10,
+                  s_pw - 2 * PAD_X - 32, 14);
+    ok &= gad_add(K_RESTORE, 1, -1, 0, "TABRESTORE", "Restore Tab Defaults",
+                  PAD_X, s_ph - PAD_Y - ROW_H, REST_W, ROW_H);
+    ok &= gad_add(K_DONE, 1, -1, 0, "MENUDONE", "Done",
+                  s_pw - PAD_X - DONE_W, s_ph - PAD_Y - ROW_H, DONE_W, ROW_H);
+    /* the screen's fonts, in the order FONT_* counts them */
+    for (i = 0; i < FONT_N; i++) ok &= gad_add(K_FONT, 7, -1, i, "PANELFONT", FONT_FILE[i], 0, 0, 0, 0);
+    return ok ? NULL : "too many gadgets";
 }
 
 /* ---- generating the .GUI ------------------------------------------------- */
@@ -1049,49 +1208,38 @@ static void drawkey_caption(char* out, int cap)
     out[i] = 0;
 }
 
-static int build_gui(char* b, int cap, int rows)
+/* RENDER.GUI out of s_gad. Its fonts are named here and given out only once they are known to have
+   loaded (panel_dress). */
+static int build_gui(char* b, int cap)
 {
     char dk[128];
-    drawkey_caption(dk, sizeof dk);
     int at = 0, i;
+    drawkey_caption(dk, sizeof dk);
 
     at = gput(b, cap, at, "[GADGET0]\r\n\t{\r\n");
-    at = common(b, cap, at, 0, 0, "RENDER", 0, BAR_H, PANEL_W, PANEL_H, 0, 0, 0);
+    at = common(b, cap, at, 0, 0, "RENDER", 0, BAR_H, s_pw, s_ph, 0, 0, 0);
     at = gput(b, cap, at,
         "\ttotalgadgets=%d;\r\n"
         "\t[VERSION]\r\n\t\t{\r\n\t\tmajor=1;\r\n\t\tminor=0;\r\n\t\trevision=1;\r\n\t\t}\r\n"
         "\tpanel=;\r\n\tcrdefault=;\r\n\tescdefault=;\r\n\tdefaultfocus=;\r\n\t}\r\n",
-        rows * 2 + 3);
+        s_ngad);
 
-    /* the ground: an id=12 whose NAME is the GAF frame, over the whole panel */
-    at = gput(b, cap, at, "[GADGET1]\r\n\t{\r\n");
-    at = common(b, cap, at, 12, 0, ART_NAME, 0, 0, PANEL_W, PANEL_H, 0, 15, 0);
-    at = gput(b, cap, at, "\t}\r\n");
-
-    /* the caption. tools/guipanel.py rules the panel at DIV_TOP = 30 and the
-       band above it is the title's -- an empty one is just a bare rule. */
-    at = gput(b, cap, at, "[GADGET2]\r\n\t{\r\n");
-    at = common(b, cap, at, 5, 0, "TITLE", LBL_X, TITLE_Y, TITLE_W, 18, 1, 15, 0);
-    at = gput(b, cap, at, "\ttext=%s;\r\n\t}\r\n", "Impure options");
-
-    for (i = 0; i < rows; i++) {
-        int x0, y;
-        row_pos(i, &x0, &y);
-        /* the label, BESIDE its control -- every stock runtime screen puts it
-           16 px above, which six rows have no room for (gui-gadgets.md 10.3) */
-        at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", i * 2 + 3);
-        at = common(b, cap, at, 5, 0, "TEXT", x0 + LBL_X, y, LBL_W, ROW_H, 1, 15, 0);
-        at = gput(b, cap, at, "\ttext=%s;\r\n\t}\r\n", s_row[i].label);
-
-        at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", i * 2 + 4);
-        at = common(b, cap, at, 1, 0, s_row[i].name, x0 + CTL_X, y, CTL_W, ROW_H, 1, 15, 0);
-        at = gput(b, cap, at,
-            "\tstatus=0;\r\n\ttext=%s;\r\n\tquickkey=0;\r\n\tgrayedout=0;\r\n\tstages=%d;\r\n\t}\r\n",
-            i == R_DRAWKEY ? dk : s_row[i].text, s_row[i].stages);
+    for (i = 1; i <= s_ngad; i++) {
+        const Gad* g = &s_gad[i];
+        int plain = g->kind == K_TAB || g->kind == K_RESTORE || g->kind == K_DONE;
+        at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", i);
+        at = common(b, cap, at, g->id, 0, g->name, g->x, g->y, g->w, g->h,
+                    g->id == 12 || g->id == 7 ? 0 : g->kind == K_PROFILE || plain ? 2 : 1,
+                    g->id == 7 ? 0 : 15, 0);
+        if (g->id == 7) at = gput(b, cap, at, "\tfilename=%s;\r\n", g->text);
+        else if (g->id == 5) at = gput(b, cap, at, "\ttext=%s;\r\n", g->text);
+        else if (g->id == 1)
+            at = gput(b, cap, at,
+                "\tstatus=0;\r\n\ttext=%s;\r\n\tquickkey=0;\r\n\tgrayedout=0;\r\n\tstages=%d;\r\n",
+                g->kind == K_ROW && g->arg == R_DRAWKEY ? dk : g->text,
+                g->kind == K_ROW ? s_row[g->arg].stages : 0);
+        at = gput(b, cap, at, "\t}\r\n");
     }
-    at = gput(b, cap, at, "[GADGET%d]\r\n\t{\r\n", rows * 2 + 3);
-    at = common(b, cap, at, 5, 0, "PROFILE", LBL_X, DIV_BOT + 8, TITLE_W, 24, 1, 15, 0);
-    at = gput(b, cap, at, "\ttext=Resource profile;\r\n\t}\r\n");
     return at;
 }
 
@@ -1110,8 +1258,15 @@ static int build_gui(char* b, int cap, int rows)
    nothing in the lane customised. */
 static int derive_style(void)
 {
-    return (s_stage[R_ASSETS] == 0 || s_stage[R_LIGHT] != 1 || s_stage[R_SHADOWQ] != 2)
+    return ((s_stage[R_ASSETS] != 0) != tagpu_settings_preset(TS_ASSETS) || s_stage[R_LIGHT] != 1 || s_stage[R_SHADOWQ] != 2)
            ? STYLE_CUSTOM : STYLE_PP;
+}
+
+/* R_ASSETS's stage for undithering chosen on or off: On as chosen, and "Off (driver)" while
+   the restorer is recorded off here -- the player asked for it and the driver is what says no */
+static int assets_stage(int on)
+{
+    return on ? (tagpu_rguard_off() ? 2 : 1) : 0;
 }
 
 /* the store's value, else the compiled default `def` (tagpu_rangeown.c's own) */
@@ -1126,9 +1281,7 @@ static void read_state(void)
     const TAGPU_LIGHT* L = tagpu_classicpp_light();
     int i;
 
-    /* On as chosen, and "Off (driver)" while the restorer is recorded
-       off here: the player asked for it and the driver is what says no */
-    s_stage[R_ASSETS]  = tagpu_classicpp_assets() ? (tagpu_rguard_off() ? 2 : 1) : 0;
+    s_stage[R_ASSETS]  = assets_stage(tagpu_classicpp_assets());
     s_stage[R_LIGHT]   = tagpu_classicpp_lit() ? 1 : 0;
     s_stage[R_SS]      = tagpu_settings_ss() == 2;
     s_stage[R_FPS]     = tagpu_settings_fps() ? 1 : 0;
@@ -1329,26 +1482,117 @@ static int on_stack(char* main_p, void* gm)
    answered by `menu_accept`. */
 static unsigned s_dkShown;              /* the Draw key caption the panel shows (drawkey_tick) */
 
-/* THE DRAW KEY'S ROW HAS NO ACCELERATOR. The engine gives a plain button one: 0x4A05E0, which
+/* A loaded record of our own panel, or NULL: `ctrls` is the panel's array, and it holds our file's
+   records when it holds as many (GUI_Load allocates GUI_RECORDS of them, which GAD_MAX is under). */
+static char* panel_rec(char* ctrls, int i)
+{
+    if (!ctrls || *(short*)(ctrls + 0xB6) != s_ngad || i < 1 || i > s_ngad) return NULL;
+    return ctrls + (size_t)i * STRIDE;
+}
+
+/* NO BUTTON OF THE PANEL HAS AN ACCELERATOR. The engine gives a plain button one: 0x4A05E0, which
    GUI_Load's build (0x4A8B83, 0x4A9038) and the label setter 0x4A07D0 (0x4A0868) call, clears a
    button's quickkey +0x13A when its stages +0x136 are not 0 and otherwise stores the first
    character of its caption no other button holds (0x4A06DA..0x4A07A2); the button handler acts on
-   a typed character matching it as on a click's release (0x4A70FB..0x4A7129). The row is the
-   panel's one plain button, so its caption -- `\`, `Q` -- would be a key that arms a binding. So
-   its quickkey is zeroed after every writer this module causes: the panel's load and stage-1
-   build in slot_open and each caption in drawkey_tick, all on the game thread before its pump
-   takes the next key; drawkey_tick also zeroes it at every frame the panel is up. */
-static void drawkey_noaccel(char* gm)
+   a typed character matching it as on a click's release (0x4A70FB..0x4A7129). So the draw key's
+   caption -- `\`, `Q` -- would be a key that arms a binding, and `R` one that restores a tab. So
+   every button's quickkey is zeroed after every writer this module causes: the panel's load and
+   stage-1 build in slot_open and each caption in drawkey_tick, all on the game thread before its
+   pump takes the next key; drawkey_tick also zeroes them at every frame the panel is up. */
+static void panel_noaccel(char* gm)
 {
     char* ctrls = gm ? *(char**)(gm + GM_CTRLS) : NULL;
-    int count, i;
-    if (!ctrls) return;
-    count = *(short*)(ctrls + 0xB6);
-    if (count <= 0 || count >= GUI_RECORDS) return;
-    for (i = 1; i <= count; i++) {
-        char* g = ctrls + (size_t)i * STRIDE;
-        if (g[0] == 1 && !memcmp(g + G_NAME, "DRAWKEY", 8)) g[0x13A] = 0;
+    int i;
+    for (i = 1; i <= s_ngad; i++) {
+        char* g = panel_rec(ctrls, i);
+        if (g && g[0] == 1) g[0x13A] = 0;
     }
+}
+
+/* SHOWS ONE TAB'S ROWS. +0x29 is the engine's own "this gadget is there": at 0 the draw loop skips
+   the record (0x4A915D) and the pump skips it before its hover test, its click and its key
+   (0x4AA1CE), so a hidden row is neither seen nor hit. A button going away lets go of a press.
+   After panel_dress: stage 1 writes the plates (+0x2F) of its own. */
+static void panel_show_tab(char* ctrls)
+{
+    int i;
+    for (i = 1; i <= s_ngad; i++) {
+        const Gad* k = &s_gad[i];
+        char* g = panel_rec(ctrls, i);
+        if (!g) return;
+        g[G_ACTIVE] = (char)(k->tab < 0 || k->tab == s_tab);
+        if (!g[G_ACTIVE] && g[0] == 1) *(short*)(g + G_PRESSED) = 0;
+        if (k->kind == K_TAB) {
+            /* the tab shown wears the lit plate, or with no plate of ours the engine's greyed one */
+            const Skin* skin = k->arg == s_tab ? &s_tabOnSkin : &s_tabSkin;
+            if (skin->ok) *(const void**)(g + G_SEQ) = skin->seq;
+            else          g[G_GRAYED] = (char)((g[G_GRAYED] & ~1) | (k->arg == s_tab));
+        }
+    }
+}
+
+/* Between GUI_Load and stage 1: the size and place of every record, the help line each shows, and
+   no fonts yet. */
+static void panel_place(char* ctrls)
+{
+    int i, x, y;
+    char* g;
+    panel_rect(&x, &y);
+    *(short*)(ctrls + G_XPOS) = (short)x;
+    *(short*)(ctrls + G_YPOS) = (short)y;
+    *(short*)(ctrls + G_WIDTH) = (short)s_pw;
+    *(short*)(ctrls + G_HEIGHT) = (short)s_ph;
+    for (i = 1; (g = panel_rec(ctrls, i)) != NULL; i++) {
+        const Gad* k = &s_gad[i];
+        char* help = g + G_HELP;
+        *(short*)(g + G_XPOS) = (short)k->x;
+        *(short*)(g + G_YPOS) = (short)k->y;
+        *(short*)(g + G_WIDTH) = (short)k->w;
+        *(short*)(g + G_HEIGHT) = (short)k->h;
+        g[G_FONT] = FONT_NONE;
+        if (k->kind == K_LABEL || k->kind == K_ROW)
+            _snprintf(help, G_HELP_N, "%s: %s", s_row[k->arg].label, s_row[k->arg].help);
+        else if (k->kind == K_RESTORE)
+            lstrcpynA(help, "Puts the options on this tab back to their defaults.", G_HELP_N);
+        else if (k->kind != K_FONT)
+            lstrcpynA(help, HELP_IDLE, G_HELP_N);
+        help[G_HELP_N - 1] = 0;
+    }
+}
+
+/* After stage 1, which is what resolves every record's picture and font: ours in their place. A font
+   the game's files do not hold leaves +0xD6 NULL, and the engine's label painter takes that pointer
+   as it is, so a label is given a font only when all of them loaded. */
+static void panel_dress(void* gi, char* ctrls)
+{
+    static const struct { int kind, font; unsigned char ink; } FACE[] = {
+        { K_TITLE, FONT_TITLE, IX_TITLE }, { K_SECT, FONT_SECT, IX_SECT }, { K_HELP, FONT_HELP, IX_HELP },
+        { K_PROFILE, FONT_HELP, IX_PROFILE },
+    };
+    int i, j, fonts = 1;
+    char* g;
+    compose_panel(gi);
+    for (i = 1; (g = panel_rec(ctrls, i)) != NULL; i++)
+        if (s_gad[i].kind == K_FONT && !*(void**)(g + G_FONTPTR)) fonts = 0;
+    for (i = 1; (g = panel_rec(ctrls, i)) != NULL; i++) {
+        const Skin* k = s_gad[i].kind == K_TAB ? &s_tabSkin : s_gad[i].kind == K_RESTORE ? &s_wideSkin : NULL;
+        if (s_gad[i].kind == K_GROUND) *(void**)(g + G_FRAME) = s_groundFrame;
+        if (s_gad[i].kind == K_RULE)   *(void**)(g + G_FRAME) = s_ruleFrame;
+        if (k && k->ok) {
+            *(const void**)(g + G_SEQ) = k->seq;
+            g[G_BASEFRAME] = 0;
+            *(short*)(g + G_WIDTH) = (short)k->w;
+            *(short*)(g + G_HEIGHT) = (short)k->h;
+            /* stage 1 drew the caption on its own plate and cut the text to it */
+            ((set_label_fn)VA_SETLABEL)(gi, s_gad[i].name, s_gad[i].text);
+        }
+        for (j = 0; fonts && j < (int)(sizeof FACE / sizeof FACE[0]); j++)
+            if (s_gad[i].kind == FACE[j].kind) {
+                g[G_FONT] = (char)FACE[j].font;
+                *(int*)(g + G_COLORF) = FACE[j].ink;
+            }
+    }
+    panel_show_tab(ctrls);
 }
 
 static void slot_open(char* main_p, int fresh)
@@ -1371,12 +1615,8 @@ static void slot_open(char* main_p, int fresh)
     }
 
     ctrls = *(char**)((char*)gm + GM_CTRLS);
-    if (ctrls) {
-        int px, py;
-        panel_rect(&px, &py);
-        *(short*)(ctrls + G_XPOS) = (short)px;
-        *(short*)(ctrls + G_YPOS) = (short)py;
-    }
+    panel_layout(panel_large());
+    if (ctrls) panel_place(ctrls);
     *(void**)((char*)gm + GM_ONCMD) = (void*)tagpu_menu_oncommand;
     *(void**)((char*)gm + GM_CTX)   = main_p;
     s_gm = gm;
@@ -1390,20 +1630,17 @@ static void slot_open(char* main_p, int fresh)
        never passed on; 0x4AACB5 tests it and skips) under the same counted
        lock pair. Getting this wrong is not subtle and not silent: with only a
        0x40 repaint the panel has no surface, and the engine composites the
-       frame's own pixels at our rect -- the game drawn a second time from
-       x = 704 across. Stage 1 also reads the rect (0x4A8238: xpos -1 is the
-       centre-me sentinel), which is why the right-aligned xpos is written
-       BEFORE this and not after. */
+       frame's own pixels at our rect -- the game drawn a second time
+       there. Stage 1 also reads the rect (0x4A8238: xpos -1 is the
+       centre-me sentinel), which is why panel_place runs BEFORE this and not
+       after. Then the panel is dressed, which needs what stage 1 resolved, and
+       drawn over with a redraw (0x40), so no frame shows it undressed. */
     ((lock_fn)VA_DRAWLOCK)();
     ((stage_draw_fn)VA_STAGEDRAW)(gi, 0x20 | 0x1);
+    panel_dress(gi, ctrls);
+    panel_noaccel((char*)gm);
+    ((stage_draw_fn)VA_STAGEDRAW)(gi, 0x20 | 0x40);
     ((lock_fn)VA_DRAWUNLOCK)();
-
-    /* Stage 1 is what loaded `anims\\RENDER.GAF` (the id 0 branch at 0x4A84F2),
-       so the plane exists only now. Repaint it from the player's own install
-       and ask for the redraw. */
-    repaint_ground(ctrls);
-    drawkey_noaccel((char*)gm);
-    ((set_dirty_fn)VA_SETDIRTY)(gi);
 }
 
 /* the slot holds nothing any more */
@@ -1640,18 +1877,105 @@ static void commit_row(int row)
     commit_one(row);
 }
 
-/* All but the mod's play options, which hold a per-mod value of their own. */
-static void commit_all_rows(void)
+/* The tab a row is on (panel_layout has checked that it is on one). */
+static int row_tab(int row)
+{
+    int k, i;
+    for (k = 0; k < SECT_N; k++)
+        for (i = 0; i < SECT_ROWS && s_sect[k].row[i] >= 0; i++)
+            if (s_sect[k].row[i] == row) return s_sect[k].tab;
+    return -1;
+}
+
+/* Every row of a tab, or of all of them (-1), but the mod's play options, which hold a per-mod value
+   of their own. */
+static void commit_rows(int tab)
 {
     int i;
     for (i = 0; i < R_COUNT; i++)
-        if (i != R_STYLE && i != R_RESOURCE && i != R_QUICK && i != R_WHEEL) commit_one(i);
-    if (!row_held(R_STYLE)) tagpu_settings_set(TS_STYLE, style_value());
+        if (i != R_STYLE && i != R_RESOURCE && i != R_QUICK && i != R_WHEEL &&
+            (tab < 0 || row_tab(i) == tab)) commit_one(i);
+    if ((tab < 0 || row_tab(R_STYLE) == tab) && !row_held(R_STYLE))
+        tagpu_settings_set(TS_STYLE, style_value());
+}
+
+/* The stage a row's default shows: Classic++ with every row it owns at its Classic++ value,
+   supersampling on, the FPS counter off, vsync on, the map edge mirrored. */
+static int row_default(int row)
+{
+    switch (row) {
+    case R_STYLE:    return STYLE_PP;
+    case R_ASSETS:   return assets_stage(tagpu_settings_preset(TS_ASSETS));
+    case R_SHADOWS:  return SHADOWS_HARD_STAGE;
+    case R_SHADOWQ:  return 2;
+    case R_RESOURCE: return tagpu_profiles_policy()->radius;
+    case R_QUICK:    return tagpu_profiles_policy()->quick_default;
+    case R_WHEEL:    return tagpu_profiles_policy()->wheel_default;
+    case R_RNUKE:    return 3;          /* BAR's defaults: enemies ground, air, */
+    case R_LIGHT: case R_SS: case R_VSYNC: case R_EDGE: case R_FORMATION: case R_SMARTSEL:
+    case R_RADARDOTS: case R_RANGES: case R_RCURSOR: case R_RSVIEW: case R_RSENSOR:
+    case R_RGROUND: case R_RAIR: case R_RCANNON:    /* nuke and cannon; allies nuke alone */
+        return 1;
+    default:         return 0;          /* FPS, MEGAZOOM, MARKLIFE, RSHIFT, RLRPC */
+    }
+}
+
+/* THE STORE'S DEFAULTS (renderers.md 2.10b), for a tab's rows or all of them (-1). A row a lever
+   holds keeps the lever's value: this changes the store, and the store is not what draws that
+   row. */
+static void restore_rows(int tab)
+{
+    static const struct { int row, choice; } MOD[3] = {
+        { R_RESOURCE, TAGPU_CHOICE_RADIUS }, { R_QUICK, TAGPU_CHOICE_QUICK }, { R_WHEEL, TAGPU_CHOICE_WHEEL },
+    };
+    int i;
+    for (i = 0; i < R_COUNT; i++)
+        if ((tab < 0 || row_tab(i) == tab) && !row_held(i)) s_stage[i] = row_default(i);
+    commit_rows(tab);
+    if ((tab < 0 || row_tab(R_DRAWKEY) == tab) && !row_held(R_DRAWKEY))
+        tagpu_settings_set(TS_DRAWKEY, tagpu_settings_preset(TS_DRAWKEY));
+    /* the mod's default again, by removing the key: a value written here would stay when the mod's
+       default changes */
+    for (i = 0; i < 3; i++)
+        if ((tab < 0 || row_tab(MOD[i].row) == tab) && !row_held(MOD[i].row))
+            tagpu_profiles_restore_choice(MOD[i].choice, -1);
+}
+
+/* The panel's own buttons -- a tab, Restore Tab Defaults, Done. The record actuated is ours by its
+   index: the screen on top is the one this module opened. */
+static int menu_own_button(void* gi)
+{
+    char* main_p = *(char**)TA_MAIN;
+    char* ctrls = s_gm ? *(char**)((char*)s_gm + GM_CTRLS) : NULL;
+    int idx = *(int*)((char*)gi + GI_UICHANGE);
+
+    if (!main_p || !s_gm || *(void**)(main_p + OFF_TOPGUI) != s_gm || !panel_rec(ctrls, idx)) return 0;
+    switch (s_gad[idx].kind) {
+    case K_TAB:
+        s_tab = s_gad[idx].arg;
+        break;
+    case K_RESTORE:
+        restore_rows(s_tab);
+        push_stages(gi);
+        break;
+    case K_DONE:
+        s_want = 0;                     /* the tick closes it */
+        break;
+    default:
+        return 0;
+    }
+    /* a binding waits for a key on the Draw key's row: leaving the row ends it */
+    if (tagpu_board_binding()) tagpu_board_bind(0);
+    panel_show_tab(ctrls);
+    ((set_dirty_fn)VA_SETDIRTY)(gi);
+    menu_accept(gi);
+    return 1;
 }
 
 void __stdcall tagpu_menu_oncommand(void* gi)
 {
     int row = menu_row_of(gi);
+    if (row < 0 && *(int*)((char*)gi + GI_UICHANGE) >= 0 && menu_own_button(gi)) return;
     if (row < 0 || row_held(row)) return;
 
     /* the draw key's row binds rather than cycles: a click arms the binding, a second ends it */
@@ -1668,7 +1992,8 @@ void __stdcall tagpu_menu_oncommand(void* gi)
             /* NOT R_SS OR R_SHADOWS: both are orthogonal to the lane (see
                derive_style), so the preset must not silently undo a player
                who turned either off. */
-            s_stage[R_ASSETS] = tagpu_rguard_off() ? 2 : 1; s_stage[R_LIGHT] = 1; s_stage[R_SHADOWQ] = 2;
+            s_stage[R_ASSETS] = assets_stage(tagpu_settings_preset(TS_ASSETS));
+            s_stage[R_LIGHT] = 1; s_stage[R_SHADOWQ] = 2;
         }
     } else if (row == R_ASSETS) {
         /* Off and On alternate, and "Off (driver)" goes to On. Every way to
@@ -1760,7 +2085,7 @@ int tagpu_menu_owns_point(int gx, int gy)
 
     if (!s_gm) return 0;
     panel_rect(&x, &y);
-    return gx >= x && gx < x + PANEL_W && gy >= y && gy < y + PANEL_H;
+    return gx >= x && gx < x + s_pw && gy >= y && gy < y + s_ph;
 }
 
 int tagpu_menu_postgui_armed(void)
@@ -1958,8 +2283,8 @@ int tagpu_menu_panel_box(int* l, int* t, int* r, int* b)
     tagpu_hud_shift(&dx, &dy);
     *l = x + dx;
     *t = y + dy;
-    *r = *l + PANEL_W - 1;
-    *b = *t + PANEL_H - 1;
+    *r = *l + s_pw - 1;
+    *b = *t + s_ph - 1;
     return 1;
 }
 
@@ -2035,7 +2360,7 @@ static void drawkey_tick(char* main_p)
         ((set_label_fn)VA_SETLABEL)(main_p + OFF_GUIINFO, "DRAWKEY", cap);
         s_dkShown = want;
     }
-    drawkey_noaccel((char*)s_gm);
+    panel_noaccel((char*)s_gm);
 }
 
 static void menu_tick(void)
@@ -3073,7 +3398,7 @@ static void vis_undo(void)
     memcpy(s_vstage, s_vstageOpen, sizeof s_vstage);
     /* A mod's cap changes the plate, not the saved value: Undo puts back the raw
        one, a higher radius included, and a missing key as a missing key. */
-    commit_all_rows();
+    commit_rows(-1);
     if (tagpu_profiles_mod() == s_resourceModOpen)
         for (i = 0; i < TAGPU_CHOICES; i++)
             tagpu_profiles_restore_choice(i, s_resourceOpen[i]);
@@ -3106,44 +3431,7 @@ static void vis_undo(void)
    themselves and is asking for it back. */
 static void vis_restore(void)
 {
-    int keep[R_COUNT], i;
-    memcpy(keep, s_stage, sizeof keep);
-    s_stage[R_STYLE]   = STYLE_PP;
-    s_stage[R_ASSETS]  = tagpu_rguard_off() ? 2 : 1;
-    s_stage[R_LIGHT]   = 1;
-    s_stage[R_SHADOWS] = SHADOWS_HARD_STAGE;
-    s_stage[R_SHADOWQ] = 2;
-    s_stage[R_SS]      = 1;
-    s_stage[R_FPS]     = 0;
-    s_stage[R_VSYNC]   = 1;
-    s_stage[R_EDGE]    = 1;
-    s_stage[R_RESOURCE] = tagpu_profiles_policy()->radius;
-    s_stage[R_QUICK] = tagpu_profiles_policy()->quick_default;
-    s_stage[R_FORMATION] = 1;
-    s_stage[R_SMARTSEL] = 1;
-    s_stage[R_WHEEL]   = tagpu_profiles_policy()->wheel_default;
-    s_stage[R_MEGAZOOM] = 0;
-    s_stage[R_RADARDOTS] = 1;
-    s_stage[R_MARKLIFE] = 0;
-    s_stage[R_DRAWKEY] = 0;
-    s_stage[R_RANGES]  = 1;
-    s_stage[R_RSHIFT]  = 0;
-    s_stage[R_RCURSOR] = 1;
-    s_stage[R_RSVIEW]  = 1;
-    s_stage[R_RSENSOR] = 1;
-    s_stage[R_RGROUND] = 1;                 /* BAR's defaults: enemies ground, air, */
-    s_stage[R_RAIR]    = 1;                 /* nuke and cannon; allies nuke alone   */
-    s_stage[R_RNUKE]   = 3;
-    s_stage[R_RCANNON] = 1;
-    s_stage[R_RLRPC]   = 0;
-    for (i = 0; i < R_COUNT; i++) if (row_held(i)) s_stage[i] = keep[i];
-    commit_all_rows();
-    if (!row_held(R_DRAWKEY)) tagpu_settings_set(TS_DRAWKEY, tagpu_settings_preset(TS_DRAWKEY));
-    /* the mod's default again, by removing the key: a value written here would stay when the
-       mod's default changes */
-    if (!row_held(R_RESOURCE)) tagpu_profiles_restore_choice(TAGPU_CHOICE_RADIUS, -1);
-    if (!row_held(R_QUICK)) tagpu_profiles_restore_choice(TAGPU_CHOICE_QUICK, -1);
-    if (!row_held(R_WHEEL)) tagpu_profiles_restore_choice(TAGPU_CHOICE_WHEEL, -1);
+    restore_rows(-1);
     /* UI scale back to OFF, the store's default: HUD scale is off the play
        defaults (tagpu_opt.c), so "Restore defaults" must not be what arms it.
        No stage of the row means off, so the pass is turned off here directly,
@@ -3809,22 +4097,19 @@ static void vis_install(void)
 
 void tagpu_menu_init(void)
 {
-    /* about 530 bytes a row (two gadgets), and room past R_COUNT's 28 rows */
-    static char gui[24576];
+    static char gui[GAD_MAX * 450];     /* about 400 bytes a gadget */
     static char vgui[49152];
-    /* one GAF per screen, because the engine picks the file from the panel
-       gadget's own name (`0x4A8537`): anims\\RENDER.GAF and anims\\VISUALS.GAF */
-    static unsigned char gaf[64 + 0x28 + 8 + 0x18 + PANEL_W * PANEL_H];
+    /* a screen's GAF is named after it (`0x4A8537`): anims\\VISUALS.GAF */
     static unsigned char vgaf[64 + 0x28 + 8 + 0x18 + VP_W * VP_H];
     static char rtgui[4096];
     static unsigned char rtgaf[64 + 0x28 + 8 + 0x18 + VRT_W * VRT_H];
     static const GafEnt RTENTS[1] = { { ART_VRTBG, VRT_W, VRT_H, draw_vrtbg } };
-    static const GafEnt ENTS[1]  = { { ART_NAME,  PANEL_W, PANEL_H, draw_panel_frame } };
     static const GafEnt VENTS[1] = { { ART_VISBG, VP_W,    VP_H,    draw_visbg       } };
-    TAGPU_UFO_FILE f[11];             /* ours, six at most, and the Replays screen's five */
+    TAGPU_UFO_FILE f[10];             /* ours, five at most, and the Replays screen's five */
     char b[300];
     int len, vlen, rtlen, wrote, armed, visOk, redirected, nf, nrep;
-    unsigned glen, vglen, rtglen;
+    unsigned vglen, rtglen;
+    const char* fault;
 
     read_tokens();
     /* Impure's own UI art, inflated once for the life of the process, before any
@@ -3840,11 +4125,11 @@ void tagpu_menu_init(void)
     /* The archive is written UNCONDITIONALLY every launch, arm file or not:
        staleness after a DLL upgrade is the one failure here that would be
        genuinely confusing, and it costs a few ms. */
-    len = build_gui(gui, sizeof gui, s_nrows);
+    fault = panel_layout(0);
+    if (fault) { mlog("menu: NOT armed - the panel's table:"); mlog(fault); return; }
+    len = build_gui(gui, sizeof gui);
     if (len < 0) { mlog("menu: NOT armed - the generated .GUI does not fit"); return; }
-    glen = build_gaf(gaf, sizeof gaf, ENTS, 1, s_nrows);
-    if (!glen) { mlog("menu: NOT armed - the panel frame does not fit"); return; }
-    vglen = build_gaf(vgaf, sizeof vgaf, VENTS, 1, s_nrows);
+    vglen = build_gaf(vgaf, sizeof vgaf, VENTS, 1);
     if (!vglen) { mlog("menu: NOT armed - the front-end ground does not fit"); return; }
     /* The front-end screen is a THIRD entry in the same archive. It is written
        whether or not the observers arm: a half-written archive after a DLL
@@ -3853,26 +4138,23 @@ void tagpu_menu_init(void)
     if (vlen < 0) { mlog("menu: NOT armed - the generated VISUALS.GUI does not fit"); return; }
     rtlen = build_visualrt_gui(rtgui, sizeof rtgui);
     if (rtlen < 0) { mlog("menu: NOT armed - the generated VISUALRT.GUI does not fit"); return; }
-    rtglen = build_gaf(rtgaf, sizeof rtgaf, RTENTS, 1, s_nrows);
+    rtglen = build_gaf(rtgaf, sizeof rtgaf, RTENTS, 1);
     if (!rtglen) { mlog("menu: NOT armed - the in-game Visuals ground does not fit"); return; }
     f[0].path = GUI_DIR "/render.gui";
     f[0].data = gui;
     f[0].size = (unsigned)len;
-    f[1].path = "anims/render.gaf";
-    f[1].data = gaf;
-    f[1].size = glen;
-    f[2].path = VIS_FILE;
-    f[2].data = vgui;
-    f[2].size = (unsigned)vlen;
-    f[3].path = VIS_GAF;
-    f[3].data = vgaf;
-    f[3].size = vglen;
-    f[4].path = VRT_FILE;
-    f[4].data = rtgui;
-    f[4].size = (unsigned)rtlen;
-    f[5].path = VRT_GAF;
-    f[5].data = rtgaf;
-    f[5].size = rtglen;
+    f[1].path = VIS_FILE;
+    f[1].data = vgui;
+    f[1].size = (unsigned)vlen;
+    f[2].path = VIS_GAF;
+    f[2].data = vgaf;
+    f[2].size = vglen;
+    f[3].path = VRT_FILE;
+    f[3].data = rtgui;
+    f[3].size = (unsigned)rtlen;
+    f[4].path = VRT_GAF;
+    f[4].data = rtgaf;
+    f[4].size = rtglen;
     /* THE TWO VISUALS SCREENS LOAD ONLY WITH THEIR HANDLERS. They drop the
        stock toggles and route Restore/Undo to us, so without the dialog-build
        observer (tagpu_menu.off, or an exe whose bytes differ) the engine must
@@ -3886,7 +4168,7 @@ void tagpu_menu_init(void)
             tagpu_detour_bytes_ok(VA_VIS_BUILD, VIS_BUILD_STOLEN, sizeof VIS_BUILD_STOLEN);
     /* The Replays screen and its grounds ride the same archive and the same redirect
        (tagpu_replays.h); its hooks go in only once both are. */
-    nf = visOk ? 6 : 2;
+    nf = visOk ? 5 : 1;
     nrep = exists(OFF_FILE) ? 0 : tagpu_replays_files(f + nf, (int)(sizeof f / sizeof f[0]) - nf);
     wrote = tagpu_ufo_write(UFO_FILE, f, nf + nrep);
     tagpu_replays_files_free();
@@ -3913,10 +4195,10 @@ void tagpu_menu_init(void)
     }
 
     _snprintf(b, sizeof b,
-              "menu: %s " UFO_STAMP " ufo=%d redirect=%d (" GUI_DIR "\\ at 0x4AA99F) rows=%d gui=%d gaf=%u vis=%d vgaf=%u trigger=%d bytes "
+              "menu: %s " UFO_STAMP " ufo=%d redirect=%d (" GUI_DIR "\\ at 0x4AA99F) rows=%d gui=%d gadgets=%d vis=%d vgaf=%u trigger=%d bytes "
               "(RENDER.GUI over DrawGameScreen 0x468CF0, open with " OPEN_FILE "; "
               "VISUALS.GUI over the dialog build 0x45E5E0, OnCommand chained at GUIMEMSTRUCT+8, front end=%d)",
-              armed ? "ARMED" : "NOT armed", wrote, redirected, s_nrows, len, glen, vlen, vglen,
+              armed ? "ARMED" : "NOT armed", wrote, redirected, s_nrows, len, s_ngad, vlen, vglen,
               s_drawTrigger, s_visArmed);
     b[sizeof b - 1] = 0;
     mlog(b);

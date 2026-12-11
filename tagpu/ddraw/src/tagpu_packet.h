@@ -1591,6 +1591,14 @@ typedef struct TAGPU_CMD {
    its INDEX by the matching `n_` and nothing else. */
 static __inline const TAGPU_PK_UNIT* tagpu_pk_units(const TAGPU_PACKET* p)
 { return p->n_units ? (const TAGPU_PK_UNIT*)(const void*)((const unsigned char*)p + p->off_units) : (const TAGPU_PK_UNIT*)0; }
+/* A UNIT IN ITS CARRIER'S HOLD, attached at point 0xFF (a script's `attach-unit
+   to -1`): drawn by nobody. DrawUnit 0x45AC20 leaves a carried unit to its
+   carrier's blit, and every walk of the carrier's cargo chain steps over this
+   bit (0x458A2B, 0x459423, 0x459657, 0x45AD43). The attach and detach 0x48AB70
+   writes the bit with the carrier +0x86 (0x48AC70..0x48ACA7, 0x48ACAF..0x48ACD2),
+   so it names a carried unit. */
+static __inline int tagpu_pk_held(const TAGPU_PK_UNIT* u)
+{ return (u->state & 0x20000u) != 0; }
 static __inline const TAGPU_PK_WRECK* tagpu_pk_wrecks(const TAGPU_PACKET* p)
 { return p->n_wrecks ? (const TAGPU_PK_WRECK*)(const void*)((const unsigned char*)p + p->off_wrecks) : (const TAGPU_PK_WRECK*)0; }
 static __inline const TAGPU_PK_ANCHOR* tagpu_pk_anchors(const TAGPU_PACKET* p)

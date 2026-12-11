@@ -1,0 +1,53 @@
+{
+  "format": "ta-scenario/1",
+  "description": "Every transport of Total Annihilation: Escalation, each standing beside what it carries: the six air transports on an island of Anteer Strait with Peewees (ARMATLAS Atlas, CORVALK Valkyrie, ARMMUAT Sky Crane, CORMUAT Emissary, ARMLIFT Hercules, CORLIFT Dragonfly) and the six surface ones in the water west of it with Skimmers (the hovercraft ARMTHOVR Bear and CORTHOVR Turtle, the ships ARMTSHIP Hulk and CORTSHIP Envoy, the submarine ARMTSUB Ark, the amphibious kbot CORKPAD Courier). Their fire state is the mod's load/unload toggle: on hold fire, which they start on, each loads what stands in the ring drawn around it; on return fire it unloads. Nothing in a hold is drawn. The instance needs the mod (tools/transport_regression.py, which plays this).",
+  "on_error": "abort",
+  "setup": {
+    "map": "Anteer Strait",
+    "res": "1920x1080",
+    "clear_existing": true,
+    "switches": {"shootall": false, "noshake": true},
+    "players": [
+      {"slot": 0, "controller": "human", "side": "arm",  "color": 0, "metal": 100000, "energy": 100000},
+      {"slot": 1, "controller": "ai",    "side": "core", "color": 1, "metal": 1000,   "energy": 1000}
+    ]
+  },
+  "units": [
+    {"id": "atlas", "type": "ARMATLAS", "owner": 0, "pos": [2190, 7150], "facing": 0, "fire": "hold"},
+    {"id": "atlas_c1", "type": "ARMPW", "owner": 0, "pos": [2135, 7150], "facing": 0, "fire": "hold"},
+    {"id": "valkyrie", "type": "CORVALK", "owner": 0, "pos": [2270, 7560], "facing": 0, "fire": "hold"},
+    {"id": "valkyrie_c1", "type": "ARMPW", "owner": 0, "pos": [2215, 7560], "facing": 0, "fire": "hold"},
+    {"id": "crane", "type": "ARMMUAT", "owner": 0, "pos": [1520, 7300], "facing": 0, "fire": "hold"},
+    {"id": "crane_c1", "type": "ARMPW", "owner": 0, "pos": [1445, 7300], "facing": 0, "fire": "hold"},
+    {"id": "crane_c2", "type": "ARMPW", "owner": 0, "pos": [1595, 7300], "facing": 0, "fire": "hold"},
+    {"id": "emissary", "type": "CORMUAT", "owner": 0, "pos": [2020, 7660], "facing": 0, "fire": "hold"},
+    {"id": "emissary_c1", "type": "ARMPW", "owner": 0, "pos": [1945, 7660], "facing": 0, "fire": "hold"},
+    {"id": "emissary_c2", "type": "ARMPW", "owner": 0, "pos": [2095, 7660], "facing": 0, "fire": "hold"},
+    {"id": "hercules", "type": "ARMLIFT", "owner": 0, "pos": [1640, 7600], "facing": 0, "fire": "hold"},
+    {"id": "hercules_c1", "type": "ARMPW", "owner": 0, "pos": [1530, 7600], "facing": 0, "fire": "hold"},
+    {"id": "hercules_c2", "type": "ARMPW", "owner": 0, "pos": [1750, 7600], "facing": 0, "fire": "hold"},
+    {"id": "dragonfly", "type": "CORLIFT", "owner": 0, "pos": [1990, 7330], "facing": 0, "fire": "hold"},
+    {"id": "dragonfly_c1", "type": "ARMPW", "owner": 0, "pos": [1880, 7330], "facing": 0, "fire": "hold"},
+    {"id": "dragonfly_c2", "type": "ARMPW", "owner": 0, "pos": [2100, 7330], "facing": 0, "fire": "hold"},
+    {"id": "bear", "type": "ARMTHOVR", "owner": 0, "pos": [870, 7060], "facing": 0, "fire": "hold"},
+    {"id": "bear_c1", "type": "ARMSH", "owner": 0, "pos": [870, 6960], "facing": 0, "fire": "hold"},
+    {"id": "bear_c2", "type": "ARMSH", "owner": 0, "pos": [870, 7160], "facing": 0, "fire": "hold"},
+    {"id": "turtle", "type": "CORTHOVR", "owner": 0, "pos": [1180, 7060], "facing": 0, "fire": "hold"},
+    {"id": "turtle_c1", "type": "ARMSH", "owner": 0, "pos": [1180, 6960], "facing": 0, "fire": "hold"},
+    {"id": "turtle_c2", "type": "ARMSH", "owner": 0, "pos": [1180, 7160], "facing": 0, "fire": "hold"},
+    {"id": "hulk", "type": "ARMTSHIP", "owner": 0, "pos": [870, 7390], "facing": 0, "fire": "hold"},
+    {"id": "hulk_c1", "type": "ARMSH", "owner": 0, "pos": [870, 7290], "facing": 0, "fire": "hold"},
+    {"id": "hulk_c2", "type": "ARMSH", "owner": 0, "pos": [870, 7490], "facing": 0, "fire": "hold"},
+    {"id": "envoy", "type": "CORTSHIP", "owner": 0, "pos": [1180, 7390], "facing": 0, "fire": "hold"},
+    {"id": "envoy_c1", "type": "ARMSH", "owner": 0, "pos": [1180, 7290], "facing": 0, "fire": "hold"},
+    {"id": "envoy_c2", "type": "ARMSH", "owner": 0, "pos": [1180, 7490], "facing": 0, "fire": "hold"},
+    {"id": "ark", "type": "ARMTSUB", "owner": 0, "pos": [870, 7710], "facing": 0, "fire": "hold"},
+    {"id": "ark_c1", "type": "ARMSH", "owner": 0, "pos": [870, 7610], "facing": 0, "fire": "hold"},
+    {"id": "ark_c2", "type": "ARMSH", "owner": 0, "pos": [870, 7810], "facing": 0, "fire": "hold"},
+    {"id": "courier", "type": "CORKPAD", "owner": 0, "pos": [1180, 7710], "facing": 0, "fire": "hold"},
+    {"id": "courier_c1", "type": "ARMSH", "owner": 0, "pos": [1180, 7610], "facing": 0, "fire": "hold"},
+    {"id": "courier_c2", "type": "ARMSH", "owner": 0, "pos": [1180, 7810], "facing": 0, "fire": "hold"},
+    {"id": "foe", "type": "ARMSOLAR", "owner": 1, "pos": [3500, 900]}
+  ],
+  "camera": { "at": [1600, 7411] }
+}

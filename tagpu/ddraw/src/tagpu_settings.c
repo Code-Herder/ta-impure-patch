@@ -124,7 +124,7 @@ static const Opt O_MARKLIFE[] = { {"60", 60}, {"erased", 0} };
    (`tagpu_settings_monitors`), the resolution as `native` or `WxH`. */
 static const Key s_key[TS_NKEYS] = {
     { "style",     O_STYLE,   N(O_STYLE),   TS_STYLE_PP },
-    { "assets",    O_BOOL,    N(O_BOOL),    1 },
+    { "assets",    O_BOOL,    N(O_BOOL),    0 },
     { "light",     O_BOOL,    N(O_BOOL),    1 },
     { "shadows",   O_SHADOWS, N(O_SHADOWS), 2 },
     { "shadowres", O_RES,     N(O_RES),     2048 },
@@ -259,7 +259,7 @@ static const char* spelling(TagpuSetting k, int v)
 int tagpu_settings_preset(TagpuSetting key)
 {
     switch (key) {
-    case TS_ASSETS:    return 1;
+    case TS_ASSETS:    return 0;           /* the game's own dithered art */
     case TS_LIGHT:     return 1;
     case TS_SHADOWRES: return 2048;
     default:           return s_key[key].def;

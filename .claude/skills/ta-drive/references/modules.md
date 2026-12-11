@@ -1266,9 +1266,14 @@ block that reads to its last complete block.
 
 ## Resource snapping and Quick Build
 
-The Impure options screen exposes `RESOURCE` (manual radius) and `QUICKBUILD` independently;
-`PROFILE` shows the detected rules or a rejected-edit error. `arm menu.open` opens the gear
-screen; `arm menu.open=off` closes it. This screen has no OK button. Effective controls are
+`arm menu.open` opens the Impure options screen; `arm menu.open=off` closes it, as does
+`ui click MENUDONE`. Its rows are on four tabs, `TABGRAPHICS`, `TABCONTROLS`, `TABMAP` and
+`TABRANGES`: `ui click` the row's tab first, or the row answers `inactive` (a snapshot lists every
+tab's rows with their stages either way). The tab stays as last left. `TABRESTORE` restores the
+shown tab's defaults.
+
+`RESOURCE` (manual radius) and `QUICKBUILD`, on `TABCONTROLS`, are independent; `PROFILE` shows the
+detected rules or a rejected-edit error. Effective controls are
 locked when the profile forbids them or the resource hooks are unavailable.
 
 Before a contextual Quick Build test, leave manual placement with Stop and wait for cursor

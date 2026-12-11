@@ -1,0 +1,29 @@
+{
+  "format": "ta-scenario/1",
+  "description": "The largest models of Total Annihilation: Escalation, the ones a bound on a model's size leaves out first: nine that bake to more than 49152 vertices (CORMS bakes to 87568, the most of any unit of the compatibility suite's mods) and ARMZIG, with the most faces in one piece (704). Every one is drawn. The instance needs the mod (tools/transport_regression.py, which plays this).",
+  "on_error": "abort",
+  "setup": {
+    "map": "Anteer Strait",
+    "res": "1920x1080",
+    "clear_existing": true,
+    "switches": {"shootall": false, "noshake": true},
+    "players": [
+      {"slot": 0, "controller": "human", "side": "arm",  "color": 0, "metal": 100000, "energy": 100000},
+      {"slot": 1, "controller": "ai",    "side": "core", "color": 1, "metal": 1000,   "energy": 1000}
+    ]
+  },
+  "units": [
+    {"id": "corms", "type": "CORMS", "owner": 0, "pos": [1560, 7330], "facing": 0, "fire": "hold"},
+    {"id": "cormkl", "type": "CORMKL", "owner": 0, "pos": [1900, 7300], "facing": 0, "fire": "hold"},
+    {"id": "armwalk", "type": "ARMWALK", "owner": 0, "pos": [1560, 7650], "facing": 0, "fire": "hold"},
+    {"id": "armzig", "type": "ARMZIG", "owner": 0, "pos": [1900, 7650], "facing": 0, "fire": "hold"},
+    {"id": "corlflag", "type": "CORLFLAG", "owner": 0, "pos": [900, 7080], "facing": 0, "fire": "hold"},
+    {"id": "corfflag", "type": "CORFFLAG", "owner": 0, "pos": [1180, 7080], "facing": 0, "fire": "hold"},
+    {"id": "coruscar", "type": "CORUSCAR", "owner": 0, "pos": [900, 7400], "facing": 0, "fire": "hold"},
+    {"id": "armlflag", "type": "ARMLFLAG", "owner": 0, "pos": [1180, 7400], "facing": 0, "fire": "hold"},
+    {"id": "corhflag", "type": "CORHFLAG", "owner": 0, "pos": [1000, 7720], "facing": 0, "fire": "hold"},
+    {"id": "gokt3suprpod", "type": "GOKT3SUPRPOD", "owner": 0, "pos": [2200, 7500], "facing": 0, "fire": "hold"},
+    {"id": "foe", "type": "ARMSOLAR", "owner": 1, "pos": [3500, 900]}
+  ],
+  "camera": { "at": [1600, 7411] }
+}

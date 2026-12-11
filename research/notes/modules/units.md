@@ -87,7 +87,7 @@ game none of them ever does:
 |---|---|---|
 | `rest=` | the frame's pose arena was full | that unit drawn **at rest** for the frame — right geometry, material, position, fog, shadow and depth, only its animation frozen. The block it takes is one shared static set of identities, so the degradation allocates nothing and cannot itself fail |
 | `unpl=` | a piece's node did not read, or its parent link never resolved | that **piece** at rest inside a unit that is otherwise posed — `hires_pose`'s answer for the same condition |
-| `nobake=` | the type would not bake: over `TAGPU_PBMAXPIECE` (256) pieces or past `PB_MAXVERT` (49152) vertices | **nothing drawn for that unit.** The one honest drop, and it is counted whether or not `posebake.on` is armed — without a count an undrawable model is a unit missing from the screen with nothing in the log. Stock's worst model is 36 pieces and 574 vertices |
+| `nobake=` | the type would not bake: over `TAGPU_PBMAXPIECE` (256) pieces or past `PB_MAXVERT` (262144) vertices | **nothing drawn for that unit.** The one honest drop, and it is counted whether or not `posebake.on` is armed — without a count an undrawable model is a unit missing from the screen with nothing in the log. Stock's worst model is 36 pieces and 574 vertices |
 
 `q=` is the fourth and is not a degradation: it prints the units the gather **queued** against the
 units the pass **drew**, only when they disagree, because since step 8 a queued unit the draw
@@ -242,6 +242,21 @@ radar dot instead ([strategic icons](icons.html), *Radar dots*), and the radar p
 drawn. A unit that is drawn and stands below the sea is still clipped at the waterline on the
 depth-plane path: a foreign one with no sonar contact erased under it, the player's own or a sonar
 contact tinted.
+
+**A unit in a transport's hold has no picture** (`tagpu_pk_held`, `tagpu_packet.h`): `+0x110` bit
+17, which the attach `0x48AB70` sets for a unit attached at point `0xFF`
+([units](../engine/units.html), *attach and detach*). The gather leaves it out — no model, no
+shadow, no selection rect —, `tagpu_icon_frame` gives it no icon, and the pick (`icon_hides`,
+`tagpu_zoom.c`) answers as for a unit that is none. Its health bar and its radar dot stay, as the
+engine's do. It is not selected either: the engine deselects what is loaded and no way of
+selecting takes it ([units](../engine/units.html), *attach and detach*), an air pad's cargo
+apart, and a held unit's rect is left out there too, by the owner's decision. A unit attached to a *piece* — on a factory's pad, or hung under a
+stock Atlas — is drawn (§2.87).
+
+`tools/transport_regression.py <instance>` is the test, on `scenarios/transport-escalation.json`:
+Total Annihilation: Escalation's twelve transports, whose fire-order button is a load/unload
+toggle, loaded and unloaded, each against the engine's renderer at the same tick; and
+`scenarios/escalation-large-models.json`, whose ten models must all be drawn.
 
 The own-unit tests above key on the packet's `watched` (`main+0x2A42`); the draw-list test keys on
 the viewed player `main+0x2A43`, as the cull does.

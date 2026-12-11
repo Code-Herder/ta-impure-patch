@@ -350,7 +350,10 @@ bring-up and a swapchain rebuild add nothing to them.
   `classicpp: light sun=… unitsun=… amb=… level=…/…`, `classicpp: shadows=2(hard) shadowsun=…`;
   `tacli log <i> -g 'classicpp:' | tail -3` says what the frame is lit by. Allow ~1.5 s after
   arming before a shot.
-- `assets=` is the restored atlases and is what arms the restorer — there is no second lever;
+- `assets=` is the restored atlases and is what arms the restorer — there is no second lever. **The
+  player's default is 0**: a `--defaults` launch draws the game's own dithered art until
+  `classicpp.cfg=assets=1`, or the *Undithered assets* row; without the store a bare
+  `classicpp.on` is `assets=1`;
   `light=` the lambert; `shadows=` 0 none, 2 Classic's own hard silhouette and structure slant
   (**the default**), 1 the soft map-anchored depth map, which has no producer on this lane and
   draws nothing, so the render-options row offers only `Off|Hard` and `shadowres=`/`penumbra=`/
