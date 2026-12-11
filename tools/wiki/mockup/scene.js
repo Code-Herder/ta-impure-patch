@@ -103,7 +103,7 @@ const WikiScene = (() => {
   /* THE STAGE'S 3D FEATURES (a wreck, a heap) still standing: the pack's list (gfx.py features3d) less the anchors the
      view says were reclaimed. The engine's map spawn (SpawnFeatureOnMap 0x423C50, no position or turn given) puts the
      wreck record at the footprint's centre, 0x423E3D..0x423E68, unturned, 0x423EAC, and the native pass draws it owner
-     0, unlit, with no shadow of its own, in the features' depth band 3 + 4 row (tagpu_native.c, the husk gather). */
+     0 and as a structure, lit and with the slant shadow, in the features' depth band 3 + 4 row (tagpu_native.c, the husk gather). */
   function wrecks(v, pack) {
     const gone = new Set((v.gone || []).map(([x, z]) => `${x},${z}`)), out = [];
     const mh = pack.cells ? pack.cells[1] : 1, rows = +v.map.h || 0, D = pack.depth || { tall0: 3, rowStep: 4 };
@@ -115,7 +115,7 @@ const WikiScene = (() => {
       const x = F((2 * f.cell[0] + f.footprint[0]) * 8), z = F((2 * f.cell[1] + f.footprint[1]) * 8);
       const row = Math.min(mh - 1, Math.max(0, z >> 4));
       out.push({ type: f.key, key: `${f.key}.0`, owner: 0, pos: [x, z], yaw: [1, 0], enc: D.tall0 + row * D.rowStep,
-                 shadow: false, slant: false, alpha: 1, ghost: false, feature: true, nano: null, slot: -1 });
+                 shadow: true, slant: true, alpha: 1, ghost: false, feature: true, nano: null, slot: -1 });
     }
     return out;
   }

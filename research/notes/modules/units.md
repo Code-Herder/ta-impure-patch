@@ -458,6 +458,16 @@ same two 20-s windows a zoom as *The nanoframe wire* above:
 What is left of `sweep` is DrawUnit's repose and the sort: the engine transforms every posed piece
 of every unit in view into the pose cache, which the simulation's SweetSpot and EXPLODE read.
 
+**A 3D wreck is drawn as the engine's scratch unit has it**
+([render](../engine/render.html), *The 3D wreck draw*): a structure with model index 0 and the sonar bit. The packet
+takes its turn from the wreck record (`rec+0x20`), because only the engine's own draw copies it into
+the Object3do; it is lit, it casts the slant shadow at the ground's height under it unless it stands
+below the sea, and what of it is under water is tinted. Its team faces take logo frame 0, where the engine's scratch
+(owner 0) takes player 0's colour; they differ when player 0 plays another colour. Compared with GDI on
+flat land and on a flat sea floor over every wreck of stock and Escalation
+([the render check](../compat/render-check.html), 2026-12-11); not on a slope, and the cost of the
+added shadow draws is not measured.
+
 ### Vertex streams: bounded on the way up, and held only until sent (`tagpu_vk_unit.c`, `tagpu_posebake.c`, `tagpu_vk_stage.c`)
 
 The process is 32-bit and not large-address aware. A ten-seat battle with the whole map in view
@@ -776,7 +786,8 @@ carries.
   panel — one of them is rows 0, 0, 1: a black half-panel the engine does not draw. Every vertex
   stage that feeds `tagpu_native::FS` writes `vShQ`.
 - **Who is lit** (`TAGPU_PDUNIT.lit`, `tagpu_native.c`): the structure bit **and** the option word's
-  Shading bit (`pk->gfx_opt & 0x20`) — the engine's two tests. A mobile unit, a wreck and an effect
+  Shading bit (`pk->gfx_opt & 0x20`) — the engine's two tests. A 3D wreck is lit as a structure is: the
+  engine draws it through a scratch unit with the structure bit set. A mobile unit and an effect
   are not lit. A build ghost is lit as the finished building would be **[INFERRED]**: the engine
   draws no model at the placement cursor to compare with.
 - `shDir`, `tagpu_r3d_shade_dir` and the old `neutral + dir · round(12 · N·SH_L)` quantiser are gone,

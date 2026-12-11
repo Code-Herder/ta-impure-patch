@@ -993,8 +993,8 @@ def write_sounds(eng, out_root, types):
 
 
 def resolve_feature_model(eng, obj, report):
-    """resolve_unit's tuple for a 3D feature's model `obj` (its section's `object=`): no script, no FBI; a feature casts
-    no shadow of its own and is shaded on the neutral row (tagpu_native.c, the husk gather: owner 0, lit 0, shadow 0)."""
+    """resolve_unit's tuple for a 3D feature's model `obj` (its section's `object=`): no script, no FBI; the engine
+    draws one as a structure, lit and with the slant shadow (tagpu_native.c, the husk gather)."""
     mhit = eng.open(eng.dirs["objects3d"], obj, "3DO")
     if mhit is None:
         raise Miss(f"{obj}: no {eng.dirs['objects3d']}\\{obj}.3DO")
@@ -1002,7 +1002,7 @@ def resolve_feature_model(eng, obj, report):
         root = ta3do.parse_3do(mhit[0])
     except (struct.error, ValueError, IndexError, RecursionError) as e:
         raise Miss(f"{obj}: {mhit[1]} does not parse: {e}")
-    facts = {"shadow": False, "slant": False, "mobile": False, "digsil": False, "feature": True}
+    facts = {"shadow": True, "slant": True, "mobile": False, "digsil": False, "feature": True}
     report.append({"element": "feature model", "name": obj, "model": mhit[1], "modelFrom": mhit[2], "facts": facts})
     return obj.lower(), root, set(), set(), facts
 

@@ -8,7 +8,8 @@ accepted behaviour today. It runs all setups at once on Wine, with a 200-against
 wherever the menu comes up and a two-player network game wherever Impure runs, and one at a time
 on the Windows test box. Every run is also read for **any of TADR's code having run**: the goal
 of a player's setup is Impure running with none of it. **Nothing may be
-UNEXPECTED before a release.** The `ta-compat-check` skill has the whole loop and its traps.
+UNEXPECTED before a release.** The `ta-compat-check` skill has the whole loop and its traps. What the units look like
+is [the render check](render-check.html)'s.
 
 ## Running it
 
