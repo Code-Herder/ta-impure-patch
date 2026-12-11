@@ -450,7 +450,9 @@ piece gets is the unit draw `0x458810`'s choice:
 - **A composite**, which every unit has from its first draw on — `Object3do+4` is 0 then
   (`0x458870..0x458875`) and the builder runs (`0x4588FE..0x45890C`), mobile units included. The
   builder `0x4586A0` bakes the cached pieces with mode 1 (`0x4588FE`, `0x459367`, `0x4595F5`; its
-  piece filter at `0x459963` takes a piece whose bit 1 equals the mode), so they hold frame 0. Then
+  piece filter at `0x459963` takes a piece whose bit 1 equals the mode, and one whose bit 1 differs
+  only while the unit's build fraction `+0x104` is not 0.0, `0x459971..0x459985`: an unfinished
+  unit's composite bakes its dont-cache pieces too), so they hold frame 0. Then
   the blit `0x459200` draws the visible dont-cache pieces (bit 0 set, bit 1 clear) live: with a
   depth plane through `0x459830` with mode **0** (`0x45962F..0x459641`), skipped for a structure
   whose build fraction is not 0.0 (`0x45960D..0x45962D`); without one through `0x4584D0` with
@@ -2463,6 +2465,7 @@ chain and merges each member's composite *into the parent's scratch*, per pixel:
 | `0x45968B..0x4596D3` | the position delta: `cargo+0x6A/+0x6E/+0x72` minus the parent's same three dwords, each taken as its **high word** (the whole-world-unit part) |
 | `0x4596D8` | `call 0x4B90A0` |
 | `0x4596DD` | `mov esi,[esi+0x8E]` — next in chain; `jne 0x459657` loops |
+| `0x4596EB..0x459771` | after the walk, on the merged scratch and by the **parent's** def: the waterline when the sea byte `main+0x1427F` is above the parent's altitude, its threshold `(sea − alt) + base` with the parent's base (`0x45971C..0x459722`: `0x32`, `0x7D` for a digger), erased by `0x4BA1B0` for an enemy without the sonar bit (`+0x110` bit 9, the owner `+0xFF` against `main+0x2A43`) and tinted by `0x4B96E0` otherwise; then the digger clip `0x4BA1B0(scratch, 0x7D)` (`0x45976E`) for a digger parent. So the cargo is clipped with its parent and casts no shadow of its own (the parent's was blitted at `0x4595E9`, before the walk) [DISASSEMBLED 2026-12-10] |
 
 **`0x4B90A0(srcFrame, dstFrame, sx, sy, dbias)`, `ret 0x14`** — a depth-tested 8bpp paint of one
 `GAFFrame` into another ([composite-buffer](../composite-buffer.html) has the header layout). The
