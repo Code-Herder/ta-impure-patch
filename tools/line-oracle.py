@@ -21,7 +21,7 @@ pixel is lit in one and not the other. At w = 1 the model is DrawLine's own
 line on the game-pixel grid.
 
 THE NANOFRAME WIRE (`posedraw`) IS NOT DRAWLINE. 0x4C0820 outlines a face with
-one pixel a row per edge, at the ceiling of the edge's x, its top row drawn
+one pixel a row per edge, where the engine's 16.16 walk crosses the row, its top row drawn
 and its bottom row not, none for a horizontal edge (research/notes/
 build-state.md §3), and the pass draws that rule (tagpu_glsl.h `taOnRows`), so
 for that pass `rows` is the model: a transcription of `taOnRows`, thickened as
@@ -106,8 +106,9 @@ def rows(ax, ay, bx, by, w):
         return
     for gy in range(ay - lo, by - lo):
         j = max(gy - ay, 0)
-        q = (abs(dx) * j + (dy - 1 if dx >= 0 else 0)) // dy
-        x0 = ax + (q if dx >= 0 else -q)
+        sa = (abs(dx) << 16) // dy
+        st = sa if dx >= 0 else -sa
+        x0 = ax + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16)
         for k in range(w):
             yield x0 - lo + k, gy
 

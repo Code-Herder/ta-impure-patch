@@ -879,10 +879,9 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
             if (fc < 0) {
                 skip = 1;
                 c->nskip += n;
-                /* counted in the body range only: the same face comes back
-                   once per fan triangle and once per wire edge, and an anomaly
-                   is a fact about the FACE */
-                if (range == TAGPU_PB_BODY && slot[0] == 0 && slot[1] == 1) c->anom++;
+                /* counted once a face: it comes back once per fan triangle,
+                   and an anomaly is a fact about the FACE */
+                if (slot[0] == 0 && slot[1] == 1) c->anom++;
             }
             else        colv = (float)fc / 255.0f;
         }

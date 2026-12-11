@@ -954,8 +954,9 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
     //
     // A NANOFRAME STRUCTURE'S SLANT goes round its whole model (tagpu_vk_unit.c
     // `build_nano_pipelines`): the body range drawn as uPass 3 -- every face it
-    // paints, its key texels out, no build recolour -- sets stencil bit 2 with
-    // the depth test off, the mark passes only where that bit is clear, and the
+    // paints, its key texels out, no build recolour -- on the shadow's ground
+    // line (the slant's own dy, without its 5) sets stencil bit 2 with the
+    // depth test off, the mark passes only where that bit is clear, and the
     // body clears it again. The engine punches the full composite out of the
     // slant (0x4B9D70), so the ground under the model stays bare.
     silhouettes(ranges, want) {
@@ -964,7 +965,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
       gl.uniform1i(U.uPass, 1);
       const body = (r, op, ref) => {
         gl.uniform1i(U.uPass, 3);
-        gl.uniform2f(U.uOffset, 0, 0);
+        gl.uniform2f(U.uOffset, 0, r.dy);
         gl.disable(gl.DEPTH_TEST);
         gl.stencilMask(0x02);
         gl.stencilFunc(gl.ALWAYS, ref, 0xFF);

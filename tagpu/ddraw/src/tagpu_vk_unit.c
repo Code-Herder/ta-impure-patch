@@ -199,7 +199,7 @@
      fragment  the body's, the hard shadow's, the wire's and the whole model's
                (uPass), and an effects model's, which receives no shadow
                (uShadowOn 0) */
-enum { VP_BODY = 0, VP_SHADOW, VP_CAST, VP_MASK, VP_N };
+enum { VP_BODY = 0, VP_SHADOW, VP_CAST, VP_MASK, VP_HOLE, VP_N };
 enum { FP_BODY = 0, FP_SHADOW, FP_WIRE, FP_FX, FP_MASK, FP_N };
 
 /* the two vertex bindings, which are the bake's two streams */
@@ -1635,23 +1635,36 @@ done:
    whole model in the STENCIL instead, per unit, and return every bit they set
    to 0 before the next unit's draws, as the hard shadow's pair does:
 
-     bit 0x02  the hole. The whole model (uPass MASK: every face it paints,
-               its key texels out) sets it, depth untested; the slant's mark
-               passes only where it is clear; the model clears it again.
-     bit 0x04  the wire. The wire is marked with its depth WRITTEN -- the
-               value every wire pixel already left there -- the whole model is
-               drawn against that depth and clears the bit where it stands
-               nearer, and the wire is drawn where the bit survives, taking it
-               down as it goes.
+     bit 0x02  the hole. The whole model (the fragment stage's MASK: every
+               face it paints, its key texels out; the vertex stage's HOLE:
+               stood on the shadow's ground line, where the punch lays it)
+               sets it, depth untested; the slant's mark passes only where it
+               is clear; the model clears it again.
+     bit 0x04  the wire. The wire is marked with its depth WRITTEN, the whole
+               model (MASK) is drawn against that depth and clears the bit
+               where it stands nearer, and the wire is drawn where the bit
+               survives, taking it down as it goes.
+
+   WHAT THE MARK LEAVES: the depth of every wire pixel it wrote, the hidden
+   ones too. A hidden back edge of an erased model therefore stays in the
+   depth buffer at its own key + 0.15, and a later draw of the same depth band
+   behind it -- another nanoframe's wire, a ghost, an effects model -- loses
+   that pixel where the engine, whose erased pixels are transparent, shows
+   it. Restoring it needs the depth from before the mark, which the shared
+   buffer does not keep.
 
    THE WHOLE MODEL IS PUSHED BACK BY ITS OWN SLOPE before it may hide an edge
    (`depthBiasSlopeFactor`, set per frame in `record_stage`). The engine's
    wire and its depth plane come out of the same edge walks, so a face ties
    with its own edges exactly; ours are sampled apart -- a wire pixel's depth
    is its segment's, a face's is at the pixel centre -- and the centre of a
-   kept pixel lies at most floor(w/2) + 1.6 line-grid pixels from its segment
-   (tagpu_glsl.h, the row walk), over which a face's depth moves by at most
-   sqrt(2) times its steeper slope. Pushed back by that much, a face cannot
+   kept pixel lies at most floor(w/2) + 2.3 line-grid pixels from the posed
+   edge at the same point of the segment: the row walk keeps a pixel whose
+   left edge is within one pixel right of the crossing, whose centre is then
+   (1.5 + |s|/2) / sqrt(1 + s^2) <= 1.59 from the segment for a slope s = dx/dy
+   (the most at s = 1/3; tagpu_glsl.h, the row walk), and each end is placed
+   on the grid within sqrt(1/2) of the posed one. Over that a face's depth
+   moves by at most sqrt(2) times its steeper slope. Pushed back by that much, a face cannot
    hide an edge it owns; one standing nearer by more still hides it.
 
    WHAT IS NOT REPRODUCED: the engine's heights are bytes, ours are not, so an
@@ -2560,6 +2573,8 @@ static void pass_blocks(unsigned char* ub, const TAGPU_PDHAND* h)
     memcpy(ub + vp_off(VP_SHADOW), b.f, VPASS_SZ);
     b.i[9] = TAGPU_GLSL_PASS_MASK;
     memcpy(ub + vp_off(VP_MASK), b.f, VPASS_SZ);
+    b.i[9] = TAGPU_GLSL_PASS_HOLE;
+    memcpy(ub + vp_off(VP_HOLE), b.f, VPASS_SZ);
 
     /* THE CAST: the light's matrix, uDepthPass 1, the body's range, and the
        projection pinned at something finite because the vertex shader still
@@ -4209,7 +4224,7 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
                 offs[0] = 0;      offs[1] = 0;
                 vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
                 if (hole) {
-                    dyn[0] = (uint32_t)vp_off(VP_MASK); dyn[1] = q->uoff;
+                    dyn[0] = (uint32_t)vp_off(VP_HOLE); dyn[1] = q->uoff;
                     dyn[2] = (uint32_t)fp_off(FP_MASK); dyn[3] = q->uoff;
                     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
                                             0, 1, &s_slot[slot].dsMain, 4, dyn);
@@ -4226,7 +4241,7 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeShDraw);
                 vkCmdDraw(cb, q->shCount, 1, q->shFirst, 0);
                 if (hole) {
-                    dyn[0] = (uint32_t)vp_off(VP_MASK); dyn[1] = q->uoff;
+                    dyn[0] = (uint32_t)vp_off(VP_HOLE); dyn[1] = q->uoff;
                     dyn[2] = (uint32_t)fp_off(FP_MASK); dyn[3] = q->uoff;
                     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
                                             0, 1, &s_slot[slot].dsMain, 4, dyn);
@@ -4248,7 +4263,8 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
        unit's wire is marked, hidden by its own whole model and drawn before
        the next unit's (`build_nano_pipelines`), so one nanoframe's erased
        model hides nothing of another's wire, as one sprite's depth plane
-       hides nothing of another's.
+       hides nothing of another's; the depth its mark leaves at its own
+       hidden edges can (the same comment, WHAT THE MARK LEAVES).
 
        THE GRID IS WRITTEN HERE, into the wire's fragment block (`uGrid`,
        FPASS_GRID, tagpu_line.h `tagpu_line_grid`): the line grid the ends
@@ -4262,7 +4278,7 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         /* the whole model's slope bias, in THIS target's pixels: the bound is
            in line-grid pixels, and the target holds w of them across gw * ss */
         const float lgw = (float)(gw > 0 ? gw : 1) * (float)(s_ss > 0 ? s_ss : 1);
-        const float slope = 1.4143f * ((float)(s_ss / 2) + 1.6f) *
+        const float slope = 1.4143f * ((float)(s_ss / 2) + 2.3f) *
                             ((float)w > lgw ? (float)w / lgw : 1.0f);
         tagpu_line_grid(g, gw, (int)(s_gh + 0.5f), s_ss, (int)w, (int)h);
         memcpy(s_slot[slot].umap + fp_off(FP_WIRE) + FPASS_GRID, g, sizeof g);

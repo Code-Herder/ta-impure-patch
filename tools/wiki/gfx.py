@@ -728,8 +728,9 @@ def unit_meshes(eng, models, owners):
                             for c in (pts[0], pts[j], pts[j + 1]):
                                 out["slant"].extend(c)
                                 out["slantPiece"].append(k)
-                    if first:
-                        # the nanoframe's wire (0x458FA0): every face as a closed outline, whatever it paints, each
+                    if first and len(pts) <= 32:
+                        # the nanoframe's wire (0x458FA0): every face of up to 32 vertices (the game's bake refuses
+                        # a longer one, tagpu_posebake.c `pb_walk`) as a closed outline, whatever it paints, each
                         # edge three points -- its two ends and the first end moved along the face's unit vector
                         # area, which gfx.js poses with them for 0x4C0820's facing test (tagpu_posedraw.c WVS)
                         ar = [0.0, 0.0, 0.0]

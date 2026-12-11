@@ -574,7 +574,7 @@ commander or factory building it. Reported from play, reproduced on a scripted
   vertex (the 16.16 rounding, the body projection, the depth key plus 0.15), drops the edge
   when the posed area `n` gives `n · (0, 1, −1/2) <= 0` — the face wound against the screen,
   `0x4C0820`'s `right − left > 0` — and draws a band whose fragment stage keeps `0x4C0820`'s
-  pixels (`tagpu_glsl.h` `taOnRows`): one a row at the ceiling of the edge's x, the top row in
+  pixels (`tagpu_glsl.h` `taOnRows`): one a row where the engine's 16.16 walk crosses the row (its step truncated toward zero), the top row in
   and the bottom row out, none for a horizontal edge, each thickened to `ss`.
 - **The hidden lines** are the composite's height plane's work in the engine: it keeps the whole
   model's heights where the colour was erased. The unit pass gives each nanoframe the same, one
@@ -582,11 +582,17 @@ commander or factory building it. Reported from play, reproduced on a scripted
   with a depth write and marks the bit; its whole model, drawn as `uPass` 3 (every face it
   paints, the key texels out, no recolour, the wire's notch nearer, pushed back by its own
   slope so a face cannot hide its own edges), clears the bit where it stands nearer; the wire
-  is drawn where the bit survives, `LEQUAL` against the depth its mark left. The model writes
-  no depth, so nothing else is hidden by what the recolour erased. A device that cannot build
+  is drawn where the bit survives, `LEQUAL` against the depth its mark left (both stages
+  `invariant gl_Position`, so the two pipelines compute it alike). The model writes no depth;
+  the mark does, at the hidden edges too, so a later draw of the same depth band behind a
+  hidden back edge — another nanoframe's wire, a ghost — loses that pixel, where the engine,
+  whose erased pixels are transparent, shows it. Restoring it needs the depth from before the
+  mark, which the shared buffer does not keep. A device that cannot build
   these pipelines draws the wire unhidden (`s_hideOk`; the `unit: up` log line names both states).
 - **The slant of a nanoframe structure** is cut the same way, through stencil bit 2: the
-  whole model, as `uPass` 3 with the depth test off, marks its footprint before the slant's
+  whole model, as `uPass` 3 on the shadow's ground line (the vertex stage's HOLE: the punch lays
+  the composite on the slant's own frame, whose y is the ground's) with the depth test off, marks its
+  footprint before the slant's
   mark, which passes only outside it, and is drawn again to clear it — the engine's punch
   `0x4B9D70` of the full bake (below, and [render](engine/render.html)). Without the
   pipelines the slant is dropped (`s_holeOk`).
@@ -594,7 +600,12 @@ commander or factory building it. Reported from play, reproduced on a scripted
   2× bake's depth (§5); ours walks the line grid at `ss` and tests the continuous depth, so a
   wire pixel can sit half a game pixel from the engine's at `ss = 2`, and an edge within a
   height unit of the surface behind it can win or lose differently. MEASURED on the render
-  check (stock, build state): this fringe is most of what still differs from GDI.
+  check (stock, build state): this fringe is most of what still differs from GDI. The engine
+  lights a row only where the polygon's two chains part, so a pointed top vertex and a face
+  under a pixel wide draw nothing there; an edge drawn alone does not know the other chain and
+  lights them. The facing test is the engine's on the face as a whole; `wire_ref` computes it on
+  the x87 and `WVS` on the device, so a face nearly edge-on can be kept by one and dropped by the
+  other, and the line oracle then counts its pixels.
   `tools/line-oracle.py` models the rows for the `posedraw` list, not the hiding.
 - **GAP (the GL lane) — the wireframe was drawn at HALF the engine's intensity on the shipped
   default, and had been all along** [MEASURED 2026-09-11]. It is `GL_LINES` with

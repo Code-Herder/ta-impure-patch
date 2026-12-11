@@ -345,10 +345,10 @@ window.WikiGfx = (() => {
           gl.uniform4i(gl.getUniformLocation(cu.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
           /* EACH UNIT'S WIRE MARKED, HIDDEN BY ITS OWN WHOLE MODEL, THEN DRAWN, before the next unit's, through stencil
              bit 4 (tagpu_vk_unit.c `build_nano_pipelines`): the mark writes the wire's depth, the body range drawn as
-             uPass 3 -- pushed back by its own slope, (floor(SS / 2) + 1.6) * sqrt(2), so a face cannot hide its own
+             uPass 3 -- pushed back by its own slope, (floor(SS / 2) + 2.3) * sqrt(2), so a face cannot hide its own
              edges -- clears the bit where it stands nearer, and the wire is drawn where the bit survives, LEQUAL
              against the depth its mark left, taking the bit down. */
-          const slope = 1.4143 * (Math.floor(SS / 2) + 1.6);
+          const slope = 1.4143 * (Math.floor(SS / 2) + 2.3);
           gl.enable(gl.STENCIL_TEST);
           for (const [a, k, r] of wr) {
             gl.colorMask(false, false, false, false);

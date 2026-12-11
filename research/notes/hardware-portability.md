@@ -309,7 +309,7 @@ worktree. The fourth follows once they are on main.
   of decision 4 is not the engine's rule for the wire: on a steep edge the two agree, on a
   shallow one the engine lights one pixel a scanline where the walk lights a run. The wire now
   draws that rule: the same grid and ends, the fragment stage keeping one pixel a row at the
-  ceiling of the edge's x (`tagpu_glsl.h` `taOnRows`; [build-state](build-state.html) §7), the
+  crossing the engine's 16.16 walk gives (its truncated step included) (`tagpu_glsl.h` `taOnRows`; [build-state](build-state.html) §7), the
   owner's choice of 2026-12-11 — the GPU keeps the rule, an imperfect line start is accepted.
 - **The clip** [BUILT 2026-09-25]. Every other line kind passes DrawLine `0x4BE950`, which
   clips its ends with `0x4BEA20` against the viewport rect and then with `0x4CC650` against the

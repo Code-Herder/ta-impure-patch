@@ -301,6 +301,9 @@ typedef char pd_units_design[(TAGPU_PK_MAX_UNITS >= TAGPU_PK_DESIGN_SLOTS) ? 1 :
 #pragma GCC diagnostic ignored "-Wunused-variable"
 static const char* VS =
     "#version 330 core\n"
+    /* the hole's set and clear draws, and the hard shadow's mark and draw,
+       are two pipelines each that must cover the same samples */
+    "invariant gl_Position;\n"
     "layout(location=0) in vec3 aPos;\n"     /* rest position, model units    */
     "layout(location=1) in vec3 aNrm;\n"     /* rest normal of the VERTEX     */
     "layout(location=2) in float aPiece;\n"
@@ -376,9 +379,10 @@ static const char* VS =
        whose setSFXoccupy dont-caches them all to drop its shadow). The slant
        is 0x45A610's own filter; the silhouette 0x45A470 is cut from the
        composite, which the builder bakes from the cached pieces alone for a
-       finished unit (0x459963: bit 1 equal to the mode, 1; an unfinished
-       one's bakes them all, 0x459971..0x459985, which this rule does not
-       follow: a nanoframe casts no shadow here), and the dont-cache pieces are
+       finished unit (0x459963: bit 1 equal to the mode, 1), and an
+       unfinished one's from every visible piece (0x459971..0x459985), so a
+       nanoframe's silhouette casts from every drawn piece (`casts`); the
+       slant keeps its own filter whatever the unit. The dont-cache pieces are
        drawn live after the shadow is blitted (path A 0x4593D4..0x4593FF after
        0x459353, path B 0x45962F..0x459641 after 0x4595E9). It cannot ride the
        all-zero matrix the way body visibility does, because such a piece
@@ -391,12 +395,18 @@ static const char* VS =
        triangles again, blackened) and its SHIFT, 5 px right and onto the
        ground line -- the engine blits the shadow at `(sx + 0x85, groundY)`
        against the body's `sx + 0x80` (shadows-cloak.md 3), and uShOffY is
-       `groundY - ay`, 0 for anything standing on the ground. */
+       `groundY - ay`, 0 for anything standing on the ground. THE SLANT'S HOLE
+       (uPass HOLE) stands on the same line without the 5: the punch 0x4B9D70
+       lays the composite onto the slant's own frame by the two hot spots less
+       (5, 0) (0x4B9D7C..0x4B9DC4, called at 0x45A84E), and the slant frame is
+       blitted at groundY. */
     "  bool hard = uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_SHADOW) ";\n"
     "  int range = hard ? uSlant : 0;\n"
-    "  vec2 shift = hard ? vec2(5.0, uShOffY) : vec2(0.0);\n"
+    "  vec2 shift = hard ? vec2(5.0, uShOffY)\n"
+    "             : uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_HOLE) " ? vec2(0.0, uShOffY) : vec2(0.0);\n"
     "  float pvis = uPose[clamp(uVisBase + (pi >> 2), 0, pl)][pi & 3];\n"
-    "  if (aSkip > 0.5 || (hard && pvis < 2.5)) {\n"
+    "  float casts = range == 0 && uNanoOn != 0 ? 0.5 : 2.5;\n"
+    "  if (aSkip > 0.5 || (hard && pvis < casts)) {\n"
     "    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
     "    vUV = vec2(0.0); vFC = vec2(0.0); vShade = 0.0; vShQ = vec4(0.0); vWorld = vec2(0.0);\n"
     "    vEnc = 0.0; vVY = 0.0; vNrm = vec3(0.0, 1.0, 0.0); vShW = vec3(0.0);\n"
@@ -585,7 +595,7 @@ static const char* FXVS =
    same reason. One INSTANCE an edge, six vertices a band over it (tagpu_glsl.h
    `taBand`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
    between the two line-grid ends (`vLineOn` 1, tagpu_glsl.h `taOnRows`): one a
-   row, at the ceiling of the edge's x, the top row drawn and the bottom row
+   row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the bottom row
    not, none for a horizontal edge -- on the world target's own pixels,
    thickened to `ss` of them.
 
@@ -637,6 +647,9 @@ static const char* FXVS =
    segment's depth where the fragment projects onto it. */
 static const char* WVS =
     "#version 330 core\n"
+    /* the wire's mark and its draw are two pipelines, and the draw passes
+       LEQUAL against the depth the mark left: equal by construction */
+    "invariant gl_Position;\n"
     "layout(location=0) in vec3 aPosA;\n"
     "layout(location=1) in float aPieceA;\n"
     "layout(location=2) in vec3 aPosB;\n"

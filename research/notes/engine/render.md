@@ -2401,8 +2401,10 @@ different words; the G13k review corrected it). The model-0 skip therefore compa
 altitude with sea level, which is what the native pass's `fz` gate does.
 
 **The body punch-out `0x4B9D70(body, scratch, 5, 0)` inside `0x45A790`** writes the scratch's key at every
-non-key pixel of the composite (`0x4B9E2E..0x4B9E38`); with `dx = 5` against the `+0x85` / `+0x80` blit
-offsets the hole lands exactly under the body. A finished body covers its own hole, so only a nanoframe
+non-key pixel of the composite (`0x4B9E2E..0x4B9E38`), laying the composite onto the slant's frame by
+the two hot spots less `(dx, dy) = (5, 0)` (`0x4B9D7C..0x4B9DC4`). The slant is blitted at `(sx + 0x85,
+groundY)`, so the hole lands at the body's x on the shadow's ground line: under the body for a unit on
+the ground, `groundY − bodyY` below it for a floating one. A finished body covers its own hole, so only a nanoframe
 shows it, and the unit pass reproduces it only there (below). `0x459200` itself was not disassembled past
 `0x459900`.
 
@@ -2425,8 +2427,6 @@ structure bit (`0x459522`). Nothing on either branch reads `+0x104`.
   only when `+0x14` is nulled (`0x458884`, `0x458905`), which the 0x2000 pulse does not do for a
   composite that already has a depth plane ([build-state](../build-state.html) §1).
 
-An earlier reading here (2026-09-03) took the solar's own 25 % frame as the bare-terrain reference,
-which makes the 25 % row 1.00 by definition; its "lobe" was the completed body inside the footprint.
 MEASURED on the render check (`tools/rendercheck/`, stock, the build state at 25/50/75 %): with the
 shadow drawn this way 190 of the 268 subjects that differed from GDI before match it.
 

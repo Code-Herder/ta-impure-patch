@@ -135,12 +135,13 @@
     "  ivec2 uWireKi;\n" \
     "  vec2 uWireKf;\n" \
     "};\n"
-/* the draw kinds `uPass` names, in both stages: the vertex stage reads only
-   whether it is the hard shadow */
+/* the draw kinds `uPass` names. The fragment stage takes the slant's hole as
+   MASK; only the vertex stage tells the two apart, by where it stands */
 #define TAGPU_GLSL_PASS_BODY   0    /* a body, a ghost, an effects model, the cast */
 #define TAGPU_GLSL_PASS_SHADOW 1    /* the Classic hard shadow                     */
 #define TAGPU_GLSL_PASS_WIRE   2    /* the nanoframe wire                          */
 #define TAGPU_GLSL_PASS_MASK   3    /* a nanoframe's whole model, stencil only     */
+#define TAGPU_GLSL_PASS_HOLE   4    /* the same, on the shadow's ground line       */
 /* THE NOTCH a nanoframe's wire is drawn nearer than the surface it traces
    (tagpu_posedraw.c WVS), in md units, and the same notch the MASK draw puts
    the whole model at, so that the two compare as the engine's heights do */
@@ -450,23 +451,30 @@
    For each row an edge spans it lights ONE pixel, where the edge crosses the
    row, and it spans [top, bottom): the top end's row is lit, the bottom end's
    is not, and an edge with no rows -- a horizontal one -- lights nothing.
-   The crossing is x_top + ceil(j * dx / dy) on the j-th row below the top end,
-   the walk's own rounding: its x starts at (x << 16) + 0xFFFF and steps by
-   (dx << 16) / dy (engine/build-state.md has the loop). Thickened to
+   The crossing on the j-th row below the top end is the walk's own: its x
+   starts at (x << 16) + 0xFFFF and steps by (dx << 16) / dy TRUNCATED toward
+   zero by idiv (0x4C08FB, 0x4C09C9; engine/build-state.md has the loop), so a
+   leftward edge drifts right of the exact crossing as it descends. Thickened to
    w = ss as tagpu_line.h thickens a line, across x and by whole blocks at the
    top end, so at ss = 1 it is the engine's walk on the ends it is given. The
    ends are not the engine's integer vertices (tagpu_line.h places the posed
    fractional ones), so where an edge's first pixel falls can differ from the
-   engine's by one. Bounded as taOnLine is: j < dy and |dx| are each at most
-   2 * TAGPU_LINE_MAXC, so the product stays under 2^31. */
+   engine's by one. The step is split into whole pixels and a 16-bit
+   fraction so no product passes 2^31: |dx| and dy are each at most
+   2 * TAGPU_LINE_MAXC = 32766, so |dx| << 16 and j * fraction + 0xFFFF both
+   stay under it. The engine's own walk does not see the apex rule: it lights
+   a row only where the polygon's two chains part (right - left > 0), so a
+   pointed top vertex and a face under a pixel wide draw nothing there, and an
+   edge drawn alone cannot know the other chain -- those pixels are lit. */
 #define TAGPU_GLSL_ROWS_FN \
     "bool taOnRows(ivec2 g, ivec2 a, ivec2 b, int w) {\n" \
     "  if (a.y > b.y) { ivec2 s0 = a; a = b; b = s0; }\n" \
     "  int dy = b.y - a.y, dx = b.x - a.x, lo = w / 2;\n" \
     "  if (dy == 0 || g.y < a.y - lo || g.y > b.y - lo - 1) return false;\n" \
     "  int j = max(g.y - a.y, 0);\n" \
-    "  int q = (abs(dx) * j + (dx >= 0 ? dy - 1 : 0)) / dy;\n" \
-    "  int k = g.x - (a.x + (dx >= 0 ? q : -q)) + lo;\n" \
+    "  int sa = (abs(dx) << 16) / dy, st = dx >= 0 ? sa : -sa;\n" \
+    "  int x = a.x + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16);\n" \
+    "  int k = g.x - x + lo;\n" \
     "  return k >= 0 && k < w;\n" \
     "}\n" \
     "bool taRowKeeps(vec2 fc, vec4 ends, ivec4 grid) {\n" \
