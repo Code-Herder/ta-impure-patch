@@ -889,6 +889,41 @@ static unsigned append_table(TAGPU_PACKET* p, unsigned* cursor, const void* src,
     return end;
 }
 
+/* THE GROUND HEIGHT AT A WORLD POINT (map pixels), 0..255, or -1 off the map:
+   where a unit's or a 3D wreck's shadow lies.
+
+   IT IS THE ENGINE'S BILINEAR BLEND, NOT THE NEAREST CELL, and the difference
+   is the shadow's whole vertical accuracy on a slope. The engine takes this
+   height from `GetPosHeight 0x485070`, which `0x459252` calls immediately
+   before it blits the shadow; that function splits the position into tile
+   (`sar 4`) and sub-tile fraction (`and 0xF`) on both axes and blends the 2x2
+   neighbourhood, with each of its three steps dividing by 16 TOWARD ZERO
+   (`cdq / and edx,0xf / add / sar 4`, which is what C's int `/` does). The
+   nearest cell instead would put the silhouette and the slant up to half a
+   tile's height out on any sloped ground, and make `gy == ay` -- the claim the
+   unit pass rests its zero shift on -- true only on the flat.
+
+   THE BOUND IS THE ENGINE'S OWN, one cell stricter than a plain index check
+   because the blend reads `tx+1` and `ty+1`. Outside it the engine returns -1
+   and its caller draws the shadow at a nonsense height; this falls back to the
+   nearest cell, which is a height rather than a sentinel. */
+static int ground_under(const char* fmap, int mapW, int mapH, int wx, int wy)
+{
+    int tx = wx >> 4, ty = wy >> 4;
+    const unsigned char* h00;
+    int fx, fz, a, b, c, d, r0, r1, hv;
+    if (!ptr_ok(fmap) || tx < 0 || ty < 0 || tx >= mapW || ty >= mapH) return -1;
+    h00 = (const unsigned char*)(fmap + ((size_t)ty * mapW + tx) * FT_STRIDE + FT_HEIGHT);
+    if (tx + 1 >= mapW || ty + 1 >= mapH) return h00[0];
+    fx = wx & 0xF; fz = wy & 0xF;
+    a = h00[0];                            b = h00[FT_STRIDE];
+    c = h00[(size_t)mapW * FT_STRIDE];     d = h00[(size_t)mapW * FT_STRIDE + FT_STRIDE];
+    r0 = a + (b - a) * fx / 16;
+    r1 = c + (d - c) * fx / 16;
+    hv = r0 + (r1 - r0) * fz / 16;
+    return hv < 0 ? 0 : hv > 255 ? 255 : hv;
+}
+
 /* one unit's or wreck's pieces into the arena; returns the pieces written */
 static unsigned fill_pieces(TAGPU_PACKET* p, const char* o3, unsigned nparts,
                             unsigned at, unsigned* truncated)
@@ -1782,46 +1817,13 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
                before this draw (fill_overlay below states the ordering) */
             ue->rsel = (uint16_t)tagpu_replay_rsel(i);
             ue->bsel = pv ? (uint8_t)tagpu_smartsel_preview_slot(i) : (uint8_t)TAGPU_PK_BSEL_NONE;
-            /* the ground height under the anchor: the shadow's height, and the
-               one feature-grid read a unit needs.
-
-               IT IS THE ENGINE'S BILINEAR BLEND, NOT THE NEAREST CELL, and the
-               difference is the shadow's whole vertical accuracy on a slope.
-               The engine takes this height from `GetPosHeight 0x485070`, which
-               `0x459252` calls immediately before it blits the shadow; that
-               function splits the position into tile (`sar 4`) and sub-tile
-               fraction (`and 0xF`) on both axes and blends the 2x2
-               neighbourhood, with each of its three steps dividing by 16
-               TOWARD ZERO (`cdq / and edx,0xf / add / sar 4`, which is what C's
-               int `/` does). Publishing the nearest cell instead would put the
-               silhouette and the slant up to half a tile's height out on any
-               sloped ground, and make `gy == ay` -- the claim the unit pass
-               rests its zero shift on -- true only on the flat.
-
-               THE BOUND IS THE ENGINE'S OWN, one cell stricter than a plain
-               index check because the blend reads `tx+1` and `ty+1`. Outside
-               it the engine returns -1 and its caller draws the shadow at a
-               nonsense height; we fall back to the nearest cell, which is a
-               height rather than a sentinel. */
+            /* the ground height under the anchor: the shadow's height */
             {
                 int wx = (int)(short)(ue->pos[0] >> 16);
                 int wy = (int)(short)(ue->pos[2] >> 16);
-                int tx = wx >> 4, ty = wy >> 4;
-                if (ptr_ok(fmap) && tx >= 0 && ty >= 0 && tx < mapW && ty < mapH) {
-                    const unsigned char* h00 =
-                        (const unsigned char*)(fmap + ((size_t)ty * mapW + tx) * FT_STRIDE + FT_HEIGHT);
-                    if (tx + 1 < mapW && ty + 1 < mapH) {
-                        int fx = wx & 0xF, fz = wy & 0xF;
-                        int a  = h00[0],            b = h00[FT_STRIDE];
-                        int c  = h00[(size_t)mapW * FT_STRIDE],
-                            d  = h00[(size_t)mapW * FT_STRIDE + FT_STRIDE];
-                        int r0 = a + (b - a) * fx / 16;
-                        int r1 = c + (d - c) * fx / 16;
-                        int hv = r0 + (r1 - r0) * fz / 16;
-                        ue->ground_h = (unsigned char)(hv < 0 ? 0 : hv > 255 ? 255 : hv);
-                    } else {
-                        ue->ground_h = h00[0];
-                    }
+                int gh = ground_under(fmap, mapW, mapH, wx, wy);
+                if (gh >= 0) {
+                    ue->ground_h = (unsigned char)gh;
                     ue->flags |= TAGPU_PK_U_GROUND;
                 }
                 /* in the reach, tested on the pass's own projection
@@ -2026,7 +2028,16 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
                 we->col = a->col; we->row = a->row;
                 we->base_piece = 0xFFFFu;
                 if (np && np <= TAGPU_PK_MAXPIECE) we->nparts = (unsigned short)np;
-                for (k = 0; k < 3; k++) we->bturn[k] = RDU16(o3, O3_BTURN + k * 2);
+                /* FROM THE RECORD, not the Object3do's cached copy: that copy is
+                   written only by the engine's draw of the husk (0x46A721 into
+                   0x45AC20), which a Vulkan launch removes (tagpu_featown.c), so
+                   it stays the zero it was made with. */
+                for (k = 0; k < 3; k++) we->bturn[k] = RDU16(rec, WR_TURN + k * 2);
+                {
+                    int gh = ground_under(fmap, mapW, mapH, (int)(short)(we->pos[0] >> 16),
+                                          (int)(short)(we->pos[2] >> 16));
+                    we->ground_h = (unsigned short)(gh < 0 ? (we->pos[1] >> 16) & 0xFF : gh);
+                }
                 {
                     const char* bp = *(const char* const*)(o3 + O3_BASEPRIM);
                     const char* p0 = o3 + O3_PRIM0;

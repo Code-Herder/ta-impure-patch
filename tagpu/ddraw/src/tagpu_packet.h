@@ -255,7 +255,7 @@ typedef struct TAGPU_PK_WRECK {
                                 unit pass decides which wrecks are in its rect by
                                 the tile, and only then culls by the projected
                                 anchor                                           */
-    uint16_t pad;
+    uint16_t ground_h;       /* the ground's height under it, as a unit's        */
 } TAGPU_PK_WRECK;
 
 /* 16 B, one per feature-grid cell in the anchor rect that anchors a feature,

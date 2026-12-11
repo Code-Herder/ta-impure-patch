@@ -440,6 +440,12 @@ with the composite still running on both renderers and has not been run since. A
 at attach, and a Vulkan lane that cannot draw ends the session rather than handing it to GDI
 ([vulkan-backend](vulkan-backend.html)). Under `tagpu_gdi.on` the engine draws every unit, as stock.
 
+**A 3D wreck is drawn as the engine's scratch unit has it**
+([render](../engine/render.html), *The 3D wreck draw*): a structure with model index 0 and the sonar bit. The packet
+takes its turn from the wreck record (`rec+0x20`), because only the engine's own draw copies it into
+the Object3do; it is lit, it casts the slant shadow at the ground's height under it unless it stands
+below the sea, and what of it is under water is tinted.
+
 MEASURED 2026-11-21, a scratch build whose gate followed a lever file each frame, 1280×1024 on a
 private display with the RTX 4070, `--defaults`, the game paused: `crowd-static`, `nanoframe-ladder`
 and `one-wreck`, each at the scenario's zoom and two notches out, captured twice with the engine's
@@ -776,7 +782,8 @@ carries.
   panel — one of them is rows 0, 0, 1: a black half-panel the engine does not draw. Every vertex
   stage that feeds `tagpu_native::FS` writes `vShQ`.
 - **Who is lit** (`TAGPU_PDUNIT.lit`, `tagpu_native.c`): the structure bit **and** the option word's
-  Shading bit (`pk->gfx_opt & 0x20`) — the engine's two tests. A mobile unit, a wreck and an effect
+  Shading bit (`pk->gfx_opt & 0x20`) — the engine's two tests. A 3D wreck is lit as a structure is: the
+  engine draws it through a scratch unit with the structure bit set. A mobile unit and an effect
   are not lit. A build ghost is lit as the finished building would be **[INFERRED]**: the engine
   draws no model at the placement cursor to compare with.
 - `shDir`, `tagpu_r3d_shade_dir` and the old `neutral + dir · round(12 · N·SH_L)` quantiser are gone,

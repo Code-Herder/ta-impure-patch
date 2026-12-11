@@ -603,7 +603,8 @@ failed to coincide.
    and 55 — the stock engine tints shins/feet navy and cuts the shadow at the
    same height ours now does (panel `assets/shots/g12c-waterline-ab.png`).
    Not exercised: the enemy-erase branch (the AI walks its units out of the
-   water; a kbot cannot be created in it) and 3D wrecks (left unclipped).
+   water; a kbot cannot be created in it). A 3D wreck is tinted as an own unit
+   is ([units](modules/units.html)).
 2. **Cloak = 50 % blend, owner-only.** If `unit+0x10E & 4`: blend the unit's
    colour output with the destination at 50 % (the engine's ALP table is
    exactly `nearest(pal[src]/2 + pal[dst]/2)`); in GL just use

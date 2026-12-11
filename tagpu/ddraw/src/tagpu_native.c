@@ -2679,19 +2679,31 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                 n2->ax = ax; n2->ay = ay;
                 n2->wx0 = (float)rx; n2->wz0 = (float)(ry - rz / 2);
                 n2->wy = (float)rz; n2->gnd = (float)rz;
-                n2->gy = ay;        /* no ground line of its own: no shift    */
+                n2->gy = (float)(ry - pw->ground_h / 2 - eyeY + vpT);
                 n2->rel = (ry >> 4) - r0;
                 n2->owner = 0; n2->team = 0; n2->cloaked = 0; n2->air = 0; n2->feat = 1; n2->sel = 0;
                 n2->mdBias = 0.0f;
-                n2->shadow = 0;     /* the engine's FShadow feature shadow stays */
-                n2->slant = 0;
+                /* THE ENGINE DRAWS A HUSK AS A STRUCTURE, through a scratch
+                   unit it sets up once (0x421FD3, 0x421FE2, 0x421FF2,
+                   DISASSEMBLED): the structure bit, so the lit rasteriser and
+                   the cached slant shadow; model id 0, so no shadow below the
+                   sea; a depth plane, so the waterline below; and the sonar
+                   bit, so what is under water is tinted, never erased. Its
+                   def flags are UnitInfo[0]'s, taken here as none: MEASURED
+                   0x800000 on stock, neither noshadow nor digger. */
+                n2->slant = 1;
+                n2->shadow = rz >= (int)pk->sea_level;
                 n2->digSil = 0;
-                n2->lit = 0;        /* a wreck is a feature: no lit rasteriser */
+                n2->lit = (pk->gfx_opt & 0x20u) != 0;
                 /* units[] is static and only nu resets per frame, so a field
                    left unwritten here is last frame's, and every field a wreck
                    does not set has to be cleared here rather than assumed. */
                 n2->yaw = 0;
                 n2->waterT = -1e9f; n2->digT = -1e9f; n2->waterMode = 0;
+                if ((int)pk->sea_level > rz) {
+                    n2->waterT = (float)((int)pk->sea_level - rz);
+                    n2->waterMode = 2;
+                }
                 /* ...and the nanoframe group, for the same reason: a wreck on
                    an index that held a unit under construction would inherit
                    nanoOn = 1 and be staged and wire-drawn as one. */
