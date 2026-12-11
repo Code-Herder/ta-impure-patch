@@ -1,4 +1,4 @@
-landing-review: model=claude-opus-5-5 (2x ta-reviewer) effort=high range=main..af93ac483 findings=8 acted=5 rejected=2 date=2026-12-11
+landing-review: model=claude-opus-5-5 (2x ta-reviewer) effort=high range=main..af93ac483 findings=7 acted=5 rejected=2 date=2026-12-11
 acted: map.md call-graph count (four below, eight with 0x47DAC0); completeness 45->47 ticks (both reviewers); s_co.W.tick not set so yard_applied never cleared a view in the contest order (49bfea946); SIM_FEATURE puppet_host/cob_guard name yard-lab/stock-yard-lab; ARMORED added to the not-covered GETs.
 rejected: hook-map 0x480770 as a paragraph not a table row (it covers both builds' sites with VA/what/module/mechanism; hookmap-check clean); stock_get_init lands unrecorded via tagpu_detour_land (a later installer's bytes_ok sees the jmp and fails closed, as the detour header documents).
 verified after fixes: builds clean (raised, stock, both coverage); test_tareplay 402 OK; yard-lab + stock-yard-lab 106 pass 0 fail, 2 paired 2 answered each.
