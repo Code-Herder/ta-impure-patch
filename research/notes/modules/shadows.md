@@ -45,12 +45,29 @@ silhouette with the ground clip `0x7D` alone: no TShadow bit, no `canhover`/`flo
 waterline erase. `tagpu_native.c` marks such a unit `digSil` -- shadow under bit2 and `!noshadow`,
 drawn without bit3, its shadow cut at `digT` and never at `waterT`. It is how a mod gives its
 hovercraft a shadow: every hovercraft of Escalation (51 types) and TA Zero (23) sets `digger=1`,
-and its documentation says so ("All hovercraft now cast shadows on land"). MEASURED 2026-12-10
-on Two Continents, GDI against Vulkan, stock ARMSH beside clones with `digger=1` and `digger=1`
-+ `Upright=1`: the clones cast the same shadow on both on land, on the water (onto the seabed)
-and across the shore; ARMSH casts none on either. Over water the engine's shadow is teal and ours
-navy at the same darkness: the engine blends through the palette table `PALETTE.ALP`, we blend
-50 % black ([shadows and cloak](../shadows-cloak.html) §1), as for every shadow on water.
+and its documentation says so ("All hovercraft now cast shadows on land"). **On land only**: their
+scripts' `setSFXoccupy` marks every piece `dont-cache` at water states 1 and 2 and `cache` again
+at any other, and a dont-cache piece casts no hard shadow (below), so an Escalation hovercraft on
+the water casts none. The digger branch itself has no water test: stock ARMSH with `digger=1`
+added, whose script never dont-caches, casts on the water (onto the seabed) and across the shore
+too. MEASURED 2026-12-10 on Two Continents, GDI against Vulkan, each frame diffed against the same
+unit with `NoShadow=1` at the same spot: Escalation's Anaconda (its FBI, script and model) darkens
+251 px on land and 1 on the water on GDI, and the ARMSH clones (`digger=1`, and `digger=1` +
+`Upright=1`) cast on land, water and shore on both; ARMSH casts none on either. Over water the
+engine's shadow is teal and ours navy at the same darkness: the engine blends through the palette
+table `PALETTE.ALP`, we blend 50 % black ([shadows and cloak](../shadows-cloak.html) §1), as for
+every shadow on water.
+
+**A dont-cache piece casts no hard shadow, of either kind.** The slant takes `(P_FLAGS & 3) == 3`
+pieces (`0x45A610`); the silhouette `0x45A470` is cut from the composite, which the builder bakes
+from the cached pieces alone (its filter `0x459963`, mode 1), and the dont-cache pieces are drawn
+live after the shadow is blitted (path A `0x4593D4..0x4593FF` after `0x459353`, path B
+`0x45962F..0x459641` after `0x4595E9`). The unit vertex shader (`tagpu_posedraw.c`) applies the
+same `vis >= 3` test to both kinds in the shadow pass, so a wind generator's mast, a walking unit's
+dont-cache limbs and a hovercraft whose script dont-caches it on the water cast nothing, here as on
+GDI. **Not covered:** the wiki's browser mockup (`tascene-render.js`, `silhouettes`) still casts a
+silhouette from every visible piece, so it differs from the DLL for a mobile unit whose `Create()`
+dont-caches a visible piece.
 
 **Path B on Vulkan comes from the engine's rule, not from its composite.** Which path a unit takes
 is whether its composite has a depth plane (`0x45927E`), and a Vulkan launch never builds a

@@ -238,7 +238,10 @@ takes an inline branch (`0x4594D8..0x45951D`: silhouette, ground clip
 mods' hovercraft shadow: Escalation and TA Zero set `digger=1` on every
 hovercraft, which keeps `canhover` (its movement) and still casts the
 silhouette ([shadows](modules/shadows.html)) -- every one of them also sets
-`zbuffer`. Path B is a unit whose type sets `zbuffer` (unit `+0x114` bit 0) or
+`zbuffer` -- on land: their scripts dont-cache every piece on the water, and the
+silhouette is cut from the composite, which holds only the cached pieces (the
+builder's filter `0x459963`), so a dont-cache piece casts no silhouette, as it
+casts no slant. Path B is a unit whose type sets `zbuffer` (unit `+0x114` bit 0) or
 one that is unfinished: the draw's builder call (`0x4586A0` from `0x45890C`,
 second argument 0) gives only those a depth plane (`0x4586D2..0x4586F0`). A
 caller can ask for one outright with a nonzero second argument: path B's cargo

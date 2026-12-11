@@ -324,8 +324,8 @@ static const char* VS =
        of a 4x3 per piece from uRowBase, and two per-piece words packed 4 to a
        vec4 from uFlagBase and uVisBase --
          flag 1.0 = the piece is shaded (emit_geom_at's `pieceShaded`);
-         vis  0 = not drawn, 1 = drawn, 3 = drawn AND the slant casts from it
-              (`P_FLAGS` bit 0, and bit 1 as well).
+         vis  0 = not drawn, 1 = drawn, 3 = drawn AND the hard shadow casts
+              from it (`P_FLAGS` bit 0, and bit 1 as well).
        readonly: a vertex stage that wrote it would need a device feature no
        pass enables. */
     "layout(std430) readonly buffer Pose {\n"
@@ -370,11 +370,17 @@ static const char* VS =
        vertices (gpu-posing.md §4). Always 0 in the slant range, which flat
        fills every face it is given.
 
-       vis >= 3, the SLANT's per-piece rule: `(P_FLAGS & 3) == 3`,
-       visible AND `cached`, which a COB's dont-cache clears (a wind
-       generator's mast). It cannot ride the all-zero matrix the way body
-       visibility does, because such a piece still draws in the BODY range and
-       needs its matrix there. */
+       vis >= 3, the HARD SHADOW's per-piece rule, both kinds: `(P_FLAGS & 3)
+       == 3`, visible AND `cached`, which a COB's dont-cache clears (a wind
+       generator's mast; every piece of an Escalation hovercraft on water,
+       whose setSFXoccupy dont-caches them all to drop its shadow). The slant
+       is 0x45A610's own filter; the silhouette 0x45A470 is cut from the
+       composite, which the builder bakes from the cached pieces alone
+       (0x459963: bit 1 equal to the mode, 1), and the dont-cache pieces are
+       drawn live after the shadow is blitted (path A 0x4593D4..0x4593FF after
+       0x459353, path B 0x45962F..0x459641 after 0x4595E9). It cannot ride the
+       all-zero matrix the way body visibility does, because such a piece
+       still draws in the BODY range and needs its matrix there. */
     "  vLine = vec4(0.0); vLineOn = 0;\n"
     "  vQH = aQH; vQAB = aQAB; vQR = aQR;\n"
     /* THE HARD SHADOW IS THE BODY'S DRAW WITH TWO THINGS MOVED, both the
@@ -388,7 +394,7 @@ static const char* VS =
     "  int range = hard ? uSlant : 0;\n"
     "  vec2 shift = hard ? vec2(5.0, uShOffY) : vec2(0.0);\n"
     "  float pvis = uPose[clamp(uVisBase + (pi >> 2), 0, pl)][pi & 3];\n"
-    "  if (aSkip > 0.5 || (range == 1 && pvis < 2.5)) {\n"
+    "  if (aSkip > 0.5 || (hard && pvis < 2.5)) {\n"
     "    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
     "    vUV = vec2(0.0); vFC = vec2(0.0); vShade = 0.0; vShQ = vec4(0.0); vWorld = vec2(0.0);\n"
     "    vEnc = 0.0; vVY = 0.0; vNrm = vec3(0.0, 1.0, 0.0); vShW = vec3(0.0);\n"
