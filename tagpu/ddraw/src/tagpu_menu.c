@@ -83,6 +83,7 @@
 #include "tagpu_packet_pub.h"
 #include "tagpu_reclaim.h"
 #include "tagpu_vpwide.h"
+#include "tagpu_zoom.h"
 
 /* the engine's Visuals options: the section "owned by the store" below */
 static void eng_push(int what);
@@ -2047,7 +2048,7 @@ static void size_list(char* main_p)
     int w = *(int*)(main_p + OFF_SCRW), h = *(int*)(main_p + OFF_SCRH);
     memset(&list, 0, sizeof list);
     list.modes = s_size;
-    s_nsizes = s_sizeSel = 0;
+    s_nsizes = s_sizeSel = s_sizeGo = 0;
     if (((mode_list_fn)VA_MODELIST)(&list) && list.n > 0 && list.n <= SIZE_MAX_N) {
         ((mode_sort_fn)VA_MODESORT)(&list);
         s_nsizes = list.n;
@@ -2085,23 +2086,23 @@ static int size_pending(void)
    call as the pointer -- so no reader can see one without the other. The unit frames' ring
    (0x42D3E9) takes its size from the screen too, once a level, and keeps it here: its allocator
    0x437A30 bounds every block by the ring's own size, so on a larger screen it holds fewer frames
-   and no more. The new buffers are made before anything is freed, so a refused allocation puts
-   the rect back and changes nothing. They come from the allocators the teardown 0x483DD0 frees
-   them with. */
-#define VA_MEMALLOC     0x004D83B0u     /* cdecl(tag, bytes)                    */
+   and no more.
+
+   A REFUSED ALLOCATION CHANGES NOTHING: the view's buffers are made, and the back buffer's memory
+   tried, before anything is freed (mem_try), and the rect is put back. 0x4C69F0 makes the back
+   buffer itself, with the memory tried given back: were it taken in between, by a driver's thread,
+   the engine's own out-of-memory handler ends the game there, as it does at any allocation. */
 #define VA_MEMFREE      0x004D85A0u     /* cdecl(ptr)                           */
-#define VA_OBJALLOC     0x004B4F10u     /* cdecl(bytes): the fog grid's         */
 #define VA_OBJFREE      0x004B4F20u     /* cdecl(ptr)                           */
+#define RET_INPLAY      0x004969D2u     /* DrawGameScreen's return in a game's own frame */
 #define VA_NEWSCREEN    0x004B5940u     /* stdcall(w, h): the DirectDraw mode   */
 #define VA_NEWSURFACE   0x004C69F0u     /* stdcall(tag, w, h)                   */
 #define VA_SETBACK      0x004C61F0u     /* stdcall(surface): the flip's source  */
 #define VA_DDRESTORE    0x004C62C0u     /* void: lost DirectDraw surfaces       */
 #define VA_CHROME       0x00467D70u     /* void: the bars and the side panel    */
 #define VA_EYECLAMP     0x0041C3C0u     /* void: the eye into the map, and the minimap's box */
+#define VA_SCROLLCLAMP  0x0041C450u     /* void: the scroll target into the map */
 #define TAG_BACK        0x005091D4u     /* "OFFSCREEN"                          */
-#define TAG_SORTLIST    0x00508B28u
-#define TAG_SORTINDEX   0x00508B18u
-#define TAG_SORTCOUNT   0x00508B08u
 #define OFF_BACK        0x37E1Bu
 #define OFF_VPRECT      0x37E27u        /* L, T, R, B, then the view's W, H     */
 #define OFF_EYE_X       0x1431Fu        /* the eye X, Y, then the target X, Y  */
@@ -2112,12 +2113,25 @@ static int size_pending(void)
 #define OFF_FOGGRID     0x1421Fu        /* -> {u16* buf; int cols, rows, cells} */
 #define OFF_LOSBITS     0x14281u        /* u16: bit 3, the fog grid is current  */
 
-typedef void* (__cdecl   *mem_alloc_fn)(const char* tag, unsigned bytes);
 typedef void  (__cdecl   *mem_free_fn)(void* p);
-typedef void* (__cdecl   *obj_alloc_fn)(unsigned bytes);
 typedef void  (__stdcall *new_screen_fn)(int w, int h);
 typedef void* (__stdcall *new_surface_fn)(const char* tag, int w, int h);
 typedef void  (__stdcall *set_back_fn)(void* surface);
+
+/* A block the engine's MEM_Free takes, or NULL: its malloc's own success path, and not the handler
+   that ends the process when there is none (tagpu_patches.c, THE ALLOCATOR). */
+static void* mem_try(size_t bytes)
+{
+    CRITICAL_SECTION* lock = ((CRITICAL_SECTION* (__cdecl*)(void))0x004DA780)();
+    void* p = NULL;
+    EnterCriticalSection(lock);
+    if (!((char (__cdecl*)(void))0x004D80D0)()) {
+        p = ((void* (__cdecl*)(size_t))0x004E8890)(bytes);
+        if (p) ((void (__cdecl*)(size_t))0x004DA7D0)(bytes);
+    }
+    LeaveCriticalSection(lock);
+    return p;
+}
 
 static void size_switch(char* m, int W, int H)
 {
@@ -2125,7 +2139,8 @@ static void size_switch(char* m, int W, int H)
     int wasW = *(int*)(m + OFF_SCRW), wasH = *(int*)(m + OFF_SCRH), vw0, vh0, vw, vh;
     int cap, rows, cols, frows, cells;
     int old[6];
-    void *list, *index, *count, *grid;
+    void *list, *index, *count, *grid, *back;
+    unsigned fol, folLevel, folLast;
     char** fog;
     char* gm;
     DWORD t0 = GetTickCount();
@@ -2157,21 +2172,24 @@ static void size_switch(char* m, int W, int H)
     cols = vw / 32 + (vw % 32 ? 3 : 2);
     frows = vh / 32 + (vh % 32 ? 3 : 2);
     cells = (cols * frows + 7) & ~7;
-    list  = ((mem_alloc_fn)VA_MEMALLOC)((const char*)TAG_SORTLIST,  (unsigned)(rows * cap * 4));
-    index = ((mem_alloc_fn)VA_MEMALLOC)((const char*)TAG_SORTINDEX, (unsigned)(rows * 4));
-    count = ((mem_alloc_fn)VA_MEMALLOC)((const char*)TAG_SORTCOUNT, (unsigned)(rows * 2));
-    grid  = ((obj_alloc_fn)VA_OBJALLOC)((unsigned)(cells * 2));
-    if (!list || !index || !count || !grid) {
+    list  = mem_try((size_t)rows * cap * 4);
+    index = mem_try((size_t)rows * 4);
+    count = mem_try((size_t)rows * 2);
+    grid  = mem_try((size_t)cells * 2);
+    back  = mem_try((size_t)W * H + 0x30);
+    if (!list || !index || !count || !grid || !back) {
         if (list)  ((mem_free_fn)VA_MEMFREE)(list);
         if (index) ((mem_free_fn)VA_MEMFREE)(index);
         if (count) ((mem_free_fn)VA_MEMFREE)(count);
         if (grid)  ((mem_free_fn)VA_OBJFREE)(grid);
+        if (back)  ((mem_free_fn)VA_MEMFREE)(back);
         *(int*)(m + OFF_SCRW) = wasW;
         *(int*)(m + OFF_SCRH) = wasH;
         memcpy(vp, old, sizeof old);
         mlog("menu: screen size NOT changed - no memory for the view's buffers");
         return;
     }
+    ((mem_free_fn)VA_MEMFREE)(back);
     memset(grid, 0, (size_t)cells * 2);
 
     for (n = 0; n < 3; n++) ((mem_free_fn)VA_MEMFREE)(((void**)(m + OFF_SORTLIST))[n]);
@@ -2192,8 +2210,10 @@ static void size_switch(char* m, int W, int H)
     *(unsigned short*)(m + OFF_LOSBITS) &= (unsigned short)~8u;
 
     /* the same ground in the middle of the view: the eye, and the scroll target the camera's
-       stepper eases it to (0x14327, 0x1432B), which would bring it back */
-    for (n = 0; n < 2; n++) {
+       stepper eases it to (0x14327, 0x1432B), which would bring it back. A replay's follow writes
+       both every draw and takes a target moved by anyone else for the player's scroll. */
+    tagpu_zoom_follow_pub(&fol, &folLevel, &folLast);
+    for (n = 0; !fol && n < 2; n++) {
         ((int*)(m + OFF_EYE_X))[2 * n]     += (vw0 - vw) / 2;
         ((int*)(m + OFF_EYE_X))[2 * n + 1] += (vh0 - vh) / 2;
     }
@@ -2215,7 +2235,8 @@ static void size_switch(char* m, int W, int H)
     *(void**)(m + OFF_BACK) = ((new_surface_fn)VA_NEWSURFACE)((const char*)TAG_BACK, W, H);
     ((set_back_fn)VA_SETBACK)(*(void**)(m + OFF_BACK));
     ((void_fn)VA_CHROME)();
-    ((void_fn)VA_EYECLAMP)();           /* the target's own clamps run where it is read */
+    ((void_fn)VA_EYECLAMP)();
+    if (!fol) ((void_fn)VA_SCROLLCLAMP)();
     ((lock_fn)VA_DRAWUNLOCK)();
 
     /* A window of the engine's that the new screen does not hold is closed as the engine closes
@@ -2664,7 +2685,9 @@ static void drawkey_tick(char* main_p)
     panel_noaccel((char*)s_gm);
 }
 
-static void menu_tick(void)
+/* `inplay`: the draw is the game's own (0x4969CD). The poster 0x495A30 draws too, with the back
+   buffer's address on its stack, and a frame not drawn has read the sort's dimensions. */
+static void menu_tick(int inplay)
 {
     static int s_firstTick;
     char* main_p = *(char**)TA_MAIN;
@@ -2694,7 +2717,7 @@ static void menu_tick(void)
             if (f) s_fresh = 1;
         }
     }
-    if (s_sizeGo) {
+    if (s_sizeGo && inplay) {
         /* Apply closes the panel: its surface and its place are the old screen's, and the redraw
            the rebuilt picture asks of the engine reaches the top screen alone (repaint_service,
            tagpu_gui_hook.c), so the game's own has to be it. */
@@ -2719,14 +2742,13 @@ static void menu_tick(void)
 
 static int __cdecl before_update(void* entry_esp)
 {
-    (void)entry_esp;
-    menu_tick();
+    menu_tick(((void**)entry_esp)[0] == (void*)RET_INPLAY);
     return 0;                           /* never hijack the return */
 }
 
 void tagpu_menu_nodraw_frame(void)
 {
-    if (s_installed) menu_tick();
+    if (s_installed) menu_tick(0);
 }
 
 /* ---- init ---------------------------------------------------------------- */
@@ -3825,7 +3847,7 @@ static int vis_row_of(void* gi)
                pixels changed toggling either, Classic and Classic++ -- and on
                the GDI lane, which presents that bake, on is the stock default.
      +0x37F1B / +0x37F1F  the in-game screen size, dwords at odd offsets;
-               written on the front end only, as every stock writer does.
+               written on the front end, as every stock writer does, and by size_switch.
    The registry is only a mirror: the engine loads it (0x42F9A0) and writes it
    back on its own (0x430F00 -- game entry, Options Done, the console toggles).
 

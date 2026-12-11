@@ -613,7 +613,8 @@ void tagpu_vpwide_apply(char* ta, const TAGPU_CMD* c, int terr_ours)
        from T, so a widened L stored in that window would leave W hundreds of
        pixels too wide and the eye clamp 0x41C3C0 oscillating the camera. The
        store is on THIS thread, in the in-play draw, and 0x497F40 runs on
-       this thread at game entry, before any in-play draw: the two cannot
+       this thread at game entry, before any in-play draw (tagpu_menu.c's size_switch
+       puts the true rect back first, and stores its own W and H): the two cannot
        interleave, so a disagreement cannot come from us. It is counted (the
        heartbeat's `vpwh=`, which must read 0) and logged, and NOT written:
        the two fields are the ones this module is built around not writing. */

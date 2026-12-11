@@ -85,10 +85,14 @@ DWORD WINAPI vk_render_main(void)
 #define VK_RETRY_EARNED_FRAMES 18000
 
     unsigned fc = 0;
-    int gave_up = 0, came_up = tagpu_vk_ready(), retries = 0;
+    int gave_up = 0, retries = 0;
+    /* the process's, not the thread's: a mode change starts a thread in the middle of a rebuild, and
+       a lane that has presented keeps its retries. One render thread at a time: the last is joined. */
+    static int came_up;
     unsigned presented = 0;
     DWORD timeout;
 
+    came_up |= tagpu_vk_ready();
     fpsl_init();
 
     /* THE LATCH FIRST, BEFORE ANYTHING IN THE SEAM RUNS. After it the surface

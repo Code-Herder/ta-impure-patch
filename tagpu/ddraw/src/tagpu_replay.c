@@ -6633,7 +6633,8 @@ typedef void (__cdecl* PFN_RadarPass)(void);
    the same cull, so the draw reads a list built after the visit's last write to anything the cull
    reads.
    ORDERING: between that call and the draw's reads lie only the stub's jump to 0x468CF0 and its
-   entry observers, which write no unit; the zoom's apply there may move the eye, the one-draw
+   entry observers, which write no unit; the zoom's apply and a screen
+   size change there may move the eye, the one-draw
    skew exe-reverse-engineering.md names for the engine's own cull, and every unit it lists is
    live.
    THE CALL: cdecl, no argument, on the game thread, with the inputs of the engine's own call

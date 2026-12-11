@@ -122,7 +122,7 @@
 #define OFF_EYE_Y          0x14323
 #define OFF_SCROLLTO_X     0x14327      /* i32 pair: MapXScrollingTo, the target     */
 #define OFF_SCROLLTO_Y     0x1432B
-#define OFF_SCREEN_W       0x37E1F      /* i32: the screen, never written by us      */
+#define OFF_SCREEN_W       0x37E1F      /* i32: the screen (tagpu_menu.c writes it)  */
 #define OFF_SCREEN_H       0x37E23
 #define OFF_VP_L           0x37E27      /* i32 x4: the viewport rect L, T, R, B the   */
 #define OFF_VP_T           0x37E2B      /* engine can NAME (0x497F40 builds it at    */

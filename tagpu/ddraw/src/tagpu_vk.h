@@ -242,8 +242,9 @@ int tagpu_vk_gpu_active(void);
 void tagpu_vk_gpu_select(int i);
 
 /* RENDER THREAD, when the lane has failed for good: a device asked for by name gives way to Auto
-   for the session, and 1 says there is something left to try. 0 when the choice was already Auto,
-   which bounds it: only a click makes a name again. The stored choice stays. */
+   until the next click, and 1 says there is something left to try: that, or a click the bring-up
+   that failed had not seen. 0 when Auto is what failed, which bounds it: only a click makes it 1
+   again. The stored choice stays. */
 int tagpu_vk_gpu_fall_back(void);
 
 /* Record the request in the settings store, by name. RENDER THREAD ONLY: the

@@ -705,10 +705,11 @@ does that entry's work for a loaded level, on the game thread at the top of a fr
 | step | stock's own site |
 |---|---|
 | the logical screen `main+0x37E1F/23`, and the desired pair `0x37F1B/1F` | `0x4981A7..0x4981BE` |
-| the viewport rect and the view's size, then the HUD scale's share (`tagpu_hud_rect`) | `0x4981C9..0x498237` |
+| the viewport rect and the view's size, then the HUD's share at the scale this game has (`tagpu_hud_rect`) | `0x4981C9..0x498237` |
 | the view in cells; the three SORT buffers; the fog grid, its dirty bit `main+0x14281` bit 3 cleared so the next draw refills it | `0x483BB8..0x483CA6`, `0x483D27..0x483D7A` |
-| the eye `main+0x1431F/23` **and the scroll target `0x14327/2B`**, by half the change in the view, so the same ground stays in the middle. The stepper `0x41CA10` eases the eye to the target, so the eye moved alone comes back | — |
-| `MEM_Free` of the OFFSCREEN, `0x4C61F0(0)`, `0x4C62C0`, `NewTAScreen`, the new OFFSCREEN, `0x4C61F0`, the chrome `0x467D70`, the eye clamp `0x41C3C0` | `0x49838C..0x49842A` |
+| the eye `main+0x1431F/23` **and the scroll target `0x14327/2B`**, by half the change in the view, so the same ground stays in the middle. The stepper `0x41CA10` eases the eye to the target, so the eye moved alone comes back. Neither moves while a replay's follow holds the camera: it writes both every draw | — |
+| `MEM_Free` of the OFFSCREEN, `0x4C61F0(0)`, `0x4C62C0`, `NewTAScreen`, the new OFFSCREEN, `0x4C61F0`, the chrome `0x467D70` | `0x49838C..0x49842A` |
+| the clamps into the map: the eye `0x41C3C0`, the target `0x41C450` (no direct call in stock; the stepper clamps the target only while it follows a unit, `0x41CA8F`) | — |
 
 **What sizes a buffer by the screen** [DISASSEMBLED, every reader of `main+0x37E1F..0x37E3B` and
 `0x1423B..0x1424F`]: the three SORT buffers, the fog grid, the OFFSCREEN, and the unit frames' ring.
@@ -717,6 +718,14 @@ level at 13 x the pixels at most, and its allocator `0x437A30` compares each blo
 own size `[ctx+0]` (`0x437A65`) and takes the space of the oldest frames, nulling their owners'
 pointers (`0x437A9D`, `0x437ACF`). A level begun at 640×480 and grown keeps that level's ring, so it
 holds fewer unit frames at a time.
+
+**Only in the game's own draw** (`DrawGameScreen` returning to `0x4969D2`): BIGSHOT draws in a loop
+with the OFFSCREEN's address on its stack (`0x495BE5`), and a frame that is not drawn has read the
+sort's dimensions; a size asked for there waits for the next.
+
+**A refused allocation changes nothing.** The view's buffers are made and the OFFSCREEN's memory
+tried before anything is freed, on the engine malloc's own success path (`mem_try`), because the
+engine's way ends the process (`0x49E700`, [memory](engine/memory.html)).
 
 **The panel closes on Apply.** The rebuilt picture asks the engine for one redraw, and it reaches
 the top screen alone (`repaint_service`, `tagpu_gui_hook.c`), so a panel left open took it and the

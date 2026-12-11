@@ -348,9 +348,9 @@ SIM_FEATURE(sort_buffer_end, SIM_PUPPET_RUNS, "battle");
    and the count start together each frame and move together only here, so the
    slot written is base + (row*cap + count)*4 < base + rows*cap*4, and every slot
    a reader walks is inside the allocation and was written this frame. It rests on
-   [edi+0x50]/[edi+0x54] being the values the allocation was made with: LoadMap is
-   their only writer, through that one base register, and nothing of ours writes
-   them. The count is a u16 and cannot wrap: the cull 0x48BAE0 files each slot of
+   [edi+0x50]/[edi+0x54] being the values the allocation was made with: their only
+   writers are LoadMap, through that one base register, and tagpu_menu.c's size_switch,
+   which makes the buffers those values size and stores both before any append. The count is a u16 and cannot wrap: the cull 0x48BAE0 files each slot of
    the unit array (stride 0x118) at most once, so a frame's appends to any row are
    at most the unit slots, far below 65536. Registers: eax (row), edi and ebp (unit)
    are stock's inputs; eax, ecx, edx and esi are dead at 0x469826, which reloads

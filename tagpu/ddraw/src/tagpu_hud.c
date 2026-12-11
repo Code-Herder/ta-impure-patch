@@ -174,7 +174,7 @@ static void on_surface(int* x, int* y)
 
    The scroll poll (exe map, "The scroll poll") fires left on `x == 0`, up on
    `y == 0`, right on `x == main+0x37E1F - 1` and down on `y == main+0x37E23 - 1`
-   — the SCREEN size, which we do not write, and never the viewport rect. Run
+   — the SCREEN size, which no HUD scale moves, and never the viewport rect. Run
    the region map over a 3840x2160 screen at s = 4.5 and:
 
      - the screen's right column (3839) is in the world region, so it comes back
@@ -350,10 +350,8 @@ void tagpu_hud_rect(void)
 {
     char* ta = *(char**)TA_MAINPP;
     char b[220];
-    int W, H, q8 = 256, pw, bh, pct;
+    int W, H, q8 = 256, pw, bh, pct = (int)s_pctLive;
 
-    pct = tagpu_hud_stored_pct();
-    InterlockedExchange(&s_pctLive, pct);   /* latched: this game keeps this scale */
     if (!ptr_ok(ta)) return;
     W = *(int*)(ta + OFF_SCREEN_W);
     H = *(int*)(ta + OFF_SCREEN_H);
@@ -378,7 +376,10 @@ void tagpu_hud_rect(void)
 
 static int __cdecl before_loadbg(void* entry_esp)
 {
-    if (((void**)entry_esp)[0] == (void*)SITE_RET) tagpu_hud_rect();
+    if (((void**)entry_esp)[0] == (void*)SITE_RET) {
+        InterlockedExchange(&s_pctLive, tagpu_hud_stored_pct());    /* this game keeps this scale */
+        tagpu_hud_rect();
+    }
     return 0;
 }
 

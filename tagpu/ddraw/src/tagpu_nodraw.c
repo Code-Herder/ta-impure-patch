@@ -68,7 +68,8 @@ SIM_FEATURE(nodraw, SIM_PUPPET_OWNER, "nodraw-shadow");
 #define OFF_LAST       0x1435B      /* its last slot's address, not one past it                   */
 #define OFF_GRIDH      0x14237      /* the feature grid's rows                                    */
 /* THE DRAW'S UNIT ROWS (nodraw_repose), with edi = main+0x141FB in DrawGameScreen (render.md, *The
-   unit sort's append*): LoadMap 0x483D27..0x483D42 is the only writer of the two dimensions */
+   unit sort's append*): LoadMap 0x483D27..0x483D42 writes the two dimensions, and tagpu_menu.c's size_switch
+   in a draw of the game's own, so never in a frame that is not drawn */
 #define OFF_SORT_CAP   0x1424B      /* i32 [edi+0x50]: slots a row, the view's 16-px columns + 12  */
 #define OFF_SORT_ROWS  0x1424F      /* i32 [edi+0x54]: rows, the view's 16-px rows + 32            */
 #define OFF_EYE_Y      0x14323      /* i32: the eye's y, world pixels                              */
