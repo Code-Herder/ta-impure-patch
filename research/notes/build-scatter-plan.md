@@ -134,8 +134,9 @@ building it:
   at a point on the site, or a structure on the site's centre cell (the frame, stamped in the same
   call as the test that passed). A row that lapses closes it too.
 - **The wait lasts as long as the job.** Decision 8's reading waited while the frame's fraction
-  rose; the build waits instead while the same unit works at the same job (unit, action, type, and
-  target or point), with no bound of ours: every such job ends by the engine's rule, and a build
+  rose; the build waits instead while the same unit works at the same job (unit, action, and target
+  or point -- not the node's `+0x36`, which a reclaim and a capture count their work in), with no
+  bound of ours: every such job ends by the engine's rule, and a build
   stalled for resources keeps its builder waiting with it (the owner's choice, 2026-12-10, after a
   first cut bounded the wait at 120 refusals, which a large building outlasts). Only a run of
   different jobs is bounded, 20 jobs, for a patrolling builder that repairs one unit after another.
@@ -166,7 +167,10 @@ building it:
 
 - **The long wait** (an ARMCK helping an ARMFUS frame from inside the site, game speed 20): the
   solar's first refusal at GameTime 1089, the builder still waiting at 14 791 with its counter at 2;
-  the helper stopped by hand, the next plan moved it and the solar was built.
+  the helper stopped by hand, the next plan moved it and the solar was built. A reclaim of an
+  ARMFUS wreck from inside the site: first refusal at 1209, the reclaimer moved at 2709 once idle,
+  the solar built. An ARMCK building an ARMLAB from the site's top row: refused at 2602, moved at 4972
+  with the lab done.
 
 ### Not closed by landing 3
 

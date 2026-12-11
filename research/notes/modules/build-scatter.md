@@ -143,17 +143,26 @@ row counts the refusals it has held and holds at most 20, whatever keeps moving 
 rally route across it, a unit shuttling -- and a row made for an order whose counter is already past
 1 holds none, so a builder gives up at the latest on the 32nd refusal of an order, stock's twelfth
 plus the 20. **A wait has no bound of ours**: while a unit *Busy units* waits for stands on the site
-at the job the previous refusal waited for -- the same unit and incarnation, action and type, and the
-same target unit, or with none the same point -- the refusal is held and not counted, for as long as
-the job lasts. Every such job ends by the engine's own rule: a frame finished or abandoned, a feature
-or a target gone, a capture taken. A build stalled for want of resources keeps its builder waiting
-with it. A job's first refusal counts one, held or not, so a unit taking job after job on the site --
-a patrolling builder repairing one unit after another -- is waited for 20 jobs at most, and a row
-re-made for an order past its first refusal waits too, at the cost of one counted refusal each time.
+at the job the previous held refusal waited for -- the same unit and incarnation, the same action, and
+the same target unit (a frame, a unit reclaimed, repaired or captured), or with none the same point (a
+feature reclaimed) -- the refusal is held and not counted, for as long as the job lasts. Not the node's
+`+0x36`, which a feature's reclaim and a capture count their work down or up in at every working call.
+A build, a reclaim or a capture ends by the engine's rule; a build stalled for want of resources keeps
+its builder waiting with it (*Gaps*). A new job's first held refusal counts one toward the 20, and
+once they are spent a new job is not waited for: a unit taking job after job on the site -- a
+patrolling builder repairing one unit after another -- is waited for 20 jobs, then the builder gives up
+as stock. A row re-made for an order past its first refusal holds once, enough to wait for the job in
+front of it, and costs the order one counted refusal each time it is made (a row's first refusal is
+never held).
 MEASURED 2026-12-10: a solar placed over an ARMCK helping an ARMFUS frame from inside the site
 (GDI, game speed 20) was first refused at GameTime 1089; at 14 791 the builder still held its
 MobileBuild with its counter at 2 and the helper its HelpBuild; the helper stopped by hand, the plan
-at 16 539 moved it and the solar was built.
+at 16 539 moved it and the solar was built. And a reclaim, whose node counts its work down: an ARMCK
+reclaiming an ARMFUS wreck from inside the site was first refused at 1209, the builder's counter stayed
+at 2 or 3 while the reclaim ran, and the plan at 2709 moved the idle ARMCK and the solar was built --
+about 50 refusals, past the 32 a counted wait would have allowed. And a build of the unit's own: an
+ARMCK building an ARMLAB from the site's top row was first refused at 2602 and moved at 4972, the lab
+done, about 79 refusals later.
 
 **A site's row** is kept per builder (slot and birth): the product, the first cell, the step of the
 last refusal and whether the next one is held. It is dropped 61 steps after the last refusal, or when
@@ -257,6 +266,10 @@ There is no setting: the module is installed in every game.
 - **A stepped-aside patrol skips a point, and a Shift-queued move loses one** (*Busy units*): the
   engine's own handling of an interrupted Patrol and Move_Ground node.
 - **A unit that takes job after job on the site** is waited for 20 jobs, then given up on as stock.
+- **A job that never ends keeps the builder waiting with it**: a build stalled for want of resources,
+  and a repair that does not outpace its target's damage -- or by a builder whose workertime is under
+  30, whose repair step adds nothing (`0x4055EF..0x405607`, [weapons](../engine/weapons.html)). The
+  player sees both waiting and can order either.
 - **The keep-out zone is not seen by a unit already searching**: a path planned before the zone opened
   is walked until the step gate stops the unit at the zone's edge, and it re-plans within 60 ticks.
 - **A guard builder the guard cannot place off the site stays.** With no seat and no free place

@@ -1082,7 +1082,12 @@ On placement refusal, `node+0x3E` counts retries. The first refusal emits its me
 10 emits the final message at `0x403D10` and returns 8 at `0x403D15`, abandoning the
 command. Acceptance calls `0x47DDC0` at `0x403D2F`, creates a nanoframe through
 `0x485F50` at `0x403D5B`, and links it into `node+0x16` through `0x489690` at
-`0x403D64`. Failure to obtain a unit retries after 300 ticks (`0x403D7D..0x403D89`),
+`0x403D64` (thiscall on the node's target reference `+0x12`, whose unit pointer is `+0x16`), and
+tests `+0x16` at `0x403D69`. Before that link the reference holds the target the node was made with:
+the constructor initialises it with its target argument (`0x4895C0` at `0x43A0E3`, a NULL or a slot
+whose `+0xA6` is 0 leaving it empty) and links that argument again at `0x43A1C1` unless `+0x42` has
+`0x200` (`0x43A1B6..0x43A1BC`). What target a placed build's click passes was not traced, so build
+scatter's *Busy units* takes a MobileBuild's target for its frame only when that unit has no mover. Failure to obtain a unit retries after 300 ticks (`0x403D7D..0x403D89`),
 which is distinct from placement refusal. These contracts are disassembly, not proof
 that a particular reported upgrade failed for constructor overlap.
 
