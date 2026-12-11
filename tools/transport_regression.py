@@ -25,7 +25,9 @@ poses every unit it gathers, and no model is refused by the bake.
 
 `--dll` plays Impure's half on another build (a build before the change, to see it fail); `--shots`
 keeps the pictures and a comparison of every transport, the engine's beside Impure's and their
-difference. The instance is given the mod if it has none (tools/modpack/modpack.py install).
+difference. The instance must be stopped, and is best one made for this: it is given the mod if it
+has none (tools/modpack/modpack.py install), a large-address copy of the exe, and keeps the build
+played last. Its levers and its active mod are put back.
 """
 import argparse
 import json
@@ -112,16 +114,22 @@ class Transports(Check):
         return {"loaded": loaded, "unloaded": self.anchors()}
 
 
+def active_mod(gamedir, line):
+    """impure.cfg's `mod=` line made `line` (None: no mod); answers the one it had."""
+    cfg = gamedir / "impure.cfg"
+    lines = cfg.read_text().splitlines() if cfg.exists() else []
+    had = next((ln for ln in lines if ln.startswith("mod=")), None)
+    if had != line:
+        lines = ([line] if line else []) + [ln for ln in lines if not ln.startswith("mod=")]
+        cfg.write_text("\n".join(lines) + "\n")
+    return had
+
+
 def give_mod(gamedir):
     """Escalation in the instance, as the mod manager installs and activates it."""
     if not (gamedir / "mods/escalation/escalation.hpi").exists():
         subprocess.run([sys.executable, str(TREE / "tools/modpack/modpack.py"), "install", "escalation",
                         str(gamedir), "--link"], check=True, capture_output=True, timeout=600)
-    cfg = gamedir / "impure.cfg"
-    lines = cfg.read_text().splitlines() if cfg.exists() else []
-    if "mod=escalation" not in lines:
-        lines = [ln for ln in lines if not ln.startswith("mod=")]
-        cfg.write_text("\n".join(["mod=escalation", *lines]) + "\n")
     # the mod needs more than 2 GB of address space: the large-address bit, on a copy of the exe
     # (a link's target is the player's own)
     exe = gamedir / "TotalA.exe"
@@ -142,12 +150,20 @@ class Models(Check):
 
     def play(self, out, what):
         """(m)"""
+        # the bakes and their pictures fill over frames, so the heartbeat that counts is one after
+        seen = [None]
+
         def drawn():
             self.read()
             got = [re.search(r"native: vulkan lane handed over frame .* units=(\d+) posed=(\d+)", ln) for ln in self.log]
             got = [(int(m[1]), int(m[2])) for m in got if m and int(m[1]) >= len(LARGE)]
-            return got[-1] if got else None
-        units, posed = self.until(drawn, f"no heartbeat of the unit pass gathers {len(LARGE)} units")
+            seen[0] = got[-1] if got else None
+            return seen[0] and seen[0][0] == seen[0][1]
+        try:
+            self.until(drawn, "")
+        except AssertionError:
+            assert seen[0], f"no heartbeat of the unit pass gathers {len(LARGE)} units"
+        units, posed = seen[0]
         refused = self.call("log", "--grep", "posebake: (REFUSED|.*ANOMALY)", "--tail", 50, "--json")["lines"]
         print(f"transport: the {len(LARGE)} largest models: {posed} of {units} units drawn")
         return ([f"(m) {posed} of {units} units drawn"] if posed != units else []) + [f"(m) {ln}" for ln in refused]
@@ -211,7 +227,11 @@ def compare(out, at):
 def run(a, out):
     gamedir = tacli_api().Instance(a.instance).gamedir
     hold_instance(f"transport_regression on {a.instance}", a.instance)
+    # before a file of it is written: the build is copied over the DLL a running game has mapped
+    me = next(i for i in json.loads(tacli("ls", "--json")) if i["name"] == a.instance)
+    assert not me["running"], f"{a.instance} is running: stop it first (tacli stop {a.instance})"
     give_mod(gamedir)
+    mod = active_mod(gamedir, "mod=escalation")
     levers = {n: (gamedir / n).read_bytes() if (gamedir / n).exists() else None
               for n in ("tagpu_hold.on", "tagpu_gdi.on", "tagpu_classicpp.off", "tagpu_classicpp.on")}
     try:
@@ -221,12 +241,13 @@ def run(a, out):
         built = TREE / "tagpu/ddraw/ddraw.dll"
         bad = played(a.instance, gamedir, "impure", out, a.dll or built, MODELS, Models)
         at = {"gdi": played(a.instance, gamedir, "gdi", out, built),
-                 "impure": played(a.instance, gamedir, "impure", out, a.dll or built)}
+              "impure": played(a.instance, gamedir, "impure", out, a.dll or built)}
     finally:
         for n, had in levers.items():
             (gamedir / n).unlink(missing_ok=True)
             if had is not None:
                 (gamedir / n).write_bytes(had)
+        active_mod(gamedir, mod)
     bad += compare(out, at)
     refused = cap_failure(a.instance)
     return bad + ([refused] if refused else [])

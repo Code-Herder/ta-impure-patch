@@ -19,7 +19,7 @@
 #include "tagpu_log.h"
 
 #define IC_HIDE   0x01u          /* the model is not drawn                   */
-#define IC_SUPP   0x02u          /* cargo of a hidden unit: no model, no icon */
+#define IC_SUPP   0x02u          /* cargo drawn by nobody: no model, no icon, no bar */
 #define IC_LOG_FRAMES 300
 
 /* one queued icon */
@@ -113,8 +113,8 @@ void tagpu_icon_frame(const TAGPU_PACKET* pk, float zoom, int on)
     units = tagpu_pk_units(pk);
     /* NEVER AN ICON: a unit the unit pass does not draw -- it keeps the
        engine's sprite, its bar and its digit --, a unit in a transport's hold
-       -- it has no picture (tagpu_pk_held), and keeps the bar the engine draws
-       it --, a nanoframe -- it is the build's own picture -- or a unit with no
+       -- it has no picture (tagpu_pk_held); its bar goes with its carrier's,
+       below --, a nanoframe -- it is the build's own picture -- or a unit with no
        health left. The type row is
        bounded by the table's count, the class by the class count and a set
        picture by the art's (tagpu_icon_type); anything else is drawn as its
@@ -122,7 +122,8 @@ void tagpu_icon_frame(const TAGPU_PACKET* pk, float zoom, int on)
     for (i = 0; i < s_n; i++) {
         const TAGPU_PK_UNIT* u = &units[i];
         int a = 0, h = 0;
-        if ((u->flags & TAGPU_PK_U_NATIVE) && !tagpu_pk_held(u) && u->type_row < s_ntypes && !(u->nano > 0.0f) && u->health > 0) {
+        if ((u->flags & TAGPU_PK_U_NATIVE) && !tagpu_pk_held(u) &&
+            u->type_row < s_ntypes && !(u->nano > 0.0f) && u->health > 0) {
             const TAGPU_PK_UTYPE* t = &s_types[u->type_row];
             int size, edge;
             if (t->cls < TAGPU_ICLS_N) {
@@ -144,15 +145,21 @@ void tagpu_icon_frame(const TAGPU_PACKET* pk, float zoom, int on)
        as the pick's walk stops at one. Every hop is a packet index the
        publisher bounded (slot_of), checked against this frame's count again,
        and a list is followed at most TAGPU_ICON_CARGO_HOPS members, the
-       engine's own guard on a list that loops. */
+       engine's own guard on a list that loops.
+       WHAT AN OPAQUE ICON'S UNIT HOLDS is suppressed too, where its model
+       still shows: held cargo has only its bar, at the carrier's anchor, and
+       the bar would cross the icon as the carrier's own would
+       (tagpu_mark.c). */
     for (pass = 0; pass < TAGPU_ICON_CARGO_HOPS; pass++) {
         int changed = 0;
         for (i = 0; i < s_n; i++) {
             int ci, guard = 0;
-            if (!(s_flag[i] & (IC_HIDE | IC_SUPP))) continue;
+            const int hides = (s_flag[i] & (IC_HIDE | IC_SUPP)) != 0;
+            if (!hides && s_alpha[i] != 255) continue;
             for (ci = units[i].cargo_first; ci >= 0 && (unsigned)ci < s_n && guard < TAGPU_ICON_CARGO_HOPS;
                  guard++) {
-                if ((units[ci].flags & TAGPU_PK_U_NATIVE) && !(s_flag[ci] & IC_SUPP)) {
+                if ((units[ci].flags & TAGPU_PK_U_NATIVE) && !(s_flag[ci] & IC_SUPP) &&
+                    (hides || tagpu_pk_held(&units[ci]))) {
                     s_flag[ci] |= IC_SUPP;
                     changed = 1;
                 }

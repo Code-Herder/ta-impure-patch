@@ -64,7 +64,8 @@ CONS 0.9975 (armck), COMBAT 0.735 (armpw), UNKNOWN 1.0 (BAR's `default`). `R` is
 radius in world px — the hit guard's radius, the largest corner norm of the root piece's box plus
 2 ([camera and zoom](camera-zoom.html) §2.3b). `0.45 · E` is BAR's `0.9 × limit`, `limit = E/2`. A
 hidden model's icon is opaque by construction (`d' > 1` gives 255). **Never an icon**: a
-nanoframe (build fraction `> 0`) or a unit with no health left.
+nanoframe (build fraction `> 0`), a unit with no health left, or one in a transport's hold
+(`tagpu_pk_held`, [unit pass](units.html), *Which units the pass draws*).
 
 **The switch is BAR's, the cover test is the picture's.** `d'` takes BAR's size `S`, before the
 drawn edge's floor, so a frame or a scale small enough for the floor to bind does not move the
@@ -379,7 +380,8 @@ to 64 rounds (`TAGPU_ICON_CARGO_HOPS`), each list followed at most 64 members, t
 guard. Only a unit the native pass draws (`TAGPU_PK_U_NATIVE`) is ever an icon, hidden or
 suppressed, and only such a unit passes the suppression on: a unit the engine draws keeps its
 sprite, its bar and its digit, and hides no cargo. Cargo of a carrier whose model shows is decided
-by its own rule. A unit with an icon whose model is not hidden draws both, the icon over it.
+by its own rule, but for what is in the hold under an opaque icon: it has only its bar, which
+stands at the carrier's anchor and would cross the icon, so it is suppressed. A unit with an icon whose model is not hidden draws both, the icon over it.
 
 **When icons are decided at all.** Only while the unit pass draws the units and the marker pass
 draws the icons (`tagpu_mark_draws`: armed and not passive) — a model is never hidden under an
@@ -440,8 +442,8 @@ lies. At the game thread's applied level
   walks read the same links from either end [INFERRED: `+0x86` names the unit whose cargo list
   `+0x8A`/`+0x8E` holds it]. Otherwise the unit's own rule, as below.
 - `-1`, the guarded engine test as before: the latest command record drew no icons, no table, a
-  unit `tagpu_native_owns_unit` refuses, a row past the table, a nanoframe (`+0x104 > 0`), no
-  health (`+0x108 ≤ 0`), or a model the rule does not hide.
+  unit `tagpu_native_owns_unit` refuses, a row past the table, a unit in a transport's hold
+  (`+0x110` bit 17), a nanoframe (`+0x104 > 0`), no health (`+0x108 ≤ 0`), or a model the rule does not hide.
 - **Hidden**: hit when the picture draws it, its circle holds the pointer and no other icon answers
   nearer:
   `(px − ax)² + (py − ay)² ≤ (0.45 · E / z)²`, with `ax = ((x − (eyeX << 16))

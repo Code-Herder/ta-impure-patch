@@ -3023,8 +3023,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                    a unit that is otherwise posed (`posed_pose`);
                  - the type will not bake at all -> nothing is drawn for it,
                    which is a model past TAGPU_PBMAXPIECE pieces or PB_MAXVERT
-                   vertices — 7x and 85x what the largest stock model asks for,
-                   logged once per model by the bake, and the one honest drop.
+                   vertices, logged once per model by the bake, and the one honest drop.
 
                `pdu` was grown to `nu` above and every unit here takes
                exactly one slot, so `npd < nu <= pduCap`; the test is what
