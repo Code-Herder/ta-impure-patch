@@ -70,7 +70,7 @@ GUI0IDControl*  ctrl = top->ControlsAry;                 /* top + 0x04 */
 | `+0x04` | `ControlsAry` → panel record, gadgets follow | [BINARY-VERIFIED] `0x4AB06B`, `0x49FE7D` |
 | `+0x08` | `OnCommand` — `__stdcall void(GUIInfo*)`; reads the actuated index from `gi->UIChange_f`, **not** an argument, **and writes its answer back to the same field** (clear it to `-1` or the pump pops the screen — see §1.3) | [BINARY-VERIFIED] `0x4A967F`, `0x4AA790` |
 | `+0x10` | flags (bit `0x800` re-runs a stage on pop) | [BINARY-VERIFIED] `0x4A96B7` |
-| `+0x14` | `Active_b` — set to 1 on the GUI newly exposed by a pop | [BINARY-VERIFIED] `0x4A96A7` |
+| `+0x14` | `Active_b` — 1 asks `0x4AB0B0` to blit the screen's surface into the frame at the next compose, which clears it (`0x4AB111`, `0x4AB13F`). Set on the GUI newly exposed by a pop (`0x4A96A7`), on the top screen at a gadget draw (`0x4A5F5E`), and on the screen a load with flag `0x800` covers, after its modal dim (`0x4AA975`); Impure's in-game panel sets it on the screens under it at its reopen after a size change (`tagpu_menu.c`, `reblit_under`) | [BINARY-VERIFIED] `0x4A96A7`, `0x4A5F5E`, `0x4AA975`, `0x4AB111` |
 | `+0x20` | focused gadget index | [BINARY-VERIFIED] `0x4A9BA6`, chat opener and textfield click write it |
 | `+0x24` | **background surface** — `GUI_StageUpdateDraw`'s `0x40` redraw repaints the WHOLE panel surface from it, `0x4C6B70(panel+0xBC, this, 0, 0)`, before it draws a single gadget; NULL falls back to the picture handler `0x4B0230(gi, 0, panel+0xC4)` | [BINARY-VERIFIED 2026-09-18] `0x4A90FE`, `0x4A9105` |
 | `+0x4F` | `GUIName[16]` | [CORPUS] |

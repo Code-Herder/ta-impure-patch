@@ -3854,7 +3854,7 @@ of the function it imitates; the code cites each address where it applies it.
   in the game and in `gfx=game` alike: `gfx.py` packs its model as a mesh beside the units and
   lists the stage's `features3d`, and `scene.js` `wrecks` and `tagpu_wikiscene_models` make a
   record for each one the view has not reclaimed, between the units and the ghosts -- at its
-  footprint's centre, unturned, owner 0, on the neutral row, with no shadow, in the features'
+  footprint's centre, unturned, owner 0, lit and slant-shadowed as a structure, in the features'
   depth band `3 + 4·row`, as `SpawnFeatureOnMap 0x423C50` places a map's and the native husk
   gather draws it. A model that does not resolve falls the stage's ground back whole. The
   whitebox draws one as its footprint in the wreck's grey. Reclaim's `field` stage is the one that

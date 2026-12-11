@@ -1588,6 +1588,7 @@ static int first_checks(const char* ta, const RecHeader* h, char* why, unsigned 
 #define U_ATTACKER     0xF0
 #define U_OWNERIX      0xFF
 #define U_BUILT        0x104        /* the build left, a float: 0.0 when finished                  */
+#define U_STATEBYTE    0x10E        /* the state byte: the setter 0x48B090's                       */
 #define U_STATE        0x110
 #define U_SELECTED     0x10u        /* +0x110 bit 4: the viewer's own selection (a drop row)      */
 #define CONTACT_VIEWED 0x700u       /* +0x110 bits 8-10: the viewed record's contacts, which on a
@@ -2760,9 +2761,17 @@ static struct {
     unsigned char bval[0x10000];     /* their values, as the live SET wrote them                 */
     uint32_t bimg[0x10000];          /* the image count they were set under (img)               */
     uint32_t img;                    /* the images the playing has put, wrapping past 0 to 1    */
+    unsigned char scalls[0x10000];   /* THE SETTER'S STARTS: the slot's SET ACTIVATION and ARMORED
+                                        calls in its epoch                                       */
+    uint16_t sdone[0x10000];         /* the slot's state events of the step played, at their
+                                        place or at their SET                                    */
+    uint16_t sseen[0x10000];         /* the plan's walk: the slot's state events before here     */
     struct { unsigned ev; uint16_t slot; unsigned char epoch, call, open; } e[YP_MAX];
     unsigned ne;
-    struct { unsigned planned, paired, read, differ, over, bset, bread; } c;
+    struct { uint16_t slot, before; unsigned char epoch, call, byte, early; } s[YP_MAX];
+    unsigned ns;
+    struct { unsigned planned, paired, read, differ, over, bset, bread,
+                      splanned, sover, searly, sskipped, sdiffer; } c;
 } s_ys;
 
 /* a slot's entry, made this plan's */
@@ -2773,7 +2782,12 @@ static void ys_take(unsigned slot)
     s_ys.calls[slot] = s_ys.epoch[slot] = 0;
     s_ys.view[slot] = 0;
     s_ys.bknown[slot] = 0;
+    s_ys.scalls[slot] = 0;
+    s_ys.sdone[slot] = 0;
+    s_ys.sseen[slot] = 0;
 }
+
+static void state_plan(unsigned slot, const unsigned char* b);
 
 /* THE PLAN of the iteration W, which is the host's step: at its capture point, while W holds
    image T (yard_in_create reads it) */
@@ -2786,16 +2800,23 @@ static void yard_plan(const Lv* L, const RecWorld* W)
         s_ys.stamp = 1;
     }
     s_ys.ne = 0;
+    s_ys.ns = 0;
     s_ys.tick = W->tick;
     s_ys.nslots = L->nslots < 0x10000 ? L->nslots : 0x10000;
     for (i = 0; i < W->nev; i++) {
         unsigned k = W->ev[i].kind, call, slot;
         uint32_t id;
-        if ((k != RK_EV_CREATE && k != RK_EV_DEATH && k != RK_EV_YARD) || W->ev[i].len < 8) continue;
+        if ((k != RK_EV_CREATE && k != RK_EV_DEATH && k != RK_EV_YARD && k != RK_EV_STATE) ||
+            W->ev[i].len < 8)
+            continue;
         memcpy(&id, W->ev[i].b, 4);
         slot = id - 1u;
         if (slot < 1 || slot >= s_ys.nslots) continue;
         ys_take(slot);
+        if (k == RK_EV_STATE) {         /* THE SETTER'S STARTS: the numbered state changes */
+            state_plan(slot, W->ev[i].b);
+            continue;
+        }
         if (k != RK_EV_YARD) {
             s_ys.epoch[slot]++;
             continue;
@@ -2820,6 +2841,7 @@ static void yard_plan(const Lv* L, const RecWorld* W)
         if (id - 1u >= 1 && id - 1u < s_ys.nslots) s_ys.epoch[id - 1u] = 0;
     }
     s_ys.c.planned += s_ys.ne;
+    s_ys.c.splanned += s_ys.ns;
     s_ys.armed = 1;
 }
 
@@ -2832,6 +2854,7 @@ static void yard_slot_reset(unsigned slot)
     s_ys.calls[slot] = 0;
     s_ys.view[slot] = 0;
     s_ys.bknown[slot] = 0;
+    s_ys.scalls[slot] = 0;
 }
 
 void tagpu_replay_yard_called(unsigned slot, int value)
@@ -2905,12 +2928,8 @@ static void yard_applied(unsigned tick, unsigned slot, unsigned i)
    the image is the byte after the step), a create or death in the slot (yard_slot_reset), or the
    step's end (the plan's disarm), whichever comes first. A view ended early is the bit as it
    stands, which is what a puppet read before.
-   NOT COVERED: a script the setter starts. A change of bit 0 starts Activate or Deactivate through
-   0x4B0940 with run-now clear (0x48B0FD..0x48B12B), and DoScriptsNow walks records 0 to 7 in order
-   (0x4B0D73..0x4B0D82), so on the recording machine a start in a later record runs in the same
-   slice [INFERRED]; on a puppet it starts only when ev_state plays the event, after the slice. A
-   later thread that reads a bit such a script set in that slice reads the view where the live one
-   read the script's write. That lag is the setter's starts', not this view's.
+   Where THE SETTER'S STARTS (below) makes a refused SET's recorded change at the call, the world
+   then holds the state bit and its view ends there.
    THE BOUND: as the yard's -- a slot is the gate's arithmetic, checked against the plan's count,
    and only an armed plan, the host's own iteration's, takes or answers a view. */
 #define SB_ACTIVATION    0x01u
@@ -2965,6 +2984,123 @@ int tagpu_replay_bit_view(unsigned slot, int id, int* value)
 static void bits_state_applied(unsigned slot)
 {
     if (slot < 0x10000) s_ys.bknown[slot] &= (unsigned char)~SB_STATE;
+}
+
+/* THE SETTER'S STARTS. SET ACTIVATION and SET ARMORED go to the state setter 0x48B090, and a change
+   of bit 0 makes it start Activate or Deactivate through 0x4B0940 with run-now clear
+   (0x48B0F7..0x48B12B): the first free record of the unit's COB from 0 (0x4B08C0), where
+   DoScriptsNow (0x4B0D73..0x4B0D82) and the runner 0x4B0DA0, which gives record `i` its turn and
+   tests its status first (0x4B0DB9..0x4B0E49), run it in the same pass when its record comes after
+   the running one's, and before any record after its own in the next [DISASSEMBLED]. On a puppet
+   the SET is inert and ev_state made the change after the slice, so the started script took the
+   first record free then -- one the script's own later starts had taken live -- and ran a pass
+   late or after them (MEASURED 2026-12-11, test group setter-starts on main 717aaca37: a reader the
+   probe starts after its SET called its witness 26 times live, 0 on the puppet). Eight stock
+   structures' HitByWeapon sets ACTIVATION to 0 and then 1 (ARMSOLAR, ARMARAD, ARMASON, ARMMMKR,
+   ARMTARG, CORMMKR among them).
+   So the playing makes the recorded change at the SET that made it. At the capture point
+   (state_plan, from yard_plan's walk) the step's state changes that carry THE STATE'S NUMBER
+   (tagpu_recfmt.h) are listed with their slot's epoch; SET's gate counts the puppet's own calls
+   the same way (tagpu_replay_state_called) and, when it refuses the n-th call of a slot in its
+   epoch and a listed change has that number and that epoch, makes it there
+   (tagpu_replay_state_set): the setter's own call with the SET's mask and value, as the live SET
+   made it, so the started script takes the record it took live; ev_state then skips that event
+   at its place (state_played_early).
+   THE INVARIANT is an exact pairing, as THE SCRIPT'S YARD's: the two counts start at the same
+   points and count the same calls whenever the puppet's scripts make the recording machine's,
+   which the replay's COB counts check. And the change is made early only when (1) every state
+   event of the slot recorded before it in the step has been played, at its place or at its SET
+   (sdone against the entry's `before`), so none can be played after it and write an older byte
+   over it, and none already played is made again (a slice given at the settle, after its events,
+   pairs with nothing); and (2) the setter makes exactly the recorded byte from the byte the
+   puppet holds, a change, and the byte then holds it. Else `sdiffer` is counted and noted, or the
+   event simply keeps its place, as before.
+   THE LIFETIME: an early change stands in for its event to the step's end: at its place the event
+   is skipped. Every event before it has been played and every event after it writes its own
+   whole byte, which is the recording's. The plan is armed only for the iteration the
+   host's step is and is disarmed at its end (slice_disarm), and a multiplayer segment plays no
+   RK_EV_STATE (mp_owned_event), so neither pairs.
+   THE BOUND: a slot is the gate's arithmetic, checked against the plan's count; the unit is the
+   plan's array's (slice_unit: live in that slot); an entry is an index into this step's list. */
+static void state_plan(unsigned slot, const unsigned char* b)
+{
+    unsigned before = s_ys.sseen[slot];
+    if (s_ys.sseen[slot] < 0xFFFF) s_ys.sseen[slot]++;
+    if (!b[5] || b[5] >= REC_STATE_CALLS_PAST || before == 0xFFFF) return;
+    if (s_ys.ns == YP_MAX) {
+        s_ys.c.sover++;
+        return;
+    }
+    s_ys.s[s_ys.ns].slot = (uint16_t)slot;
+    s_ys.s[s_ys.ns].before = (uint16_t)before;
+    s_ys.s[s_ys.ns].epoch = s_ys.epoch[slot];
+    s_ys.s[s_ys.ns].call = b[5];
+    s_ys.s[s_ys.ns].byte = b[4];
+    s_ys.s[s_ys.ns++].early = 0;
+}
+
+/* the listed change of `slot`'s call `call` in its epoch as it stands: 1 + its entry, or 0 */
+static unsigned state_entry(unsigned slot, unsigned call)
+{
+    unsigned i;
+    for (i = 0; i < s_ys.ns; i++)
+        if (s_ys.s[i].slot == slot && s_ys.s[i].epoch == s_ys.epoch[slot] && s_ys.s[i].call == call)
+            return i + 1;
+    return 0;
+}
+
+void tagpu_replay_state_called(unsigned slot)
+{
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    if (s_ys.scalls[slot] < REC_STATE_CALLS_PAST) s_ys.scalls[slot]++;
+}
+
+static char* slice_unit(unsigned slot);
+
+void tagpu_replay_state_set(unsigned slot, unsigned mask, int value)
+{
+    unsigned k, n;
+    char* u;
+    unsigned char was, now;
+    if (!s_ys.armed || s_mp.on || slot < 1 || slot >= s_ys.nslots || s_ys.at[slot] != s_ys.stamp)
+        return;
+    n = s_ys.scalls[slot];
+    if (!n || n >= REC_STATE_CALLS_PAST || !(k = state_entry(slot, n)) || !(u = slice_unit(slot)))
+        return;                         /* the live call changed nothing */
+    if (s_ys.s[k - 1].early || s_ys.sdone[slot] != s_ys.s[k - 1].before)
+        return;                         /* an event before it unplayed, or it played already */
+    was = (unsigned char)u[U_STATEBYTE];
+    now = value ? (unsigned char)(was | mask) : (unsigned char)(was & ~mask);
+    if (now == was || now != s_ys.s[k - 1].byte) {
+        s_ys.c.sdiffer++;
+        note("replay: GameTime %u: unit %u's SET of state bit %u to %d is its call %u, whose recorded "
+             "byte 0x%02X its byte 0x%02X does not make: the change keeps its place", s_ys.tick,
+             slot, mask, value, n, s_ys.s[k - 1].byte, was);
+        return;
+    }
+    E_SetState(u, mask, (unsigned)value);
+    if ((unsigned char)u[U_STATEBYTE] != now) return;   /* the setter refused it: keep the place */
+    s_ys.s[k - 1].early = 1;
+    s_ys.sdone[slot]++;
+    bits_state_applied(slot);
+    s_ys.c.searly++;
+}
+
+/* RK_EV_STATE of `slot`, numbered `call`, at its place in iteration `now`: 1 when its change was
+   made at its SET; else it is played here, and counted played */
+static int state_played_early(unsigned now, unsigned slot, unsigned call)
+{
+    unsigned k;
+    if (!s_ys.armed || now != s_ys.tick || slot < 1 || slot >= s_ys.nslots) return 0;
+    ys_take(slot);
+    k = call ? state_entry(slot, call) : 0;
+    if (k && s_ys.s[k - 1].early) {
+        s_ys.c.sskipped++;
+        return 1;
+    }
+    if (s_ys.sdone[slot] < 0xFFFF) s_ys.sdone[slot]++;
+    return 0;
 }
 
 /* RK_EV_YARD `i` of a unit live at its place: the yard there (A RECORDED YARD_OPEN), the body run
@@ -3530,6 +3666,7 @@ static int ev_state(const Lv* L, const unsigned char* b, unsigned len)
     char* u;
     if (len != 8) return 0;
     memcpy(&id, b, 4);
+    if (state_played_early(L->now, id - 1u, b[5])) return 1;    /* THE SETTER'S STARTS */
     if (!(u = live_unit(L, id))) return 0;
     E_SetState(u, b[4], 1);
     E_SetState(u, (unsigned char)~b[4], 0);
@@ -6505,7 +6642,6 @@ static void mapped_put(char* ta, const RecWorld* W)
 #define U_LOSXZ        0x7A         /* the sight stamp: its cell or corner, i16 x and z ...        */
 #define U_LOSH         0xF8         /* ... and its height or circle radius index, u8              */
 #define U_OWNERREC     0x96         /* the owner's player record                                   */
-#define U_STATEBYTE    0x10E        /* the state byte: the setter 0x48B090's                       */
 #define FD_SIGHTDIST   0x202        /* a unit def's sight, u16 ...                                 */
 #define FD_SIGHTH      0x170        /* ... and its height, u8 (0x4820AE, 0x4820DB)                 */
 #define OFF_SEALEVEL   0x1427F      /* u8: a sight record's y is raised to (it + 1) << 16          */
@@ -6905,7 +7041,8 @@ typedef void (__cdecl* PFN_RadarPass)(void);
    the same cull, so the draw reads a list built after the visit's last write to anything the cull
    reads.
    ORDERING: between that call and the draw's reads lie only the stub's jump to 0x468CF0 and its
-   entry observers, which write no unit; the zoom's apply there may move the eye, the one-draw
+   entry observers, which write no unit; the zoom's apply and a screen
+   size change there may move the eye, the one-draw
    skew exe-reverse-engineering.md names for the engine's own cull, and every unit it lists is
    live.
    THE CALL: cdecl, no argument, on the game thread, with the inputs of the engine's own call
@@ -10586,6 +10723,10 @@ static void counts_log(const char* when, unsigned now)
     tagpu_logf("replay: %s: the script's bits: %u SETs of ACTIVATION, ARMORED, INBUILDSTANCE, BUSY or "
                "BUGGER_OFF kept for their script, %u GETs answered from them", s_name, s_ys.c.bset,
                s_ys.c.bread);
+    tagpu_logf("replay: %s: the setter's starts: %u numbered state changes planned (%u past the "
+               "list), %u made at their script's SET and %u of them skipped at their place, %u SETs "
+               "whose recorded byte their unit's did not make", s_name, s_ys.c.splanned,
+               s_ys.c.sover, s_ys.c.searly, s_ys.c.sskipped, s_ys.c.sdiffer);
     tagpu_logf("replay: %s: the owner's queries: %u made, %u not made (no live unit or no script)",
                s_name, s_q.made, s_q.unmade);
     tagpu_logf("replay: %s: %u steps played in the contest order, %u units placed at their turn, %u "

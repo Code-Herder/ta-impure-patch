@@ -346,8 +346,8 @@ and immediately allocates from them: `SORT_UNIT_LIST` = rows·cols·4
 mode change (in stock TA) always passes through game entry, which runs LoadMap
 on the loader thread before the physical switch (§2.2).** Any injected mid-game
 mode switch must re-run these derivations *and* reallocate the three SORT
-buffers, or the row sweep will bin/draw with stale extents. [BINARY-VERIFIED
-derivations; the mid-game caveat is INFERRED but the write sites are exhaustive]
+buffers and the fog grid, or the row sweep will bin/draw with stale extents: §8.
+`EYEBALL_MEMORY` is a fixed 0x2D0 bytes and does not move with the view.
 
 ### 3.3 The OFFSCREEN — `0x4C69F0(tag, w, h)` [BINARY-VERIFIED]
 
@@ -673,13 +673,8 @@ old monitor. See [GPU status](gpu-status.html) §2.12.
    filter, which only gates the *picker*). Setting the registry directly is a
    legitimate side-channel to force any mode our ddraw accepts — bypasses the
    100-mode UI entirely.
-3. **Mid-game switches (injection) are unsupported by stock flow**: the §3.2
-   LoadMap derivations + SORT allocations + fog grid + `EYEBALL_MEMORY` update
-   only via game entry. An injected `NewTAScreen` mid-game must also rewrite
-   `0x37E1F/23`, the rect block (`0x4981C9` equivalents), rerun the `>>4/>>5`
-   dims, realloc the three SORT buffers, invalidate the fog grid
-   (`main+0x14281` bit3), and recreate the OFFSCREEN — or crash/misdraw.
-   [INFERRED from exhaustive write-site scans]
+3. **Stock has no mid-game switch**: the §3.2 derivations, the SORT buffers and the fog grid
+   are made only at game entry. Impure's, and what it redoes: §8.
 4. **OFFSCREEN pointer identity** changes at every switch (`main+0x37E1B`
    freed + realloced at `0x49838C..0x498425`, `0x498060..`, `0x491ADC..`) —
    any hook caching the pixel base must re-read it per frame. Pitch == width
@@ -700,6 +695,73 @@ old monitor. See [GPU status](gpu-status.html) §2.12.
 8. **bpp is frozen at 8** (`push 0x8` @`0x4B5626`; `DisplaymodeDepth` is an
    easter egg, §4.2): our ddraw must accept `SetDisplayMode(w,h,8)` for any
    mode we add.
+
+## 8. A screen size changed in a game — `size_switch` (`tagpu_menu.c`)
+
+The in-game panel's *Screen size* and *Use this size* rows change the size of a level that is
+playing. Stock cannot: `0x497F40` and the LoadMap it starts size everything, once. `size_switch`
+does that entry's work for a loaded level, on the game thread at the top of a frame's draw:
+
+| step | stock's own site |
+|---|---|
+| the logical screen `main+0x37E1F/23`, and the desired pair `0x37F1B/1F` | `0x4981A7..0x4981BE` |
+| the viewport rect and the view's size, then the HUD's share at the scale this game has (`tagpu_hud_rect`) | `0x4981C9..0x498237` |
+| the view in cells; the three SORT buffers; the fog grid, its dirty bit `main+0x14281` bit 3 cleared so the next draw refills it | `0x483BB8..0x483CA6`, `0x483D27..0x483D7A` |
+| the eye `main+0x1431F/23` **and the scroll target `0x14327/2B`**, by half the change in the view, so the same ground stays in the middle. The stepper `0x41CA10` eases the eye to the target, so the eye moved alone comes back. Neither moves while a replay's follow holds the camera: it writes both every draw | — |
+| `MEM_Free` of the OFFSCREEN, `0x4C61F0(0)`, `0x4C62C0`, `NewTAScreen`, the new OFFSCREEN, `0x4C61F0`, the chrome `0x467D70` | `0x49838C..0x49842A` |
+| the eye clamped `0x41C3C0`, the target the eye, the minimap's box due (`main+0x142F1` bit 1): the end of the engine's own camera moves. Not the target's own clamp `0x41C450`, whose range is the engine's where the eye's is the zoom's: a target it pulls back leaves the eye one pixel short for good, and the stepper's fog rebuild with it (MEASURED 2026-12-11, the eye standing at (-1, -1)) | `0x41C598..0x41C5A4` |
+
+**What sizes a buffer by the screen** [DISASSEMBLED, every reader of `main+0x37E1F..0x37E3B` and
+`0x1423B..0x1424F`]: the three SORT buffers, the fog grid, the OFFSCREEN, and the unit frames' ring.
+The first five are remade. **The ring is not, and is safe at any size**: `0x42D3E9` sizes it once a
+level at 13 x the pixels at most, and its allocator `0x437A30` compares each block with the ring's
+own size `[ctx+0]` (`0x437A65`) and takes the space of the oldest frames, nulling their owners'
+pointers (`0x437A9D`, `0x437ACF`). A level begun at 640×480 and grown keeps that level's ring, so it
+holds fewer unit frames at a time.
+
+**Only in the game's own draw** (`DrawGameScreen` returning to `0x4969D2`): BIGSHOT draws in a loop
+with the OFFSCREEN's address on its stack (`0x495BE5`), and a frame that is not drawn has read the
+sort's dimensions; a size asked for there waits for the next.
+
+**A refused allocation changes nothing.** The view's buffers are made and the OFFSCREEN's memory
+tried before anything is freed, on the engine malloc's own success path (`mem_try`), because the
+engine's way ends the process (`0x49E700`, [memory](engine/memory.html)).
+
+**The panel comes down for the switch and goes back up.** Its surface and its place are the old
+screen's, so it is closed before the switch and opened again after it in the same frame, on the
+tab it was on. The new back buffer holds none of the screens under it, and the side panel and its
+build menu reach the frame only when marked: `0x4AB0B0` blits a screen whose `+0x14` is 1 or whose
+rect overlaps the viewport, and DrawGameScreen passes the viewport (`0x46A303`). So the reopen sets
+`+0x14` on every screen under the panel, the engine's own mark (GUI_Pop sets it on the screen it uncovers, `0x4A96A7`), and they are composited
+under it, bottom to top, from their surfaces' copies (`reblit_under`). Without it the side panel
+was dark under the reopened panel, the emblem too (MEASURED 2026-12-11). A popup the new screen does
+not hold is closed with `0x491D70(1)`.
+
+MEASURED 2026-12-11 on the reference setup (Wine, Vulkan, a 980-unit battle, a private display):
+1024×768 → 2560×1600, and 1024×768 → 1920×1080 → 800×600 → 640×480 → 1600×1200, 26 to 191 ms each, at
+a zoomed-out view and in borderless fullscreen as well; the build menu, the minimap, the HUD and the
+fog whole after each; then the main menu, and a second skirmish that started at the size last chosen.
+
+**Not covered:** the size in `PlayerInfo+0x8B/+0x8D` stays the one the level began with (other players
+read it in the battle room alone); a window that has been through fullscreen, or that the player
+has dragged to a size, keeps its own size and the picture is scaled into it, as from the front end.
+A game that starts in borderless fullscreen has no frame of its own to go back to, so its window
+comes back at the monitor's size (`tagpu_menu_wndproc`, `VD_RESTORE_FRAME`). Two graphics cards, a
+replay's follow and a refused allocation were not run.
+
+MEASURED 2026-12-11, a two-player network game (Wine, Two Continents, two instances on one private
+display): the host 1024×768 → 2560×1600 in 71 ms, the joiner the same in 48 ms, the joiner to
+fullscreen and back. Both peers went on stepping together (ticks 5692 and 6061 at the last reading,
+from 1034 and 858) with the unit traffic (`2c`) counting up on both, and no ErrorLog on either. The
+switch writes nothing a network message carries: `PlayerInfo+0x8B/+0x8D` keep the level's size.
+
+MEASURED 2026-12-11 on the Windows test setup (an AMD Radeon R9 200-series card, Vulkan, borderless
+fullscreen at 1920×1080, the 980-unit battle): 1920×1080 → 1280×720 → 1920×1080, to window,
+→ 1280×720 → 1600×900, to fullscreen, → 1920×1080, 31 to 47 ms each, the game's screen (`ARMMAIN2.GUI`) back on
+top after each, no ErrorLog. The size row offered the driver's list, 640×480 up to the monitor's
+1920×1080. Under Wine on a private X server it offered the server's mode and the game's starting size
+alone (2560×1600 and 1024×768, then 2560×1600 alone once the game was at it) [INFERRED: Wine's
+mode list, not read]. No picture was captured on Windows.
 
 ---
 

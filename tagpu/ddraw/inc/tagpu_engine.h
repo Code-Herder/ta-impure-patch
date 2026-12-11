@@ -122,7 +122,7 @@
 #define OFF_EYE_Y          0x14323
 #define OFF_SCROLLTO_X     0x14327      /* i32 pair: MapXScrollingTo, the target     */
 #define OFF_SCROLLTO_Y     0x1432B
-#define OFF_SCREEN_W       0x37E1F      /* i32: the screen, never written by us      */
+#define OFF_SCREEN_W       0x37E1F      /* i32: the screen (tagpu_menu.c writes it)  */
 #define OFF_SCREEN_H       0x37E23
 #define OFF_VP_L           0x37E27      /* i32 x4: the viewport rect L, T, R, B the   */
 #define OFF_VP_T           0x37E2B      /* engine can NAME (0x497F40 builds it at    */
@@ -272,6 +272,9 @@
 #define WR_XPOS            0x08        /* i32 16.16 triple, as a unit's         */
 #define WR_ZPOS            0x0C
 #define WR_YPOS            0x10
+#define WR_TURN            0x20        /* u16[3] {bank, heading, pitch}, the words
+                                          0x46A73D copies to a unit's +0x64 before
+                                          each draw (DISASSEMBLED)               */
 #define OFF_SWEEP_C        0x1424B     /* i32 sweep cols = viewTilesX + 0x0C    */
 #define OFF_SWEEP_R        0x1424F     /* i32 sweep rows = viewTilesY + 0x20    */
 

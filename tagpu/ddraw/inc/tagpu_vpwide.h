@@ -77,7 +77,7 @@
    L (`0x4981C9` writes it, `0x498214` reads it back), so a store of ours landing
    in that window would leave W hundreds of pixels wide and the eye clamp
    oscillating. The true rect is therefore derived from the SCREEN dimensions at
-   `+0x37E1F`/`+0x37E23` — fields we never write — and W/H are checked against
+   `+0x37E1F`/`+0x37E23` — fields this module never writes — and W/H are checked against
    that every frame and put back when they disagree.
 
    It is MP-safe: the viewport rect is camera state that no other machine

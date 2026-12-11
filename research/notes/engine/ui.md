@@ -1678,7 +1678,12 @@ which is why `slot` is the third argument. Glyphs then come out of it through `G
 
 **How a screen reaches the frame: `0x4AB0B0(GUIMEMSTRUCT*, OFFSCREEN* dst, RECT* dirty)`** —
 `stdcall`, `ret 0xC`, prologue `83 EC 10 57 8B 7C 24 18` (8): recurses bottom-to-top over
-`per_active`, and blits **`0x4C6B70(dst, panel+0xBC, xpos, ypos)`** (`0x4AB158`) only if
+`per_active` (`0x4AB0C5..0x4AB0D5`: `[screen+0]` first, so the lowest screen is blitted first; a NULL
+screen returns at `0x4AB0B8`; the test and blit run `0x4AB0DA..0x4AB15D`, reading `ControlsAry` and the
+rect `+0x13..+0x19` of every screen unchecked),
+and the mark `+0x14` it tests is set by GUI_Pop on the screen it uncovers (`0x4A96A7`), by the gadget
+draw `0x4A5F40` on the top screen (`0x4A5F5E`), and by GUI_Load on the screen a load with flag `0x800`
+covers, after its modal dim (`0x4AA975`) [DISASSEMBLED 2026-12-11], and blits **`0x4C6B70(dst, panel+0xBC, xpos, ypos)`** (`0x4AB158`) only if
 `mem+0x14 == 1` (cleared after) or `0x4B67D0(&panelRect, dirty)` [INFERRED name] says the rect
 overlaps. Two callers: `0x49FA28` in the **message-box loop `0x49F9C0(gi, untilScreen)`**
 (one caller, `0x4437B0`, for `MSGBOX.GUI`; *Who pushes the two rings*) —

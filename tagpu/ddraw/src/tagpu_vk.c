@@ -948,6 +948,7 @@ static volatile LONG s_choiceIdx = -1;  /* the row's request, into s_name[]; -1 
                                            TAGPU_VK_GPU_AUTO = Auto */
 static volatile LONG s_choiceGen;       /* bumped by a click: the render thread's signal */
 static LONG  s_choiceSeen;              /* the generation the live device was built for */
+static volatile LONG s_fellGen = -1;    /* the generation whose name gave way to Auto, for the session */
 static volatile LONG s_activeIndex = -1;
 
 /* The name the lane should bind: the row's request when there is one, else
@@ -959,6 +960,13 @@ static const char* want_name(void)
     if (i == TAGPU_VK_GPU_AUTO) return "";
     if (i >= 0 && i < s_count) return s_name[i];
     return s_choice;
+}
+
+/* The name to bring the lane up on: the one wanted, unless it is the one that could not draw. */
+static const char* bind_name(void)
+{
+    return InterlockedCompareExchange(&s_choiceGen, 0, 0) ==
+           InterlockedCompareExchange(&s_fellGen, 0, 0) ? "" : want_name();
 }
 
 void tagpu_vk_names_init(void)
@@ -1021,7 +1029,7 @@ const char* tagpu_vk_gpu_name(int i)
 int tagpu_vk_gpu_stored(void)
 {
     int i;
-    const char* w = want_name();
+    const char* w = bind_name();
     if (w[0])
         for (i = 0; i < (int)s_count; i++)
             if (!lstrcmpiA(s_name[i], w)) return i;
@@ -1039,6 +1047,18 @@ void tagpu_vk_gpu_select(int i)
        thread compares it against the one the live device was built for, so a
        click that lands while a rebuild is already in flight is not lost. */
     InterlockedIncrement(&s_choiceGen);
+}
+
+static LONG lane_gen(void);
+
+int tagpu_vk_gpu_fall_back(void)
+{
+    /* a click since the bring-up that failed has not been tried yet, whatever it asked for */
+    if (lane_gen() != s_choiceSeen) return 1;
+    if (!bind_name()[0]) return 0;
+    vklog("the GPU asked for, \"%s\", cannot draw the game - Auto for this session", want_name());
+    InterlockedExchange(&s_fellGen, s_choiceSeen);
+    return 1;
 }
 
 void tagpu_vk_gpu_store(void)
@@ -2301,7 +2321,7 @@ static int pick_device(VkPhysicalDevice* pds, uint32_t n, uint32_t* qfam_out, ch
     char cname[NAMELEN];
     /* Latched ONCE for the whole scan: a name that changed halfway through
        would pick by one string and report the other. */
-    const char* want = want_name();
+    const char* want = bind_name();
 
     for (i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;

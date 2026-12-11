@@ -2,7 +2,7 @@
 
 ## Status
 
-The recorder writes recording format 29 and its readers take formats 26 to 29 (*The file*, below).
+The recorder writes recording format 31 and its readers take formats 26 to 31 (*The file*, below).
 Enabled native multiplayer recording carries an observed world, a contribution container and cut
 footer, plus replica creation roots. Native engine playback remains unfinished; the container
 and its verification are in the [multiplayer slice](demo-recorder-multiplayer-slice.md#contribution-file-container).
@@ -167,7 +167,7 @@ THE CHAIN*):
   else the bytes stored. The header, the end and the timelines blocks are always stored, so a
   header reads without zstd.
 
-`inc/tagpu_recfmt.h` is the format, `REC_FORMAT` 29; a reader takes the closed list `rec_format_supported` names, 26 to 29 — every block is format 26's, 29 adds the multiplayer contribution kind `RECMP_MARK` (a skirmish file is unchanged), 28 adds `REC_POV_CUT` to a camera sample's flags, and 27 lowers the camera sample's zoom minimum from 16384 (0.25) to 1024 (1/64), so a replay carries the whole-map view the zoom floor now allows. `tarec.py` refuses any other with `format N, this tool reads 26, 27, 28, 29`:
+`inc/tagpu_recfmt.h` is the format, `REC_FORMAT` 31; a reader takes the closed list `rec_format_supported` names, 26 to 31 — every block is format 26's, 31 numbers a state change a COB SET made (*THE STATE'S NUMBER*), 30 numbers a yard (*THE YARD'S NUMBER*), 29 adds the multiplayer contribution kind `RECMP_MARK` (a skirmish file is unchanged), 28 adds `REC_POV_CUT` to a camera sample's flags, and 27 lowers the camera sample's zoom minimum from 16384 (0.25) to 1024 (1/64), so a replay carries the whole-map view the zoom floor now allows. `tarec.py` refuses any other with `format N, this tool reads 26, 27, 28, 29, 30, 31`:
 
 - **the header block**: the format version, Impure's build, the game mode, the map, the first
   GameTime, the start's wall clock (`RT_WALLCLOCK`: a FILETIME in UTC, then the local time's offset
@@ -318,7 +318,8 @@ table — are the format's. The engine facts are the engine map's
 `_orders.c`, `_events.c` and `_state.c`, whose opening comments hold THE BYTES, THE STATE and THE
 BOUNDS) make the bodies of their kinds, in payload order, from a section of columns: a `u8` scheme,
 a varint column count (1..32), each column's varint length, then the columns, which fill the
-section. A reader takes only its own scheme (2 in the cells and events frames, 1 in the state frame, and in
+section. A reader takes only its own scheme (2 in the cells frame; 3 in the events frame, which takes 2 as
+well, RK_EV_STATE without its +5; 1 in the state frame; and in
 the orders frame 2 in a segment whose header has `RT_HOLD`, else 1) and column count, and reads every
 column to its end, so a file of another build's coding is refused, never misread. The orders
 frame's scheme is each segment's: the codec takes it at every restart from that segment's own
@@ -759,7 +760,9 @@ puppet host and verifies it against the recording.
   - **Script starts** through the three broadcasters `0x456190`, `0x456200` and `0x456290`.
   - **Build done**, `0x41B8D0`, which clears the model's composite frame `[+0x9E]+0x10` (the
     cached 1x bake), so a finished unit bakes again as a finished one.
-  - **The state byte** `+0x10E`, as its new value, from `0x48B090`.
+  - **The state byte** `+0x10E`, as its new value, from `0x48B090`; from format 31 a call from COB
+    SET (returning to `0x480B57` or `0x480BF1`) carries its call's number at `+5`, which the playing
+    pairs with its puppet's own SET (*THE STATE'S NUMBER*, `tagpu_recfmt.h`).
   - **Unit replies**, at `0x47F780` and `0x47F850` before their viewer test, for every player.
   - **The script starts only the owner's machine makes**: `HitByWeapon` and `TakeDamage` in the hit
     `0x489CE0`, `TransportPickup`, `TransportDrop`, `BeginTransport` and `EndTransport` in the

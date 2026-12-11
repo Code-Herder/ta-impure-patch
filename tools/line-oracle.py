@@ -20,6 +20,15 @@ with the capture's lit pixels. The verdict is 0 px or not: exit 0 only when no
 pixel is lit in one and not the other. At w = 1 the model is DrawLine's own
 line on the game-pixel grid.
 
+THE NANOFRAME WIRE (`posedraw`) IS NOT DRAWLINE. 0x4C0820 outlines a face with
+one pixel a row per edge, where the engine's 16.16 walk crosses the row, its top row drawn
+and its bottom row not, none for a horizontal edge (research/notes/
+build-state.md §3), and the pass draws that rule (tagpu_glsl.h `taOnRows`), so
+for that pass `rows` is the model: a transcription of `taOnRows`, thickened as
+it thickens. The list holds the edges of the faces wound toward the screen
+(`wire_ref`); which of their pixels the unit's own model hides is not
+modelled, so the capture must be of the wire alone.
+
 THE CAPTURE MUST HOLD ONLY LINES. Anything else the pass draws (a marker's
 bar, an effect's sprite, a unit's body) is lit pixels the model does not have,
 and a unit's body hides wire behind it. The captures this was run on come from
@@ -88,7 +97,23 @@ def read_lines(path):
     return head[1], lw, lh, w, rect, lines
 
 
-def model(lines, lw, lh, w, rect, eng):
+def rows(ax, ay, bx, by, w):
+    """The pixels tagpu_glsl.h's `taOnRows` keeps for one edge on the line grid."""
+    if ay > by:
+        ax, ay, bx, by = bx, by, ax, ay
+    dy, dx, lo = by - ay, bx - ax, w // 2
+    if dy == 0:
+        return
+    for gy in range(ay - lo, by - lo):
+        j = max(gy - ay, 0)
+        sa = (abs(dx) << 16) // dy
+        st = sa if dx >= 0 else -sa
+        x0 = ax + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16)
+        for k in range(w):
+            yield x0 - lo + k, gy
+
+
+def model(lines, lw, lh, w, rect, eng, edge_rows=False):
     """The line-grid pixels tagpu_line.h's rule lights for `lines`: DrawLine's
     walk, thickened to w; with a rect, each line clipped first as 0x4BEA20 and
     0x4CC650 clip it and the pixels outside the rect dropped, as the pass's
@@ -100,8 +125,9 @@ def model(lines, lw, lh, w, rect, eng):
             if c is None:
                 continue
             ax, ay, bx, by = c
-        walked = eng.walk(ax, ay, bx, by)
-        for x, y in eng.thicken(walked, (ax, ay), (bx, by), w):
+        lit_px = (rows(ax, ay, bx, by, w) if edge_rows else
+                  eng.thicken(eng.walk(ax, ay, bx, by), (ax, ay), (bx, by), w))
+        for x, y in lit_px:
             if 0 <= x < lw and 0 <= y < lh:
                 lit[y, x] = True
     if rect:
@@ -127,7 +153,7 @@ def main():
         raise SystemExit("line-oracle: the capture is %dx%d and the line grid %dx%d - "
                          "the capture must be the grid the ends were put on"
                          % (tw, th, lw, lh))
-    want = model(lines, lw, lh, w, rect, _engine())
+    want = model(lines, lw, lh, w, rect, _engine(), edge_rows=(which == "posedraw"))
     got = img.any(axis=2)
     only_model = want & ~got
     only_cap = got & ~want

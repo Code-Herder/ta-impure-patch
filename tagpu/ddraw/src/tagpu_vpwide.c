@@ -30,7 +30,7 @@
    T = 0x20, R = screenW - 1, B = screenH - 33, and then W = R-L+1, H = B-T+1.
    Every other consumer of the rect projects with the same origin, which is what
    makes the whole true rect derivable from the SCREEN dimensions at `+0x37E1F`
-   /`+0x37E23` — fields we never write — while we own L/T/R/B.
+   /`+0x37E23` — fields this module never writes — while we own L/T/R/B.
 
    THEY ARE CONSTANTS, and HUD scale does not move them (gui-renderer.md §22.5).
    The rect is not the origin every consumer projects about: only `0x498DA0`
@@ -126,7 +126,7 @@ static void vp_true(const char* ta, int* L, int* T, int* bInset)
     tagpu_hud_true_inset(ta, L, T, NULL, bInset);
 }
 
-/* The true rect from the SCREEN dimensions — the two fields we never write, so
+/* The true rect from the SCREEN dimensions — two fields this module never writes, so
    this stays right even while L/T/R/B are ours and even if W/H were corrupted.
    Returns 0 when the screen dimensions themselves do not look sane. */
 static int true_rect_of(const char* ta, int* R, int* B, int* W, int* H)
@@ -613,7 +613,8 @@ void tagpu_vpwide_apply(char* ta, const TAGPU_CMD* c, int terr_ours)
        from T, so a widened L stored in that window would leave W hundreds of
        pixels too wide and the eye clamp 0x41C3C0 oscillating the camera. The
        store is on THIS thread, in the in-play draw, and 0x497F40 runs on
-       this thread at game entry, before any in-play draw: the two cannot
+       this thread at game entry, before any in-play draw (tagpu_menu.c's size_switch
+       puts the true rect back first, and stores its own W and H): the two cannot
        interleave, so a disagreement cannot come from us. It is counted (the
        heartbeat's `vpwh=`, which must read 0) and logged, and NOT written:
        the two fields are the ones this module is built around not writing. */

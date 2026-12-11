@@ -83,6 +83,11 @@
 /* Seed the live scale from the lever. DllMain, before the engine runs. */
 void tagpu_hud_init(void);
 
+/* GAME THREAD, over a viewport rect just written the way 0x497F40 writes it (game entry, and a
+   screen size changed in a game, tagpu_menu.c): the far edges and the size come in by what the
+   HUD covers at the scale in force. */
+void tagpu_hud_rect(void);
+
 /* THE resolver. `pct` is the requested percentage of stock, or 0 for Auto.
    Outputs (any may be NULL) the scale in Q8 — 256 is stock — and the two
    integers it produces. Pure; clamped to [stock, this screen's ceiling], so a

@@ -301,6 +301,9 @@ typedef char pd_units_design[(TAGPU_PK_MAX_UNITS >= TAGPU_PK_DESIGN_SLOTS) ? 1 :
 #pragma GCC diagnostic ignored "-Wunused-variable"
 static const char* VS =
     "#version 330 core\n"
+    /* the hole's set and clear draws, and the hard shadow's mark and draw,
+       are two pipelines each that must cover the same samples */
+    "invariant gl_Position;\n"
     "layout(location=0) in vec3 aPos;\n"     /* rest position, model units    */
     "layout(location=1) in vec3 aNrm;\n"     /* rest normal of the VERTEX     */
     "layout(location=2) in float aPiece;\n"
@@ -376,9 +379,10 @@ static const char* VS =
        whose setSFXoccupy dont-caches them all to drop its shadow). The slant
        is 0x45A610's own filter; the silhouette 0x45A470 is cut from the
        composite, which the builder bakes from the cached pieces alone for a
-       finished unit (0x459963: bit 1 equal to the mode, 1; an unfinished
-       one's bakes them all, 0x459971..0x459985, which this rule does not
-       follow: a nanoframe casts no shadow here), and the dont-cache pieces are
+       finished unit (0x459963: bit 1 equal to the mode, 1), and an
+       unfinished one's from every visible piece (0x459971..0x459985), so a
+       nanoframe's silhouette casts from every drawn piece (`casts`); the
+       slant keeps its own filter whatever the unit. The dont-cache pieces are
        drawn live after the shadow is blitted (path A 0x4593D4..0x4593FF after
        0x459353, path B 0x45962F..0x459641 after 0x4595E9). It cannot ride the
        all-zero matrix the way body visibility does, because such a piece
@@ -391,12 +395,18 @@ static const char* VS =
        triangles again, blackened) and its SHIFT, 5 px right and onto the
        ground line -- the engine blits the shadow at `(sx + 0x85, groundY)`
        against the body's `sx + 0x80` (shadows-cloak.md 3), and uShOffY is
-       `groundY - ay`, 0 for anything standing on the ground. */
+       `groundY - ay`, 0 for anything standing on the ground. THE SLANT'S HOLE
+       (uPass HOLE) stands on the same line without the 5: the punch 0x4B9D70
+       lays the composite onto the slant's own frame by the two hot spots less
+       (5, 0) (0x4B9D7C..0x4B9DC4, called at 0x45A84E), and the slant frame is
+       blitted at groundY. */
     "  bool hard = uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_SHADOW) ";\n"
     "  int range = hard ? uSlant : 0;\n"
-    "  vec2 shift = hard ? vec2(5.0, uShOffY) : vec2(0.0);\n"
+    "  vec2 shift = hard ? vec2(5.0, uShOffY)\n"
+    "             : uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_HOLE) " ? vec2(0.0, uShOffY) : vec2(0.0);\n"
     "  float pvis = uPose[clamp(uVisBase + (pi >> 2), 0, pl)][pi & 3];\n"
-    "  if (aSkip > 0.5 || (hard && pvis < 2.5)) {\n"
+    "  float casts = range == 0 && uNanoOn != 0 ? 0.5 : 2.5;\n"
+    "  if (aSkip > 0.5 || (hard && pvis < casts)) {\n"
     "    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
     "    vUV = vec2(0.0); vFC = vec2(0.0); vShade = 0.0; vShQ = vec4(0.0); vWorld = vec2(0.0);\n"
     "    vEnc = 0.0; vVY = 0.0; vNrm = vec3(0.0, 1.0, 0.0); vShW = vec3(0.0);\n"
@@ -437,6 +447,13 @@ static const char* VS =
        +-1.8 band into a neighbour's. */
     "  float md = clamp((2.0 * m.y - m.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float enc = uEnc + md;\n"
+    /* A NANOFRAME'S WHOLE MODEL, drawn to hide its own wire's back edges
+       (tagpu_vk_unit.c `record_stage`, RS_WIRE), stands the wire's own notch
+       nearer, so that it and the wire compare on md alone. At one pixel md
+       orders as the height does -- the pixel fixes -z - y/2, and md is then
+       2.5 y plus a constant -- so that is 0x4C0A90's test, the depth plane's
+       height against the edge's. */
+    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") enc += " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
     /* THE SHADE, and it is the engine's only for a LIT unit (uLit: the
        structure bit and the Shading option, tagpu_native.c). The sprite builder
        sends a structure through 0x459C70 and everything else through the plain
@@ -576,21 +593,29 @@ static const char* FXVS =
 /* THE NANOFRAME WIRE'S VERTEX STAGE, paired with tagpu_native::FS as VS and
    FXVS are, and declaring their uniforms and outputs in their order for the
    same reason. One INSTANCE an edge, six vertices a band over it (tagpu_glsl.h
-   `taBand`); the fragment stage keeps the line-grid pixels tagpu_line.h's rule
-   lights between the two ends (`vLineOn` 1) -- `0x4CC7AB`'s walk on the world
-   target's own pixels, thickened to `ss` of them.
+   `taBand`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
+   between the two line-grid ends (`vLineOn` 1, tagpu_glsl.h `taOnRows`): one a
+   row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the bottom row
+   not, none for a horizontal edge -- on the world target's own pixels,
+   thickened to `ss` of them.
 
    THE EDGE IS THE BAKE'S, READ AS THE BODY READS ITS VERTICES. The unit's
-   geometry and material streams are bound at INSTANCE rate with a stride of
-   two vertices, from the WIRE range's first vertex (tagpu_vk_unit.c
-   `wire_layout`), so instance i is the bake's pair 2i, 2i+1: both rest
-   positions and pieces, and both skip flags.
+   geometry stream is bound at INSTANCE rate with a stride of two vertices,
+   from the WIRE range's first vertex (tagpu_vk_unit.c `wire_layout`), so
+   instance i is the bake's pair 2i, 2i+1: both rest positions and pieces, and
+   the vector area of the face the edge belongs to (tagpu_posebake.c
+   `geom_emit`).
 
    AN EDGE IS NOT DRAWN -- its six vertices all land outside the same clip
-   plane -- when either end is on a face the engine paints nothing for
-   (`aSkip`), its piece is hidden (the visibility word under 0.5), or an end
-   lies past tagpu_line.h's TAGPU_LINE_MAXC box. Both ends share a face and a
-   piece, so the first two tests agree for them.
+   plane -- when its face is wound against the screen, its piece is hidden
+   (the visibility word under 0.5), or an end lies past tagpu_line.h's
+   TAGPU_LINE_MAXC box. 0x4C0820 lights a row only when its right edge lies
+   right of its left one, which is a face running clockwise on the engine's
+   y-down screen: the posed vector area n against the projection's two rows
+   (1, 0, 0) and (0, -1/2, -1) is the projected polygon's signed area,
+   n . (0, 1, -1/2), and the face is drawn when that is positive -- the rule
+   the body's cull applies (tagpu_vk_unit.c `build_body_pipeline`). Every
+   face is outlined whatever its material, as 0x458FA0 tests none.
 
    THE ENDS ARE EXACT, BY CONSTRUCTION, AGAINST tagpu_vk_unit.c `wire_ref`,
    which computes the same float operations in the same order on the CPU for
@@ -622,12 +647,14 @@ static const char* FXVS =
    segment's depth where the fragment projects onto it. */
 static const char* WVS =
     "#version 330 core\n"
+    /* the wire's mark and its draw are two pipelines, and the draw passes
+       LEQUAL against the depth the mark left: equal by construction */
+    "invariant gl_Position;\n"
     "layout(location=0) in vec3 aPosA;\n"
     "layout(location=1) in float aPieceA;\n"
     "layout(location=2) in vec3 aPosB;\n"
     "layout(location=3) in float aPieceB;\n"
-    "layout(location=4) in float aSkipA;\n"
-    "layout(location=5) in float aSkipB;\n"
+    "layout(location=4) in vec3 aArea;\n"
     "layout(std430) readonly buffer Pose {\n"
     "  vec4 uPose[];\n"
     "};\n"
@@ -641,7 +668,7 @@ static const char* WVS =
        pixel `e`, and whether it is drawn. Every index into `uPose` is clamped
        to the bound range, as VS's are: on data that reaches a draw the clamps
        are no-ops (the bake's piece index stays below the unit's pose count). */
-    "bool wEnd(vec3 a, float piece, float skip, out vec3 m, out ivec2 e){\n"
+    "bool wEnd(vec3 a, float piece, out vec3 m, out ivec2 e){\n"
     "  int pl = uPose.length() - 1;\n"
     "  int pi = int(piece + 0.5);\n"
     "  int pb = clamp(uRowBase + pi * 3, 0, pl - 2);\n"
@@ -655,7 +682,7 @@ static const char* WVS =
     "  precise vec2 pu = uWireKf + pq * uLineS;\n"
     "  m = pg;\n"
     "  e = uWireKi + ivec2(floor(pu));\n"
-    "  return skip < 0.5 && pvis >= 0.5 &&\n"
+    "  return pvis >= 0.5 &&\n"
     "         all(lessThanEqual(abs(e), ivec2(" TAGPU_GLSL_STR(TAGPU_LINE_MAXC) ")));\n"
     "}\n"
     "void main(){\n"
@@ -663,9 +690,13 @@ static const char* WVS =
     "  vQH = vec2(0.0); vQAB = vec2(1.0); vQR = vec4(-1.0);\n"
     "  vec3 mA, mB;\n"
     "  ivec2 eA, eB;\n"
-    "  bool okA = wEnd(aPosA, aPieceA, aSkipA, mA, eA);\n"
-    "  bool okB = wEnd(aPosB, aPieceB, aSkipB, mB, eB);\n"
-    "  if (!(okA && okB)) {\n"
+    "  bool okA = wEnd(aPosA, aPieceA, mA, eA);\n"
+    "  bool okB = wEnd(aPosB, aPieceB, mB, eB);\n"
+    "  int pl = uPose.length() - 1;\n"
+    "  int fb = clamp(uRowBase + int(aPieceA + 0.5) * 3, 0, pl - 2);\n"
+    "  vec3 n = vec3(dot(uPose[fb].xyz, aArea), dot(uPose[fb + 1].xyz, aArea),\n"
+    "                dot(uPose[fb + 2].xyz, aArea));\n"
+    "  if (!(okA && okB) || dot(n, vec3(0.0, 1.0, -0.5)) <= 0.0) {\n"
     "    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
     "    vUV = vec2(0.0); vFC = vec2(0.0); vShade = 0.0; vShQ = vec4(0.0); vWorld = vec2(0.0);\n"
     "    vEnc = 0.0; vVY = 0.0; vNrm = vec3(0.0, 1.0, 0.0); vShW = vec3(0.0);\n"
@@ -680,7 +711,7 @@ static const char* WVS =
     "  vec2 p = taBand(line.xy, line.zw, c, t);\n"
     "  float mdA = clamp((2.0 * mA.y - mA.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float mdB = clamp((2.0 * mB.y - mB.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
-    "  float enc = mix(uEnc + mdA + 0.15, uEnc + mdB + 0.15, t);\n"
+    "  float enc = mix(uEnc + mdA, uEnc + mdB, t) + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
     "  float vy = mix(mA.y, mB.y, t);\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"

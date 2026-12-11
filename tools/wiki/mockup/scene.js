@@ -7,7 +7,7 @@
    What it makes, each the engine's rule (the plan, sections 3, 6 and 7):
    - **a model record per unit and per ghost**: the type's mesh for its owner, its anchor (the unit's world point, on
      the flat ground), its yaw from the facing vector, alpha 1 with depth writes, or for a ghost alpha 0.40 without
-     them, the Classic shadow kind (a structure's slant, a mobile unit's silhouette; a ghost and a nanoframe none) and
+     them, the Classic shadow kind (a structure's slant, a mobile unit's silhouette, a nanoframe's too; a ghost none) and
      the nanoframe staging of tagpu_nanostage.h, ported below. A unit being reclaimed is drawn finished: the engine
      reclaims a unit by hitting its hit points and never makes it a nanoframe (the C file says where). The game's
      record carries every position, facing and fraction as a float (tagpu_wikistage.h), so the records here take
@@ -103,7 +103,7 @@ const WikiScene = (() => {
   /* THE STAGE'S 3D FEATURES (a wreck, a heap) still standing: the pack's list (gfx.py features3d) less the anchors the
      view says were reclaimed. The engine's map spawn (SpawnFeatureOnMap 0x423C50, no position or turn given) puts the
      wreck record at the footprint's centre, 0x423E3D..0x423E68, unturned, 0x423EAC, and the native pass draws it owner
-     0, unlit, with no shadow of its own, in the features' depth band 3 + 4 row (tagpu_native.c, the husk gather). */
+     0 and as a structure, lit and with the slant shadow, in the features' depth band 3 + 4 row (tagpu_native.c, the husk gather). */
   function wrecks(v, pack) {
     const gone = new Set((v.gone || []).map(([x, z]) => `${x},${z}`)), out = [];
     const mh = pack.cells ? pack.cells[1] : 1, rows = +v.map.h || 0, D = pack.depth || { tall0: 3, rowStep: 4 };
@@ -115,14 +115,15 @@ const WikiScene = (() => {
       const x = F((2 * f.cell[0] + f.footprint[0]) * 8), z = F((2 * f.cell[1] + f.footprint[1]) * 8);
       const row = Math.min(mh - 1, Math.max(0, z >> 4));
       out.push({ type: f.key, key: `${f.key}.0`, owner: 0, pos: [x, z], yaw: [1, 0], enc: D.tall0 + row * D.rowStep,
-                 shadow: false, slant: false, alpha: 1, ghost: false, feature: true, nano: null, slot: -1 });
+                 shadow: true, slant: true, alpha: 1, ghost: false, feature: true, nano: null, slot: -1 });
     }
     return out;
   }
 
   /* The view `v`, the pack and the tick -> { units, wrecks, ghosts, resolved }. A unit's slot is its index in the view,
-     the id its nanoframe's oscillators start from. A unit under construction is a nanoframe and casts no shadow
-     (tagpu_native.c, build-state.md 7); one being reclaimed is neither (the engine's reclaim hits its hit points). */
+     the id its nanoframe's oscillators start from. A unit under construction is a nanoframe and casts its whole
+     model's shadow, a structure's slant round its whole model (tagpu_native.c, build-state.md); one being reclaimed
+     is not a nanoframe (the engine's reclaim hits its hit points). */
   function build(v, pack, tick) {
     const out = { units: [], wrecks: [], ghosts: [], resolved: new Set(Object.keys((pack.units || {}).meshes || {})) };
     if (!v || !v.map) return out;
@@ -131,7 +132,6 @@ const WikiScene = (() => {
       const built = u.built == null ? 1 : Math.min(1, Math.max(0, F(+u.built)));
       const nano = built < 1 ? nanoState(F(1 - built), i, tick) : null;
       const r = record(pack, u, owner8(u.owner), { nano, slot: i });
-      if (r && nano) r.shadow = false;
       if (r) out.units.push(r);
     });
     /* THE GHOST STAGE, in ghost_record's order (tagpu_native.c): the placement ghost, each gesture site's (whatever

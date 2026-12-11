@@ -378,7 +378,8 @@ def _macro_body(body: str, params, args, macros=None) -> str:
 
 
 def read_int_macros(src_dir: Path):
-    """Every `#define TAGPU_NAME <integer>` of the tree's headers, as its text.
+    """Every `#define TAGPU_NAME <number>` of the tree's headers -- an integer or a plain decimal like
+    tagpu_glsl.h's TAGPU_GLSL_WIRE_NEAR -- as its text.
 
     A shader string can stringify one of these -- tagpu_feat.c writes
     `FEAT_S(TAGPU_FEAT_MIRROR)`, whose `#x` makes the literal "4" -- and the
@@ -386,7 +387,7 @@ def read_int_macros(src_dir: Path):
     the integer's own spelling, so that is what the expansion writes."""
     ints = {}
     for h in sorted(src_dir.glob("*.h")):
-        for m in re.finditer(r"^#define[ \t]+(TAGPU_\w+)[ \t]+(-?\d+)[ \t]*(?:/[*/].*)?$",
+        for m in re.finditer(r"^#define[ \t]+(TAGPU_\w+)[ \t]+(-?\d+(?:\.\d+)?)[ \t]*(?:/[*/].*)?$",
                              h.read_text(errors="replace"), flags=re.M):
             ints.setdefault(m.group(1), m.group(2))
     return ints
@@ -1117,13 +1118,12 @@ def build_units(scenario, assets, out, restore=None, defs=None):
         obj = feature_object(defs, feat)
         if obj not in meshes or not isinstance(feat.get("pos"), list):
             continue
-        # a 3DO wreck keeps the ENGINE's FShadow feature shadow, which is in the
-        # feature's own frames; the native pass draws it none (shadows-cloak.md
-        # "What our GL renderer must do"), so neither does the lab
+        # the engine draws a 3DO wreck as a structure: the slant shadow
+        # (research/notes/engine/render.md, The 3D wreck draw)
         instances.append({"type": obj, "pos": [int(feat["pos"][0]), int(feat["pos"][1])],
                           "facing": float(feat.get("facing", 0) or 0),
                           "id": feat.get("id"), "feature": feat.get("type"),
-                          "shadow": False, "slant": False, "agl": 0})
+                          "shadow": True, "slant": True, "agl": 0})
     # every frame's own rect (inside its pad) and colour key, so `tascene
     # unitdiff` can find the DLL's dumped twin entries in this atlas
     frame_rects = {key: {"x": x, "y": y, "w": frames[key].width, "h": frames[key].height,

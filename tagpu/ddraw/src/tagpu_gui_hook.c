@@ -4434,10 +4434,11 @@ static void repaint_refused(void)
    from every frame after the first reset. [MEASURED 2026-09-21: the probe at
    (64,285) saw one `copy box=(0,128)-(127,479)` and nothing afterwards.]
 
-   WE DO NOT MARK THE ENGINE'S FLAG. Setting `Active_b` would be a write to engine
-   state that races the engine's own use of it -- it clears the flag itself, two
-   instructions after reading it -- and would buy nothing we cannot get by
-   re-emitting the blit as an op, which writes nothing at all.
+   THE PUBLISHER DOES NOT MARK THE ENGINE'S FLAG: re-emitting the blit as an op
+   writes no engine state at all and gives the emblem back. `tagpu_menu.c` does set
+   `Active_b` on the screens under its panel at the reopen after a size change
+   (`reblit_under`), on the game thread before the compose at `0x46A303` that reads
+   and clears it, as the engine's own `0x4A96A7` does on a pop.
 
    WHY THE SOURCE TWIN IS FILLED, BY ORDERING. The redraw issued immediately above
    repaints the whole panel surface: in game `GUIMEM+0x24` is NULL, so `0x4A911D`

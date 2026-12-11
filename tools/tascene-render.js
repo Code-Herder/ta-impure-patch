@@ -890,7 +890,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
                                 "uBase", "uShadeK", "uSun", "uAmb", "uNorm",
                                 "uShadowOn"]);
   // one draw's own numbers: the shaders' `Unit` block (tagpu_glsl.h). `uPass` says which of a unit's draws it is,
-  // 0 the body and 1 the hard shadow (TAGPU_GLSL_PASS_*).
+  // 0 the body, 1 the hard shadow and 3 a nanoframe's whole model for the stencil (TAGPU_GLSL_PASS_*).
   const unit = uniformBlock(gl, prog, "Unit", 0);
   nameShadowUnits(gl, prog);
   const pad = units.atlas.pad || 0;
@@ -951,10 +951,31 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
     // cover the same fragments and leave no mark behind. Clearing per unit keeps
     // two units' shadows stacking the way the engine's two separate blits do.
     // The same scheme as tagpu_native.c, which this lane exists to mirror.
+    //
+    // A NANOFRAME STRUCTURE'S SLANT goes round its whole model (tagpu_vk_unit.c
+    // `build_nano_pipelines`): the body range drawn as uPass 3 -- every face it
+    // paints, its key texels out, no build recolour -- on the shadow's ground
+    // line (the slant's own dy, without its 5) sets stencil bit 2 with the
+    // depth test off, the mark passes only where that bit is clear, and the
+    // body clears it again. The engine punches the full composite out of the
+    // slant (0x4B9D70), so the ground under the model stays bare.
     silhouettes(ranges, want) {
       gl.depthMask(false);
       gl.enable(gl.STENCIL_TEST);
       gl.uniform1i(U.uPass, 1);
+      const body = (r, op, ref) => {
+        gl.uniform1i(U.uPass, 3);
+        gl.uniform2f(U.uOffset, 0, r.dy);
+        gl.disable(gl.DEPTH_TEST);
+        gl.stencilMask(0x02);
+        gl.stencilFunc(gl.ALWAYS, ref, 0xFF);
+        gl.stencilOp(gl.KEEP, gl.KEEP, op);
+        gl.colorMask(false, false, false, false);
+        gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+        gl.enable(gl.DEPTH_TEST);
+        gl.stencilMask(0xFF);
+        gl.uniform1i(U.uPass, 1);
+      };
       for (const r of ranges) {
         if (!r.shadow || !want(r)) continue;
         // a structure's shadow is the slant range (emitUnits), a mobile
@@ -963,8 +984,10 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
         const first = r.slant ? r.slantFirst : r.first;
         const count = r.slant ? r.slantCount : r.count;
         if (!count) continue;
+        const hole = r.slant && r.inst && r.inst.nano && r.count > 0;
+        if (hole) body(r, gl.REPLACE, 0x02);
         gl.uniform2f(U.uOffset, 5, r.dy);
-        gl.stencilFunc(gl.ALWAYS, 1, 0xFF);
+        gl.stencilFunc(hole ? gl.EQUAL : gl.ALWAYS, 1, hole ? 0x02 : 0xFF);
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
         gl.colorMask(false, false, false, false);
         gl.drawArrays(gl.TRIANGLES, first, count);
@@ -972,6 +995,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
         gl.colorMask(true, true, true, true);
         gl.drawArrays(gl.TRIANGLES, first, count);
+        if (hole) body(r, gl.ZERO, 0);
       }
       gl.colorMask(true, true, true, true);
       gl.disable(gl.STENCIL_TEST);
