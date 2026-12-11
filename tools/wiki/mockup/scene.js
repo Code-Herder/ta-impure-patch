@@ -7,7 +7,7 @@
    What it makes, each the engine's rule (the plan, sections 3, 6 and 7):
    - **a model record per unit and per ghost**: the type's mesh for its owner, its anchor (the unit's world point, on
      the flat ground), its yaw from the facing vector, alpha 1 with depth writes, or for a ghost alpha 0.40 without
-     them, the Classic shadow kind (a structure's slant, a mobile unit's silhouette; a ghost and a nanoframe none) and
+     them, the Classic shadow kind (a structure's slant, a mobile unit's silhouette, a nanoframe's too; a ghost none) and
      the nanoframe staging of tagpu_nanostage.h, ported below. A unit being reclaimed is drawn finished: the engine
      reclaims a unit by hitting its hit points and never makes it a nanoframe (the C file says where). The game's
      record carries every position, facing and fraction as a float (tagpu_wikistage.h), so the records here take
@@ -121,8 +121,9 @@ const WikiScene = (() => {
   }
 
   /* The view `v`, the pack and the tick -> { units, wrecks, ghosts, resolved }. A unit's slot is its index in the view,
-     the id its nanoframe's oscillators start from. A unit under construction is a nanoframe and casts no shadow
-     (tagpu_native.c, build-state.md 7); one being reclaimed is neither (the engine's reclaim hits its hit points). */
+     the id its nanoframe's oscillators start from. A unit under construction is a nanoframe and casts its whole
+     model's shadow, a structure's slant round its whole model (tagpu_native.c, build-state.md); one being reclaimed
+     is not a nanoframe (the engine's reclaim hits its hit points). */
   function build(v, pack, tick) {
     const out = { units: [], wrecks: [], ghosts: [], resolved: new Set(Object.keys((pack.units || {}).meshes || {})) };
     if (!v || !v.map) return out;
@@ -131,7 +132,6 @@ const WikiScene = (() => {
       const built = u.built == null ? 1 : Math.min(1, Math.max(0, F(+u.built)));
       const nano = built < 1 ? nanoState(F(1 - built), i, tick) : null;
       const r = record(pack, u, owner8(u.owner), { nano, slot: i });
-      if (r && nano) r.shadow = false;
       if (r) out.units.push(r);
     });
     /* THE GHOST STAGE, in ghost_record's order (tagpu_native.c): the placement ghost, each gesture site's (whatever

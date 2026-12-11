@@ -181,22 +181,26 @@ window.WikiGfx = (() => {
       return WikiPose.model(all, table, p, r.yaw[0], r.yaw[1]);
     }
 
-    /* THE NANOFRAME WIRE OF ONE RANGE, as the game draws it (tagpu_vk_unit.c `wire_records`, tagpu_posedraw.c WVS):
-       every face outline posed as emitUnits poses the body, each end at 1/65536 and on the line grid
+    /* THE NANOFRAME WIRE OF ONE RANGE, as the game draws it (tagpu_vk_unit.c `record_stage`, tagpu_posedraw.c WVS):
+       every outline edge of a face wound clockwise on the screen -- its third point is the first end moved along the
+       face's unit vector area (gfx.py), so the two posed together give the area's posed direction n, and the face is
+       drawn when n . (0, 1, -1/2) > 0 -- posed as emitUnits poses the body, each end at 1/65536 and on the line grid
        (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBand`, 2 game pixels about
-       the segment) that the fragment stage cuts to 0x4CC7AB's walk thickened to SS; the depth and the height carried
-       along the segment, one notch nearer than the surface it traces (+0.15), on the flat path in the second
-       oscillator's colour. `at` counts vertices; `r` is emitUnits' range, whose yaw is already the held one, or [1, 0]
-       for a posed record's edges, which pose.js has turned; `w` the range's wire edges. */
-    const BAND = 2.0;
+       the segment) that the fragment stage cuts to 0x4C0820's rows thickened to SS; the depth and the height carried
+       along the segment, one notch nearer than the surface it traces (TAGPU_GLSL_WIRE_NEAR), on the flat path in the
+       second oscillator's colour. `at` counts vertices; `r` is emitUnits' range, whose yaw is already the held one, or
+       [1, 0] for a posed record's edges, which pose.js has turned; `w` the range's wire edges. */
+    const BAND = 2.0, WIRE_NEAR = 0.15;
     function wire(r, at, w) {
       const [cs, sn] = r.yaw, [hotX, hotY] = r.hot, wx = r.inst.pos[0], wz = r.inst.pos[1];
-      const need = (at + (w.length / 6) * 6) * TR.UVST;
+      const need = (at + (w.length / 9) * 6) * TR.UVST;
       if (wout.length < need) { const g = new Float32Array(need * 2); g.set(wout); wout = g; }
       if (lout.length < need / TR.UVST * 4) { const g = new Float32Array(need / TR.UVST * 8); g.set(lout); lout = g; }
       const fx = v => Math.floor(v * 65536 + 0.5) / 65536;
       let n = 0;
-      for (let i = 0; i + 6 <= w.length; i += 6) {
+      for (let i = 0; i + 9 <= w.length; i += 9) {
+        const ax = w[i + 6] - w[i], ay = w[i + 7] - w[i + 1], az = w[i + 8] - w[i + 2];
+        if (ay - 0.5 * (-ax * sn + az * cs) <= 0) continue;
         const end = [];
         for (let k = 0; k < 2; k++) {
           const x0 = w[i + 3 * k], y0 = w[i + 3 * k + 1], z0 = w[i + 3 * k + 2];
@@ -205,7 +209,7 @@ window.WikiGfx = (() => {
           const g = [Math.floor((hotX + qx) * SS), Math.floor((hotY + qy) * SS)];
           let md = (2 * my - mz) / 256;
           if (md > 1.8) md = 1.8; else if (md < -1.8) md = -1.8;
-          end.push({ c: [(g[0] + 0.5) / SS, (g[1] + 0.5) / SS], enc: r.enc + md + 0.15, y: my, q: [qx, qy] });
+          end.push({ c: [(g[0] + 0.5) / SS, (g[1] + 0.5) / SS], enc: r.enc + md + WIRE_NEAR, y: my, q: [qx, qy] });
         }
         const [A, B] = end, dx = B.c[0] - A.c[0], dy = B.c[1] - A.c[1], len = Math.hypot(dx, dy);
         const u = len > 0 ? [dx / len, dy / len] : [1, 0], nn = [-u[1], u[0]];
@@ -313,7 +317,8 @@ window.WikiGfx = (() => {
            screen, and a model closes a surface with two faces wound apart and textured apart, so a turned piece
            shows the face that now runs clockwise. The vertices here are the engine's screen coordinates and the
            target keeps its y with them (the blit flips it), so the engine's clockwise is GL's counter-clockwise, its
-           front face. The wire and the ghosts are not culled, as the game's are not. */
+           front face. The ghosts and the wire's bands are not culled, as the game's are not; the wire drops the edges
+           of a face wound against the screen itself (`wire`). */
         gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
         // the shadows first, as the engine emits them inside each unit's own draw; then the bodies
         cu.silhouettes(look.unitRanges, r => !r.inst.ghost);
@@ -329,7 +334,7 @@ window.WikiGfx = (() => {
         // each nanoframe's wire, after every body
         let wn = 0;
         const wr = [];
-        for (const r of look.unitRanges) if (!r.inst.ghost && r.inst.nano) { const k = wire(r, wn, wireOf[r.inst.type]); wr.push([wn, k]); wn += k; }
+        for (const r of look.unitRanges) if (!r.inst.ghost && r.inst.nano) { const k = wire(r, wn, wireOf[r.inst.type]); wr.push([wn, k, r]); wn += k; }
         if (wn) {
           gl.bindVertexArray(wa.vao);
           gl.bindBuffer(gl.ARRAY_BUFFER, wa.vbo);
@@ -338,7 +343,35 @@ window.WikiGfx = (() => {
           gl.bufferData(gl.ARRAY_BUFFER, lout.subarray(0, wn * 4), gl.DYNAMIC_DRAW);
           // the line grid: the target's own pixels, SS to a game pixel, the thickness SS (tagpu_line.h `tagpu_line_grid`)
           gl.uniform4i(gl.getUniformLocation(cu.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
-          for (const [a, k] of wr) gl.drawArrays(gl.TRIANGLES, a, k);
+          /* EACH UNIT'S WIRE MARKED, HIDDEN BY ITS OWN WHOLE MODEL, THEN DRAWN, before the next unit's, through stencil
+             bit 4 (tagpu_vk_unit.c `build_nano_pipelines`): the mark writes the wire's depth, the body range drawn as
+             uPass 3 -- pushed back by its own slope, (floor(SS / 2) + 1.6) * sqrt(2), so a face cannot hide its own
+             edges -- clears the bit where it stands nearer, and the wire is drawn where the bit survives, LEQUAL
+             against the depth its mark left, taking the bit down. */
+          const slope = 1.4143 * (Math.floor(SS / 2) + 1.6);
+          gl.enable(gl.STENCIL_TEST);
+          for (const [a, k, r] of wr) {
+            gl.colorMask(false, false, false, false);
+            gl.depthMask(true); gl.depthFunc(gl.LESS);
+            gl.stencilMask(0x04); gl.stencilFunc(gl.ALWAYS, 0x04, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+            gl.drawArrays(gl.TRIANGLES, a, k);
+            gl.bindVertexArray(ua.vao);
+            gl.depthMask(false);
+            gl.enable(gl.CULL_FACE);
+            gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(slope, 0);
+            gl.uniform1i(cu.U.uPass, 3);
+            gl.stencilFunc(gl.EQUAL, 0x04, 0x04); gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+            gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+            gl.uniform1i(cu.U.uPass, 0);
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.disable(gl.CULL_FACE);
+            gl.bindVertexArray(wa.vao);
+            gl.colorMask(true, true, true, true);
+            gl.depthFunc(gl.LEQUAL);
+            gl.drawArrays(gl.TRIANGLES, a, k);
+          }
+          gl.depthFunc(gl.LESS); gl.depthMask(true);
+          gl.stencilMask(0xFF); gl.disable(gl.STENCIL_TEST);
           gl.bindVertexArray(ua.vao);
         }
         // the ghost stage: translucent, depth writes off, so ghosts blend with each other

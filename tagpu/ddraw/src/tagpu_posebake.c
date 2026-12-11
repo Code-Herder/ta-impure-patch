@@ -101,7 +101,6 @@ static void lever_read(void)
 static TAGPU_PBGEOM s_geom[PB_MAXGEOM];
 static int          s_ngeom;                  /* slots ever used: the high-water mark */
 static TAGPU_PBMAT  s_mat[PB_MAXMAT];
-static unsigned char* s_matSkip[PB_MAXMAT];   /* per vertex, for the predictor */
 /* THE LOOKUP IS A HASH, NOT A SCAN: a unit asks for its two entries every
    frame, and a scan of the table is O(units x entries), which the old table
    sizes kept affordable and the frame bound does not. Chains hold slot + 1, so
@@ -175,12 +174,11 @@ static unsigned     s_lvlGen, s_atlasGen;
 #endif
 PB_SCRATCH float* tagpu_pb_scratch_geom;          /* tagpu_pb_scratch_cap x TAGPU_PB_GEOMST */
 PB_SCRATCH float* tagpu_pb_scratch_mat;           /* x TAGPU_PB_MATST */
-PB_SCRATCH unsigned char* tagpu_pb_scratch_skip;  /* x 1 */
-PB_SCRATCH int tagpu_pb_scratch_cap;              /* vertices each of the three holds */
+PB_SCRATCH int tagpu_pb_scratch_cap;              /* vertices each of the two holds */
 
-/* Room for `nv` vertices in the bake's three streams, what they hold kept: 0 past
+/* Room for `nv` vertices in the bake's two streams, what they hold kept: 0 past
    PB_MAXVERT or with no memory. GROWN TO THE MODEL, so a game pays address space
-   only for the largest model it has drawn. `cap` moves only once all three have
+   only for the largest model it has drawn. `cap` moves only once both have
    grown, so it never says more than the smallest holds; doubling from a power of
    two lands on PB_MAXVERT, another. */
 static int scratch_room(int nv)
@@ -196,9 +194,6 @@ static int scratch_room(int nv)
     p = realloc(tagpu_pb_scratch_mat, (size_t)cap * TAGPU_PB_MATST * sizeof(float));
     if (!p) return 0;
     tagpu_pb_scratch_mat = (float*)p;
-    p = realloc(tagpu_pb_scratch_skip, (size_t)cap);
-    if (!p) return 0;
-    tagpu_pb_scratch_skip = (unsigned char*)p;
     tagpu_pb_scratch_cap = cap;
     return 1;
 }
@@ -236,11 +231,13 @@ static int pb_walk(const char* const* nd, int nparts, int range,
         if (IsBadReadPtr(faces, (SIZE_T)nface * FACE_STRIDE)) { if (st) st->badNode++; continue; }
         /* the engine skips face 0 when the node carries a selection primitive
            in every walk -- the body bake 0x459830 (0x459AA2), the slant
-           0x45A610, the wire 0x458FA0 -- but only the slant range skips it
-           here. Which face the loader leaves at index 0 is not measured
-           (exe-reverse-engineering.md, "The rasterisers paint only faces that
-           run clockwise on screen"), so the body and wire ranges keep it. */
-        j0 = (range == TAGPU_PB_SLANT && *(const int*)(n + N_SELPRIM) != -1) ? 1 : 0;
+           0x45A610, the wire 0x458FA0 (0x459084..0x459099) -- but the body
+           range keeps it here. Which face the loader leaves at index 0 is not
+           measured (exe-reverse-engineering.md, "The rasterisers paint only
+           faces that run clockwise on screen"); the body's face 0 is drawn
+           only if it has a material, and the wire outlines every face it is
+           given, so the wire takes the engine's skip. */
+        j0 = (range != TAGPU_PB_BODY && *(const int*)(n + N_SELPRIM) != -1) ? 1 : 0;
         for (j = j0; j < nface; j++) {
             const char* fa = faces + j * FACE_STRIDE;
             int fvc = *(const int*)(fa + F_VCOUNT);
@@ -383,7 +380,7 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
                       const unsigned short* vi, const int* slot, int n)
 {
     PBGEOMCTX* c = (PBGEOMCTX*)vctx;
-    float V[3][3];
+    float V[3][3], area[3] = { 0.0f, 0.0f, 0.0f };
     const float* cn4[4];
     int haveQ = 0;
     int t, r;
@@ -398,8 +395,10 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
        The table is per piece and the walk is piece by piece, so it is rebuilt
        when the piece changes. Every body corner is `shaded`: whether a piece
        shades at all is the piece's own flag, read in the shader off the pose. The
-       slant and the wire are drawn on the neutral row with a level normal,
-       exactly as emit_slant_at and emit_wire write them. */
+       slant is drawn on the neutral row with a level normal, exactly as
+       emit_slant_at writes it; the wire is drawn on the neutral row too, and
+       its normal slots carry its FACE's vector area instead, which WVS turns
+       into 0x4C0820's facing test (tagpu_posedraw.c). */
     if (range == TAGPU_PB_BODY && c->vnPiece != p) {
         piece_vnormals(nd, rv, nvert);
         c->vnPiece = p;
@@ -418,6 +417,27 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
             haveQ = 1;
         }
     }
+    /* THE FACE'S VECTOR AREA, sum of (v_i - v_0) x (v_i+1 - v_0) over its
+       vertices in index order: projected, it is the polygon's own signed
+       area, which is what decides whether 0x4C0820 lights its rows. A face
+       naming a vertex past the piece's count is left at zero, which no
+       edge of it survives. */
+    if (range == TAGPU_PB_WIRE) {
+        const unsigned short* fi = *(const unsigned short* const*)(fa + F_INDICES);
+        int okf = ptr_ok(fi) && fvc >= 3;
+        area[0] = area[1] = area[2] = 0.0f;
+        for (t = 0; okf && t < fvc; t++) okf = fi[t] < nvert;
+        for (t = 1; okf && t + 1 < fvc; t++) {
+            float a[3], b[3];
+            for (r = 0; r < 3; r++) {
+                a[r] = (float)(rv[fi[t] * 3 + r] - rv[fi[0] * 3 + r]) / 65536.0f;
+                b[r] = (float)(rv[fi[t + 1] * 3 + r] - rv[fi[0] * 3 + r]) / 65536.0f;
+            }
+            area[0] += a[1] * b[2] - a[2] * b[1];
+            area[1] += a[2] * b[0] - a[0] * b[2];
+            area[2] += a[0] * b[1] - a[1] * b[0];
+        }
+    }
     for (t = 0; t < n; t++) {
         float* o = tagpu_pb_scratch_geom + (size_t)(c->nv + t) * TAGPU_PB_GEOMST;
         short q[12];
@@ -428,6 +448,9 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
             o[4] = tagpu_pb_scratch_vn[vi[t]][1];
             o[5] = tagpu_pb_scratch_vn[vi[t]][2];
             o[7] = (float)TAGPU_PBF_SHADED;
+        } else if (range == TAGPU_PB_WIRE) {
+            o[3] = area[0]; o[4] = area[1]; o[5] = area[2];
+            o[7] = 0.0f;
         } else {
             o[3] = 0.0f; o[4] = 1.0f; o[5] = 0.0f;
             o[7] = 0.0f;
@@ -509,7 +532,6 @@ static void mat_drop(int i)
     if (!m->geom) return;
     chain_unlink(s_matHead, s_matNext, mat_bucket(m), i);
     s_geomNmat[m->geom - s_geom]--;
-    if (s_matSkip[i]) { free(s_matSkip[i]); s_matSkip[i] = NULL; }
     if (s_matMirror[i]) {
         owe_sub(mat_bytes(m));
         free(s_matMirror[i]); s_matMirror[i] = NULL;
@@ -722,12 +744,13 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
             owe_add(nb);
         }
         if (wn > 0 && w0 >= 0 && w0 <= c.nv - wn) {
-            float* w = (float*)malloc((size_t)wn * 4 * sizeof(float));
+            float* w = (float*)malloc((size_t)wn * TAGPU_PB_WIREST * sizeof(float));
             int v;
             for (v = 0; w && v < wn; v++) {
                 const float* gv = tagpu_pb_scratch_geom + (size_t)(w0 + v) * TAGPU_PB_GEOMST;
-                w[v * 4 + 0] = gv[0]; w[v * 4 + 1] = gv[1];
-                w[v * 4 + 2] = gv[2]; w[v * 4 + 3] = gv[6];
+                float* o = w + (size_t)v * TAGPU_PB_WIREST;
+                o[0] = gv[0]; o[1] = gv[1]; o[2] = gv[2]; o[3] = gv[6];
+                o[4] = gv[3]; o[5] = gv[4]; o[6] = gv[5];
             }
             s_geomWire[slot] = w;
         }
@@ -834,12 +857,10 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
        rather than trusting the invariant with the scratch buffer */
     if (c->over || !scratch_room(c->nv + n)) { c->over = 1; return; }
     /* The slant and the wire take no material from the face at all: the slant
-       raster 0x4C1000 flat-fills every face it is given, and the wire is drawn
-       in the nanoframe's animated blue, a per-unit uniform. What the WIRE still
-       needs from the material is the emitter's own test — a face the engine
-       paints nothing for gets no outline either — so the lookup runs for it and
-       only its skip flag is kept. */
-    if (range != TAGPU_PB_SLANT) {
+       raster 0x4C1000 flat-fills every face it is given, and the wire 0x458FA0
+       outlines every face of a visible piece in the nanoframe's animated blue,
+       a per-unit uniform, whatever the face's material. */
+    if (range == TAGPU_PB_BODY) {
         const int anim = mat_anim(c, fa);
         const char* tg = tagpu_r3d_face_texframe(fa, c->owner, anim);
         const int got = tg ? tagpu_r3d_atlas_uv(tg, uv, &ckf) : 0;
@@ -893,7 +914,6 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
             o[5] = 0.0f; o[6] = 0.0f; o[7] = 1.0f; o[8] = 1.0f;
             o[9] = o[10] = o[11] = o[12] = -1.0f;
         }
-        tagpu_pb_scratch_skip[c->nv + t] = (unsigned char)skip;
     }
     c->nv += n;
 }
@@ -977,8 +997,6 @@ static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
        same split the two mirrors have, so either can be re-baked without
        touching the other. tagpu_vk_unit.c builds its own binding from the two
        mirrors. */
-    s_matSkip[slot] = (unsigned char*)malloc((size_t)c.nv ? (size_t)c.nv : 1);
-    if (s_matSkip[slot]) memcpy(s_matSkip[slot], tagpu_pb_scratch_skip, (size_t)c.nv);
     /* A FACE WITH NO MATERIAL IS ORDINARY, and measuring said so: all 67 models
        of the pose inventory have some (the footprint quad the slant raster
        fills and the body raster does not, among others), 2.7% of every baked
@@ -1021,7 +1039,7 @@ static void held_say(void)
         const TAGPU_PBGEOM* g = &s_geom[i];
         if (!g->root) continue;
         if (s_geomMirror[i]) st += geom_bytes(g);
-        if (s_geomWire[i]) gb += (size_t)g->count[TAGPU_PB_WIRE] * 4 * sizeof(float);
+        if (s_geomWire[i]) gb += (size_t)g->count[TAGPU_PB_WIRE] * TAGPU_PB_WIREST * sizeof(float);
         gb += (size_t)g->nparts * (sizeof(float[3]) + sizeof(short) + 1);
         if (g->animFace) gb += (size_t)g->nanim * (sizeof(char*) + 1);
     }
@@ -1177,18 +1195,6 @@ const float* tagpu_posebake_geom_wire(const TAGPU_PBGEOM* g, unsigned serial, in
     if (g->serial != serial || !s_geomWire[k]) return NULL;
     if (nvert) *nvert = g->count[TAGPU_PB_WIRE];
     return s_geomWire[k];
-}
-
-const unsigned char* tagpu_posebake_mat_skip(const TAGPU_PBMAT* m, unsigned serial, int* nvert)
-{
-    int k;
-    if (nvert) *nvert = 0;
-    if (!m || !serial) return NULL;
-    if (!in_table(m, s_mat, sizeof s_mat[0], PB_MAXMAT)) return NULL;
-    k = (int)(m - s_mat);
-    if (m->serial != serial || !s_matSkip[k] || m->nvert <= 0) return NULL;
-    if (nvert) *nvert = m->nvert;
-    return s_matSkip[k];
 }
 
 void tagpu_posebake_geom_sent(const TAGPU_PBGEOM* g, unsigned serial)

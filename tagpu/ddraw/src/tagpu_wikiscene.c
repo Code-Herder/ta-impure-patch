@@ -246,14 +246,13 @@ int tagpu_wikiscene_models(const WIKISTAGEVIEW* v, const WSCENETYPE* types, int 
         if (!model(m, types, ntype, u->type, u->owner, u->x, u->z, u->hx, u->hz, v->h)) continue;
         m->slot = (int16_t)i;
         /* A UNIT UNDER CONSTRUCTION is a nanoframe, staged from the fraction of the build
-           remaining at the simulation's tick, and casts no shadow (tagpu_native.c, build-state.md
-           7). A RECLAIM IS NOT ONE: the engine's ReclaimUnit 0x404730 advances it by a kind-5 hit
+           remaining at the simulation's tick, and casts its whole model's shadow, a structure's
+           slant round its whole model (tagpu_native.c, build-state.md). A RECLAIM IS NOT ONE: the engine's ReclaimUnit 0x404730 advances it by a kind-5 hit
            0x489BB0 (0x404981) on the hit points, and neither it nor the hit's receiver 0x489CE0
            writes the fraction +0x104 (DISASSEMBLED), so the unit draws finished to the end. */
         if (built < 1.0f)
             m->nanoOn = (uint8_t)tagpu_nanostage(1.0f - built, (unsigned)i, (unsigned)v->tick,
                                                  &m->nanoT, m->nanoC, &m->nanoWire);
-        if (m->nanoOn) m->shadow = WSCENE_SH_NONE;
         n++;
     }
     /* THE GROUND'S 3D FEATURES still standing. The engine's map spawn (SpawnFeatureOnMap 0x423C50,

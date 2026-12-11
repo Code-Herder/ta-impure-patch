@@ -2225,7 +2225,8 @@ hot X/Y (`0x45A672..0x45A6CA`; a third component `y + 0x19` that the fill ignore
 the node's face records (`node+0x28`, stride `0x20`) **from face 1 when `node+0x0C`, the
 selection primitive, is not −1** and from face 0 otherwise (`0x45A6D4..0x45A6E9` — the same
 rule as the body rasterisers and the effects renderer), copies each face's vertex list
-(`face+0x04` count, `face+0x08` indices) and flat-fills it through `0x4C1000(frame, verts,
+(`face+0x04` count, `face+0x0C` indices: `add esi,4` then `[esi]` and `[esi+8]` at
+`0x45A6FA..0x45A700`) and flat-fills it through `0x4C1000(frame, verts,
 count, 0)` at `0x45A750`. **No material is consulted**: a textured face, a face with neither
 colour nor texture (the footprint quad the body rasteriser skips), an n-gon — all filled, so
 the cached shadow has no texture-key holes and no quad-only rule. `0x4C1000` takes the
@@ -2398,27 +2399,35 @@ level at `0x45959F` — the same word, sign-extended (the first draft of this se
 different words; the G13k review corrected it). The model-0 skip therefore compares the unit's
 altitude with sea level, which is what the native pass's `fz` gate does.
 
-**Negative results.** The body punch-out `0x4B9D70(body, scratch, 5, 0)` inside `0x45A790` was read, not
-replicated. `0x459200` itself was not disassembled past `0x459900`.
+**The body punch-out `0x4B9D70(body, scratch, 5, 0)` inside `0x45A790`** writes the scratch's key at every
+non-key pixel of the composite (`0x4B9E2E..0x4B9E38`); with `dx = 5` against the `+0x85` / `+0x80` blit
+offsets the hole lands exactly under the body. A finished body covers its own hole, so only a nanoframe
+shows it, and the unit pass reproduces it only there (below). `0x459200` itself was not disassembled past
+`0x459900`.
 
-**A unit under construction casts no shadow until it is nearly finished, and this tree does not
-say why.** [MEASURED 2026-09-03] One ARM solar, same ground, same camera, held at 25 / 50 / 75 /
-85 / 89 / 95 / 99 / 100 % built by the scenario applier and captured off the stock renderer (no
-passes armed). Taking the pixels the *completed* unit darkens by half as the shadow lobe, and its
-own 25 % frame as the bare-terrain reference, the mean luminance over that lobe reads **1.00** at
-25 %, **0.82** at 75 %, **0.84** at 85 %, **0.87** at 89 %, **0.70** at 95 %, **0.71** at 99 % and
-**0.48** complete — no shadow for most of a build, something partial in the last few per cent.
-**Caveat on the fixture:** the applier creates the unit complete and then writes `+0x104`, so its
-composite and cached shadow have a history a lathed unit's does not; the recolour classifies this
-model identically at `p` 28 and 12, so the 89→95 % step is not explained by the staging and may
-be an artefact of that history. Nothing in the branch table above tests
-`Nanoframe`: a building is a structure whether finished or not (see the state-bit measurement
-below), so it reaches `0x45955B`/`0x4592FE` and blits `Object3do+0x14` either way. The
-resolution is therefore in what that cached sprite CONTAINS while the unit is a nanoframe —
-whose composite the dispatch `0x458810` throws away on every progress pulse
-([build-state](../build-state.html) §1) — and that was not chased. Recorded as behaviour: our own
-pass suppresses the shadow on `Nanoframe != 0`, which matches every row to 89 % and is
-conservative for the last two.
+**A unit under construction casts its whole model's shadow, less what its whole model covers.**
+[DISASSEMBLED] A nanoframe's composite has a depth plane, so the blit takes path B (`0x459282 jne
+0x45949D`): the Shadow bit (`0x4594A9`), `noshadow` (`0x4594C0`), the digger (`0x4594D0`), then the
+structure bit (`0x459522`). Nothing on either branch reads `+0x104`.
+
+- **A structure** blits the cached slant `Object3do+0x14`, built by `0x45A790` when it is null, at
+  `sx + 0x85` through the ALP blend `0x4B8500` (`0x45956C`, `0x4595E9`) before the scaffold
+  (`0x459608 call 0x4589C0`) and the body. The composite it punches is the blit's `[ebp+0x10]`
+  (`0x45920D`, pushed at `0x459557`): for a nanoframe the full textured bake of every visible piece
+  (the piece filter is bypassed while `Nanoframe != 0`, `0x459DB8..0x459DCC`), never recoloured,
+  because the scaffold works on a copy. So the hole is the **whole model's** footprint, and the
+  ground the recolour erases shows bare: the dark lobe shows only outside the footprint, lower right.
+- **A mobile unit** takes `0x45A470`, which copies the full composite into the scratch `this+0x10`,
+  and `0x4B96A0`, which blackens it: no punch, so a mobile nanoframe's silhouette shows through its
+  own erased body.
+- **The build fraction does not change the shadow.** `0x45A790` has no `+0x104` read and is rebuilt
+  only when `+0x14` is nulled (`0x458884`, `0x458905`), which the 0x2000 pulse does not do for a
+  composite that already has a depth plane ([build-state](../build-state.html) §1).
+
+An earlier reading here (2026-09-03) took the solar's own 25 % frame as the bare-terrain reference,
+which makes the 25 % row 1.00 by definition; its "lobe" was the completed body inside the footprint.
+MEASURED on the render check (`tools/rendercheck/`, stock, the build state at 25/50/75 %): with the
+shadow drawn this way 190 of the 268 subjects that differed from GDI before match it.
 
 **`unit+0x110 & 0x20000000` is the STRUCTURE bit.** [MEASURED 2026-09-03] Read live in one game
 from `*(main+0x14357) + idx*0x118 + 0x110`: complete mobile ARMCOM `0x91600371` (clear),

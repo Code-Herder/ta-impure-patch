@@ -53,7 +53,7 @@ the frame packet (§2.89), so `tagpu_native.c` builds no vertices at all.
 | **the Classic silhouette** | routed through the posed program too — it reuses the body geometry, so a posed unit would otherwise lose its shadow whenever Classic++ is off |
 | **who gates it** | `shadows=`, not the Classic++ master arm and not `assets`/`light` (G18a/G18b, merged in 2026-09-09). Both posed shadow loops in `tagpu_native.c` skip on `cpp && !hard`, so **Classic++ at `shadows=2` (HARD) draws the Classic pair through this program** and `tagpu_shadow_begin` then refuses the depth pass outright (it requires `TAGPU_SHADOWS_SOFT`, `tagpu_shadow.c:368`). At `shadows=0` nothing is drawn, an aircraft's `airshadow=drop` included. This gating was written against the CPU emitters G16 step 8 deleted and was **re-expressed**, not merged |
 | **the ground does NOT cast** (2026-09-09) | **Since 2026-09-23 nothing builds a ground caster at all — `build_hills` and `tagpu_terr_hills_draw` are deleted and `terrainshadow=` is parsed and logged only.** The record: `terrainshadow` now defaults to **0** (`tagpu_classicpp.c` `shadow_defaults`), so `tagpu_shadow.c:398` returns before `tagpu_terr_hills_draw` and the heightfield contributes nothing to the depth map. Units are unaffected — this is the caster's own gate, not the shared bias. The ground casting on itself darkened open water in the caster's own 16-unit lattice and got worse as `Shadow quality` went up; seven candidate fixes were swept and costed and every one removed the artifact and the terrain-shadow feature together, because a cell's own relief *is* the terrain shadow ([renderers](../renderers.html) §2.7b). `terrainshadow=1` in the cfg still turns it on and is the fixture the eventual fix is measured in; the render-options screen has no row for the key and never writes it, so nothing a player can click re-enables it. The hills mesh is still BUILT at map load (6.4 MB + 12.9 MB on Two Continents) — it is simply never drawn, which is an **open TODO**: `build_hills` is unconditional where the draw is gated, and the fix is a lazy build on first draw rather than gating the build (the flag is live, and `terrainshadow=1` mid-session is the fixture the shadow fix is measured in). See [roadmap](../roadmap.html) |
-| **the three ranges** (step 6) | `uRange` selects. **BODY** as above. **SLANT** takes `0x45A610`'s projection `(x + y/4, −z − y/4)` off the posed vertex snapped to whole units, the neutral SHD row, `waterT`/`digT` pinned at −1e9 by the pass itself (the structure branch never erases — the G14j fix), and its own per-piece rule `(P_FLAGS & 3) == 3`. **WIRE** is `GL_LINES` on the body projection, one notch nearer (+0.15), the nanoframe's animated blue from a uniform because it is per unit while the material stream is per type and owner |
+| **the three ranges** (step 6) | `uRange` selects. **BODY** as above. **SLANT** takes `0x45A610`'s projection `(x + y/4, −z − y/4)` off the posed vertex snapped to whole units, the neutral SHD row, `waterT`/`digT` pinned at −1e9 by the pass itself (the structure branch never erases — the G14j fix), and its own per-piece rule `(P_FLAGS & 3) == 3`. **WIRE** is `WVS`'s: the body projection, one notch nearer (+0.15), the nanoframe's animated blue from a uniform because it is per unit while the material stream is per type and owner (*The nanoframe wire*, below) |
 | **the 16.16 snap** (step 6) | the posed vertex is rounded onto the engine's own grid — `floor(m·65536 + 0.5)/65536` — **before anything reads it**, in every range. The engine holds each posed vertex as three 16.16 integers and every CPU emitter reads them back as `v[i]/65536.0f`, so a float compose that stops short sits up to half an LSB off a value that is exactly representable; `recon_prim` rounds the same way. This is what makes the slant portable at all (its `>>16` is a FLOOR, so half an LSB is a whole screen unit) and it took the body's residual to zero as well |
 | **the pose** | a std140 block, `vec4 uRow[3*256]` + two packed per-piece words, `uPieceFlag[64]` (shaded) and `uPieceVis[64]` (0 not drawn / 1 drawn / 3 drawn and casting) = **14 336 bytes**. `GL_MAX_UNIFORM_BLOCK_SIZE` is read at build time and the pass **refuses to arm** below that. There is no CPU emitter to leave those units to, and the engine paints none on a Vulkan launch, so a refusal draws no unit — see "when it cannot arm" below. The wire reads the same word rather than the all-zero matrix: a zero-area triangle provably produces no fragments, a zero-length LINE is not promised away, and one bright pixel per hidden edge would land on the unit's origin |
 | **the topology** | consumed from the bake entry's `parent[]` — `pose_accum_body`'s per-unit sibling scan is gone from the posed path, which is what §2.10 cached it for |
@@ -378,14 +378,19 @@ from the linked program. A change to the block is checked there by the wiki gate
 
 ### The nanoframe wire: one instance an edge, posed on the device (`tagpu_posedraw.c` `WVS`, `tagpu_vk_unit.c`)
 
-**A nanoframe costs the CPU one draw, as its body does.** The bake's WIRE range is vertex pairs,
-one an edge, in the unit's own geometry and material streams. The wire's draw binds both streams
-again from the range's first vertex at INSTANCE rate, two vertices a step (`wire_layout`), so
-instance `i` is the pair `2i, 2i+1`: both rest positions and pieces, both skip flags.
-`vkCmdDraw(6, wireCount / 2)`. `WVS` poses each end as `VS` poses a vertex, puts it on the line
-grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts to `0x4CC7AB`'s walk.
-An edge on a skipped face, on a hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses
-outside the clip volume.
+**A nanoframe costs the CPU three draws: its wire marked, its whole model, its wire.** The bake's
+WIRE range is vertex pairs, one an edge, in the unit's own geometry stream: every outline edge of
+every face, whatever its material, face 0 left out when the piece has a selection primitive (as
+`0x458FA0`), each vertex carrying its face's vector area in floats 3-5 (`geom_emit`). The wire's
+draw binds that stream again from the range's first vertex at INSTANCE rate, two vertices a step
+(`wire_layout`), so instance `i` is the pair `2i, 2i+1`: both rest positions and pieces, and the
+area. `vkCmdDraw(6, wireCount / 2)`. `WVS` poses each end as `VS` poses a vertex, puts it on the
+line grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts to `0x4C0820`'s rows
+(`taOnRows`: one pixel a row at the ceiling of the edge's x, the top row in, the bottom row out).
+An edge of a face wound against the screen (the posed area `n`, `n · (0, 1, −1/2) <= 0`), on a
+hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses outside the clip volume. The unit's
+own whole model hides its back lines through stencil bit 4 (`build_nano_pipelines`;
+[build-state](../build-state.html) §7).
 
 **The ends are exact by construction against a CPU reference.** `tagpu_line.h`'s rule is
 `floor(ss·Z(anchor + q))`, `q` the posed end's offset from the anchor. `Z` is affine, so the rule
@@ -397,8 +402,8 @@ is `precise` in `WVS` (26 `NoContraction` decorations in its SPIR-V), and Vulkan
 a multiply correctly, so each operation rounds once; `wire_ref` performs the same operations in the
 same order on the CPU, each rounded to single through a store (the file builds for the x87, whose
 64-bit significand makes one rounding to single the correctly rounded result). `wire_ref` runs only
-on the A/B frame, for the line list `tools/line-oracle.py` walks; the bake keeps the WIRE range
-and the skip flags for it (*Vertex streams*, below).
+on the A/B frame, for the line list `tools/line-oracle.py` walks (its `rows` model for this
+list, the hiding not modelled); the bake keeps the WIRE range for it (*Vertex streams*, below).
 
 MEASURED 2026-11-21, `scenarios/nanoframe-ladder`, 1024×768, `ss = 2`, `--defaults`, a diagnostic
 build that drew the wire alone into the world target: 1 384 edges at four zooms (1×, 0.877×, 0.59×,
@@ -507,8 +512,8 @@ the entry's pointer and serial as the accessors do; a stale one does nothing.
   and drawn from the frame that bakes it. An owed stream that the frame just ended did not ask
   for has no consumer left to send it, and its entry is dropped.
 - **What the A/B frame's wire list is placed from stays in the bake**: a geometry stream's WIRE
-  range, four floats a vertex, and a material stream's skip flags, a byte a vertex
-  (`tagpu_posebake_geom_wire`, `_mat_skip`). The device reads the same pairs out of the uploaded
+  range, `TAGPU_PB_WIREST` (7) floats a vertex — the position, the piece and the face's area
+  (`tagpu_posebake_geom_wire`). The device reads the same pairs out of the uploaded
   streams; the CPU places them only for that list (`wire_ref`, *The nanoframe wire* below).
 - **The wiki's instance keeps its streams** (`TAGPU_PB_KEEPSTREAMS` 1, `tagpu_scene.h`): the tech
   tree's view poses its picture from them every frame, and its stage bounds how many there are.
@@ -673,14 +678,9 @@ body's argument above.
 - Only ARMCV, ARMSOLAR and one nanoframe were looked at. Other units, wrecks and Classic++ were
   not compared against GDI; by the argument above they change only where a face is seen from
   behind.
-- **The nanoframe wire still outlines faces seen from behind.** The engine's wire walk `0x4C0820`
-  drops them like the fills do; ours draws every face's edges and relies on the body's depth, which
-  hides them behind a closed hull but not on a single-sided face seen from behind. Not new with this
-  change. Closing it needs each wire pair to carry its face's winding (a third vertex) so the
-  wire's vertex stage can drop the edges of back faces.
 - Whether the engine's face-0 skip (`0x459AA2`) meets the file's selection primitive or a real face
-  is open (engine map, the same section); `tagpu_posebake.c` keeps face 0 in the body and wire
-  ranges.
+  is open (engine map, the same section); `tagpu_posebake.c` keeps face 0 in the body range and
+  leaves it out of the slant and wire ranges when the piece has a selection primitive.
 
 ### 2.99 A textured quad is mapped per pixel (`tagpu_posebake.c` `quad_frame`, `tagpu_native.c` FS `taQuadST`)
 

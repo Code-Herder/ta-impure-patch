@@ -38,16 +38,19 @@
 
 /* floats per geometry vertex:
      0-2  position          the rest vertex
-     3-5  normal            the engine's mean normal of THIS vertex (body), level (slant, wire)
+     3-5  normal            the engine's mean normal of THIS vertex (body), level (slant),
+                            the vector area of the edge's face (wire)
      6    piece             the pose index
      7    flags             TAGPU_PBF_*
      8-13 corner normals    twelve SNORM16 -- a quad's four corners in the face's index
                             order, xyz each; any other face repeats this vertex's four times */
 #define TAGPU_PB_GEOMST  14
+/* floats per vertex of the WIRE range the bake keeps (tagpu_posebake_geom_wire) */
+#define TAGPU_PB_WIREST  7
 /* floats per material vertex:
      0-1  uv                the atlas corner this fan slot takes
      2-3  flat index, key   (flat idx/255, -1) or (0, tex ck/255)
-     4    skip              1 = collapsed (a face the engine paints nothing for)
+     4    skip              1 = collapsed (a face the engine paints nothing for; body only)
      5-6  quad point        this corner's position in its quad's own frame
      7-8  quad shape (a, b) the fourth corner in that frame, flat across the face
      9-12 quad rect         u0 v0 u1 v1 for a face the fragment stage maps
@@ -303,8 +306,8 @@ const float* tagpu_posebake_mat_mirror(const TAGPU_PBMAT* m, unsigned serial,
    `_lost` check the pointer and the serial as the accessors above do; a stale one does nothing.
 
    WHAT THE BAKE KEEPS FOR ITSELF is what is read every frame rather than once: a geometry
-   stream's WIRE range, four floats a vertex (x, y, z, piece), and a material stream's skip
-   flags, a byte a vertex -- the nanoframe wire's records are posed from the two.
+   stream's WIRE range, TAGPU_PB_WIREST floats a vertex (x, y, z, piece, and the vector area
+   of the vertex's face) -- the nanoframe wire's A/B line list is posed from it.
 
    Render thread, like everything here. */
 void tagpu_posebake_geom_sent(const TAGPU_PBGEOM* g, unsigned serial);
@@ -318,5 +321,4 @@ void tagpu_posebake_lost_all(void);
 void tagpu_posebake_room(unsigned streams);
 /* `*nvert` is the WIRE range's length; vertex v of it is the stream's `first[WIRE] + v` */
 const float* tagpu_posebake_geom_wire(const TAGPU_PBGEOM* g, unsigned serial, int* nvert);
-const unsigned char* tagpu_posebake_mat_skip(const TAGPU_PBMAT* m, unsigned serial, int* nvert);
 #endif

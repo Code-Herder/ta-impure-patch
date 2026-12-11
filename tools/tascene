@@ -378,7 +378,8 @@ def _macro_body(body: str, params, args, macros=None) -> str:
 
 
 def read_int_macros(src_dir: Path):
-    """Every `#define TAGPU_NAME <integer>` of the tree's headers, as its text.
+    """Every `#define TAGPU_NAME <number>` of the tree's headers -- an integer or a plain decimal like
+    tagpu_glsl.h's TAGPU_GLSL_WIRE_NEAR -- as its text.
 
     A shader string can stringify one of these -- tagpu_feat.c writes
     `FEAT_S(TAGPU_FEAT_MIRROR)`, whose `#x` makes the literal "4" -- and the
@@ -386,7 +387,7 @@ def read_int_macros(src_dir: Path):
     the integer's own spelling, so that is what the expansion writes."""
     ints = {}
     for h in sorted(src_dir.glob("*.h")):
-        for m in re.finditer(r"^#define[ \t]+(TAGPU_\w+)[ \t]+(-?\d+)[ \t]*(?:/[*/].*)?$",
+        for m in re.finditer(r"^#define[ \t]+(TAGPU_\w+)[ \t]+(-?\d+(?:\.\d+)?)[ \t]*(?:/[*/].*)?$",
                              h.read_text(errors="replace"), flags=re.M):
             ints.setdefault(m.group(1), m.group(2))
     return ints

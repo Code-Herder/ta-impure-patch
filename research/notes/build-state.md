@@ -106,7 +106,10 @@ also set when `unit+0x110 & 0x20000000` and either the composite is null, **or**
 (`frame+0x14 == 0`)) — i.e. the first frame after construction starts, the old
 colour-only composite is thrown away and rebuilt with a depth plane. Bit `0x2000`
 is set by the build-tick (§3) on every nanolathe pulse and by the completion
-routine.
+routine; the pulse rebuilds nothing once the composite has its depth plane
+(`0x45889E..0x4588BB`), so a nanoframe's bake and its cached slant shadow are
+made once, on the first frame, and next at the completion (`0x41B8D0` nulls
+`+0x10`).
 
 ### The completion `0x41B8D0` clears the composite [BINARY-VERIFIED]
 
@@ -256,26 +259,36 @@ no per-piece cutoff.
 
 Called by `0x458DD0` right after the recolour, as
 `0x458FA0(frame, obj, colour=blue2)` — the wireframe uses the **second** blue.
-It re-projects every visible piece (same projection as the rasterisers, §5, using
-`frame`'s HotX/HotY, no 2× mode), then for **every face** (selection primitive
-skipped, any vertex count, no cache/shade filter) builds the screen-space polygon
-*closed* (first vertex appended) and calls `0x4C0820(frame, verts, count+1,
-colourByte)`:
+It re-projects every visible piece, last to first (`0x458FCC`, only the visible
+bit tested at `0x458FE1`), with `x = floor(vx) + HotX`, `y = floor(-vz) -
+(floor(vy)>>1) + HotY`, `d = floor(vy) + 0x32` (`0x7D` under UnitDef+0x241 bit
+30) — 1× only, no 2× path (`0x459015..0x459074`) — then for **every face** (face 0
+skipped only when the selection primitive `PrimitiveInfo+0x0C` is not −1,
+`0x459084..0x459099`; any vertex count; no material, cache or shade filter) builds
+the screen-space polygon *closed* (first vertex appended, `0x4590F9..0x45911A`)
+and calls `0x4C0820(frame, verts, count+1, colourByte)`:
 
-- `0x4C0820` edge-walks the polygon (screen-space left/right x + interpolated
-  depth per scanline) and calls `0x4C0A90` per scanline — only where right minus
+- `0x4C0820` returns at once when the polygon's top and bottom rows are one
+  (`0x4C089A`). Otherwise it walks each edge over rows `[y_top, y_bottom)`, x from
+  `(x<<16)+0xFFFF` (a ceiling) stepping `dx/dy` in 16.16 and the depth from
+  `d<<16`, floored by `sar 16`; an edge with `dy <= 0` gives no rows
+  (`0x4C08E8`, `0x4C09B6`), and the scanlines run `minY..maxY-1`, so the top row
+  is drawn and the bottom row is not (`0x4C0A3D..0x4C0A71`). It calls `0x4C0A90`
+  per scanline — only where right minus
   left is positive (`0x4C0A53`), so a face that does not run clockwise on screen,
   one seen from behind, is not outlined at all: the wire outlines the faces
   toward the viewer ([engine map](exe-reverse-engineering.html), *The rasterisers
   paint only faces that run clockwise on screen*).
-- `0x4C0A90` draws **only the two edge pixels** of the scanline: for each, if the
-  depth plane exists, `if (plane[px] <= edgeDepth) { colour[px] = wireColour;
+- `0x4C0A90` draws **only the two edge pixels** of the scanline, at `left` and
+  `right` (`0x4C0ABA..0x4C0AED`): for each, if the depth plane exists (an unsigned
+  byte compare against `edgeDepth >> 16`), `if (plane[px] <= edgeDepth) { colour[px] = wireColour;
   plane[px] = edgeDepth; }` — depth-tested *and depth-writing* (ties pass, so
   edges over their own faces draw; edges behind nearer geometry are hidden-line
   removed — even where the fill was erased, because the depth plane keeps the
   full model).
 
-Two pixels per scanline means near-horizontal edges render sparse — that's the
+Two pixels per scanline means an edge gets one pixel per row it spans: a
+near-horizontal edge renders sparse and a horizontal one not at all — that's the
 authentic TA wireframe texture. The wireframe is drawn at **every** stage (the
 whole build, A through E), over whatever the recolour left.
 
@@ -544,28 +557,45 @@ commander or factory building it. Reported from play, reproduced on a scripted
   whose frame nobody sees.
 - **The recolour** is three per-unit uniforms in the native fragment shader
   (`uNanoOn`, `uNanoT`, `uNanoC`), classifying by `vVY + 50` exactly as §1.2.
-  An **erased fragment discards**, and that is a deliberate divergence — see
-  the gap below.
+  An **erased fragment discards**; what the engine keeps of the erased model —
+  the hole in the slant and the hidden lines — the Vulkan unit pass gives back
+  with a stencil draw of the whole model (below).
 - **The wireframe** is a second line range per unit (since G16 step 8 the bake's
   own `WIRE` range), every face of every visible piece, in the second
   oscillator's colour, biased 0.15 depth-key units nearer than the skin it
   traces (1.8 + 0.15 = 1.95 against the 2.0 half-gap between row keys — inside
   it, with 0.05 to spare). It is not decoration: at the top of a build the
   recolour erases the whole model and the skeleton is the only thing on screen.
-- **On the Vulkan lane the wire is drawn by `tagpu_vk_unit.c`** (since 2026-09-23;
-  its present form since G21b). The record carries the colour (`TAGPU_PDUREC.wire`)
-  and the bake's WIRE pairs; `upload_draw` poses each edge of a visible piece on
-  a painted face on the CPU, exactly as the body's vertex stage does (the 16.16
-  rounding, the body projection, the depth key plus 0.15), and writes it as a
-  three-vec4 line record into the pose buffer. `tagpu_posedraw.c`'s `WVS` draws
-  each record after every body as a band whose fragment stage keeps the game
-  pixels `DrawLine 0x4CC7AB` would plot between the two ends, so **the wire is
-  one game pixel wide at any `ss`, each pixel whole** — the half-intensity gap of
-  the GL lane (next item) cannot arise, and no device line feature is asked for.
-  The depth is the segment's: each end's key, mixed along the segment
-  ([Hardware portability](hardware-portability.html) decision 4). Seen on the
-  ladder fixture, and measured there against a CPU model of the walk: 0 px over
-  1 384 edges at 1× and 0.877×, both presets.
+- **On the Vulkan lane the wire is drawn by `tagpu_vk_unit.c`** as the engine draws it
+  (`0x458FA0` → `0x4C0820`, §3). The bake's `WIRE` range holds every outline edge of every
+  face of 3 to 32 vertices, face 0 left out when the piece has a selection primitive, whatever
+  the face's material, each edge with its face's vector area (`tagpu_posebake.c`
+  `geom_emit`). `tagpu_posedraw.c`'s `WVS` poses both ends as the body's vertex stage poses a
+  vertex (the 16.16 rounding, the body projection, the depth key plus 0.15), drops the edge
+  when the posed area `n` gives `n · (0, 1, −1/2) <= 0` — the face wound against the screen,
+  `0x4C0820`'s `right − left > 0` — and draws a band whose fragment stage keeps `0x4C0820`'s
+  pixels (`tagpu_glsl.h` `taOnRows`): one a row at the ceiling of the edge's x, the top row in
+  and the bottom row out, none for a horizontal edge, each thickened to `ss`.
+- **The hidden lines** are the composite's height plane's work in the engine: it keeps the whole
+  model's heights where the colour was erased. The unit pass gives each nanoframe the same, one
+  unit at a time, through stencil bit 4 (`build_nano_pipelines`): its wire is drawn colour-off
+  with a depth write and marks the bit; its whole model, drawn as `uPass` 3 (every face it
+  paints, the key texels out, no recolour, the wire's notch nearer, pushed back by its own
+  slope so a face cannot hide its own edges), clears the bit where it stands nearer; the wire
+  is drawn where the bit survives, `LEQUAL` against the depth its mark left. The model writes
+  no depth, so nothing else is hidden by what the recolour erased. A device that cannot build
+  these pipelines draws the wire unhidden (`s_hideOk`; the `unit: up` log line names both states).
+- **The slant of a nanoframe structure** is cut the same way, through stencil bit 2: the
+  whole model, as `uPass` 3 with the depth test off, marks its footprint before the slant's
+  mark, which passes only outside it, and is drawn again to clear it — the engine's punch
+  `0x4B9D70` of the full bake (below, and [render](engine/render.html)). Without the
+  pipelines the slant is dropped (`s_holeOk`).
+- **Not modelled:** the engine walks the wire at 1× in integer heights and point-samples the
+  2× bake's depth (§5); ours walks the line grid at `ss` and tests the continuous depth, so a
+  wire pixel can sit half a game pixel from the engine's at `ss = 2`, and an edge within a
+  height unit of the surface behind it can win or lose differently. MEASURED on the render
+  check (stock, build state): this fringe is most of what still differs from GDI.
+  `tools/line-oracle.py` models the rows for the `posedraw` list, not the hiding.
 - **GAP (the GL lane) — the wireframe was drawn at HALF the engine's intensity on the shipped
   default, and had been all along** [MEASURED 2026-09-11]. It is `GL_LINES` with
   `glLineWidth(ss)` in the main pass, and the driver clamps an aliased line to
@@ -598,21 +628,6 @@ commander or factory building it. Reported from play, reproduced on a scripted
   is a separate axis from being a nanoframe: the attach/detach function, the guards it enforces,
   why a released unit appears to walk under the plant, and the A/B proving that is stock, are all
   on [factories](factory-build.html).
-- **GAP — the wireframe's back edges show through the unbuilt part, and the
-  engine's do not.** The engine hides them by testing each outline pixel
-  against the composite's own height plane, which keeps the whole model's
-  heights even where the colour was erased (§1). That plane is **per sprite**;
-  ours is the one shared GL depth buffer. An erased fragment that wrote depth
-  would hide the back edges correctly *and* become an invisible occluder for
-  everything drawn after it — and since `nano_stage` erases all but a thin band
-  at `p >= 201`, that occluder is nearly the whole model for the first fifth of
-  every build. It took a factory's own far wall against the unit on its pad
-  (the cargo is given the parent's `encBase`, so the two sort by `md` alone),
-  and the nanolathe spray, later-indexed units and hires bodies with it. So the
-  erased fragment discards and the extra edges are accepted. Closing this
-  properly needs per-sprite isolation — a stencil pass around each nanoframe —
-  which this landing did not attempt. **Not yet confirmed by eye in a running
-  game.**
 - **The engine's own copy had to be stopped.** Wiping the composite does not do
   it — `0x458DD0` runs on a scratch COPY every frame, so with the rasterise
   skipped it recoloured nothing and stamped its **wireframe alone**, at the 1×
@@ -643,36 +658,16 @@ commander or factory building it. Reported from play, reproduced on a scripted
   and is covered by it, as in the engine; an ARMATLAS on an ARMAP pad has
   Δalt = 0 and the same base, bias 0. It is still an approximation: `md`'s z
   term has no counterpart in the merge, which compares height alone.
-- **A unit under construction casts no shadow — nearly to the end.** Ours had to
-  drop it or the erased body showed our slant projection through as a black
-  silhouette. Measured against the stock renderer on ONE solar at one spot, only
-  the build state varying, taking the pixels the completed unit darkens by half
-  as the lobe and its own 25 % frame as the bare-terrain reference:
-
-  | built | `p` | lobe / terrain | reads as |
-  |---|---|---|---|
-  | 25 % | 191 | 1.00 | no shadow |
-  | 75 % | 63 | 0.82 | no shadow (the body itself covers part of the lobe) |
-  | 85 % | 38 | 0.84 | no shadow |
-  | 89 % | 28 | 0.87 | no shadow |
-  | 95 % | 12 | 0.70 | *something* |
-  | 99 % | 2 | 0.71 | *something* |
-  | 100 % | 0 | 0.48 | the full shadow |
-
-  **We draw none of it while `Nanoframe != 0`**, which matches every row up to
-  89 % and is conservative for the last two — a missing shadow rather than a
-  wrong black one.
-
-  **Two things this does NOT establish.** The mechanism: the blit's shadow tree
-  has no nanoframe test and does blit `Object3do+0x14` for a structure
-  ([shadows & cloak](shadows-cloak.html)), so what that branch has to blit is
-  evidently empty for most of a build, and why is unknown. And the fixture is
-  not a real build: `scenario`'s `nanoframe` creates the unit COMPLETE and then
-  writes `+0x104`, so its composite and its cached shadow have a history a
-  lathed unit's does not — which is the likeliest reason the 95/99 % rows differ
-  from 89 % at all, since the recolour classifies this model identically at
-  `p` 28 and 12. A real build watched through those last percentages is the
-  measurement that would settle it.
+- **A unit under construction casts its whole model's shadow.** The blit's shadow tree has no
+  nanoframe test ([render](engine/render.html), *A unit under construction casts its whole
+  model's shadow*): a structure's slant has the full bake's footprint punched out of it, so the
+  ground the recolour erased shows bare and the lobe shows outside the footprint; a mobile
+  unit's silhouette is the full bake blackened, with no punch, so it shows through its own
+  erased body. Both are drawn so (`tagpu_native.c`, `tagpu_vk_unit.c`); the wiki's stage and
+  its mockup cast them the same way. MEASURED on the render check (`tools/rendercheck/`, stock,
+  the build state at 25/50/75 %): 268 of 357 subjects differed from GDI before the shadow, the
+  facing test, face 0, the material-free outline, the row rule and the hidden lines; 80 after,
+  and 2 that matched before (two mines, colour 9 %) differ now.
 
 **Verified** at 1024×768 against an unarmed control instance on the same
 scenario: the 5/25/50/75/95/100 % ladder reproduces the engine's own progression
@@ -682,4 +677,5 @@ the zoom at 0.6/1.0/1.8 where before it stood still.
 **Not closed.** A replacement (glTF) mesh under construction draws unstaged: the
 hires pass has no build-state uniforms, though the wireframe still comes off the
 3DO tree. The `mode`-selected `dont-cache` re-rasterise (§1) has no equivalent in
-our pass. And the engine's reason for dropping the shadow is unknown.
+our pass. The engine's nanoframe draws a frozen bake (texture frame 0, the pose of the last
+rebuild); ours draws the live pose [INFERRED].

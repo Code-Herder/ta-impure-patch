@@ -18,7 +18,8 @@ binaries:
   features/  the description's 2D features: their frames in an R8 atlas, the anchors, the definitions
   units/     every unit type the entry names: its model as the engine holds it, in tascene's mesh format, one mesh
              per owner the entry's scenes use (a team face takes that owner's logo frame), the structure shadow's
-             slant casters, the nanoframe's wire edges, and the frames in an R8 atlas
+             slant casters, the nanoframe's wire edges (three points an edge: its ends and its face's facing),
+             and the frames in an R8 atlas
   palette/   PALETTE.PAL and PALETTE.SHD
   sounds/    the WAVs the units' sound categories and the sidebar's buttons play, named by sounds.json
   shaders    gfx/shaders/, tagpu's GLSL extracted from the C sources (the repository's, not the game's)
@@ -98,6 +99,7 @@ the FBI's figures and display name. The cast rule (`side_casting`) is the wiki's
 
 import argparse
 import json
+import math
 import os
 import re
 import struct
@@ -726,13 +728,25 @@ def unit_meshes(eng, models, owners):
                             for c in (pts[0], pts[j], pts[j + 1]):
                                 out["slant"].extend(c)
                                 out["slantPiece"].append(k)
-                    if not paints:
-                        continue
                     if first:
-                        # the nanoframe's wire (0x458FA0): every face as a closed outline
+                        # the nanoframe's wire (0x458FA0): every face as a closed outline, whatever it paints, each
+                        # edge three points -- its two ends and the first end moved along the face's unit vector
+                        # area, which gfx.js poses with them for 0x4C0820's facing test (tagpu_posedraw.c WVS)
+                        ar = [0.0, 0.0, 0.0]
+                        for j in range(1, len(pts) - 1):
+                            a = [pts[j][i] - pts[0][i] for i in range(3)]
+                            b = [pts[j + 1][i] - pts[0][i] for i in range(3)]
+                            ar[0] += a[1] * b[2] - a[2] * b[1]
+                            ar[1] += a[2] * b[0] - a[0] * b[2]
+                            ar[2] += a[0] * b[1] - a[1] * b[0]
+                        al = math.sqrt(ar[0] ** 2 + ar[1] ** 2 + ar[2] ** 2)
+                        un = [c / al for c in ar] if al > 0 else [0.0, 0.0, 0.0]
                         for e in range(len(pts)):
                             out["wire"].extend(pts[e]); out["wire"].extend(pts[(e + 1) % len(pts)])
-                            out["wirePiece"].extend((k, k))
+                            out["wire"].extend(pts[e][i] + un[i] for i in range(3))
+                            out["wirePiece"].extend((k, k, k))
+                    if not paints:
+                        continue
                     rect = None
                     flat = (prim.color & 0xFF) / 255.0
                     if prim.texture:

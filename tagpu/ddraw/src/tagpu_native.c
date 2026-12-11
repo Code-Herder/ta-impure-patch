@@ -368,6 +368,7 @@ static const char* VS =
     "uniform float uZoom;\n"                 /* view zoom about uZoomC         */
     "uniform vec2 uZoomC;\n"                 /* zoom centre, game px           */
     "uniform float uDepthScale;\n"           /* > every key in use this frame  */
+    "uniform int uPass;\n"                   /* FS's: TAGPU_GLSL_PASS_*        */
     /* `uCast` is the block's, as FS declares it: a name is a default uniform
        in one stage and a block member in the other in no program that links */
     TAGPU_GLSL_UNIT_BLOCK
@@ -380,8 +381,12 @@ static const char* VS =
     /* the lab's geometry carries no quad frame: every face keeps aUV */
     "  vQH = vec2(0.0); vQAB = vec2(1.0); vQR = vec4(-1.0);\n"
     "  vec2 p = (aPos.xy + uOffset - uZoomC) * uZoom + uZoomC;\n"
+    /* a nanoframe's whole model stands its wire's notch nearer, as in
+       tagpu_posedraw.c's VS, where the reason is */
+    "  float enc = aPos.z;\n"
+    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") enc += " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
-    "                     clamp(1.0 - aPos.z/uDepthScale, 0.0, 1.0), 1.0);\n"
+    "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
     "  vUV = aUV; vFC = aFC; vShade = aShade; vShQ = vec4(aShade); vWorld = aWorld; vEnc = aPos.z;\n"
     "  vVY = aVY; vNrm = aNrm;\n"
     /* Classic++ shadows: the vertex's SHADOW-SPACE point, derived here rather
@@ -424,6 +429,7 @@ static const char* FS =
     "uniform ivec4 uGrid;\n"
     TAGPU_GLSL_LIGHT_FN
     TAGPU_GLSL_LINE_FN
+    TAGPU_GLSL_ROWS_FN
     /* THE INVERSE OF A TEXTURED QUAD'S BILINEAR MAP, in the frame
        tagpu_posebake.c `quad_frame` builds, whose corners are (0,0) (1,0)
        (a,b) (0,1): the (s,t) whose bilinear point is h. With g = (a-1, b-1)
@@ -514,10 +520,18 @@ static const char* FS =
     "    if (b.a < 0.5) discard;\n"
     "    base = b.rgb;\n"
     "  }\n"
+    /* A NANOFRAME'S WHOLE MODEL, for the stencil alone (colour writes are
+       off in every pipeline that draws this kind, tagpu_vk_unit.c
+       `build_nano_pipelines`): every pixel the engine's composite holds --
+       the full textured bake, whatever the build has reached, so no build
+       recolour and no erase -- and none of its key texels, which the
+       discard above has just taken out, as 0x4B9D70 skips them. */
+    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") { frag = vec4(0.0); return; }\n"
     /* A LINE (the nanoframe wire): the band WVS drew keeps only the line-grid
-       pixels tagpu_line.h's rule lights between its two ends (tagpu_glsl.h) */
+       pixels the polygon edge walk lights between its two ends, one a row
+       (tagpu_glsl.h `TAGPU_GLSL_ROWS_FN`) */
     "  if (vLineOn == 1 &&\n"
-    "      !taLineKeeps(gl_FragCoord.xy, vLine, uGrid))\n"
+    "      !taRowKeeps(gl_FragCoord.xy, vLine, uGrid))\n"
     "    discard;\n"
     /* scaffold occlusion: nearer stamped rows hide this fragment (one copy
        of the rule, shared with the effects shader: tagpu_glsl.h) */
@@ -537,21 +551,17 @@ static const char* FS =
        (build-state.md): classify the fragment by its composite DEPTH byte —
        the model height plus 0x32 — against the threshold that sweeps with the
        build, then erase it, keep the texture, or paint one of the two animated
-       blues. An ERASED fragment is DISCARDED, and that is a deliberate
-       divergence from the engine, which keeps the whole model's heights in
-       the depth plane whatever the fill has reached and tests the wireframe
-       against them, so its back edges do not show. We cannot have both: the
-       engine's depth plane is PER SPRITE, ours is the world target's one
-       shared depth buffer, so an erased fragment that writes depth is an invisible
-       occluder for everything drawn after it -- and at p >= 201, the first
-       fifth of every build, nano_stage erases all but a thin band, so that
-       occluder is very nearly the whole model. It cost a factory its own far
-       wall against the unit on its pad (the cargo is given the parent's
-       encBase, so the two sort by md alone), and it culled the nanolathe
-       spray and later-indexed units the same way. Losing the
-       wireframe's hidden-line removal is the smaller of the two errors;
-       getting it back needs per-sprite isolation (a stencil pass), which is
-       not done. */
+       blues. An ERASED fragment is DISCARDED: it writes no depth, because
+       ours is the world target's one shared depth buffer, and an erased
+       fragment that wrote one would be an invisible occluder for everything
+       drawn after it -- at p >= 201, the first fifth of every build, very
+       nearly the whole model; the cargo on a factory's pad sorts against
+       its far wall by md alone, and the nanolathe spray and later-indexed
+       units would be culled the same way. What the engine still owes the
+       erased model -- its pixels punched out of the slant shadow, and its
+       heights hiding the wire's back edges, since 0x458D30 never writes the
+       depth plane -- is given back through the stencil, per unit, by the
+       MASK draw above (tagpu_vk_unit.c `record_stage`). */
     /* a flat face's colour is an index, and so is a nanoframe band's */
     "  float idx = vFC.x;\n"
     "  bool band = false;\n"
@@ -2505,18 +2515,15 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                 if (mask & UD_DIGGER) n2->digT = 0.0f;
             }
         }
-        /* A UNIT UNDER CONSTRUCTION CASTS NO SHADOW — measured against the
-           engine on one solar at one spot with only the build state varying
-           (2026-09-03, build-state.md 7): over the pixels the completed unit
-           darkens by half, the lobe reads 1.00 of bare terrain at 25 % built,
-           0.82 at 75 %, 0.87 at 89 %, 0.70 at 95 % and 0.48 complete. Dropping
-           it for the whole build matches every reading to 89 % and leaves the
-           last few per cent short of a shadow the engine part-draws — the
-           conservative way round, because the alternative is what this line
-           was written for: the scaffold erases most of the model early on, and
-           without it our slant projection shows through the hole as a black
-           silhouette where the engine shows grass. */
-        if (n2->nanoOn) n2->shadow = 0;
+        /* A UNIT UNDER CONSTRUCTION CASTS THE SHADOW OF ITS WHOLE MODEL.
+           Path B tests no build state on either branch (0x4594A9..0x4595E9,
+           DISASSEMBLED): a mobile's silhouette is the full composite copied
+           and blackened (0x45A470, 0x4B96A0), so it shows through the erased
+           model; a structure's slant 0x45A790 has that composite's every
+           non-key pixel punched out (0x4B9D70), so the ground under the model
+           stays bare and only the lobe outside it darkens. The punch is the
+           Vulkan pass's, from the same unstaged body (tagpu_vk_unit.c
+           `record_stage`, RS_SHADOW). */
         n2->air = ((st & 3) != 1);
         n2->feat = 0;
         n2->mdBias = 0.0f;                    /* the cargo loop sets it */
@@ -3120,9 +3127,8 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                 q->lit = units[i].lit;
                 /* THE HARD SHADOW. `units[i].shadow` already carries the
                    engine's per-unit refusals -- noshadow, canhover|floater for
-                   a mobile, the model-0-under-water skip for a structure, and
-                   a unit under construction (build-state.md 7) -- and
-                   `units[i].slant` says which of the blit's branches it
+                   a mobile, the model-0-under-water skip for a structure --
+                   and `units[i].slant` says which of the blit's branches it
                    takes; `digSil` is path B's digger branch, which draws its
                    silhouette without the TShadow bit. What is added here is
                    the frame-level policy.

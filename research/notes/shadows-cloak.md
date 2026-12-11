@@ -538,21 +538,15 @@ failed to coincide.
    body; the strip is not in that day's toggle masks either, and its cause is
    open — [exe-reverse-engineering](exe-reverse-engineering.html) §"The slant
    builders".) Not closed: a replacement (glTF) structure casts every piece (no per-piece
-   bit1 on that side). **A nanoframe casting nothing is now the correct
-   behaviour for most of a build** — measured 2026-09-03 against the stock
-   renderer on one solar at one spot with only the build state varying: over the
-   pixels the completed unit darkens by half, the lobe reads 1.00 of bare terrain
-   at 25 % built, 0.87 at 89 %, 0.70 at 95 % and 0.48 complete. So the engine
-   draws no shadow for a unit under construction until the last few per cent,
-   where something partial appears — and the fixture back-dates a completed unit
-   rather than lathing one, so that tail is not trustworthy
-   ([build-state](build-state.html) §7). The native pass suppresses it on `Nanoframe != 0`
-   (G13l), which it has to: the scaffold's erased parts would otherwise show
-   our slant projection through as a black silhouette. Why the engine's own
-   structure branch — which has no nanoframe test and does blit
-   `Object3do+0x14` — ends up drawing nothing is NOT settled; see
-   [exe-reverse-engineering](exe-reverse-engineering.html) §"The unit blit's
-   shadow branches". Fixture: `scenarios/shadow-struct.json`.
+   bit1 on that side). **A nanoframe casts its whole model's shadow**: the
+   structure branch has no nanoframe test, and its slant `0x45A790` punches the
+   full bake's footprint out (`0x4B9D70`), so for a nanoframe — whose body the
+   recolour erases — the ground inside the footprint shows bare and the lobe
+   outside it ([render](engine/render.html), *A unit under construction casts
+   its whole model's shadow*). The unit pass cuts that footprint out of a
+   nanoframe's slant with a stencil draw of its whole model; a mobile
+   nanoframe's silhouette is the engine's full bake blackened with no punch,
+   and shows through its erased body in both ([build-state](build-state.html) §7). Fixture: `scenarios/shadow-struct.json`.
    **Factory-built check (2026-09-02):** a Peewee rolled out of an ARMLAB reads
    state `0x90242321` with nano = 0 — bit `0x20000000` CLEAR — while a
    commander-built ARMSOLAR reads `0x30282321` after completion — bit SET. So
