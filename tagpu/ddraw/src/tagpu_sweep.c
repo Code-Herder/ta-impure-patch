@@ -42,6 +42,8 @@
 #include "tasim_sweep.h"
 #include "tagpu_route.h"
 #include "tagpu_engine.h"
+#include "tagpu_addr.h"
+#include "tagpu_datakeys.h"
 #include "tagpu_limits.h"
 #include "tagpu_packet.h"
 #include "tagpu_zoom.h"
@@ -634,6 +636,194 @@ static void box_item(TAGPU_PK_SWEEPITEM* e, unsigned kind, unsigned char colour,
         e->w = (int16_t)(16 * f->fx);
         e->d = (int16_t)(16 * f->fz - floor_half(alt) + floor_half(alt + top));
     }
+}
+
+/* ---- THE WORK IN HAND: what the controlled player's constructors reclaim or resurrect now ----
+
+   THE TIME LEFT IS THE ENGINE'S OWN COUNT, read from the node its controller runs: the head of the
+   unit's order list +0x5C and no other (0x43B99F). A node's handler is its descriptor's, the type
+   byte's record of 0x19 bytes behind *(0x512344), the handler at +4 (0x43B865..0x43B87C). Its wake
+   tick W (+0xA, a GameTime; 0x439E80) is when it next runs. DISASSEMBLED, engine/orders.md, *The
+   reclaim family's counts*:
+
+     Reclaim 0x404AD0, state 3: the countdown C (+0x36, i32) loses 2 every 2 ticks while above 0;
+       the feature is paid for at W + 2 ceil(C/2) + 2. State 4: W + 2. State 5: W.
+     VTOL_Reclaim 0x414770, state 3: the same count; paid at W + 2 ceil(C/2). State 4: W.
+     Resurrect 0x404DB0, state 4: the count N (+0x3A) loses 1 a tick; the unit is made at W + N.
+     ReclaimUnit 0x404730 state 5, VTOL_ReclaimUnit 0x414A80 state 2: a hit of the step (+0x36)
+       when the counter (+0x3A, 2 a call, a call every 2 ticks) reaches 16, so at W + 16 - counter
+       and every 16 ticks after. The hit the target takes is the sender's (0x489BB0): the step by
+       the target type's damage modifier while its armoured bit is set, then less a 25th for each
+       level of the target's (tagpu_datakeys_vet_taken_level, the level the patched site takes),
+       kept to the hit's word (B7, 0x489C71); it dies when its hit points reach 0 (0x489EB5).
+
+   A node lives until its unit's controller frees it, on this thread, so the head read here cannot go
+   under the read; every value taken from it is DATA: a point is bounded to the feature grid, a unit
+   pointer to the unit array's slots, a count to a sane range. */
+#define U_ORDERS   0x5C
+#define U_ARMOUR   0x10E       /* bit 1: the type's damage modifier applies */
+#define UD_DMGMOD  0x1AA       /* i32, 16.16 */
+#define N_TYPE     0x04
+#define N_STATE    0x05
+#define N_WAKE     0x0A
+#define N_UNIT     0x16
+#define N_POINT    0x22        /* 16.16 x; z at +8 */
+#define N_COUNT    0x36
+#define N_COUNT2   0x3A
+#define DESC_BEG_PP 0x00512344u
+#define DESC_END_PP 0x00512348u
+#define DESC_STRIDE 0x19
+#define H_RECLAIM       0x00404AD0u
+#define H_RECLAIMUNIT   0x00404730u
+#define H_RESURRECT     0x00404DB0u
+#define H_VRECLAIM      0x00414770u
+#define H_VRECLAIMUNIT  0x00414A80u
+#define JOB_HANDS  8           /* the reclaimers of one unit whose hits are counted; past it the time is long */
+#define JOB_TICKS  (100u * 60u * 30u)      /* a count past this is not one */
+#define HIT_EVERY  16
+
+typedef struct {
+    int      cell;             /* a feature's anchor cell; -1 for a unit */
+    unsigned slot;
+    unsigned ticks;            /* a feature: the soonest of its workers' */
+    int      nhand;
+    unsigned first[JOB_HANDS]; /* a unit: each reclaimer's next hit, ticks from now, */
+    int      hit[JOB_HANDS];   /* and what it takes                                  */
+} Job;
+
+static int job_ptr_ok(const void* p) { return (size_t)p > 0x10000u && (size_t)p <= tagpu_user_top(); }
+
+static unsigned order_handler(unsigned char type)
+{
+    const char* beg = *(const char* const*)DESC_BEG_PP;
+    const char* end = *(const char* const*)DESC_END_PP;
+    if (!job_ptr_ok(beg) || !job_ptr_ok(end) || end <= beg) return 0;
+    if ((size_t)type >= (size_t)(end - beg) / DESC_STRIDE) return 0;
+    return *(const unsigned*)(beg + (size_t)type * DESC_STRIDE + 4);
+}
+
+/* the ticks until the hits landed reach `hp`: hand i lands one at first[i] and every 16 ticks after */
+static unsigned kill_ticks(int hp, const Job* j)
+{
+    unsigned lo = 0, hi = JOB_TICKS;
+    while (lo < hi) {
+        const unsigned t = lo + (hi - lo) / 2;
+        int64_t sum = 0;
+        int i;
+        for (i = 0; i < j->nhand; i++)
+            if (t >= j->first[i]) sum += (int64_t)j->hit[i] * (1 + (t - j->first[i]) / HIT_EVERY);
+        if (sum >= hp) hi = t; else lo = t + 1;
+    }
+    return lo;
+}
+
+static Job* job_for(Job* jobs, unsigned* n, unsigned max, int cell, unsigned slot)
+{
+    unsigned i;
+    for (i = 0; i < *n; i++)
+        if (jobs[i].cell == cell && jobs[i].slot == slot) return &jobs[i];
+    if (*n >= max) return NULL;
+    memset(&jobs[*n], 0, sizeof jobs[0]);
+    jobs[*n].cell = cell; jobs[*n].slot = slot; jobs[*n].ticks = JOB_TICKS;
+    return &jobs[(*n)++];
+}
+
+unsigned tagpu_sweep_jobs(TAGPU_PK_JOB* out, unsigned max)
+{
+    Job jobs[TAGPU_PK_MAX_JOBS];
+    TagpuWorld w;
+    Grid g;
+    unsigned i, n = 0, nout = 0, now;
+    int have;
+    if (max > TAGPU_PK_MAX_JOBS) max = TAGPU_PK_MAX_JOBS;
+    if (!tagpu_route_world(&w)) return 0;
+    have = grid(w.ta, &g);
+    now = *(const unsigned*)(w.ta + OFF_GAMETIME);
+    for (i = w.first; i <= w.last; i++) {
+        const char* u = tagpu_route_unit(&w, i);
+        const char* node;
+        unsigned handler, wake, wait, state;
+        int count, count2;
+        if (!u) continue;
+        node = *(const char* const*)(u + U_ORDERS);
+        if (!job_ptr_ok(node)) continue;
+        handler = order_handler(*(const unsigned char*)(node + N_TYPE));
+        if (handler != H_RECLAIM && handler != H_VRECLAIM && handler != H_RESURRECT &&
+            handler != H_RECLAIMUNIT && handler != H_VRECLAIMUNIT) continue;
+        state = *(const unsigned char*)(node + N_STATE);
+        wake = *(const unsigned*)(node + N_WAKE);
+        wait = wake != 0xFFFFFFFFu && wake > now && wake - now <= 300u ? wake - now : 0;
+        count = *(const int*)(node + N_COUNT);
+        count2 = *(const int*)(node + N_COUNT2);
+        if (handler == H_RECLAIMUNIT || handler == H_VRECLAIMUNIT) {
+            const char* t = *(const char* const*)(node + N_UNIT);
+            size_t d;
+            unsigned slot, def;
+            int64_t hit;
+            Job* j;
+            if (state != (handler == H_RECLAIMUNIT ? 5u : 2u)) continue;
+            if ((size_t)t <= (size_t)w.units) continue;
+            d = (size_t)(t - w.units);
+            if (d % UNIT_STRIDE) continue;
+            slot = (unsigned)(d / UNIT_STRIDE);
+            if (!(t = tagpu_route_unit(&w, slot)) || !(def = tagpu_route_def_id(&w, t))) continue;
+            hit = count;
+            if (hit < 1) continue;
+            if ((*(const unsigned char*)(t + U_ARMOUR) & 2u) && hit < 30000)
+                hit = (*(const int*)(w.defs + (size_t)def * UDEF_STRIDE + UD_DMGMOD) * hit) >> 16;
+            hit = (25 - (int64_t)tagpu_datakeys_vet_taken_level(t)) * hit * 4 / 100;
+            if (hit > 0xFFFF) hit = 0xFFFF;
+            if (hit < 1 || !(j = job_for(jobs, &n, max, -1, slot)) || j->nhand >= JOB_HANDS) continue;
+            if (count2 < 0) count2 = 0;
+            if (count2 > HIT_EVERY) count2 = HIT_EVERY;
+            j->first[j->nhand] = wait + (unsigned)(HIT_EVERY - count2);
+            j->hit[j->nhand++] = (int)hit;
+        } else {
+            const int cx = *(const int*)(node + N_POINT) >> 20, cz = *(const int*)(node + N_POINT + 8) >> 20;
+            unsigned ticks;
+            Feat f;
+            Job* j;
+            if (handler == H_RESURRECT) {
+                if (state != 4 || count2 < 0 || (unsigned)count2 > JOB_TICKS) continue;
+                ticks = wait + (unsigned)count2;
+            } else {
+                /* state 3's calls to come, the last of them the one that leaves the count at 0 or below */
+                const unsigned calls = count > 0 ? ((unsigned)count + 1u) / 2u : 1u;
+                const unsigned last = handler == H_RECLAIM ? 2u : 0u;
+                if (state == 3 && calls <= JOB_TICKS) ticks = wait + 2u * calls + last;
+                else if (state == 4) ticks = wait + last;
+                else if (state == 5 && handler == H_RECLAIM) ticks = wait;
+                else continue;
+            }
+            if (!have || cx < 0 || cx >= g.w || cz < 0 || cz >= g.h || !feature_of(&g, cz * g.w + cx, &f)) continue;
+            if (!(j = job_for(jobs, &n, max, f.cell, 0))) continue;
+            if (ticks < j->ticks) j->ticks = ticks;
+        }
+    }
+    for (i = 0; i < n && nout < max; i++) {
+        TAGPU_PK_JOB* o = &out[nout];
+        memset(o, 0, sizeof *o);
+        if (jobs[i].cell < 0) {
+            const char* t = tagpu_route_unit(&w, jobs[i].slot);
+            const int hp = t ? *(const short*)(t + U_HEALTH) : 0;
+            if (hp <= 0) continue;
+            o->slot = (uint16_t)jobs[i].slot;
+            o->ticks = kill_ticks(hp, &jobs[i]);
+        } else {
+            TAGPU_PK_SWEEPITEM box;
+            Feat f;
+            if (!feature_of(&g, jobs[i].cell, &f)) continue;
+            box_item(&box, 0, 0, &g, &f,
+                     (cell_height(&g, &f, 0, 0) + cell_height(&g, &f, 1, 0) + cell_height(&g, &f, 0, 1) +
+                      cell_height(&g, &f, 1, 1)) >> 2);
+            if (!coord_ok(box.x) || !coord_ok(box.z)) continue;
+            o->x = box.x + box.w / 2;
+            o->z = box.z;
+            o->ticks = jobs[i].ticks;
+        }
+        nout++;
+    }
+    return nout;
 }
 
 /* The ring's points: at most TAGPU_PK_SWEEP_RINGPTS, about one every 8 screen px, each at the

@@ -596,6 +596,22 @@ static uint16_t players_sim_here(const char* ta)
     return m;
 }
 
+#define OFF_BLOCKSLOTS 0x37EE6  /* u16 MaxUnits: the slots of a block; the round robin's slot is GameTime % this (0x48BA9F) */
+#define PL_STREAMTIME 0x18      /* u32: the GameTime of the player's last 0x2C, stored by its sender (0x48B769) and
+                                   by its receiver (0x48B963) */
+#define PL_BLOCKFIRST 0x6F      /* u16: the first slot of the player's unit block (0x4858ED) */
+_Static_assert(TAGPU_PK_PLAYERS == PLAYER_COUNT, "the packet's per-player rows are the engine's records");
+static void players_stream(const char* ta, TAGPU_PACKET* p)
+{
+    unsigned i;
+    p->block_slots = RDU16(ta, OFF_BLOCKSLOTS);
+    for (i = 0; i < PLAYER_COUNT; i++) {
+        const char* pl = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
+        p->block_first[i] = RDU16(pl, PL_BLOCKFIRST);
+        p->stream_time[i] = RDU32(pl, PL_STREAMTIME);
+    }
+}
+
 typedef int (__stdcall *UnitLosFn)(const char* player, const char* unit);
 #define VA_UNITINLOS 0x00465AC0u        /* UnitInPlayerLOS(player, unit), ret 8 */
 
@@ -3730,6 +3746,8 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     }
     p->allies       = player_allies(ta, p->local_player);
     p->sim_here     = players_sim_here(ta);
+    players_stream(ta, p);
+    p->n_jobs = (uint16_t)tagpu_sweep_jobs(p->jobs, TAGPU_PK_MAX_JOBS);
     p->watched      = RDU8(ta, OFF_WATCHED);
     p->sea_level    = RDU8(ta, OFF_SEALEVEL);
     p->paused       = RDU8(ta, OFF_GAMEPAUSED) & 1u;

@@ -1166,6 +1166,21 @@ typedef struct TAGPU_PK_HUDSTAT {
    three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
    before the fill and the tail after it, and validates every record against
    the slot's committed size, whatever the record's own layout is. */
+#define TAGPU_PK_PLAYERS 10     /* the engine's player records */
+
+/* 16 B, at most TAGPU_PK_MAX_JOBS: a reclaim or a resurrection the controlled player's constructors
+   have in hand, and the game ticks until it is done by the engine's own count (tagpu_sweep.c,
+   tagpu_sweep_jobs). A feature's readout stands over the rect its bracket frames (`box_item`): x the
+   rect's middle and z its top edge, world px on the projected plane the marker pass draws on. A
+   unit's stands over the unit, named by its slot. */
+typedef struct TAGPU_PK_JOB {
+    int32_t  x, z;
+    uint32_t ticks;
+    uint16_t slot;              /* the unit reclaimed; 0 for a feature          */
+    uint16_t pad;
+} TAGPU_PK_JOB;
+#define TAGPU_PK_MAX_JOBS 32
+
 typedef struct TAGPU_PACKET {
     uint32_t head_seq;          /* the publish counter, stored BEFORE the fill;
                                    0 = this slot never held a packet            */
@@ -1211,6 +1226,20 @@ typedef struct TAGPU_PACKET {
                                    (+0x108) marks player p, p in 0..9           */
     uint16_t sim_here;          /* bit p: player p's units are simulated on this
                                    end: a local human's or an AI's              */
+    /* THE COPY OF A REMOTE PLAYER'S UNIT IS WHOLE ONCE A ROUND OF ITS BLOCK: the
+       owner's stream carries the full state of slot `GameTime % block_slots`
+       (engine/network.md, *The round robin's carrier*), so the copy in slot s holds
+       its owner's state as of the last such GameTime below stream_time. The three
+       are DATA: the reader does arithmetic on them and indexes nothing. */
+    uint16_t block_slots;       /* MaxUnits: the slots of each player's block   */
+    uint16_t block_first[TAGPU_PK_PLAYERS];  /* player p's +0x6F: its block's
+                                   first slot, in the units' `id`               */
+    uint16_t n_jobs;            /* jobs[0 .. n_jobs)                            */
+    TAGPU_PK_JOB jobs[TAGPU_PK_MAX_JOBS];
+    uint32_t stream_time[TAGPU_PK_PLAYERS];  /* player p's +0x18: the GameTime of
+                                   its last unit-stream message, the owner's own
+                                   clock: sent for a local player, taken in for
+                                   a remote one                                 */
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;

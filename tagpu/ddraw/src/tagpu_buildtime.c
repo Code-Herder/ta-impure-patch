@@ -21,11 +21,30 @@
 #define STATE_STRUCTURE (1u << 29)
 #define TEXT_SCALE  (2.0f / 3.0f)   /* the time's text against BAR's: a third smaller, the owner's choice */
 
-/* A BUILD SIMULATED HERE IS EXACT EVERY TICK. A remote ally's fraction is its own machine's: it reaches ours
-   by the engine's round robin, a 255th at a time and seconds apart (engine/network.md, *The round
-   robin's carrier*), so only its changes are samples, over a longer window. */
-typedef struct { unsigned window, stall; } PACE;
-static const PACE LOCAL = { 60, 60 }, REMOTE = { 900, 450 };
+/* A BUILD SIMULATED HERE IS EXACT EVERY TICK, and is timed over its last `window` ticks.
+   A REMOTE ALLY'S IS ITS OWNER'S, AND ARRIVES HERE ONCE A ROUND OF THE OWNER'S BLOCK: the copy in
+   slot s is whole as of the owner's GameTime g, g % block_slots == s, in 255ths rounded down (the
+   packet's stream_time; engine/network.md, *The round robin's carrier*). MEASURED 2026-12-11, two peers,
+   1500 slots: a plant 165 s in the building changed on its ally's machine four times, 1500 ticks apart,
+   each time to the owner's fraction of that tick. So a remote build has one sample a refresh, on its
+   owner's clock, and its time counts down on that clock between two. A refresh the network lost reads
+   as one round without progress and the next as two rounds' worth: one round wrong each, then right.
+   A COPY'S FIRST SAMPLE IS ITS MAKING, at nothing built, and its builder starts some ticks after (a
+   constructor opens first: MEASURED the same day, an ARMCK's plant read a sixth long from a first
+   refresh 11 s after the making and within 4 s from the second on). So a remote time is told over no
+   less than FAR_SPAN ticks, which holds that wait to a fifth of what is measured. */
+#define FAR_WINDOW  900u    /* the least owner's ticks a remote build is timed over                 */
+#define FAR_SPAN    450u    /* the least it is told from, and the least without a 255th of progress
+                               that is a stall                                                      */
+#define FAR_STEPS   4       /* the least 255ths a remote build's time is told from                  */
+typedef struct {
+    unsigned window;        /* the ticks a rate is taken over                                       */
+    unsigned span;          /* the least ticks it is taken over                                     */
+    unsigned space;         /* the least ticks between two kept samples; the newest is always kept  */
+    unsigned stall;         /* samples this far apart and equal are a stall; 0: the window's rate says */
+    int      steps;         /* the least 255ths of progress a time is told from                     */
+} PACE;
+static const PACE LOCAL = { 60, SPAN_MIN, 3, 0, 0 };
 
 typedef struct {
     int      used, owner;
@@ -33,7 +52,7 @@ typedef struct {
     unsigned first;                 /* the tick it was first seen                                 */
     float    last;                  /* the fraction left in the last packet                       */
     unsigned lastTick;
-    int      changed;               /* that fraction has been seen to change                      */
+    unsigned at;                    /* a remote build: the owner's GameTime of the refresh it holds */
     int      n;                     /* oldest first; s[n - 1] the newest                          */
     struct { unsigned t; float left; } s[NSAMPLE];
     int      shown;                 /* the seconds on screen, -1 none                             */
@@ -42,6 +61,9 @@ typedef struct {
 static TRACK          s_track[NTRACK];
 static unsigned short s_of[0x10000];    /* a unit's id -> its track + 1 */
 static int            s_ntrack;         /* s_track[0 .. s_ntrack) may be used                     */
+static int            s_whole;          /* every build of the frame before has its track, so a build with
+                                           none is a new one                                      */
+static unsigned       s_allies;
 static unsigned       s_level, s_tick;
 
 static HUDREADOUT s_item[NITEM];
@@ -81,23 +103,27 @@ static TRACK* track(const TAGPU_PK_UNIT* u, unsigned tick, unsigned frame)
     return t;
 }
 
-static void sample(TRACK* t, unsigned tick, float left, int local)
+/* the samples equal to the newest, counted back from it, and the ticks they span */
+static unsigned still(const TRACK* t, int* from)
 {
-    const PACE* p = local ? &LOCAL : &REMOTE;
-    const int moved = left != t->last;
-    int drop = 0;
-    if (tick == t->lastTick && t->n && !moved) return;
-    if (moved) t->changed = 1;
-    t->last = left;
-    t->lastTick = tick;
-    if (!local && !moved) return;
+    int i = t->n - 1;
+    while (i > 0 && t->s[i - 1].left == t->s[t->n - 1].left) i--;
+    *from = i;
+    return t->s[t->n - 1].t - t->s[i].t;
+}
+
+/* `tick` is on the clock the build is told by: the local peer's, or a remote ally's owner's */
+static void sample(TRACK* t, const PACE* p, unsigned tick, float left)
+{
+    const int moved = t->n && left != t->s[t->n - 1].left;
+    int drop = 0, from;
     /* progress that starts, or starts again, is timed from its start, not from the wait before */
-    if (local && moved && t->n >= 2 && t->s[0].left == t->s[t->n - 1].left) {
+    if (moved && t->n >= 2 && still(t, &from) >= p->stall && (p->stall || !from)) {
         t->s[0] = t->s[t->n - 1];
         t->n = 1;
     }
-    /* the newest stays the newest until it stands a share of the window past the one before it */
-    if (t->n >= 2 && t->s[t->n - 1].t - t->s[t->n - 2].t < p->window / (NSAMPLE - 4)) t->n--;
+    /* the newest stays the newest until it stands `space` past the one before it */
+    if (t->n >= 2 && t->s[t->n - 1].t - t->s[t->n - 2].t < p->space) t->n--;
     while (t->n - drop >= 2 && (t->n - drop == NSAMPLE || tick - t->s[drop + 1].t >= p->window)) drop++;
     if (drop) {
         memmove(t->s, t->s + drop, (size_t)(t->n - drop) * sizeof t->s[0]);
@@ -108,23 +134,73 @@ static void sample(TRACK* t, unsigned tick, float left, int local)
     t->n++;
 }
 
-/* the seconds left, or with *decay the seconds until it is gone; < 0 when it cannot be told */
-static float estimate(const TRACK* t, unsigned tick, int local, int* decay)
+/* the seconds left at `now` on the build's clock, or with *decay the seconds until it is gone; < 0 when
+   it cannot be told */
+static float estimate(const TRACK* t, const PACE* p, unsigned now, int* decay)
 {
-    const PACE* p = local ? &LOCAL : &REMOTE;
-    unsigned dt;
-    float rate;
+    const float left = t->n ? t->s[t->n - 1].left : 0;
+    unsigned dt, past;
+    float gone, rate;
+    int from;
     *decay = 0;
     if (t->n < 2) return -1;
+    past = now > t->s[t->n - 1].t ? now - t->s[t->n - 1].t : 0;
     dt = t->s[t->n - 1].t - t->s[0].t;
-    if (dt < SPAN_MIN || tick - t->s[t->n - 1].t > p->stall) return -1;
-    rate = (t->s[0].left - t->s[t->n - 1].left) / (float)dt;
+    if (dt < p->span || (p->stall && still(t, &from) >= p->stall)) return -1;
+    gone = t->s[0].left - left;
+    if (fabsf(gone) * 255.0f < (float)p->steps - 0.5f) return -1;
+    rate = gone / (float)dt;
     if (fabsf(rate) < 1e-7f) return -1;
     if (rate < 0) {
         *decay = 1;
-        return fmaxf((1 - t->last) / -rate - (float)(tick - t->s[t->n - 1].t), 0) / TICKS;
+        return fmaxf((1 - left) / -rate - (float)past, 0) / TICKS;
     }
-    return fmaxf(t->last / rate - (float)(tick - t->s[t->n - 1].t), 0) / TICKS;
+    return fmaxf(left / rate - (float)past, 0) / TICKS;
+}
+
+/* THE REFRESH A REMOTE COPY HOLDS: the last GameTime of its owner's below the stream's own whose round
+   robin carried the copy's slot. Below, not at: a tick's stream may come in several messages, and the
+   round robin rides the last (tagpu_patches.c, unit_stream). 0 when the packet's figures name none. */
+static int refresh(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u, unsigned* at)
+{
+    unsigned n = pk->block_slots, now, slot;
+    if (u->owner >= TAGPU_PK_PLAYERS) return 0;
+    now = pk->stream_time[u->owner];
+    slot = (unsigned)u->id - pk->block_first[u->owner];
+    if (!n || slot >= n || now <= slot) return 0;
+    *at = now - 1 - (now - 1 - slot) % n;
+    return 1;
+}
+
+/* a remote ally's build, sampled once a refresh; 0 while it has no span to tell a time from */
+static int sample_far(TRACK* t, PACE* p, const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u, unsigned* now)
+{
+    unsigned at;
+    if (!refresh(pk, u, &at)) return 0;
+    *now = pk->stream_time[u->owner];
+    p->window = pk->block_slots > FAR_WINDOW ? pk->block_slots : FAR_WINDOW;
+    p->stall  = pk->block_slots > FAR_SPAN ? pk->block_slots : FAR_SPAN;
+    p->span   = FAR_SPAN;
+    p->space  = FAR_SPAN;
+    p->steps  = FAR_STEPS;
+    if (!t->n) {
+        /* a copy made this frame is whole as of now, at nothing built; any other is as its refresh left it */
+        const int made = s_whole && u->nano == 1.0f;
+        t->at = at;
+        sample(t, p, made ? *now : at, u->nano);
+    } else if (at != t->at) {
+        if (at < t->at) t->n = 0;       /* the owner's clock went back: what was measured is of another time */
+        t->at = at;
+        sample(t, p, at, u->nano);
+    }
+    return t->n >= 2 && t->s[t->n - 1].t - t->s[0].t >= p->span;
+}
+
+static void sample_here(TRACK* t, unsigned tick, float left)
+{
+    if (tick == t->lastTick && t->n && left == t->last) return;
+    t->lastTick = tick;
+    sample(t, &LOCAL, tick, left);
 }
 
 /* whole seconds, rounded up; one more second than is shown only once the estimate is well into it,
@@ -192,13 +268,9 @@ static uint32_t gui_rgb(const TAGPU_PACKET* pk, int entry, uint32_t stock)
     return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
 }
 
-static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, int local, float x, float top, float k, float z)
+/* a readout with no text yet, its middle at `x` and its foot over `top` */
+static void lay(HUDREADOUT* q, float x, float top, float k, float z)
 {
-    const unsigned tick = pk->tick;
-    const uint32_t grey = gui_rgb(pk, GUI_GREY, STOCK(171, 171, 171));
-    const uint32_t blink = GetTickCount() % 667 < 333 ? gui_rgb(pk, GUI_RED, STOCK(255, 71, 0)) : gui_rgb(pk, GUI_WHITE, STOCK(255, 255, 255));
-    float s;
-    int decay, sec;
     memset(q, 0, sizeof *q);
     /* THE SIZES ARE BAR'S, measured in screenshots at 3840 x 2160, less a third; `k` is one of their pixels and
        `z` how many of them a world unit takes. The text stops shrinking at 26 of them, and it all
@@ -207,7 +279,26 @@ static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, int local, flo
     q->alpha = mix(0, 1, (z - 0.6f) / 0.3f);
     q->x = floorf(x + 0.5f);
     q->y = floorf(top - 8 * k - 0.45f * q->size + 0.5f);
-    s = estimate(t, tick, local, &decay);
+}
+
+static void clock_text(HUDREADOUT* q, const TAGPU_PACKET* pk, int sec)
+{
+    strcpy(q->text[0], "ETA ");
+    snprintf(q->text[1], sizeof q->text[1], "%02d:%02d", sec / 60, sec % 60);
+    q->rgb[0] = gui_rgb(pk, GUI_GREY, STOCK(171, 171, 171));
+    q->rgb[1] = gui_rgb(pk, GUI_GREEN, STOCK(83, 223, 79));
+}
+
+static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, const PACE* p, unsigned now, float x, float top,
+                 float k, float z)
+{
+    const unsigned tick = pk->tick;
+    const uint32_t grey = gui_rgb(pk, GUI_GREY, STOCK(171, 171, 171));
+    const uint32_t blink = GetTickCount() % 667 < 333 ? gui_rgb(pk, GUI_RED, STOCK(255, 71, 0)) : gui_rgb(pk, GUI_WHITE, STOCK(255, 255, 255));
+    float s;
+    int decay, sec;
+    lay(q, x, top, k, z);
+    s = estimate(t, p, now, &decay);
     if (s < 0) {
         t->shown = -1;
         if (tick - t->first < CUTOFF) return;       /* nothing, until there is a time */
@@ -216,10 +307,64 @@ static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, int local, flo
         return;
     }
     sec = seconds(t, s);
-    strcpy(q->text[0], decay ? "Decaying " : "ETA ");
-    snprintf(q->text[1], sizeof q->text[1], "%02d:%02d", sec / 60, sec % 60);
-    q->rgb[0] = decay ? blink : grey;
-    q->rgb[1] = decay ? blink : gui_rgb(pk, GUI_GREEN, STOCK(83, 223, 79));
+    clock_text(q, pk, sec);
+    if (decay) {
+        strcpy(q->text[0], "Decaying ");
+        q->rgb[0] = q->rgb[1] = blink;
+    }
+}
+
+/* THE WORK IN HAND: a reclaim or a resurrection the player's constructors are at, its time the engine's
+   own count (the packet's jobs; tagpu_sweep.c). Over a unit it stands where a build's readout would,
+   and in its place: a reclaim takes a frame's health and leaves its fraction. */
+static const TAGPU_PK_JOB* job_on(const TAGPU_PACKET* pk, unsigned slot)
+{
+    unsigned i;
+    for (i = 0; i < pk->n_jobs && i < TAGPU_PK_MAX_JOBS; i++)
+        if (pk->jobs[i].slot && pk->jobs[i].slot == slot) return &pk->jobs[i];
+    return NULL;
+}
+
+static int unit_shown(const TAGPU_PK_UNIT* u, unsigned ui)
+{
+    return (u->flags & TAGPU_PK_U_NATIVE) && !(u->flags & TAGPU_PK_U_UNSEEN) && !tagpu_pk_held(u) &&
+           !tagpu_icon_hides(ui);
+}
+
+static int in_view(const TAGPU_WORLDTGT* w, float x, float top, float k)
+{
+    return x >= (float)w->vx - 200 * k && x <= (float)(w->vx + w->vw) + 200 * k &&
+           top >= (float)w->vy && top <= (float)(w->vy + w->vh) + 200 * k;
+}
+
+static void jobs(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w, float k, float z)
+{
+    const TAGPU_PACKET* pk = v->packet;
+    const TAGPU_PK_UNIT* uu = tagpu_pk_units(pk);
+    unsigned i;
+    for (i = 0; i < pk->n_jobs && i < TAGPU_PK_MAX_JOBS && s_nitem < NITEM; i++) {
+        const TAGPU_PK_JOB* j = &pk->jobs[i];
+        float x, top;
+        if (j->slot) {
+            unsigned lo = 0, hi = pk->n_units;
+            while (lo < hi) {
+                const unsigned mid = lo + (hi - lo) / 2u;
+                if (uu[mid].slot < j->slot) lo = mid + 1u; else hi = mid;
+            }
+            if (lo >= pk->n_units || uu[lo].slot != j->slot || !unit_shown(&uu[lo], lo) ||
+                !place(v, w, &uu[lo], &x, &top)) continue;
+        } else {
+            float gx = (float)j->x - (float)v->eyeX + (float)v->vpL;
+            float gy = (float)j->z - (float)v->eyeY + (float)v->vpT;
+            gx = v->zoomCx + (gx - v->zoomCx) * v->zoom;
+            gy = v->zoomCy + (gy - v->zoomCy) * v->zoom;
+            x = (float)w->vx + gx * (float)w->vw / (float)w->gw;
+            top = (float)w->vy + gy * (float)w->vh / (float)w->gh;
+        }
+        if (!in_view(w, x, top, k)) continue;
+        lay(&s_item[s_nitem], x, top, k, z);
+        clock_text(&s_item[s_nitem++], pk, (int)((j->ticks + 29u) / 30u > 5999u ? 5999u : (j->ticks + 29u) / 30u));
+    }
 }
 
 void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
@@ -229,20 +374,26 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
     const float k = w ? (float)w->vh / 2160.0f : 0;
     float z;
     unsigned ui;
-    int i;
+    int i, whole;
 
     s_nitem = 0;
     s_have = 0;
     if (!tagpu_settings_buildtime() || !pk || !pk->in_game || !w || w->gw <= 0 || w->gh <= 0 || w->vh <= 0) {
         if (s_ntrack) forget();
+        s_whole = 0;
         return;
     }
     s_have = 1;
     s_frame = v->frame_counter;
-    /* another level, or a replay sought back: what was measured is of another time */
-    if (pk->level_gen != s_level || pk->tick < s_tick) forget();
+    /* another level, a replay sought back, or other allies: what was measured is of another time, and the
+       builds first seen now are not new ones */
+    if (pk->level_gen != s_level || pk->tick < s_tick || pk->allies != s_allies) { forget(); s_whole = 0; }
+    /* and a build first seen after frames that were not drawn may be older than this one */
+    if (pk->tick - s_tick > SPAN_MIN) s_whole = 0;
     s_level = pk->level_gen;
     s_tick = pk->tick;
+    s_allies = pk->allies;
+    whole = 1;
     z = v->zoom * (float)w->vw / (float)w->gw / k;
 
     uu = tagpu_pk_units(pk);
@@ -250,24 +401,29 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
         const TAGPU_PK_UNIT* u = &uu[ui];
         const TAGPU_PK_UNIT* on;
         const int mine = u->owner == pk->local_player;
-        const int local = mine || (u->owner < 16 && (pk->sim_here >> u->owner & 1));
+        const int local = mine || (u->owner < TAGPU_PK_PLAYERS && (pk->sim_here >> u->owner & 1));
+        PACE theirs;
+        const PACE* p = &LOCAL;
+        unsigned now = pk->tick;
+        int told = 1;
         TRACK* t;
         float x, top;
         if (!(u->nano > 0.0f && u->nano <= 1.0f)) continue;
-        if (!mine && !(u->owner < 16 && (pk->allies >> u->owner & 1))) continue;
-        if (!(t = track(u, pk->tick, v->frame_counter))) continue;
-        sample(t, pk->tick, u->nano, local);
-        /* a remote ally's says nothing until its progress has been seen to arrive */
-        if (!local && !t->changed) continue;
+        if (!mine && !(u->owner < TAGPU_PK_PLAYERS && (pk->allies >> u->owner & 1))) continue;
+        if (!(t = track(u, pk->tick, v->frame_counter))) { whole = 0; continue; }
+        if (local) sample_here(t, pk->tick, u->nano);
+        else       told = sample_far(t, &theirs, pk, u, &now), p = &theirs;
+        t->last = u->nano;
+        /* a remote ally's says nothing until it has a span to tell a time from */
+        if (!local && !told) continue;
         if (z <= 0.6f || s_nitem >= NITEM) continue;
-        if (!(u->flags & TAGPU_PK_U_NATIVE) || (u->flags & TAGPU_PK_U_UNSEEN) || tagpu_pk_held(u) ||
-            tagpu_icon_hides(ui)) continue;
+        if (!unit_shown(u, ui) || job_on(pk, u->slot)) continue;
         on = plant_of(pk, uu, (int)ui);
-        if (!place(v, w, on ? on : u, &x, &top)) continue;
-        if (x < (float)w->vx - 200 * k || x > (float)(w->vx + w->vw) + 200 * k ||
-            top < (float)w->vy || top > (float)(w->vy + w->vh) + 200 * k) continue;
-        item(&s_item[s_nitem++], pk, t, local, x, top, k, z);
+        if (!place(v, w, on ? on : u, &x, &top) || !in_view(w, x, top, k)) continue;
+        item(&s_item[s_nitem++], pk, t, p, now, x, top, k, z);
     }
+    s_whole = whole;
+    if (z > 0.6f) jobs(v, w, k, z);
     /* built, dead, or gone from the packet */
     for (i = 0; i < s_ntrack; i++)
         if (s_track[i].used && s_track[i].seen != v->frame_counter) {
