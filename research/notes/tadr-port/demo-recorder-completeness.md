@@ -1374,6 +1374,28 @@ open its yard at 184, the Peewee is made inside the open yard at 185, is built a
 closes at 820 (MEASURED 2026-10-13, both builds, the same ticks). No test group reaches a Create
 that opens its own yard: a stock lab opens it from its build scripts, after its create.
 
+**The script's yard.** A puppet's SET is inert and its yard is written at the event's place, after
+the slice whose SET made it, so the script's own next GET YARD_OPEN in that slice read the bit
+from before: a lab's `CloseYard` (`set YARD_OPEN to 0; while (get YARD_OPEN) { ... sleep 1500; }`)
+slept once more than the live lab, and its `Stop` called `deactivatescr` 45 ticks late (MEASURED
+2026-12-11: cob-verify, lab slot `0x5DF`, GameTime 2240 live, 2287 on the puppet). From format 30
+every `RK_EV_YARD` carries the number of the SET YARD_OPEN call that made it, counted at SET's gate
+`0x480B26` before `0x47D970` can refuse the call, and the playing counts its puppet's calls at the
+same gate: the call whose number names a recorded yard of the value it asked for gives the
+script's GET that yard until the playing writes it (`tagpu_recfmt.h`, *THE YARD'S NUMBER*;
+`tagpu_replay.c`, *THE SCRIPT'S YARD*). A refused call is counted and names no event, so it is
+never paired with the call after it. The GET is answered at `cob_stock_get` in the raised build
+and at `0x480770`'s own entry in the stock-limits build. A recording before format 30 carries no
+numbers and plays as before. The test groups `yard-lab` and `stock-yard-lab` hold their last
+dump at 841, after the lab's close at 820 and before the 45 ticks a late puppet would take, with
+the COB children compared exactly (`"cob": "exact"`, to GameTime 1200): MEASURED 2026-12-11, both
+builds EQUAL at 841, the playing pairing 2 calls and answering 2 GETs from them, and the same
+test group on v0.7.2's DLL failing it (`deactivatescr` live 1, puppet 0). cob-verify's labs are
+the AI's, whose yards do not fall at the same GameTime from one recording to the next (the
+fixed build's run made its only yard at 2781), so it cannot hold the check. **Not covered:** a
+GET of INBUILDSTANCE, BUSY, BUGGER_OFF or ACTIVATION right after its own SET in one slice still
+reads the puppet's bit from before; no stock script is known to make one, and no test group does.
+
 Answered while planning S2 (2026-09-30): **`0x48B090` plays unit replies, never a network sound.**
 A change of `+0x10E` bit 0 queues reply kind 3 or 4 and of bit 2 kind 14 or 15 through `0x47F780`
 (`0x48B110`, `0x48B135`, `0x48B178`, `0x48B1AA`), for the viewed player's live units only. The queue's
