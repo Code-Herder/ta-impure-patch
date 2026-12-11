@@ -1,0 +1,9 @@
+landing-review: worktree-nano_fringe 4a9a2d981 (range main...HEAD), medium, fresh read-only ta-reviewer.
+findings=7 (0 HIGH, 1 MEDIUM, 2 LOW, 4 NIT), acted=7, in 542763bac and 802751f1c:
+1 MEDIUM taRowKeeps divided by s = 0 on a refused line grid -> early return.
+2 LOW 1.59 derivation named the wrong segment -> restated (centre segment, <= 1 + drift; 1.59 kept as margin); band sum restated.
+3 LOW stale wire descriptions (vk_unit header, native FS, glsl LINE_FN, tagpu_line.h, render.md, ingame-wiki notes) -> reworded.
+4 NIT odd/even parity -> reworded. 5 NIT taBand -> taBandAt. 6 NIT brute force untracked -> tools/line-band-check.py claim 5.
+7 NIT before/after story in build-state.md -> removed.
+Verified: build clean, featcheck clean, spirv current, scenecheck all equal, line-band-check passes, exemap 0/0, hookmap 0, wiki 217 pages.
+Render check stock build state on 542763bac: 63 of 357 differ (69 on 4a9a2d981, 82 on main), none newly failing against 4a9a2d981.
