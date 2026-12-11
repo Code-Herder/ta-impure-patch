@@ -1257,7 +1257,10 @@ zero construction remaining, and `u32 +0x110` had bit 28 set on both. These are
 probe precondition checks, not evidence for a non-zero getter result.
 
 **GET — the jump table is `0x480AC4`, indexed by `id − 1`** (20 dwords; out of range →
-`0x480ABB`, `xor eax,eax`).
+`0x480ABB`, `xor eax,eax`). The entry `0x480770` begins `mov eax,[ecx+0x540]` (6 bytes, the model
+field), and `0x480776` (`mov ecx,[esp+4]`, the id) is where the raised build's and the
+stock-limits build's trampolines resume once the entry is written (the hook map, *The game's
+COB interpreter*) [DISASSEMBLED].
 
 | id | Name | Handler | What it computes |
 |---|---|---|---|
