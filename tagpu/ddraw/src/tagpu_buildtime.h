@@ -17,8 +17,12 @@
 void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w);
 
 /* 1 when a readout stands for packet unit `ui` this frame, so no health bar is drawn for it: a
-   build's health rises with the build, so the two bars would say one thing twice. */
+   build's health rises with the build, so the two bars would say one thing twice. Never while the
+   HUD pass draws none, so that a build keeps one of them; that is known of the frame before. */
 int tagpu_buildtime_covers(unsigned ui);
+
+/* The HUD pass, once a frame: whether it drew its readouts. */
+void tagpu_buildtime_drawn(int drawn);
 
 /* The readouts of render-thread frame `frame`; *n 0 when tagpu_buildtime_frame did not run for it. */
 const HUDREADOUT* tagpu_buildtime_items(unsigned frame, int* n);

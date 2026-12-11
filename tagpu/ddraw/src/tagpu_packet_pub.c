@@ -571,6 +571,7 @@ static int player_logo(const char* ta, unsigned id)
     return b < PLAYER_COUNT ? (int)b : -1;
 }
 
+#define PL_CONTROL 0x73 /* u8: 1 local human, 2 local AI, 3 remote human, 4 remote AI */
 #define PL_ALLY 0x108   /* u8[10]: 1 where this player allies player j */
 /* player `id`'s own alliance row, bit p for player p; none of an id past the ten records */
 static uint16_t player_allies(const char* ta, unsigned id)
@@ -581,6 +582,17 @@ static uint16_t player_allies(const char* ta, unsigned id)
     if (id >= PLAYER_COUNT) return 0;
     for (p = 0; p < PLAYER_COUNT; p++)
         if (RDU8(row, p) == 1) m |= (uint16_t)(1u << p);
+    return m;
+}
+
+static uint16_t players_sim_here(const char* ta)
+{
+    uint16_t m = 0;
+    unsigned p;
+    for (p = 0; p < PLAYER_COUNT; p++) {
+        const unsigned c = RDU8(ta + OFF_PLAYERS + p * PLAYER_STRIDE, PL_CONTROL);
+        if (c == 1 || c == 2) m |= (uint16_t)(1u << p);
+    }
     return m;
 }
 
@@ -1664,12 +1676,9 @@ static void iset_level(const char* udefs, unsigned n)
     b[sizeof b - 1] = 0; plog(b);
 }
 
-/* The table for the level in play, built at its first in-play fill; a no-op
-   once built for it. A level with more types than the table holds has none,
-   and every unit of it is drawn as its model. */
 /* TAGPU_PK_UTYPE.top_px of type `m`, in [1, UNITINFOCount) (utype_level's bound): over the pieces
-   its Create() leaves shown, at the heading a structure stands at (0x8000), since what a script hides -- a muzzle flash at a barrel's end -- is
-   not on screen. The walk is tagpu_model_walk's, each node's rest offset summed down its parents,
+   its Create() leaves shown, since what a script hides -- a muzzle flash at a barrel's end -- is
+   not on screen, and at the heading a structure stands at, 0x8000. The walk is tagpu_model_walk's, each node's rest offset summed down its parents,
    over a template that lives as long as the level this table is built in; the node and vertex
    counts are bounded as DATA before they size a loop. */
 #define MODEL_VERTS 4096        /* past any model by an order of magnitude: not a template */
@@ -1708,6 +1717,9 @@ static uint16_t model_top(const char* ta, const char* def, unsigned m)
     return (uint16_t)(top > 0xFFFF ? 0xFFFF : top);
 }
 
+/* The table for the level in play, built at its first in-play fill; a no-op
+   once built for it. A level with more types than the table holds has none,
+   and every unit of it is drawn as its model. */
 static void utype_level(const char* ta)
 {
     const char* udefs = *(const char* const*)(ta + OFF_UNITDEFS);
@@ -3706,6 +3718,7 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
         p->local_logo = lg < 0 ? TAGPU_PK_LOGO_NONE : (unsigned char)lg;
     }
     p->allies       = player_allies(ta, p->local_player);
+    p->sim_here     = players_sim_here(ta);
     p->watched      = RDU8(ta, OFF_WATCHED);
     p->sea_level    = RDU8(ta, OFF_SEALEVEL);
     p->paused       = RDU8(ta, OFF_GAMEPAUSED) & 1u;

@@ -19,7 +19,7 @@
 #define CHAIN_MAX   64      /* the most cargo a plant's chain is searched for a build             */
 #define STATE_STRUCTURE (1u << 29)
 
-/* OUR OWN BUILDS ARE EXACT EVERY TICK. An ally's fraction is its own machine's: it reaches ours
+/* A BUILD SIMULATED HERE IS EXACT EVERY TICK. A remote ally's fraction is its own machine's: it reaches ours
    by the engine's round robin, a 255th at a time and seconds apart (engine/network.md, *The round
    robin's carrier*), so only its changes are samples, over a longer window. */
 typedef struct { unsigned window, stall; } PACE;
@@ -47,6 +47,7 @@ static unsigned   s_itemUnit[NITEM];
 static int        s_nitem;
 static unsigned   s_frame;
 static int        s_have;
+static int        s_drawn;
 
 static void forget(void)
 {
@@ -229,18 +230,19 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
     for (ui = 0; ui < pk->n_units; ui++) {
         const TAGPU_PK_UNIT* u = &uu[ui];
         const TAGPU_PK_UNIT* on;
-        const int local = u->owner == pk->local_player;
+        const int mine = u->owner == pk->local_player;
+        const int local = mine || (u->owner < 16 && (pk->sim_here >> u->owner & 1));
         TRACK* t;
         float x, top;
         if (!(u->nano > 0.0f && u->nano <= 1.0f)) continue;
-        if (!local && !(u->owner < 16 && (pk->allies >> u->owner & 1))) continue;
+        if (!mine && !(u->owner < 16 && (pk->allies >> u->owner & 1))) continue;
         if (!(t = track(u, pk->tick, v->frame_counter))) continue;
         sample(t, pk->tick, u->nano, local);
-        /* an ally's says nothing until its progress has been seen to arrive */
+        /* a remote ally's says nothing until its progress has been seen to arrive */
         if (!local && !t->changed) continue;
         if (z <= 0.6f || s_nitem >= NITEM) continue;
         if (!(u->flags & TAGPU_PK_U_NATIVE) || (u->flags & TAGPU_PK_U_UNSEEN) || tagpu_pk_held(u) ||
-            tagpu_icon_hides(ui) || tagpu_icon_alpha(ui) == 255) continue;
+            tagpu_icon_hides(ui)) continue;
         on = plant_of(pk, uu, (int)ui);
         if (!place(v, w, on ? on : u, &x, &top)) continue;
         if (x < (float)w->vx - 200 * k || x > (float)(w->vx + w->vw) + 200 * k ||
@@ -259,9 +261,14 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
 int tagpu_buildtime_covers(unsigned ui)
 {
     int i;
-    for (i = 0; s_have && i < s_nitem; i++)
-        if (s_itemUnit[i] == ui) return 1;
+    for (i = 0; s_have && s_drawn && i < s_nitem; i++)
+        if (s_itemUnit[i] == ui) return s_item[i].alpha >= 0.5f;   /* nor one faded out by the zoom */
     return 0;
+}
+
+void tagpu_buildtime_drawn(int drawn)
+{
+    s_drawn = drawn;
 }
 
 const HUDREADOUT* tagpu_buildtime_items(unsigned frame, int* n)

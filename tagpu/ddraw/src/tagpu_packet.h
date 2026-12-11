@@ -1208,7 +1208,8 @@ typedef struct TAGPU_PACKET {
                                    done, bit2/3 the handshake): for the level log */
     uint16_t allies;            /* bit p: the local player's own alliance row
                                    (+0x108) marks player p, p in 0..9           */
-    uint16_t pad7;
+    uint16_t sim_here;          /* bit p: player p's units are simulated on this
+                                   end: a local human's or an AI's              */
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;

@@ -1397,6 +1397,7 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     s_trdraw = 0;
     memset(&s_top, 0, sizeof s_top);
     tagpu_hudstate_drawn(NULL);
+    tagpu_buildtime_drawn(0);
     tagpu_wikistate_drawn(0, 0, 0, 0);
     if (s_state == ST_REFUSED) return 0;
     hud = tagpu_hudstate_frame(d->frame, &st, &px, &ox, &oy) && px > 0;
@@ -1441,9 +1442,10 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         return 0;
     }
     if (!hud && !wiki && !neta) return 0;
-    /* THREE LAYERS IN ONE RANGE: the base layer's instances and batches first, the build readouts'
-       (tagpu_buildtime.h) and over them the HUD's, the HUD's top layer's after them, the wiki's last, each batch's `first` an index into the slot's whole
-       range and each group's b0 an index into s_batch. One begin before every build keeps them on
+    /* THREE LAYERS IN ONE RANGE: the base layer's instances and batches first -- the build
+       readouts' (tagpu_buildtime.h), then the HUD's --, the HUD's top layer's after them, the
+       wiki's last, each batch's `first` an index into the slot's whole range and each group's b0
+       an index into s_batch. One begin before every build keeps them on
        one glyph atlas, and one shelf carried through all of them packs every layer's groups on one
        layer image (tagpu_huddraw.h). */
     {
@@ -1754,7 +1756,10 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         unsigned gen;
         int y0, y1;
         tagpu_huddraw_atlas(&gen, &y0, &y1);
-        if (gen != s_agen || y1 > y0) hide_mode(s_in, s_ninst, HUDM_GLYPH);
+        if (gen != s_agen || y1 > y0) {
+            hide_mode(s_in, s_ninst, HUDM_GLYPH);
+            hide_mode(s_in, s_ninst, HUDM_SDF);
+        }
         /* and each chart slot's lines only from the generation this build wrote */
         tagpu_huddraw_chart(0, &gen);
         if (gen != s_cgen[0])
@@ -1842,6 +1847,7 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     /* what this frame draws is what a click is tested against */
     if (s_ninst > 0) {
         if (hud) tagpu_hudstate_drawn(&s_ops);
+        tagpu_buildtime_drawn(neta > 0);
         /* the stage's cursor is drawn when its op was given instances and they were not hidden:
            the player's is shown instead in a frame where it is not (tagpu_wikistate_cursor) */
         if (wiki) tagpu_wikistate_drawn(1, wcur > 0, s_trsent, s_trdraw);
