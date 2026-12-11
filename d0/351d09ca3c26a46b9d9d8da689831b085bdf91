@@ -1,0 +1,5 @@
+landing-review: high, two independent read-only reviewers (engine state; synchronisation), 26014c0dc..d0351d09c. No crash or deadlock on the ordinary path; nothing HIGH.
+Fixed in the two commits after it: the GPU fallback read the choice at the failure and not the bring-up's (now by generation); a refused allocation ended the process (now tried first, mem_try); a size change ended a replay's follow; it could run in BIGSHOT's draws or an undrawn frame (now 0x4969D2's alone); the HUD scale was re-latched; came_up is the process's; the false comments and docs.
+The finding "clamp the target with 0x41C450" was wrong with the zoom's eye range and left the eye one pixel short for good; replaced by the engine's own idiom, the target set to the clamped eye.
+Not acted on: the chrome's flip during a switch reads as a shell flip (a queued mod install may start in a match), PLAUSIBLE, no failure shown.
+Verified on the reference setup: 1024x768 -> 2560x1600 at the map corner at HUD scale 150 %, the eye steady; the named card's fallback. Not run: Windows, a network game, two graphics cards, a replay's follow, a refused allocation, the replay gate.
