@@ -454,12 +454,18 @@
    The crossing on the j-th row below the top end is the walk's own: its x
    starts at (x << 16) + 0xFFFF and steps by (dx << 16) / dy TRUNCATED toward
    zero by idiv (0x4C08FB, 0x4C09C9; engine/build-state.md has the loop), so a
-   leftward edge drifts right of the exact crossing as it descends. Thickened to
-   w = ss as tagpu_line.h thickens a line, across x and by whole blocks at the
-   top end, so at ss = 1 it is the engine's walk on the ends it is given. The
-   ends are not the engine's integer vertices (tagpu_line.h places the posed
-   fractional ones), so where an edge's first pixel falls can differ from the
-   engine's by one. The step is split into whole pixels and a 16-bit
+   leftward edge drifts right of the exact crossing as it descends.
+
+   IT WALKS THE GAME-PIXEL GRID, as the engine does at 1x, and lights the
+   whole ss x ss block of each game pixel it takes: the ends are the line-grid
+   ends floored to the game pixel that holds them (floor(ss * p) / ss is
+   floor(p)), and a fragment is kept when its line-grid pixel lies in such a
+   block. Walked on the line grid instead, a one-pixel line falls across the
+   boundary of two game pixels wherever its x is odd and comes out of the
+   downsample as two half-coloured pixels. The ends are not the engine's
+   integer vertices (tagpu_line.h places the posed fractional ones), so
+   where an edge's first pixel falls can differ from the engine's by one.
+   The step is split into whole pixels and a 16-bit
    fraction so no product passes 2^31: |dx| and dy are each at most
    2 * TAGPU_LINE_MAXC = 32766, so |dx| << 16 and j * fraction + 0xFFFF both
    stay under it. The engine's own walk does not see the apex rule: it lights
@@ -467,19 +473,24 @@
    pointed top vertex and a face under a pixel wide draw nothing there, and an
    edge drawn alone cannot know the other chain -- those pixels are lit. */
 #define TAGPU_GLSL_ROWS_FN \
-    "bool taOnRows(ivec2 g, ivec2 a, ivec2 b, int w) {\n" \
+    "bool taOnRows(ivec2 g, ivec2 a, ivec2 b) {\n" \
     "  if (a.y > b.y) { ivec2 s0 = a; a = b; b = s0; }\n" \
-    "  int dy = b.y - a.y, dx = b.x - a.x, lo = w / 2;\n" \
-    "  if (dy == 0 || g.y < a.y - lo || g.y > b.y - lo - 1) return false;\n" \
-    "  int j = max(g.y - a.y, 0);\n" \
+    "  int dy = b.y - a.y, dx = b.x - a.x;\n" \
+    "  if (dy == 0 || g.y < a.y || g.y >= b.y) return false;\n" \
+    "  int j = g.y - a.y;\n" \
     "  int sa = (abs(dx) << 16) / dy, st = dx >= 0 ? sa : -sa;\n" \
-    "  int x = a.x + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16);\n" \
-    "  int k = g.x - x + lo;\n" \
-    "  return k >= 0 && k < w;\n" \
+    "  return g.x == a.x + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16);\n" \
+    "}\n" \
+    /* floor(v / s) for s > 0, of either sign: an end off the target's left \
+       or top edge is negative */ \
+    "ivec2 taFloorDiv(ivec2 v, int s) {\n" \
+    "  return ivec2(v.x >= 0 ? v.x / s : -((s - 1 - v.x) / s),\n" \
+    "               v.y >= 0 ? v.y / s : -((s - 1 - v.y) / s));\n" \
     "}\n" \
     "bool taRowKeeps(vec2 fc, vec4 ends, ivec4 grid) {\n" \
-    "  return taOnRows(taLinePx(fc, grid), taLineEnd(ends.xy, grid),\n" \
-    "                  taLineEnd(ends.zw, grid), grid.x >> 16);\n" \
+    "  int s = grid.x >> 16;\n" \
+    "  return taOnRows(taLinePx(fc, grid) / s, taFloorDiv(taLineEnd(ends.xy, grid), s),\n" \
+    "                  taFloorDiv(taLineEnd(ends.zw, grid), s));\n" \
     "}\n"
 
 /* THE BAND a line is drawn over, in game units after the zoom: the segment
@@ -503,18 +514,30 @@
    across and 1.06 past an end (w = 2; 0.71 at w = 1 and 3, 0.88 at 4). A
    band of 2 game pixels holds them with 0.79 to spare, and float error in
    placing the corners cannot reach that. Being wide costs fill only: the
-   fragment test decides the pixels. */
+   fragment test decides the pixels.
+
+   THE NANOFRAME WIRE'S BAND IS 3 (taWireBandR): its rows are walked on the
+   game grid (taOnRows), so a lit block's centre lies within 1.59 game pixels
+   of the segment between its end pixels' centres (tagpu_vk_unit.c
+   `build_nano_pipelines` derives it), the block reaches 0.71 beyond its
+   centre, and an end pixel's centre lies within 0.71 of the line-grid end
+   centre the band is drawn about: 3.0 holds every pixel whole. Measured by
+   brute force over ss 1..4 on the pixels' corners: 2.07 across, 1.24 past an
+   end. */
 #define TAGPU_GLSL_BAND_FN \
-    "const float taBandR = 2.0;\n" \
-    "vec2 taBand(vec2 ca, vec2 cb, int c, out float t) {\n" \
+    "const float taBandR = 2.0, taWireBandR = 3.0;\n" \
+    "vec2 taBandAt(vec2 ca, vec2 cb, int c, float r, out float t) {\n" \
     "  vec2 d = cb - ca;\n" \
     "  float len = length(d);\n" \
     "  vec2 u = len > 0.0 ? d / len : vec2(1.0, 0.0);\n" \
     "  vec2 n = vec2(-u.y, u.x);\n" \
     "  bool atB = c == 1 || c == 4 || c == 5;\n" \
     "  float side = (c == 2 || c == 3 || c == 5) ? 1.0 : -1.0;\n" \
-    "  if (len > 0.0) t = atB ? 1.0 + taBandR / len : -taBandR / len;\n" \
+    "  if (len > 0.0) t = atB ? 1.0 + r / len : -r / len;\n" \
     "  else t = atB ? 1.0 : 0.0;\n" \
-    "  return (atB ? cb + taBandR * u : ca - taBandR * u) + (taBandR * side) * n;\n" \
+    "  return (atB ? cb + r * u : ca - r * u) + (r * side) * n;\n" \
+    "}\n" \
+    "vec2 taBand(vec2 ca, vec2 cb, int c, out float t) {\n" \
+    "  return taBandAt(ca, cb, c, taBandR, t);\n" \
     "}\n"
 #endif

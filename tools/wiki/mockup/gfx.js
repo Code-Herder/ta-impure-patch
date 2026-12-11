@@ -185,12 +185,13 @@ window.WikiGfx = (() => {
        every outline edge of a face wound clockwise on the screen -- its third point is the first end moved along the
        face's unit vector area (gfx.py), so the two posed together give the area's posed direction n, and the face is
        drawn when n . (0, 1, -1/2) > 0 -- posed as emitUnits poses the body, each end at 1/65536 and on the line grid
-       (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBand`, 2 game pixels about
-       the segment) that the fragment stage cuts to 0x4C0820's rows thickened to SS; the depth and the height carried
+       (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBandAt`, taWireBandR = 3 game
+       pixels about the segment) that the fragment stage cuts to 0x4C0820's rows on the game grid, each pixel a whole
+       SS x SS block; the depth and the height carried
        along the segment, one notch nearer than the surface it traces (TAGPU_GLSL_WIRE_NEAR), on the flat path in the
        second oscillator's colour. `at` counts vertices; `r` is emitUnits' range, whose yaw is already the held one, or
        [1, 0] for a posed record's edges, which pose.js has turned; `w` the range's wire edges. */
-    const BAND = 2.0, WIRE_NEAR = 0.15;
+    const BAND = 3.0, WIRE_NEAR = 0.15;
     function wire(r, at, w) {
       const [cs, sn] = r.yaw, [hotX, hotY] = r.hot, wx = r.inst.pos[0], wz = r.inst.pos[1];
       const need = (at + (w.length / 9) * 6) * TR.UVST;
@@ -345,10 +346,10 @@ window.WikiGfx = (() => {
           gl.uniform4i(gl.getUniformLocation(cu.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
           /* EACH UNIT'S WIRE MARKED, HIDDEN BY ITS OWN WHOLE MODEL, THEN DRAWN, before the next unit's, through stencil
              bit 4 (tagpu_vk_unit.c `build_nano_pipelines`): the mark writes the wire's depth, the body range drawn as
-             uPass 3 -- pushed back by its own slope, (floor(SS / 2) + 2.3) * sqrt(2), so a face cannot hide its own
+             uPass 3 -- pushed back by its own slope, (1.59 SS + sqrt(2) (SS - 1)) * sqrt(2) line-grid pixels, so a face cannot hide its own
              edges -- clears the bit where it stands nearer, and the wire is drawn where the bit survives, LEQUAL
              against the depth its mark left, taking the bit down. */
-          const slope = 1.4143 * (Math.floor(SS / 2) + 2.3);
+          const slope = 1.4143 * (1.59 * SS + 1.4143 * (SS - 1));
           gl.enable(gl.STENCIL_TEST);
           for (const [a, k, r] of wr) {
             gl.colorMask(false, false, false, false);

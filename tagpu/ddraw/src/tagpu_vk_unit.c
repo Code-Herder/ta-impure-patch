@@ -1657,14 +1657,19 @@ done:
    (`depthBiasSlopeFactor`, set per frame in `record_stage`). The engine's
    wire and its depth plane come out of the same edge walks, so a face ties
    with its own edges exactly; ours are sampled apart -- a wire pixel's depth
-   is its segment's, a face's is at the pixel centre -- and the centre of a
-   kept pixel lies at most floor(w/2) + 2.3 line-grid pixels from the posed
-   edge at the same point of the segment: the row walk keeps a pixel whose
-   left edge is within one pixel right of the crossing, whose centre is then
-   (1.5 + |s|/2) / sqrt(1 + s^2) <= 1.59 from the segment for a slope s = dx/dy
-   (the most at s = 1/3; tagpu_glsl.h, the row walk), and each end is placed
-   on the grid within sqrt(1/2) of the posed one. Over that a face's depth
-   moves by at most sqrt(2) times its steeper slope. Pushed back by that much, a face cannot
+   is its segment's, a face's is at the sample -- and a kept sample lies at
+   most 1.59 + 2 * sqrt(2) * (1/2 - 1/(2 ss)) GAME pixels across the segment
+   the wire's depth is carried along (2.30 at ss = 2). The row walk
+   (tagpu_glsl.h, on the game grid) keeps a game pixel whose left edge is
+   within one pixel right of the crossing between the two end pixels' centres,
+   so its centre lies (1.5 + |s|/2) / sqrt(1 + s^2) <= 1.59 from that segment
+   for a slope s = dx/dy (the most at s = 1/3); a sample of its ss x ss block
+   lies within (1/2 - 1/(2 ss)) of the block's centre on each axis; and an end
+   pixel's centre lies as near the line-grid end centre the depth is carried
+   from, on each axis. Brute force over ss 1..4 (random edges, every kept
+   sample) measures 0.99, 1.58, 1.80 and 1.90 against bounds of 1.59, 2.30,
+   2.53 and 2.65. Over that a face's depth moves by at most sqrt(2) times its
+   steeper slope. Pushed back by that much, a face cannot
    hide an edge it owns; one standing nearer by more still hides it.
 
    WHAT IS NOT REPRODUCED: the engine's heights are bytes, ours are not, so an
@@ -4278,7 +4283,8 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         /* the whole model's slope bias, in THIS target's pixels: the bound is
            in line-grid pixels, and the target holds w of them across gw * ss */
         const float lgw = (float)(gw > 0 ? gw : 1) * (float)(s_ss > 0 ? s_ss : 1);
-        const float slope = 1.4143f * ((float)(s_ss / 2) + 2.3f) *
+        const float ssf = (float)(s_ss > 0 ? s_ss : 1);
+        const float slope = 1.4143f * (1.59f * ssf + 1.4143f * (ssf - 1.0f)) *
                             ((float)w > lgw ? (float)w / lgw : 1.0f);
         tagpu_line_grid(g, gw, (int)(s_gh + 0.5f), s_ss, (int)w, (int)h);
         memcpy(s_slot[slot].umap + fp_off(FP_WIRE) + FPASS_GRID, g, sizeof g);

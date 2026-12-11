@@ -574,8 +574,14 @@ commander or factory building it. Reported from play, reproduced on a scripted
   vertex (the 16.16 rounding, the body projection, the depth key plus 0.15), drops the edge
   when the posed area `n` gives `n · (0, 1, −1/2) <= 0` — the face wound against the screen,
   `0x4C0820`'s `right − left > 0` — and draws a band whose fragment stage keeps `0x4C0820`'s
-  pixels (`tagpu_glsl.h` `taOnRows`): one a row where the engine's 16.16 walk crosses the row (its step truncated toward zero), the top row in
-  and the bottom row out, none for a horizontal edge, each thickened to `ss`.
+  pixels (`tagpu_glsl.h` `taOnRows`): one a row where the engine's 16.16 walk crosses the row
+  (its step truncated toward zero), the top row in and the bottom row out, none for a
+  horizontal edge. It walks the **game-pixel grid**, the ends floored to the game pixel that
+  holds them, and lights each pixel as the whole `ss × ss` block of the world target's, so a
+  line is one whole game pixel wide after the downsample. Walked on the `ss` grid it fell across
+  two game pixels wherever its x was odd and came out as two half-coloured pixels: MEASURED on
+  the render check (stock, build state), the game grid took the mean colour error from 3.3 % to
+  1.2 % and the failing subjects from 82 to 69.
 - **The hidden lines** are the composite's height plane's work in the engine: it keeps the whole
   model's heights where the colour was erased. The unit pass gives each nanoframe the same, one
   unit at a time, through stencil bit 4 (`build_nano_pipelines`): its wire is drawn colour-off
@@ -596,11 +602,13 @@ commander or factory building it. Reported from play, reproduced on a scripted
   mark, which passes only outside it, and is drawn again to clear it — the engine's punch
   `0x4B9D70` of the full bake (below, and [render](engine/render.html)). Without the
   pipelines the slant is dropped (`s_holeOk`).
-- **Not modelled:** the engine walks the wire at 1× in integer heights and point-samples the
-  2× bake's depth (§5); ours walks the line grid at `ss` and tests the continuous depth, so a
-  wire pixel can sit half a game pixel from the engine's at `ss = 2`, and an edge within a
-  height unit of the surface behind it can win or lose differently. MEASURED on the render
-  check (stock, build state): this fringe is most of what still differs from GDI. The engine
+- **Not modelled:** the engine tests whole height units and point-samples the 2× bake's depth
+  (§5); ours tests the continuous depth, per sample, so an edge within a height unit of the
+  surface behind it can win or lose differently (the engine's dotted hatch lines on CORSILO
+  are solid here, the owner's choice of 2026-12-11), and the hiding bias that keeps a face off
+  its own edges lets an edge show that lies behind a face by less than it. The ends are the
+  posed fractional ones floored, not the engine's integer vertices, so an edge's first pixel can
+  differ from the engine's by one. The engine
   lights a row only where the polygon's two chains part, so a pointed top vertex and a face
   under a pixel wide draw nothing there; an edge drawn alone does not know the other chain and
   lights them. The facing test is the engine's on the face as a whole; `wire_ref` computes it on

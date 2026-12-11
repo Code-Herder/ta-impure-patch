@@ -390,8 +390,9 @@ check that its picture did not); `stencilok` now 1 wherever `dfmt` is set.
 minor axis, each end a `w` × `w` block, decided in integer arithmetic in the fragment stage. One rule for every preset:
 smooth when supersampled, and at `ss = 1` the engine's own line by construction. That covers the
 order markers' target and range circles, queued build sites, selection rects, lasers and lightning.
-The nanoframe wire takes the same grid, ends and band but its own engine rule, `0x4C0820`'s rows
-(`tagpu_glsl.h` `taOnRows`; [build-state](../build-state.html) §7). The owner's decision and the gate's numbers are in
+The nanoframe wire takes the same ends but its own engine rule, `0x4C0820`'s rows, walked on the
+game-pixel grid with each pixel a whole `ss` × `ss` block, over a wider band (`tagpu_glsl.h`
+`taOnRows`, `taWireBandR`; [build-state](../build-state.html) §7). The owner's decision and the gate's numbers are in
 [Hardware portability](../hardware-portability.html), decision 4 and the G21b block; this section is
 the map of what implements it.
 

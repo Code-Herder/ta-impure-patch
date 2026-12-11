@@ -595,9 +595,10 @@ static const char* FXVS =
    same reason. One INSTANCE an edge, six vertices a band over it (tagpu_glsl.h
    `taBand`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
    between the two line-grid ends (`vLineOn` 1, tagpu_glsl.h `taOnRows`): one a
-   row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the bottom row
-   not, none for a horizontal edge -- on the world target's own pixels,
-   thickened to `ss` of them.
+   row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the
+   bottom row not, none for a horizontal edge -- walked on the game-pixel
+   grid, each pixel the whole ss x ss block of the world target's, over a band
+   of taWireBandR.
 
    THE EDGE IS THE BAKE'S, READ AS THE BODY READS ITS VERTICES. The unit's
    geometry stream is bound at INSTANCE rate with a stride of two vertices,
@@ -708,7 +709,7 @@ static const char* WVS =
        neighbour, which no float error reaches (tagpu_line.h) */
     "  vec4 line = (vec4(vec2(eA), vec2(eB)) + 0.5) / uLineSs;\n"
     "  float t;\n"
-    "  vec2 p = taBand(line.xy, line.zw, c, t);\n"
+    "  vec2 p = taBandAt(line.xy, line.zw, c, taWireBandR, t);\n"
     "  float mdA = clamp((2.0 * mA.y - mA.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float mdB = clamp((2.0 * mB.y - mB.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float enc = mix(uEnc + mdA, uEnc + mdB, t) + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
