@@ -13,7 +13,8 @@ past it (inc/tagpu_vkcap.h), so the game's own allocations never sum past cap_mi
 the driver holds beside them it stays within B = cap_mib + driver_mib (runlock.game_bound_mib). A
 game takes B plus a margin of the GPU budget, so the games the run lock admits together stay
 within the device's memory less reserve_mib. This plays the case that tests it hardest: the play
-defaults (`--defaults`: ss 2, the restorer, shadowres 2048) on a battle scenario, as many games at
+defaults (`--defaults`: ss 2, shadowres 2048) with undithering on, which the defaults leave off (the
+restorer's memory: `classicpp.cfg=assets=1`), on a battle scenario, as many games at
 once as the budget allows.
 
 THE VERDICT, each a line of the report and a failure when it does not hold:
@@ -421,6 +422,11 @@ def play(args, out):
             made.append(name)
         sampler.start()
         loads = {}
+
+        for name in names:
+            rc, o = tacli("arm", name, "classicpp.cfg=assets=1")
+            if rc:
+                raise CouldNotRun(f"tacli arm {name}: {last(o)}")
 
         def load(name):
             loads[name] = tacli("scenario", "load", name, scenario, "--defaults", "--restart",
