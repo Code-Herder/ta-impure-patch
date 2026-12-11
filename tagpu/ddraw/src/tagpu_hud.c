@@ -331,7 +331,7 @@ int tagpu_hud_shift(int* dx, int* dy)
    engine's own 0x80/0x20 and never move -- the projection bakes them (22.5) --
    but the far edges come in by what the HUD covers, so that the rect this
    fork reasons about is the same rect the engine's own fields hold.
-   ONCE horizontally and TWICE vertically, for the reason apply_rect gives. */
+   ONCE horizontally and TWICE vertically, for the reason tagpu_hud_rect gives. */
 void tagpu_hud_true_inset(const char* ta, int* L, int* T, int* rInset, int* bInset)
 {
     int pw = HUD_PANEL_W, bh = HUD_BAR_H, w, h;
@@ -346,7 +346,7 @@ void tagpu_hud_true_inset(const char* ta, int* L, int* T, int* rInset, int* bIns
     if (bInset) *bInset = 33 + 2 * (bh - HUD_BAR_H);
 }
 
-static void apply_rect(void)
+void tagpu_hud_rect(void)
 {
     char* ta = *(char**)TA_MAINPP;
     char b[220];
@@ -378,7 +378,7 @@ static void apply_rect(void)
 
 static int __cdecl before_loadbg(void* entry_esp)
 {
-    if (((void**)entry_esp)[0] == (void*)SITE_RET) apply_rect();
+    if (((void**)entry_esp)[0] == (void*)SITE_RET) tagpu_hud_rect();
     return 0;
 }
 

@@ -30,7 +30,7 @@
    T = 0x20, R = screenW - 1, B = screenH - 33, and then W = R-L+1, H = B-T+1.
    Every other consumer of the rect projects with the same origin, which is what
    makes the whole true rect derivable from the SCREEN dimensions at `+0x37E1F`
-   /`+0x37E23` — fields we never write — while we own L/T/R/B.
+   /`+0x37E23` — fields this module never writes — while we own L/T/R/B.
 
    THEY ARE CONSTANTS, and HUD scale does not move them (gui-renderer.md §22.5).
    The rect is not the origin every consumer projects about: only `0x498DA0`
@@ -126,7 +126,7 @@ static void vp_true(const char* ta, int* L, int* T, int* bInset)
     tagpu_hud_true_inset(ta, L, T, NULL, bInset);
 }
 
-/* The true rect from the SCREEN dimensions — the two fields we never write, so
+/* The true rect from the SCREEN dimensions — two fields this module never writes, so
    this stays right even while L/T/R/B are ours and even if W/H were corrupted.
    Returns 0 when the screen dimensions themselves do not look sane. */
 static int true_rect_of(const char* ta, int* R, int* B, int* W, int* H)

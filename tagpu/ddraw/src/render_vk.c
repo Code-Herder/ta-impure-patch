@@ -215,12 +215,17 @@ DWORD WINAPI vk_render_main(void)
            `tagpu_vk_render_stop` below takes the lane back to ST_OFF and the
            answer would be lost. */
         if (tagpu_vk_failed()) {
-            if (!came_up) { gave_up = 1; break; }
-            if (retries >= VK_RETRY_BUDGET) {
-                tagpu_logf("vk: the lane failed %d times after coming up - the session ends",
-                           retries + 1);
-                gave_up = 1;
-                break;
+            if (!came_up || retries >= VK_RETRY_BUDGET) {
+                /* A CARD THE PLAYER CHOSE IS NOT WORTH THE SESSION: Auto is tried before it ends,
+                   with a budget of its own. At most once a choice (tagpu_vk_gpu_fall_back). */
+                if (!tagpu_vk_gpu_fall_back()) {
+                    if (came_up)
+                        tagpu_logf("vk: the lane failed %d times after coming up - the session ends",
+                                   retries + 1);
+                    gave_up = 1;
+                    break;
+                }
+                retries = 0;
             }
             retries++;
             presented = 0;

@@ -1041,6 +1041,16 @@ void tagpu_vk_gpu_select(int i)
     InterlockedIncrement(&s_choiceGen);
 }
 
+int tagpu_vk_gpu_fall_back(void)
+{
+    LONG i = s_choiceIdx;
+    if (!want_name()[0]) return 0;
+    vklog("the GPU asked for, \"%s\", cannot draw the game - Auto for this session", want_name());
+    /* from the choice that failed and no other: a newer click keeps its own */
+    InterlockedCompareExchange(&s_choiceIdx, TAGPU_VK_GPU_AUTO, i);
+    return 1;
+}
+
 void tagpu_vk_gpu_store(void)
 {
     const char* w = want_name();

@@ -346,8 +346,8 @@ and immediately allocates from them: `SORT_UNIT_LIST` = rows·cols·4
 mode change (in stock TA) always passes through game entry, which runs LoadMap
 on the loader thread before the physical switch (§2.2).** Any injected mid-game
 mode switch must re-run these derivations *and* reallocate the three SORT
-buffers, or the row sweep will bin/draw with stale extents. [BINARY-VERIFIED
-derivations; the mid-game caveat is INFERRED but the write sites are exhaustive]
+buffers and the fog grid, or the row sweep will bin/draw with stale extents: §8.
+`EYEBALL_MEMORY` is a fixed 0x2D0 bytes and does not move with the view.
 
 ### 3.3 The OFFSCREEN — `0x4C69F0(tag, w, h)` [BINARY-VERIFIED]
 
@@ -673,13 +673,8 @@ old monitor. See [GPU status](gpu-status.html) §2.12.
    filter, which only gates the *picker*). Setting the registry directly is a
    legitimate side-channel to force any mode our ddraw accepts — bypasses the
    100-mode UI entirely.
-3. **Mid-game switches (injection) are unsupported by stock flow**: the §3.2
-   LoadMap derivations + SORT allocations + fog grid + `EYEBALL_MEMORY` update
-   only via game entry. An injected `NewTAScreen` mid-game must also rewrite
-   `0x37E1F/23`, the rect block (`0x4981C9` equivalents), rerun the `>>4/>>5`
-   dims, realloc the three SORT buffers, invalidate the fog grid
-   (`main+0x14281` bit3), and recreate the OFFSCREEN — or crash/misdraw.
-   [INFERRED from exhaustive write-site scans]
+3. **Stock has no mid-game switch**: the §3.2 derivations, the SORT buffers and the fog grid
+   are made only at game entry. Impure's, and what it redoes: §8.
 4. **OFFSCREEN pointer identity** changes at every switch (`main+0x37E1B`
    freed + realloced at `0x49838C..0x498425`, `0x498060..`, `0x491ADC..`) —
    any hook caching the pixel base must re-read it per frame. Pitch == width
@@ -700,6 +695,43 @@ old monitor. See [GPU status](gpu-status.html) §2.12.
 8. **bpp is frozen at 8** (`push 0x8` @`0x4B5626`; `DisplaymodeDepth` is an
    easter egg, §4.2): our ddraw must accept `SetDisplayMode(w,h,8)` for any
    mode we add.
+
+## 8. A screen size changed in a game — `size_switch` (`tagpu_menu.c`)
+
+The in-game panel's *Screen size* and *Use this size* rows change the size of a level that is
+playing. Stock cannot: `0x497F40` and the LoadMap it starts size everything, once. `size_switch`
+does that entry's work for a loaded level, on the game thread at the top of a frame's draw:
+
+| step | stock's own site |
+|---|---|
+| the logical screen `main+0x37E1F/23`, and the desired pair `0x37F1B/1F` | `0x4981A2..0x4981BE` |
+| the viewport rect and the view's size, then the HUD scale's share (`tagpu_hud_rect`) | `0x4981C9..0x498237` |
+| the view in cells; the three SORT buffers; the fog grid, its dirty bit `main+0x14281` bit 3 cleared so the next draw refills it | `0x483BB8..0x483CA6`, `0x483D27..0x483D7A` |
+| the eye `main+0x1431F/23` **and the scroll target `0x14327/2B`**, by half the change in the view, so the same ground stays in the middle. The stepper `0x41CA10` eases the eye to the target, so the eye moved alone comes back | — |
+| `MEM_Free` of the OFFSCREEN, `0x4C61F0(0)`, `0x4C62C0`, `NewTAScreen`, the new OFFSCREEN, `0x4C61F0`, the chrome `0x467D70`, the eye clamp `0x41C3C0` | `0x49838C..0x49842A` |
+
+**What sizes a buffer by the screen** [DISASSEMBLED, every reader of `main+0x37E1F..0x37E3B` and
+`0x1423B..0x1424F`]: the three SORT buffers, the fog grid, the OFFSCREEN, and the unit frames' ring.
+The first five are remade. **The ring is not, and is safe at any size**: `0x42D3E9` sizes it once a
+level at 13 x the pixels at most, and its allocator `0x437A30` compares each block with the ring's
+own size `[ctx+0]` (`0x437A65`) and takes the space of the oldest frames, nulling their owners'
+pointers (`0x437A9D`, `0x437ACF`). A level begun at 640×480 and grown keeps that level's ring, so it
+holds fewer unit frames at a time.
+
+**The panel closes on Apply.** The rebuilt picture asks the engine for one redraw, and it reaches
+the top screen alone (`repaint_service`, `tagpu_gui_hook.c`), so a panel left open took it and the
+side panel's emblem under it never came back (MEASURED 2026-12-11). A popup the new screen does
+not hold is closed with `0x491D70(1)`.
+
+MEASURED 2026-12-11 on the reference setup (Wine, Vulkan, a 980-unit battle, a private display):
+1024×768 → 2560×1600, and 1024×768 → 1920×1080 → 800×600 → 640×480 → 1600×1200, 26 to 191 ms each, at
+a zoomed-out view and in borderless fullscreen as well; the build menu, the minimap, the HUD and the
+fog whole after each; then the main menu, and a second skirmish that started at the size last chosen.
+
+**Not covered:** the size in `PlayerInfo+0x8B/+0x8D` stays the one the level began with (other players
+read it in the battle room alone); a window that has been through fullscreen, or that the player
+has dragged to a size, keeps its own size and the picture is scaled into it, as from the front end.
+Windows itself and a network game were not run.
 
 ---
 

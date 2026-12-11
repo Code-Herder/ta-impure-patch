@@ -241,6 +241,11 @@ int tagpu_vk_gpu_active(void);
    `tagpu_vk_gpu_store`, called from the render thread with the deferred write. */
 void tagpu_vk_gpu_select(int i);
 
+/* RENDER THREAD, when the lane has failed for good: a device asked for by name gives way to Auto
+   for the session, and 1 says there is something left to try. 0 when the choice was already Auto,
+   which bounds it: only a click makes a name again. The stored choice stays. */
+int tagpu_vk_gpu_fall_back(void);
+
 /* Record the request in the settings store, by name. RENDER THREAD ONLY: the
    name is handed to the store on the thread that flushes it, so no string
    crosses a thread; it rides `tagpu_menu_present` with the flush. */
