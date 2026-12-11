@@ -254,6 +254,7 @@ int tagpu_wikiscene_models(const WIKISTAGEVIEW* v, const WSCENETYPE* types, int 
         if (built < 1.0f)
             m->nanoOn = (uint8_t)tagpu_nanostage(1.0f - built, (unsigned)i, (unsigned)v->tick,
                                                  &m->nanoT, m->nanoC, &m->nanoWire);
+        if (m->nanoOn) m->nanoT = tagpu_nanostage_on_base(m->nanoT, types[u->type].digger);
         n++;
     }
     /* THE GROUND'S 3D FEATURES still standing. The engine's map spawn (SpawnFeatureOnMap 0x423C50,

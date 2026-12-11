@@ -44,4 +44,14 @@ static __inline int tagpu_nanostage(float nano, unsigned id, unsigned tick, floa
     return 1;
 }
 
+/* THE THRESHOLD ON THE SHADER'S BASE. The bake's depth plane holds a pixel's height plus a per-type
+   base, 0x32, or 0x7D for a Digger (UnitDef +0x241 bit 30: the plain bake 0x459830 at 0x459A29,
+   the lit 0x459C70 at 0x459EAA; DISASSEMBLED), and the recolour compares that byte against `t`.
+   The unit shader takes every unit's height on the 0x32 base (tagpu_native.c, `nd`), so a
+   Digger's threshold is moved down by the difference, 0x4B, before it is handed over. */
+static __inline float tagpu_nanostage_on_base(float t, int digger)
+{
+    return digger ? t - (float)(0x7D - 0x32) : t;
+}
+
 #endif

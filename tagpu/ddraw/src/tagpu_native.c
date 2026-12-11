@@ -73,6 +73,7 @@
 #include "tagpu_native.h"
 #include "tagpu_posemath.h"
 #include "tagpu_render3do.h"
+#include "tagpu_nanostage.h" /* tagpu_nanostage_on_base: a Digger's threshold */
 #include "tagpu_scaffold.h"
 #include "tagpu_fx.h"
 #include "tagpu_fxmodel.h"   /* the effects models' runs, handed to the unit window */
@@ -558,7 +559,8 @@ static const char* FS =
     /* build-state (nanoframe) recolour, engine 0x458D30 semantics
        (build-state.md): classify the fragment by its composite DEPTH byte —
        the model height plus 0x32 — against the threshold that sweeps with the
-       build, then erase it, keep the texture, or paint one of the two animated
+       build (a Digger's plane is on 0x7D, so its threshold arrives moved onto
+       0x32: tagpu_nanostage.h `tagpu_nanostage_on_base`), then erase it, keep the texture, or paint one of the two animated
        blues. An ERASED fragment is DISCARDED: it writes no depth, because
        ours is the world target's one shared depth buffer, and an erased
        fragment that wrote one would be an invisible occluder for everything
@@ -2476,6 +2478,8 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                    with no shade. A digger structure is still a structure here --
                    the digger test decides the shadow branch, not this one. */
                 n2->lit = (st & ST_STRUCT) != 0 && (pk->gfx_opt & 0x20u) != 0;
+                if (n2->nanoOn)
+                    n2->nanoT = tagpu_nanostage_on_base(n2->nanoT, (mask & UD_DIGGER) != 0);
                 if (n2->slant) {
                     /* Nothing about the engine's own slant enters here: no
                        composite shows it. This field feeds

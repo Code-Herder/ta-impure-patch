@@ -576,7 +576,7 @@ def resolve_unit(eng, name, report):
     digsil = flag("digger") and flag("zbuffer")
     facts = {"shadow": bool(not flag("noshadow") and (slant or digsil or
                                                       (not flag("canhover") and not flag("floater")))),
-             "slant": slant, "mobile": mobile, "digsil": digsil}
+             "slant": slant, "mobile": mobile, "digsil": digsil, "digger": flag("digger")}
     nodes = [p for p, _ in root.walk()]
     pose = posed_order(root, shit[0]) if shit else None
     report.append({"element": "unit", "name": name, "fbi": hit[1], "fbiFrom": hit[2], "model": mhit[1],
@@ -1017,7 +1017,7 @@ def resolve_feature_model(eng, obj, report):
         root = ta3do.parse_3do(mhit[0])
     except (struct.error, ValueError, IndexError, RecursionError) as e:
         raise Miss(f"{obj}: {mhit[1]} does not parse: {e}")
-    facts = {"shadow": True, "slant": True, "mobile": False, "digsil": False, "feature": True}
+    facts = {"shadow": True, "slant": True, "mobile": False, "digsil": False, "digger": False, "feature": True}
     report.append({"element": "feature model", "name": obj, "model": mhit[1], "modelFrom": mhit[2], "facts": facts})
     return obj.lower(), root, set(), set(), facts
 

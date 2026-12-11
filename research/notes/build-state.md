@@ -604,6 +604,13 @@ commander or factory building it. Reported from play, reproduced on a scripted
   one is the higher and the engine keeps it. A device that cannot build the three pipelines draws
   every fragment the recolour keeps (`s_frontOk`, on the `unit: up` line). The body's own keyed
   texels are discarded, as for a finished unit, where the bake keeps them over what lies below.
+- **A Digger's band sits on its own base.** The bake puts a Digger's plane at height + `0x7D`
+  (`0x459A29` plain, `0x459EAA` lit) where every other unit's is + `0x32`, and the recolour compares
+  that byte against the stage's threshold, so the band of a Digger under construction sits `0x4B`
+  height units lower on the model than a plain unit's at the same fraction. The unit shader takes
+  every height on `0x32`, so the threshold is moved by the unit's own base before it is handed over
+  (`tagpu_nanostage_on_base`, in the game's gather and the wiki stage's, by the def's Digger bit; the
+  mockup the same). Stock's Diggers are the pop-up guns ARMAMB, CORVIPE and CORTOAST.
 - **The slant of a nanoframe structure** is cut the same way, through stencil bit 2: the
   whole model, as `uPass` 3 on the shadow's ground line (the vertex stage's HOLE: the punch lays
   the composite on the slant's own frame, whose y is the ground's) with the depth test off, marks its

@@ -488,6 +488,7 @@ static void types_build(const WIKI3D* a, const WIKISTAGEVIEW* v, int entry, cons
         s_types[t].slant = u->slant;
         s_types[t].shadow = u->shadow;
         s_types[t].digsil = u->digsil;
+        s_types[t].digger = u->digger;
         s_resolved[t >> 5] |= 1u << (t & 31);
     }
     in3d[sizeof in3d - 1] = boxes[sizeof boxes - 1] = 0;

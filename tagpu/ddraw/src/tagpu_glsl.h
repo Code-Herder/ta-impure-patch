@@ -106,7 +106,7 @@
      76 float uAlpha
      80 float uWaterT    vy <= this is under water
      84 float uDigT      vy <= this is below ground
-     88 float uNanoT     height threshold, depth bytes
+     88 float uNanoT     height threshold, depth bytes on the 0x32 base
      96 vec3  uNanoC     cAbove, cBand, cBelow
     112 ivec2 uWireKi    the anchor on the line grid, whole pixels (WVS)
     120 vec2  uWireKf    ...and the fraction, [0, 1)

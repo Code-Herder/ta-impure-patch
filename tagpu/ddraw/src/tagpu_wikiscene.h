@@ -107,7 +107,7 @@ typedef struct {
    mockup's pack */
 typedef struct {
     uint8_t ok;                         /* its model is drawn in 3D: else its box is, and no record */
-    uint8_t mobile, slant, shadow, digsil; /* WIKI3DUNIT's FBI facts                                */
+    uint8_t mobile, slant, shadow, digsil, digger; /* WIKI3DUNIT's FBI facts                        */
 } WSCENETYPE;
 
 /* the Classic shadow a record casts before the engine's option bits, which its drawer applies:
