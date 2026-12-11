@@ -834,6 +834,19 @@ static void fill_unit(TAGPU_PK_UNIT* e, const char* ta, const char* u,
             e->comp_hx = RDI16(fr, GF_HOTX);
             e->comp_hy = RDI16(fr, GF_HOTY);
             if (RDU32(fr, GF_PTRDEPTH)) e->flags |= TAGPU_PK_U_DEPTHPLANE;
+        } else {
+            /* NO COMPOSITE -- every unit on a Vulkan launch, whose DllMain
+               removes the draw 0x458810 that builds one, and any unit before
+               its first draw on GDI: the plane the draw's builder would give
+               it. 0x4586A0(obj, 0, 1) from 0x4588FE allocates colour + depth
+               (0x437BE0) when +0x114 bit 0 is set or the build fraction is
+               not 0.0 (0x4586D6..0x4586F0, `fcomp` whose C3 is set for 0.0,
+               -0.0 and a NaN alike), else colour only (0x437B50). The plane
+               is what sends the blit down path B (0x45927E): the digger
+               branch, the waterline and digger clips. */
+            const float f = e->nano;
+            if ((RDU8(u, U_ZBUF) & 1u) || (f == f && f != 0.0f))
+                e->flags |= TAGPU_PK_U_DEPTHPLANE;
         }
     }
     e->flags |= (unsigned char)anim_class(u, o3, &s_fillCargoCls);

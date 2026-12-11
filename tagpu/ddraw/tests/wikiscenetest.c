@@ -130,10 +130,11 @@ static int types(FILE* f)
         if (s_nent >= MAXENTRY || n < 0 || n > WIKI_MAX_DEFS || nw < 0 || nw > WIKISCENE_WRECKS) return -1;
         memcpy(s_tent[s_nent], name, sizeof name);
         for (k = 0; k < n; k++) {
-            int mo, sl, sh;
-            if (fscanf(f, "%63s %d %d %d", s_tname[s_nent][k], &mo, &sl, &sh) != 4) return -1;
+            int mo, sl, sh, ds;
+            if (fscanf(f, "%63s %d %d %d %d", s_tname[s_nent][k], &mo, &sl, &sh, &ds) != 5) return -1;
             s_types[s_nent][k].ok = 1; s_types[s_nent][k].mobile = (uint8_t)mo;
             s_types[s_nent][k].slant = (uint8_t)sl; s_types[s_nent][k].shadow = (uint8_t)sh;
+            s_types[s_nent][k].digsil = (uint8_t)ds;
         }
         for (k = 0; k < nw; k++) {
             int cx, cz, fx, fz;

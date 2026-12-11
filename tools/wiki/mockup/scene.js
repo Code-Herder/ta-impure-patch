@@ -96,7 +96,8 @@ const WikiScene = (() => {
     const [x, z] = [F(u.x), F(u.z)], mh = pack.cells ? pack.cells[1] : 1;
     const row = Math.min(mh - 1, Math.max(0, z >> 4)), D = pack.depth || { unit0: 1, rowStep: 4 };
     return { type: u.type, key: `${u.type}.${owner}`, owner, pos: [x, z], yaw: yaw(hx, hz), enc: D.unit0 + row * D.rowStep,
-             shadow: !!m.shadow, slant: !!m.slant, alpha: 1, ghost: false, nano: null, slot: -1, ...extra };
+             shadow: !!m.shadow, slant: !!m.slant, digsil: !!m.digsil, alpha: 1, ghost: false, nano: null, slot: -1,
+             ...extra };
   }
 
   /* THE STAGE'S 3D FEATURES (a wreck, a heap) still standing: the pack's list (gfx.py features3d) less the anchors the

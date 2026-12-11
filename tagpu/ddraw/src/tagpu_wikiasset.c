@@ -1601,9 +1601,11 @@ static void unit_load(LOADER* L, const char* type, WIKI3DUNIT* u, UNITREC* r)
             r->info = 1;
             u->mobile = tagpu_tdf_int(t, sec, "BMcode", 1) != 0;
             u->slant = !u->mobile && tagpu_tdf_int(t, sec, "Digger", 0) == 0;
+            u->digsil = u->mobile && tagpu_tdf_int(t, sec, "Digger", 0) != 0;
             u->shadow = tagpu_tdf_int(t, sec, "NoShadow", 0) == 0 &&
-                        (u->slant || (tagpu_tdf_int(t, sec, "CanHover", 0) == 0 &&
-                                      tagpu_tdf_int(t, sec, "Floater", 0) == 0));
+                        (u->slant || u->digsil ||
+                         (tagpu_tdf_int(t, sec, "CanHover", 0) == 0 &&
+                          tagpu_tdf_int(t, sec, "Floater", 0) == 0));
             if (tagpu_hpi_stricmp(type, r->unitname, sizeof r->unitname))
                 snprintf(r->why, sizeof r->why, "%s names the UnitName %s, not %s", r->f.path, r->unitname, type);
             else if (model_load(L, &r->md, L->in->names.objects3d, r->object)) {
@@ -1990,8 +1992,9 @@ static void unit_report(SB* b, const LOADER* L, const WIKI3DUNIT* u, const UNITR
     sb_raw(b, ",\"posed\":");
     unit_posed_report(b, L, u, r);
     if (r->info)
-        sb_raw(b, ",\"facts\":{\"mobile\":%s,\"slant\":%s,\"shadow\":%s}", u->mobile ? "true" : "false",
-               u->slant ? "true" : "false", u->shadow ? "true" : "false");
+        sb_raw(b, ",\"facts\":{\"mobile\":%s,\"slant\":%s,\"shadow\":%s,\"digsil\":%s}",
+               u->mobile ? "true" : "false", u->slant ? "true" : "false", u->shadow ? "true" : "false",
+               u->digsil ? "true" : "false");
     else
         sb_raw(b, ",\"facts\":null");
     if (u->ok) {

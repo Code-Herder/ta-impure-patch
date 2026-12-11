@@ -228,7 +228,8 @@ static int model(WSCENEMODEL* m, const WSCENETYPE* types, int ntype, int t, int 
     m->sn = hx;
     m->enc = row_key(z, h);
     m->alpha = 1.0f;
-    m->shadow = (uint8_t)(!ty->shadow ? WSCENE_SH_NONE : ty->slant ? WSCENE_SH_SLANT : WSCENE_SH_SIL);
+    m->shadow = (uint8_t)(!ty->shadow ? WSCENE_SH_NONE : ty->slant ? WSCENE_SH_SLANT
+                          : ty->digsil ? WSCENE_SH_DIG : WSCENE_SH_SIL);
     return 1;
 }
 

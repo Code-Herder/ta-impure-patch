@@ -107,7 +107,7 @@ typedef struct {
    mockup's pack */
 typedef struct {
     uint8_t ok;                         /* its model is drawn in 3D: else its box is, and no record */
-    uint8_t mobile, slant, shadow;      /* WIKI3DUNIT's FBI facts                                   */
+    uint8_t mobile, slant, shadow, digsil; /* WIKI3DUNIT's FBI facts                                */
 } WSCENETYPE;
 
 /* the Classic shadow a record casts before the engine's option bits, which its drawer applies:
@@ -115,6 +115,7 @@ typedef struct {
 #define WSCENE_SH_NONE  0
 #define WSCENE_SH_SIL   1               /* a mobile unit's silhouette                              */
 #define WSCENE_SH_SLANT 2               /* a structure's slant                                     */
+#define WSCENE_SH_DIG   3               /* a mobile Digger's silhouette: Shadow alone casts it     */
 
 /* A 3D FEATURE OF THE GROUND (a wreck, a heap: its section names a model), which the unit pass
    draws: its anchor cell and footprint, in the stage description's order. The placements are

@@ -487,6 +487,7 @@ static void types_build(const WIKI3D* a, const WIKISTAGEVIEW* v, int entry, cons
         s_types[t].mobile = u->mobile;
         s_types[t].slant = u->slant;
         s_types[t].shadow = u->shadow;
+        s_types[t].digsil = u->digsil;
         s_resolved[t >> 5] |= 1u << (t & 31);
     }
     in3d[sizeof in3d - 1] = boxes[sizeof boxes - 1] = 0;
@@ -706,10 +707,12 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     q.castSkip = 1;                           /* there is no cast-shadow map on the stage      */
     /* THE ENGINE'S TWO HARD SHADOWS under its option word, tagpu_native.c's test with Classic's
        `hard`: a structure's slant under Shadow, a mobile unit's silhouette under Shadow and
-       TShadow. The record carries the type's and the nanoframe's refusals already. */
+       TShadow, a mobile Digger's under Shadow alone. The record carries the type's and the
+       nanoframe's refusals already. */
     q.shKind = TAGPU_PDSH_NONE;
     if ((s_gfx & 4u) && m->shadow == WSCENE_SH_SLANT) q.shKind = TAGPU_PDSH_SLANT;
-    else if ((s_gfx & 4u) && (s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) q.shKind = TAGPU_PDSH_SIL;
+    else if ((s_gfx & 4u) && (((s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) ||
+                              m->shadow == WSCENE_SH_DIG)) q.shKind = TAGPU_PDSH_SIL;
     /* the engine's lit rasteriser for a structure under Shading, and for a ghost -- a preview of
        one -- under the same option (ghost_one); a wreck on the neutral row, tagpu_native.c's husk */
     q.lit = !m->wreck && (s_gfx & 0x20u) && (m->ghost || !u->mobile);

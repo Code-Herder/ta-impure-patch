@@ -569,8 +569,12 @@ def resolve_unit(eng, name, report):
         return (fbi.get(k, "0") or "0").strip() not in ("", "0")
     mobile = (fbi.get("bmcode", "1") or "1").strip() != "0"
     slant = not mobile and not flag("digger")
-    facts = {"shadow": bool(not flag("noshadow") and (slant or (not flag("canhover") and not flag("floater")))),
-             "slant": slant, "mobile": mobile}
+    # a mobile Digger's silhouette takes the blit's digger branch: no canhover/floater test, no TShadow bit
+    # (tagpu_wikiasset.h WIKI3DUNIT `digsil`)
+    digsil = mobile and flag("digger")
+    facts = {"shadow": bool(not flag("noshadow") and (slant or digsil or
+                                                      (not flag("canhover") and not flag("floater")))),
+             "slant": slant, "mobile": mobile, "digsil": digsil}
     nodes = [p for p, _ in root.walk()]
     pose = posed_order(root, shit[0]) if shit else None
     report.append({"element": "unit", "name": name, "fbi": hit[1], "fbiFrom": hit[2], "model": mhit[1],
@@ -998,7 +1002,7 @@ def resolve_feature_model(eng, obj, report):
         root = ta3do.parse_3do(mhit[0])
     except (struct.error, ValueError, IndexError, RecursionError) as e:
         raise Miss(f"{obj}: {mhit[1]} does not parse: {e}")
-    facts = {"shadow": False, "slant": False, "mobile": False, "feature": True}
+    facts = {"shadow": False, "slant": False, "mobile": False, "digsil": False, "feature": True}
     report.append({"element": "feature model", "name": obj, "model": mhit[1], "modelFrom": mhit[2], "facts": facts})
     return obj.lower(), root, set(), set(), facts
 

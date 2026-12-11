@@ -527,9 +527,11 @@ static const char* FS =
     /* waterline / digger clipping (shadows-cloak.md §3 depth-bias rules):
        the engine erases or tints composite pixels whose depth (= vertex
        height + bias) is at or below the water line; shadows are always
-       erased there. Our per-fragment height is the interpolated model y. */
+       erased there, except a digger's: its inline branch (0x4594D8) clips
+       the shadow at 0x7D alone, so `digT` set says the waterline is not
+       tested. Our per-fragment height is the interpolated model y. */
     "  if (vVY <= digT) discard;\n"
-    "  if (hard) { if (vVY <= waterT) discard;\n"
+    "  if (hard) { if (digT < -1.0e8 && vVY <= waterT) discard;\n"
     "              frag = vec4(0.0, 0.0, 0.0, 0.5); return; }\n"
     /* build-state (nanoframe) recolour, engine 0x458D30 semantics
        (build-state.md): classify the fragment by its composite DEPTH byte —
@@ -2272,7 +2274,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                      const TAGPU_PK_PIECE* pc; int nparts; unsigned basePiece;
                      const unsigned short* bturn;
                      float ax, ay, wx0, wz0, wy, gnd, gy;
-                     int rel, owner, team, cloaked, air, feat, sel, shadow, slant, lit; unsigned yaw;
+                     int rel, owner, team, cloaked, air, feat, sel, shadow, slant, lit, digSil; unsigned yaw;
                      float mdBias;
                      float waterT, digT; int waterMode;
                      int nanoOn; float nanoT, nanoC[3], nanoWire; } NU;
@@ -2418,7 +2420,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
         n2->wx0 = fx; n2->wz0 = fy - fz * 0.5f;
         n2->wy = fz; n2->gnd = fz;          /* the ground under it, refined below */
         n2->yaw = pu->rot[1];
-        n2->shadow = 0; n2->slant = 0; n2->lit = 0;
+        n2->shadow = 0; n2->slant = 0; n2->lit = 0; n2->digSil = 0;
         /* build state: the engine's own staging for a unit under construction
            (build-state.md), the formulas of its blit-time effect 0x458DD0. */
         n2->nanoOn = s_nano &&
@@ -2461,6 +2463,19 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                     if (n2->shadow && pu->model_id == 0 &&
                         fz < (float)pk->sea_level)
                         n2->shadow = 0;
+                } else if ((mask & UD_DIGGER) &&
+                           (pu->flags & TAGPU_PK_U_DEPTHPLANE)) {
+                    /* PATH B'S DIGGER BRANCH, 0x4594D8..0x45951D: tested at
+                       0x4594D0, before the structure bit and before the
+                       COMPLETED branch's TShadow and canhover|floater tests,
+                       neither of which it applies -- silhouette, the ground
+                       clip 0x4BA1B0(scratch, 0x7D) and no waterline erase,
+                       then the shared blit. It is how a mod gives its
+                       hovercraft a shadow (digger=1 on every hovercraft of
+                       Escalation and TA Zero); path A's digger takes the
+                       COMPLETED branch, the `else` below. */
+                    n2->shadow = !(mask & 0x02000000u);    /* noshadow          */
+                    n2->digSil = 1;
                 } else {
                     n2->shadow = !(mask & 0x02000000u) &&  /* noshadow          */
                                  !(mask & 0x00081000u);    /* canhover|floater  */
@@ -2642,6 +2657,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                 n2->mdBias = 0.0f;
                 n2->shadow = 0;     /* the engine's FShadow feature shadow stays */
                 n2->slant = 0;
+                n2->digSil = 0;
                 n2->lit = 0;        /* a wreck is a feature: no lit rasteriser */
                 /* units[] is static and only nu resets per frame, so a field
                    left unwritten here is last frame's, and every field a wreck
@@ -3066,8 +3082,10 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                    engine's per-unit refusals -- noshadow, canhover|floater for
                    a mobile, the model-0-under-water skip for a structure, and
                    a unit under construction (build-state.md 7) -- and
-                   `units[i].slant` says which of the blit's two branches it
-                   takes. What is added here is the frame-level policy.
+                   `units[i].slant` says which of the blit's branches it
+                   takes; `digSil` is path B's digger branch, which draws its
+                   silhouette without the TShadow bit. What is added here is
+                   the frame-level policy.
 
                    `hard || (air && airDrop)`, whole: under Classic++ at `shadows=1` the only Classic
                    shadow that still draws is an aircraft's silhouette under
@@ -3078,7 +3096,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                 if (units[i].shadow && (gfx & 4) &&
                     (hard || (units[i].air && airDrop))) {
                     if (units[i].slant) q->shKind = TAGPU_PDSH_SLANT;
-                    else if (gfx & 8)   q->shKind = TAGPU_PDSH_SIL;
+                    else if ((gfx & 8) || units[i].digSil) q->shKind = TAGPU_PDSH_SIL;
                     if (q->shKind != TAGPU_PDSH_NONE)
                         q->shOffY = units[i].gy - units[i].ay;
                 }

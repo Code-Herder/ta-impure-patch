@@ -144,7 +144,7 @@ function pairModels(c, js) {
   if (c.m.length !== want.length) return `${c.m.length} records in C, ${want.length} in the mockup`;
   for (let i = 0; i < want.length; i++) {
     const r = c.m[i], m = want[i], n = m.nano;
-    const kind = !m.shadow ? 0 : m.slant ? 2 : 1;
+    const kind = !m.shadow ? 0 : m.slant ? 2 : m.digsil ? 3 : 1;
     const same = r[0] === m.type && r[1] === m.owner && r[2] === +m.ghost && r[3] === kind && r[4] === +!!n &&
       r[5] === m.slot && near(r[6], m.pos[0]) && near(r[7], m.pos[1]) && near(r[8], m.yaw[0]) && near(r[9], m.yaw[1]) &&
       near(r[10], m.enc) && near(r[11], m.alpha) && r[17] === +!!m.feature &&
@@ -173,7 +173,7 @@ try {
     packs[id] = pack;
     const meshes = Object.entries((pack.units || {}).meshes || {});
     const wr = pack.features3d || [];
-    types += `${id} ${meshes.length} ${wr.length}\n` + meshes.map(([t, m]) => `${t} ${+!!m.mobile} ${+!!m.slant} ${+!!m.shadow}\n`).join('')
+    types += `${id} ${meshes.length} ${wr.length}\n` + meshes.map(([t, m]) => `${t} ${+!!m.mobile} ${+!!m.slant} ${+!!m.shadow} ${+!!m.digsil}\n`).join('')
       + wr.map(f => `${f.key} ${f.cell[0]} ${f.cell[1]} ${f.footprint[0]} ${f.footprint[1]}\n`).join('');
     if (!pack.ground.ok) { console.log(`scenecheck: ${id}: the pack's ground fell back (${pack.ground.miss}) - not paired`); continue; }
     grounds[id] = mockupGround(dir, pack);

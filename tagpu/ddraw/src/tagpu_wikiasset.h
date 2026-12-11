@@ -159,8 +159,11 @@ typedef struct {
        `mobile` unless BMcode is 0; `slant` -- the structure shadow's branch -- for a structure that
        is not a Digger [INFERRED: the unit's structure bit +0x110 0x20000000 follows BMcode 0, as
        tools/tascene takes it; tagpu_native.c `slant` tests that bit]; `shadow` unless NoShadow,
-       and for a mobile unit unless CanHover or Floater (tagpu_native.c, the engine's FBI gates). */
-    uint8_t     mobile, slant, shadow;
+       and for a mobile unit unless CanHover or Floater (tagpu_native.c, the engine's FBI gates)
+       or it is a Digger; `digsil` for a mobile Digger, whose silhouette takes the blit's digger
+       branch and is cast without the TShadow bit [INFERRED: a mobile unit's composite has the
+       depth plane that sends it down path B, tagpu_native.c `digSil`]. */
+    uint8_t     mobile, slant, shadow, digsil;
     /* THE SCRIPT the wiki's COB host runs (tagpu_wikicob.h WIKICOBTYPE): the file's bytes, kept in
        the arena, NULL when the type has none or no model; and its posed model, `pieces` primitives
        in the order COB pieces drive them (tagpu_cobscan_posed: the engine's order for a new unit,

@@ -187,6 +187,10 @@
 #define U_CLOAKF           0x10E       /* u8, bit2 = actively cloaked           */
 #define UA_ACTIVE          0x01u       /* U_CLOAKF bit0, activated (Activate)   */
 #define U_STATE            0x110       /* u32 UnitStateMask                     */
+#define U_ZBUF             0x114       /* u8, bit0 = the def's zbuffer key (def
+                                          +0x241 bit 7, copied at create 0x485AE1):
+                                          the composite builder 0x4586A0 gives it
+                                          a depth plane (0x4586D6). DISASSEMBLED */
 #define ST_STRUCTURE       0x20000000u /* the composite-sprite unit (0x458845)  */
 #define U_MOVER            0x00        /* the unit's move object; a structure's
                                           is not read by the draw (0x458862)    */
