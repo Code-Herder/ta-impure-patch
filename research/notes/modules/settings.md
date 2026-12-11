@@ -212,7 +212,7 @@ from the model rather than re-reading levers the deferred write has not reached 
 restores every row the screen opened with: the rendering rows, Gamma and Screen Size to the
 store's values at open, and the Window rows the visit touched — Display mode and Monitor
 included, since it is the escape hatch for a mode the player cannot see the menu on. **Restore**
-sets the rendering rows to the Classic++ defaults, UI scale off, the cap to 60, Gamma 12 and the
+sets the rendering rows to the Classic++ defaults (undithering off among them), UI scale off, the cap to 60, Gamma 12 and the
 screen size to native, clears DitheredFog as the engine's own Restore did, and deliberately
 leaves Display mode and Monitor alone: a default that moves the window to a monitor the player
 cannot see would hide the button that undoes it. The in-game `VISUALRT` screen has the same two

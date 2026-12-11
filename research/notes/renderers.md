@@ -823,7 +823,7 @@ install, so nothing is regenerated when they change.*
 |---|---|---|---|
 | 9 | *(the caption, `Impure options`)* | — | an `id=5` label above the rule at y=30, across both columns |
 | L 34 | **Renderer Style** | Classic \| Classic++ \| Custom | sets every row below it in its column |
-| L 58 | **Undithered assets** | Off \| On \| Off (driver) | `assets=` — done, G18a; the third stage is On as chosen and off because the restorer turned itself off on this driver, and a click on it is the retry |
+| L 58 | **Undithered assets** | Off \| On \| Off (driver) | `assets=`, off by default and in the Classic++ preset — done, G18a; the third stage is On as chosen and off because the restorer turned itself off on this driver, and a click on it is the retry |
 | L 82 | **Dynamic lighting** | Off \| On | `light=` — done, G18a |
 | L 106 | **Shadows** | Off \| Hard | `shadows=` — G18b; **Soft was the third stage and was dropped 2026-09-22**, because the soft map has no producer and the stage was Off under another name ([GPU status](gpu-status.html) §2.83). Hard is the Classic++ preset |
 | L 130 | **Shadow quality** | Low \| Med \| High \| Ultra | `shadowres=` — it sizes the soft map and nothing else, so with no soft map the row is **greyed unconditionally**. It is kept rather than removed: one line un-greys it the day the map's producer is written |
@@ -1352,7 +1352,7 @@ exception: nothing but the menu ever wrote it and it was never released, so it i
 | key | default | note |
 |---|---|---|
 | `style` | `classic++` | `classic`, `classic++` or `custom` — see *the preset* below |
-| `assets` | 1 | undithered |
+| `assets` | 0 | the game's own dithered art; 1 is undithered (*Undithered assets* on, which makes the style Custom) |
 | `light` | 1 | |
 | `shadows` | `hard` | also drives the engine's shadow bits; **not part of the preset** (below) |
 | `shadowres` | 2048 | greyed until the soft map has a producer; stored anyway |
@@ -1385,7 +1385,9 @@ exception: nothing but the menu ever wrote it and it was never released, so it i
 or `classic++`, the render keys (`assets`, `light`, `shadowres`) are **rewritten from the DLL's
 current preset on every load**: a player on Classic++ always gets today's Classic++, and the day
 its shadow quality moves up they get it without touching anything. Only `style=custom` pins those
-three. **`shadows` is not one of them**: it also switches the engine's own shadows, so it is a
+three. The preset is `assets=0 light=1 shadowres=2048` (`tagpu_settings_preset`, which the menu's
+rows ask too), so a store that says `style=classic++` and `assets=1` comes up dithered and is
+rewritten so at its next write, and choosing Undithered assets is Custom. **`shadows` is not one of them**: it also switches the engine's own shadows, so it is a
 switch a Classic player needs too — the preset leaves it alone, the row never greys with the lane,
 and changing it never makes Renderer read Custom. The window and system keys default to values that follow the
 hardware (`native`, `auto`), so writing them out freezes nothing; `gamma` and `fps`
