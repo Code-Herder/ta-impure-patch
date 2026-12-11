@@ -371,7 +371,7 @@ static inline int rd_code(const RD* rd, int32_t x, int32_t z)
     bx = (x >> 1) + rd->ox;
     bz = (z >> 1) + rd->oz;
     if (bx >= rd->mw || bz >= rd->mh) return 0;
-    if (rd->mapped && !(rd->mapped[bz * rd->mw + bx] & rd->bit)) return 2;
+    if (rd->mapped && !(rd->mapped[bz * rd->mw + bx] & rd->bit)) return zone_code(rd, x, z, 2);
     if (rd->patch) {
         const TS_PFPATCH* p = rd->patch;
         const uint32_t px = (uint32_t)(x - p->x0), pz = (uint32_t)(z - p->z0);

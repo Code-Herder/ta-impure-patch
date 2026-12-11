@@ -101,7 +101,7 @@
 #include "tagpu_scatter.h"
 #include "tasim_path.h"
 
-SIM_FEATURE(path_sched, SIM_PUPPET_OWNER, "battle battle-allied stock-battle-allied formation-basic");
+SIM_FEATURE(path_sched, SIM_PUPPET_OWNER, "battle battle-allied stock-battle-allied formation-basic build-scatter-busy stock-build-scatter-busy");
 
 /* the pathfinder object [main + 0x14207] (engine/units.md) */
 #define OFF_PATHFINDER   0x14207

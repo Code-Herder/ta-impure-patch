@@ -51,10 +51,10 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    (view_open); an AI's builders and units are left to stock.
 
    BUSY (busy_kind). A busy unit on the site is told apart by its head's action, matched by the engine's names
-   through ActionOf 0x438760. Under a move that changed its cell within STUCK_TICKS and is not failed, or a
-   Paralyze, it is left: it leaves or ends by itself. On one-time work -- MobileBuild, HelpBuild on a frame,
-   Reclaim, ReclaimUnit, RepairUnit, Capture -- it is waited for (THE HOLD, WAIT_MAX), because the engine resumes
-   such a node under a finished front move from where the unit then stands, with no range test
+   through ActionOf 0x438760. Under a move that changed its cell within STUCK_TICKS and is not failed, a
+   Paralyze, or a MobileBuild with no frame yet, it is left: it leaves, ends, starts or is abandoned by itself. On
+   one-time work -- MobileBuild on its frame, HelpBuild on a frame, Reclaim, ReclaimUnit, RepairUnit, Capture -- it
+   is waited for (THE HOLD) as long as it works at that one job, because the engine resumes such a node under a finished front move from where the unit then stands, with no range test
    (engine/orders.md, *A node put in front*): a step aside would not get it off the work. A HelpBuild whose next
    node is a Follow_Ground of a structure is a plant's help, which may never end: it is removed and the unit
    stepped aside, and its guard puts a help back from wherever it then stands. Every other head is stepped aside:
@@ -69,7 +69,14 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    for a node whose counter is already past 1 (its earlier row timed out while the builder's order was put
    aside) holds none. A refusal is held only at a counter past 1, so an order's node is held HOLD_MAX times at
    most and its builder gives up at the latest on refusal HOLD_MAX + 12, stock's twelfth plus the held ones.
-   While a unit BUSY waits for stands on the site, the bound is WAIT_MAX instead (progress answers 2).
+   A WAIT is the exception, and the one hold without a bound of ours: while a unit BUSY waits for stands on the site at the job the last held refusal waited
+   for (the same unit and incarnation, action, type, and target or point), the refusal is held and not counted,
+   for as long as the job lasts -- every such job ends by the engine's own rule. A job's first refusal counts
+   whether it is held or not, so a row re-made past 1 waits too, at the cost of one counted refusal each time it is
+   made. A new job counts one, so a unit
+   that takes job after job on the site (a patrolling builder's repairs) is waited for HOLD_MAX jobs at most. A
+   MobileBuild waited for has its frame: one without is left to the engine, so two builders each refused on the
+   other's site never wait for each other.
 
    THE GUARD'S. A builder the factory guard seats (tagpu_guard.h) is never ordered here: a unit has one manager.
    A site row is taken ground for the guard's own search, which gives up a seat or wait spot the site covers at
@@ -175,8 +182,6 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 #define STILL_TICKS      120           /* steps on one cell that make a failed move's unit idle: two of the
                                           order run's longest waits before it starts the node over, 59         */
 #define HOLD_MAX         20            /* refusals of one site that do not count: THE HOLD's bound             */
-#define WAIT_MAX         120           /* and while a unit it waits for works on the site: 3600 steps, two
-                                          minutes at normal speed                                              */
 #define OF_FAILED        0x800000u     /* a node's +0x42: the order run started it over after a result 9       */
 #define VA_SCRATCH_ALT   0x0051E684u   /* the site test's two scratch dwords (engine/recorder.md)              */
 #define VA_PLACE_TEST    0x0047DB70u   /* the placement test, stdcall (def, unit number, cell x | z << 16,
@@ -189,15 +194,26 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 
 /* ---- the rows (SIM_STATE) ---- */
 
+/* ONE JOB a unit on a site works at (BUSY's BK_WAIT), by value: the unit by slot and birth, its head's action and
+   type, and what it works on -- the target unit's slot, or with none the head's point */
+typedef struct ScJob {
+    uint16_t unit, type, target;
+    uint8_t  action, pad;
+    uint32_t birth;
+    int32_t  pos[3];
+} ScJob;
+
 typedef struct ScSite {
     uint16_t builder, type;           /* the builder's slot; the product's def index                           */
     uint32_t birth;
     uint8_t  used, owner, fx, fz;
     int16_t  x0, z0;                  /* the site's first cell                                                 */
-    uint8_t  hold, told, held, zone;  /* hold: the next refusal does not count; told: its outcome is logged;
-                                         held: the refusals not counted so far, at most HOLD_MAX; zone: THE
-                                         KEEP-OUT ZONE is open                                                 */
+    uint8_t  hold, told, held, zone;  /* hold: the next refusal does not count, 2 for a wait on `job`; told: its
+                                         outcome is logged; held: the refusals not counted so far, at most
+                                         HOLD_MAX; zone: THE KEEP-OUT ZONE is open                             */
     int32_t  seen;                    /* GameTime of its last refusal                                          */
+    ScJob    job, waited;             /* the job the tick last saw a unit work on the site, and the one the
+                                         last held refusal waited for                                          */
 } ScSite;
 /* the cells and the step are numbers whose dwords can take any value, an address's included, so the address scan
    passes over them while the replay compares them */
@@ -365,9 +381,10 @@ static int standing(const View* v, unsigned n, Mover* m)
 }
 
 /* BUSY (the header): what a busy unit on a site gets, by its head. BK_LEAVE nothing: under its own move, which
-   takes it off, or paralyzed, which ends by itself. BK_WAIT nothing, and its builder waits for it (THE HOLD, up to
-   WAIT_MAX): one-time work -- a build, a help on a frame, a reclaim, a repair, a capture -- that a step aside would
-   let it take up again from where it stood, with no range test. BK_FACTORY a step aside once the HelpBuild its
+   takes it off, paralyzed, which ends by itself, or a build of its own with no frame yet, which starts or is
+   abandoned by the engine's own rule. BK_WAIT nothing, and its builder waits for it for as long as it works at that
+   job (THE HOLD): one-time work -- a build of its own on its frame, a help on a frame, a reclaim, a repair, a
+   capture -- that a step aside would let it take up again from where it stood, with no range test. BK_FACTORY a step aside once the HelpBuild its
    guard of a plant put in front of the guard is taken off, so the guard puts it back from within reach. BK_STEP a
    move put in front of its list (WQ_CMD_FIRST), after which its own order runs again. `o` takes its first two
    nodes. */
@@ -386,8 +403,12 @@ static int busy_kind(const View* v, unsigned slot, const char* u, WQ_ORDER* o)
         return v->now - (int32_t)stamp <= STUCK_TICKS ? BK_LEAVE : BK_STEP;
     }
     if (a == action_of(S_PARALYZE)) return BK_LEAVE;
-    if (a == action_of(S_MOBILEBUILD) || a == action_of(S_RECLAIM) || a == action_of(S_RECLAIMUNIT) ||
-        a == action_of(S_REPAIRUNIT) || a == action_of(S_CAPTURE)) return BK_WAIT;
+    /* MobileBuild's frame is the unit of its target reference, node +0x12's pointer +0x16, linked at 0x403D64 and
+       tested at 0x403D69. Without one the builder walks, waits for stance or is refused itself; a refused one
+       waited for could hold a builder refused on its own site for good, each waiting for the other. */
+    if (a == action_of(S_MOBILEBUILD)) return o[0].target != WQ_NONE ? BK_WAIT : BK_LEAVE;
+    if (a == action_of(S_RECLAIM) || a == action_of(S_RECLAIMUNIT) || a == action_of(S_REPAIRUNIT) ||
+        a == action_of(S_CAPTURE)) return BK_WAIT;
     if (a == action_of(S_HELPBUILD))
         return n >= 2 && o[1].action == action_of(S_FOLLOW) && o[1].target != WQ_NONE &&
                (t = unit_at(v, o[1].target)) && structure(t) ? BK_FACTORY : BK_WAIT;
@@ -472,7 +493,7 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
     const char *ta, *units;
     unsigned nslots, bslot, owner, type, birth;
     uintptr_t off;
-    int x0, z0;
+    int x0, z0, same;
     int32_t n;
     if (!s_install.installed || tagpu_puppet_on() || !node || !b || !(ta = *(char* const*)TA_MAIN_PP)) return;
     units = *(char* const*)(ta + OFF_UNIT_BEGIN);
@@ -493,6 +514,8 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
     memcpy(&n, node + N_RETRY, 4);
     if (s->type != type || s->x0 != x0 || s->z0 != z0) {      /* a new row, or the builder's next site */
         s->hold = 0; s->told = 0; s->zone = 0;
+        memset(&s->job, 0, sizeof s->job);
+        memset(&s->waited, 0, sizeof s->waited);
         s->held = n > 1 ? HOLD_MAX : 0;                        /* THE BOUND: a counter past 1 has had its row */
     }
     s->owner = (uint8_t)owner;
@@ -501,11 +524,17 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
     s->fx = (uint8_t)d.fx; s->fz = (uint8_t)d.fz;
     s->seen = v.now;
     s_diag.refusals++;
-    if (!s->hold || s->held >= (s->hold == 2 ? WAIT_MAX : HOLD_MAX)) return;
+    if (!s->hold) return;
+    /* THE HOLD: a wait on the job the last held refusal waited for is free and unbounded -- the job ends by the
+       engine's own rule (a frame done or abandoned, a feature or a target gone, a capture taken). A new job, or
+       anything else that holds, counts toward HOLD_MAX. */
+    same = s->hold == 2 && !memcmp(&s->job, &s->waited, sizeof s->job);
+    if (s->hold == 2) s->waited = s->job;     /* a job's first refusal counts, held or not; then it is the same */
+    if (!same && s->held >= HOLD_MAX) return;
     if (n > 1) {
         n--;
         memcpy(node + N_RETRY, &n, 4);
-        s->held++;
+        if (!same) s->held++;
         s_diag.held++;
     }
 }
@@ -738,9 +767,9 @@ static void plan(const View* v, ScSite* s)
 
 /* THE HOLD's test, 1: a unit this file moved still getting off the site, or another of the owner's movers crossing
    it under a move, or one the factory guard seats (THE GUARD'S), having changed cell within STUCK_TICKS; or one
-   the guard seats whose visit waits behind another order. 2, which holds up to WAIT_MAX: a unit BUSY waits for
-   standing on it. 0 for neither. */
-static int progress(const View* v, const ScSite* s)
+   the guard seats whose visit waits behind another order. 2: a unit BUSY waits for standing on it, the first in the
+   site's row-major order, whose job is written to `job`. 0 for none. */
+static int progress(const View* v, const ScSite* s, ScJob* job)
 {
     const unsigned char move = move_action();
     int x, z, held = 0;
@@ -759,7 +788,18 @@ static int progress(const View* v, const ScSite* s)
                 continue;
             }
             seats = tagpu_guard_seats(n);
-            if (!seats && standing(v, n, &m) && !m.idle && busy_kind(v, n, u, o) == BK_WAIT) return 2;
+            if (!seats && standing(v, n, &m) && !m.idle && busy_kind(v, n, u, o) == BK_WAIT) {
+                memset(job, 0, sizeof *job);
+                job->unit = (uint16_t)n;
+                job->birth = m.birth;
+                job->action = o[0].action;
+                job->type = o[0].type;
+                job->target = o[0].target;
+                /* a target names the work; the point only without one (a feature's reclaim), since a handler may
+                   move its node's point after the target */
+                if (o[0].target == WQ_NONE) memcpy(job->pos, o[0].pos, sizeof job->pos);
+                return 2;
+            }
             if (held) continue;
             if (seats == 2) { held = 1; continue; }   /* THE GUARD'S, an order in front of its guard */
             if ((!move || v->q.ops->head(&v->q, (int)n, &h) != 1 || h.action != move) && !seats) continue;
@@ -864,7 +904,7 @@ void tagpu_scatter_tick(void)
         }
         if (s->seen == v->now) plan(v, s);
         if (s->zone && !zone_holds(v, s)) s->zone = 0;
-        s->hold = (uint8_t)progress(v, s);
+        s->hold = (uint8_t)progress(v, s, &s->job);
     }
 }
 
