@@ -266,8 +266,8 @@ static uint32_t   s_made[0x10000];  /* the capture point at which a slot's books
    image is read, their yard facts and keys, and the units placed at their turn. Game thread. */
 #define CO_NOKEY 0xFFFFFFFFu        /* an event of no key: no footprint event                     */
 static struct {
-    RecWorld  W;                    /* ev and nev only: the step's events, as events_put reads
-                                       them                                                       */
+    RecWorld  W;                    /* ev, nev and tick only: the step's events and GameTime, as
+                                       events_put and ev_yard's yard_applied read them            */
     RecEvent* ev;
     unsigned  cap;
     unsigned char* b;               /* their bodies, each at a dword                              */
@@ -4682,6 +4682,7 @@ static int co_take(const Lv* L, const RecWorld* W)
     if (!rec_turns_end(&t)) goto refused;
     s_co.W.ev = s_co.ev;
     s_co.W.nev = W->nev;
+    s_co.W.tick = W->tick;
     s_co.swept = 1;
     s_co.nplaced = 0;
     return 1;

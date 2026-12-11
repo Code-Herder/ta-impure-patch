@@ -11,7 +11,7 @@
 #include "tagpu_recorder.h"
 #include "tagpu_replay.h"
 
-SIM_FEATURE(puppet_host, SIM_PUPPET_RUNS, "battle-los tenseat forest-reproduce stock-forest-reproduce");
+SIM_FEATURE(puppet_host, SIM_PUPPET_RUNS, "battle-los tenseat forest-reproduce stock-forest-reproduce yard-lab stock-yard-lab");
 
 #include "tagpu_contest.h"     /* below SIM_FEATURE: the contest's rule is puppet_host's */
 

@@ -1393,7 +1393,7 @@ builds EQUAL at 841, the playing pairing 2 calls and answering 2 GETs from them,
 test group on v0.7.2's DLL failing it (`deactivatescr` live 1, puppet 0). cob-verify's labs are
 the AI's, whose yards do not fall at the same GameTime from one recording to the next (the
 fixed build's run made its only yard at 2781), so it cannot hold the check. **Not covered:** a
-GET of INBUILDSTANCE, BUSY, BUGGER_OFF or ACTIVATION right after its own SET in one slice still
+GET of INBUILDSTANCE, BUSY, BUGGER_OFF, ACTIVATION or ARMORED right after its own SET in one slice still
 reads the puppet's bit from before; no stock script is known to make one, and no test group does.
 
 Answered while planning S2 (2026-09-30): **`0x48B090` plays unit replies, never a network sound.**
