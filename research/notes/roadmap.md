@@ -3563,10 +3563,11 @@ file already asks a lane-published flag (`tagpu_posedraw_live`, `tagpu_native_ow
 a measurement** is what made a two-byte landing look like a large one, and the log line now says
 what it actually knows.
 
-### Classic++ ships undithered, HUD and shell included
+### Undithering reaches the HUD and the shell
 
-Two facts about the shipped configuration were false and are not any more. Full account and
-numbers: [GPU status](gpu-status.html), *Undithering ships on, and the UI is restored too*.
+Two facts about the shipped configuration were false and are not any more. Undithering itself is
+off by default, the player's choice. Full account and numbers: [the restorer](modules/restorer.html),
+*Undithering is the player's choice, and the UI is restored too*.
 
 **The restorer is armed by Classic++'s `assets=` knob, not by a lever of its own.**
 `tagpu_restorevk.on` was on no defaults table and nothing wrote it, so a player launching the

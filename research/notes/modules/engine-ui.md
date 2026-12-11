@@ -390,7 +390,9 @@ game (about 4 300 in a battle on retail) is untouched, since those sources were 
   repaint of its own: MEASURED 2026-12-11 on retail at 1024×768, the panel's 128×352 is 0 px from
   the engine's own (`tagpu_gdi.on`) with it, and has no emblem without it.
 - **A Classic++ colour edge** (`colarm`). The repaint gives the panel's surface its restored colour;
-  the frame's copy of it keeps the indices it was copied with, so the copy is owed again.
+  the frame's copy of it keeps the indices it was copied with, so the copy is owed again. **Not
+  covered:** the debt is paid by whichever screen is on top, so colour that becomes valid under the
+  options panel leaves the emblem dithered until the player selects and deselects a unit.
 
 `panel_emit` keeps its debt when the repaint put no op on the panel surface, and asks for up to
 `PANEL_ASKS` (8) more repaints, so a debt cannot wait on an engine repaint that never comes and cannot
