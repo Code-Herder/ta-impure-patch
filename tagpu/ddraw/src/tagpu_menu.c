@@ -14,9 +14,8 @@
      compares -- so the `name=` authored in the file is irrelevant, and ours has
      to match the string we leave in `main+0x37EA0`.
    - `flags & 0x400` suppresses GUI_Load's own closing repaint (0x4AACB5), which
-     is what lets us fix the panel's xpos BEFORE the screen is first drawn. The
-     rect has to be patched at runtime because the panel is RIGHT-ALIGNED and
-     the `.GUI` cannot know the resolution.
+     is what lets us place the panel BEFORE the screen is first drawn: it is
+     centred, and the `.GUI` cannot know the resolution.
    - `UpdateIngameGUI 0x491D70` pops until `IsOnTop(gi, main+0x37EA0)`, at 21
      call sites -- so anything pushed over the world is popped again unless that
      buffer names it. We write the buffer, load that same string, and CLOSE by
