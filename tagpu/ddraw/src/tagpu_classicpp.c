@@ -33,7 +33,8 @@ static void cplog(const char* s)
 }
 
 static int          s_on = 0;
-static int          s_assets = 1;         /* assets=: the restored atlases  */
+static int          s_assets = 0;         /* assets=: the restored atlases; 0 until the first read, so no
+                                            reader arms the restorer before the cfg and the store speak */
 static int          s_lit = 1;            /* light=:  the lambert           */
 static DWORD        s_last = 0;
 static TAGPU_LIGHT  s_light;
