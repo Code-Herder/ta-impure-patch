@@ -571,6 +571,31 @@ static int player_logo(const char* ta, unsigned id)
     return b < PLAYER_COUNT ? (int)b : -1;
 }
 
+#define PL_CONTROL 0x73 /* u8: 1 local human, 2 local AI, 3 remote human, 4 remote AI */
+#define PL_ALLY 0x108   /* u8[10]: 1 where this player allies player j */
+/* player `id`'s own alliance row, bit p for player p; none of an id past the ten records */
+static uint16_t player_allies(const char* ta, unsigned id)
+{
+    const char* row = ta + OFF_PLAYERS + id * PLAYER_STRIDE + PL_ALLY;
+    uint16_t m = 0;
+    unsigned p;
+    if (id >= PLAYER_COUNT) return 0;
+    for (p = 0; p < PLAYER_COUNT; p++)
+        if (RDU8(row, p) == 1) m |= (uint16_t)(1u << p);
+    return m;
+}
+
+static uint16_t players_sim_here(const char* ta)
+{
+    uint16_t m = 0;
+    unsigned p;
+    for (p = 0; p < PLAYER_COUNT; p++) {
+        const unsigned c = RDU8(ta + OFF_PLAYERS + p * PLAYER_STRIDE, PL_CONTROL);
+        if (c == 1 || c == 2) m |= (uint16_t)(1u << p);
+    }
+    return m;
+}
+
 typedef int (__stdcall *UnitLosFn)(const char* player, const char* unit);
 #define VA_UNITINLOS 0x00465AC0u        /* UnitInPlayerLOS(player, unit), ret 8 */
 
@@ -1686,6 +1711,47 @@ static void iset_level(const char* udefs, unsigned n)
     b[sizeof b - 1] = 0; plog(b);
 }
 
+/* TAGPU_PK_UTYPE.top_px of type `m`, in [1, UNITINFOCount) (utype_level's bound): over the pieces
+   its Create() leaves shown, since what a script hides -- a muzzle flash at a barrel's end -- is
+   not on screen, and at the heading a structure stands at, 0x8000. The walk is tagpu_model_walk's, each node's rest offset summed down its parents,
+   over a template that lives as long as the level this table is built in; the node and vertex
+   counts are bounded as DATA before they size a loop. */
+#define MODEL_VERTS 4096        /* past any model by an order of magnitude: not a template */
+static uint16_t model_top(const char* ta, const char* def, unsigned m)
+{
+    struct { const char* nd; int y, z; } st[TAGPU_PBMAXPIECE];
+    const char* walk[TAGPU_PBMAXPIECE];
+    uint32_t hid[(TAGPU_PBMAXPIECE + 31) / 32];
+    const char* const* ptrs = *(const char* const* const*)(ta + OFF_MODELPTRS);
+    double top = 0;
+    int sp = 0, np, n, k;
+    if (!ptr_ok(ptrs) || (np = tagpu_model_walk(ptrs[m], walk, TAGPU_PBMAXPIECE)) <= 0) return 0;
+    memset(hid, 0, sizeof hid);
+    if (tagpu_datakeys_create_mask(ptrs[m], *(const char* const*)(def + UD_COB), walk, np, hid) < 0)
+        memset(hid, 0, sizeof hid);             /* refused: every piece counts */
+    st[sp].nd = ptrs[m]; st[sp].y = st[sp].z = 0;
+    sp++;
+    for (n = 0; sp > 0 && n < np; n++) {        /* tagpu_model_walk's own order: node n is walk[n] */
+        const char* nd = st[--sp].nd;
+        const int y = st[sp].y + RD32(nd, N_OFF + 4), z = st[sp].z + RD32(nd, N_OFF + 8);
+        const int nv = RD32(nd, N_VCOUNT);
+        const int* v = *(const int* const*)(nd + N_VERTS);
+        const char* ch;
+        if (nv > 0 && nv <= MODEL_VERTS && tagpu_m3_ptr_ok(v) && !(hid[n >> 5] >> (n & 31) & 1))
+            for (k = 0; k < nv; k++) {
+                const double t = ((double)y + v[k * 3 + 1]) * 0.5 - ((double)z + v[k * 3 + 2]);
+                if (t > top) top = t;
+            }
+        for (ch = *(const char* const*)(nd + N_CHILD); tagpu_m3_ptr_ok(ch) && sp < TAGPU_PBMAXPIECE;
+             ch = *(const char* const*)(ch + N_SIB)) {
+            st[sp].nd = ch; st[sp].y = y; st[sp].z = z;
+            sp++;
+        }
+    }
+    top /= 65536.0;
+    return (uint16_t)(top > 0xFFFF ? 0xFFFF : top);
+}
+
 /* The table for the level in play, built at its first in-play fill; a no-op
    once built for it. A level with more types than the table holds has none,
    and every unit of it is drawn as its model. */
@@ -1719,6 +1785,7 @@ static void utype_level(const char* ta)
            radius per model id is this row's model radius */
         r = row ? tagpu_zoom_hit_radius(ta, row) : 0u;
         t->r_px = (unsigned short)(r > 0xFFFFu ? 0xFFFFu : r);
+        t->top_px = row ? model_top(ta, def, row) : 0u;
     }
     /* each type's picture of the mod's set, when one is loaded */
     iset_level(udefs, n);
@@ -3661,6 +3728,8 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
         const int lg = player_logo(ta, p->local_player);
         p->local_logo = lg < 0 ? TAGPU_PK_LOGO_NONE : (unsigned char)lg;
     }
+    p->allies       = player_allies(ta, p->local_player);
+    p->sim_here     = players_sim_here(ta);
     p->watched      = RDU8(ta, OFF_WATCHED);
     p->sea_level    = RDU8(ta, OFF_SEALEVEL);
     p->paused       = RDU8(ta, OFF_GAMEPAUSED) & 1u;

@@ -169,6 +169,7 @@ static const Key s_key[TS_NKEYS] = {
     { "marklife",    O_MARKLIFE, N(O_MARKLIFE), 60 },
     { "drawkey",     NULL,       0,             0xDC },
     { "smartselect", O_ONOFF,    N(O_ONOFF),    1 },
+    { "buildtime",   O_ONOFF,    N(O_ONOFF),    1 },
 };
 
 static volatile LONG s_val[TS_NKEYS];
@@ -1319,6 +1320,13 @@ int tagpu_settings_radardots(void)
     int v;
     if (s_ignored) return 0;
     return tagpu_settings_get(TS_RADARDOTS, &v) ? v : s_key[TS_RADARDOTS].def;
+}
+
+int tagpu_settings_buildtime(void)
+{
+    int v;
+    if (s_ignored) return 0;
+    return tagpu_settings_get(TS_BUILDTIME, &v) ? v : s_key[TS_BUILDTIME].def;
 }
 
 int tagpu_settings_marklife(void)

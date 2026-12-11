@@ -105,7 +105,8 @@ they fade in faintly at 1× with the defaults too.
 
 Built once a level on the game thread, at the level's first in-play fill (`utype_level`, a no-op
 once built for the level), one `TAGPU_PK_UTYPE` (8 B: class, layer, the type's mod set picture — `TAGPU_ICON_NOSET` unless
-`iset_level` gives it one, *Mod icon sets* — and `r_px`) per
+`iset_level` gives it one, *Mod icon sets* — `r_px`, and `top_px`, the model's top edge for the
+[build time](build-time.html)) per
 UnitDef row: `udefs = [main+0x1439B]`, stride `0x249`, rows `[0, UNITINFOCount)` with
 `UNITINFOCount = [main+0x1438F]`, the count the level teardown's `0x42DB90` loops to. Row 0, the
 engine's "no model", stays UNKNOWN with no radius. A unit's row is its `+0xA6`, which is both the

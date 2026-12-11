@@ -218,7 +218,11 @@ typedef struct TAGPU_PK_UTYPE {
     uint16_t r_px;           /* the model's radius in world px, the hit guard's
                                 R (tagpu_zoom.c): 0 = no model, 0xFFFF = past
                                 the guard's limit                               */
-    uint16_t pad2;
+    uint16_t top_px;         /* how far the model's top edge stands above the
+                                unit's anchor on screen, in world px at the
+                                heading a structure stands at, 0x8000 (so the
+                                greatest y/2 - z of its vertices, in the
+                                engine's own projection, 0x467A50): 0 = no model */
 } TAGPU_PK_UTYPE;
 
 /* 24 B, piece_n per unit, in the model's own order (parents first).
@@ -1203,6 +1207,10 @@ typedef struct TAGPU_PACKET {
     uint16_t ui_gates;          /* bit2 SelBoxes                                */
     uint16_t load_flags;        /* the loader's flag word (bit0 started, bit1
                                    done, bit2/3 the handshake): for the level log */
+    uint16_t allies;            /* bit p: the local player's own alliance row
+                                   (+0x108) marks player p, p in 0..9           */
+    uint16_t sim_here;          /* bit p: player p's units are simulated on this
+                                   end: a local human's or an AI's              */
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;

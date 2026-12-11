@@ -110,4 +110,9 @@ void tagpu_datakeys_init(void);
    it shows every piece (no row). Bounded by the engine's own UNITINFOCount. */
 int tagpu_datakeys_ghost_mask(unsigned type, TAGPU_PK_GHOSTMASK* out);
 
+/* GAME THREAD, a level's templates and scripts loaded. The pieces a type's Create() hides, as bits
+   over its model's walk (tagpu_model_walk, `np` nodes): tagpu_cobscan_mask's returns and its rule
+   for `bits`. Keeps nothing. */
+int tagpu_datakeys_create_mask(const char* root, const char* cob, const char* const* walk, int np, uint32_t* bits);
+
 #endif
