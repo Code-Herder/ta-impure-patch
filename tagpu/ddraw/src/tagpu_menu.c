@@ -517,6 +517,7 @@ static volatile LONG s_vkDirty;         /* the GPU row moved: the store's gpu= *
 static DWORD  s_lastPoll;
 static int    s_want;
 static int    s_fresh;                  /* the next open is the PLAYER'S open  */
+static int    s_reblit;                 /* the next open marks the screens under it (reblit_under) */
 static int    s_fileWas;                /* the trigger file, sampled on edges  */
 static int    s_pressed;                /* the sprocket is held down           */
 static int    s_drawTrigger;            /* the post-GUI observer is installed  */
@@ -1698,13 +1699,15 @@ static void slot_forget(void)
    frame when its `+0x14` is 1, clearing it, or when its rect overlaps `dirty` (DISASSEMBLED
    0x4AB0C5..0x4AB15D); DrawGameScreen calls it once a frame through `0x4AB170` (`0x46A303`) with
    the viewport as `dirty`. The panel overlaps the viewport and is blitted every frame; the side
-   panel and its build menu do not, and reach a frame only when marked -- which the engine does
-   itself when it covers a screen (`0x4AA969`). The back buffer a size change makes anew holds none
-   of them, and the mark gets them back under the panel, bottom to top, at the next compose, each
-   from its own surface's copy. NOT AFTER A RESET: that throws every copy away, and a blit out of a
-   copy lost to it empties its box (tagpu_gui_hook.c, "THE BOX GOES EMPTY FIRST") where the
-   redraw that refills it reaches the top screen alone -- so the screens under the panel are
-   dark until it closes, and the pop puts them back. Bounded at the 32 screens size_switch walks. */
+   panel and its build menu do not, and reach a frame only when marked -- as the engine marks the
+   screen a pop uncovers (GUI_Pop, `0x4A96A7`), the top one at a gadget draw (`0x4A5F5E`), and the
+   one a load with flag 0x800 covers (`0x4AA975`). The back buffer a size change makes anew holds
+   none of them, and the mark gets them back under the panel, bottom to top, at the next compose,
+   each from its own surface's copy. A RESET DEFEATS IT, which is why only the size change marks:
+   a reset throws every copy away, a blit out of a copy lost to it empties its box
+   (tagpu_gui_hook.c, "THE BOX GOES EMPTY FIRST"), and the redraw that refills it reaches the top
+   screen alone -- so after one the screens under the panel are dark until it closes, and the pop
+   puts them back. Bounded at the 32 screens size_switch walks. */
 static void reblit_under(void)
 {
     char* gm = s_gm ? *(char**)s_gm : NULL;
@@ -2735,7 +2738,6 @@ static void menu_tick(int inplay)
     static int s_firstTick;
     char* main_p = *(char**)TA_MAIN;
     DWORD now;
-    int reblit = 0;
 
     if (!main_p) return;
     if (!s_firstTick) { s_firstTick = 1; mlog("menu: first frame tick (DrawGameScreen)"); }
@@ -2768,14 +2770,15 @@ static void menu_tick(int inplay)
         s_sizeGo = 0;
         if (s_gm) slot_close(main_p);
         s_fresh = 1;                    /* the list and the rows read again at the new size */
-        reblit = 1;
+        s_reblit = 1;
         if (go < s_nsizes) size_switch(main_p, s_size[go].w, s_size[go].h);
     }
     if (s_gm && !s_want) slot_close(main_p);
     if (!s_gm && s_want) {
         slot_open(main_p, s_fresh);
         s_fresh = 0;
-        if (reblit) reblit_under();
+        /* the debt stays until an open succeeds: a load that failed has nothing to mark under */
+        if (s_reblit && s_gm) { reblit_under(); s_reblit = 0; }
     }
     else if (s_gm) {
         /* Re-assert the name every frame. The engine rebuilds the in-game stack
