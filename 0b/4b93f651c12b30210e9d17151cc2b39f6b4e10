@@ -1,2 +1,2 @@
 landing-review: model=opus effort=high range=26014c0dc..9432252f7 findings=8 acted=8 rejected=0 date=2026-12-11
-The fixes are 6707809d9 and the docs commit after; the wiki's wrecks (M1) checked by wiki_regression units, 12 of 12 captures.
+The fixes are 6707809d9 and the docs commit after; of the small ones the off-map altitude fallback is left as it is (a shadow off the map). The wiki's wrecks (M1) checked by wiki_regression units, 12 of 12 captures.
