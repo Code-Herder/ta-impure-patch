@@ -58,8 +58,8 @@ thread (`model_top`, `tagpu_packet_pub.c`).
 unit inside is seen. The plant is the structure whose cargo chain the build is on: a plant attaches
 what it builds to its pad.
 
-**Sizes** are in pixels of a 2160-line world target, scaled with it, so half at 1080p: the text 26
-to 44 with the zoom, the bar 20.7 a world unit of zoom and at least 78 (or 53 of the screen's own
+**Sizes** are in pixels of a 2160-line world target, scaled with it, so half at 1080p: the text 17
+to 29, two thirds of BAR's, with the zoom, the bar 20.7 a world unit of zoom and at least 78 (or 53 of the screen's own
 pixels), so the percentage and striped square left of it, sized from it, can be read wherever the
 time can. The text and bar fade out below 0.9 px a world unit and are gone at 0.6. The HUD scale
 does not change them: they are the world's.

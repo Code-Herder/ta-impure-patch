@@ -18,6 +18,7 @@
 #define NITEM       128     /* the readouts drawn at once                                         */
 #define CHAIN_MAX   64      /* the most cargo a plant's chain is searched for a build             */
 #define STATE_STRUCTURE (1u << 29)
+#define TEXT_SCALE  (2.0f / 3.0f)   /* the time's text against BAR's: a third smaller, the owner's choice */
 
 /* A BUILD SIMULATED HERE IS EXACT EVERY TICK. A remote ally's fraction is its own machine's: it reaches ours
    by the engine's round robin, a 255th at a time and seconds apart (engine/network.md, *The round
@@ -182,7 +183,7 @@ static void item(HUDREADOUT* q, TRACK* t, unsigned tick, int local, float x, flo
        `z` how many of them a world unit takes. The text stops shrinking at 26 of them, and it all
        fades out below 0.9 a unit, because TA is played further out than BAR. The bar stops at 78, or at
        53 of the device's, so that its percentage can be read wherever the time can. */
-    q->size = floorf(mix(26, 44, (z - 1.2f) / 3.7f) * k + 0.5f);
+    q->size = floorf(mix(26, 44, (z - 1.2f) / 3.7f) * TEXT_SCALE * k + 0.5f);
     q->w = fmaxf(fmaxf(20.7f * z, 78) * k, 53);
     q->alpha = mix(0, 1, (z - 0.6f) / 0.3f);
     q->built = 1 - t->last;
