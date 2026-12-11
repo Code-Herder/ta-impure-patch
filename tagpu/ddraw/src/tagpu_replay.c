@@ -2675,7 +2675,7 @@ static void yard_check(const Lv* L, const RecWorld* W, unsigned i, int made)
         memcpy(&jd, W->ev[j].b, 4);
         if (jd != id) continue;
         if (k == RK_EV_YARD && ev_yin(W, j)) {
-            want = W->ev[j].b[4];
+            want = rec_yard_open(W->ev[j].b[4]);
             held = 1;
         }
         break;
@@ -2710,6 +2710,166 @@ static unsigned ev_type_at(const RecWorld* W, unsigned i, unsigned slot)
     return img_type(W->unit + (size_t)slot * REC_UNIT_DWORDS);
 }
 
+/* THE SCRIPT'S YARD. A puppet's COB SET is inert (tagpu_puppet.c) and its yard is the recording's,
+   each RK_EV_YARD written at its place among the step's events (A RECORDED YARD_OPEN, above): after
+   the slice whose SET made it, since the host gives that slice in its unit tick or at its marker,
+   and the marker comes before the events the slice makes. On the recording machine the script's
+   next GET YARD_OPEN in that slice read the yard its SET had just written. ARMLAB's and CORLAB's
+   CloseYard is `set YARD_OPEN to 0; while (get YARD_OPEN) { set BUGGER_OFF to 1; sleep 1500;
+   set YARD_OPEN to 0; }`, so a puppet whose GET read the bit as it stood before the event slept
+   1500 ms the live lab never slept, and every later call of that script came late (MEASURED
+   2026-12-11, test group cob-verify: lab slot 0x5DF's Stop ran deactivatescr at GameTime 2287 on
+   the puppet, 2240 live).
+   So the playing gives the script the yard its own call wrote. At the capture point (yard_plan)
+   the step's numbered yards of live units are listed, each with the epoch of its slot -- the
+   creates and deaths of the slot before it in the step -- and the number of the SET that made it
+   (THE YARD'S NUMBER, tagpu_recfmt.h). SET's gate counts the puppet's own calls the same way
+   (tagpu_replay_yard_called): the n-th call of a slot in its epoch, when a listed yard has that
+   number and that epoch, sets the slot's view to that yard; GET YARD_OPEN answers from the view
+   while it stands (tagpu_replay_yard_view, through tagpu_puppet_yard_get and the getters in
+   tagpu_patches.c). The world's bit is not touched here: it stays the recording's, at its place.
+   THE INVARIANT is an exact pairing, not a likely one. The recording machine numbered each call
+   before its refusal 0x47D970, so a refused call is counted, makes no event, and its number names
+   no yard: the puppet's call of that number sets no view, and its script reads on what the live
+   script read after it. Both counts start at the step's capture point and again at the record of
+   the slot's create or death (the recorder's yard_step; here yard_slot_reset, beside slice_created
+   and slice_died), so the two count the same calls whenever the puppet's scripts make the calls
+   the recording machine's made -- which is what the replay's COB counts check. A view is set only
+   when the yard the call asks for is the recorded one (else `differ` is counted and noted), never
+   from a yard its create opened (yard_in_create: yard_check's), nor from the number 0 (a file
+   before format 30) or REC_YARD_CALLS_PAST.
+   THE LIFETIME of a view: from its call to the playing's write of the slot's yard at that event or
+   a later one (yard_applied, in ev_yard: the world then holds what the script read, or what a
+   later call wrote), a create or death in the slot, or the step's end (slice_finish's disarm),
+   whichever comes first. A call given at the settle, after its yard was written, keeps its view to
+   the step's end.
+   THE BOUND: a slot is the gate's arithmetic against the level's array, checked here against the
+   plan's count; a view is an index into this step's list; the plan is armed only for the
+   iteration the host's step is (capture_put), and an event is matched only against its own
+   iteration's plan. */
+#define YP_MAX 4096
+static struct {
+    int armed;
+    uint32_t stamp;                  /* this plan's: never 0, never reused (wraps by clearing at) */
+    unsigned tick, nslots;           /* the iteration it lists, and the level's count            */
+    uint32_t at[0x10000];            /* a slot's entry belongs to the plan of this stamp         */
+    unsigned char calls[0x10000];    /* the slot's SET YARD_OPEN calls in its epoch              */
+    unsigned char epoch[0x10000];    /* the slot's creates and deaths played in the step         */
+    uint16_t view[0x10000];          /* 0, or 1 + the entry whose yard the slot's script reads   */
+    struct { unsigned ev; uint16_t slot; unsigned char epoch, call, open; } e[YP_MAX];
+    unsigned ne;
+    struct { unsigned planned, paired, read, differ, over; } c;
+} s_ys;
+
+/* a slot's entry, made this plan's */
+static void ys_take(unsigned slot)
+{
+    if (s_ys.at[slot] == s_ys.stamp) return;
+    s_ys.at[slot] = s_ys.stamp;
+    s_ys.calls[slot] = s_ys.epoch[slot] = 0;
+    s_ys.view[slot] = 0;
+}
+
+/* THE PLAN of the iteration W, which is the host's step: at its capture point, while W holds
+   image T (yard_in_create reads it) */
+static void yard_plan(const Lv* L, const RecWorld* W)
+{
+    unsigned i;
+    s_ys.armed = 0;
+    if (++s_ys.stamp == 0) {
+        memset(s_ys.at, 0, sizeof s_ys.at);
+        s_ys.stamp = 1;
+    }
+    s_ys.ne = 0;
+    s_ys.tick = W->tick;
+    s_ys.nslots = L->nslots < 0x10000 ? L->nslots : 0x10000;
+    for (i = 0; i < W->nev; i++) {
+        unsigned k = W->ev[i].kind, call, slot;
+        uint32_t id;
+        if ((k != RK_EV_CREATE && k != RK_EV_DEATH && k != RK_EV_YARD) || W->ev[i].len < 8) continue;
+        memcpy(&id, W->ev[i].b, 4);
+        slot = id - 1u;
+        if (slot < 1 || slot >= s_ys.nslots) continue;
+        ys_take(slot);
+        if (k != RK_EV_YARD) {
+            s_ys.epoch[slot]++;
+            continue;
+        }
+        call = rec_yard_call(W->ev[i].b[4]);
+        if (!call || call >= REC_YARD_CALLS_PAST || yard_in_create(W, i)) continue;
+        if (s_ys.ne == YP_MAX) {
+            s_ys.c.over++;
+            continue;
+        }
+        s_ys.e[s_ys.ne].ev = i;
+        s_ys.e[s_ys.ne].slot = (uint16_t)slot;
+        s_ys.e[s_ys.ne].epoch = s_ys.epoch[slot];
+        s_ys.e[s_ys.ne].call = (unsigned char)call;
+        s_ys.e[s_ys.ne++].open = (unsigned char)rec_yard_open(W->ev[i].b[4]);
+    }
+    for (i = 0; i < W->nev; i++) {     /* the walk's epochs out: the playing's count from 0 */
+        uint32_t id;
+        unsigned k = W->ev[i].kind;
+        if ((k != RK_EV_CREATE && k != RK_EV_DEATH) || W->ev[i].len < 8) continue;
+        memcpy(&id, W->ev[i].b, 4);
+        if (id - 1u >= 1 && id - 1u < s_ys.nslots) s_ys.epoch[id - 1u] = 0;
+    }
+    s_ys.c.planned += s_ys.ne;
+    s_ys.armed = 1;
+}
+
+/* a create or a death of the step played in `slot` (slice_created's and slice_died's callers) */
+static void yard_slot_reset(unsigned slot)
+{
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    s_ys.epoch[slot]++;
+    s_ys.calls[slot] = 0;
+    s_ys.view[slot] = 0;
+}
+
+void tagpu_replay_yard_called(unsigned slot, int value)
+{
+    unsigned i, n;
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    if (s_ys.calls[slot] < REC_YARD_CALLS_PAST) s_ys.calls[slot]++;
+    if ((n = s_ys.calls[slot]) >= REC_YARD_CALLS_PAST) return;
+    for (i = 0; i < s_ys.ne; i++) {
+        if (s_ys.e[i].slot != slot || s_ys.e[i].epoch != s_ys.epoch[slot] || s_ys.e[i].call != n)
+            continue;
+        if (s_ys.e[i].open != ((unsigned)value & 1u)) {
+            s_ys.c.differ++;
+            note("replay: GameTime %u: unit %u's SET YARD_OPEN %d is its call %u, whose recorded "
+                 "yard is %s: its script reads the yard as it stands", s_ys.tick, slot, value, n,
+                 s_ys.e[i].open ? "open" : "closed");
+            return;
+        }
+        s_ys.view[slot] = (uint16_t)(i + 1);
+        s_ys.c.paired++;
+        return;
+    }
+}
+
+int tagpu_replay_yard_view(unsigned slot, int* value)
+{
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots || s_ys.at[slot] != s_ys.stamp ||
+        !s_ys.view[slot])
+        return 0;
+    *value = s_ys.e[s_ys.view[slot] - 1].open;
+    s_ys.c.read++;
+    return 1;
+}
+
+/* RK_EV_YARD `i` of iteration `tick` played in `slot`: the world now holds that yard */
+static void yard_applied(unsigned tick, unsigned slot, unsigned i)
+{
+    if (!s_ys.armed || tick != s_ys.tick || slot < 1 || slot >= s_ys.nslots ||
+        s_ys.at[slot] != s_ys.stamp || !s_ys.view[slot])
+        return;
+    if (s_ys.e[s_ys.view[slot] - 1].ev <= i) s_ys.view[slot] = 0;
+}
+
 /* RK_EV_YARD `i` of a unit live at its place: the yard there (A RECORDED YARD_OPEN), the body run
    whether or not the bit changes, as YARD_OPEN's re-claim runs either way, on a unit live in its
    slot and of the recording's type, as yard_put asks of an image's. 1 played. */
@@ -2719,6 +2879,7 @@ static int ev_yard(const Lv* L, const RecWorld* W, unsigned i)
     unsigned slot;
     memcpy(&id, W->ev[i].b, 4);
     slot = id - 1u;
+    yard_applied(W->tick, slot, i);
     if (slot < 1 || slot >= L->nslots || !host_live(L, slot) ||
         *(const unsigned short*)(unit_at(L, slot) + U_TYPEIX) != ev_ytype(W, i, slot)) {
         s_st.yrefused++;
@@ -2726,7 +2887,7 @@ static int ev_yard(const Lv* L, const RecWorld* W, unsigned i)
              L->now, (unsigned)id);
         return 0;
     }
-    return yard_set(L, slot, (unsigned char)(W->ev[i].b[4] ? 4u : 0u));
+    return yard_set(L, slot, (unsigned char)(rec_yard_open(W->ev[i].b[4]) ? 4u : 0u));
 }
 
 /* +0x110 as recorded, less the bits the engine functions own, for every unit once the placement
@@ -3185,6 +3346,7 @@ static int ev_create(const Lv* L, const unsigned char* b, unsigned len)
              "0x43DB50 stores: the host's stays", L->now, id - 1, water);
     }
     slice_created(L, id - 1);
+    yard_slot_reset(id - 1);
     return 1;
 }
 
@@ -3231,6 +3393,7 @@ static int ev_death(const Lv* L, const unsigned char* b, unsigned len, int corps
        recording machine's own (THE KILLED SCRIPT OF A REPLAYED DEATH) */
     if (tagpu_tx_replay_death(rec, b[11], slice_own(slot))) {
         slice_died(slot);
+        yard_slot_reset(slot);
         s_placed[slot] = 0;             /* the slot's next unit is another (THE CONTEST ORDER) */
         return 1;
     }
@@ -3360,9 +3523,12 @@ static struct {
                       unmade, twice, lost, late, remote; } c;
 } s_sl;
 
+/* THE SCRIPT'S YARD's plan goes with the slices': armed at the same capture point, disarmed at
+   every one of their disarms */
 static void slice_disarm(void)
 {
     s_sl.armed = 0;
+    s_ys.armed = 0;
 }
 
 /* the next playing's: disarmed, its counts zero */
@@ -3370,6 +3536,7 @@ static void slice_reset(void)
 {
     slice_disarm();
     memset(&s_sl.c, 0, sizeof s_sl.c);
+    memset(&s_ys.c, 0, sizeof s_ys.c);
 }
 
 /* a slot of the recording machine's own blocks; every slot outside a multiplayer segment */
@@ -5053,6 +5220,7 @@ static int mp_created(const Lv* L, const RecMpLifeAction* a)
     s_mp.create[(size_t)a->slot * MP_CREATE + 24] = (unsigned char)water;
     s_mp.create[(size_t)a->slot * MP_CREATE + 28] = 1;
     slice_created(L, a->slot);
+    yard_slot_reset(a->slot);
     return 1;
 }
 
@@ -6504,6 +6672,7 @@ static void capture_put(const Lv* L)
     recorded_put(L, W);
     contacts_put(L, W);
     slice_plan(L, W);                   /* THE SCRIPT SLICES: this step's markers */
+    yard_plan(L, W);                    /* THE SCRIPT'S YARD: its numbered yards */
 }
 
 static void replay_capture(void);

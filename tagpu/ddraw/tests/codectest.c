@@ -4210,10 +4210,10 @@ static int outcomes_lists(const RecCodecParams* p)
 /* THE YARD RULE (tagpu_recfmt.h) through the DLL's reader: a file whose first iteration holds
    slot 1 (unit ID 2) alive and then `nev` events, each {kind, unit ID, yard} (a feature call and
    its end are the feature tick's), and a second
-   iteration with none. 1 when the reader reads both iterations to the end block, -1 when it
-   refuses the file (*why its reason). */
-static int yard_file(const char* path, const unsigned (*ev)[3], unsigned nev, char* why,
-                     unsigned cap)
+   iteration with none, in a file of `format`. 1 when the reader reads both iterations to the end
+   block, -1 when it refuses the file (*why its reason). */
+static int yard_file(const char* path, unsigned format, const unsigned (*ev)[3], unsigned nev,
+                     char* why, unsigned cap)
 {
     RecBytes f, h, r;
     uint32_t feat[5] = { RD_GRID, RD_GRID, 1, 0, 0 }, v, t0 = 1;
@@ -4225,7 +4225,7 @@ static int yard_file(const char* path, const unsigned (*ev)[3], unsigned nev, ch
     memset(&h, 0, sizeof h);
     memset(&r, 0, sizeof r);
     rb_put(&f, REC_MAGIC, 8);
-    v = REC_FORMAT; rd_rec(&h, RT_FORMAT, &v, 4);
+    v = format;     rd_rec(&h, RT_FORMAT, &v, 4);
     v = 2;          rd_rec(&h, RT_MODE, &v, 4);
     v = t0;         rd_rec(&h, RT_START, &v, 4);
     v = 4;          rd_rec(&h, RT_SLOTS, &v, 4);
@@ -4286,29 +4286,35 @@ static int outcomes_yard_rule(void)
         { RK_EV_FEATURE, 0, 0 }, { RK_EV_YARD, 2, 1 }, { RK_EV_FEATURE_END, 0, 0 } };
     static const unsigned after_feature[][3] = {
         { RK_EV_FEATURE, 0, 0 }, { RK_EV_FEATURE_END, 0, 0 }, { RK_EV_YARD, 2, 1 } };
+    static const unsigned numbered[][3] = {       /* THE YARD'S NUMBER: calls 1 and 3, open */
+        { RK_EV_YARD, 2, 1 | 1u << 1 }, { RK_EV_YARD, 2, 1 | 3u << 1 } };
     char dir[MAX_PATH], path[MAX_PATH + 32], why[256];
     int ok = 1;
     if (!GetTempPathA(sizeof dir, dir)) return expect("yard rule: a temporary folder", 0, 1);
     snprintf(path, sizeof path, "%scodectest-yard.imprec", dir);
     why[0] = 0;
     ok &= expect("yard rule: a yard its create opens, before the create",
-                 yard_file(path, in_create, 4, why, sizeof why), 1);
+                 yard_file(path, REC_FORMAT, in_create, 4, why, sizeof why), 1);
     ok &= expect("yard rule: a live unit's yard, in and out of another's death",
-                 yard_file(path, live, 4, why, sizeof why), 1);
+                 yard_file(path, REC_FORMAT, live, 4, why, sizeof why), 1);
     ok &= expect("yard rule: refused, a yard not live with no create after it",
-                 yard_file(path, no_create, 1, why, sizeof why) == -1 &&
+                 yard_file(path, REC_FORMAT, no_create, 1, why, sizeof why) == -1 &&
                  strstr(why, "THE YARD RULE") != NULL, 1);
     ok &= expect("yard rule: refused, a yard inside its own unit's death",
-                 yard_file(path, own_death, 3, why, sizeof why), -1);
+                 yard_file(path, REC_FORMAT, own_death, 3, why, sizeof why), -1);
     ok &= expect("yard rule: refused, a dead unit's yard out of a bracket",
-                 yard_file(path, dead, 3, why, sizeof why) == -1 &&
+                 yard_file(path, REC_FORMAT, dead, 3, why, sizeof why) == -1 &&
                  strstr(why, "THE YARD RULE") != NULL, 1);
     ok &= expect("yard rule: refused, a death before the create a yard waits for",
-                 yard_file(path, held_dies, 4, why, sizeof why), -1);
+                 yard_file(path, REC_FORMAT, held_dies, 4, why, sizeof why), -1);
     ok &= expect("yard rule: a live unit's yard after the feature tick",
-                 yard_file(path, after_feature, 3, why, sizeof why), 1);
+                 yard_file(path, REC_FORMAT, after_feature, 3, why, sizeof why), 1);
     ok &= expect("yard rule: refused, a live unit's yard inside a feature call",
-                 yard_file(path, in_feature, 3, why, sizeof why), -1);
+                 yard_file(path, REC_FORMAT, in_feature, 3, why, sizeof why), -1);
+    ok &= expect("yard rule: numbered yards in a file of format 30",
+                 yard_file(path, 30, numbered, 2, why, sizeof why), 1);
+    ok &= expect("yard rule: refused, a numbered yard in a file of format 29",
+                 yard_file(path, 29, numbered, 2, why, sizeof why), -1);
     return ok;
 }
 #endif

@@ -87,6 +87,12 @@ void __cdecl tagpu_replay_step(void);
    unit is named by arithmetic against the level's unit array, never read. */
 int __cdecl tagpu_replay_slice_defer(const char* unit);
 
+/* SET YARD_OPEN(value) on the puppet in `slot`, from SET's gate before it refuses the call, and
+   GET YARD_OPEN's read on it: 1 with the value its script reads (tagpu_replay.c, THE SCRIPT'S
+   YARD). The slot is the gate's arithmetic against the level's array. Game thread. */
+void tagpu_replay_yard_called(unsigned slot, int value);
+int tagpu_replay_yard_view(unsigned slot, int* value);
+
 /* The stubs on the step's calls of the projectile tick (0x495513) and of the explosion tick
    (0x495539), each once its call has returned, on the game thread, with REC_PHASE_PROJ and
    REC_PHASE_LATE: the feature roots the recording machine made in that phase of its step are

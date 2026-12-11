@@ -15219,6 +15219,17 @@ SIM_FEATURE(cob_guard, SIM_PUPPET_RUNS, "battle resource-core-upgrade cob-getter
 typedef int (__attribute__((thiscall)) *CobNativeGet)(char*, int, int, int, int, int);
 static CobNativeGet s_cobNativeGet;
 SIM_VAR(s_cobNativeGet, SIM_INSTALL);
+
+/* GET's stock half, 0x480770's own handler, for each of its callers here (cob_get, cg_get, cv_get): on a
+   puppet, YARD_OPEN (id 18, answered at 0x480A83) reads the yard its own script's SET wrote, while
+   the recording has yet to write it (tagpu_replay.c, THE SCRIPT'S YARD); every other answer is
+   the engine's. */
+static int32_t cob_stock_get(char* cob, int key, int a, int b, int c, int d)
+{
+    int32_t v;
+    if (key == 18 && tagpu_puppet_yard_get(cob, &v)) return v;
+    return s_cobNativeGet(cob, key, a, b, c, d);
+}
 static char* cob_live_unit(char* ta, int id);
 
 typedef struct CobFile {
@@ -16098,7 +16109,7 @@ static int __attribute__((thiscall)) cob_get(char* cob, int key, int a, int b, i
     if (cv_get(cob, key, a, b, c, d, &value)) return value;
     cob_world_fill(cob, &ctx, &w);
     if (tagpu_cob_getter(&w, key, a, &value)) return value;
-    return s_cobNativeGet(cob, key, a, b, c, d);
+    return cob_stock_get(cob, key, a, b, c, d);
 }
 
 static void cob_get_sites(void)
@@ -16248,7 +16259,7 @@ typedef void (__attribute__((thiscall)) *CobDone)(void*, int32_t);
 
 static int32_t cg_get(void* c, int32_t id, int32_t a, int32_t b, int32_t cc, int32_t d)
 {
-    return s_cobNativeGet(((CobCall*)c)->cob, id, a, b, cc, d);
+    return cob_stock_get(((CobCall*)c)->cob, id, a, b, cc, d);
 }
 
 static int32_t cg_rand(void* c, int32_t n, int32_t lo)
@@ -16684,7 +16695,7 @@ static int cv_get(char* cob, int key, int a, int b, int c, int d, int32_t* value
         unsigned at = e ? (unsigned)(e - x->log) : 0, bytes = 0;
         unsigned char* before = cv_model_before(x, cob, &bytes);
         x->in_host++;
-        *value = s_cobNativeGet(cob, key, a, b, c, d);
+        *value = cob_stock_get(cob, key, a, b, c, d);
         x->in_host--;
         cv_model_after(x, e ? &x->log[at] : NULL, cob, before, bytes);
         if (e) {

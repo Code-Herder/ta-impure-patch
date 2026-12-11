@@ -8,6 +8,8 @@
 #include "tagpu_detour.h"
 #include "tagpu_log.h"
 #include "tagpu_simreg.h"
+#include "tagpu_recorder.h"
+#include "tagpu_replay.h"
 
 SIM_FEATURE(puppet_host, SIM_PUPPET_RUNS, "battle-los tenseat forest-reproduce stock-forest-reproduce");
 
@@ -76,7 +78,10 @@ const volatile unsigned char* tagpu_puppet_flag(void) { return &s_pup.on; }
      0x481340(cargo, piece, flags), `ret 0xC`, and DROP 0x4813B0(cargo), `ret 4`, through
      0x48AAC0. The recording carries each: the state byte and the yard (+0x10F bit 2) as events,
      the rest of +0x10F, +0xBA and the carry links as images (exe-reverse-engineering.md, the
-     COB-to-engine writers).
+     COB-to-engine writers). The gate also counts each SET YARD_OPEN, on every machine and
+     whether or not it refuses the call: the recorder numbers its yard events by that count and a
+     playing pairs its puppet's calls with them by it (tagpu_recfmt.h, THE YARD'S NUMBER;
+     tagpu_replay.c, THE SCRIPT'S YARD).
    - The two replies 0x47F780 and 0x47F850(unit, kind, text), `ret 0xC`, on a puppet's unit:
      a replayed state change through 0x48B090 would otherwise reply twice, its own and the
      recorded one after it.
@@ -221,18 +226,56 @@ static int __cdecl gate_death(void* E)
     return s_pup.on && puppet_unit((const char*)(size_t)E_ARG(E, 1)) && refuse(G_DEATH);
 }
 
-/* the script's unit, as the COB functions read it */
+/* the script's unit [[cob+model]+0xC], as the COB functions read it (0x480B20, 0x480770), or NULL */
+static const char* cob_unit(const char* cob)
+{
+    const char* owner;
+    if (!cob || !(owner = *(const char* const*)(cob + COB_MODEL))) return NULL;
+    return *(const char* const*)(owner + COB_UNIT);
+}
+
 static int cob_puppet(void* E)
 {
-    const char* cob = (const char*)(size_t)E_ECX(E);
-    const char* owner;
-    if (!cob || !(owner = *(const char* const*)(cob + COB_MODEL))) return 0;
-    return puppet_unit(*(const char* const*)(owner + COB_UNIT));
+    return puppet_unit(cob_unit((const char*)(size_t)E_ECX(E)));
+}
+
+/* a unit puppet_unit has passed: its slot, by arithmetic against the array */
+static unsigned unit_slot(const char* u)
+{
+    const char* first = *(const char* const*)(*(const char* const*)(size_t)TA_MAINPP + OFF_UFIRST);
+    return (unsigned)((size_t)(u - first) / UNIT_STRIDE);
+}
+
+/* SET's and GET's id of YARD_OPEN: SET's byte table at 0x480C18 sends 18 to 0x480BA8, which calls
+   0x47DAC0, and GET's dword table at 0x480AC4 sends it to 0x480A83, (+0x10F >> 2) & 1
+   [DISASSEMBLED] */
+#define COB_YARD_OPEN 18
+
+/* SET YARD_OPEN, at SET's entry: counted for the recorder on a live unit and for the playing on a
+   puppet (THE YARD'S NUMBER, THE SCRIPT'S YARD), whether the gate then refuses the call or not */
+static void yard_called(void* E)
+{
+    const char* u = cob_unit((const char*)(size_t)E_ECX(E));
+    if (puppet_unit(u)) tagpu_replay_yard_called(unit_slot(u), (int)E_ARG(E, 2));
+    else tagpu_rec_yard_called(u);
+}
+
+int tagpu_puppet_yard_get(const char* cob, int32_t* value)
+{
+    const char* u = cob_unit(cob);
+    int v;
+    if (!s_pup.on || !puppet_unit(u) || !tagpu_replay_yard_view(unit_slot(u), &v)) return 0;
+    *value = v;
+    return 1;
 }
 
 static int cob_refused(void* E) { return s_pup.on && !s_open && cob_puppet(E); }
 
-static int __cdecl gate_set(void* E) { return cob_refused(E) && refuse(G_SET); }
+static int __cdecl gate_set(void* E)
+{
+    if (E_ARG(E, 1) == COB_YARD_OPEN) yard_called(E);
+    return cob_refused(E) && refuse(G_SET);
+}
 static int __cdecl gate_attach(void* E) { return cob_refused(E) && refuse(G_ATTACH); }
 static int __cdecl gate_drop(void* E) { return cob_refused(E) && refuse(G_DROP); }
 
