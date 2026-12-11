@@ -789,8 +789,9 @@ tacli log <i> -g '^settings:'                 # what the store loaded, migrated 
   place … - the passes kept`), so the restored art stays. A tacli instance's `--vsync` is written
   over it at every launch.
 - **The in-game panel has the screen's rows too**, on `TABGRAPHICS`: `DISPMODE`, `GPUPICK`, and the
-  size in two, `SCREENSIZE` (a click picks the next, in its caption) then `SIZEGO`, which closes the
-  panel and logs `menu: screen size WxH -> WxH`. A private Xvfb offers its own size and the one in
+  size in two, `SCREENSIZE` (a click picks the next larger, in its caption; `tacli click <i> x y
+  --right` the next smaller) then `SIZEGO`, which logs `menu: screen size WxH -> WxH` and leaves
+  the panel up on the same tab. A private Xvfb offers its own size and the one in
   force, whatever modes `xrandr` adds. The game at 2560×1600 needs more than the replay suite's
   384 MiB cap: hold the lock with `--suite wiki`.
 - **At most eight devices are listed** (our cap; a stage button's art index is clamped by the

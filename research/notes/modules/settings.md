@@ -282,10 +282,12 @@ the log names the fault (`menu: NOT armed - the panel's table:`).
 **The screen's rows** (`screen_row`). *Display mode* and *Graphics card* are the front end's rows
 on the same stages and the same message (`s_vstage`, `apply_display`), in force at once; the second is
 greyed as the front end's is, with fewer than two devices to choose from. *Screen size* walks the
-list the front end's slider has (`size_list`: `0x4B5370`, `0x45E4C0`, the size in force added) and only
-changes its own caption; ***Use this size*** puts it in force, closes the panel and stores it
-([resolution](../resolution.html) §8). Two rows and not one, because each change rebuilds the screen
-under the pointer. *Restore Tab Defaults* leaves all four alone. While a change of card rebuilds the
+list the front end's slider has (`size_list`: `0x4B5370`, `0x45E4C0`, the size in force added, then
+sorted smallest first) and only changes its own caption: a left click to the next larger, a right
+click to the next smaller, each wrapping, by the button the engine records for the click (`gi+0x58`,
+2 for the right). ***Use this size*** puts it in force and stores it, and the panel goes back up at
+the new size on the tab it was on ([resolution](../resolution.html) §8). Two rows and not one,
+because each change rebuilds the screen under the pointer. *Restore Tab Defaults* leaves all four alone. While a change of card rebuilds the
 picture with the panel open, the side panel under it is dark until the panel closes.
 
 **Two sizes, centred.** 640 × 424 where the view between the bars holds it with a 16 px margin,

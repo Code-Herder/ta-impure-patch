@@ -727,9 +727,14 @@ sort's dimensions; a size asked for there waits for the next.
 tried before anything is freed, on the engine malloc's own success path (`mem_try`), because the
 engine's way ends the process (`0x49E700`, [memory](engine/memory.html)).
 
-**The panel closes on Apply.** The rebuilt picture asks the engine for one redraw, and it reaches
-the top screen alone (`repaint_service`, `tagpu_gui_hook.c`), so a panel left open took it and the
-side panel's emblem under it never came back (MEASURED 2026-12-11). A popup the new screen does
+**The panel comes down for the switch and goes back up.** Its surface and its place are the old
+screen's, so it is closed before the switch and opened again after it in the same frame, on the
+tab it was on. The new back buffer holds none of the screens under it, and the side panel and its
+build menu reach the frame only when marked: `0x4AB0B0` blits a screen whose `+0x14` is 1 or whose
+rect overlaps the viewport, and DrawGameScreen passes the viewport (`0x46A303`). So the reopen sets
+`+0x14` on every screen under the panel, the engine's own mark (`0x4AA969`), and they are composited
+under it, bottom to top, from their surfaces' copies (`reblit_under`). Without it the side panel
+was dark under the reopened panel, the emblem too (MEASURED 2026-12-11). A popup the new screen does
 not hold is closed with `0x491D70(1)`.
 
 MEASURED 2026-12-11 on the reference setup (Wine, Vulkan, a 980-unit battle, a private display):

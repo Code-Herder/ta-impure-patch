@@ -137,6 +137,7 @@ enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
 
 #define GM_CTRLS  0x04
 #define GM_ONCMD  0x08
+#define GM_REBLIT 0x14                  /* int: 1 = 0x4AB0B0 blits the screen at the next compose */
 #define GM_CTX    0x0C
 #define G_NAME    0x02
 #define G_XPOS    0x13
@@ -156,6 +157,7 @@ enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
 #define G_STATUS  0x137                 /* status_curnt                        */
 #define G_GRAYED  0x13C
 #define GI_UICHANGE 0x60                /* gi+0x60 = main+0x579                */
+#define GI_BUTTON   0x58                /* int: the click's button, 1 left, 2 right */
 #define STRIDE    0x15B
 #define GUI_RECORDS 200                 /* GUI_Load 0x4AAA68/0x4AAA95: fixed allocation */
 
@@ -373,7 +375,7 @@ static Row s_row[R_COUNT] = {
     { "DISPMODE",  "Display mode",      "Window|Fullscreen",        2,
       "Plays in a window, or fills the monitor." },
     { "SCREENSIZE", "Screen size",      "",                         0,
-      "Click through the sizes, then click Apply." },
+      "Left click for a larger size, right click for a smaller one, then click Apply." },
     { "SIZEGO",    "Use this size",     "Apply",                    0,
       "Changes the game to the size chosen above." },
     { "GPUPICK",   "Graphics card",     "Auto",                     1,
@@ -1691,6 +1693,25 @@ static void slot_forget(void)
     s_gm = 0;
 }
 
+/* THE SCREENS UNDER THE PANEL ARE COMPOSITED AGAIN, by the engine's own mark. `0x4AB0B0(screen,
+   dst, dirty)` recurses down the `+0` links first and then blits each screen's surface into the
+   frame when its `+0x14` is 1, clearing it, or when its rect overlaps `dirty` (DISASSEMBLED
+   0x4AB0C5..0x4AB15D); DrawGameScreen calls it once a frame through `0x4AB170` (`0x46A303`) with
+   the viewport as `dirty`. The panel overlaps the viewport and is blitted every frame; the side
+   panel and its build menu do not, and reach a frame only when marked -- which the engine does
+   itself when it covers a screen (`0x4AA969`). The back buffer a size change makes anew holds none
+   of them, and the mark gets them back under the panel, bottom to top, at the next compose, each
+   from its own surface's copy. NOT AFTER A RESET: that throws every copy away, and a blit out of a
+   copy lost to it empties its box (tagpu_gui_hook.c, "THE BOX GOES EMPTY FIRST") where the
+   redraw that refills it reaches the top screen alone -- so the screens under the panel are
+   dark until it closes, and the pop puts them back. Bounded at the 32 screens size_switch walks. */
+static void reblit_under(void)
+{
+    char* gm = s_gm ? *(char**)s_gm : NULL;
+    int n;
+    for (n = 0; gm && n < 32; n++, gm = *(char**)gm) *(int*)(gm + GM_REBLIT) = 1;
+}
+
 /* UpdateIngameGUI IS NOT A POP, IT IS A COLLAPSE, and closing with it takes
    the player's build menu down with us.
 
@@ -2045,7 +2066,7 @@ static int size_at(int w, int h)
 static void size_list(char* main_p)
 {
     struct { int n; EngMode* modes; int rest[6]; } list;
-    int w = *(int*)(main_p + OFF_SCRW), h = *(int*)(main_p + OFF_SCRH);
+    int w = *(int*)(main_p + OFF_SCRW), h = *(int*)(main_p + OFF_SCRH), i, j;
     memset(&list, 0, sizeof list);
     list.modes = s_size;
     s_nsizes = s_sizeSel = s_sizeGo = 0;
@@ -2058,6 +2079,13 @@ static void size_list(char* main_p)
         s_size[s_nsizes].w = w;
         s_size[s_nsizes].h = h;
         s_nsizes++;
+    }
+    /* smallest first, so a left click goes up the sizes and a right click down */
+    for (i = 1; i < s_nsizes; i++) {
+        EngMode m = s_size[i];
+        for (j = i; j > 0 && (s_size[j - 1].w > m.w || (s_size[j - 1].w == m.w && s_size[j - 1].h > m.h)); j--)
+            s_size[j] = s_size[j - 1];
+        s_size[j] = m;
     }
     s_sizeSel = size_at(w, h);
     if (s_sizeSel < 0) s_sizeSel = 0;
@@ -2280,7 +2308,13 @@ static void screen_row(int row)
         apply_display(VD_GPU);
         break;
     case R_SIZE:
-        if (s_nsizes) s_sizeSel = (s_sizeSel + 1) % s_nsizes;
+        /* the button of the click: gi+0x58, 1 left and 2 right, recorded at the press (0x4A6AE0
+           through 0x4AB690) and read by the engine's build menu through 0x4AB6B0 */
+        if (s_nsizes) {
+            const char* m = *(const char* const*)TA_MAIN;
+            int back = m && *(const int*)(m + OFF_GUIINFO + GI_BUTTON) == 2;
+            s_sizeSel = (s_sizeSel + (back ? s_nsizes - 1 : 1)) % s_nsizes;
+        }
         break;
     case R_SIZEGO:
         if (size_pending()) s_sizeGo = 1 + s_sizeSel;
@@ -2701,6 +2735,7 @@ static void menu_tick(int inplay)
     static int s_firstTick;
     char* main_p = *(char**)TA_MAIN;
     DWORD now;
+    int reblit = 0;
 
     if (!main_p) return;
     if (!s_firstTick) { s_firstTick = 1; mlog("menu: first frame tick (DrawGameScreen)"); }
@@ -2727,17 +2762,21 @@ static void menu_tick(int inplay)
         }
     }
     if (s_sizeGo && inplay) {
-        /* Apply closes the panel: its surface and its place are the old screen's, and the redraw
-           the rebuilt picture asks of the engine reaches the top screen alone (repaint_service,
-           tagpu_gui_hook.c), so the game's own has to be it. */
+        /* The panel comes down for the switch, its surface and its place being the old screen's,
+           and goes back up at the new size, on the tab it was on, below. */
         int go = s_sizeGo - 1;
         s_sizeGo = 0;
-        s_want = 0;
         if (s_gm) slot_close(main_p);
+        s_fresh = 1;                    /* the list and the rows read again at the new size */
+        reblit = 1;
         if (go < s_nsizes) size_switch(main_p, s_size[go].w, s_size[go].h);
     }
     if (s_gm && !s_want) slot_close(main_p);
-    if (!s_gm && s_want) { slot_open(main_p, s_fresh); s_fresh = 0; }
+    if (!s_gm && s_want) {
+        slot_open(main_p, s_fresh);
+        s_fresh = 0;
+        if (reblit) reblit_under();
+    }
     else if (s_gm) {
         /* Re-assert the name every frame. The engine rebuilds the in-game stack
            on its own account, and the buffer is the only thing that keeps a
