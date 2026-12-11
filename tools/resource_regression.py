@@ -349,6 +349,7 @@ class Check:
 
     def menu(self, **settings):
         self.call("arm", "menu.open")
+        self.call("ui", "click", "TABCONTROLS")     # the tab of every row a caller sets
         for name, value in settings.items():
             self.call("ui", "set", name, value)
         self.call("arm", "menu.open=off")
