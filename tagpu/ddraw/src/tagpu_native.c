@@ -2395,11 +2395,10 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
             continue;
         }
         /* A UNIT IN ITS CARRIER'S HOLD (tagpu_pk_held) has no picture: no
-           model, no shadow, no icon (tagpu_icon_frame) and no selection rect.
-           The engine does box a selected one, inside its carrier -- neither
-           call of 0x46A530 tests a carrier (0x4699EB, 0x469B8A) -- and we
-           leave that box out on purpose: it would frame nothing. Its radar dot
-           above stays, as the minimap's does. */
+           model, no shadow, no icon (tagpu_icon_frame) and no selection rect,
+           which would frame nothing: the engine deselects what is loaded
+           (0x48C9B0), but for an air pad's. Its radar dot above stays, as the
+           minimap's does. */
         if (tagpu_pk_held(pu)) continue;
         /* THE ICON, and the model it may hide: cargo of a hidden unit is
            neither; a unit past the rule's distance gets its class icon; one

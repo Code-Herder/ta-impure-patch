@@ -248,8 +248,9 @@ contact tinted.
 ([units](../engine/units.html), *attach and detach*). The gather leaves it out — no model, no
 shadow, no selection rect —, `tagpu_icon_frame` gives it no icon, and the pick (`icon_hides`,
 `tagpu_zoom.c`) answers as for a unit that is none. Its health bar and its radar dot stay, as the
-engine's do. The engine also boxes a selected one inside its carrier; the pass leaves that box
-out, by the owner's decision. A unit attached to a *piece* — on a factory's pad, or hung under a
+engine's do. It is not selected either: the engine deselects what is loaded and no way of
+selecting takes it ([units](../engine/units.html), *attach and detach*), an air pad's cargo
+apart, and a held unit's rect is left out there too, by the owner's decision. A unit attached to a *piece* — on a factory's pad, or hung under a
 stock Atlas — is drawn (§2.87).
 
 `tools/transport_regression.py <instance>` is the test, on `scenarios/transport-escalation.json`:
