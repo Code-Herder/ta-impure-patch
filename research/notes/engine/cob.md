@@ -683,8 +683,7 @@ create (`0x4860B2` in the local create `0x485F50`, `0x4862CA` in `0x4861D0`, `0x
 read), and so whether a builder already in range reaches state 1 in the tick of state 0; the move
 object's word `+0x24`; whether ARMCK's and
 ARMPW's FBIs set `moverate1` (their fixtures show StartMoving and StopMoving and no MoveRate,
-consistent with scripts that have none [INFERRED]); whether an `Activate` started by a `SET`
-runs in the same `DoScriptsNow` pass (the runner's walk `0x4B0DA0` not read for new records); the
+consistent with scripts that have none [INFERRED]); the
 other writers of `unit+0xBA` bit 2.
 
 ## The COB engine — mapped by us (tacob landing 2, 2026-09-07)
@@ -1334,10 +1333,16 @@ INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads on
 script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
 BITS*). A change of `+0x10E` bit 0 makes the setter start Activate or Deactivate through
 `0x4B0940` with run-now clear (`push 0` at `0x48B0FD`, the call at `0x48B106`; the opposite's
-call at `0x48B12B`), so no script runs inside a SET; DoScriptsNow `0x4B0D60` gives records 0 to 7
-their turn in order (`0x4B0D73..0x4B0D82`, then the stepper `0x4B1C00`), so a start in a later
-record than the setting thread's runs in the same pass [DISASSEMBLED; that the runner `0x4B0DA0`
-runs a record started earlier in the pass is INFERRED].
+call at `0x48B12B`), so no script runs inside a SET. The start takes the first record whose
+status is 0, from record 0 (`0x4B08C0`, its walk `0x4B08D2..0x4B08E6`), and sets it running
+(`0x01000000` at `0x4B08F9`); DoScriptsNow `0x4B0D60` gives records 0 to 7 their turn in order
+(`0x4B0D73..0x4B0D82`, then the stepper `0x4B1C00`), and the runner `0x4B0DA0` reads a record's
+status at its turn (`0x4B0DB9..0x4B0E49`). So a start in a later record than the setting thread's
+runs in the same pass, and one in an earlier record runs first in the next [DISASSEMBLED; MEASURED
+2026-12-11, test group `setter-starts`: a reader the setting thread starts after its SET, which
+takes the next record and reads one slice later, found the started script's write every time,
+26 of 26 live]. A puppet makes the recorded change at that SET (`tagpu_replay.c`, *THE SETTER'S
+STARTS*), so its started script takes the same record.
 
 **`set HEALTH to 50` is a measured no-op on retail TA**, and so is every other write to ids
 2, 3, 4 and 7..17. The editor lints it (`set-ignored`) rather than modelling a write that the

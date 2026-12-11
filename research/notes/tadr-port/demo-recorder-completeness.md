@@ -1413,10 +1413,29 @@ GETs from them; `main` without the change fails both groups, every witness live 
 witness called between the SET and the clear would not test this: a call-script waits a slice for
 its child, the bit then stays set across a step, and a puppet whose passes run out of phase with
 the recording's reads the recorded 1 (on v0.7.2's DLL 70 of 74 such witnesses were called on the
-puppet). **Not covered:** a script the setter starts, Activate or Deactivate on a change of bit 0,
-runs on a puppet only when the playing applies the state event, after the slice, where the
-recording machine may have run it in that slice [INFERRED]; a later thread reading a bit that
-script set there reads the view instead.
+puppet).
+
+**The setter's starts.** A change of ACTIVATION makes the setter start Activate or Deactivate in
+the first free record of the unit's COB, which runs in the setting slice when its record comes
+later and first in the next when it comes earlier ([cob](../engine/cob.md)). A puppet that made
+the change at the state event's place, after the slice, gave that record to whatever its script
+started next, and the started script ran a pass late or after it. Eight stock structures start
+Deactivate and Activate so from HitByWeapon. From format 31 a state change a COB SET makes
+carries its call's number (*THE STATE'S NUMBER*, `tagpu_recfmt.h`), counted as the yard's, and
+the playing makes the recorded change at the puppet's SET of that number, through the setter's
+own call with the SET's mask and value, then skips the event at its place (`tagpu_replay.c`,
+*THE SETTER'S STARTS*). It does so only when the setter would make exactly the recorded byte from
+the puppet's, a change, which holds only when every earlier change of the slot is in the byte;
+otherwise, and when another change of the slot was made in between, the event keeps its place,
+counted. The test groups `setter-starts` and `stock-setter-starts` play two COBSTART
+(`research/notes/evidence/cobtrace/setter-starts.bos`, installed by
+`tools/cob_start_fixture.py`): its Create sets ACTIVATION to 1, then 0, and after each SET starts a
+reader, which takes the next record and one slice later calls a witness when the started script
+has run; the COB children are compared exactly. MEASURED 2026-12-11: `main` 717aaca37 fails both,
+every witness live 26 (stock build 20), puppet 0. A first probe that read from its own thread one
+slice later passed on `main` in the window the harness compares: whether the started script
+lands after the probe depends on the records free, which changed in the game. A recording before
+format 31, a multiplayer segment, which plays no state event, and a late iteration keep the lag.
 
 Answered while planning S2 (2026-09-30): **`0x48B090` plays unit replies, never a network sound.**
 A change of `+0x10E` bit 0 queues reply kind 3 or 4 and of bit 2 kind 14 or 15 through `0x47F780`
@@ -1565,9 +1584,9 @@ Not closed by the marker:
 - **A unit dying before its turn** in the same tick, only through an earlier turn's immediate
   kill [INFERRED: a reclaim of a live unit]: live it gets no slice, a puppet gives it one in the
   host's tick.
-- **A start made inside a slice** by a COB SET a puppet replays as an event (`RK_EV_STATE` →
-  Activate): live the new thread may run in the same slice when its record comes later
-  [INFERRED: the runner's record order]; on a puppet it runs at the next slice.
+- **A start made inside a slice** by the setter a COB SET calls (Activate, Deactivate): made at
+  the puppet's own SET from format 31 (*The setter's starts*, above); from a recording before it,
+  a multiplayer segment or a late iteration, at the next slice.
 - **Multiplayer**: markers cover the recording machine's own units (M1); starts the ledger orders
   keep their lag, and another owner's units are unchanged
   ([multiplayer slice](demo-recorder-multiplayer-slice.md)).
