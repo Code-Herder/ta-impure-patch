@@ -159,15 +159,14 @@ int tagpu_huddraw_build_list(const HUDART* art, const HUDOPLIST* ops, int layer,
                              int* nmain, int* nminst, HUDLAYREG* g, int* ng, HUDSHELF* shelf,
                              int* dropped, int* unfit, int* watched);
 
-/* A BUILD READOUT (tagpu_buildtime.h): a bar of how much is built and the time left under it, as
-   Beyond All Reason draws them. Lengths are device pixels on the attachment. */
+/* A BUILD READOUT (tagpu_buildtime.h): a bar of how much is built, its percentage left of it and
+   the time left under it, as Beyond All Reason draws them. Lengths are device pixels on the attachment. */
 typedef struct {
     float    x, y;              /* the middle of the text                                     */
     float    size;              /* the text's em                                              */
     float    w;                 /* the bar's width, which the rest of the bar follows         */
     float    built;             /* 0 .. 1                                                     */
     float    alpha;
-    int      label;             /* the percentage and its striped square, left of the bar     */
     char     text[2][12];       /* the line's two runs, ASCII; both empty: no text            */
     uint32_t rgb[2];            /* each run's colour, 0xRRGGBB                                */
 } HUDREADOUT;

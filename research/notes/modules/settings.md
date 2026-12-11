@@ -268,7 +268,7 @@ the title, four tabs, the shown tab's rows in two columns under section headings
 | tab | left column | right column |
 |---|---|---|
 | **Graphics** | *Picture*: Renderer, Undithered assets, Dynamic lighting, Shadows, Shadow quality, Supersampling | *Display*: Vsync, FPS counter, Map edge |
-| **Controls** | *Orders*: Formation move, Smart select | *Building*: Resource snapping, Quick mex/geo |
+| **Controls** | *Orders*: Formation move, Smart select | *Building*: Resource snapping, Quick mex/geo, Build time left |
 | **Map** | *Mega map*: Mega map wheel, Mega map zoom in, Radar dots | *Drawing*: Board marks, Draw key |
 | **Ranges** | *Rings*: Range rings, Attack rings, Cursor range; *Sensors*: Sensor ranges, Sensor preview | *Defenses*: Ground, Air, Nuke, Cannon, LRPC defense |
 
@@ -315,7 +315,7 @@ the headings, and the help and profile lines use `hatt14`, `hatt12` and `smlfont
 keeps the lever's value, the Draw key goes back to its key, and a mod's play option goes back to the
 mod's default by removing the player's choice. ***Done*** closes the panel, as the cog does.
 
-*Formation move*, *Smart select*, *Mega map zoom
+*Build time left*, *Formation move*, *Smart select*, *Mega map zoom
 in*, *Radar dots*, *Board marks*, *Draw key* and the ten range-ring rows are this panel's alone: the front-end screen's two
 columns are full (`vis_shown`), so a player sets them in game or in `impure.cfg`. *Radar dots* (Zoomed out \|
 Always) is `radardots=` (`TS_RADARDOTS`, `zoomed` or `always`, default `always`): a radar

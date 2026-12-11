@@ -1231,7 +1231,7 @@ int tagpu_huddraw_readouts(const HUDART* art, const HUDREADOUT* r, int n, int w,
             rrect(&c, x + in, y + in, iw * r->built, ih, 0.1f * H, 0xFFDE2A, a);
             stripes(&c, x + in, y + in, iw * r->built, ih, 0.84f * H, 0xB59800, a);
         }
-        if (r->label) {
+        {                                               /* the percentage */
             const float side = 0.68f * H, sx = x - 0.22f * H - side, s = 1.2f * H, base = cy + 0.36f * s;
             char num[8];
             float px, nx;

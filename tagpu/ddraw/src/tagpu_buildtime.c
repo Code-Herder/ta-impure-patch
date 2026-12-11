@@ -178,13 +178,13 @@ static void item(HUDREADOUT* q, TRACK* t, unsigned tick, int local, float x, flo
     int decay, sec;
     memset(q, 0, sizeof *q);
     /* THE SIZES ARE BAR'S, measured in screenshots at 3840 x 2160; `k` is one of their pixels and
-       `z` how many of them a world unit takes. The text stops shrinking at 26 of them and fades
-       out below 1.2 a unit, because TA is played further out than BAR. */
+       `z` how many of them a world unit takes. The text stops shrinking at 26 of them, and it all
+       fades out below 0.9 a unit, because TA is played further out than BAR. The bar stops at 78, or at
+       53 of the device's, so that its percentage can be read wherever the time can. */
     q->size = floorf(mix(26, 44, (z - 1.2f) / 3.7f) * k + 0.5f);
-    q->w = fmaxf(20.7f * z, 46) * k;
-    q->alpha = mix(0, 1, (z - 0.6f) / 0.6f);
+    q->w = fmaxf(fmaxf(20.7f * z, 78) * k, 53);
+    q->alpha = mix(0, 1, (z - 0.6f) / 0.3f);
     q->built = 1 - t->last;
-    q->label = z >= 2.8f;
     q->x = floorf(x + 0.5f);
     q->y = floorf(top - 8 * k - 0.45f * q->size + 0.5f);
     s = estimate(t, tick, local, &decay);
