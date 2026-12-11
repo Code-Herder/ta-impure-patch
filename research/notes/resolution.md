@@ -704,7 +704,7 @@ does that entry's work for a loaded level, on the game thread at the top of a fr
 
 | step | stock's own site |
 |---|---|
-| the logical screen `main+0x37E1F/23`, and the desired pair `0x37F1B/1F` | `0x4981A2..0x4981BE` |
+| the logical screen `main+0x37E1F/23`, and the desired pair `0x37F1B/1F` | `0x4981A7..0x4981BE` |
 | the viewport rect and the view's size, then the HUD scale's share (`tagpu_hud_rect`) | `0x4981C9..0x498237` |
 | the view in cells; the three SORT buffers; the fog grid, its dirty bit `main+0x14281` bit 3 cleared so the next draw refills it | `0x483BB8..0x483CA6`, `0x483D27..0x483D7A` |
 | the eye `main+0x1431F/23` **and the scroll target `0x14327/2B`**, by half the change in the view, so the same ground stays in the middle. The stepper `0x41CA10` eases the eye to the target, so the eye moved alone comes back | — |

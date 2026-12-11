@@ -2073,7 +2073,7 @@ static int size_pending(void)
    entry, 0x497F40 and the LoadMap it starts. This is that entry's own work for a level already
    loaded, in its order, on its thread, at the top of a frame's draw with nothing drawn yet:
 
-     the desired and the logical screen      0x4981A2..0x4981BE
+     the desired and the logical screen      0x4981A7..0x4981BE
      the viewport rect and the view's size   0x4981C9..0x498237, then the HUD's share of it
      the view in cells, the draw's sort and the fog grid, all sized by the view:
                                              LoadMap 0x483BB8..0x483CA6, 0x483D27..0x483D7A
