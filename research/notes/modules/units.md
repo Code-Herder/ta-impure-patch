@@ -440,12 +440,6 @@ with the composite still running on both renderers and has not been run since. A
 at attach, and a Vulkan lane that cannot draw ends the session rather than handing it to GDI
 ([vulkan-backend](vulkan-backend.html)). Under `tagpu_gdi.on` the engine draws every unit, as stock.
 
-**A 3D wreck is drawn as the engine's scratch unit has it**
-([render](../engine/render.html), *The 3D wreck draw*): a structure with model index 0 and the sonar bit. The packet
-takes its turn from the wreck record (`rec+0x20`), because only the engine's own draw copies it into
-the Object3do; it is lit, it casts the slant shadow at the ground's height under it unless it stands
-below the sea, and what of it is under water is tinted.
-
 MEASURED 2026-11-21, a scratch build whose gate followed a lever file each frame, 1280×1024 on a
 private display with the RTX 4070, `--defaults`, the game paused: `crowd-static`, `nanoframe-ladder`
 and `one-wreck`, each at the scenario's zoom and two notches out, captured twice with the engine's
@@ -463,6 +457,13 @@ same two 20-s windows a zoom as *The nanoframe wire* above:
 
 What is left of `sweep` is DrawUnit's repose and the sort: the engine transforms every posed piece
 of every unit in view into the pose cache, which the simulation's SweetSpot and EXPLODE read.
+
+**A 3D wreck is drawn as the engine's scratch unit has it**
+([render](../engine/render.html), *The 3D wreck draw*): a structure with model index 0 and the sonar bit. The packet
+takes its turn from the wreck record (`rec+0x20`), because only the engine's own draw copies it into
+the Object3do; it is lit, it casts the slant shadow at the ground's height under it unless it stands
+below the sea, and what of it is under water is tinted. Its team faces take logo frame 0, where the engine's scratch
+(owner 0) takes player 0's colour; they differ when player 0 plays another colour.
 
 ### Vertex streams: bounded on the way up, and held only until sent (`tagpu_vk_unit.c`, `tagpu_posebake.c`, `tagpu_vk_stage.c`)
 

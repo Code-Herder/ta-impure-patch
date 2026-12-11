@@ -126,7 +126,7 @@ typedef struct { int16_t cx, cz, fx, fz; } WSCENEWRECK;
 typedef struct {
     uint8_t  type;                      /* the view's type index; a wreck's, its index in the
                                            caller's WSCENEWRECK list                               */
-    uint8_t  wreck;                     /* a 3D feature: owner 0, unturned, unlit, no shadow       */
+    uint8_t  wreck;                     /* a 3D feature: owner 0, unturned, drawn as a structure   */
     uint8_t  owner;                     /* its team colour: the frame of a team face, 0..7         */
     uint8_t  ghost;                     /* a build ghost: alpha 0.40, depth writes off, no shadow  */
     uint8_t  shadow;                    /* WSCENE_SH_*                                             */

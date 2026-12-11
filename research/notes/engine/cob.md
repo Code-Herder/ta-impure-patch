@@ -430,8 +430,12 @@ ARMLAB ordered `teleport` three times moved the four ARMPW 16 wu either side of 
 order's position minus its own in the next step, and the counts named the flare live 8, puppet 0
 over [301, 751) (`sink 0x471FD0 from 0x406BA4`).
 
-`0x4B0BC0` reads the object at once (`mov eax,[ecx+8]`, `0x4B0BC1`), so a unit with no script
-(`+0x9A` NULL, `0x485DFF`) never reaches either call in a running game. It finds the script by
+`0x4B0BC0` reads the object at once (`mov eax,[ecx+8]`, `0x4B0BC1`), so a unit whose type has
+no script (def `+0x18E` zero, tested at `0x485D6A`; `+0x9A` NULL, `0x485DFF`) faults there. Its own
+create reaches it, through the weapons' init `0x49E070` (`0x4860AC`), so making one ends the game
+[INFERRED from the disassembly and from Escalation's `XARMMLS`, the one such type of a check's
+sheet that crashed there and did not without it, MEASURED 2026-12-11]. No build menu leads to one
+in stock or in Escalation. It finds the script by
 name (`0x4B0BDE..0x4B0C11`; a missing one gives -1) and calls the query `0x4B0C40` (`0x4B0C2F`),
 which allocates a thread (`0x4B0C48`, the count key `0x4B08C0` from `0x4B0C4D`), reads each
 non-NULL argument pointer in (`0x4B0C5C..0x4B0CCA`), runs that thread alone at `dt` 0

@@ -259,8 +259,8 @@ int tagpu_wikiscene_models(const WIKISTAGEVIEW* v, const WSCENETYPE* types, int 
     /* THE GROUND'S 3D FEATURES still standing. The engine's map spawn (SpawnFeatureOnMap 0x423C50,
        given no position or turn) puts the wreck record at the footprint's centre,
        ((2 col + fx) << 19, (2 row + fz) << 19) at 0x423E3D..0x423E68, its turn zero at
-       0x423E95..0x423EB7, and tagpu_native.c's husk gather draws it owner 0, unlit, with no shadow
-       of its own, in the features' depth band 3 + 4 row (DISASSEMBLED). */
+       0x423E95..0x423EB7, and tagpu_native.c's husk gather draws it owner 0 and as a structure, lit
+       and with the slant shadow, in the features' depth band 3 + 4 row (DISASSEMBLED). */
     for (i = 0; wrecks && i < nwreck && i < WIKISCENE_WRECKS; i++) {
         const WSCENEWRECK* w = &wrecks[i];
         WSCENEMODEL* m = &out[n];
@@ -278,7 +278,7 @@ int tagpu_wikiscene_models(const WIKISTAGEVIEW* v, const WSCENETYPE* types, int 
         m->cs = 1.0f;
         m->enc = row_key(m->z, v->h) + 2.0f;
         m->alpha = 1.0f;
-        m->shadow = WSCENE_SH_NONE;
+        m->shadow = WSCENE_SH_SLANT;
         n++;
     }
     *nunit = n;

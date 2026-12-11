@@ -637,7 +637,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     TAGPU_PDUNIT q;
     float rot[12];
     int i, k, npose;
-    /* a wreck's run has no unit: no script pose, nothing hidden, never lit (its record says so) */
+    /* a wreck's run has no unit: no script pose, nothing hidden */
     if ((!u && !m->wreck) || r->np <= 0) return 0;
     for (i = 0; i < r->np; i++) {
         memset(&s_pc[i], 0, sizeof s_pc[i]);
@@ -714,8 +714,9 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     else if ((s_gfx & 4u) && (((s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) ||
                               m->shadow == WSCENE_SH_DIG)) q.shKind = TAGPU_PDSH_SIL;
     /* the engine's lit rasteriser for a structure under Shading, and for a ghost -- a preview of
-       one -- under the same option (ghost_one); a wreck on the neutral row, tagpu_native.c's husk */
-    q.lit = !m->wreck && (s_gfx & 0x20u) && (m->ghost || !u->mobile);
+       one -- under the same option (ghost_one); and for a wreck, which the engine draws as a
+       structure (tagpu_native.c, the husk gather) */
+    q.lit = (s_gfx & 0x20u) && (m->wreck || m->ghost || !u->mobile);
     tagpu_posedraw_unit(&q);
     return 1;
 }

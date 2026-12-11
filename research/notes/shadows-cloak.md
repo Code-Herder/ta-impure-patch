@@ -502,8 +502,7 @@ failed to coincide.
    11-2 and then — `gpu-status.md` §2.83 has the whole measurement and the gap's history.
 
    The `0x20000000`-path shadow (structures: the cached slant projection at
-   `Object3do+0x14`, built from the posed prims) and the `FShadow` feature
-   shadow of a 3D wreck survive the wipe and keep drawing — the native pass
+   `Object3do+0x14`, built from the posed prims), a 3D wreck's included, survive the wipe and keep drawing — the native pass
    drew **no** shadow for those, and honours `noshadow`/`canhover`/`floater`
    (`UnitDefStruct+0x241`) exactly as the engine does (an ARM Skimmer had been
    getting a shadow from us). Rule in `tagpu_native.c` at the time: `shadow =

@@ -28,7 +28,7 @@
        SLANT projection, which the engine no longer blits on a Vulkan launch
        (tagpu_owndraw.c) and emit_slant draws from the live posed prims by the engine's
        own raster rules -- every face, flat, no waterline erase. A 3DO
-       wreck keeps the engine's FShadow feature shadow. FBI
+       wreck casts the slant too, as the engine draws one as a structure. FBI
        noshadow/canhover/floater gates mirror the engine;
      - cloak (unit+0x10E bit2): true translucency (alpha 0.5); cloaked
        enemies are skipped entirely (engine parity);
@@ -2684,13 +2684,14 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                 n2->owner = 0; n2->team = 0; n2->cloaked = 0; n2->air = 0; n2->feat = 1; n2->sel = 0;
                 n2->mdBias = 0.0f;
                 /* THE ENGINE DRAWS A HUSK AS A STRUCTURE, through a scratch
-                   unit it sets up once (0x421FD3, 0x421FE2, 0x421FF2,
-                   DISASSEMBLED): the structure bit, so the lit rasteriser and
+                   unit each level load sets up (0x421FD3, 0x421FE2,
+                   0x421FF2, DISASSEMBLED): the structure bit, so the lit rasteriser and
                    the cached slant shadow; model id 0, so no shadow below the
                    sea; a depth plane, so the waterline below; and the sonar
                    bit, so what is under water is tinted, never erased. Its
-                   def flags are UnitInfo[0]'s, taken here as none: MEASURED
-                   0x800000 on stock, neither noshadow nor digger. */
+                   def flags are UnitInfo[0]'s, neither noshadow nor digger: the
+                   load zeroes that row and sets 0x800000 alone
+                   (0x42AAB3, 0x42AB02), and real types start at row 1. */
                 n2->slant = 1;
                 n2->shadow = rz >= (int)pk->sea_level;
                 n2->digSil = 0;

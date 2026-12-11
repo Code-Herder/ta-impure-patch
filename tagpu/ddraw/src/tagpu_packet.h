@@ -246,7 +246,8 @@ typedef struct TAGPU_PK_WRECK {
     int32_t  pos[3];         /* record+0x08 / +0x0C / +0x10, 16.16              */
     uint32_t o3_key;         /* record+0x04, KEY                                */
     uint32_t piece_off;
-    uint16_t bturn[3];
+    uint16_t bturn[3];       /* record+0x20 {bank, heading, pitch}; the
+                                Object3do's copy is stale (tagpu_featown.c)    */
     uint16_t rec;            /* the record index (stride 0x30)                  */
     uint16_t def;            /* the FeatureDef row of the anchor that named it  */
     uint16_t nparts, piece_n;
