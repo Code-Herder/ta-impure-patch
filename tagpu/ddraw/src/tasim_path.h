@@ -83,6 +83,16 @@ typedef struct TS_PFPATCH {
     const uint8_t* code;
 } TS_PFPATCH;
 
+/* Rectangles of the class's map the reader takes at most `code` in, whatever the map or the patch says: 0 closed,
+   1 open at the bad entry's cost. Each is in the map's own terms, the footprint's first cell, both ends inclusive:
+   a footprint whose first cell lies inside overlaps the rectangle the zone was made from. Impure's build scatter
+   closes a site to its owner's other units with them (tagpu_scatter.h, THE KEEP-OUT ZONE). */
+#define TS_PF_ZONES 32
+typedef struct TS_PFZONES {
+    int32_t n;                  /* 0..TS_PF_ZONES                                                                */
+    struct { int16_t x0, z0, x1, z1; uint8_t code, pad[3]; } r[TS_PF_ZONES];
+} TS_PFZONES;
+
 typedef struct TS_PFWORLD {
     TS_CLASSMAPS*   cm;         /* the class maps; cm->units is the slots' view (cell, footprint, mover, claim)  */
     TS_PFSLOT*      slot;       /* cm->units->n slots, indexed alike                                            */
@@ -95,6 +105,7 @@ typedef struct TS_PFWORLD {
     uint16_t        per_seat;   /* main+0x1434F = S, copied at 0x4854D5 from main+0x37EE6                       */
     uint32_t        now;        /* GameTime main+0x38A47                                                       */
     const TS_PFPATCH* patch;    /* NULL for none                                                                */
+    const TS_PFZONES* zones;    /* NULL for none                                                                */
     uint8_t         frozen;     /* the class maps are read as they stand: a search's start runs no watermark
                                    0x440AF0 and its end no cleanup 0x440BE0                                     */
 } TS_PFWORLD;
@@ -226,6 +237,7 @@ typedef struct TS_PFQUERY {
     int32_t           w, h;
     int16_t           fx, fz;   /* the class's footprint                                                        */
     const TS_PFPATCH* patch;    /* NULL for none                                                                */
+    const TS_PFZONES* zones;    /* NULL for none                                                                */
     const uint16_t*   mapped;   /* the explored map, NULL for everything explored                               */
     uint8_t           seat;     /* the player whose explored bit the reader takes                               */
     int32_t           wgt;      /* the heuristic's weight, 16.16                                                */

@@ -30,4 +30,17 @@ int  tagpu_scatter_cursor_moves(void);
 int  tagpu_scatter_covers(unsigned owner, int now, int x, int z, int fx, int fz);
 void tagpu_scatter_mark(unsigned owner, int now, int x0, int z0, int w, int h, unsigned char* t);
 
+/* THE KEEP-OUT ZONE: a site and ZONE_RIM cells round it, closed to its owner's other units while the site's
+   builder is refused there and build scatter has moved one of the owner's units off it, until the builder's head
+   is no longer that build or the frame has stamped the site. Two gates keep it: the path search reads it through
+   tagpu_scatter_zones, and the relink's step test refuses a step into it. A unit standing in it is free to leave;
+   the site's builder and a unit whose head names the builder (a guard of it) may cross it, at a cost in the
+   search. Neither touches another player's units.
+   _zones: the open zones of `unit`'s owner that it does not stand in, as rectangles of its class's map for a
+   footprint fx x fz (tasim_path.h), at most TS_PF_ZONES; their count. Run where the scheduler builds a search's
+   query: on the GAME thread, or on a helper while the game thread waits inside the scheduler, when nothing writes
+   this file's rows. */
+struct TS_PFZONES;
+int tagpu_scatter_zones(const char* unit, int fx, int fz, struct TS_PFZONES* out);
+
 #endif

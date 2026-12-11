@@ -109,6 +109,7 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 #include "tagpu_scatter.h"
 #include "tagpu_scattergeo.h"
 #include "tagpu_worldq.h"
+#include "tasim_path.h"
 #include "worldq.h"
 
 #define VA_BLOCKED       0x00403CD0u   /* MobileBuild state 1: `mov eax,[esi+0x3e]; test eax,eax; jne 0x403D03` */
@@ -150,6 +151,12 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 #define HOLD_MAX         20            /* refusals of one site that do not count: THE HOLD's bound             */
 #define OF_FAILED        0x800000u     /* a node's +0x42: the order run started it over after a result 9       */
 #define VA_SCRATCH_ALT   0x0051E684u   /* the site test's two scratch dwords (engine/recorder.md)              */
+#define VA_PLACE_TEST    0x0047DB70u   /* the placement test, stdcall (def, unit number, cell x | z << 16,
+                                          layer), ret 0x10; 0 refuses                                          */
+#define VA_STEP_CALL     0x0043D912u   /* the relink 0x43D6D0's call of it for a unit's next cell              */
+#define U_ORDERS         0x5C          /* the unit's order list, its head                                       */
+#define N_TARGET         0x16          /* the node's target unit                                                */
+#define ZONE_RIM         1             /* cells THE KEEP-OUT ZONE reaches past the site on every side          */
 #define VA_SCRATCH_SUM   0x0051E688u
 
 /* ---- the rows (SIM_STATE) ---- */
@@ -159,8 +166,9 @@ typedef struct ScSite {
     uint32_t birth;
     uint8_t  used, owner, fx, fz;
     int16_t  x0, z0;                  /* the site's first cell                                                 */
-    uint8_t  hold, told, held, pad;   /* hold: the next refusal does not count; told: its outcome is logged;
-                                         held: the refusals not counted so far, at most HOLD_MAX               */
+    uint8_t  hold, told, held, zone;  /* hold: the next refusal does not count; told: its outcome is logged;
+                                         held: the refusals not counted so far, at most HOLD_MAX; zone: THE
+                                         KEEP-OUT ZONE is open                                                 */
     int32_t  seen;                    /* GameTime of its last refusal                                          */
 } ScSite;
 /* the cells and the step are numbers whose dwords can take any value, an address's included, so the address scan
@@ -204,7 +212,7 @@ static unsigned char* s_vstub;
 SIM_CODE(s_vstub);
 static unsigned char* s_ostub;
 SIM_CODE(s_ostub);
-static struct { uint8_t installed, site; } s_install;
+static struct { uint8_t installed, site, zone; } s_install;
 SIM_VAR(s_install, SIM_INSTALL);
 
 /* the build cursor's last answer was a site whose units will be moved: the frame packet's yellow square. The
@@ -420,7 +428,7 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
     if (!(s = site_get(bslot, birth, v.now))) return;
     memcpy(&n, node + N_RETRY, 4);
     if (s->type != type || s->x0 != x0 || s->z0 != z0) {      /* a new row, or the builder's next site */
-        s->hold = 0; s->told = 0;
+        s->hold = 0; s->told = 0; s->zone = 0;
         s->held = n > 1 ? HOLD_MAX : 0;                        /* THE BOUND: a counter past 1 has had its row */
     }
     s->owner = (uint8_t)owner;
@@ -540,8 +548,10 @@ static void box_fill(const View* v, const GgBox* box, Scratch* s)
                 s->occ[z * box->w + x] = (uint16_t)n;
             }
         }
-    for (i = 0; i < SC_SITES; i++)
-        if (s_site[i].used) mark_rect(s->taken, box, s_site[i].x0, s_site[i].z0, s_site[i].fx, s_site[i].fz);
+    for (i = 0; i < SC_SITES; i++)                 /* with the rim its zone closes: no unit is sent there */
+        if (s_site[i].used)
+            mark_rect(s->taken, box, s_site[i].x0 - ZONE_RIM, s_site[i].z0 - ZONE_RIM, s_site[i].fx + 2 * ZONE_RIM,
+                      s_site[i].fz + 2 * ZONE_RIM);
     for (i = 0; i < SC_ROWS; i++)
         if (s_row[i].used) mark_rect(s->taken, box, s_row[i].dx, s_row[i].dz, s_row[i].fx, s_row[i].fz);
     tagpu_guard_mark(box->x0, box->z0, box->w, box->h, s->taken);
@@ -634,6 +644,7 @@ static void plan(const View* v, ScSite* s)
         failed += (unsigned)m.failed;
     }
     tagpu_sim_scratch_free(sc.block);
+    if (moved && s_install.zone) s->zone = 1;
     s_diag.moved += moved; s_diag.noway += noway; s_diag.full += full;
     if (moved || !s->told)
         tagpu_logf("scatter: GameTime %d: site builder=%u type=%u cell=%d,%d %ux%u on=%u moved=%u (failed=%u) "
@@ -678,26 +689,60 @@ static int site_live(const ScSite* s, unsigned owner, int now)
     return s->used && s->owner == owner && now - s->seen <= SITE_TTL;
 }
 
+/* THE KEEP-OUT ZONE (tagpu_scatter.h) of a live site, open or not: the rectangle, its far ends inclusive */
+static int zone_open(const ScSite* s, unsigned owner, int now) { return site_live(s, owner, now) && s->zone; }
+static void zone_rect(const ScSite* s, int* x0, int* z0, int* x1, int* z1)
+{
+    *x0 = s->x0 - ZONE_RIM; *z0 = s->z0 - ZONE_RIM;
+    *x1 = s->x0 + s->fx - 1 + ZONE_RIM; *z1 = s->z0 + s->fz - 1 + ZONE_RIM;
+    if (*x0 < 0) *x0 = 0;
+    if (*z0 < 0) *z0 = 0;
+}
+
+/* a site's ground for the guard: its zone's when the zone is open, where the guard's own builders may not step */
+static int site_ground(const ScSite* s, unsigned owner, int now, int* x0, int* z0, int* w, int* h)
+{
+    int x1, z1;
+    if (!site_live(s, owner, now)) return 0;
+    if (!s->zone) { *x0 = s->x0; *z0 = s->z0; *w = s->fx; *h = s->fz; return 1; }
+    zone_rect(s, x0, z0, &x1, &z1);
+    *w = x1 - *x0 + 1; *h = z1 - *z0 + 1;
+    return 1;
+}
+
 int tagpu_scatter_covers(unsigned owner, int now, int x, int z, int fx, int fz)
 {
-    int i;
+    int i, gx, gz, gw, gh;
     for (i = 0; i < SC_SITES; i++)
-        if (site_live(&s_site[i], owner, now) &&
-            sg_overlap(x, z, fx, fz, s_site[i].x0, s_site[i].z0, s_site[i].fx, s_site[i].fz)) return 1;
+        if (site_ground(&s_site[i], owner, now, &gx, &gz, &gw, &gh) && sg_overlap(x, z, fx, fz, gx, gz, gw, gh))
+            return 1;
     return 0;
 }
 
 void tagpu_scatter_mark(unsigned owner, int now, int x0, int z0, int w, int h, unsigned char* t)
 {
     const GgBox box = { x0, z0, w, h };
-    int i;
+    int i, gx, gz, gw, gh;
     if (w < 1 || h < 1) return;
     for (i = 0; i < SC_SITES; i++)
-        if (site_live(&s_site[i], owner, now))
-            mark_rect(t, &box, s_site[i].x0, s_site[i].z0, s_site[i].fx, s_site[i].fz);
+        if (site_ground(&s_site[i], owner, now, &gx, &gz, &gw, &gh)) mark_rect(t, &box, gx, gz, gw, gh);
     for (i = 0; i < SC_ROWS; i++)                  /* a unit still walking there is no obstacle yet */
         if (s_row[i].used && s_row[i].owner == owner)
             mark_rect(t, &box, s_row[i].dx, s_row[i].dz, s_row[i].fx, s_row[i].fz);
+}
+
+/* THE KEEP-OUT ZONE stays open while its builder's head is still its build -- the product's type, its point on the
+   site -- and the site's centre holds no structure: the frame has not stamped it */
+static int zone_holds(const View* v, const ScSite* s)
+{
+    WQ_ORDER h;
+    const unsigned n = cell_unit(v, s->x0 + s->fx / 2, s->z0 + s->fz / 2);
+    const char* u = n ? unit_at(v, n) : NULL;
+    int cx, cz;
+    if (u && structure(u)) return 0;
+    if (v->q.ops->head(&v->q, s->builder, &h) != 1 || !h.build || h.type != s->type) return 0;
+    cx = (h.pos[0] >> 16) >> 4; cz = (h.pos[2] >> 16) >> 4;
+    return cx >= s->x0 && cx < s->x0 + s->fx && cz >= s->z0 && cz < s->z0 + s->fz;
 }
 
 void tagpu_scatter_tick(void)
@@ -732,8 +777,108 @@ void tagpu_scatter_tick(void)
             continue;
         }
         if (s->seen == v->now) plan(v, s);
+        if (s->zone && !zone_holds(v, s)) s->zone = 0;
         s->hold = (uint8_t)progress(v, s);
     }
+}
+
+/* ---- the keep-out zone's two gates ---- */
+
+/* THE ZONE'S OWN, who may cross it: the site's builder, and a unit whose head names the builder as its target (a
+   guard of it, which helps the frame as soon as there is one). `u` is unit `slot` of the array at `units`. */
+static int zone_own(const ScSite* s, unsigned slot, const char* u, const char* units)
+{
+    const char* n = *(const char* const*)(u + U_ORDERS);
+    if (slot == s->builder) return 1;
+    return n && *(const char* const*)(n + N_OWNER) == u &&
+           *(const char* const*)(n + N_TARGET) == units + (size_t)s->builder * UNIT_STRIDE;
+}
+
+/* the unit at `slot` of the live array, and the step's GameTime; NULL past the array or with no zone open */
+static const char* zone_unit(unsigned slot, const char** units, int32_t* now)
+{
+    const char* ta = *(char* const*)TA_MAIN_PP;
+    int i, any = 0;
+    if (!s_install.zone || tagpu_puppet_on() || !ta) return NULL;
+    for (i = 0; i < SC_SITES && !any; i++) any = s_site[i].used && s_site[i].zone;
+    if (!any) return NULL;
+    *units = *(char* const*)(ta + OFF_UNIT_BEGIN);
+    if (!*units || !slot || slot >= *(const uint16_t*)(ta + OFF_UNITSLOTS)) return NULL;
+    memcpy(now, ta + OFF_GAMETIME, 4);
+    return *units + (size_t)slot * UNIT_STRIDE;
+}
+
+int tagpu_scatter_zones(const char* u, int fx, int fz, TS_PFZONES* out)
+{
+    const char* ta = *(char* const*)TA_MAIN_PP;
+    const char* units = ta ? *(char* const*)(ta + OFF_UNIT_BEGIN) : NULL;
+    uintptr_t off;
+    unsigned slot, owner;
+    int32_t now;
+    int i, ux, uz, ufx, ufz;
+    out->n = 0;
+    if (!units || !u || u < units) return 0;
+    off = (uintptr_t)(u - units);
+    if (off % UNIT_STRIDE) return 0;
+    slot = (unsigned)(off / UNIT_STRIDE);
+    if (zone_unit(slot, &units, &now) != u) return 0;
+    owner = *(const uint8_t*)(u + U_OWNER);
+    ux = *(const int16_t*)(u + U_CELLX); uz = *(const int16_t*)(u + U_CELLZ);
+    ufx = *(const int16_t*)(u + U_FX); ufz = *(const int16_t*)(u + U_FZ);
+    for (i = 0; i < SC_SITES && out->n < TS_PF_ZONES; i++) {
+        const ScSite* s = &s_site[i];
+        int x0, z0, x1, z1;
+        if (!zone_open(s, owner, now)) continue;
+        zone_rect(s, &x0, &z0, &x1, &z1);
+        if (sg_overlap(ux, uz, ufx, ufz, x0, z0, x1 - x0 + 1, z1 - z0 + 1)) continue;   /* free to leave it */
+        out->r[out->n].x0 = (int16_t)(x0 - fx + 1);
+        out->r[out->n].z0 = (int16_t)(z0 - fz + 1);
+        out->r[out->n].x1 = (int16_t)x1;
+        out->r[out->n].z1 = (int16_t)z1;
+        out->r[out->n].code = (uint8_t)(zone_own(s, slot, u, units) ? 1 : 0);
+        out->n++;
+    }
+    return out->n;
+}
+
+/* THE STEP GATE, at the relink's call 0x43D912: stock's test, then a refusal of a footprint that would enter an
+   open zone of its owner's from outside it, unless the unit is the zone's own. The relink holds a refused unit on
+   its cell (0x43D917..0x43DA0B), as for a cell another unit stands on. */
+typedef unsigned (__stdcall* PlaceTest)(const void* def, unsigned num, unsigned cell, unsigned layer);
+static unsigned __stdcall step_test(const void* def, unsigned num, unsigned cell, unsigned layer)
+{
+    const unsigned ok = ((PlaceTest)VA_PLACE_TEST)(def, num, cell, layer);
+    const char* units;
+    const char* u;
+    int32_t now;
+    unsigned owner;
+    int i, nx, nz, ux, uz, fx, fz;
+    if (!ok || !(u = zone_unit(num & 0xFFFFu, &units, &now))) return ok;
+    owner = *(const uint8_t*)(u + U_OWNER);
+    nx = (int16_t)(cell & 0xFFFFu); nz = (int16_t)(cell >> 16);
+    ux = *(const int16_t*)(u + U_CELLX); uz = *(const int16_t*)(u + U_CELLZ);
+    fx = *(const int16_t*)(u + U_FX); fz = *(const int16_t*)(u + U_FZ);
+    for (i = 0; i < SC_SITES; i++) {
+        const ScSite* s = &s_site[i];
+        int x0, z0, x1, z1;
+        if (!zone_open(s, owner, now)) continue;
+        zone_rect(s, &x0, &z0, &x1, &z1);
+        if (sg_overlap(nx, nz, fx, fz, x0, z0, x1 - x0 + 1, z1 - z0 + 1) &&
+            !sg_overlap(ux, uz, fx, fz, x0, z0, x1 - x0 + 1, z1 - z0 + 1) && !zone_own(s, num & 0xFFFFu, u, units))
+            return 0;
+    }
+    return ok;
+}
+
+static void zone_install(void)
+{
+    if (!tagpu_detour_redirect_ok(VA_STEP_CALL, VA_PLACE_TEST) ||
+        !tagpu_detour_redirect(VA_STEP_CALL, VA_PLACE_TEST, (void*)step_test)) {
+        tagpu_log("scatter: the keep-out zone NOT installed: 0x43D912 does not call the retail placement test");
+        return;
+    }
+    s_install.zone = 1;
+    tagpu_log("scatter: installed: the keep-out zone's step gate 0x43D912");
 }
 
 /* ---- the cursor's site ---- */
@@ -874,6 +1019,7 @@ void tagpu_scatter_init(void)
     else tagpu_log("scatter: installed: the blocked site 0x403CD0 (0x41400D is not the retail branch or could not "
                    "be written: an air builder's site is stock's)");
     site_install();
+    zone_install();
 }
 
 void tagpu_scatter_level_init(void)

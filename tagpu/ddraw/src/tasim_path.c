@@ -326,6 +326,7 @@ typedef struct RD {
     const uint32_t* map;        /* NULL for no class: every cell reads 0 */
     const uint16_t* mapped;
     const TS_PFPATCH* patch;
+    const TS_PFZONES* zones;    /* NULL or n > 0 */
     uint32_t cw, ch;            /* the class's grid */
     int32_t mw, mh;             /* the feature grid's blocks */
     int32_t ox, oz;             /* the footprint's centre, in blocks */
@@ -340,6 +341,7 @@ static void rd_open(RD* rd, const TS_PF* pf, const TS_PFWORLD* W)
     rd->map = cm->c[pf->cls].map;
     rd->mapped = W->mapped;
     rd->patch = W->patch;
+    rd->zones = W->zones && W->zones->n > 0 ? W->zones : NULL;
     rd->cw = (uint32_t)cm->w;
     rd->ch = (uint32_t)cm->h;
     rd->mw = cm->map->w >> 1;
@@ -347,6 +349,19 @@ static void rd_open(RD* rd, const TS_PF* pf, const TS_PFWORLD* W)
     rd->ox = cm->c[pf->cls].fx >> 2;
     rd->oz = cm->c[pf->cls].fz >> 2;
     rd->bit = 1u << (pf->rr & 31);
+}
+
+/* the map's or the patch's code `c`, held to at most each zone's code over (x, z); the count is bounded by the type */
+static inline int zone_code(const RD* rd, int32_t x, int32_t z, int c)
+{
+    int32_t i, n;
+    if (!rd->zones || !c) return c;
+    n = rd->zones->n < TS_PF_ZONES ? rd->zones->n : TS_PF_ZONES;
+    for (i = 0; i < n; i++)
+        if (x >= rd->zones->r[i].x0 && x <= rd->zones->r[i].x1 && z >= rd->zones->r[i].z0 &&
+            z <= rd->zones->r[i].z1 && rd->zones->r[i].code < c)
+            c = rd->zones->r[i].code;
+    return c;
 }
 
 static inline int rd_code(const RD* rd, int32_t x, int32_t z)
@@ -360,10 +375,10 @@ static inline int rd_code(const RD* rd, int32_t x, int32_t z)
     if (rd->patch) {
         const TS_PFPATCH* p = rd->patch;
         const uint32_t px = (uint32_t)(x - p->x0), pz = (uint32_t)(z - p->z0);
-        if (px < (uint32_t)p->w && pz < (uint32_t)p->h) return p->code[pz * (uint32_t)p->w + px] & 3;
+        if (px < (uint32_t)p->w && pz < (uint32_t)p->h) return zone_code(rd, x, z, p->code[pz * (uint32_t)p->w + px] & 3);
     }
     /* ts_class_code's read (tasim_class.c): two bits a cell, a dword a column of 16 */
-    return (int)(rd->map[((uint32_t)z >> 4) * rd->cw + (uint32_t)x] >> (2 * (z & 15))) & 3;
+    return zone_code(rd, x, z, (int)(rd->map[((uint32_t)z >> 4) * rd->cw + (uint32_t)x] >> (2 * (z & 15))) & 3);
 }
 
 /* 0x40D7B0(x, z), thiscall on the pathfinder ret 8, DISASSEMBLED 0x40D7B0..0x40D870: 0 off the class's grid
@@ -1053,6 +1068,7 @@ int ts_pf_search(TS_PF* pf, const TS_PFQUERY* q, TS_PFRESULT* r)
     W.ngoal = 1;
     W.mapped = q->mapped;
     W.patch = q->patch;
+    W.zones = q->zones;
     W.frozen = 1;
     pf->rr = q->seat;
     pf->wgt = q->wgt;

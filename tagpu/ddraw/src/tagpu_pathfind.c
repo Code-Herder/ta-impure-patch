@@ -98,6 +98,7 @@
 #include "tagpu_prof.h"
 #include "tagpu_puppet.h"
 #include "tagpu_refuse.h"
+#include "tagpu_scatter.h"
 #include "tasim_path.h"
 
 SIM_FEATURE(path_sched, SIM_PUPPET_OWNER, "battle battle-allied stock-battle-allied formation-basic");
@@ -561,6 +562,7 @@ typedef struct JOB {
     unsigned char applied;          /* its result is applied (a set goal's, before the join)             */
     unsigned char pinned, ex, cl;   /* the pages of the copies it reads, pinned while the job lives      */
     TS_PFPATCH patch;
+    TS_PFZONES zones;               /* build scatter's keep-out zones for this unit, copied with the query */
     TS_PFQUERY q;
     TS_PFRESULT r;
     unsigned char code[PF_PATCH_MAX];
@@ -786,7 +788,7 @@ static void job_writes(const SCHED* e, JOB* j, unsigned slot)
 }
 
 /* THE QUERY of one job, made from the engine's memory while the scheduler's thread is inside the scheduler: the
-   goal, the unit's cell and heading, the patch, and the maps the search reads -- the tick's copies when the
+   goal, the unit's cell and heading, the patch, build scatter's keep-out zones, and the maps the search reads -- the tick's copies when the
    searches end at the join, else the engine's own. A job with no query is not searched. */
 static void job_ready(const SCHED* e, JOB* j)
 {
@@ -804,6 +806,7 @@ static void job_ready(const SCHED* e, JOB* j)
         q->patch = &j->patch;
         j->patched = 1;
     }
+    q->zones = tagpu_scatter_zones(j->unit, v.c.fx, v.c.fz, &j->zones) ? &j->zones : NULL;
     q->map = e->late ? (const unsigned*)frz_class(e->w, e->h, j->cl) : *(const unsigned* const*)(j->cls + 0x18);
     q->w = e->w;
     q->h = e->h;
