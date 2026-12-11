@@ -502,8 +502,7 @@ failed to coincide.
    11-2 and then — `gpu-status.md` §2.83 has the whole measurement and the gap's history.
 
    The `0x20000000`-path shadow (structures: the cached slant projection at
-   `Object3do+0x14`, built from the posed prims) and the `FShadow` feature
-   shadow of a 3D wreck survive the wipe and keep drawing — the native pass
+   `Object3do+0x14`, built from the posed prims), a 3D wreck's included, survive the wipe and keep drawing — the native pass
    drew **no** shadow for those, and honours `noshadow`/`canhover`/`floater`
    (`UnitDefStruct+0x241`) exactly as the engine does (an ARM Skimmer had been
    getting a shadow from us). Rule in `tagpu_native.c` at the time: `shadow =
@@ -603,7 +602,8 @@ failed to coincide.
    and 55 — the stock engine tints shins/feet navy and cuts the shadow at the
    same height ours now does (panel `assets/shots/g12c-waterline-ab.png`).
    Not exercised: the enemy-erase branch (the AI walks its units out of the
-   water; a kbot cannot be created in it) and 3D wrecks (left unclipped).
+   water; a kbot cannot be created in it). A 3D wreck is tinted as an own unit
+   is ([units](modules/units.html)).
 2. **Cloak = 50 % blend, owner-only.** If `unit+0x10E & 4`: blend the unit's
    colour output with the destination at 50 % (the engine's ALP table is
    exactly `nearest(pal[src]/2 + pal[dst]/2)`); in GL just use

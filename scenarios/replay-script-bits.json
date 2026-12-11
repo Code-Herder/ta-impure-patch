@@ -1,0 +1,52 @@
+{
+ "format": "ta-scenario/1",
+ "description": "The demo recorder's `script-bits` and `stock-script-bits` test groups (tools/replay/fixtures.json): two COBBITS, the generated unit tools/cob_bits_fixture.py installs (ARMSOLAR's model and FBI, its script research/notes/evidence/cobtrace/script-bits.bos), one of the human seat and one of the AI seat. Every 330 ms each sets ACTIVATION, ARMORED, INBUILDSTANCE, BUSY and BUGGER_OFF to 1, reads each back and clears it in one slice, then calls a witness for each it read as 1; the groups compare those calls exactly, live against puppets. shootall is off and a solar has no weapon, so nothing fights and the AI's unit keeps the level running.",
+ "setup": {
+  "map": "Two Continents",
+  "res": "1024x768",
+  "clear_existing": true,
+  "switches": {
+   "shootall": false,
+   "noshake": true
+  },
+  "players": [
+   {
+    "slot": 0,
+    "controller": "human",
+    "side": "arm",
+    "color": 0
+   },
+   {
+    "slot": 1,
+    "controller": "ai",
+    "side": "core",
+    "color": 1
+   }
+  ]
+ },
+ "units": [
+  {
+   "id": "mine",
+   "type": "COBBITS",
+   "owner": 0,
+   "pos": [
+    2600,
+    1200
+   ],
+   "facing": 0
+  },
+  {
+   "id": "theirs",
+   "type": "COBBITS",
+   "owner": 1,
+   "pos": [
+    4200,
+    2400
+   ],
+   "facing": 0
+  }
+ ],
+ "camera": {
+  "center_on": "mine"
+ }
+}

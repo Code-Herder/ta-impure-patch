@@ -272,6 +272,9 @@
 #define WR_XPOS            0x08        /* i32 16.16 triple, as a unit's         */
 #define WR_ZPOS            0x0C
 #define WR_YPOS            0x10
+#define WR_TURN            0x20        /* u16[3] {bank, heading, pitch}, the words
+                                          0x46A73D copies to a unit's +0x64 before
+                                          each draw (DISASSEMBLED)               */
 #define OFF_SWEEP_C        0x1424B     /* i32 sweep cols = viewTilesX + 0x0C    */
 #define OFF_SWEEP_R        0x1424F     /* i32 sweep rows = viewTilesY + 0x20    */
 

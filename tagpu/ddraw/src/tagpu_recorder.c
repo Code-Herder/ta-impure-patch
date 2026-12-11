@@ -1932,7 +1932,12 @@ typedef struct Rec {
     unsigned char* uraw;        /* nslots records and movers as the last capture read them */
     unsigned char* ulive;       /* nslots flags                                         */
     RecYardStep    ystep;       /* the step's creates and deaths, by THE YARD RULE      */
-    struct { unsigned id; unsigned char open; } yhold[YHOLD_MAX];  /* a create's own yards */
+    struct { unsigned id; unsigned char yb; } yhold[YHOLD_MAX];    /* a create's own yards, +4 each */
+    uint32_t*      ycallAt;     /* nslots: the step (its tick) a slot's ycalls counts in */
+    unsigned char* ycalls;      /* nslots: THE YARD'S NUMBER, the slot's SET YARD_OPEN calls */
+    uint32_t*      scallAt;     /* nslots: the step (its tick) a slot's scalls counts in */
+    unsigned char* scalls;      /* nslots: THE STATE'S NUMBER, the slot's SET ACTIVATION and
+                                   ARMORED calls */
     unsigned       nyhold;
     unsigned       ydropped;    /* yard events THE YARD RULE kept out of the file       */
     unsigned       unordered;   /* footprint and chain calls a playing cannot put in their
@@ -2653,6 +2658,10 @@ static void rec_free(Rec* r)
     if (r->ulive) HeapFree(GetProcessHeap(), 0, r->ulive);
     if (r->ystep.st) HeapFree(GetProcessHeap(), 0, r->ystep.st);
     if (r->ystep.touched) HeapFree(GetProcessHeap(), 0, r->ystep.touched);
+    if (r->ycallAt) HeapFree(GetProcessHeap(), 0, r->ycallAt);
+    if (r->ycalls) HeapFree(GetProcessHeap(), 0, r->ycalls);
+    if (r->scallAt) HeapFree(GetProcessHeap(), 0, r->scallAt);
+    if (r->scalls) HeapFree(GetProcessHeap(), 0, r->scalls);
     if (r->oscratch) VirtualFree(r->oscratch, 0, MEM_RELEASE);
     if (r->oheap) HeapDestroy(r->oheap);             /* every list's image with it */
     feat_free(r->feat);
@@ -2756,6 +2765,10 @@ static Rec* rec_start(const Level* L, int tick, const RecMpConfig* mp)
     r->ystep.st = (unsigned char*)HeapAlloc(heap, HEAP_ZERO_MEMORY, L->nslots);
     r->ystep.touched = (unsigned*)HeapAlloc(heap, HEAP_ZERO_MEMORY,
                                             (size_t)L->nslots * sizeof *r->ystep.touched);
+    r->ycallAt = (uint32_t*)HeapAlloc(heap, HEAP_ZERO_MEMORY, (size_t)L->nslots * sizeof *r->ycallAt);
+    r->ycalls = (unsigned char*)HeapAlloc(heap, HEAP_ZERO_MEMORY, L->nslots);
+    r->scallAt = (uint32_t*)HeapAlloc(heap, HEAP_ZERO_MEMORY, (size_t)L->nslots * sizeof *r->scallAt);
+    r->scalls = (unsigned char*)HeapAlloc(heap, HEAP_ZERO_MEMORY, L->nslots);
     r->tab = (Table*)HeapAlloc(heap, HEAP_ZERO_MEMORY, (n ? n : 1) * sizeof *r->tab);
     /* the lists' images live in a heap of their own, which only this thread uses and which the
        recording's end destroys whole */
@@ -2765,7 +2778,8 @@ static Rec* rec_start(const Level* L, int tick, const RecMpConfig* mp)
     r->oscratch = (unsigned char*)VirtualAlloc(NULL, ORD_SCRATCH, MEM_COMMIT | MEM_RESERVE,
                                                PAGE_READWRITE);
     if (!g->buf || !g->wake || !r->wake || !g->done || !r->done || !r->ushadow || !r->uraw ||
-        !r->ulive || !r->ystep.st || !r->ystep.touched || !r->tab || !r->olist || !r->oscratch)
+        !r->ulive || !r->ystep.st || !r->ystep.touched || !r->ycallAt || !r->ycalls || !r->scallAt ||
+        !r->scalls || !r->tab || !r->olist || !r->oscratch)
         goto fail;
     r->feat = feat_start(L->ta, g);
     if (!r->feat) goto fail;
@@ -5478,7 +5492,9 @@ static int __cdecl ev_built(void* E)
 
 /* The state setter 0x48B090(mask, value), ecx the unit: the byte +0x10E as it will be, by the
    setter's own rule (0x48B09A..0x48B0D4), when it changes -- the setter returns at once when it
-   does not (0x48B0DE). */
+   does not (0x48B0DE). A call from SET (ACTIVATION's at 0x480B52, ARMORED's at 0x480BEC, which
+   return to 0x480B57 and 0x480BF1) carries THE STATE'S NUMBER (tagpu_recfmt.h) at +5, the count
+   tagpu_rec_state_called took at this call's SET. */
 static int __cdecl ev_state(void* E)
 {
     Rec* r;
@@ -5500,6 +5516,9 @@ static int __cdecl ev_state(void* E)
     memcpy(b, &id, 4);
     b[4] = now;
     b[5] = b[6] = b[7] = 0;
+    if ((ARG(E, 0) == 0x00480B57u || ARG(E, 0) == 0x00480BF1u) && r->mode != MODE_NETWORK &&
+        id - 1u < r->nslots && r->scallAt[id - 1u] == r->tick)
+        b[5] = r->scalls[id - 1u];
     ev_put(r, RK_EV_STATE, b, sizeof b);
     return 0;
 }
@@ -5507,7 +5526,9 @@ static int __cdecl ev_state(void* E)
 /* YARD_OPEN 0x47DAC0(unit, open)'s write of the yard, `mov [esi+0x10F],bl` at 0x47DAF1: its
    refusal 0x47D970 has passed (0x47DACC..0x47DAD3), esi is the structure and bl its new +0x10F,
    bit 2 the yard (0x47DAD5..0x47DAE4), and the re-claim 0x47DAFD follows. Every pass is written,
-   one that leaves the yard as it was too, since the re-claim runs either way. YARD_OPEN's one
+   one that leaves the yard as it was too, since the re-claim runs either way; its +4 carries above
+   the yard THE YARD'S NUMBER (tagpu_recfmt.h), the count tagpu_rec_yard_called took at this call's
+   SET, which a held yard keeps to its create. YARD_OPEN's one
    caller is the COB setter (0x480BAE), so this is wherever a script runs: a slice, a query, or a
    script another root runs at once -- a create's Create among them, before the create's exit
    records it; and the event goes in at that place, among the creates whose stamps it changes.
@@ -5533,9 +5554,10 @@ static int __cdecl ev_yard(void* E)
     if (!(r = ev_rec()) || r->mode == MODE_NETWORK) return 0;
     if (!(id = ev_unit(r, PTR(REG_ESI(E))))) return 0;
     memcpy(b, &id, 4);
-    b[4] = (unsigned char)(REG_EBX(E) >> 2 & 1);
-    b[5] = b[6] = b[7] = 0;
     slot = id - 1u;
+    b[4] = (unsigned char)(REG_EBX(E) >> 2 & 1);
+    if (slot < r->nslots && r->ycallAt[slot] == r->tick) b[4] |= (unsigned char)(r->ycalls[slot] << 1);
+    b[5] = b[6] = b[7] = 0;
     if (slot < 1 || slot >= r->nslots || yard_framed(id)) {
         r->ydropped++;
         return 0;
@@ -5550,7 +5572,7 @@ static int __cdecl ev_yard(void* E)
         return 0;
     }
     r->yhold[r->nyhold].id = id;
-    r->yhold[r->nyhold++].open = b[4];
+    r->yhold[r->nyhold++].yb = b[4];
     return 0;
 }
 
@@ -5568,7 +5590,7 @@ static void yard_step(Rec* r, unsigned kind, const unsigned char* b)
         } else if (kind == RK_EV_CREATE) {
             unsigned char y[8];
             memcpy(y, &id, 4);
-            y[4] = r->yhold[i].open;
+            y[4] = r->yhold[i].yb;
             y[5] = y[6] = y[7] = 0;
             if (!r->ev_full && !ring_put(r, RK_EV_YARD, y, 8, NULL, 0)) r->ev_full = 1;
         } else {
@@ -5577,6 +5599,45 @@ static void yard_step(Rec* r, unsigned kind, const unsigned char* b)
     }
     r->nyhold = k;
     rec_yard_mark(&r->ystep, slot, (unsigned char)(kind == RK_EV_CREATE ? RYS_MADE : RYS_GONE));
+    r->ycallAt[slot] = r->tick;         /* THE YARD'S NUMBER counts again from here */
+    r->ycalls[slot] = 0;
+    r->scallAt[slot] = r->tick;         /* and THE STATE'S NUMBER */
+    r->scalls[slot] = 0;
+}
+
+/* THE YARD'S NUMBER on the recording machine (tagpu_recfmt.h): SET's gate (tagpu_puppet.c,
+   gate_set) calls this at SET's entry 0x480B26 for every SET YARD_OPEN, before 0x47DAC0 can
+   refuse it, with the script's unit; ev_yard writes the count into the event the call makes.
+   The unit is an index only by id_of's arithmetic against the level's array. Game thread. */
+void tagpu_rec_yard_called(const char* unit)
+{
+    Rec* r;
+    unsigned id, slot;
+    if (!(r = ev_rec()) || r->mode == MODE_NETWORK || !(id = ev_unit(r, unit))) return;
+    slot = id - 1u;
+    if (slot >= r->nslots) return;
+    if (r->ycallAt[slot] != r->tick) {
+        r->ycallAt[slot] = r->tick;
+        r->ycalls[slot] = 0;
+    }
+    if (r->ycalls[slot] < REC_YARD_CALLS_PAST) r->ycalls[slot]++;
+}
+
+/* THE STATE'S NUMBER on the recording machine (tagpu_recfmt.h): SET's gate calls this at SET's
+   entry 0x480B26 for every SET ACTIVATION and SET ARMORED, with the script's unit; ev_state writes
+   the count into the event the call makes when it changes the byte. As tagpu_rec_yard_called. */
+void tagpu_rec_state_called(const char* unit)
+{
+    Rec* r;
+    unsigned id, slot;
+    if (!(r = ev_rec()) || r->mode == MODE_NETWORK || !(id = ev_unit(r, unit))) return;
+    slot = id - 1u;
+    if (slot >= r->nslots) return;
+    if (r->scallAt[slot] != r->tick) {
+        r->scallAt[slot] = r->tick;
+        r->scalls[slot] = 0;
+    }
+    if (r->scalls[slot] < REC_STATE_CALLS_PAST) r->scalls[slot]++;
 }
 
 /* The two replies 0x47F780 and 0x47F850(unit, kind, text), before their viewer test: every

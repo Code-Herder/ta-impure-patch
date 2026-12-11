@@ -1561,13 +1561,15 @@ static void create_features(void)
         alt = wf->height != TASIM_WIRE_UNSET ? wf->height : ground_at(wf->x, wf->y);
 
         /* TPosition is the 3-D convention {x, altitude, depth}, 16.16 fixed point;
-           TTurn is {bank, pitch, heading} as words [TA_MemoryStructures.pas]. */
+           the turn is a unit's own +0x64 triple, {bank, heading, pitch} as words: a corpse's
+           spawn passes that address (0x4863F1), and a 3D wreck's draw copies the words back
+           into one (0x46A73D, DISASSEMBLED). */
         pos[0] = wf->x << 16;
         pos[1] = alt << 16;
         pos[2] = wf->y << 16;
         turn[0] = 0;
-        turn[1] = 0;
-        turn[2] = (unsigned short)heading_of(wf->facing != TASIM_WIRE_UNSET ? wf->facing : 0);
+        turn[1] = (unsigned short)heading_of(wf->facing != TASIM_WIRE_UNSET ? wf->facing : 0);
+        turn[2] = 0;
 
         plot = GetGridPosPLOT(wf->x / 16, wf->y / 16);
 

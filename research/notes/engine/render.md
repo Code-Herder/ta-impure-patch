@@ -1129,25 +1129,35 @@ process). Per husk, `0x46A721` fills it in and draws:
 0x46A727  mov ecx,[rec+0x4]        ; this husk's Object3do
 0x46A72B  mov [eax+0x9E],ecx       ; scratch -> Object3do
 0x46A731  mov [ecx+0x0C],eax       ; Object3do+0x0C -> scratch   (the unit field)
-0x46A73D..0x46A75A                 ; rec+0x20..0x25 -> scratch+0x64; rec+0x08/0C/10 -> +0x6A/6E/72
+0x46A73D..0x46A75A                 ; rec+0x20..0x25 -> scratch+0x64, the turn {bank, heading, pitch};
+                                   ; rec+0x08/0C/10 -> +0x6A/6E/72
 0x46A762  call 0x45AC20            ; DrawUnit(ctx, scratch)
 ```
 
 `DrawUnit` reads `[scratch+0x9E]` at `0x45AE65` and calls `0x458810`, which reaches the blit
-`0x459200` at `0x458948` — **so a husk does reach the blit's three shadow emit sites** under
-`tagpu_gdi.on` (a Vulkan launch removes that call, hook map §2.1). The scratch's permanent
-`0x20000000` puts both silhouette sites on the *bit-clear* side of the `je`s at `0x4592C6` and
-`0x45952C`, so **a husk reaches only `0x4594DB`**
-(itself gated at `0x4594D0` on `[[scratch+0x92]+0x241] & 0x40000000`, where `+0x92` is
-`[main+0x1439B]`, the UnitInfo array base, copied in once at feature init by `0x422003`
-(`mov ecx,[eax+0x1439B]`) and `0x422009` (`mov [edx+0x92],ecx`) — so that test reads `UnitInfo[0]`'s flags, an
-arbitrary loaded def with nothing to do with wrecks).
+`0x459200` at `0x458948`, under `tagpu_gdi.on` (a Vulkan launch removes the feature draw that gets
+there, hook map §2.1). **The scratch's fields, set at each level load at `0x421FB4..0x422009`, make the engine draw
+a husk as a structure with a depth plane** [DISASSEMBLED]:
+
+| field | value | what it decides |
+|---|---|---|
+| `+0x110` bit `0x20000000` (`0x421FD3`) | set | the lit rasteriser `0x459C70` under the Shading option (`0x45873C`), and the cached **slant shadow** `0x45A790` (`0x45952C` falls through to `0x45955B`) |
+| `+0x114` bit 0 (`0x421FF2`) | set | the composite is built with a depth plane (`0x4586D6`), so the blit takes **path B** (`0x45927E`) |
+| `+0xA6`, the model index (`0x421FE2`) | 0 | no shadow for a husk standing below the sea (`0x45952E..0x45954A`) |
+| `+0x110` bit `0x200` (`0x421FBA`) | set | what of it is under water is **tinted** (`0x4B96E0`), never erased (`0x45972A`) |
+| `+0x92` (`0x422009`) | `[main+0x1439B]`, the UnitInfo array's base | `noshadow` and `digger` are row 0's, in any mod neither: the load zeroes the array (`0x42AAB3`), names row 0 `None`, sets its `+0x241` to `0x800000` alone (`0x42AB02`) and reads the unit types in from row 1 (`0x42AB11`) |
+
+**Only this draw writes a husk's Object3do turn (`o3+0x18`)**, through DrawUnit's repose: the spawn
+puts the turn in the record alone (`0x423E9D`, 6 bytes to `rec+0x20`; a corpse's is its unit's
+`+0x64`, `0x4863F1`). Where the draw is removed the Object3do's copy stays 0, so a reader takes the
+record's.
 
 **`Object3do+0x0C` on a husk is a real pointer, to the shared scratch** — not to a unit record,
-and not null. Any predicate that only checks it is a plausible pointer passes for a husk. The
+and not null, once the engine has drawn it (`0x46A731`); where that draw is removed it stays the
+zero `0x45A92A` gave it. Any predicate that only checks it is a plausible pointer passes for a husk. The
 live-unit analogue is `0x485E14 mov [eax+0xc],esi`.
 
-**The scratch is never cleared, which is an ABA.** `FEATURES_Destroy 0x42474F` calls
+**The scratch is not cleared within a level, which is an ABA where the engine draws husks (GDI).** `FEATURES_Destroy 0x42474F` calls
 `FreeObjectState 0x45AAA0` on the husk's `Object3do` and nulls `[rec+4]` at `0x424754`, but leaves
 `scratch+0x9E` naming the freed block. If the allocator returns that block for a live unit's
 `Object3do` (`0x485DCC` / `0x485E0E`), a recogniser testing only `*(scratch+0x9E) == obj3do`
@@ -2176,7 +2186,9 @@ passes 1 at `0x459670`, the draw 0 at `0x4588FE` -- or for unit `+0x114` bit 0, 
 or an unfinished unit, `0x4586D2..0x4586F0`; it has no caller outside the draw `0x458810` and this
 blit)
 (`mov eax,[esi+0x14]; test eax,eax; jne 0x45949D`): **path A** (colour-only composite) at
-`0x459288`, **path B** (colour + depth) at `0x45949D`. Both open with the same shadow decision
+`0x459288`, **path B** (colour + depth) at `0x45949D`. The body's line is the position's `z − y/2`
+and the shadow's `z − h/2`, with `h` the ground height `0x485070` gives for the same point (the call
+`0x459252`, the two lines `0x459267..0x45926F`). Both open with the same shadow decision
 tree, drawn before the body. Every site in it:
 
 | Path A | Path B | What it is |

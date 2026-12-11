@@ -219,7 +219,7 @@ untextured face, the nanoframe band ramp, an effect's line, a marker — or the 
 and is looked up in `uPal`, the same unscaled table.
 
 - **Units: the face-shade multiplier.** The vertex stage computes the row the engine's lit rasteriser
-  would (§2.106: `ftol(5 · N·L) & 0x1F` per vertex, row 0 taken as 5, for a structure under the
+  would (§2.106: `ftol(5 · N·L) & 0x1F` per vertex, row 0 taken as 5, for a structure or a 3D wreck under the
   Shading option, and the neutral row for everything else); the fragment multiplies RGB by `k[row]` and
   clamps to 1 — not on a nanoframe band, which the engine paints over the shaded index — then the
   lambert (exactly 1.0 under `light=0`). `k` is built once per process by `tagpu_render3do.c`

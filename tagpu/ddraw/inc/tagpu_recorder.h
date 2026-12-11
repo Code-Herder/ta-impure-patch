@@ -38,6 +38,10 @@ int tagpu_rec_slice(const char* unit, const char* cob);
    level, the turn the footprint events that follow are made in (tagpu_recfmt.h, THE CONTEST
    ORDER). Game thread. */
 void tagpu_rec_turn(const char* unit);
+/* SET YARD_OPEN's call on `unit`, from SET's gate before the refusal: THE YARD'S NUMBER
+   (tagpu_recfmt.h). Game thread. */
+void tagpu_rec_yard_called(const char* unit);
+void tagpu_rec_state_called(const char* unit);
 /* A playing's RK_EV_PLACE (tagpu_replay.c, ev_place): Teleport's flare 0x471FD0 from `from` to
    `to`, as the handler makes it at 0x406B9F, counted as that call (THE COUNTS). Game thread. */
 void tagpu_rec_teleport_flare(const int32_t from[3], const int32_t to[3]);

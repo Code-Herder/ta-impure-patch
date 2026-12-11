@@ -1374,6 +1374,71 @@ open its yard at 184, the Peewee is made inside the open yard at 185, is built a
 closes at 820 (MEASURED 2026-10-13, both builds, the same ticks). No test group reaches a Create
 that opens its own yard: a stock lab opens it from its build scripts, after its create.
 
+**The script's yard.** A puppet's SET is inert and its yard is written at the event's place, after
+the slice whose SET made it, so the script's own next GET YARD_OPEN in that slice read the bit
+from before: a lab's `CloseYard` (`set YARD_OPEN to 0; while (get YARD_OPEN) { ... sleep 1500; }`)
+slept once more than the live lab, and its `Stop` called `deactivatescr` 47 ticks late (MEASURED
+2026-12-11: cob-verify, lab slot `0x5DF`, GameTime 2240 live, 2287 on the puppet). From format 30
+every `RK_EV_YARD` carries the number of the SET YARD_OPEN call that made it, counted at SET's gate
+`0x480B26` before `0x47D970` can refuse the call, and the playing counts its puppet's calls at the
+same gate: the call whose number names a recorded yard of the value it asked for gives the
+script's GET that yard until the playing writes it (`tagpu_recfmt.h`, *THE YARD'S NUMBER*;
+`tagpu_replay.c`, *THE SCRIPT'S YARD*). A refused call is counted and names no event, so it is
+never paired with the call after it. The GET is answered at `cob_stock_get` in the raised build
+and at `0x480770`'s own entry in the stock-limits build. A recording before format 30 carries no
+numbers and plays as before. The test groups `yard-lab` and `stock-yard-lab` hold their last
+dump at 841, after the lab's close at 820 and before the 45 ticks a late puppet would take, with
+the COB children compared exactly (`"cob": "exact"`, to GameTime 1200): MEASURED 2026-12-11, both
+builds EQUAL at 841, the playing pairing 2 calls and answering 2 GETs from them, and the same
+test group on v0.7.2's DLL failing it (`deactivatescr` live 1, puppet 0). cob-verify's labs are
+the AI's, whose yards do not fall at the same GameTime from one recording to the next (the
+fixed build's run made its only yard at 2781), so it cannot hold the check.
+
+**The script's bits.** The same lag held for the five other bits a script both sets and reads:
+ACTIVATION and ARMORED (`+0x10E` bits 0 and 1, which the playing writes at each `RK_EV_STATE`)
+and INBUILDSTANCE, BUSY and BUGGER_OFF (`+0x10F` bits 0, 1 and 3, which the next image writes). No
+stock script reads one back (every stock script decompiled, 2026-12-11); a mod's can. None of the
+five SETs can be refused and nothing else writes those bits while a level plays but the setter
+`0x48B090`, whose every change is an `RK_EV_STATE`, and the create's init ([cob](../engine/cob.md),
+the SET table), so no number is needed: the gate hands the playing each SET of the five it refuses,
+and the script's GET reads that value until the playing's next state event in the slot (for the
+two state bits), the next image, a create or death in the slot, or the step's end
+(`tagpu_replay.c`, *THE SCRIPT'S BITS*). The test groups `script-bits` and `stock-script-bits` play
+two COBBITS (ARMSOLAR's model and FBI with the script
+`research/notes/evidence/cobtrace/script-bits.bos`, which `tools/cob_bits_fixture.py` installs):
+every 330 ms each sets the five bits to 1, reads each back and clears it, in one slice, then
+calls a witness per bit it read as 1, and the COB children are compared exactly. MEASURED
+2026-12-11: both builds EQUAL, the playing keeping 800 and 960 SETs and answering 400 and 480
+GETs from them; `main` without the change fails both groups, every witness live 30, puppet 0. A
+witness called between the SET and the clear would not test this: a call-script waits a slice for
+its child, the bit then stays set across a step, and a puppet whose passes run out of phase with
+the recording's reads the recorded 1 (on v0.7.2's DLL 70 of 74 such witnesses were called on the
+puppet).
+
+**The setter's starts.** A change of ACTIVATION makes the setter start Activate or Deactivate in
+the first free record of the unit's COB, which runs in the setting slice when its record comes
+later and first in the next when it comes earlier ([cob](../engine/cob.md)). A puppet that made
+the change at the state event's place, after the slice, gave that record to whatever its script
+started next, and the started script ran a pass late or after it. Eight stock structures start
+Deactivate and Activate so from HitByWeapon. From format 31 a state change a COB SET makes
+carries its call's number (*THE STATE'S NUMBER*, `tagpu_recfmt.h`; the events frame's scheme 3
+codes it), counted as the yard's, and
+the playing makes the recorded change at the puppet's SET of that number, through the setter's
+own call with the SET's mask and value, then skips the event at its place (`tagpu_replay.c`,
+*THE SETTER'S STARTS*). It does so only when every state event of the slot recorded before it in
+the step has been played, at its place or at its SET, and the setter makes exactly the recorded
+byte from the puppet's, a change; otherwise the event keeps its place, as before (the byte test's
+refusals counted). An event played at its SET is skipped at its place, to the step's end: every
+event before it has been played and every event after it writes its own whole byte. The test groups `setter-starts` and `stock-setter-starts` play two COBSTART
+(`research/notes/evidence/cobtrace/setter-starts.bos`, installed by
+`tools/cob_start_fixture.py`): its Create sets ACTIVATION to 1, then 0, and after each SET starts a
+reader, which takes the next record and one slice later calls a witness when the started script
+has run; the COB children are compared exactly. MEASURED 2026-12-11: `main` 717aaca37 fails both,
+every witness live 26 (stock build 20), puppet 0. A first probe that read from its own thread one
+slice later passed on `main` in the window the harness compares: whether the started script
+lands after the probe depends on the records free, which changed in the game. A recording before
+format 31, a multiplayer segment, which plays no state event, and a late iteration keep the lag.
+
 Answered while planning S2 (2026-09-30): **`0x48B090` plays unit replies, never a network sound.**
 A change of `+0x10E` bit 0 queues reply kind 3 or 4 and of bit 2 kind 14 or 15 through `0x47F780`
 (`0x48B110`, `0x48B135`, `0x48B178`, `0x48B1AA`), for the viewed player's live units only. The queue's
@@ -1521,9 +1586,9 @@ Not closed by the marker:
 - **A unit dying before its turn** in the same tick, only through an earlier turn's immediate
   kill [INFERRED: a reclaim of a live unit]: live it gets no slice, a puppet gives it one in the
   host's tick.
-- **A start made inside a slice** by a COB SET a puppet replays as an event (`RK_EV_STATE` →
-  Activate): live the new thread may run in the same slice when its record comes later
-  [INFERRED: the runner's record order]; on a puppet it runs at the next slice.
+- **A start made inside a slice** by the setter a COB SET calls (Activate, Deactivate): made at
+  the puppet's own SET from format 31 (*The setter's starts*, above); from a recording before it,
+  a multiplayer segment or a late iteration, at the next slice.
 - **Multiplayer**: markers cover the recording machine's own units (M1); starts the ledger orders
   keep their lag, and another owner's units are unchanged
   ([multiplayer slice](demo-recorder-multiplayer-slice.md)).

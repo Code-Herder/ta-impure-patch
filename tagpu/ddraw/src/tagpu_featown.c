@@ -14,7 +14,10 @@
 
    The leaf is pure draw. Its decompile shows bodies 2 and 3 writing no
    engine state at all, and body 1 (3D wreckage) writing only the DRAW-side
-   scratch feature-unit *(main+0x1420F) before calling DrawUnit. Animation is
+   scratch feature-unit *(main+0x1420F) before calling DrawUnit, whose repose
+   writes the husk's own Object3do, the turn at +0x18 included: nothing else
+   writes that turn, so the packet takes a husk's from its wreck record
+   (WR_TURN). Animation is
    advanced by the sim tick, not here: GAFGetCurrentFramePtrAddr only reads
    the anim state's frame index. So removing it is invisible to the sim.
 

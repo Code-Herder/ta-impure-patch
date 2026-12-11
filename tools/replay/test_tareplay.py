@@ -5101,7 +5101,8 @@ class OwnerQuery(unittest.TestCase):
 
 class YardEvent(unittest.TestCase):
     """RK_EV_YARD in tarec's World, as the DLL's reader takes it (tagpu_recreader.c, event_take):
-    an event, in a bracket or not, naming a slot of the level's and a yard of 0 or 1, its pad
+    an event, in a bracket or not, naming a slot of the level's and a yard of 0 or 1 (from format
+    30 with its call's number above it), its pad
     zero, where THE YARD RULE lets it stand (tagpu_recfmt.h); and EventCheck's yards: a unit's
     +0x10F bit 2 changes between two images only with a yard event whose last one for it is the
     new yard, and a unit made in the step has its last yard event's yard, or the closed one."""
@@ -5138,6 +5139,16 @@ class YardEvent(unittest.TestCase):
         self.assertEqual(w.apply(tarec.RK_EV_YARD, self.yard(3, 0))[0], tarec.RK_EV_YARD)
         w.apply(tarec.RK_EV_DEATH_END, struct.pack("<I", 2))
         self.end(w)
+
+    def test_a_numbered_yard(self):
+        """THE YARD'S NUMBER (tagpu_recfmt.h): from format 30 the call's number rides above the
+        yard bit; a file before it carries 0 or 1 alone"""
+        w = self.world()
+        self.assertEqual(w.apply(tarec.RK_EV_YARD, self.yard(2, 1 | 3 << 1))[0], tarec.RK_EV_YARD)
+        w = self.world()
+        w.header = {"format": 29}
+        with self.assertRaisesRegex(tarec.Unreadable, "a yard of 8 bytes, yard 7"):
+            w.apply(tarec.RK_EV_YARD, self.yard(2, 1 | 3 << 1))
 
     def test_a_yard_its_create_opens(self):
         w = self.world(live=())
@@ -5187,7 +5198,7 @@ class YardEvent(unittest.TestCase):
             with self.subTest(unit=unit):
                 with self.assertRaisesRegex(tarec.Unreadable, "outside the array"):
                     self.world().apply(tarec.RK_EV_YARD, self.yard(unit))
-        for body in (self.yard(2, 2), self.yard(2, 1, b"\0\1\0"), self.yard(2)[:4]):
+        for body in (self.yard(2, 1, b"\0\1\0"), self.yard(2)[:4]):    # a byte past 1: numbered
             with self.subTest(body=body):
                 with self.assertRaisesRegex(tarec.Unreadable, "a yard of"):
                     self.world().apply(tarec.RK_EV_YARD, body)
