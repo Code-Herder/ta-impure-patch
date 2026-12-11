@@ -426,7 +426,8 @@ tools/tacli launch <i> --no-shield --res 1920x1080
 Units and wrecks, terrain, features, effects, particles, the markers and the shift-held order
 overlay, zoom with BAR's camera, the wide viewport that makes zoomed-out clicks
 land, and the UI layer. Classic++ (restored true colour, lit, shadowed) is one switch,
-`classicpp.on`, and its `assets=` knob is what feeds the restorer — world, HUD and shell.
+`classicpp.on`, and its `assets=` knob is what feeds the restorer — world, HUD and shell; under
+`--defaults` that knob is off (undithering is the player's choice).
 `ghost.on` is a play default and off this bench line because its posed draws perturb a
 measurement.
 

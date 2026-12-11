@@ -1,20 +1,23 @@
 # The restorer
 
-Undithering on by default, the compute restorer and the terrain restore.
+Undithering and its switch, the compute restorer and the terrain restore.
 
 *A module note: it states the module as it is now. A landing that changes the module edits its section here in place; what the landing measured and what its review found go to the commit, its `landing-review:` note and the gate's plan note. Section numbers are those of the retired [GPU status](../gpu-status.md) page, which indexes them.*
 
 Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1f5988624c52048f5b20cd`). `main` = `*(void**)0x511DE8`, the `TAdynmemStruct`.
 
-## Undithering ships on, and the UI is restored too
+## Undithering is the player's choice, and the UI is restored too
 
-Two facts about Classic++ were false in the shipped configuration until this landing: nothing
-undithered, and nothing in the UI could ever have.
+**It is off by default**: the Classic++ preset is `assets=0`, the game's own dithered art, lit and
+shadowed ([renderers](../renderers.html) §2.10b). The *Undithered assets* row turns it on, live,
+and the choice is stored as the Custom style. Until it is on no restore list is armed and the
+restorer is not brought up: no compute pipeline, no launch self-test, no crash filter. Without the
+store (`tagpu_defaults.off`) a bare `tagpu_classicpp.on` still means every part of the switch,
+`assets=1` included.
 
 ### The restorer had a second lever, and it was on no defaults table
 
-`tagpu_classicpp.on` is a play default and logs `classicpp: assets=1 light=1`. What actually fed
-the restorer was a separate file, `tagpu_restorevk.on`, tested in exactly two places
+`tagpu_classicpp.on` is a play default. What actually fed the restorer was a separate file, `tagpu_restorevk.on`, tested in exactly two places
 (`tagpu_gaf_atlas_restore_vk` for the unit/feature/effects atlases, and `tagpu_terr.c`'s arm beat
 for the terrain atlas, which is not a GAF atlas). Nothing armed it, so a player launching the
 game got the raw 8-bit palette art of 1997 with a menu row saying `Undithered assets: On`.
@@ -34,7 +37,7 @@ why it must not be re-taken. Turning the knob OFF is answered where it always wa
 publishers' `restored` flag and by `tagpu_vk_restore.c`'s `may_draw`, which put `uRestored` back
 to 0 and pause the job in place without freeing anything.
 
-Measured at 1024x768 on `pose-inventory`, Two Continents, play defaults, no arm file:
+Measured at 1024x768 on `pose-inventory`, Two Continents, play defaults with `assets=1`, no arm file:
 
 | | whole frame | grass (330,560)-(430,640) |
 |---|---|---|

@@ -1110,8 +1110,15 @@ static int build_gui(char* b, int cap, int rows)
    nothing in the lane customised. */
 static int derive_style(void)
 {
-    return (s_stage[R_ASSETS] == 0 || s_stage[R_LIGHT] != 1 || s_stage[R_SHADOWQ] != 2)
+    return ((s_stage[R_ASSETS] != 0) != tagpu_settings_preset(TS_ASSETS) || s_stage[R_LIGHT] != 1 || s_stage[R_SHADOWQ] != 2)
            ? STYLE_CUSTOM : STYLE_PP;
+}
+
+/* R_ASSETS's stage for undithering chosen on or off: On as chosen, and "Off (driver)" while
+   the restorer is recorded off here -- the player asked for it and the driver is what says no */
+static int assets_stage(int on)
+{
+    return on ? (tagpu_rguard_off() ? 2 : 1) : 0;
 }
 
 /* the store's value, else the compiled default `def` (tagpu_rangeown.c's own) */
@@ -1126,9 +1133,7 @@ static void read_state(void)
     const TAGPU_LIGHT* L = tagpu_classicpp_light();
     int i;
 
-    /* On as chosen, and "Off (driver)" while the restorer is recorded
-       off here: the player asked for it and the driver is what says no */
-    s_stage[R_ASSETS]  = tagpu_classicpp_assets() ? (tagpu_rguard_off() ? 2 : 1) : 0;
+    s_stage[R_ASSETS]  = assets_stage(tagpu_classicpp_assets());
     s_stage[R_LIGHT]   = tagpu_classicpp_lit() ? 1 : 0;
     s_stage[R_SS]      = tagpu_settings_ss() == 2;
     s_stage[R_FPS]     = tagpu_settings_fps() ? 1 : 0;
@@ -1668,7 +1673,8 @@ void __stdcall tagpu_menu_oncommand(void* gi)
             /* NOT R_SS OR R_SHADOWS: both are orthogonal to the lane (see
                derive_style), so the preset must not silently undo a player
                who turned either off. */
-            s_stage[R_ASSETS] = tagpu_rguard_off() ? 2 : 1; s_stage[R_LIGHT] = 1; s_stage[R_SHADOWQ] = 2;
+            s_stage[R_ASSETS] = assets_stage(tagpu_settings_preset(TS_ASSETS));
+            s_stage[R_LIGHT] = 1; s_stage[R_SHADOWQ] = 2;
         }
     } else if (row == R_ASSETS) {
         /* Off and On alternate, and "Off (driver)" goes to On. Every way to
@@ -3109,7 +3115,7 @@ static void vis_restore(void)
     int keep[R_COUNT], i;
     memcpy(keep, s_stage, sizeof keep);
     s_stage[R_STYLE]   = STYLE_PP;
-    s_stage[R_ASSETS]  = tagpu_rguard_off() ? 2 : 1;
+    s_stage[R_ASSETS]  = assets_stage(tagpu_settings_preset(TS_ASSETS));
     s_stage[R_LIGHT]   = 1;
     s_stage[R_SHADOWS] = SHADOWS_HARD_STAGE;
     s_stage[R_SHADOWQ] = 2;
