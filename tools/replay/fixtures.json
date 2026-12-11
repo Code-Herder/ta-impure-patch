@@ -118,17 +118,17 @@
    "end": 900
   },
   "yard-lab": {
-   "load": "replay-yard-lab.json",
+   "load": "replay-yard-lab.json", "last_min": 841, "last_max": 841, "cob": "exact",
    "steps": [[120, "keys", ["pclick:512,384"]],
              [120, "run", ["tools/tacli", "ui", "{instance}", "click", "ARMPW"]]],
-   "end": 900
+   "end": 1200
   },
   "stock-yard-lab": {
-   "load": "replay-yard-lab.json",
+   "load": "replay-yard-lab.json", "last_min": 841, "last_max": 841, "cob": "exact",
    "dll": "stock",
    "steps": [[120, "keys", ["pclick:512,384"]],
              [120, "run", ["tools/tacli", "ui", "{instance}", "click", "ARMPW"]]],
-   "end": 900
+   "end": 1200
   },
   "cob-verify": {
    "load": "replay-slice-walkers.json",

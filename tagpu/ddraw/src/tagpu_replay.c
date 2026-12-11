@@ -10476,6 +10476,10 @@ static void counts_log(const char* when, unsigned now)
                s_sl.c.settled, s_sl.c.notgiven + s_sl.c.unreached + s_sl.c.unmade + s_sl.c.lost +
                s_sl.c.twice, s_sl.c.unreached, s_sl.c.unmade, s_sl.c.lost, s_sl.c.twice,
                s_sl.c.late, s_sl.c.remote);
+    tagpu_logf("replay: %s: the script's yard: %u numbered yards planned (%u past the list), %u "
+               "SET YARD_OPEN calls paired with one, %u GET YARD_OPEN answered from it, %u calls "
+               "whose recorded yard was the other", s_name, s_ys.c.planned, s_ys.c.over,
+               s_ys.c.paired, s_ys.c.read, s_ys.c.differ);
     tagpu_logf("replay: %s: the owner's queries: %u made, %u not made (no live unit or no script)",
                s_name, s_q.made, s_q.unmade);
     tagpu_logf("replay: %s: %u steps played in the contest order, %u units placed at their turn, %u "

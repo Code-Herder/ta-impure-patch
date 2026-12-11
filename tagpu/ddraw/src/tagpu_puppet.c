@@ -260,6 +260,59 @@ static void yard_called(void* E)
     else tagpu_rec_yard_called(u);
 }
 
+#ifdef TAGPU_LIMITS_STOCK
+/* GET on the stock-limits build, whose COB runs in the engine's own interpreter and whose GET
+   entry 0x480770 (the script class's vt+0x44, thiscall(cob, id, a, b, c, d), `ret 0x14`) nothing
+   else hooks: the raised build's cob_get (tagpu_patches.c) is not built here. The entry's first
+   instruction, `mov eax,[ecx+0x540]` (6 bytes), is the trampoline's, then a jmp to 0x480776; the
+   entry jumps to stock_get, which answers YARD_OPEN from the playing's view as cob_stock_get does
+   on the raised build, and every other call through the trampoline. */
+typedef int (__attribute__((thiscall)) *StockGet)(char*, int, int, int, int, int);
+static StockGet s_stockGet;
+SIM_VAR(s_stockGet, SIM_INSTALL);
+
+static int __attribute__((thiscall)) stock_get(char* cob, int key, int a, int b, int c, int d)
+{
+    int32_t v;
+    if (key == COB_YARD_OPEN && tagpu_puppet_yard_get(cob, &v)) return v;
+    return s_stockGet(cob, key, a, b, c, d);
+}
+
+static void stock_get_init(void)
+{
+    static const unsigned char entry[6] = { 0x8B, 0x81, 0x40, 0x05, 0x00, 0x00 };
+    unsigned char* tramp;
+    unsigned char* jump;
+    if (tagpu_detour_landed(0x00480770u, NULL, NULL) || !tagpu_detour_bytes_ok(0x00480770u, entry, 6)) {
+        tagpu_logf("puppet: GET's entry 0x480770 holds other bytes: a puppet's script reads "
+                   "YARD_OPEN as the world holds it");
+        return;
+    }
+    tramp = tagpu_detour_stub();
+    jump = tagpu_detour_stub();
+    if (!tramp || !jump) {
+        tagpu_detour_stub_free(tramp);
+        tagpu_detour_stub_free(jump);
+        tagpu_logf("puppet: no stub for GET's entry 0x480770: a puppet's script reads YARD_OPEN "
+                   "as the world holds it");
+        return;
+    }
+    memcpy(tramp, entry, 6);
+    tramp[6] = 0xE9;
+    tagpu_detour_rel(tramp + 7, 0x00480776u);
+    jump[0] = 0xE9;
+    tagpu_detour_rel(jump + 1, (unsigned int)(size_t)&stock_get);
+    s_stockGet = (StockGet)(void*)tramp;
+    if (!tagpu_detour_land(0x00480770u, jump, 6)) {
+        s_stockGet = NULL;
+        tagpu_detour_stub_free(tramp);
+        tagpu_detour_stub_free(jump);
+        tagpu_logf("puppet: FAILED to land on GET's entry 0x480770: a puppet's script reads "
+                   "YARD_OPEN as the world holds it");
+    }
+}
+#endif
+
 int tagpu_puppet_yard_get(const char* cob, int32_t* value)
 {
     const char* u = cob_unit(cob);
@@ -446,6 +499,9 @@ void tagpu_puppet_init(void)
         }
     s_gatesIn = 1;
     tagpu_logf("puppet: %u gates in", (unsigned)G_COUNT);
+#ifdef TAGPU_LIMITS_STOCK
+    stock_get_init();
+#endif
     cob_writes_init();
     contest_init();
 }
