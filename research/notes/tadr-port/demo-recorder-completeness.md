@@ -1421,13 +1421,15 @@ later and first in the next when it comes earlier ([cob](../engine/cob.md)). A p
 the change at the state event's place, after the slice, gave that record to whatever its script
 started next, and the started script ran a pass late or after it. Eight stock structures start
 Deactivate and Activate so from HitByWeapon. From format 31 a state change a COB SET makes
-carries its call's number (*THE STATE'S NUMBER*, `tagpu_recfmt.h`), counted as the yard's, and
+carries its call's number (*THE STATE'S NUMBER*, `tagpu_recfmt.h`; the events frame's scheme 3
+codes it), counted as the yard's, and
 the playing makes the recorded change at the puppet's SET of that number, through the setter's
 own call with the SET's mask and value, then skips the event at its place (`tagpu_replay.c`,
-*THE SETTER'S STARTS*). It does so only when the setter would make exactly the recorded byte from
-the puppet's, a change, which holds only when every earlier change of the slot is in the byte;
-otherwise, and when another change of the slot was made in between, the event keeps its place,
-counted. The test groups `setter-starts` and `stock-setter-starts` play two COBSTART
+*THE SETTER'S STARTS*). It does so only when every state event of the slot recorded before it in
+the step has been played, at its place or at its SET, and the setter makes exactly the recorded
+byte from the puppet's, a change; otherwise the event keeps its place, as before (the byte test's
+refusals counted). An event played at its SET is skipped at its place, to the step's end: every
+event before it has been played and every event after it writes its own whole byte. The test groups `setter-starts` and `stock-setter-starts` play two COBSTART
 (`research/notes/evidence/cobtrace/setter-starts.bos`, installed by
 `tools/cob_start_fixture.py`): its Create sets ACTIVATION to 1, then 0, and after each SET starts a
 reader, which takes the next record and one slice later calls a witness when the started script
