@@ -2101,10 +2101,10 @@ static int size_pending(void)
 #define VA_DDRESTORE    0x004C62C0u     /* void: lost DirectDraw surfaces       */
 #define VA_CHROME       0x00467D70u     /* void: the bars and the side panel    */
 #define VA_EYECLAMP     0x0041C3C0u     /* void: the eye into the map, and the minimap's box */
-#define VA_SCROLLCLAMP  0x0041C450u     /* void: the scroll target into the map */
 #define TAG_BACK        0x005091D4u     /* "OFFSCREEN"                          */
 #define OFF_BACK        0x37E1Bu
 #define OFF_VPRECT      0x37E27u        /* L, T, R, B, then the view's W, H     */
+#define OFF_VIEWBOX     0x142F1u        /* u16: bit 1, the minimap's view box moved */
 #define OFF_EYE_X       0x1431Fu        /* the eye X, Y, then the target X, Y  */
 #define OFF_SORTLIST    0x141FBu        /* list, cursors, counts                */
 #define OFF_CELLS16     0x1423Bu        /* the view in 16-px cells, W then H    */
@@ -2141,6 +2141,7 @@ static void size_switch(char* m, int W, int H)
     int old[6];
     void *list, *index, *count, *grid, *back;
     unsigned fol, folLevel, folLast;
+    int* eye;
     char** fog;
     char* gm;
     DWORD t0 = GetTickCount();
@@ -2209,13 +2210,14 @@ static void size_switch(char* m, int W, int H)
     ((int*)fog)[3] = cells;
     *(unsigned short*)(m + OFF_LOSBITS) &= (unsigned short)~8u;
 
-    /* the same ground in the middle of the view: the eye, and the scroll target the camera's
-       stepper eases it to (0x14327, 0x1432B), which would bring it back. A replay's follow writes
-       both every draw and takes a target moved by anyone else for the player's scroll. */
+    /* the same ground in the middle of the view, from where the camera is going. A replay's follow
+       writes the eye and the target every draw, and takes a target moved by anyone else for the
+       player's scroll. */
+    eye = (int*)(m + OFF_EYE_X);
     tagpu_zoom_follow_pub(&fol, &folLevel, &folLast);
-    for (n = 0; !fol && n < 2; n++) {
-        ((int*)(m + OFF_EYE_X))[2 * n]     += (vw0 - vw) / 2;
-        ((int*)(m + OFF_EYE_X))[2 * n + 1] += (vh0 - vh) / 2;
+    if (!fol) {
+        eye[0] = eye[2] + (vw0 - vw) / 2;
+        eye[1] = eye[3] + (vh0 - vh) / 2;
     }
 
     /* what a game entry from here on starts at, and what the store keeps */
@@ -2235,8 +2237,15 @@ static void size_switch(char* m, int W, int H)
     *(void**)(m + OFF_BACK) = ((new_surface_fn)VA_NEWSURFACE)((const char*)TAG_BACK, W, H);
     ((set_back_fn)VA_SETBACK)(*(void**)(m + OFF_BACK));
     ((void_fn)VA_CHROME)();
+    /* as the engine's own camera moves end: the eye clamped, the target the eye, the minimap's box
+       due. The two in one range is what keeps the stepper 0x41CA10, which eases the one to the
+       other and dirties the fog grid on every frame they differ, from doing so for good. */
     ((void_fn)VA_EYECLAMP)();
-    if (!fol) ((void_fn)VA_SCROLLCLAMP)();
+    if (!fol) {
+        eye[2] = eye[0];
+        eye[3] = eye[1];
+    }
+    *(unsigned short*)(m + OFF_VIEWBOX) |= 2;
     ((lock_fn)VA_DRAWUNLOCK)();
 
     /* A window of the engine's that the new screen does not hold is closed as the engine closes

@@ -709,7 +709,7 @@ does that entry's work for a loaded level, on the game thread at the top of a fr
 | the view in cells; the three SORT buffers; the fog grid, its dirty bit `main+0x14281` bit 3 cleared so the next draw refills it | `0x483BB8..0x483CA6`, `0x483D27..0x483D7A` |
 | the eye `main+0x1431F/23` **and the scroll target `0x14327/2B`**, by half the change in the view, so the same ground stays in the middle. The stepper `0x41CA10` eases the eye to the target, so the eye moved alone comes back. Neither moves while a replay's follow holds the camera: it writes both every draw | — |
 | `MEM_Free` of the OFFSCREEN, `0x4C61F0(0)`, `0x4C62C0`, `NewTAScreen`, the new OFFSCREEN, `0x4C61F0`, the chrome `0x467D70` | `0x49838C..0x49842A` |
-| the clamps into the map: the eye `0x41C3C0`, the target `0x41C450` (no direct call in stock; the stepper clamps the target only while it follows a unit, `0x41CA8F`) | — |
+| the eye clamped `0x41C3C0`, the target the eye, the minimap's box due (`main+0x142F1` bit 1): the end of the engine's own camera moves. Not the target's own clamp `0x41C450`, whose range is the engine's where the eye's is the zoom's: a target it pulls back leaves the eye one pixel short for good, and the stepper's fog rebuild with it (MEASURED 2026-12-11, the eye standing at (-1, -1)) | `0x41C598..0x41C5A4` |
 
 **What sizes a buffer by the screen** [DISASSEMBLED, every reader of `main+0x37E1F..0x37E3B` and
 `0x1423B..0x1424F`]: the three SORT buffers, the fog grid, the OFFSCREEN, and the unit frames' ring.
