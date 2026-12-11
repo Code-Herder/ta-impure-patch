@@ -1097,7 +1097,8 @@ static int event_take(RecReader* r, unsigned kind, const unsigned char* b, unsig
         if (id - 1u < 1 || id - 1u >= w->slots) return 0;
         break;
     case RK_EV_YARD:
-        if (r->fbracket || len != 8 || b[4] > 1 || b[5] || b[6] || b[7]) return 0;
+        if (r->fbracket || len != 8 || !rec_yard_byte_ok(h->format, b[4]) || b[5] || b[6] || b[7])
+            return 0;
         memcpy(&id, b, 4);
         if (id - 1u < 1 || id - 1u >= w->slots ||
             !rec_yard_take(&r->yards, kind, b, w->live, w->slots, r->death, r->ndeaths) ||

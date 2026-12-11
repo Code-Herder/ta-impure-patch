@@ -1261,7 +1261,10 @@ zero construction remaining, and `u32 +0x110` had bit 28 set on both. These are
 probe precondition checks, not evidence for a non-zero getter result.
 
 **GET — the jump table is `0x480AC4`, indexed by `id − 1`** (20 dwords; out of range →
-`0x480ABB`, `xor eax,eax`).
+`0x480ABB`, `xor eax,eax`). The entry `0x480770` begins `mov eax,[ecx+0x540]` (6 bytes, the model
+field), and `0x480776` (`mov ecx,[esp+4]`, the id) is where the raised build's and the
+stock-limits build's trampolines resume once the entry is written (the hook map, *The game's
+COB interpreter*) [DISASSEMBLED].
 
 | id | Name | Handler | What it computes |
 |---|---|---|---|
@@ -1314,10 +1317,31 @@ returns.** So:
 | 0 | `ACTIVATION` | `0x480B49` | `UNITS_SetStateMask 0x48B090(unit, 1, value)` — the same call `Activate`/`Deactivate` take |
 | 1 | `INBUILDSTANCE` | `0x480B62` | `unit+0x10F` bit 0 |
 | 2 | `BUSY` | `0x480B84` | `unit+0x10F` bit 1 |
-| 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)` |
+| 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)`, on every call: `0x480B26..0x480BAE` is straight-line, so a call `0x47DAC0`'s refusal `0x47D970` then refuses has still passed SET's entry, where the puppet gate counts it (*THE YARD'S NUMBER*, `tagpu_recfmt.h`) |
 | 4 | `BUGGER_OFF` | `0x480BBE` | `unit+0x10F` bit 3 |
 | 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work |
 | 6 | the other **fourteen** | `0x480BF1` | nothing but the dirty bit |
+
+The five other bits are written on every call, with no test before the write: cases 1, 2 and 4
+store `value & 1` into their bit of `+0x10F` (`0x480B62..0x480B7A`, `0x480B84..0x480B9E`,
+`0x480BBE..0x480BD9`), and `0x48B090(mask, on)` sets its mask in `+0x10E` when `on` is not 0 and
+clears it when it is (`0x48B09A..0x48B0D8`), so ACTIVATION and ARMORED read back as `value != 0`
+[DISASSEMBLED]. While a level plays nothing else writes those bits but `0x48B090`'s other callers
+and the create's init (`0x485B52` for `+0x10F`, `0x485B7F` for `+0x10E`): the only other stores to
+`+0x10E` or `+0x10F` in `.text` are YARD_OPEN's `0x47DAF1`, which writes back the byte it read
+with bit 2 alone changed (`0x47DAD5..0x47DAF1`), the saved-game restore's (`0x487080`, at
+`0x4872D9..0x487346`) and a weapon parse's `0x42E788` (`[ebp+0x10E]` beside its `color`, `color2`
+and `soundtrigger` keys), and the dword stores over `+0x10C` at `0x4309B8`, `0x4309C0`,
+`0x47B78C` and `0x492905` go through `main+0x29A0` [DISASSEMBLED, a scan of every store to `+0x10C..+0x10F`, 2026-12-11]. **No stock
+script GETs any of the five** (MEASURED 2026-12-11, every stock script decompiled: 49 SET
+INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads one back); a mod's
+script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
+BITS*). A change of `+0x10E` bit 0 makes the setter start Activate or Deactivate through
+`0x4B0940` with run-now clear (`push 0` at `0x48B0FD`, the call at `0x48B106`; the opposite's
+call at `0x48B12B`), so no script runs inside a SET; DoScriptsNow `0x4B0D60` gives records 0 to 7
+their turn in order (`0x4B0D73..0x4B0D82`, then the stepper `0x4B1C00`), so a start in a later
+record than the setting thread's runs in the same pass [DISASSEMBLED; that the runner `0x4B0DA0`
+runs a record started earlier in the pass is INFERRED].
 
 **`set HEALTH to 50` is a measured no-op on retail TA**, and so is every other write to ids
 2, 3, 4 and 7..17. The editor lints it (`set-ignored`) rather than modelling a write that the

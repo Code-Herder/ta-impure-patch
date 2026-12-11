@@ -39,7 +39,11 @@
 #include "tagpu_reclanes.h"
 #include "tagpu_recrules.h"
 
-/* 29: format 28 with the drawing board's operations: RECMP_MARK in a network game's contributions
+/* 30: format 29 with each RK_EV_YARD numbered: its +4 carries, above the yard bit, which of its
+   unit's SET YARD_OPEN calls in the step made it (rec_yard_call), so that a playing knows which of
+   its own script's calls the live game refused. A reader takes 26 to 30; only 30's carry the
+   number.
+   29: format 28 with the drawing board's operations: RECMP_MARK in a network game's contributions
    (tagpu_boardwire.h). A reader takes 26 to 29; only 29's carry them.
    28: format 27 with REC_POV_CUT in a RecPov's flags: the mega map's cut, which a Follow does
    not blend into. A reader takes 26, 27 and 28; only 28's samples carry the bit.
@@ -84,17 +88,17 @@
    carries the masks). 13 was format 12 with the stream written by the lossy filter
    (tagpu_reclossy.c): a skirmish header's RT_HOLD names the bytes the stream holds between
    refreshes, a refresh iteration ends its stream block (RBF_REFRESH), and a test launch may write
-   the exact records beside the stream (RB_EXACT). A reader takes formats 26 to 29, a closed
+   the exact records beside the stream (RB_EXACT). A reader takes formats 26 to 30, a closed
    list (rec_format_supported). The bytes: a
    stream block may be a sectioned container whose unit frame carries the unit deltas, whose pool
    frame carries the projectile pool coded by identity, and whose four record frames -- the cells,
    the orders, the events and the state -- carry the rest but RCS_OTHER's (THE SECTIONED CONTAINER
    below). */
-#define REC_FORMAT        29
+#define REC_FORMAT        30
 
 static __inline int rec_format_supported(unsigned format)
 {
-    return format == 26 || format == 27 || format == 28 || format == REC_FORMAT;
+    return format == 26 || format == 27 || format == 28 || format == 29 || format == REC_FORMAT;
 }
 
 #define REC_UNIT_BYTES    0x118   /* a unit record                                           */
@@ -385,7 +389,8 @@ enum RecKind {
                           VTOL_Landing's QueryLandingPad -- whose own slice can come later. A
                           top-level event of the step, like RK_EV_SLICE. A playing makes the same
                           query at this place (tagpu_replay.c, THE OWNER'S QUERIES)               */
-    RK_EV_YARD,        /* u32 unit ID, u8 the yard (1 open, 0 closed), u8 0 x3: YARD_OPEN 0x47DAC0
+    RK_EV_YARD,        /* u32 unit ID, u8 the yard (bit 0: 1 open, 0 closed) and from format 30
+                          the call's number above it (rec_yard_call), u8 0 x3: YARD_OPEN 0x47DAC0
                           passed its refusal 0x47D970 and wrote the structure's +0x10F bit 2
                           (0x47DAF1), then re-claimed its footprint (0x47DAFD). Wherever the
                           setter runs, and where it stands is THE YARD RULE (below): the yard of a
@@ -582,6 +587,21 @@ static __inline int rec_yard_take(RecYardStep* y, unsigned kind, const unsigned 
     }
     return 1;
 }
+
+/* THE YARD'S NUMBER (format 30): RK_EV_YARD's +4 is the yard in bit 0 and, in bits 1..7, n: the
+   event came from the n-th SET YARD_OPEN its unit's scripts made in the step, counted from the
+   step's capture point and from the record of its slot's last create or death. The count is taken
+   at SET's entry 0x480B26, before the refusal 0x47D970 can refuse the call (YARD_OPEN is SET's
+   id 18, which its jump table sends to 0x480BA8 and so to 0x47DAC0 on every call), so a refused
+   call is counted and makes no event. 0 is no number: a file before format 30, or a recording
+   machine whose SET gate is not in (tagpu_puppet.c). REC_YARD_CALLS_PAST is a call at or past the
+   127th, which names none. [DISASSEMBLED: 0x480B26..0x480BAE is straight-line, and 0x47DAC0's eight
+   functions reach no COB entry and make no indirect call, so no other SET of the unit runs between
+   the count and the event.] */
+#define REC_YARD_CALLS_PAST 127u
+static __inline unsigned rec_yard_open(unsigned char v) { return v & 1u; }
+static __inline unsigned rec_yard_call(unsigned char v) { return v >> 1; }
+static __inline int rec_yard_byte_ok(unsigned format, unsigned char v) { return format >= 30 || v <= 1; }
 
 /* The step's end: 1 when every held yard met its create. The state goes back to the images'. */
 static __inline int rec_yard_end(RecYardStep* y)
