@@ -1705,7 +1705,13 @@ own bit 27 (`0x47DAD5..0x47DAF7`), re-claims for the structure alone (`0x47DAFD`
 passability (`0x47DB0A`); it calls no clear. The structure's re-claim walks its yardmap under the
 mask `+0x10F` bit 2 selects (`0x47C804..0x47C817`: 2 open, 4 closed): a cell its byte sets is taken
 or contested, and a cell it does not set is let go only if it names the structure
-(`0x47C8AE..0x47C8B7`). So a unit that lost a yard cell to the closed structure keeps bit 27 and
+(`0x47C8AE..0x47C8B7`). Its own call graph -- the refusal `0x47D970`, the re-claim `0x47C790`,
+the passability refresh `0x440A40` and five functions below them, eight in all -- reaches no COB
+entry (`0x4B0940`, `0x4B0A70`, `0x4B0B00`, `0x4B0BC0`, `0x4B0C40`, `0x4B0D60`, the setup
+`0x485D40`) and makes no indirect call, so no script runs between a SET YARD_OPEN and its yard
+write [DISASSEMBLED, a direct-call crawl from `0x47DAC0`, 2026-12-11]; the recorder numbers the
+yard by that call on this fact (`tagpu_recfmt.h`, *THE YARD'S NUMBER*). So a unit that lost a yard
+cell to the closed structure keeps bit 27 and
 gets no cell when the yard opens -- a holder's clear is the one walk that would re-claim for it.
 A unit stamped there later finds the cell empty and takes it with no mark on either side. MEASURED
 2026-11-17 in a slice-walkers recording's exact stream: lab 1025, holding yard cells against four

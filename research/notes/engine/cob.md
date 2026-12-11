@@ -1310,7 +1310,7 @@ returns.** So:
 | 0 | `ACTIVATION` | `0x480B49` | `UNITS_SetStateMask 0x48B090(unit, 1, value)` — the same call `Activate`/`Deactivate` take |
 | 1 | `INBUILDSTANCE` | `0x480B62` | `unit+0x10F` bit 0 |
 | 2 | `BUSY` | `0x480B84` | `unit+0x10F` bit 1 |
-| 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)` |
+| 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)`, on every call: `0x480B26..0x480BAE` is straight-line, so a call `0x47DAC0`'s refusal `0x47D970` then refuses has still passed SET's entry, where the puppet gate counts it (*THE YARD'S NUMBER*, `tagpu_recfmt.h`) |
 | 4 | `BUGGER_OFF` | `0x480BBE` | `unit+0x10F` bit 3 |
 | 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work |
 | 6 | the other **fourteen** | `0x480BF1` | nothing but the dirty bit |
