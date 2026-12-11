@@ -2492,11 +2492,10 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   their own (`tagpu_wikitech3d_load`, `tagpu_wikitech3d_get`): each unit's FBI, model, script,
   hides and posed order, and the textures its faces name, as the 3D load reads a stage's unit
   types, `unit[i]` the tree's unit `i`. A model with a piece past the bake's bounds (4 096
-  vertices, 512 faces: `tagpu_posebake.c`, which the game's unit pass applies) is refused whole.
+  vertices, 4 096 faces: `tagpu_posebake.c`, which the game's unit pass applies) is refused whole.
   MEASURED 2026-11-17 by `wikiassettest tech3d`: stock 266 units in 6.2 MB and 152 ms, ProTA 298
   in 7.4 MB, TA Twilight 486 in 12.5 MB, TA Zero 210 in 13.2 MB, Total Mayhem 473 in 14.2 MB,
-  TA Escalation 532 of 536 in 26.7 MB and 542 ms (ARMLIFT, CORLIFT, ARMWALK and ARMZIG refused by
-  the bound); `assetcheck.py --side` pairs the models and scripts with the pack's by name.
+  TA Escalation all 536 in 27.6 MB and 560 ms (MEASURED 2026-12-11); `assetcheck.py --side` pairs the models and scripts with the pack's by name.
 - **The model, the layout, the fit and the hit test** are `tagpu_wikitech.c`, **the drawing**
   `tagpu_wikitechdraw.c`: pure ports of `techtree.js`. Each thread makes its own tree from the
   published block, the game thread (`tagpu_wiki.c`) to hit-test and the render thread
@@ -3649,9 +3648,6 @@ of the function it imitates; the code cites each address where it applies it.
 
 ## Gaps
 
-- **Four of Escalation's units would show no model in the tech tree's view**: ARMLIFT, CORLIFT,
-  ARMWALK and ARMZIG each have a piece past the bake's 512 faces, which the models' load refuses
-  whole, as the game's own unit pass leaves the piece out.
 - **The tech tree's unit has no 3D view in the game.** The tree is read from the running mod and
   drawn, panned, zoomed and picked on, and a pick opens the unit's panel, as the mockup's do; the
   panel's view and its actions are the mockup's alone ([*The tech tree entry*](#the-tech-tree-entry)). In the mockup, the tree of a
