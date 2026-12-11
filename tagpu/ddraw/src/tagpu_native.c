@@ -152,13 +152,14 @@ static int ptr_ok(const void* p) { return (size_t)p > 0x600000u && (size_t)p <= 
    parent's, and md counts height at 2/256 per unit. The z term md also
    carries has no counterpart in the merge; this matches the height part,
    which is all that separates a unit hanging under a transport from it. */
+static int depth_base(const TAGPU_PK_UNIT* u)
+{
+    return (u->type_row != 0xFFFFu && (u->def_mask & UD_DIGGER)) ? 0x7D : 0x32;
+}
 static float cargo_md_bias(const TAGPU_PK_UNIT* parent, const TAGPU_PK_UNIT* c)
 {
-    int baseP = 0x32, baseC = 0x32;
     int dAlt = (int)(short)(((unsigned)c->pos[1] - (unsigned)parent->pos[1]) >> 16);
-    if (parent->type_row != 0xFFFFu && (parent->def_mask & UD_DIGGER)) baseP += 0x4B;
-    if (c->type_row != 0xFFFFu && (c->def_mask & UD_DIGGER)) baseC += 0x4B;
-    return (float)(2 * (baseC - baseP + dAlt)) / 256.0f;
+    return (float)(2 * (depth_base(c) - depth_base(parent) + dAlt)) / 256.0f;
 }
 static void pose_dump(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u,
                       const TAGPU_PK_PIECE* pc, int nparts);
@@ -2583,9 +2584,15 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                            and path B's waterline and digger clip run on the
                            merged scratch after the walk (0x4596EB..), by the
                            parent's sea test and def +0x241 at the parent's
-                           origin. So the thresholds move into the cargo's own
-                           frame by the two altitudes' difference. */
-                        const float dy = units[a].wy - units[b].wy;
+                           origin. Both clips compare the merged plane, where a
+                           cargo pixel holds its height plus ITS base plus the
+                           altitude delta (cargo_md_bias), against a threshold
+                           built on the PARENT's base (0x45971C..0x459722, and
+                           0x7D at 0x45976E for a digger parent); so the
+                           thresholds move into the cargo's own frame by the
+                           altitudes' difference and the bases' difference. */
+                        const float dy = units[a].wy - units[b].wy +
+                                         (float)(depth_base(parent) - depth_base(c));
                         units[b].shadow = 0;
                         units[b].digSil = 0;
                         units[b].waterMode = units[a].waterMode;

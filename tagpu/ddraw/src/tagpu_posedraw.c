@@ -375,8 +375,10 @@ static const char* VS =
        generator's mast; every piece of an Escalation hovercraft on water,
        whose setSFXoccupy dont-caches them all to drop its shadow). The slant
        is 0x45A610's own filter; the silhouette 0x45A470 is cut from the
-       composite, which the builder bakes from the cached pieces alone
-       (0x459963: bit 1 equal to the mode, 1), and the dont-cache pieces are
+       composite, which the builder bakes from the cached pieces alone for a
+       finished unit (0x459963: bit 1 equal to the mode, 1; an unfinished
+       one's bakes them all, 0x459971..0x459985, which this rule does not
+       follow: a nanoframe casts no shadow here), and the dont-cache pieces are
        drawn live after the shadow is blitted (path A 0x4593D4..0x4593FF after
        0x459353, path B 0x45962F..0x459641 after 0x4595E9). It cannot ride the
        all-zero matrix the way body visibility does, because such a piece

@@ -60,12 +60,15 @@ every shadow on water.
 
 **A dont-cache piece casts no hard shadow, of either kind.** The slant takes `(P_FLAGS & 3) == 3`
 pieces (`0x45A610`); the silhouette `0x45A470` is cut from the composite, which the builder bakes
-from the cached pieces alone (its filter `0x459963`, mode 1), and the dont-cache pieces are drawn
+from the cached pieces alone for a finished unit (its filter `0x459963`, mode 1; an unfinished
+unit's composite bakes them all, `0x459971..0x459985`), and the dont-cache pieces are drawn
 live after the shadow is blitted (path A `0x4593D4..0x4593FF` after `0x459353`, path B
 `0x45962F..0x459641` after `0x4595E9`). The unit vertex shader (`tagpu_posedraw.c`) applies the
 same `vis >= 3` test to both kinds in the shadow pass, so a wind generator's mast, a walking unit's
 dont-cache limbs and a hovercraft whose script dont-caches it on the water cast nothing, here as on
-GDI. **Not covered:** the wiki's browser mockup (`tascene-render.js`, `silhouettes`) still casts a
+GDI. **Not covered:** an unfinished unit's silhouette, which the engine casts from its dont-cache
+pieces too; ours drops them (it draws no shadow at all for a unit the nanoframe pass shows, which
+is the play default, so only `nano.off` shows the difference). And the wiki's browser mockup (`tascene-render.js`, `silhouettes`) still casts a
 silhouette from every visible piece, so it differs from the DLL for a mobile unit whose `Create()`
 dont-caches a visible piece.
 
@@ -82,7 +85,9 @@ them ran on Vulkan. A carried unit takes neither from its own flag: the engine b
 shadow before it walks the cargo (path A `0x459319`/`0x459353` before `0x459415`, path B `0x4595E9`
 before `0x459646`) and clips the merged sprite by the parent's waterline and digger test after it
 (`0x4596EB..`), so the native pass gives cargo no shadow and the parent's thresholds, moved into
-the cargo's frame by the two altitudes' difference. Not modelled: a bake the engine keeps from a unit's nanoframe, which would
+the cargo's frame by the two altitudes' difference and the two depth bases' (`0x32`, `0x7D` for a
+digger: a cargo pixel is merged on its own base, the threshold is built on the parent's,
+`0x45971C..0x459722`). Not modelled: a bake the engine keeps from a unit's nanoframe, which would
 draw a finished unit with the depth plane it no longer needs ([INFERRED] in
 [cob](../engine/cob.html)); with no composite, a finished unit's path is its type's.
 
