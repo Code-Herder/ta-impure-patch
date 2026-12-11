@@ -463,7 +463,10 @@ of every unit in view into the pose cache, which the simulation's SweetSpot and 
 takes its turn from the wreck record (`rec+0x20`), because only the engine's own draw copies it into
 the Object3do; it is lit, it casts the slant shadow at the ground's height under it unless it stands
 below the sea, and what of it is under water is tinted. Its team faces take logo frame 0, where the engine's scratch
-(owner 0) takes player 0's colour; they differ when player 0 plays another colour.
+(owner 0) takes player 0's colour; they differ when player 0 plays another colour. Compared with GDI on
+flat land and on a flat sea floor over every wreck of stock and Escalation
+([the render check](../compat/render-check.html), 2026-12-11); not on a slope, and the cost of the
+added shadow draws is not measured.
 
 ### Vertex streams: bounded on the way up, and held only until sent (`tagpu_vk_unit.c`, `tagpu_posebake.c`, `tagpu_vk_stage.c`)
 
