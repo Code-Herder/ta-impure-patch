@@ -1,0 +1,9 @@
+landing-review: worktree-nano_fringe f8e6fb260 (range b49a6c65f..HEAD), medium, fresh read-only ta-reviewer.
+findings=7 (0 HIGH, 1 MEDIUM, 2 LOW, 4 NIT), acted=7, in c87181a09:
+1 MEDIUM keyed texels on erased-above faces did not mark (bake spans have no key test) -> ABOVE keeps keyed texels; clear draws FP_ABOVE so it covers the setter by construction.
+2 LOW six width copies of the span's height test, not three -> render.md lists all six + the no-plane path.
+3 LOW lit span 0x4C8020 tests the same -> named in the comment and build-state.
+4 NIT no-depth argument by class -> restated. 5 NIT history wording, reflow, 'each group' -> fixed.
+6 NIT stale extracted mockup shaders -> regenerated (gitignored); wiki units then 12/12 within tolerance.
+7 NIT extra pipeline bind -> removed.
+Verified on c87181a09: build clean, featcheck clean, spirv current, scenecheck all equal, wiki_regression units 12/12, exemap 0/0, render check stock build 63 of 357 (CORSILO 25 % outline 12.7 % -> 4.1 %, nothing else moved).
