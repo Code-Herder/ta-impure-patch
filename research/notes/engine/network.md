@@ -612,6 +612,23 @@ type is bounded; its after-create guard is on the model object `[edi+0x9E]` (the
 on every joiner of a four-peer game). GameTime is `main+0x38A47`,
 incremented at `0x4954C0`; `UNITINFOCount` is `main+0x1438F` (the type bound `[1, count)`).
 
+**What the round robin means for a copy.** N is the slots of a player's block, the word
+`main+0x37EE6` (`0x48BAA3`), so a unit's full state reaches a peer once every N ticks, its build
+fraction `+0x104` among it as fraction × 255 truncated to a byte (the sender's `fmul [0x4FD74C]`
+and `_ftol` at `0x48B265`; the receiver divides by 255, `0x4FD750`). A structure's copy, which
+the dirty list never carries, is still between two turns. MEASURED 2026-12-11, two peers on
+loopback, 1500 slots, an ARMVP the host built in 164 s, both machines' `+0x104` read about every
+0.5 s: the joiner's changed at 6.09, 55.19, 105.27 and 155.76 s, to 245, 168, 92 and 15 255ths,
+the owner's fraction truncated; it went to 0.0 within one reading of the owner's. A second build:
+9.23, 59.20, 109.32 and 158.91 s. The message's GameTime is its owner's, and the receiver keeps
+it at the owner's player record `+0x18` (`0x48B963`). Two peers' own GameTimes differ (MEASURED
+the same day: 35 178 on the joiner while its record of the host read 35 220), so the turn a copy
+holds is dated by `+0x18`, not by the local clock: the last tick T below it with `T % N` the
+copy's slot, the slot being the unit's index `+0xA8` less the block's first (the player record's
+`+0x6F`). Below, not at: Impure's sender puts a tick's stream in up to four messages and the
+round robin rides the last, so the turn of the tick `+0x18` names may not have come yet.
+[Build time](../modules/build-time.html) times a remote ally's build from these turns.
+
 Locally none of these indices can be 0 (`0x4864B0` writes the live unit's own `+0xA8`, ≥ 1), so only a
 malformed or foreign message reaches them — the fix is stock-exact for every well-formed one and is
 [class local](../tadr-port/sim-fixes.md#the-landings). Our stubs are entered by a jmp at a
