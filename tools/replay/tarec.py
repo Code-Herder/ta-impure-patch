@@ -158,8 +158,8 @@ from pathlib import Path
 import reccache
 from recmp_file import Contributions, Seats, History
 
-REC_FORMAT = 30                           # RK_EV_YARD's call number (rec_yard_call)
-REC_FORMATS = (26, 27, 28, 29, REC_FORMAT)        # what a reader takes (rec_format_supported)
+REC_FORMAT = 31                           # RK_EV_STATE's call number (THE STATE'S NUMBER)
+REC_FORMATS = (26, 27, 28, 29, 30, REC_FORMAT)        # what a reader takes (rec_format_supported)
 REC_MAGIC = b"IMPREC\r\n"
 REC_BLOCK_MAGIC = 0x4B4C4249
 REC_UNIT_IMAGE = 0x148                    # a unit's record, then its mover's (tagpu_recfmt.h)
