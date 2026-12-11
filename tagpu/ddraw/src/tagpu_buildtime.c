@@ -182,6 +182,7 @@ static float mix(float a, float b, float t) { return a + (b - a) * (t < 0 ? 0 : 
 #define GUI_GREEN   0x0A
 #define GUI_RED     0x0C
 #define GUI_WHITE   0x0F
+#define STOCK(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
 
 static uint32_t gui_rgb(const TAGPU_PACKET* pk, int entry, uint32_t stock)
 {
@@ -194,8 +195,8 @@ static uint32_t gui_rgb(const TAGPU_PACKET* pk, int entry, uint32_t stock)
 static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, int local, float x, float top, float k, float z)
 {
     const unsigned tick = pk->tick;
-    const uint32_t grey = gui_rgb(pk, GUI_GREY, 0xABABAB);
-    const uint32_t blink = GetTickCount() % 667 < 333 ? gui_rgb(pk, GUI_RED, 0xFF4700) : gui_rgb(pk, GUI_WHITE, 0xFFFFFF);
+    const uint32_t grey = gui_rgb(pk, GUI_GREY, STOCK(171, 171, 171));
+    const uint32_t blink = GetTickCount() % 667 < 333 ? gui_rgb(pk, GUI_RED, STOCK(255, 71, 0)) : gui_rgb(pk, GUI_WHITE, STOCK(255, 255, 255));
     float s;
     int decay, sec;
     memset(q, 0, sizeof *q);
@@ -218,7 +219,7 @@ static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, int local, flo
     strcpy(q->text[0], decay ? "Decaying " : "ETA ");
     snprintf(q->text[1], sizeof q->text[1], "%02d:%02d", sec / 60, sec % 60);
     q->rgb[0] = decay ? blink : grey;
-    q->rgb[1] = decay ? blink : gui_rgb(pk, GUI_GREEN, 0x53DF4F);
+    q->rgb[1] = decay ? blink : gui_rgb(pk, GUI_GREEN, STOCK(83, 223, 79));
 }
 
 void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
