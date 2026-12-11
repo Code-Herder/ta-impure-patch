@@ -2726,7 +2726,7 @@ static unsigned ev_type_at(const RecWorld* W, unsigned i, unsigned slot)
    (THE YARD'S NUMBER, tagpu_recfmt.h). SET's gate counts the puppet's own calls the same way
    (tagpu_replay_yard_called): the n-th call of a slot in its epoch, when a listed yard has that
    number and that epoch, sets the slot's view to that yard; GET YARD_OPEN answers from the view
-   while it stands (tagpu_replay_yard_view, through tagpu_puppet_yard_get and the getters in
+   while it stands (tagpu_replay_yard_view, through tagpu_puppet_script_get and the getters in
    tagpu_patches.c). The world's bit is not touched here: it stays the recording's, at its place.
    THE INVARIANT is an exact pairing, not a likely one. The recording machine numbered each call
    before its refusal 0x47D970, so a refused call is counted, makes no event, and its number names
@@ -2756,9 +2756,13 @@ static struct {
     unsigned char calls[0x10000];    /* the slot's SET YARD_OPEN calls in its epoch              */
     unsigned char epoch[0x10000];    /* the slot's creates and deaths played in the step         */
     uint16_t view[0x10000];          /* 0, or 1 + the entry whose yard the slot's script reads   */
+    unsigned char bknown[0x10000];   /* THE SCRIPT'S BITS: the SB_ bits the slot's script set    */
+    unsigned char bval[0x10000];     /* their values, as the live SET wrote them                 */
+    uint32_t bimg[0x10000];          /* the image count they were set under (img)               */
+    uint32_t img;                    /* the images the playing has put: never 0                 */
     struct { unsigned ev; uint16_t slot; unsigned char epoch, call, open; } e[YP_MAX];
     unsigned ne;
-    struct { unsigned planned, paired, read, differ, over; } c;
+    struct { unsigned planned, paired, read, differ, over, bset, bread; } c;
 } s_ys;
 
 /* a slot's entry, made this plan's */
@@ -2768,6 +2772,7 @@ static void ys_take(unsigned slot)
     s_ys.at[slot] = s_ys.stamp;
     s_ys.calls[slot] = s_ys.epoch[slot] = 0;
     s_ys.view[slot] = 0;
+    s_ys.bknown[slot] = 0;
 }
 
 /* THE PLAN of the iteration W, which is the host's step: at its capture point, while W holds
@@ -2826,6 +2831,7 @@ static void yard_slot_reset(unsigned slot)
     s_ys.epoch[slot]++;
     s_ys.calls[slot] = 0;
     s_ys.view[slot] = 0;
+    s_ys.bknown[slot] = 0;
 }
 
 void tagpu_replay_yard_called(unsigned slot, int value)
@@ -2868,6 +2874,89 @@ static void yard_applied(unsigned tick, unsigned slot, unsigned i)
         s_ys.at[slot] != s_ys.stamp || !s_ys.view[slot])
         return;
     if (s_ys.e[s_ys.view[slot] - 1].ev <= i) s_ys.view[slot] = 0;
+}
+
+/* THE SCRIPT'S BITS. The same lag as the yard's, for the five other bits a script both SETs and
+   GETs: ACTIVATION (id 1) and ARMORED (id 20), the state byte +0x10E's bits 0 and 1, and
+   INBUILDSTANCE (5), BUSY (6) and BUGGER_OFF (19), +0x10F's bits 0, 1 and 3. A puppet's SET is
+   inert, the playing writes +0x10E at each RK_EV_STATE's place (ev_state) and +0x10F with the
+   next image (images_put), both after the slice whose SET changed them, so the script's own next
+   GET read the bit from before. No stock script reads one of the five (MEASURED 2026-12-11: none
+   of the stock scripts GETs any of them, while 49 SET INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION,
+   5 ARMORED and 4 BUSY); a mod's can, and the test groups script-bits and stock-script-bits do.
+   So the playing gives the script the bit its own SET wrote, from SET's gate when it refuses the
+   call (tagpu_replay_bit_set), to GET (tagpu_replay_bit_view).
+   THE INVARIANT, without a number: none of the five SETs can be refused. SET's cases write
+   +0x10F's bit as value & 1 (0x480B62..0x480B7A, 0x480B84..0x480B9E, 0x480BBE..0x480BD9) and
+   send ACTIVATION and ARMORED to the setter 0x48B090(1 or 2, value), which sets the bit when the
+   value is not 0 and clears it when it is (0x48B09A..0x48B0D8), with no test before the write
+   [DISASSEMBLED]. And while a level plays, nothing else writes those bits but the setter and
+   the create's init (0x485B52 for +0x10F, 0x485B7F for +0x10E): every other store to +0x10E or
+   +0x10F in .text is the saved-game restore 0x487080 (0x4872D9..0x487346), and the dword stores
+   over +0x10C at 0x4309B8, 0x47B78C and 0x492905 are main+0x29A0's, not a unit's [DISASSEMBLED, a
+   scan of every store to +0x10C..+0x10F, 2026-12-11]. The recorder logs every setter call that
+   changes the byte (RK_EV_STATE, tagpu_recorder.c's ev_state), so on the recording machine a bit
+   the script set stayed as it set it until a later event of the slot or the step's end.
+   THE LIFETIME of a view: from the SET to the playing's next RK_EV_STATE in the slot for the two
+   state bits (bits_state_applied: the playing's setter call then holds what the live one did,
+   the SET's own change or a later one), the next image for all five (images_put, through `img`:
+   the image is the byte after the step), a create or death in the slot (yard_slot_reset), or the
+   step's end (the plan's disarm), whichever comes first. A view ended early is the bit as it
+   stands, which is what a puppet read before.
+   THE BOUND: as the yard's -- a slot is the gate's arithmetic, checked against the plan's count,
+   and only an armed plan, the host's own iteration's, takes or answers a view. */
+#define SB_ACTIVATION    0x01u
+#define SB_ARMORED       0x02u
+#define SB_INBUILDSTANCE 0x04u
+#define SB_BUSY          0x08u
+#define SB_BUGGER_OFF    0x10u
+#define SB_STATE         (SB_ACTIVATION | SB_ARMORED)
+
+/* SET's and GET's id -> the bit; 0 for every other id */
+static unsigned sb_bit(int id)
+{
+    switch (id) {
+    case 1:  return SB_ACTIVATION;
+    case 5:  return SB_INBUILDSTANCE;
+    case 6:  return SB_BUSY;
+    case 19: return SB_BUGGER_OFF;
+    case 20: return SB_ARMORED;
+    default: return 0;
+    }
+}
+
+int tagpu_replay_script_bit(int id) { return sb_bit(id) != 0; }
+
+void tagpu_replay_bit_set(unsigned slot, int id, int value)
+{
+    unsigned m = sb_bit(id), on;
+    if (!m || !s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    if (s_ys.bimg[slot] != s_ys.img) {
+        s_ys.bimg[slot] = s_ys.img;
+        s_ys.bknown[slot] = 0;
+    }
+    on = (m & SB_STATE) ? value != 0 : ((unsigned)value & 1u);
+    s_ys.bknown[slot] |= (unsigned char)m;
+    s_ys.bval[slot] = (unsigned char)(on ? (s_ys.bval[slot] | m) : (s_ys.bval[slot] & ~m));
+    s_ys.c.bset++;
+}
+
+int tagpu_replay_bit_view(unsigned slot, int id, int* value)
+{
+    unsigned m = sb_bit(id);
+    if (!m || !s_ys.armed || slot < 1 || slot >= s_ys.nslots || s_ys.at[slot] != s_ys.stamp ||
+        s_ys.bimg[slot] != s_ys.img || !(s_ys.bknown[slot] & m))
+        return 0;
+    *value = (s_ys.bval[slot] & m) != 0;
+    s_ys.c.bread++;
+    return 1;
+}
+
+/* RK_EV_STATE played in `slot`: the state byte is now the recording's */
+static void bits_state_applied(unsigned slot)
+{
+    if (slot < 0x10000) s_ys.bknown[slot] &= (unsigned char)~SB_STATE;
 }
 
 /* RK_EV_YARD `i` of a unit live at its place: the yard there (A RECORDED YARD_OPEN), the body run
@@ -3436,6 +3525,7 @@ static int ev_state(const Lv* L, const unsigned char* b, unsigned len)
     if (!(u = live_unit(L, id))) return 0;
     E_SetState(u, b[4], 1);
     E_SetState(u, (unsigned char)~b[4], 0);
+    bits_state_applied(id - 1u);        /* THE SCRIPT'S BITS */
     return 1;
 }
 
@@ -5971,6 +6061,10 @@ static void slots_put(const Lv* L, const RecWorld* W)
    the cells' unit slots */
 static void images_put(const Lv* L, const RecWorld* W, int defer)
 {
+    if (++s_ys.img == 0) {              /* THE SCRIPT'S BITS: every view ends with the image */
+        memset(s_ys.bimg, 0, sizeof s_ys.bimg);
+        s_ys.img = 1;
+    }
     links_put(L, W);
     units_put(L, W);
     yards_put(L, W);
@@ -10481,6 +10575,9 @@ static void counts_log(const char* when, unsigned now)
                "SET YARD_OPEN calls paired with one, %u GET YARD_OPEN answered from it, %u calls "
                "whose recorded yard was the other", s_name, s_ys.c.planned, s_ys.c.over,
                s_ys.c.paired, s_ys.c.read, s_ys.c.differ);
+    tagpu_logf("replay: %s: the script's bits: %u SETs of ACTIVATION, ARMORED, INBUILDSTANCE, BUSY or "
+               "BUGGER_OFF kept for their script, %u GETs answered from them", s_name, s_ys.c.bset,
+               s_ys.c.bread);
     tagpu_logf("replay: %s: the owner's queries: %u made, %u not made (no live unit or no script)",
                s_name, s_q.made, s_q.unmade);
     tagpu_logf("replay: %s: %u steps played in the contest order, %u units placed at their turn, %u "

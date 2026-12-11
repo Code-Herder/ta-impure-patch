@@ -92,6 +92,12 @@ int __cdecl tagpu_replay_slice_defer(const char* unit);
    YARD). The slot is the gate's arithmetic against the level's array. Game thread. */
 void tagpu_replay_yard_called(unsigned slot, int value);
 int tagpu_replay_yard_view(unsigned slot, int* value);
+/* THE SCRIPT'S BITS (tagpu_replay.c): 1 when SET's and GET's `id` is ACTIVATION, ARMORED,
+   INBUILDSTANCE, BUSY or BUGGER_OFF; SET(id, value) on the puppet in `slot` when its gate refuses
+   the call; GET(id)'s read on it, 1 with the value its script reads. Game thread. */
+int tagpu_replay_script_bit(int id);
+void tagpu_replay_bit_set(unsigned slot, int id, int value);
+int tagpu_replay_bit_view(unsigned slot, int id, int* value);
 
 /* The stubs on the step's calls of the projectile tick (0x495513) and of the explosion tick
    (0x495539), each once its call has returned, on the game thread, with REC_PHASE_PROJ and

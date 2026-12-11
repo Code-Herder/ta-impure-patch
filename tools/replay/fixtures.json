@@ -130,6 +130,18 @@
              [120, "run", ["tools/tacli", "ui", "{instance}", "click", "ARMPW"]]],
    "end": 1200
   },
+  "script-bits": {
+   "load": "replay-script-bits.json", "cob": "exact",
+   "sources": ["tools/cob_bits_fixture.py", "research/notes/evidence/cobtrace/script-bits.bos"],
+   "end": 900,
+   "content": {"run": ["tools/cob_bits_fixture.py", "{gamedir}"], "files": ["cobbits.ufo"]}
+  },
+  "stock-script-bits": {
+   "load": "replay-script-bits.json", "cob": "exact", "dll": "stock",
+   "sources": ["tools/cob_bits_fixture.py", "research/notes/evidence/cobtrace/script-bits.bos"],
+   "end": 900,
+   "content": {"run": ["tools/cob_bits_fixture.py", "{gamedir}"], "files": ["cobbits.ufo"]}
+  },
   "cob-verify": {
    "load": "replay-slice-walkers.json",
    "content": {"run": ["tools/replay/write_lever.py", "{gamedir}", "tagpu_cobverify.on"], "files": ["tagpu_cobverify.on"]},

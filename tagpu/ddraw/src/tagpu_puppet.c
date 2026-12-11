@@ -11,7 +11,7 @@
 #include "tagpu_recorder.h"
 #include "tagpu_replay.h"
 
-SIM_FEATURE(puppet_host, SIM_PUPPET_RUNS, "battle-los tenseat forest-reproduce stock-forest-reproduce yard-lab stock-yard-lab");
+SIM_FEATURE(puppet_host, SIM_PUPPET_RUNS, "battle-los tenseat forest-reproduce stock-forest-reproduce yard-lab stock-yard-lab script-bits stock-script-bits");
 
 #include "tagpu_contest.h"     /* below SIM_FEATURE: the contest's rule is puppet_host's */
 
@@ -81,7 +81,9 @@ const volatile unsigned char* tagpu_puppet_flag(void) { return &s_pup.on; }
      COB-to-engine writers). The gate also counts each SET YARD_OPEN, on every machine and
      whether or not it refuses the call: the recorder numbers its yard events by that count and a
      playing pairs its puppet's calls with them by it (tagpu_recfmt.h, THE YARD'S NUMBER;
-     tagpu_replay.c, THE SCRIPT'S YARD).
+     tagpu_replay.c, THE SCRIPT'S YARD); and it hands the playing each SET of ACTIVATION, ARMORED,
+     INBUILDSTANCE, BUSY or BUGGER_OFF it refuses, whose bit the script's own GET then reads
+     (tagpu_replay.c, THE SCRIPT'S BITS).
    - The two replies 0x47F780 and 0x47F850(unit, kind, text), `ret 0xC`, on a puppet's unit:
      a replayed state change through 0x48B090 would otherwise reply twice, its own and the
      recorded one after it.
@@ -265,8 +267,8 @@ static void yard_called(void* E)
    entry 0x480770 (the script class's vt+0x44, thiscall(cob, id, a, b, c, d), `ret 0x14`) nothing
    else hooks: the raised build's cob_get (tagpu_patches.c) is not built here. The entry's first
    instruction, `mov eax,[ecx+0x540]` (6 bytes), is the trampoline's, then a jmp to 0x480776; the
-   entry jumps to stock_get, which answers YARD_OPEN from the playing's view as cob_stock_get does
-   on the raised build, and every other call through the trampoline. */
+   entry jumps to stock_get, which answers YARD_OPEN and the script's bits from the playing's views
+   as cob_stock_get does on the raised build, and every other call through the trampoline. */
 typedef int (__attribute__((thiscall)) *StockGet)(char*, int, int, int, int, int);
 static StockGet s_stockGet;
 SIM_VAR(s_stockGet, SIM_INSTALL);
@@ -274,7 +276,7 @@ SIM_VAR(s_stockGet, SIM_INSTALL);
 static int __attribute__((thiscall)) stock_get(char* cob, int key, int a, int b, int c, int d)
 {
     int32_t v;
-    if (key == COB_YARD_OPEN && tagpu_puppet_yard_get(cob, &v)) return v;
+    if (tagpu_puppet_script_get(cob, key, &v)) return v;
     return s_stockGet(cob, key, a, b, c, d);
 }
 
@@ -313,11 +315,16 @@ static void stock_get_init(void)
 }
 #endif
 
-int tagpu_puppet_yard_get(const char* cob, int32_t* value)
+int tagpu_puppet_script_get(const char* cob, int key, int32_t* value)
 {
-    const char* u = cob_unit(cob);
+    const char* u;
     int v;
-    if (!s_pup.on || !puppet_unit(u) || !tagpu_replay_yard_view(unit_slot(u), &v)) return 0;
+    if (key != COB_YARD_OPEN && !tagpu_replay_script_bit(key)) return 0;
+    u = cob_unit(cob);
+    if (!s_pup.on || !puppet_unit(u)) return 0;
+    if (key == COB_YARD_OPEN ? !tagpu_replay_yard_view(unit_slot(u), &v)
+                             : !tagpu_replay_bit_view(unit_slot(u), key, &v))
+        return 0;
     *value = v;
     return 1;
 }
@@ -326,8 +333,12 @@ static int cob_refused(void* E) { return s_pup.on && !s_open && cob_puppet(E); }
 
 static int __cdecl gate_set(void* E)
 {
-    if (E_ARG(E, 1) == COB_YARD_OPEN) yard_called(E);
-    return cob_refused(E) && refuse(G_SET);
+    int id = (int)E_ARG(E, 1);
+    if (id == COB_YARD_OPEN) yard_called(E);
+    if (!(cob_refused(E) && refuse(G_SET))) return 0;
+    if (tagpu_replay_script_bit(id))    /* THE SCRIPT'S BITS: what the live SET wrote */
+        tagpu_replay_bit_set(unit_slot(cob_unit((const char*)(size_t)E_ECX(E))), id, (int)E_ARG(E, 2));
+    return 1;
 }
 static int __cdecl gate_attach(void* E) { return cob_refused(E) && refuse(G_ATTACH); }
 static int __cdecl gate_drop(void* E) { return cob_refused(E) && refuse(G_DROP); }

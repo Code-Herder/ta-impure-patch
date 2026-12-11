@@ -15214,7 +15214,7 @@ static unsigned char* lim_emit(unsigned char* p, const unsigned char* op, int n,
     return p + n + 4;
 }
 
-SIM_FEATURE(cob_guard, SIM_PUPPET_RUNS, "battle resource-core-upgrade cob-getters yard-lab");
+SIM_FEATURE(cob_guard, SIM_PUPPET_RUNS, "battle resource-core-upgrade cob-getters yard-lab script-bits");
 
 typedef int (__attribute__((thiscall)) *CobNativeGet)(char*, int, int, int, int, int);
 static CobNativeGet s_cobNativeGet;
@@ -15222,12 +15222,13 @@ SIM_VAR(s_cobNativeGet, SIM_INSTALL);
 
 /* GET's stock half, 0x480770's own handler, for each of its callers here (cob_get, cg_get, cv_get): on a
    puppet, YARD_OPEN (id 18, answered at 0x480A83) reads the yard its own script's SET wrote, while
-   the recording has yet to write it (tagpu_replay.c, THE SCRIPT'S YARD); every other answer is
-   the engine's. */
+   the recording has yet to write it (tagpu_replay.c, THE SCRIPT'S YARD), and so do ACTIVATION,
+   ARMORED, INBUILDSTANCE, BUSY and BUGGER_OFF their bits (THE SCRIPT'S BITS); every other answer
+   is the engine's. */
 static int32_t cob_stock_get(char* cob, int key, int a, int b, int c, int d)
 {
     int32_t v;
-    if (key == 18 && tagpu_puppet_yard_get(cob, &v)) return v;
+    if (tagpu_puppet_script_get(cob, key, &v)) return v;
     return s_cobNativeGet(cob, key, a, b, c, d);
 }
 static char* cob_live_unit(char* ta, int id);
