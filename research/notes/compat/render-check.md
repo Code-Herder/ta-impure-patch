@@ -44,6 +44,28 @@ nothing stands fail the screen. `--accept` writes a run's scores over the limits
 `tools/rendercheck/accepted/<mod>.tsv`, and a later run fails only what got worse: read the report
 first. None is accepted yet.
 
+## What the pilot found
+
+Stock and Escalation, 2026-12-11; failing subjects of those photographed:
+
+| | `idle` | `build` | `hurt` | `wreck` |
+|---|---|---|---|---|
+| stock | 15 of 707 | 268 of 357 | 22 of 266 | 136 of 361 |
+| Escalation | 32 of 1555 | 484 of 593 | 272 of 536 | 201 of 732 |
+
+The differences seen, none of them fixed:
+
+- **A building under construction**: the engine casts its shadow and draws fewer of the wire's
+  lines; Impure casts none and draws them all.
+- **The selection box is missing** once 256 unit types have been selected in one game
+  (`selbox_aabb`'s table, `tagpu_native.c`): most of Escalation's `hurt` failures, and beyond what a
+  game reaches.
+- **A wreck's rubble** differs in single texture pixels; Escalation's `corhlt_dead1` has a face the
+  engine paints black and Impure leaves out.
+- Cause not looked for: the colour of some structures (CORFRAD, ARMFORGE, ARMZIG, CORSOLAR, ARMASON),
+  parts the engine cuts off (CORAMPH's foot, ARMNUKEBOMBER's wing tips, both Escalation's), and the
+  glow round Escalation's commanders, larger and smoother on Impure.
+
 ## Limits
 
 - No motion, no weapons, no shields, no factory at work, no Classic++, no fog, no slope: four
