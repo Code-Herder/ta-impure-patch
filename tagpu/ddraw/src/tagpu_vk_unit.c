@@ -106,7 +106,8 @@
    streams, one edge an instance, poses both ends as VS poses a vertex, places
    them on the line grid by tagpu_line.h's rule, drops the edges of a face
    wound against the screen, and draws a band that the fragment stage cuts to
-   0x4C0820's rows thickened to `ss`, one game pixel wide at any `ss`; the
+   0x4C0820's rows walked on the game grid, each pixel a whole ss x ss block,
+   one game pixel wide at any `ss`; the
    unit's own whole model hides its back lines through the stencil
    (`build_nano_pipelines`). The CPU does one draw a nanoframe, as for its body; it
    places the ends itself only for the A/B frame's line list (`wire_ref`). Drawn
@@ -1660,15 +1661,15 @@ done:
    is its segment's, a face's is at the sample -- and a kept sample lies at
    most 1.59 + 2 * sqrt(2) * (1/2 - 1/(2 ss)) GAME pixels across the segment
    the wire's depth is carried along (2.30 at ss = 2). The row walk
-   (tagpu_glsl.h, on the game grid) keeps a game pixel whose left edge is
-   within one pixel right of the crossing between the two end pixels' centres,
-   so its centre lies (1.5 + |s|/2) / sqrt(1 + s^2) <= 1.59 from that segment
-   for a slope s = dx/dy (the most at s = 1/3); a sample of its ss x ss block
+   (tagpu_glsl.h, on the game grid) keeps a game pixel whose centre lies at
+   most one pixel right of the segment between the two end pixels' centres at
+   its row's centre, plus the step's truncation drift (under half a pixel at
+   dy = 32766), so within 1.5 / sqrt(1 + s^2) for a slope s = dx/dy; 1.59 is
+   that with a margin; a sample of its ss x ss block
    lies within (1/2 - 1/(2 ss)) of the block's centre on each axis; and an end
    pixel's centre lies as near the line-grid end centre the depth is carried
-   from, on each axis. Brute force over ss 1..4 (random edges, every kept
-   sample) measures 0.99, 1.58, 1.80 and 1.90 against bounds of 1.59, 2.30,
-   2.53 and 2.65. Over that a face's depth moves by at most sqrt(2) times its
+   from, on each axis. tools/line-band-check.py checks every kept sample
+   of random edges over ss 1..4 against the bound (1.59, 2.30, 2.53, 2.65). Over that a face's depth moves by at most sqrt(2) times its
    steeper slope. Pushed back by that much, a face cannot
    hide an edge it owns; one standing nearer by more still hides it.
 

@@ -593,7 +593,7 @@ static const char* FXVS =
 /* THE NANOFRAME WIRE'S VERTEX STAGE, paired with tagpu_native::FS as VS and
    FXVS are, and declaring their uniforms and outputs in their order for the
    same reason. One INSTANCE an edge, six vertices a band over it (tagpu_glsl.h
-   `taBand`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
+   `taBandAt`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
    between the two line-grid ends (`vLineOn` 1, tagpu_glsl.h `taOnRows`): one a
    row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the
    bottom row not, none for a horizontal edge -- walked on the game-pixel

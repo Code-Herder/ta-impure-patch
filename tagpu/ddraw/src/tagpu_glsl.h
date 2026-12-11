@@ -374,9 +374,9 @@
 
 /* ---- lines: DrawLine's walk on the line grid, decided per pixel ----------
    Every line the lane draws -- order lines, build sites, selection rects,
-   lasers and lightning, the nanoframe wire -- is two triangles over a BAND
-   around the segment, and the fragment stage keeps a fragment only when its
-   LINE-GRID pixel is one the rule of tagpu_line.h lights: `0x4CC7AB`'s walk
+   lasers and lightning -- is two triangles over a BAND around the segment,
+   and the fragment stage keeps a fragment only when its LINE-GRID pixel is
+   one the rule of tagpu_line.h lights: `0x4CC7AB`'s walk
    between the line's two ends, thickened to w pixels across its minor axis.
    Everything that decides a pixel is integer arithmetic on that grid: the
    ends arrive as whole line-grid pixels (tagpu_line.h says how they are
@@ -410,10 +410,10 @@
    surface) is not part of it: it moves the ends before the walk, on the CPU
    where a record is built (tagpu_line.h `tagpu_line_clip`), for the callers
    whose engine lines are DrawLine's -- the markers (tagpu_mark.c `put_line`)
-   and the effects (tagpu_fx.c `emit_line`). The nanoframe wire
-   (tagpu_native.c FS) reaches this walk unclipped: the engine draws it with
-   the polygon edge walk `0x4C0820`, which moves no end, and its ends are held
-   to the MAXC box instead. */
+   and the effects (tagpu_fx.c `emit_line`). The nanoframe wire is not this
+   walk: the engine draws it with the polygon edge walk `0x4C0820`, which
+   moves no end (TAGPU_GLSL_ROWS_FN below), and its ends are held to the
+   MAXC box instead. */
 #define TAGPU_GLSL_LINE_FN \
     "ivec2 taLinePx(vec2 fc, ivec4 grid) {\n" \
     "  ivec2 t = ivec2(fc);\n" \
@@ -460,9 +460,9 @@
    whole ss x ss block of each game pixel it takes: the ends are the line-grid
    ends floored to the game pixel that holds them (floor(ss * p) / ss is
    floor(p)), and a fragment is kept when its line-grid pixel lies in such a
-   block. Walked on the line grid instead, a one-pixel line falls across the
-   boundary of two game pixels wherever its x is odd and comes out of the
-   downsample as two half-coloured pixels. The ends are not the engine's
+   block. Walked on the line grid instead, a line's ss-wide run starts off a
+   game pixel's boundary wherever the walk's x is not a multiple of ss, and
+   comes out of the downsample as two half-coloured pixels. The ends are not the engine's
    integer vertices (tagpu_line.h places the posed fractional ones), so
    where an edge's first pixel falls can differ from the engine's by one.
    The step is split into whole pixels and a 16-bit
@@ -487,8 +487,10 @@
     "  return ivec2(v.x >= 0 ? v.x / s : -((s - 1 - v.x) / s),\n" \
     "               v.y >= 0 ? v.y / s : -((s - 1 - v.y) / s));\n" \
     "}\n" \
+    /* s is 0 on a grid tagpu_line_grid refused, which keeps no fragment */ \
     "bool taRowKeeps(vec2 fc, vec4 ends, ivec4 grid) {\n" \
     "  int s = grid.x >> 16;\n" \
+    "  if (s < 1) return false;\n" \
     "  return taOnRows(taLinePx(fc, grid) / s, taFloorDiv(taLineEnd(ends.xy, grid), s),\n" \
     "                  taFloorDiv(taLineEnd(ends.zw, grid), s));\n" \
     "}\n"
@@ -517,13 +519,13 @@
    fragment test decides the pixels.
 
    THE NANOFRAME WIRE'S BAND IS 3 (taWireBandR): its rows are walked on the
-   game grid (taOnRows), so a lit block's centre lies within 1.59 game pixels
-   of the segment between its end pixels' centres (tagpu_vk_unit.c
-   `build_nano_pipelines` derives it), the block reaches 0.71 beyond its
-   centre, and an end pixel's centre lies within 0.71 of the line-grid end
-   centre the band is drawn about: 3.0 holds every pixel whole. Measured by
-   brute force over ss 1..4 on the pixels' corners: 2.07 across, 1.24 past an
-   end. */
+   game grid (taOnRows), so a lit block's centre lies at most about one game
+   pixel from the segment between its end pixels' centres (tagpu_vk_unit.c
+   `build_nano_pipelines`), the block reaches 0.71 beyond its centre, and an
+   end pixel's centre lies within sqrt(2) (1/2 - 1/(2 ss)) <= 0.53 of the
+   line-grid end centre the band is drawn about: under 2.3, inside 3.
+   tools/line-band-check.py checks it over ss 1..4 on every kept pixel's
+   corners (2.07 at most). */
 #define TAGPU_GLSL_BAND_FN \
     "const float taBandR = 2.0, taWireBandR = 3.0;\n" \
     "vec2 taBandAt(vec2 ca, vec2 cb, int c, float r, out float t) {\n" \

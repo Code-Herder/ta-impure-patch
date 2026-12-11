@@ -1513,8 +1513,8 @@ corner. `ctx+0x08` is the pitch and `ctx+0x0C` the pixel base, the same two fiel
 Unrolled: pixel `i` of the walk sits at major offset `i` and minor offset
 `(2·minor·i + major) / (2·major)` in integer division — round-half-up of `i·minor/major`, measured
 from the smaller-x end. `tagpu_glsl.h`'s `taOnLine` evaluates exactly this for every line the
-Vulkan lane draws (G21b: order markers, build sites, selection rects, lasers and lightning, the
-nanoframe wire), per pixel of the world target (`ss` to a game pixel), and thickens it to `ss`
+Vulkan lane draws (G21b: order markers, build sites, selection rects, lasers and lightning; the
+nanoframe wire is the polygon edge walk `0x4C0820` instead), per pixel of the world target (`ss` to a game pixel), and thickens it to `ss`
 pixels across the minor axis; at `ss = 1` it is this walk on game pixels.
 `tools/line-band-check.py` checks that closed form against a step-by-step transcription of the
 two loops above, pixel for pixel, at thickness 1, 2, 3 and 4 — every shape with one end at

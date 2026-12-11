@@ -527,9 +527,9 @@ static const char* FS =
        recolour and no erase -- and none of its key texels, which the
        discard above has just taken out, as 0x4B9D70 skips them. */
     "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") { frag = vec4(0.0); return; }\n"
-    /* A LINE (the nanoframe wire): the band WVS drew keeps only the line-grid
-       pixels the polygon edge walk lights between its two ends, one a row
-       (tagpu_glsl.h `TAGPU_GLSL_ROWS_FN`) */
+    /* A LINE (the nanoframe wire): the band WVS drew keeps only the game
+       pixels the polygon edge walk lights between its two ends, one a row,
+       each its whole ss x ss block (tagpu_glsl.h `TAGPU_GLSL_ROWS_FN`) */
     "  if (vLineOn == 1 &&\n"
     "      !taRowKeeps(gl_FragCoord.xy, vLine, uGrid))\n"
     "    discard;\n"

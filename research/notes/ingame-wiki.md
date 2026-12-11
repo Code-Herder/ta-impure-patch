@@ -3847,7 +3847,7 @@ of the function it imitates; the code cites each address where it applies it.
   other unit on the neutral row, a textured quad mapped and shaded over its own frame, an
   untextured face with no flat colour (an index outside 2..254) neither drawn nor outlined but
   still casting its slant, as the game's bake skips it (`tagpu_render3do.c` `face_colour`; the
-  wrecks carry dozens of such faces), and the nanoframe's wire on the line grid thickened to `ss`. `stage3dcheck.py` compares the whole image
+  wrecks carry dozens of such faces), and the nanoframe's wire walked on the game grid, each pixel an `ss` × `ss` block. `stage3dcheck.py` compares the whole image
   with the game's own: see the 3D stage's plan, landing 6h, for what it measured, and the COB
   plan's *L3b's gate* for the image with the poses.
 - **A 3D feature (a wreck, a heap: its section names a model) is drawn through the unit pass**,

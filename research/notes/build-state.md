@@ -578,10 +578,8 @@ commander or factory building it. Reported from play, reproduced on a scripted
   (its step truncated toward zero), the top row in and the bottom row out, none for a
   horizontal edge. It walks the **game-pixel grid**, the ends floored to the game pixel that
   holds them, and lights each pixel as the whole `ss × ss` block of the world target's, so a
-  line is one whole game pixel wide after the downsample. Walked on the `ss` grid it fell across
-  two game pixels wherever its x was odd and came out as two half-coloured pixels: MEASURED on
-  the render check (stock, build state), the game grid took the mean colour error from 3.3 % to
-  1.2 % and the failing subjects from 82 to 69.
+  line is one whole game pixel wide after the downsample; a walk on the `ss` grid would start a
+  run off a game pixel's boundary and come out as two half-coloured pixels.
 - **The hidden lines** are the composite's height plane's work in the engine: it keeps the whole
   model's heights where the colour was erased. The unit pass gives each nanoframe the same, one
   unit at a time, through stencil bit 4 (`build_nano_pipelines`): its wire is drawn colour-off
