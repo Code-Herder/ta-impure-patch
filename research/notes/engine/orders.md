@@ -673,7 +673,14 @@ walking. Per handler, resumed under a finished front move:
 
 So a work order resumed under a step aside works from wherever the step left the unit, with no range test: build
 scatter waits for one-time work rather than stepping it aside (`modules/build-scatter.md`, *Busy units*).
-**Not read:** ReclaimUnit `0x404730`'s resume (it has an in-range test at `0x404961`), Capture, RepairUnit, QMove.
+**A node's `+0x36` is not always the type.** For a build it is the product's def; a feature's Reclaim
+counts its work down in it, 2 a working call (`0x404C7C..0x404C84`, *The reclaim order's countdown*),
+and Capture `0x404270` counts up, 2 a working call (`0x404698..0x40469E`, then a 2-tick sleep through
+`0x439E80` at `0x4046A3` and result 2) [DISASSEMBLED 2026-12-11]. So a value read from it identifies a
+build's product and nothing of a reclaim or a capture: build scatter's job identity leaves it out.
+
+**Not read:** ReclaimUnit `0x404730`'s resume (it has an in-range test at `0x404961`), Capture's and
+RepairUnit's resume, QMove.
 
 #### The AI object, its lifecycle and its ten planners [DISASSEMBLED 2026-11-11]
 
