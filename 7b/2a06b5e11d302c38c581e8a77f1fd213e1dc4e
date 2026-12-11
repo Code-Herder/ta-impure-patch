@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 effort=medium range=317a7a71e..7b2a06b5e findings=3 acted=3 rejected=0 date=2026-12-11 -- three stale comments/docs (skirmish-slice scheme list, recframe.h scheme rule, recfmt.h number past its limit is 255); no code defect; noted outside scope: a refused SET skips 0x480B57's or [esi+0xBA],4 on a puppet, as before the feature.
