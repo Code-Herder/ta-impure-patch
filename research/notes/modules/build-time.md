@@ -89,7 +89,7 @@ readouts drawn; past either, a build has none.
 
 *Build time left* on the Controls tab of the in-game panel, under *Building*
 ([settings](settings.html) §2.12); `buildtime=` in `impure.cfg`, on by default, read every frame.
-Off, builds have the stock health bar. Off under `tagpu_defaults.off`.
+Off, no readout is drawn. Off under `tagpu_defaults.off`.
 
 ## What is not covered
 

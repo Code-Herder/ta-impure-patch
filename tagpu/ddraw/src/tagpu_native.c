@@ -2853,7 +2853,7 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
         fv.r0 = r0; fv.rows = rows;
         fv.frame_counter = f->frame_counter;
     }
-    /* before the marker gather, which draws no health bar where a readout stands */
+    /* after tagpu_icon_frame: a unit this frame draws as an icon has no readout (tagpu_icon_hides) */
     tagpu_buildtime_frame(&fv, s_armed && markOn && s_wtHave ? &s_wt : NULL);
     if (fxOn || sfxOn || featOn || terrOn || markOn) {
         /* terrain first (the frame's far plane), then features: they own the
