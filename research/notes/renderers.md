@@ -782,18 +782,10 @@ game's is tracked). Interviewed with the owner 2026-09-08/09.
 
 **The two rules the owner set.**
 
-*The panel has twenty-five rows in two columns: the nine below that are about the picture or its
-pacing, then sixteen that are not rendering options — Resource snapping, Quick mex/geo, Formation
-move, Mega map wheel, Mega map zoom in, Radar dots and the ten rows of the weapon range rings and
-the sensors ([settings](modules/settings.html) §2.12, [range rings](modules/range-rings.html)). The
-row table and every geometry number here are the current twenty-five.*
-
 1. **The menu never offers the unmodified original engine.** No row has an "off, let the
    1997 code draw it" position — we own the draw, and the only question a row asks is which
    of *our* two renderers owns it.
-2. **Simplify.** Twenty-five gadgets, and everything else demoted to the cfg. (Six when the
-   rules were set; the additions are the readout, a diagnostic rather than a render option, vsync,
-   the map edge and the sixteen rows that are not rendering options — see the row table.)
+2. **Simplify.** The rows of the table below, and everything else demoted to the cfg.
 
 **The screen — a window of its own, not a stock rect.** `RENDER.GUI` is a window in the middle of
 the view, four tabs of rows, over the world. Its tabs, its two sizes, its help line and its art:

@@ -273,7 +273,8 @@ the title, four tabs, the shown tab's rows in two columns under section headings
 | **Ranges** | *Rings*: Range rings, Attack rings, Cursor range; *Sensors*: Sensor ranges, Sensor preview | *Defenses*: Ground, Air, Nuke, Cannon, LRPC defense |
 
 **A new option** is a row in `s_row` and its number in a section of `s_sect`; a new group is a
-section, or a tab in `s_tabs`. A column holds eight or nine rows. `panel_layout` refuses a table
+section, or a tab in `s_tabs`. A column holds nine rows under one
+heading, eight under two. `panel_layout` refuses a table
 that leaves a row out, names one twice or overfills a column, and then the menu does not arm and
 the log names the fault (`menu: NOT armed - the panel's table:`).
 
@@ -296,8 +297,8 @@ after a world click.
 
 **The help line is the engine's.** The pump copies the hovered gadget's `+0x33` into the gadget
 named `HELPTEXT` ([GUI gadgets](../gui-gadgets.html) §7); the panel writes each row's sentence
-there after the load, and *Point at an option to see what it does* on everything that is no
-option.
+there after the load, and *Point at an option to see what it does* in the panel's other gadgets. With
+the pointer off the panel the line is blank.
 
 **Its art and fonts** are given to the loaded records after stage 1 (`panel_dress`), all of it
 composed in memory from the player's own install (`compose_panel`): the ground is `frontend.gaf`'s

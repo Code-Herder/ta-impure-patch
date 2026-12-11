@@ -1526,7 +1526,7 @@ static void panel_show_tab(char* ctrls)
             /* the tab shown wears the lit plate, or with no plate of ours the engine's greyed one */
             const Skin* skin = k->arg == s_tab ? &s_tabOnSkin : &s_tabSkin;
             if (skin->ok) *(const void**)(g + G_SEQ) = skin->seq;
-            else          g[G_GRAYED] = (char)(k->arg == s_tab);
+            else          g[G_GRAYED] = (char)((g[G_GRAYED] & ~1) | (k->arg == s_tab));
         }
     }
 }
@@ -1630,8 +1630,8 @@ static void slot_open(char* main_p, int fresh)
        never passed on; 0x4AACB5 tests it and skips) under the same counted
        lock pair. Getting this wrong is not subtle and not silent: with only a
        0x40 repaint the panel has no surface, and the engine composites the
-       frame's own pixels at our rect -- the game drawn a second time from
-       x = 704 across. Stage 1 also reads the rect (0x4A8238: xpos -1 is the
+       frame's own pixels at our rect -- the game drawn a second time
+       there. Stage 1 also reads the rect (0x4A8238: xpos -1 is the
        centre-me sentinel), which is why panel_place runs BEFORE this and not
        after. Then the panel is dressed, which needs what stage 1 resolved, and
        drawn over with a redraw (0x40), so no frame shows it undressed. */
