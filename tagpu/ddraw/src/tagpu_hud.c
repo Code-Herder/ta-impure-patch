@@ -174,7 +174,7 @@ static void on_surface(int* x, int* y)
 
    The scroll poll (exe map, "The scroll poll") fires left on `x == 0`, up on
    `y == 0`, right on `x == main+0x37E1F - 1` and down on `y == main+0x37E23 - 1`
-   — the SCREEN size, which we do not write, and never the viewport rect. Run
+   — the SCREEN size, which no HUD scale moves, and never the viewport rect. Run
    the region map over a 3840x2160 screen at s = 4.5 and:
 
      - the screen's right column (3839) is in the world region, so it comes back
@@ -331,7 +331,7 @@ int tagpu_hud_shift(int* dx, int* dy)
    engine's own 0x80/0x20 and never move -- the projection bakes them (22.5) --
    but the far edges come in by what the HUD covers, so that the rect this
    fork reasons about is the same rect the engine's own fields hold.
-   ONCE horizontally and TWICE vertically, for the reason apply_rect gives. */
+   ONCE horizontally and TWICE vertically, for the reason tagpu_hud_rect gives. */
 void tagpu_hud_true_inset(const char* ta, int* L, int* T, int* rInset, int* bInset)
 {
     int pw = HUD_PANEL_W, bh = HUD_BAR_H, w, h;
@@ -346,14 +346,12 @@ void tagpu_hud_true_inset(const char* ta, int* L, int* T, int* rInset, int* bIns
     if (bInset) *bInset = 33 + 2 * (bh - HUD_BAR_H);
 }
 
-static void apply_rect(void)
+void tagpu_hud_rect(void)
 {
     char* ta = *(char**)TA_MAINPP;
     char b[220];
-    int W, H, q8 = 256, pw, bh, pct;
+    int W, H, q8 = 256, pw, bh, pct = (int)s_pctLive;
 
-    pct = tagpu_hud_stored_pct();
-    InterlockedExchange(&s_pctLive, pct);   /* latched: this game keeps this scale */
     if (!ptr_ok(ta)) return;
     W = *(int*)(ta + OFF_SCREEN_W);
     H = *(int*)(ta + OFF_SCREEN_H);
@@ -378,7 +376,10 @@ static void apply_rect(void)
 
 static int __cdecl before_loadbg(void* entry_esp)
 {
-    if (((void**)entry_esp)[0] == (void*)SITE_RET) apply_rect();
+    if (((void**)entry_esp)[0] == (void*)SITE_RET) {
+        InterlockedExchange(&s_pctLive, tagpu_hud_stored_pct());    /* this game keeps this scale */
+        tagpu_hud_rect();
+    }
     return 0;
 }
 

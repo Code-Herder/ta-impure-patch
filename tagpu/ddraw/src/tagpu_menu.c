@@ -80,10 +80,15 @@
 #include "tagpu_wikistate.h"
 #include "tagpu_sharetick.h"
 #include "tagpu_topbar.h"
+#include "tagpu_packet_pub.h"
+#include "tagpu_reclaim.h"
+#include "tagpu_vpwide.h"
+#include "tagpu_zoom.h"
 
 /* the engine's Visuals options: the section "owned by the store" below */
 static void eng_push(int what);
 static int  eng_owned(void);
+static int  eng_resolve(int stored, int* w, int* h);
 static int  eng_shadows_bit(void);
 static void eng_set_shadows(int on);
 enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
@@ -132,6 +137,7 @@ enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
 
 #define GM_CTRLS  0x04
 #define GM_ONCMD  0x08
+#define GM_REBLIT 0x14                  /* int: 1 = 0x4AB0B0 blits the screen at the next compose */
 #define GM_CTX    0x0C
 #define G_NAME    0x02
 #define G_XPOS    0x13
@@ -151,6 +157,7 @@ enum { ENG_GAMMA = 1, ENG_BITS = 2, ENG_RES = 4, ENG_ALL = 7 };
 #define G_STATUS  0x137                 /* status_curnt                        */
 #define G_GRAYED  0x13C
 #define GI_UICHANGE 0x60                /* gi+0x60 = main+0x579                */
+#define GI_BUTTON   0x58                /* int: the click's button, 1 left, 2 right */
 #define STRIDE    0x15B
 #define GUI_RECORDS 200                 /* GUI_Load 0x4AAA68/0x4AAA95: fixed allocation */
 
@@ -260,7 +267,8 @@ typedef char menu_panel_is_a_frame[(PANEL_WL <= TAGPU_GAF_DECMAX && PANEL_HL <= 
    swapchain when the answer changes (render_vk.c). */
 enum { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, R_FPS, R_VSYNC, R_EDGE, R_RESOURCE, R_QUICK,
        R_FORMATION, R_SMARTSEL, R_WHEEL, R_MEGAZOOM, R_RADARDOTS, R_MARKLIFE, R_DRAWKEY,
-       R_RANGES, R_RSHIFT, R_RCURSOR, R_RSVIEW, R_RSENSOR, R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC, R_COUNT };
+       R_RANGES, R_RSHIFT, R_RCURSOR, R_RSVIEW, R_RSENSOR, R_RGROUND, R_RAIR, R_RNUKE, R_RCANNON, R_RLRPC,
+       R_MODE, R_SIZE, R_SIZEGO, R_GPU, R_COUNT };
 
 typedef struct {
     const char* name;                   /* the gadget name in the .GUI         */
@@ -270,7 +278,7 @@ typedef struct {
     const char* help;                   /* the in-game panel's help line        */
 } Row;
 
-static const Row s_row[R_COUNT] = {
+static Row s_row[R_COUNT] = {
     { "STYLE",   "Renderer",          "Classic|Classic++|Custom", 3,
       "Classic is the original look. Classic++ adds lighting." },
     /* the third stage is On as the player chose it and Off because the
@@ -360,6 +368,18 @@ static const Row s_row[R_COUNT] = {
       "Whose cannons show their range." },
     { "RLRPC",     "LRPC defense",      "None|Enemy|Allied|Both",   4,
       "Whose long range cannons show their range." },
+    /* the screen: the front end's Display mode, Screen Size and GPU rows, in the game. The size is
+       chosen on one row and put in force by the next, because putting it in force rebuilds the
+       screen under the pointer; both are plain buttons, the first's caption rewritten on the open
+       panel (caption_tick). The GPU row's stages are the front end's (tagpu_menu_init). */
+    { "DISPMODE",  "Display mode",      "Window|Fullscreen",        2,
+      "Plays in a window, or fills the monitor." },
+    { "SCREENSIZE", "Screen size",      "",                         0,
+      "Left click for a larger size, right click for a smaller one, then click Apply." },
+    { "SIZEGO",    "Use this size",     "Apply",                    0,
+      "Changes the game to the size chosen above." },
+    { "GPUPICK",   "Graphics card",     "Auto",                     1,
+      "Which graphics card draws the game." },
 };
 
 /* THE IN-GAME PANEL'S TABS AND SECTIONS. A new option is a row in s_row and its number in a section
@@ -375,7 +395,8 @@ static const struct { const char* name; const char* text; } s_tabs[T_COUNT] = {
 #define SECT_ROWS 10                    /* a column holds nine; -1 ends a list  */
 static const struct { int tab, col; const char* title; signed char row[SECT_ROWS]; } s_sect[] = {
     { T_GRAPHICS, 0, "Picture",  { R_STYLE, R_ASSETS, R_LIGHT, R_SHADOWS, R_SHADOWQ, R_SS, -1 } },
-    { T_GRAPHICS, 1, "Display",  { R_VSYNC, R_FPS, R_EDGE, -1 } },
+    { T_GRAPHICS, 1, "Screen",   { R_MODE, R_SIZE, R_SIZEGO, R_GPU, R_VSYNC, -1 } },
+    { T_GRAPHICS, 1, "Display",  { R_FPS, R_EDGE, -1 } },
     { T_CONTROLS, 0, "Orders",   { R_FORMATION, R_SMARTSEL, -1 } },
     { T_CONTROLS, 1, "Building", { R_RESOURCE, R_QUICK, -1 } },
     { T_MAP,      0, "Mega map", { R_WHEEL, R_MEGAZOOM, R_RADARDOTS, -1 } },
@@ -485,7 +506,7 @@ static const unsigned char TRIG_INK[TS_COUNT][3] = {
 /* Bumped whenever the generated .GUI changes, so a stale archive beside a new
    DLL is impossible: the archive is rewritten every launch anyway, and this is
    what says so in the log. */
-#define UFO_STAMP  "tabs-1"
+#define UFO_STAMP  "tabs-2"
 
 static int    s_installed;
 static int    s_nrows = R_COUNT;
@@ -496,6 +517,7 @@ static volatile LONG s_vkDirty;         /* the GPU row moved: the store's gpu= *
 static DWORD  s_lastPoll;
 static int    s_want;
 static int    s_fresh;                  /* the next open is the PLAYER'S open  */
+static int    s_reblit;                 /* the next open marks the screens under it (reblit_under) */
 static int    s_fileWas;                /* the trigger file, sampled on edges  */
 static int    s_pressed;                /* the sprocket is held down           */
 static int    s_drawTrigger;            /* the post-GUI observer is installed  */
@@ -1243,6 +1265,20 @@ static int build_gui(char* b, int cap)
     return at;
 }
 
+static int size_pending(void);
+static int vrow_greyed(int row);
+enum { VD_MODE, VD_MON, VD_SCALE, VD_GPU, VD_COUNT,
+       /* not a row: a second message the Display mode row posts to itself, so
+          the frame restore lands after the style restore the fork posts */
+       VD_RESTORE_FRAME,
+       /* not a row: Undo's UI scale, the exact value the screen opened with --
+          a stage cannot carry "off" (s_scaleOpen) */
+       VD_UNDO_SCALE };
+static int s_vstage[VD_COUNT];          /* the WINDOW rows' stages             */
+static int gpu_stage(void);
+static void commit_display(int d);
+static void apply_display(int row);
+
 /* ---- reading what is in force --------------------------------------------- */
 /* The plates show the value IN FORCE, read at open time: the store's, or a
    lever's where one holds the row (tagpu_settings.h). */
@@ -1327,6 +1363,9 @@ static void read_state(void)
     for (i = 0; i < 4; i++) if (L && SHADOWQ_VAL[i] == L->shadowres) s_stage[R_SHADOWQ] = i;
 
     s_stage[R_STYLE] = tagpu_classicpp_on() ? derive_style() : STYLE_CLASSIC;
+
+    s_stage[R_MODE] = s_vstage[VD_MODE] = g_config.fullscreen ? 1 : 0;
+    s_stage[R_GPU]  = s_vstage[VD_GPU]  = gpu_stage();
 }
 
 /* ---- pushing the state at the engine ------------------------------------- */
@@ -1379,10 +1418,12 @@ static int row_greyed(int row)
         row == R_SHADOWS || row == R_EDGE || row == R_RESOURCE || row == R_QUICK ||
         row == R_FORMATION || row == R_SMARTSEL || row == R_WHEEL || row == R_MEGAZOOM || row == R_RADARDOTS ||
         row == R_MARKLIFE || row == R_DRAWKEY || row == R_RANGES || row == R_RSVIEW ||
-        row == R_RSENSOR) return 0;
+        row == R_RSENSOR || row == R_MODE || row == R_SIZE) return 0;
+    if (row == R_SIZEGO) return !size_pending();
+    if (row == R_GPU) return vrow_greyed(VD_GPU);
     /* the rings' own options bite only while the rings are on; the sensor
        rows are drawn whether or not they are */
-    if (row > R_RANGES && row < R_COUNT) return s_stage[R_RANGES] == 0;
+    if (row > R_RANGES && row <= R_RLRPC) return s_stage[R_RANGES] == 0;
     if (s_stage[R_STYLE] == STYLE_CLASSIC) return 1;
     /* ALWAYS GREY. `shadowres=` is the edge of
        the soft map's depth texture and reaches nothing else -- the hard pair is
@@ -1595,6 +1636,9 @@ static void panel_dress(void* gi, char* ctrls)
     panel_show_tab(ctrls);
 }
 
+static int s_sizeShown = -1;            /* the Screen size caption the panel shows, an index */
+static void size_list(char* main_p);
+
 static void slot_open(char* main_p, int fresh)
 {
     void* gi = main_p + OFF_GUIINFO;
@@ -1603,6 +1647,7 @@ static void slot_open(char* main_p, int fresh)
     void* gm;
 
     s_dkShown = 0;                          /* the panel loads the caption written at attach */
+    s_sizeShown = -1;
     lstrcpynA(s_saved, expect, sizeof s_saved);
     lstrcpynA(expect, SCREEN, 16);
     /* 0x20 is what 0x495207 passes; 0x400 additionally suppresses GUI_Load's
@@ -1621,7 +1666,7 @@ static void slot_open(char* main_p, int fresh)
     *(void**)((char*)gm + GM_CTX)   = main_p;
     s_gm = gm;
 
-    if (fresh) read_state();
+    if (fresh) { read_state(); size_list(main_p); }
     push_stages(gi);
 
     /* STAGE 1 IS WHAT BUILDS THE PANEL'S OWN SURFACE, and 0x400 suppressed it
@@ -1647,6 +1692,27 @@ static void slot_open(char* main_p, int fresh)
 static void slot_forget(void)
 {
     s_gm = 0;
+}
+
+/* THE SCREENS UNDER THE PANEL ARE COMPOSITED AGAIN, by the engine's own mark. `0x4AB0B0(screen,
+   dst, dirty)` recurses down the `+0` links first and then blits each screen's surface into the
+   frame when its `+0x14` is 1, clearing it, or when its rect overlaps `dirty` (DISASSEMBLED
+   0x4AB0C5..0x4AB15D); DrawGameScreen calls it once a frame through `0x4AB170` (`0x46A303`) with
+   the viewport as `dirty`. The panel overlaps the viewport and is blitted every frame; the side
+   panel and its build menu do not, and reach a frame only when marked -- as the engine marks the
+   screen a pop uncovers (GUI_Pop, `0x4A96A7`), the top one at a gadget draw (`0x4A5F5E`), and the
+   one a load with flag 0x800 covers (`0x4AA975`). The back buffer a size change makes anew holds
+   none of them, and the mark gets them back under the panel, bottom to top, at the next compose,
+   each from its own surface's copy. A RESET DEFEATS IT, which is why only the size change marks:
+   a reset throws every copy away, a blit out of a copy lost to it empties its box
+   (tagpu_gui_hook.c, "THE BOX GOES EMPTY FIRST"), and the redraw that refills it reaches the top
+   screen alone -- so after one the screens under the panel are dark until it closes, and the pop
+   puts them back. Bounded at the 32 screens size_switch walks. */
+static void reblit_under(void)
+{
+    char* gm = s_gm ? *(char**)s_gm : NULL;
+    int n;
+    for (n = 0; gm && n < 32; n++, gm = *(char**)gm) *(int*)(gm + GM_REBLIT) = 1;
 }
 
 /* UpdateIngameGUI IS NOT A POP, IT IS A COLLAPSE, and closing with it takes
@@ -1824,6 +1890,7 @@ static void commit_one(int row)
     case R_MEGAZOOM: tagpu_settings_set(TS_MEGAZOOM, s_stage[R_MEGAZOOM]); break;
     case R_RADARDOTS: tagpu_settings_set(TS_RADARDOTS, s_stage[R_RADARDOTS]); break;
     case R_MARKLIFE: tagpu_settings_set(TS_MARKLIFE, s_stage[R_MARKLIFE] ? 0 : 60); break;
+    case R_MODE: case R_SIZE: case R_SIZEGO: case R_GPU: break;   /* their own clicks (screen_row) */
     case R_DRAWKEY: break;                  /* a binding writes the key (tagpu_board_bind) */
     case R_RANGES:  tagpu_settings_set(TS_RANGES, s_stage[R_RANGES]); break;
     case R_RSHIFT:  tagpu_settings_set(TS_RANGESHIFT, s_stage[R_RSHIFT]); break;
@@ -1929,7 +1996,9 @@ static void restore_rows(int tab)
         { R_RESOURCE, TAGPU_CHOICE_RADIUS }, { R_QUICK, TAGPU_CHOICE_QUICK }, { R_WHEEL, TAGPU_CHOICE_WHEEL },
     };
     int i;
-    for (i = 0; i < R_COUNT; i++)
+    /* not the screen's rows: a button that says defaults must not move the player's window, rebuild
+       the picture on another card or change the screen's size (vis_restore) */
+    for (i = 0; i < R_MODE; i++)
         if ((tab < 0 || row_tab(i) == tab) && !row_held(i)) s_stage[i] = row_default(i);
     commit_rows(tab);
     if ((tab < 0 || row_tab(R_DRAWKEY) == tab) && !row_held(R_DRAWKEY))
@@ -1972,6 +2041,290 @@ static int menu_own_button(void* gi)
     return 1;
 }
 
+/* ---- the screen's own rows: its mode, its size and the card that draws it --------------------- */
+
+/* THE SIZES OFFERED: the engine's own list, as the front end's slider has it -- 0x4B5370 asks our
+   EnumDisplayModes, capped to the monitor, and 0x45E4C0 sorts it and drops what is under 640x480.
+   Both write only the header and the array handed to them [DISASSEMBLED], which holds the 100
+   entries tagpu_cfg.c bounds the list by. */
+#define SIZE_MAX_N 100
+typedef struct { int w, h, hz; } EngMode;
+static EngMode s_size[SIZE_MAX_N];
+static int s_nsizes, s_sizeSel;         /* the list, and the plate's place in it */
+static int s_sizeGo;                    /* 1 + the size Apply asked for: the tick's, game thread */
+typedef int  (__stdcall *mode_list_fn)(void* list);
+typedef void (__stdcall *mode_sort_fn)(void* list);
+#define VA_MODELIST     0x004B5370u
+#define VA_MODESORT     0x0045E4C0u
+#define OFF_SCRW        0x37E1Fu        /* the logical screen, W then H         */
+#define OFF_SCRH        0x37E23u
+
+static int size_at(int w, int h)
+{
+    int i;
+    for (i = 0; i < s_nsizes; i++) if (s_size[i].w == w && s_size[i].h == h) return i;
+    return -1;
+}
+
+static void size_list(char* main_p)
+{
+    struct { int n; EngMode* modes; int rest[6]; } list;
+    int w = *(int*)(main_p + OFF_SCRW), h = *(int*)(main_p + OFF_SCRH), i, j;
+    memset(&list, 0, sizeof list);
+    list.modes = s_size;
+    s_nsizes = s_sizeSel = s_sizeGo = 0;
+    if (((mode_list_fn)VA_MODELIST)(&list) && list.n > 0 && list.n <= SIZE_MAX_N) {
+        ((mode_sort_fn)VA_MODESORT)(&list);
+        s_nsizes = list.n;
+    }
+    /* the size in force is always on the list, whatever the monitor offers */
+    if (size_at(w, h) < 0 && s_nsizes < SIZE_MAX_N) {
+        s_size[s_nsizes].w = w;
+        s_size[s_nsizes].h = h;
+        s_nsizes++;
+    }
+    /* smallest first, so a left click goes up the sizes and a right click down */
+    for (i = 1; i < s_nsizes; i++) {
+        EngMode m = s_size[i];
+        for (j = i; j > 0 && (s_size[j - 1].w > m.w || (s_size[j - 1].w == m.w && s_size[j - 1].h > m.h)); j--)
+            s_size[j] = s_size[j - 1];
+        s_size[j] = m;
+    }
+    s_sizeSel = size_at(w, h);
+    if (s_sizeSel < 0) s_sizeSel = 0;
+}
+
+static int size_pending(void)
+{
+    const char* m = *(const char* const*)TA_MAIN;
+    return m && s_sizeSel < s_nsizes && (s_size[s_sizeSel].w != *(const int*)(m + OFF_SCRW) ||
+                                         s_size[s_sizeSel].h != *(const int*)(m + OFF_SCRH));
+}
+
+/* A SCREEN SIZE CHANGED IN A GAME, which the engine has no path for: it sizes everything at game
+   entry, 0x497F40 and the LoadMap it starts. This is that entry's own work for a level already
+   loaded, in its order, on its thread, at the top of a frame's draw with nothing drawn yet:
+
+     the desired and the logical screen      0x4981A7..0x4981BE
+     the viewport rect and the view's size   0x4981C9..0x498237, then the HUD's share of it
+     the view in cells, the draw's sort and the fog grid, all sized by the view:
+                                             LoadMap 0x483BB8..0x483CA6, 0x483D27..0x483D7A
+     the back buffer and the display         0x49838C..0x49842A
+
+   WHAT IT RESTS ON. Every buffer a reader walks to the screen's or the view's size is one of the
+   four below or the back buffer (resolution.md 8 has the scan). Each is read on this thread alone
+   and through its pointer in main, and the dimensions its readers loop to are written in the same
+   call as the pointer -- so no reader can see one without the other. The unit frames' ring
+   (0x42D3E9) takes its size from the screen too, once a level, and keeps it here: its allocator
+   0x437A30 bounds every block by the ring's own size, so on a larger screen it holds fewer frames
+   and no more.
+
+   A REFUSED ALLOCATION CHANGES NOTHING: the view's buffers are made, and the back buffer's memory
+   tried, before anything is freed (mem_try), and the rect is put back. 0x4C69F0 makes the back
+   buffer itself, with the memory tried given back: were it taken in between, by a driver's thread,
+   the engine's own out-of-memory handler ends the game there, as it does at any allocation. */
+#define VA_MEMFREE      0x004D85A0u     /* cdecl(ptr)                           */
+#define VA_OBJFREE      0x004B4F20u     /* cdecl(ptr)                           */
+#define RET_INPLAY      0x004969D2u     /* DrawGameScreen's return in a game's own frame */
+#define VA_NEWSCREEN    0x004B5940u     /* stdcall(w, h): the DirectDraw mode   */
+#define VA_NEWSURFACE   0x004C69F0u     /* stdcall(tag, w, h)                   */
+#define VA_SETBACK      0x004C61F0u     /* stdcall(surface): the flip's source  */
+#define VA_DDRESTORE    0x004C62C0u     /* void: lost DirectDraw surfaces       */
+#define VA_CHROME       0x00467D70u     /* void: the bars and the side panel    */
+#define VA_EYECLAMP     0x0041C3C0u     /* void: the eye into the map, and the minimap's box */
+#define TAG_BACK        0x005091D4u     /* "OFFSCREEN"                          */
+#define OFF_BACK        0x37E1Bu
+#define OFF_VPRECT      0x37E27u        /* L, T, R, B, then the view's W, H     */
+#define OFF_VIEWBOX     0x142F1u        /* u16: bit 1, the minimap's view box moved */
+#define OFF_EYE_X       0x1431Fu        /* the eye X, Y, then the target X, Y  */
+#define OFF_SORTLIST    0x141FBu        /* list, cursors, counts                */
+#define OFF_CELLS16     0x1423Bu        /* the view in 16-px cells, W then H    */
+#define OFF_CELLS32     0x14243u        /* ... in 32-px cells                   */
+#define OFF_SORTDIM     0x1424Bu        /* the sort's slots a row, its rows     */
+#define OFF_FOGGRID     0x1421Fu        /* -> {u16* buf; int cols, rows, cells} */
+#define OFF_LOSBITS     0x14281u        /* u16: bit 3, the fog grid is current  */
+
+typedef void  (__cdecl   *mem_free_fn)(void* p);
+typedef void  (__stdcall *new_screen_fn)(int w, int h);
+typedef void* (__stdcall *new_surface_fn)(const char* tag, int w, int h);
+typedef void  (__stdcall *set_back_fn)(void* surface);
+
+/* A block the engine's MEM_Free takes, or NULL: its malloc's own success path, and not the handler
+   that ends the process when there is none (tagpu_patches.c, THE ALLOCATOR). */
+static void* mem_try(size_t bytes)
+{
+    CRITICAL_SECTION* lock = ((CRITICAL_SECTION* (__cdecl*)(void))0x004DA780)();
+    void* p = NULL;
+    EnterCriticalSection(lock);
+    if (!((char (__cdecl*)(void))0x004D80D0)()) {
+        p = ((void* (__cdecl*)(size_t))0x004E8890)(bytes);
+        if (p) ((void (__cdecl*)(size_t))0x004DA7D0)(bytes);
+    }
+    LeaveCriticalSection(lock);
+    return p;
+}
+
+static void size_switch(char* m, int W, int H)
+{
+    int* vp = (int*)(m + OFF_VPRECT);
+    int wasW = *(int*)(m + OFF_SCRW), wasH = *(int*)(m + OFF_SCRH), vw0, vh0, vw, vh;
+    int cap, rows, cols, frows, cells;
+    int old[6];
+    void *list, *index, *count, *grid, *back;
+    unsigned fol, folLevel, folLast;
+    int* eye;
+    char** fog;
+    char* gm;
+    DWORD t0 = GetTickCount();
+    int n;
+
+    if (!tagpu_packet_pub_level_open() || tagpu_reclaim_level_closing()) return;
+    if (W < 640 || H < 480 || (W == wasW && H == wasH)) return;
+    fog = *(char***)(m + OFF_FOGGRID);
+    if (!fog) return;
+
+    tagpu_vpwide_level_end(m);          /* the rect is the true one while it is rewritten */
+    memcpy(old, vp, sizeof old);
+    vw0 = old[4];
+    vh0 = old[5];
+    *(int*)(m + OFF_SCRW) = W;
+    *(int*)(m + OFF_SCRH) = H;
+    vp[0] = 0x80;
+    vp[1] = 0x20;
+    vp[2] = W - 1;
+    vp[3] = H - 0x21;
+    vp[4] = vp[2] - vp[0] + 1;
+    vp[5] = vp[3] - vp[1] + 1;
+    tagpu_hud_rect();
+    vw = vp[4];
+    vh = vp[5];
+
+    cap = vw / 16 + 0xC;
+    rows = vh / 16 + 0x20;
+    cols = vw / 32 + (vw % 32 ? 3 : 2);
+    frows = vh / 32 + (vh % 32 ? 3 : 2);
+    cells = (cols * frows + 7) & ~7;
+    list  = mem_try((size_t)rows * cap * 4);
+    index = mem_try((size_t)rows * 4);
+    count = mem_try((size_t)rows * 2);
+    grid  = mem_try((size_t)cells * 2);
+    back  = mem_try((size_t)W * H + 0x30);
+    if (!list || !index || !count || !grid || !back) {
+        if (list)  ((mem_free_fn)VA_MEMFREE)(list);
+        if (index) ((mem_free_fn)VA_MEMFREE)(index);
+        if (count) ((mem_free_fn)VA_MEMFREE)(count);
+        if (grid)  ((mem_free_fn)VA_OBJFREE)(grid);
+        if (back)  ((mem_free_fn)VA_MEMFREE)(back);
+        *(int*)(m + OFF_SCRW) = wasW;
+        *(int*)(m + OFF_SCRH) = wasH;
+        memcpy(vp, old, sizeof old);
+        mlog("menu: screen size NOT changed - no memory for the view's buffers");
+        return;
+    }
+    ((mem_free_fn)VA_MEMFREE)(back);
+    memset(grid, 0, (size_t)cells * 2);
+
+    for (n = 0; n < 3; n++) ((mem_free_fn)VA_MEMFREE)(((void**)(m + OFF_SORTLIST))[n]);
+    ((void**)(m + OFF_SORTLIST))[0] = list;
+    ((void**)(m + OFF_SORTLIST))[1] = index;
+    ((void**)(m + OFF_SORTLIST))[2] = count;
+    ((int*)(m + OFF_CELLS16))[0] = vw / 16;
+    ((int*)(m + OFF_CELLS16))[1] = vh / 16;
+    ((int*)(m + OFF_CELLS32))[0] = vw / 32;
+    ((int*)(m + OFF_CELLS32))[1] = vh / 32;
+    ((int*)(m + OFF_SORTDIM))[0] = cap;
+    ((int*)(m + OFF_SORTDIM))[1] = rows;
+    ((mem_free_fn)VA_OBJFREE)(fog[0]);
+    fog[0] = (char*)grid;
+    ((int*)fog)[1] = cols;
+    ((int*)fog)[2] = frows;
+    ((int*)fog)[3] = cells;
+    *(unsigned short*)(m + OFF_LOSBITS) &= (unsigned short)~8u;
+
+    /* the same ground in the middle of the view, from where the camera is going. A replay's follow
+       writes the eye and the target every draw, and takes a target moved by anyone else for the
+       player's scroll. */
+    eye = (int*)(m + OFF_EYE_X);
+    tagpu_zoom_follow_pub(&fol, &folLevel, &folLast);
+    if (!fol) {
+        eye[0] = eye[2] + (vw0 - vw) / 2;
+        eye[1] = eye[3] + (vh0 - vh) / 2;
+    }
+
+    /* what a game entry from here on starts at, and what the store keeps */
+    *(int*)(m + OFF_SELW) = W;
+    *(int*)(m + OFF_SELH) = H;
+    {
+        int nw, nh;
+        tagpu_settings_set(TS_RESOLUTION, eng_resolve(0, &nw, &nh) && nw == W && nh == H ? 0 : TS_RES(W, H));
+    }
+
+    ((lock_fn)VA_DRAWLOCK)();
+    ((mem_free_fn)VA_MEMFREE)(*(void**)(m + OFF_BACK));
+    *(void**)(m + OFF_BACK) = NULL;
+    ((set_back_fn)VA_SETBACK)(NULL);
+    ((void_fn)VA_DDRESTORE)();
+    ((new_screen_fn)VA_NEWSCREEN)(W, H);
+    *(void**)(m + OFF_BACK) = ((new_surface_fn)VA_NEWSURFACE)((const char*)TAG_BACK, W, H);
+    ((set_back_fn)VA_SETBACK)(*(void**)(m + OFF_BACK));
+    ((void_fn)VA_CHROME)();
+    /* as the engine's own camera moves end: the eye clamped, the target the eye, the minimap's box
+       due. The two in one range is what keeps the stepper 0x41CA10, which eases the one to the
+       other and dirties the fog grid on every frame they differ, from doing so for good. */
+    ((void_fn)VA_EYECLAMP)();
+    if (!fol) {
+        eye[2] = eye[0];
+        eye[3] = eye[1];
+    }
+    *(unsigned short*)(m + OFF_VIEWBOX) |= 2;
+    ((lock_fn)VA_DRAWUNLOCK)();
+
+    /* A window of the engine's that the new screen does not hold is closed as the engine closes
+       everything over the game, so that none draws or puts its save-under back outside the back
+       buffer. */
+    gm = *(char**)(m + OFF_TOPGUI);
+    for (n = 0; gm && n < 32; n++, gm = *(char**)gm) {
+        const char* c = *(char**)(gm + GM_CTRLS);
+        if (c && (*(const short*)(c + G_XPOS) + *(const short*)(c + G_WIDTH) > W ||
+                  *(const short*)(c + G_YPOS) + *(const short*)(c + G_HEIGHT) > H)) {
+            ((upd_gui_fn)VA_UPDGUI)(1);
+            break;
+        }
+    }
+    ((set_dirty_fn)VA_SETDIRTY)(m + OFF_GUIINFO);
+    tagpu_logf("menu: screen size %dx%d -> %dx%d, the view %dx%d -> %dx%d, in %lu ms",
+               wasW, wasH, W, H, vw0, vh0, vw, vh, (unsigned long)(GetTickCount() - t0));
+}
+
+/* A click on one of them. */
+static void screen_row(int row)
+{
+    switch (row) {
+    case R_MODE:
+        s_stage[R_MODE] = s_vstage[VD_MODE] = !s_stage[R_MODE];
+        commit_display(VD_MODE);
+        apply_display(VD_MODE);
+        break;
+    case R_GPU:
+        if (row_greyed(R_GPU)) break;
+        s_stage[R_GPU] = s_vstage[VD_GPU] = (s_stage[R_GPU] + 1) % s_row[R_GPU].stages;
+        apply_display(VD_GPU);
+        break;
+    case R_SIZE:
+        /* the button of the click: gi+0x58, 1 left and 2 right, recorded at the press (0x4A6AE0
+           through 0x4AB690) and read by the engine's build menu through 0x4AB6B0 */
+        if (s_nsizes) {
+            const char* m = *(const char* const*)TA_MAIN;
+            int back = m && *(const int*)(m + OFF_GUIINFO + GI_BUTTON) == 2;
+            s_sizeSel = (s_sizeSel + (back ? s_nsizes - 1 : 1)) % s_nsizes;
+        }
+        break;
+    case R_SIZEGO:
+        if (size_pending()) s_sizeGo = 1 + s_sizeSel;
+        break;
+    }
+}
+
 void __stdcall tagpu_menu_oncommand(void* gi)
 {
     int row = menu_row_of(gi);
@@ -1981,6 +2334,12 @@ void __stdcall tagpu_menu_oncommand(void* gi)
     /* the draw key's row binds rather than cycles: a click arms the binding, a second ends it */
     if (row == R_DRAWKEY) {
         tagpu_board_bind(!tagpu_board_binding());
+        menu_accept(gi);
+        return;
+    }
+    if (row >= R_MODE) {
+        screen_row(row);
+        push_stages(gi);
         menu_accept(gi);
         return;
     }
@@ -2349,6 +2708,7 @@ static void drawkey_tick(char* main_p)
     if (!s_gm) {
         if (tagpu_board_binding()) tagpu_board_bind(0);
         s_dkShown = 0;
+        s_sizeShown = -1;
         return;
     }
     want = (unsigned)tagpu_settings_drawkey() | (tagpu_board_binding() ? 0x10000u : 0u);
@@ -2360,10 +2720,20 @@ static void drawkey_tick(char* main_p)
         ((set_label_fn)VA_SETLABEL)(main_p + OFF_GUIINFO, "DRAWKEY", cap);
         s_dkShown = want;
     }
+    /* the Screen size row's caption, the same way */
+    if (s_sizeShown != s_sizeSel && top && *(void**)(top + GM_ONCMD) == (void*)tagpu_menu_oncommand) {
+        memset(cap, 0, sizeof cap);
+        if (s_sizeSel < s_nsizes)
+            _snprintf(cap, sizeof cap - 1, "%dx%d", s_size[s_sizeSel].w, s_size[s_sizeSel].h);
+        ((set_label_fn)VA_SETLABEL)(main_p + OFF_GUIINFO, "SCREENSIZE", cap);
+        s_sizeShown = s_sizeSel;
+    }
     panel_noaccel((char*)s_gm);
 }
 
-static void menu_tick(void)
+/* `inplay`: the draw is the game's own (0x4969CD). The poster 0x495A30 draws too, with the back
+   buffer's address on its stack, and a frame not drawn has read the sort's dimensions. */
+static void menu_tick(int inplay)
 {
     static int s_firstTick;
     char* main_p = *(char**)TA_MAIN;
@@ -2393,8 +2763,23 @@ static void menu_tick(void)
             if (f) s_fresh = 1;
         }
     }
+    if (s_sizeGo && inplay) {
+        /* The panel comes down for the switch, its surface and its place being the old screen's,
+           and goes back up at the new size, on the tab it was on, below. */
+        int go = s_sizeGo - 1;
+        s_sizeGo = 0;
+        if (s_gm) slot_close(main_p);
+        s_fresh = 1;                    /* the list and the rows read again at the new size */
+        s_reblit = 1;
+        if (go < s_nsizes) size_switch(main_p, s_size[go].w, s_size[go].h);
+    }
     if (s_gm && !s_want) slot_close(main_p);
-    if (!s_gm && s_want) { slot_open(main_p, s_fresh); s_fresh = 0; }
+    if (!s_gm && s_want) {
+        slot_open(main_p, s_fresh);
+        s_fresh = 0;
+        /* the debt stays until an open succeeds: a load that failed has nothing to mark under */
+        if (s_reblit && s_gm) { reblit_under(); s_reblit = 0; }
+    }
     else if (s_gm) {
         /* Re-assert the name every frame. The engine rebuilds the in-game stack
            on its own account, and the buffer is the only thing that keeps a
@@ -2408,14 +2793,13 @@ static void menu_tick(void)
 
 static int __cdecl before_update(void* entry_esp)
 {
-    (void)entry_esp;
-    menu_tick();
+    menu_tick(((void**)entry_esp)[0] == (void*)RET_INPLAY);
     return 0;                           /* never hijack the return */
 }
 
 void tagpu_menu_nodraw_frame(void)
 {
-    if (s_installed) menu_tick();
+    if (s_installed) menu_tick(0);
 }
 
 /* ---- init ---------------------------------------------------------------- */
@@ -2703,13 +3087,6 @@ static const VisStock s_visStock[VIS_STOCK_N] = {
    they are not in `s_row` and never appear on the in-game panel -- and why
    every one of them is applied on the thread that owns the window (below)
    rather than wherever the click happened to land. */
-enum { VD_MODE, VD_MON, VD_SCALE, VD_GPU, VD_COUNT,
-       /* not a row: a second message the Display mode row posts to itself, so
-          the frame restore lands after the style restore the fork posts */
-       VD_RESTORE_FRAME,
-       /* not a row: Undo's UI scale, the exact value the screen opened with --
-          a stage cannot carry "off" (s_scaleOpen) */
-       VD_UNDO_SCALE };
 static volatile LONG s_scaleOpen = -1;  /* the UI scale in force at open, -1 off */
 /* Game thread: the window rows clicked since the screen opened, and the
    store's Monitor then (-1 none) -- what Undo puts back (vis_undo). */
@@ -2766,7 +3143,6 @@ static VisRow s_vrow[VD_COUNT] = {
     { "VSCALE", "UI scale",     "Auto|100%|150%|200%|300%|400%", 6 },
     { "VGPU",   "GPU (Vulkan)", s_gpuText,                    0 },
 };
-static int s_vstage[VD_COUNT];
 
 static BOOL CALLBACK mon_cb(HMONITOR h, HDC dc, LPRECT clip, LPARAM p)
 {
@@ -3246,6 +3622,21 @@ BOOL tagpu_menu_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESU
     return TRUE;
 }
 
+/* AUTO PLATES AUTO; A NAMED CHOICE PLATES THE DEVICE IN USE, so the row
+   can be verified rather than trusted. `tagpu_vk_gpu_active` is what the
+   render thread actually bound; it is -1 while the lane is down, and only
+   then does a named row show the request. So a choice that could not be
+   honoured shows as the device that was. */
+static int gpu_stage(void)
+{
+    int k = tagpu_vk_gpu_stored();
+    if (k != TAGPU_VK_GPU_AUTO) {
+        int a = tagpu_vk_gpu_active();
+        if (a >= 0) k = a;
+    }
+    return (k >= 0 && k < tagpu_vk_gpu_count()) ? k + 1 : 0;
+}
+
 /* The plates are read from the fork's live settings on the way in, which is
    what the store put in force at attach or a click has put in force since. */
 static void read_display_state(void)
@@ -3279,17 +3670,7 @@ static void read_display_state(void)
             if (SCALE_VAL[k] == pct) { s_vstage[VD_SCALE] = k; break; }
     }
 
-    /* AUTO PLATES AUTO; A NAMED CHOICE PLATES THE DEVICE IN USE, so the row
-       can be verified rather than trusted. `tagpu_vk_gpu_active` is what the
-       render thread actually bound; it is -1 while the lane is down, and only
-       then does a named row show the request. So a choice that could not be
-       honoured shows as the device that was. */
-    k = tagpu_vk_gpu_stored();
-    if (k != TAGPU_VK_GPU_AUTO) {
-        int a = tagpu_vk_gpu_active();
-        if (a >= 0) k = a;
-    }
-    s_vstage[VD_GPU] = (k >= 0 && k < tagpu_vk_gpu_count()) ? k + 1 : 0;
+    s_vstage[VD_GPU] = gpu_stage();
 }
 
 /* A row that cannot bite is greyed rather than left looking live -- the same
@@ -3517,7 +3898,7 @@ static int vis_row_of(void* gi)
                pixels changed toggling either, Classic and Classic++ -- and on
                the GDI lane, which presents that bake, on is the stock default.
      +0x37F1B / +0x37F1F  the in-game screen size, dwords at odd offsets;
-               written on the front end only, as every stock writer does.
+               written on the front end, as every stock writer does, and by size_switch.
    The registry is only a mirror: the engine loads it (0x42F9A0) and writes it
    back on its own (0x430F00 -- game entry, Options Done, the console toggles).
 
@@ -4121,6 +4502,8 @@ void tagpu_menu_init(void)
        instance may not be created here (tagpu_vk.h). */
     tagpu_vk_names_init();
     build_gpu_text();
+    s_row[R_GPU].text   = s_gpuText;
+    s_row[R_GPU].stages = s_vrow[VD_GPU].stages;
 
     /* The archive is written UNCONDITIONALLY every launch, arm file or not:
        staleness after a DLL upgrade is the one failure here that would be

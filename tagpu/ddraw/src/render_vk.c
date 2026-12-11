@@ -85,10 +85,14 @@ DWORD WINAPI vk_render_main(void)
 #define VK_RETRY_EARNED_FRAMES 18000
 
     unsigned fc = 0;
-    int gave_up = 0, came_up = tagpu_vk_ready(), retries = 0;
+    int gave_up = 0, retries = 0;
+    /* the process's, not the thread's: a mode change starts a thread in the middle of a rebuild, and
+       a lane that has presented keeps its retries. One render thread at a time: the last is joined. */
+    static int came_up;
     unsigned presented = 0;
     DWORD timeout;
 
+    came_up |= tagpu_vk_ready();
     fpsl_init();
 
     /* THE LATCH FIRST, BEFORE ANYTHING IN THE SEAM RUNS. After it the surface
@@ -215,12 +219,17 @@ DWORD WINAPI vk_render_main(void)
            `tagpu_vk_render_stop` below takes the lane back to ST_OFF and the
            answer would be lost. */
         if (tagpu_vk_failed()) {
-            if (!came_up) { gave_up = 1; break; }
-            if (retries >= VK_RETRY_BUDGET) {
-                tagpu_logf("vk: the lane failed %d times after coming up - the session ends",
-                           retries + 1);
-                gave_up = 1;
-                break;
+            if (!came_up || retries >= VK_RETRY_BUDGET) {
+                /* A CARD THE PLAYER CHOSE IS NOT WORTH THE SESSION: Auto is tried before it ends,
+                   with a budget of its own. At most once a choice (tagpu_vk_gpu_fall_back). */
+                if (!tagpu_vk_gpu_fall_back()) {
+                    if (came_up)
+                        tagpu_logf("vk: the lane failed %d times after coming up - the session ends",
+                                   retries + 1);
+                    gave_up = 1;
+                    break;
+                }
+                retries = 0;
             }
             retries++;
             presented = 0;

@@ -237,6 +237,7 @@ in-game panel, as *The in-game panel* below says: its place and size, its help s
 its font and whether it is shown. `gi+0xCCA`, the repaint flag. The `+0x144` callback of `GAMMA` and `VIDSLDR`.
 And the engine's Visuals options — the option word `main+0x37F06` (bits 1..5), Gamma
 `main+0x37F08` and the screen size `main+0x37F1B/+0x37F1F` — from the settings store (§2.5).
+A size changed in a game writes what that screen is made of ([resolution](../resolution.html) §8).
 **Nothing sim-side, and nothing that replicates** beyond what stock already sends: the
 battleroom advertises the screen size to the other players, as it always has.
 
@@ -267,7 +268,7 @@ the title, four tabs, the shown tab's rows in two columns under section headings
 
 | tab | left column | right column |
 |---|---|---|
-| **Graphics** | *Picture*: Renderer, Undithered assets, Dynamic lighting, Shadows, Shadow quality, Supersampling | *Display*: Vsync, FPS counter, Map edge |
+| **Graphics** | *Picture*: Renderer, Undithered assets, Dynamic lighting, Shadows, Shadow quality, Supersampling | *Screen*: Display mode, Screen size, Use this size, Graphics card, Vsync; *Display*: FPS counter, Map edge |
 | **Controls** | *Orders*: Formation move, Smart select | *Building*: Resource snapping, Quick mex/geo |
 | **Map** | *Mega map*: Mega map wheel, Mega map zoom in, Radar dots | *Drawing*: Board marks, Draw key |
 | **Ranges** | *Rings*: Range rings, Attack rings, Cursor range; *Sensors*: Sensor ranges, Sensor preview | *Defenses*: Ground, Air, Nuke, Cannon, LRPC defense |
@@ -277,6 +278,17 @@ section, or a tab in `s_tabs`. A column holds nine rows under one
 heading, eight under two. `panel_layout` refuses a table
 that leaves a row out, names one twice or overfills a column, and then the menu does not arm and
 the log names the fault (`menu: NOT armed - the panel's table:`).
+
+**The screen's rows** (`screen_row`). *Display mode* and *Graphics card* are the front end's rows
+on the same stages and the same message (`s_vstage`, `apply_display`), in force at once; the second is
+greyed as the front end's is, with fewer than two devices to choose from. *Screen size* walks the
+list the front end's slider has (`size_list`: `0x4B5370`, `0x45E4C0`, the size in force added, then
+sorted smallest first) and only changes its own caption: a left click to the next larger, a right
+click to the next smaller, each wrapping, by the button the engine records for the click (`gi+0x58`,
+2 for the right). ***Use this size*** puts it in force and stores it, and the panel goes back up at
+the new size on the tab it was on ([resolution](../resolution.html) §8). Two rows and not one,
+because each change rebuilds the screen under the pointer. *Restore Tab Defaults* leaves all four alone. While a change of card rebuilds the
+picture with the panel open, the side panel under it is dark until the panel closes.
 
 **Two sizes, centred.** 640 × 424 where the view between the bars holds it with a 16 px margin,
 496 × 404 otherwise, chosen at each open (`panel_large`); the window is centred between the side
@@ -289,7 +301,7 @@ level and never again, so a panel over it leaves its pixels there after it close
 2026-11-09 at 640×480: two labels stayed through the close, a select and a deselect, and the
 engine's own surface showed them too).
 
-**All four tabs are in the one screen**, 87 gadgets of the 200 a screen may have, and a tab shows
+**All four tabs are in the one screen**, 97 gadgets of the 200 a screen may have, and a tab shows
 its own by the engine's `active` byte `+0x29` (`panel_show_tab`): an inactive gadget is neither
 drawn nor hit. A click on a tab flips the bytes and asks for a redraw, so nothing is loaded and the
 engine's screen stack does not move. The tab shown is kept between opens, and through the re-open
