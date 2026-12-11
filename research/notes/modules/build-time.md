@@ -1,7 +1,7 @@
 # Build time
 
-Over everything being built, the time it has left: "ETA 00:13". Beyond All Reason's build ETA, in
-its colours and two thirds of its size in its screenshots. How much is built is the engine's own
+Over everything being built, the time it has left: "ETA 00:13". Beyond All Reason's build ETA, at
+two thirds of its size in its screenshots and in TA's own colours. How much is built is the engine's own
 health bar under the unit, which rises with the build.
 
 *A module note: it states the module as it is now. A landing that changes the module edits its section here in place; what the landing measured and what its review found go to the commit, its `landing-review:` note and the gate's plan note.*
@@ -12,9 +12,9 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 
 | the build | the text |
 |---|---|
-| its fraction is falling | "ETA mm:ss", the time green |
+| its fraction is falling | "ETA mm:ss", the label grey and the time green |
 | under 2 s of game time (`CUTOFF`, 60 ticks) old with no time yet | none |
-| older, and no time can be told: nobody works on it, or it is being reclaimed | "ETA ???", the marks blue |
+| older, and no time can be told: nobody works on it, or it is being reclaimed | "ETA ???", all grey |
 | its fraction is rising, the engine's unbuild of an abandoned frame | "Decaying mm:ss" until it is gone, blinking red and white |
 
 The player's own builds and the allies'; an enemy's has nothing. A build the fog hides, one in a
@@ -65,6 +65,14 @@ The HUD pass's base layer, under the panels (`tagpu_huddraw_readouts`, `tagpu_vk
 text is Poppins Medium, as in BAR: a subset face of 3 KB in `art/hud/fonts/` under the Open Font
 License, packed in the DLL. Its glyphs are distance fields (`HUDM_SDF`), one a glyph in the HUD's
 atlas whatever the size, so a zoom rasterises nothing.
+
+**The colours are the top bar's and the health bar's**, entries of the engine's GUI table
+(`main+0xDCB`, the packet's `gui_col`) through the palette the screen is shown with
+(`tagpu_pal_live`), so they follow the gamma and a mod's palette: the label entry 7, the grey of
+the top bar's "Wind :" (`#ABABAB` on the stock palette); the time entry 10, the green of its value
+and of a whole health bar (`#53DF4F`); "Decaying" entries 12 and 15, an emptying bar's red
+(`#FF4700`) and white. MEASURED 2026-12-11 in a capture at 3840 x 2160: the label's pixels are the
+top bar's grey and the time's the health bar's green, value for value. The blink was not captured.
 
 **Threads.** The render thread alone, reading the frame packet alone. `tagpu_buildtime_frame` runs
 in the native pass; the HUD pass takes the items later in the same frame,

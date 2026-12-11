@@ -8,6 +8,7 @@
 #include <string.h>
 #include "tagpu_buildtime.h"
 #include "tagpu_icon.h"
+#include "tagpu_pal.h"
 #include "tagpu_settings.h"
 
 #define TICKS       30.0f
@@ -171,13 +172,34 @@ static const TAGPU_PK_UNIT* plant_of(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT
 
 static float mix(float a, float b, float t) { return a + (b - a) * (t < 0 ? 0 : t > 1 ? 1 : t); }
 
-static void item(HUDREADOUT* q, TRACK* t, unsigned tick, int local, float x, float top, float k, float z)
+/* THE COLOURS ARE THE TOP BAR'S AND THE HEALTH BAR'S OWN: entries of the engine's GUI table
+   (main+0xDCB, the packet's `gui_col`) through the palette the screen is shown with, so the text
+   is their colour at any gamma and on any mod's palette. The label is the grey the top bar writes
+   "Wind :" in and the time the green of its value, which is a whole health bar's; a frame losing
+   progress blinks an emptying bar's red and white. `stock` is the entry on the stock palette, for
+   a frame before any palette can be read. */
+#define GUI_GREY    0x07
+#define GUI_GREEN   0x0A
+#define GUI_RED     0x0C
+#define GUI_WHITE   0x0F
+
+static uint32_t gui_rgb(const TAGPU_PACKET* pk, int entry, uint32_t stock)
 {
-    const uint32_t red = GetTickCount() % 667 < 333 ? 0xFF0101 : 0xFFFFFF;
+    const unsigned char* p = tagpu_pal_live();
+    if (!p) return stock;
+    p += 4 * pk->gui_col[entry];
+    return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+}
+
+static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, int local, float x, float top, float k, float z)
+{
+    const unsigned tick = pk->tick;
+    const uint32_t grey = gui_rgb(pk, GUI_GREY, 0xABABAB);
+    const uint32_t blink = GetTickCount() % 667 < 333 ? gui_rgb(pk, GUI_RED, 0xFF4700) : gui_rgb(pk, GUI_WHITE, 0xFFFFFF);
     float s;
     int decay, sec;
     memset(q, 0, sizeof *q);
-    /* THE SIZES ARE BAR'S, measured in screenshots at 3840 x 2160; `k` is one of their pixels and
+    /* THE SIZES ARE BAR'S, measured in screenshots at 3840 x 2160, less a third; `k` is one of their pixels and
        `z` how many of them a world unit takes. The text stops shrinking at 26 of them, and it all
        fades out below 0.9 a unit, because TA is played further out than BAR. */
     q->size = floorf(mix(26, 44, (z - 1.2f) / 3.7f) * TEXT_SCALE * k + 0.5f);
@@ -188,15 +210,15 @@ static void item(HUDREADOUT* q, TRACK* t, unsigned tick, int local, float x, flo
     if (s < 0) {
         t->shown = -1;
         if (tick - t->first < CUTOFF) return;       /* nothing, until there is a time */
-        strcpy(q->text[0], "ETA "); q->rgb[0] = 0xFFFF01;
-        strcpy(q->text[1], "???");  q->rgb[1] = 74u << 16 | 107u << 8 | 255u;
+        strcpy(q->text[0], "ETA "); q->rgb[0] = grey;
+        strcpy(q->text[1], "???");  q->rgb[1] = grey;
         return;
     }
     sec = seconds(t, s);
     strcpy(q->text[0], decay ? "Decaying " : "ETA ");
     snprintf(q->text[1], sizeof q->text[1], "%02d:%02d", sec / 60, sec % 60);
-    q->rgb[0] = decay ? red : 0xFFFF01;
-    q->rgb[1] = decay ? red : 0x01FF01;
+    q->rgb[0] = decay ? blink : grey;
+    q->rgb[1] = decay ? blink : gui_rgb(pk, GUI_GREEN, 0x53DF4F);
 }
 
 void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
@@ -243,7 +265,7 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
         if (!place(v, w, on ? on : u, &x, &top)) continue;
         if (x < (float)w->vx - 200 * k || x > (float)(w->vx + w->vw) + 200 * k ||
             top < (float)w->vy || top > (float)(w->vy + w->vh) + 200 * k) continue;
-        item(&s_item[s_nitem++], t, pk->tick, local, x, top, k, z);
+        item(&s_item[s_nitem++], pk, t, local, x, top, k, z);
     }
     /* built, dead, or gone from the packet */
     for (i = 0; i < s_ntrack; i++)
