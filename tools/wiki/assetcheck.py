@@ -1103,10 +1103,10 @@ def against_sidepacks(mods, retail, pak, language="english"):
             t3 = json.loads(r3.stdout)
             got_m = {u["name"].lower() for u in t3["units"] if u["model"] and u["model"].get("ok")}
             got_s = {u["name"].lower() for u in t3["units"] if u["script"]}
-            # a model with a piece past the bake's bounds (4 096 vertices, 512 faces: tagpu_posebake.c, which the game's
+            # a model with a piece past the bake's bounds (4 096 vertices, 4 096 faces: tagpu_posebake.c, which the game's
             # unit pass applies too) is refused whole by the load; gfx.py has no such bound
             bound = {u["name"].lower() for u in t3["units"] if u["model"] and not u["model"].get("ok")
-                     and "past 4096 and 512" in (u["model"].get("why") or "")}
+                     and "past 4096 and 4096" in (u["model"].get("why") or "")}
             want_m = {f.name.split(".")[0] for f in (tech_dir / "units").glob("*.0.bin")} - bound
             want_s = {f.stem for f in (tech_dir / "units").glob("*.cob")}
             if got_m != want_m or got_s != want_s:

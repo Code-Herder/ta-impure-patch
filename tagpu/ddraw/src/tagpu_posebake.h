@@ -177,7 +177,8 @@ typedef struct TAGPU_PBGEOM {
        orphan piece. So the ordinary two are statistics and only the last two
        are anomalies; reporting them as one number cried wolf 1486 times. */
     int          refused;      /* over the vertex bound: remembered, not re-walked */
-    int          badNode;      /* a piece whose node or vertex array does not read */
+    int          badNode;      /* a piece left out: its node or an array does not
+                                 read, or a count is past the bake's bound */
     int          orphan;       /* a piece whose parent link never resolved        */
     int          oddFace;      /* a face the emitters skip: fvc outside [3,32],
                                   or indices that do not read                    */

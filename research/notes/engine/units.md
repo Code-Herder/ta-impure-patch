@@ -1891,9 +1891,15 @@ clear); a unit that is itself carrying something cannot be attached (`+0x8A` mus
 
 **`+0x110 & 0x20000` is set iff the attach point is `0xFF`** (`and edx,0xfffdffff` /
 `cmp cl,0xff` / `sete al` / `shl eax,0x11` / `or edx,eax`, `0x48AC88..0x48ACA7`). It is a
-**"drawn by nobody" flag, not an "is cargo" flag**: the blit's cargo loop skips it at `0x459657`
-*and* `DrawUnit 0x45AC20` skips it at `0x45AD43`, so a unit in a transport hold is drawn neither
-by itself nor by its carrier. A unit attached to a *piece* — the one on a factory pad — has the
+**"drawn by nobody" flag, not an "is cargo" flag**: `DrawUnit 0x45AC20` returns at once for any
+carried unit (`0x45AC29..0x45AC2F`), and every walk of the carrier's chain steps over the bit —
+the composite's extent walk at `0x458A2B`, the blit's path A at `0x459423` and path B at
+`0x459657`, DrawUnit's repose at `0x45AD43` — so a unit in a transport hold is drawn neither by
+itself nor by its carrier. Detaching clears it (`0x48ACAF..0x48ACC6`, with `+0x86`). **What the
+engine still draws for it** (DISASSEMBLED 2026-12-11): its health bar, whose loop
+`0x469C9C..0x469CF9` tests only the owner, and its selection box when it is selected, since
+neither call of `0x46A530` (`0x4699EB`, `0x469B8A`) tests a carrier. Impure keeps the bar and
+leaves the box out ([unit pass](../modules/units.html), *Which units the pass draws*). A unit attached to a *piece* — the one on a factory pad — has the
 bit clear and is drawn by its carrier, merged through `0x4B90A0`.
 
 **Call sites (4).** `0x455403`, the network dispatcher's case for code `0x0A` (`0x4553FE`, entry 8

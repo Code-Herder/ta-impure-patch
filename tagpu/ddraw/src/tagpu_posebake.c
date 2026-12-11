@@ -50,7 +50,12 @@
    holds that frame's worth until it ends. */
 #define PB_MAXGEOM  TAGPU_PB_MAXGEOM
 #define PB_MAXMAT   TAGPU_PB_MAXMAT
-#define PB_MAXVERT 49152         /* vertices one model may bake to           */
+/* The vertices one model may bake to, its three ranges together: a sanity bound,
+   and the most the unit pass draws of one stream (tagpu_vk_unit.c). The largest of
+   the compatibility suite's mods bakes to 87 568 (Escalation's CORMS); a stock
+   model to some 2 000. */
+#define PB_MAXVERT 262144
+#define PB_SCRATCH_MIN 16384     /* the scratch's first size, in vertices */
 #define PB_MAXNODEV 4096         /* vertices in one piece: a sanity bound on the template's count */
 
 static int ptr_ok(const void* p) { return (size_t)p > 0x600000u && (size_t)p <= tagpu_user_top(); }
@@ -168,9 +173,35 @@ static unsigned     s_lvlGen, s_atlasGen;
 #ifndef PB_SCRATCH
 #define PB_SCRATCH
 #endif
-PB_SCRATCH float tagpu_pb_scratch_geom[PB_MAXVERT * TAGPU_PB_GEOMST];
-PB_SCRATCH float tagpu_pb_scratch_mat[PB_MAXVERT * TAGPU_PB_MATST];
-PB_SCRATCH unsigned char tagpu_pb_scratch_skip[PB_MAXVERT];
+PB_SCRATCH float* tagpu_pb_scratch_geom;          /* tagpu_pb_scratch_cap x TAGPU_PB_GEOMST */
+PB_SCRATCH float* tagpu_pb_scratch_mat;           /* x TAGPU_PB_MATST */
+PB_SCRATCH unsigned char* tagpu_pb_scratch_skip;  /* x 1 */
+PB_SCRATCH int tagpu_pb_scratch_cap;              /* vertices each of the three holds */
+
+/* Room for `nv` vertices in the bake's three streams, what they hold kept: 0 past
+   PB_MAXVERT or with no memory. GROWN TO THE MODEL, so a game pays address space
+   only for the largest model it has drawn. `cap` moves only once all three have
+   grown, so it never says more than the smallest holds; doubling from a power of
+   two lands on PB_MAXVERT, another. */
+static int scratch_room(int nv)
+{
+    int cap = tagpu_pb_scratch_cap ? tagpu_pb_scratch_cap : PB_SCRATCH_MIN;
+    void* p;
+    if (nv <= tagpu_pb_scratch_cap) return 1;
+    if (nv > PB_MAXVERT) return 0;
+    while (cap < nv) cap *= 2;
+    p = realloc(tagpu_pb_scratch_geom, (size_t)cap * TAGPU_PB_GEOMST * sizeof(float));
+    if (!p) return 0;
+    tagpu_pb_scratch_geom = (float*)p;
+    p = realloc(tagpu_pb_scratch_mat, (size_t)cap * TAGPU_PB_MATST * sizeof(float));
+    if (!p) return 0;
+    tagpu_pb_scratch_mat = (float*)p;
+    p = realloc(tagpu_pb_scratch_skip, (size_t)cap);
+    if (!p) return 0;
+    tagpu_pb_scratch_skip = (unsigned char*)p;
+    tagpu_pb_scratch_cap = cap;
+    return 1;
+}
 
 /* ---- the one walk ------------------------------------------------------- */
 /* Emitted in range order; within a range, piece order, then face order, then
@@ -197,9 +228,11 @@ static int pb_walk(const char* const* nd, int nparts, int range,
         faces = *(const char* const*)(n + N_FACES);
         rv    = *(const int* const*)(n + N_VERTS);
         /* the emitters' own bounds, so a node they would skip is skipped here */
-        if (nvert <= 0 || nvert > PB_MAXNODEV) continue;
+        if (nvert <= 0) continue;
+        if (nvert > PB_MAXNODEV) { if (st) st->badNode++; continue; }
         if (!ptr_ok(rv) || IsBadReadPtr(rv, (SIZE_T)nvert * 12)) { if (st) st->badNode++; continue; }
-        if (nface <= 0 || nface > 512 || !ptr_ok(faces)) continue;
+        if (nface <= 0 || !ptr_ok(faces)) continue;
+        if (nface > TAGPU_PBMAXFACE) { if (st) st->badNode++; continue; }
         if (IsBadReadPtr(faces, (SIZE_T)nface * FACE_STRIDE)) { if (st) st->badNode++; continue; }
         /* the engine skips face 0 when the node carries a selection primitive
            in every walk -- the body bake 0x459830 (0x459AA2), the slant
@@ -298,7 +331,7 @@ static void piece_vnormals(const char* n, const int* rv, int nvert)
     }
     /* pb_walk's own bound on the face list, taken again because these are
        re-reads of engine memory: a piece it would not walk sums nothing */
-    if (nface <= 0 || nface > 512 || !ptr_ok(faces) ||
+    if (nface <= 0 || nface > TAGPU_PBMAXFACE || !ptr_ok(faces) ||
         IsBadReadPtr(faces, (SIZE_T)nface * FACE_STRIDE)) return;
     for (j = (*(const int*)(n + N_SELPRIM) != -1) ? 1 : 0; j < nface; j++) {
         const char* fa = faces + j * FACE_STRIDE;
@@ -356,7 +389,7 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
     int t, r;
     (void)slot;
     if (c->over) return;
-    if (c->nv + n > PB_MAXVERT) { c->over = 1; return; }
+    if (!scratch_room(c->nv + n)) { c->over = 1; return; }
     for (t = 0; t < n; t++)
         for (r = 0; r < 3; r++)
             V[t][r] = (float)rv[vi[t] * 3 + r] / 65536.0f;
@@ -654,7 +687,8 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
     }
     if (c.over) {
         _snprintf(b, sizeof b,
-                  "posebake: REFUSED root=%p — %d pieces bake past the %d-vertex bound",
+                  "posebake: REFUSED root=%p — %d pieces bake past the %d-vertex bound, "
+                  "or past the memory there is",
                   (const void*)nd[0], nparts, PB_MAXVERT);
         blog(b);
         /* KEEP THE ENTRY, marked. Dropping it would leave `root == NULL`, which
@@ -710,8 +744,8 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
        lever asked for logging: nothing in stock content produces either */
     if (g->badNode || g->orphan) {
         _snprintf(b, sizeof b,
-                  "posebake: root=%p ANOMALY — %d piece(s) whose node or vertex array does not "
-                  "read, %d whose parent link never resolved (left at rest)",
+                  "posebake: root=%p ANOMALY — %d piece(s) left out (an array does not read, "
+                  "or a count is past its bound), %d whose parent link never resolved (left at rest)",
                   (const void*)nd[0], g->badNode, g->orphan);
         blog(b);
     }
@@ -798,7 +832,7 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
     /* the geometry walk bounded itself and the two are supposed to agree, but
        the check that says so runs after this loop — so bound it here as well
        rather than trusting the invariant with the scratch buffer */
-    if (c->over || c->nv + n > PB_MAXVERT) { c->over = 1; return; }
+    if (c->over || !scratch_room(c->nv + n)) { c->over = 1; return; }
     /* The slant and the wire take no material from the face at all: the slant
        raster 0x4C1000 flat-fills every face it is given, and the wire is drawn
        in the nanoframe's animated blue, a per-unit uniform. What the WIRE still

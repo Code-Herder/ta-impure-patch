@@ -32,6 +32,13 @@
    about a model, not about the pose bake. */
 #define TAGPU_PBMAXPIECE 256
 
+/* The face-count bound of one piece, a sanity bound on the template count every
+   reader of a model takes, as PB_MAXNODEV is on its vertices: the engine tests
+   none. The largest in the mods of the compatibility suite is 704 (Escalation's
+   ARMZIG); a reader that meets a larger one leaves the piece out, and the bake
+   says so. */
+#define TAGPU_PBMAXFACE 4096
+
 #define O3_NUMPARTS  0x00
 #define O3_POSEDIRTY 0x08      /* i32: the posed vertex buffers are stale or */
                                /* being rewritten. Set before the rewrite    */
