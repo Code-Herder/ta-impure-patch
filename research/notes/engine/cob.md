@@ -1318,6 +1318,21 @@ returns.** So:
 | 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work |
 | 6 | the other **fourteen** | `0x480BF1` | nothing but the dirty bit |
 
+The five other bits are written on every call, with no test before the write: cases 1, 2 and 4
+store `value & 1` into their bit of `+0x10F` (`0x480B62..0x480B7A`, `0x480B84..0x480B9E`,
+`0x480BBE..0x480BD9`), and `0x48B090(mask, on)` sets its mask in `+0x10E` when `on` is not 0 and
+clears it when it is (`0x48B09A..0x48B0D8`), so ACTIVATION and ARMORED read back as `value != 0`
+[DISASSEMBLED]. While a level plays nothing else writes those bits but `0x48B090`'s other callers
+and the create's init (`0x485B52` for `+0x10F`, `0x485B7F` for `+0x10E`): the only other stores to
+`+0x10E` or `+0x10F` in `.text` are the saved-game restore's (`0x487080`, at `0x4872D9..0x487346`),
+`0x42E788` is a weapon parse's (`[ebp+0x10E]` beside its `color`, `color2` and `soundtrigger`
+keys), and the dword stores over `+0x10C` at `0x4309B8`, `0x47B78C` and `0x492905` go through
+`main+0x29A0` [DISASSEMBLED, a scan of every store to `+0x10C..+0x10F`, 2026-12-11]. **No stock
+script GETs any of the five** (MEASURED 2026-12-11, every stock script decompiled: 49 SET
+INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads one back); a mod's
+script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
+BITS*).
+
 **`set HEALTH to 50` is a measured no-op on retail TA**, and so is every other write to ids
 2, 3, 4 and 7..17. The editor lints it (`set-ignored`) rather than modelling a write that the
 engine does not make.

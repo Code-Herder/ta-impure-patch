@@ -1110,7 +1110,7 @@ level that plays a recording, and otherwise runs the stolen bytes and goes on:
 |---|---|---|---|
 | `0x489CE0`, the apply | `53 56 8B 15 E8 1D 51 00` | 4 | the victim, the `u16` at `rec+1` bounded by the unit array, is a puppet seat's unit |
 | `0x4864B0`, Send_UnitDeath | `83 EC 10 53 55` | 8 | the unit is a puppet seat's |
-| `0x480B26`, inside SET | `8B 4C 24 04 56` | 8 | the script's unit is a puppet seat's, outside the replay's own create and reply. Before it decides, the gate counts a SET YARD_OPEN (id 18, `[esp+4]`; the value `[esp+8]`) on every unit: the recorder's count on a live one, the playing's on a puppet (*THE YARD'S NUMBER*, `tagpu_recfmt.h`; *THE SCRIPT'S YARD*, `tagpu_replay.c`) |
+| `0x480B26`, inside SET | `8B 4C 24 04 56` | 8 | the script's unit is a puppet seat's, outside the replay's own create and reply. Before it decides, the gate counts a SET YARD_OPEN (id 18, `[esp+4]`; the value `[esp+8]`) on every unit: the recorder's count on a live one, the playing's on a puppet (*THE YARD'S NUMBER*, `tagpu_recfmt.h`; *THE SCRIPT'S YARD*, `tagpu_replay.c`); and a SET of ACTIVATION, INBUILDSTANCE, BUSY, BUGGER_OFF or ARMORED it refuses goes to the playing, whose view the script's own GET reads (*THE SCRIPT'S BITS*) |
 | `0x481340`, ATTACH | `8B 44 24 04 56` | 0xC | the same |
 | `0x4813B0`, DROP | `8B 44 24 04 56` | 4 | the same |
 | `0x47F780` and `0x47F850`, the replies | `8B 0D E8 1D 51 00` and `57 8B 7C 24 08` | 0xC | the unit is a puppet seat's, outside the replay's own create and reply |

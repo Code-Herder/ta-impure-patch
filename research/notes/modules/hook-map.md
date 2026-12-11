@@ -212,10 +212,11 @@ GET's entry `0x480770` (the script class's vt+0x44, `thiscall(cob, id, a, b, c, 
 first instruction `8B 81 40 05 00 00`) is written in both builds: in the raised build `E9` to
 `cob_get` (`tagpu_patches.c`, *COB bounded unit getters*, in the limits' table), in the
 stock-limits build `E9` to `stock_get` (`tagpu_puppet.c`, byte-matched at the puppet's init, with
-a trampoline of the six bytes and `jmp 0x480776`). Both answer a puppet's GET YARD_OPEN (id 18)
-from the playing's view of its own SET and give every other call to the engine's handler
-(`tagpu_replay.c`, *THE SCRIPT'S YARD*); off a level that plays a recording, YARD_OPEN's answer is
-the engine's. Simulation.
+a trampoline of the six bytes and `jmp 0x480776`). Both answer a puppet's GET of YARD_OPEN (id 18),
+ACTIVATION (1), INBUILDSTANCE (5), BUSY (6), BUGGER_OFF (19) and ARMORED (20) from the playing's
+view of its own SET and give every other call to the engine's handler (`tagpu_replay.c`, *THE
+SCRIPT'S YARD* and *THE SCRIPT'S BITS*); off a level that plays a recording, those answers are the
+engine's. Simulation.
 
 ### 2.5 State we read, and the fields we write
 

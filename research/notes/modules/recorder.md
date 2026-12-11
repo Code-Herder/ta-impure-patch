@@ -626,7 +626,8 @@ the apply `0x489CE0` and `Send_UnitDeath 0x4864B0` for a puppet's unit; COB's SE
 its second instruction), ATTACH `0x481340`, DROP `0x4813B0` and the two replies `0x47F780` and
 `0x47F850` for a puppet's unit, outside the replay's own create and reply (SET's gate also counts
 every SET YARD_OPEN, on every level: the recorder numbers each yard event by the count, and a
-playing gives its puppet's script the yard its own call wrote -- *The script's yard*, in
+playing gives its puppet's script the yard its own call wrote, and the bit its own refused SET of
+ACTIVATION, ARMORED, INBUILDSTANCE, BUSY or BUGGER_OFF wrote -- *The script's yard*, in
 [completeness](../tadr-port/demo-recorder-completeness.md)); and always the meteor
 shower `0x437DE0`, typed commands `0x417B50`, the debug keys `0x4956C0`, the resource transfer
 `0x464C60` and the save `0x4326B0`; and from the level's first step, outside the replay's own calls,

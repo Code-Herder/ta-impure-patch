@@ -1392,9 +1392,28 @@ the COB children compared exactly (`"cob": "exact"`, to GameTime 1200): MEASURED
 builds EQUAL at 841, the playing pairing 2 calls and answering 2 GETs from them, and the same
 test group on v0.7.2's DLL failing it (`deactivatescr` live 1, puppet 0). cob-verify's labs are
 the AI's, whose yards do not fall at the same GameTime from one recording to the next (the
-fixed build's run made its only yard at 2781), so it cannot hold the check. **Not covered:** a
-GET of INBUILDSTANCE, BUSY, BUGGER_OFF, ACTIVATION or ARMORED right after its own SET in one slice still
-reads the puppet's bit from before; no stock script is known to make one, and no test group does.
+fixed build's run made its only yard at 2781), so it cannot hold the check.
+
+**The script's bits.** The same lag held for the five other bits a script both sets and reads:
+ACTIVATION and ARMORED (`+0x10E` bits 0 and 1, which the playing writes at each `RK_EV_STATE`)
+and INBUILDSTANCE, BUSY and BUGGER_OFF (`+0x10F` bits 0, 1 and 3, which the next image writes). No
+stock script reads one back (every stock script decompiled, 2026-12-11); a mod's can. None of the
+five SETs can be refused and nothing else writes those bits while a level plays but the setter
+`0x48B090`, whose every change is an `RK_EV_STATE`, and the create's init ([cob](../engine/cob.md),
+the SET table), so no number is needed: the gate hands the playing each SET of the five it refuses,
+and the script's GET reads that value until the playing's next state event in the slot (for the
+two state bits), the next image, a create or death in the slot, or the step's end
+(`tagpu_replay.c`, *THE SCRIPT'S BITS*). The test groups `script-bits` and `stock-script-bits` play
+two COBBITS (ARMSOLAR's model and FBI with the script
+`research/notes/evidence/cobtrace/script-bits.bos`, which `tools/cob_bits_fixture.py` installs):
+every 330 ms each sets the five bits to 1, reads each back and clears it, in one slice, then
+calls a witness per bit it read as 1, and the COB children are compared exactly. MEASURED
+2026-12-11: both builds EQUAL, the playing keeping 800 and 960 SETs and answering 400 and 480
+GETs from them; `main` without the change fails both groups, every witness live 30, puppet 0. A
+witness called between the SET and the clear would not test this: a call-script waits a slice for
+its child, the bit then stays set across a step, and a puppet whose passes run out of phase with
+the recording's reads the recorded 1 (on v0.7.2's DLL 70 of 74 such witnesses were called on the
+puppet).
 
 Answered while planning S2 (2026-09-30): **`0x48B090` plays unit replies, never a network sound.**
 A change of `+0x10E` bit 0 queues reply kind 3 or 4 and of bit 2 kind 14 or 15 through `0x47F780`
