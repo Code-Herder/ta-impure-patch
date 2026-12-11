@@ -1332,7 +1332,12 @@ and `soundtrigger` keys), and the dword stores over `+0x10C` at `0x4309B8`, `0x4
 script GETs any of the five** (MEASURED 2026-12-11, every stock script decompiled: 49 SET
 INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads one back); a mod's
 script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
-BITS*).
+BITS*). A change of `+0x10E` bit 0 makes the setter start Activate or Deactivate through
+`0x4B0940` with run-now clear (`push 0` at `0x48B0FD`, the call at `0x48B106`; the opposite's
+call at `0x48B12B`), so no script runs inside a SET; DoScriptsNow `0x4B0D60` gives records 0 to 7
+their turn in order (`0x4B0D73..0x4B0D82`, then the stepper `0x4B1C00`), so a start in a later
+record than the setting thread's runs in the same pass [DISASSEMBLED; that the runner `0x4B0DA0`
+runs a record started earlier in the pass is INFERRED].
 
 **`set HEALTH to 50` is a measured no-op on retail TA**, and so is every other write to ids
 2, 3, 4 and 7..17. The editor lints it (`set-ignored`) rather than modelling a write that the
