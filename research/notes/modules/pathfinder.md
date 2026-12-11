@@ -189,8 +189,9 @@ the scratch and the result and nothing else; a search leaves nothing in the scra
   `0x47E1F0` over the engine's own cells with that one unit left out (`pv_refresh`, `patch_of`).
   A searcher that is no obstacle has no patch and reads the map as it stands, as the engine does.
 - **The zones** — Impure's own, with no engine counterpart. A query may carry up to 32 rectangles
-  (`TS_PFZONES`) that lower the code of every cell under them: a cell reads the least of its map or
-  patch code and each covering zone's, and a blocked cell stays blocked. Build scatter fills them for
+  (`TS_PFZONES`) that lower the code of every cell under them: a cell reads the least of its code --
+  the map's, the patch's, or 2 for ground the served player has not explored -- and each covering
+  zone's, and a blocked cell stays blocked. Build scatter fills them for
   a searcher whose owner has a keep-out zone open that the searcher does not stand in
   (`tagpu_scatter_zones`, [build scatter](build-scatter.html), *The keep-out zone*): code 0, closed, or
   1 for the zone's own units, which then cross it only at the bad cell's +30 a step. The scheduler

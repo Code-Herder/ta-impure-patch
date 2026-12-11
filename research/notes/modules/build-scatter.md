@@ -38,12 +38,15 @@ passenger, another player's unit (an ally's included), a wreck or any other feat
 (`0x438760` on `Move_Ground`, `MobileBuild`, `HelpBuild`, …, so a mod's renumbered table reads right):
 
 - **left alone**: under a move that has changed its cell within 180 ticks and that the engine has not
-  failed (it is leaving or crossing, and the hold covers it), or paralyzed (it ends by itself);
-- **waited for**: one-time work -- a build of its own (MobileBuild), a help on a frame (HelpBuild),
-  a reclaim of a feature or a unit, a repair, a capture. A step aside would not stop it: the engine
+  failed (it is leaving or crossing, and the hold covers it), paralyzed (it ends by itself), or on a
+  build of its own with no frame yet (below);
+- **waited for**: one-time work -- a build of its own on its frame (MobileBuild with a frame), a help
+  on a frame (HelpBuild), a reclaim of a feature or a unit, a repair, a capture. A step aside would not stop it: the engine
   resumes such an order from wherever the unit then stands, with no range test ([orders](../engine/orders.html),
   *A node put in front*), so it would go on working beside the site. The builder waits for it to
-  finish, within the hold's longer bound (*The hold*);
+  finish, however long that takes (*The hold*). A builder of its own with no frame yet -- walking,
+  waiting for its stance, or refused on its own site -- is left alone: it starts or gives up by the
+  engine's rule, so two builders each refused on the other's site never wait for each other;
 - **moved out of a plant's help**: a HelpBuild whose next node is a guard (Follow_Ground) of a
   structure is a builder helping a factory, which may never finish. The help is taken off (`0x439F80`,
   the node named by value) and the unit is stepped aside as below; once off, its guard puts a new help
@@ -139,9 +142,18 @@ nothing moving on it counts as stock and is abandoned as stock. **The hold is bo
 row counts the refusals it has held and holds at most 20, whatever keeps moving on the site -- a
 rally route across it, a unit shuttling -- and a row made for an order whose counter is already past
 1 holds none, so a builder gives up at the latest on the 32nd refusal of an order, stock's twelfth
-plus the 20. **A wait is bounded longer**: while a unit *Busy units* waits for stands on the site, the
-row holds up to 120 refusals, 3600 ticks, two minutes at normal speed; a work order still running then
-is given up on as stock.
+plus the 20. **A wait has no bound of ours**: while a unit *Busy units* waits for stands on the site
+at the job the previous refusal waited for -- the same unit and incarnation, action and type, and the
+same target unit, or with none the same point -- the refusal is held and not counted, for as long as
+the job lasts. Every such job ends by the engine's own rule: a frame finished or abandoned, a feature
+or a target gone, a capture taken. A build stalled for want of resources keeps its builder waiting
+with it. A job's first refusal counts one, held or not, so a unit taking job after job on the site --
+a patrolling builder repairing one unit after another -- is waited for 20 jobs at most, and a row
+re-made for an order past its first refusal waits too, at the cost of one counted refusal each time.
+MEASURED 2026-12-10: a solar placed over an ARMCK helping an ARMFUS frame from inside the site
+(GDI, game speed 20) was first refused at GameTime 1089; at 14 791 the builder still held its
+MobileBuild with its counter at 2 and the helper its HelpBuild; the helper stopped by hand, the plan
+at 16 539 moved it and the solar was built.
 
 **A site's row** is kept per builder (slot and birth): the product, the first cell, the step of the
 last refusal and whether the next one is held. It is dropped 61 steps after the last refusal, or when
@@ -244,8 +256,7 @@ There is no setting: the module is installed in every game.
 
 - **A stepped-aside patrol skips a point, and a Shift-queued move loses one** (*Busy units*): the
   engine's own handling of an interrupted Patrol and Move_Ground node.
-- **One-time work longer than the wait** -- 120 held refusals -- is still on the site when the builder
-  gives up, as stock.
+- **A unit that takes job after job on the site** is waited for 20 jobs, then given up on as stock.
 - **The keep-out zone is not seen by a unit already searching**: a path planned before the zone opened
   is walked until the step gate stops the unit at the zone's edge, and it re-plans within 60 ticks.
 - **A guard builder the guard cannot place off the site stays.** With no seat and no free place

@@ -660,16 +660,16 @@ walking. Per handler, resumed under a finished front move:
 
 | handler | interrupted in | what it does once it is the head again |
 |---|---|---|
-| Move_Ground `0x4031D0` | state 1, mask `0xE0` (`0x403244`) | the pending `0x80` wakes it; state 1 returns 5 only on `0x20` (`0x4031EB`), else 9 (`0x403209`): a lone node is marked `0x800000` and restarts at state 0 after 30-59 ticks (`0x43B8E5..0x43B970`); **a node with a successor (a Shift queue) is unlinked and freed: that point is dropped** |
-| Patrol `0x4033A0` | state 2, mask `0xE0` + timer 15 (`0x403441..0x40344F`) | `0x80` -> result 6 (`0x4033C4..0x4033D6`): the node goes to the list's end, so **one patrol point is skipped**; a lone Patrol re-issues its goal |
+| Move_Ground (its row in *What an idle unit does*) | state 1, mask `0xE0` (`0x403244`) | the pending `0x80` wakes it; state 1 returns 5 only on `0x20` (`0x4031EB`), else 9 (`0x403209`): a lone node is marked `0x800000` and restarts at state 0 after 30-59 ticks (`0x43B8E5..0x43B970`); **a node with a successor (a Shift queue) is unlinked and freed: that point is dropped** |
+| Patrol (its row in *What an idle unit does*) | state 2, mask `0xE0` + timer 15 (`0x403441..0x40344F`) | `0x80` -> result 6 (`0x4033C4..0x4033D6`): the node goes to the list's end, so **one patrol point is skipped**; a lone Patrol re-issues its goal |
 | Follow_Ground `0x406300` | state 1, mask `0x18` + timer 30 (`0x4066E5..0x4066F6`) | `0x80` is outside its mask; on its timer it re-issues the home move from the target's position: resumes |
-| Attack_Chase `0x4034A0` | state 3 (`0x40381C..0x403835`) or 1 (`0x40360B`) | state 3: `0x80` -> state 1, result 4 (`0x4037B6..0x4037CE`), aims or chases from where it stands: resumes, and ends on its leash `+0x3E` if the step took it past |
-| MobileBuild `0x403A20` | state 1 walking, mask `0xE0` (`0x403B2F`) | `0x80` and no `0x40` -> the site test at once from where the builder stands (`0x403B63` -> `0x403CC7`); a pass **starts the frame with no distance test** (`0x403D24..0x403DE6`) |
+| Attack_Chase (its row in *What an idle unit does*) | state 3 (`0x40381C..0x403835`) or 1 (`0x40360B`) | state 3: `0x80` -> state 1, result 4 (`0x4037B6..0x4037CE`), aims or chases from where it stands: resumes, and ends on its leash `+0x3E` if the step took it past |
+| MobileBuild (*MobileBuild's blocked site*) | state 1 walking, mask `0xE0` (`0x403B2F`) | `0x80` and no `0x40` -> the site test at once from where the builder stands (`0x403B63` -> `0x403CC7`); a pass **starts the frame with no distance test** (`0x403D24..0x403DE6`) |
 | MobileBuild | state 3 building, mask `0x0B` (`0x403EFE..0x403F0C`) | works on through `0x41BA60` from the new position: none of the build path reads the distance |
-| HelpBuild `0x403F70` | state 1 walking, mask `0xE8` (`0x404053`) | `0x80` -> StartBuilding from where it stands (`0x40408E..0x4040DF`), no range test |
-| Reclaim `0x404AD0` | state 1 walking, mask `0xE0` (`0x404B8E`) | `0x80` -> reclaims from where it stands (`0x404BBA..0x404C43`) |
-| Standby `0x405FE0` | state 1, mask `0x10001` (`0x406022..0x40603A`) | `0x80` is outside its mask: resumes on its timer |
-| Park `0x4061A0` | state 1, mask `0xE0` (`0x4062E6`) | a lone Park sleeps 30 and makes a new ring around its **current** position (`0x40625B..0x4062E1`) |
+| HelpBuild (*HelpBuild's walk and its abandon*) | state 1 walking, mask `0xE8` (`0x404053`) | `0x80` -> StartBuilding from where it stands (`0x40408E..0x4040DF`), no range test |
+| Reclaim (*The reclaim order's countdown*, above) | state 1 walking, mask `0xE0` (`0x404B8E`) | `0x80` -> reclaims from where it stands (`0x404BBA..0x404C43`) |
+| Standby (its row in *What an idle unit does*) | state 1, mask `0x10001` (`0x406022..0x40603A`) | `0x80` is outside its mask: resumes on its timer |
+| Park (its row in *What an idle unit does*) | state 1, mask `0xE0` (`0x4062E6`) | a lone Park sleeps 30 and makes a new ring around its **current** position (`0x40625B..0x4062E1`) |
 
 So a work order resumed under a step aside works from wherever the step left the unit, with no range test: build
 scatter waits for one-time work rather than stepping it aside (`modules/build-scatter.md`, *Busy units*).

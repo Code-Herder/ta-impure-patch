@@ -133,11 +133,14 @@ building it:
 - **The zone closes on the builder's head**, checked each step: no longer that product's MobileBuild
   at a point on the site, or a structure on the site's centre cell (the frame, stamped in the same
   call as the test that passed). A row that lapses closes it too.
-- **"While the work progresses" became a bound.** Decision 8's reading waited while the frame's
-  fraction rose; the build waits instead while the work order heads the unit's list, up to 120
-  held refusals (two minutes at normal speed). A unit's order is read by its head's action, which
-  covers reclaim, repair and capture the same way and needs no frame; a build stalled for resources
-  still ends at the bound and is abandoned as stock.
+- **The wait lasts as long as the job.** Decision 8's reading waited while the frame's fraction
+  rose; the build waits instead while the same unit works at the same job (unit, action, type, and
+  target or point), with no bound of ours: every such job ends by the engine's rule, and a build
+  stalled for resources keeps its builder waiting with it (the owner's choice, 2026-12-10, after a
+  first cut bounded the wait at 120 refusals, which a large building outlasts). Only a run of
+  different jobs is bounded, 20 jobs, for a patrolling builder that repairs one unit after another.
+  A build of its own is waited for only on its frame: two builders each refused on the other's
+  site would otherwise wait for each other for good.
 - **The step aside is the engine's put-first**, through a new WORLDQ verb (`WQ_CMD_FIRST`) that
   makes the damage path's three calls; the coarse simulator's world refuses it (it has no busy units
   to step aside).
@@ -160,6 +163,10 @@ building it:
   switched off for the test so the plain engine guard ran): a solar ordered over the helper's cell
   logged `moved=1 (failed=0 stepped=1)`; the solar was built and the ARMCK's head was HelpBuild
   again, from the plant's other side.
+
+- **The long wait** (an ARMCK helping an ARMFUS frame from inside the site, game speed 20): the
+  solar's first refusal at GameTime 1089, the builder still waiting at 14 791 with its counter at 2;
+  the helper stopped by hand, the next plan moved it and the solar was built.
 
 ### Not closed by landing 3
 
