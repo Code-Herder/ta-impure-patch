@@ -25,7 +25,7 @@ typedef struct {
                            pitch in u0 and u1 and its square's side in v0 and v1; the cells'
                            first cell plus 256 times their count, across in u0 and u1, down in
                            v0 and v1;
-                           the stripes' period in u0 and u1 and their slope in v0 and v1; a triangle's
+                           a triangle's
                            third point less its first, in (u0, v0) and (u1, v1) -- an offset,
                            so a group's move of px moves the whole triangle                   */
     float rgba[4];      /* premultiplied; a part's opacity in all four                        */
@@ -36,7 +36,7 @@ typedef struct {
 } HUDINST;
 
 enum { HUDM_PART, HUDM_SOLID, HUDM_SHADE, HUDM_DOT, HUDM_GLYPH, HUDM_LINE, HUDM_CHART, HUDM_DROP, HUDM_RING, HUDM_TRI,
-       HUDM_RRECT, HUDM_CURVE, HUDM_GRID, HUDM_CELLS, HUDM_SDF, HUDM_STRIPE };
+       HUDM_RRECT, HUDM_CURVE, HUDM_GRID, HUDM_CELLS, HUDM_SDF };
 
 /* A HOP_CURVE's pieces: the vertex stage builds its stroke as a strip of HUD_CURVE_SEG + 1 pairs of
    vertices, one pair at each end of a piece (tagpu_huddraw.c) */
@@ -159,19 +159,17 @@ int tagpu_huddraw_build_list(const HUDART* art, const HUDOPLIST* ops, int layer,
                              int* nmain, int* nminst, HUDLAYREG* g, int* ng, HUDSHELF* shelf,
                              int* dropped, int* unfit, int* watched);
 
-/* A BUILD READOUT (tagpu_buildtime.h): a bar of how much is built, its percentage left of it and
-   the time left under it, as Beyond All Reason draws them. Lengths are device pixels on the attachment. */
+/* A BUILD READOUT (tagpu_buildtime.h): the time a build has left, as Beyond All Reason writes it.
+   Lengths are device pixels on the attachment. */
 typedef struct {
     float    x, y;              /* the middle of the text                                     */
     float    size;              /* the text's em                                              */
-    float    w;                 /* the bar's width, which the rest of the bar follows         */
-    float    built;             /* 0 .. 1                                                     */
     float    alpha;
     char     text[2][12];       /* the line's two runs, ASCII; both empty: no text            */
     uint32_t rgb[2];            /* each run's colour, 0xRRGGBB                                */
 } HUDREADOUT;
 
-/* The instances of `n` readouts in order, each one's bar and text over the one before, on a
+/* The instances of `n` readouts in order, each one's text over the one before, on a
    `w` x `h` attachment: the instance count, `*nb` batches. Between tagpu_huddraw_begin and the
    frame's upload, as tagpu_huddraw_build. Its glyphs are distance fields, one a glyph whatever
    the size, so a zoom rasterises none. */

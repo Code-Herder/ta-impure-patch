@@ -1397,7 +1397,6 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     s_trdraw = 0;
     memset(&s_top, 0, sizeof s_top);
     tagpu_hudstate_drawn(NULL);
-    tagpu_buildtime_drawn(0);
     tagpu_wikistate_drawn(0, 0, 0, 0);
     if (s_state == ST_REFUSED) return 0;
     hud = tagpu_hudstate_frame(d->frame, &st, &px, &ox, &oy) && px > 0;
@@ -1847,7 +1846,6 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     /* what this frame draws is what a click is tested against */
     if (s_ninst > 0) {
         if (hud) tagpu_hudstate_drawn(&s_ops);
-        tagpu_buildtime_drawn(neta > 0);
         /* the stage's cursor is drawn when its op was given instances and they were not hidden:
            the player's is shown instead in a frame where it is not (tagpu_wikistate_cursor) */
         if (wiki) tagpu_wikistate_drawn(1, wcur > 0, s_trsent, s_trdraw);

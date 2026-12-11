@@ -89,10 +89,7 @@
             colour's alpha, which hiding the image's instances zeroes.
      SDF    the colour over a glyph kept as a distance field (the atlas's, its edge at 128 of 255),
             its outline moved out by vPx.x pixels, vPx.y pixels to the field's whole range: a
-            pixel's share by its distance to that edge;
-     STRIPE the colour over slanted stripes in vPx: 45 % of each period of vUV.x pixels along a
-            row, moved right by vUV.y pixels a row, a pixel's share by its distance to a stripe's
-            side.
+            pixel's share by its distance to that edge.
    The dim filter of a player who is out, `brightness(b) saturate(s)`, is linear in a
    premultiplied colour, so it applies per instance and composes as the browser's does on the
    whole row. Its matrix is the Filter Effects spec's saturate. */
@@ -275,11 +272,7 @@ static const char* FS =
     "    }\n"
     "    c *= vCol.a;\n"
     "  } else if (m == 14) c = vCol * clamp((t.r - 128.0 / 255.0) * vPx.y + vPx.x + 0.5, 0.0, 1.0);\n"
-    "  else if (m == 15) {\n"
-    "    float per = vUV.x, hw = 0.225 * per;\n"
-    "    float u = abs(mod(p.x - vPx.x - vUV.y * (p.y - vPx.y), per) - hw);\n"
-    "    c = vCol * clamp((hw - min(u, per - u)) / sqrt(1.0 + vUV.y * vUV.y) + 0.5, 0.0, 1.0);\n"
-    "  } else if (m == 9) {\n"
+    "  else if (m == 9) {\n"
     "    vec2 a = vPx.xy, b = vPx.zw, q = vPx.xy + vUV;\n"
     "    float s = sign((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x));\n"
     "    c = vCol * (side(p, a, b, s) * side(p, b, q, s) * side(p, q, a, s));\n"
@@ -1162,24 +1155,6 @@ int tagpu_huddraw_build_list(const HUDART* art, const HUDOPLIST* ops, int layer,
 
 static const HUDOP NOOP = { .clip = { 0, 0, -1, 0 } };
 
-static HUDINST* rrect(B* c, float x, float y, float w, float h, float r, uint32_t rgb, float a)
-{
-    HUDINST* q = emit(c, -1, HUDM_RRECT, x, y, x + w, y + h, &NOOP);
-    if (!q) return NULL;
-    q->prm[1] = fminf(r, 0.5f * fminf(w, h));
-    colour(q, rgb, a);
-    return q;
-}
-
-static void stripes(B* c, float x, float y, float w, float h, float period, uint32_t rgb, float a)
-{
-    HUDINST* q = emit(c, -1, HUDM_STRIPE, x, y, x + w, y + h, &NOOP);
-    if (!q) return;
-    q->uv[0] = q->uv[2] = period;
-    q->uv[1] = q->uv[3] = 0.85f;
-    colour(q, rgb, a);
-}
-
 /* `s` in distance-field glyphs from pen `x` on baseline `y`, each grown by `grow` pixels */
 static void sdf_text(B* c, int face, const char* s, float size, float x, float y, float grow, uint32_t rgb, float a)
 {
@@ -1223,30 +1198,7 @@ int tagpu_huddraw_readouts(const HUDART* art, const HUDREADOUT* r, int n, int w,
     c.art = art; c.W = (float)w; c.H = (float)h;
     c.inst = inst; c.cap = cap; c.b = b; c.bcap = bcap;
     for (i = 0; i < n; i++, r++) {
-        const float a = r->alpha, W = r->w, H = 0.172f * W, in = 0.17f * H, iw = W - 2 * in, ih = H - 2 * in;
-        const float x = r->x - W / 2, cy = r->y - 1.02f * r->size, y = cy - H / 2;
-        rrect(&c, x, y, W, H, 0.2f * H, 0x080808, 0.68f * a);
-        rrect(&c, x + in, y + in, iw, ih, 0.1f * H, 0xFFFFFF, 0.14f * a);
-        if (r->built > 0) {
-            rrect(&c, x + in, y + in, iw * r->built, ih, 0.1f * H, 0xFFDE2A, a);
-            stripes(&c, x + in, y + in, iw * r->built, ih, 0.84f * H, 0xB59800, a);
-        }
-        {                                               /* the percentage */
-            const float side = 0.68f * H, sx = x - 0.22f * H - side, s = 1.2f * H, base = cy + 0.36f * s;
-            char num[8];
-            float px, nx;
-            snprintf(num, sizeof num, "%d", (int)(r->built * 100));
-            rrect(&c, sx, cy - side / 2, side, side, 0, 0x0A0A06, a);
-            stripes(&c, sx, cy - side / 2, side, side, 0.62f * side, 0xFFD833, a);
-            px = sx - 0.2f * H - sdf_width(&c, art->pct_face, "%", 0.84f * s);
-            nx = px - sdf_width(&c, art->pct_face, num, s);
-            for (pass = 0; pass < 2; pass++) {          /* the shadow, then the figures */
-                const float o = pass ? 0 : 0.06f * H, g = pass ? 0 : 0.05f * H;
-                const uint32_t rgb = pass ? 0xF0F0F0 : 0;
-                sdf_text(&c, art->pct_face, num, s, nx + o, base + o, g, rgb, pass ? a : 0.85f * a);
-                sdf_text(&c, art->pct_face, "%", 0.84f * s, px + o, base + o, g, rgb, pass ? a : 0.85f * a);
-            }
-        }
+        const float a = r->alpha;
         if (r->text[0][0] || r->text[1][0]) {
             float tw[2], tx;
             for (k = 0; k < 2; k++) tw[k] = sdf_width(&c, art->time_face, r->text[k], r->size);

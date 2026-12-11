@@ -107,8 +107,7 @@ static int faces(char* err, size_t errn)
         if ((j = face_of(file, err, errn)) < 0) return 0;
         s_art.style_face[i] = j;
     }
-    return (s_art.time_face = face_of("fonts/poppins-500.ttf", err, errn)) >= 0 &&
-           (s_art.pct_face = face_of("fonts/exo2-500.ttf", err, errn)) >= 0;
+    return (s_art.time_face = face_of("fonts/poppins-500.ttf", err, errn)) >= 0;
 }
 
 /* the layout's measure: a string's width in a style's face, as tagpu_huddraw.c sets it */

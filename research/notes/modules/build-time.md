@@ -1,8 +1,8 @@
 # Build time
 
-Over everything being built, a bar of how much is built with its percentage and, under it, the time
-left: "ETA 00:13".
-Beyond All Reason's build ETA and its build bar, at their size in its screenshots.
+Over everything being built, the time it has left: "ETA 00:13". Beyond All Reason's build ETA, in
+its colours and two thirds of its size in its screenshots. How much is built is the engine's own
+health bar under the unit, which rises with the build.
 
 *A module note: it states the module as it is now. A landing that changes the module edits its section here in place; what the landing measured and what its review found go to the commit, its `landing-review:` note and the gate's plan note.*
 
@@ -13,18 +13,15 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 | the build | the text |
 |---|---|
 | its fraction is falling | "ETA mm:ss", the time green |
-| under 2 s of game time (`CUTOFF`, 60 ticks) old with no time yet | none, the bar alone |
+| under 2 s of game time (`CUTOFF`, 60 ticks) old with no time yet | none |
 | older, and no time can be told: nobody works on it, or it is being reclaimed | "ETA ???", the marks blue |
 | its fraction is rising, the engine's unbuild of an abandoned frame | "Decaying mm:ss" until it is gone, blinking red and white |
 
 The player's own builds and the allies'; an enemy's has nothing. A build the fog hides, one in a
-plant whose model has given way to its icon, and one held by a transport have nothing. The health
-bar is not drawn for a unit with a readout (`tagpu_buildtime_covers`): a build's health rises with
-the build. Where the HUD pass draws no readouts, or the zoom has faded them past half, the health
-bar stays.
+plant whose model has given way to its icon, and one held by a transport have nothing.
 
 **Reclaiming a half-built unit takes its health and leaves its fraction** (MEASURED 2026-12-11: an
-ARMSOLAR at 27 % reclaimed by an ARMCK, the bar still until the frame was gone), so it reads "???".
+ARMSOLAR at 27 % reclaimed by an ARMCK, its fraction still until the frame was gone), so it reads "???".
 
 ## The time
 
@@ -59,21 +56,18 @@ unit inside is seen. The plant is the structure whose cargo chain the build is o
 what it builds to its pad.
 
 **Sizes** are in pixels of a 2160-line world target, scaled with it, so half at 1080p: the text 17
-to 29, two thirds of BAR's, with the zoom, the bar 20.7 a world unit of zoom and at least 78 (or 53 of the screen's own
-pixels), so the percentage and striped square left of it, sized from it, can be read wherever the
-time can. The text and bar fade out below 0.9 px a world unit and are gone at 0.6. The HUD scale
+to 29 with the zoom. It fades out below 0.9 px a world unit and are gone at 0.6. The HUD scale
 does not change them: they are the world's.
 
 ## Drawing
 
 The HUD pass's base layer, under the panels (`tagpu_huddraw_readouts`, `tagpu_vk_hud.c`). The
-text is Poppins Medium and the percentage Exo 2, as in BAR: two subset faces of 3 KB in
-`art/hud/fonts/` under the Open Font License, packed in the DLL. Their glyphs are distance fields
-(`HUDM_SDF`), one a glyph in the HUD's atlas whatever the size, so a zoom rasterises nothing. The
-stripes are `HUDM_STRIPE`.
+text is Poppins Medium, as in BAR: a subset face of 3 KB in `art/hud/fonts/` under the Open Font
+License, packed in the DLL. Its glyphs are distance fields (`HUDM_SDF`), one a glyph in the HUD's
+atlas whatever the size, so a zoom rasterises nothing.
 
 **Threads.** The render thread alone, reading the frame packet alone. `tagpu_buildtime_frame` runs
-in the native pass before the marker gather; the HUD pass takes the items later in the same frame,
+in the native pass; the HUD pass takes the items later in the same frame,
 and only for the frame counter they were made for. At most 1024 builds are followed and 128
 readouts drawn; past either, a build has none.
 

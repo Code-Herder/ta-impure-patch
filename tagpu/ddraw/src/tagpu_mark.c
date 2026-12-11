@@ -97,7 +97,6 @@
 #include "tagpu_recpov.h"   /* REC_CLICK_SHOW: how long a recorded click's ring lasts */
 #include "tagpu_icontype.h" /* the icons' art atlas */
 #include "tagpu_icon_rule.h" /* the icons' generated shapes, TAGPU_GLSL_ICON_FN */
-#include "tagpu_buildtime.h" /* the readouts that stand in for a health bar */
 #include "tagpu_icon.h"      /* the icons this frame queued, and the models they hide */
 #include "tagpu_log.h"
 
@@ -2011,7 +2010,7 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
                     s_xover++;
             }
         }
-        if (!s_bars || tagpu_buildtime_covers(ui)) continue;
+        if (!s_bars) continue;
 
         hp = u->health;
         if (hp <= 0) continue;

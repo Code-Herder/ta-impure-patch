@@ -44,11 +44,9 @@ static int            s_ntrack;         /* s_track[0 .. s_ntrack) may be used   
 static unsigned       s_level, s_tick;
 
 static HUDREADOUT s_item[NITEM];
-static unsigned   s_itemUnit[NITEM];
 static int        s_nitem;
 static unsigned   s_frame;
 static int        s_have;
-static int        s_drawn;
 
 static void forget(void)
 {
@@ -181,18 +179,15 @@ static void item(HUDREADOUT* q, TRACK* t, unsigned tick, int local, float x, flo
     memset(q, 0, sizeof *q);
     /* THE SIZES ARE BAR'S, measured in screenshots at 3840 x 2160; `k` is one of their pixels and
        `z` how many of them a world unit takes. The text stops shrinking at 26 of them, and it all
-       fades out below 0.9 a unit, because TA is played further out than BAR. The bar stops at 78, or at
-       53 of the device's, so that its percentage can be read wherever the time can. */
+       fades out below 0.9 a unit, because TA is played further out than BAR. */
     q->size = floorf(mix(26, 44, (z - 1.2f) / 3.7f) * TEXT_SCALE * k + 0.5f);
-    q->w = fmaxf(fmaxf(20.7f * z, 78) * k, 53);
     q->alpha = mix(0, 1, (z - 0.6f) / 0.3f);
-    q->built = 1 - t->last;
     q->x = floorf(x + 0.5f);
     q->y = floorf(top - 8 * k - 0.45f * q->size + 0.5f);
     s = estimate(t, tick, local, &decay);
     if (s < 0) {
         t->shown = -1;
-        if (tick - t->first < CUTOFF) return;       /* the bar alone, until there is a time */
+        if (tick - t->first < CUTOFF) return;       /* nothing, until there is a time */
         strcpy(q->text[0], "ETA "); q->rgb[0] = 0xFFFF01;
         strcpy(q->text[1], "???");  q->rgb[1] = 74u << 16 | 107u << 8 | 255u;
         return;
@@ -248,7 +243,6 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
         if (!place(v, w, on ? on : u, &x, &top)) continue;
         if (x < (float)w->vx - 200 * k || x > (float)(w->vx + w->vw) + 200 * k ||
             top < (float)w->vy || top > (float)(w->vy + w->vh) + 200 * k) continue;
-        s_itemUnit[s_nitem] = ui;
         item(&s_item[s_nitem++], t, pk->tick, local, x, top, k, z);
     }
     /* built, dead, or gone from the packet */
@@ -257,19 +251,6 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
             s_of[s_track[i].id] = 0;
             s_track[i].used = 0;
         }
-}
-
-int tagpu_buildtime_covers(unsigned ui)
-{
-    int i;
-    for (i = 0; s_have && s_drawn && i < s_nitem; i++)
-        if (s_itemUnit[i] == ui) return s_item[i].alpha >= 0.5f;   /* nor one faded out by the zoom */
-    return 0;
-}
-
-void tagpu_buildtime_drawn(int drawn)
-{
-    s_drawn = drawn;
 }
 
 const HUDREADOUT* tagpu_buildtime_items(unsigned frame, int* n)
