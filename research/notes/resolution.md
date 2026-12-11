@@ -740,7 +740,23 @@ fog whole after each; then the main menu, and a second skirmish that started at 
 **Not covered:** the size in `PlayerInfo+0x8B/+0x8D` stays the one the level began with (other players
 read it in the battle room alone); a window that has been through fullscreen, or that the player
 has dragged to a size, keeps its own size and the picture is scaled into it, as from the front end.
-Windows itself and a network game were not run.
+A game that starts in borderless fullscreen has no frame of its own to go back to, so its window
+comes back at the monitor's size (`tagpu_menu_wndproc`, `VD_RESTORE_FRAME`). Two graphics cards, a
+replay's follow and a refused allocation were not run.
+
+MEASURED 2026-12-11, a two-player network game (Wine, Two Continents, two instances on one private
+display): the host 1024×768 → 2560×1600 in 71 ms, the joiner the same in 48 ms, the joiner to
+fullscreen and back. Both peers went on stepping together (ticks 5692 and 6061 at the last reading,
+from 1034 and 858) with the unit traffic (`2c`) counting up on both, and no ErrorLog on either. The
+switch writes nothing a network message carries: `PlayerInfo+0x8B/+0x8D` keep the level's size.
+
+MEASURED 2026-12-11 on the Windows test setup (an AMD Radeon R9 200-series card, Vulkan, borderless
+fullscreen at 1920×1080, the 980-unit battle): 1920×1080 → 1280×720 → 1920×1080, to window,
+→ 1280×720 → 1600×900, to fullscreen, → 1920×1080, 31 to 47 ms each, the game's screen (`ARMMAIN2.GUI`) back on
+top after each, no ErrorLog. The size row offered the driver's list, 640×480 up to the monitor's
+1920×1080. Under Wine on a private X server it offered the server's mode and the game's starting size
+alone (2560×1600 and 1024×768, then 2560×1600 alone once the game was at it) [INFERRED: Wine's
+mode list, not read]. No picture was captured on Windows.
 
 ---
 
