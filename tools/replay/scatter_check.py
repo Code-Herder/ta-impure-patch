@@ -5,11 +5,13 @@
     tools/replay/scatter_check.py gaveup <instance>    the third site, held at GameTime 1802
     tools/replay/scatter_check.py guarded <instance>   the guard's seat, held at GameTime 1900 (build-scatter-guard)
     tools/replay/scatter_check.py air <instance>       an air builder's site, held at GameTime 700 (build-scatter-air)
+    tools/replay/scatter_check.py busy <instance>      busy units on site A, held at GameTime 2400 (build-scatter-busy)
 
 Run by tareplay as the test groups' `run` steps, on the live lane held at their GameTimes. Build scatter
 (tagpu/ddraw/src/tagpu_scatter.c) moves a builder's idle units off the site its build order was refused on, and
-says so once a plan: `scatter: GameTime N: site builder=.. type=.. cell=X,Z WxH on=.. moved=.. (failed=..) ...`,
-`failed` the moved units that were idle by a move the engine had failed. The checks
+says so once a plan: `scatter: GameTime N: site builder=.. type=.. cell=X,Z WxH on=.. moved=.. (failed=..
+stepped=..) waited=.. ...`, `failed` the moved units that were idle by a move the engine had failed, `stepped` the
+busy ones stepped aside with their order kept, `waited` the busy ones left to finish their work. The checks
 read those lines of the run's log and one roster dump begun after the step was entered.
 
 WALKED (scenarios/build-scatter.json). Site A is at cell 57,470 and site B at 72,468, a solar collector's 5 x 5
@@ -50,6 +52,18 @@ collector on site A's cells, four idle ARMPW on them: the refusal is VTOL_Mobile
     the site's first line names the ARMCA as its builder and moved all four
     an ARMSOLAR stands on the site, and no ARMPW does
 
+BUSY (scenarios/build-scatter-busy.json, the build-scatter-busy test groups). Site A holds an ARMPW patrolling
+between two points on it, an idle ARMPW and an ARMCK helping a solar collector's frame just north of it; another
+ARMPW guards the idle one from beside the site.
+
+    site A's first plan: three on it, two moved, of them one stepped aside, and one waited for
+                                                the idle unit moved, the patrol stepped aside with its order kept,
+                                                the helper left to finish
+    a later plan of site A moved one, stepped none
+                                                the helper, idle once the frame was done, moved off
+    ARMSOLARs stand on site A and on the frame's place
+    an ARMPW's head is Patrol                   the patrol it was stepped aside from runs again
+
 Exit 0 when every check holds, 1 with the first that does not, 2 when it could not run.
 """
 import json
@@ -78,8 +92,11 @@ OFF_UNITS, UNIT_STRIDE = 0x14357, 0x118     # the unit array's first record, and
 U_ORDERS, U_DEF = 0x5C, 0x92                # a unit's order list head and its type's definition
 N_ACTION, UD_DEFAULT = 0x04, 0x230          # an order node's action byte; a definition's default order
 SITE_LINE = re.compile(r"scatter: GameTime (\d+): site builder=(\d+) type=\d+ cell=(\d+),(\d+) \d+x\d+ "
-                       r"on=(\d+) moved=(\d+) \(failed=(\d+)\) noway=(\d+) busy=(\d+) other=(\d+) full=(\d+) "
-                       r"guard=(\d+)")
+                       r"on=(\d+) moved=(\d+) \(failed=(\d+) stepped=(\d+)\) waited=(\d+) noway=(\d+) busy=(\d+) "
+                       r"other=(\d+) full=(\d+) guard=(\d+)")
+FRAME = (952, 7466)                         # build-scatter-busy's frame north of site A
+VA_ACTIONS, ACTION_STRIDE = 0x512344, 25    # the level's order descriptors; a record's handler at +4
+PATROL = 0x4033A0                           # Patrol's handler
 GUARD_GAVE_UP = re.compile(r"guard: site builder=\d+ plant=\d+ seat=-?\d+,-?\d+ given up tick=(\d+)")
 STOCK_PATIENCE = 330                        # ticks from MobileBuild's first refusal to its twelfth, the abandon
 
@@ -107,8 +124,8 @@ def site_lines(lines: list) -> list:
         m = SITE_LINE.search(ln)
         if m:
             out.append({"tick": int(m[1]), "builder": int(m[2]), "cell": (int(m[3]), int(m[4])),
-                        "on": int(m[5]), "moved": int(m[6]), "failed": int(m[7]),
-                        "guard": int(m[12])})
+                        "on": int(m[5]), "moved": int(m[6]), "failed": int(m[7]), "stepped": int(m[8]),
+                        "waited": int(m[9]), "guard": int(m[14])})
     return out
 
 
@@ -277,8 +294,37 @@ def judge_air(sites: list, units: list) -> list:
     return fails
 
 
+def head_handler(cli, instance, slot: int):
+    """The handler of the order heading unit `slot`'s list, None when the list is empty."""
+    base, table = peek(cli, instance, f"*0x{MAIN:X}+0x{OFF_UNITS:X}:4", f"0x{VA_ACTIONS:X}:4")
+    head, = peek(cli, instance, f"0x{base + slot * UNIT_STRIDE + U_ORDERS:X}:4")
+    if not head:
+        return None
+    action, = peek(cli, instance, f"0x{head + N_ACTION:X}:1")
+    handler, = peek(cli, instance, f"0x{table + action * ACTION_STRIDE + 4:X}:4")
+    return handler
+
+
+def judge_busy(sites: list, units: list, handlers: list) -> list:
+    """`handlers`: head_handler of each ARMPW of seat 0."""
+    fails = []
+    a = [s for s in sites if s["cell"] == SITE_A]
+    first = (a[0]["on"], a[0]["moved"], a[0]["stepped"], a[0]["waited"]) if a else None
+    if first != (3, 2, 1, 1):
+        fails.append(f"site A's first plan is {a[0] if a else None}, not three on it, two moved, one stepped and "
+                     f"one waited")
+    if not any(s["moved"] == 1 and s["stepped"] == 0 for s in a[1:]):
+        fails.append(f"no later plan of site A moved the helper once its frame was done: {a[1:]}")
+    solars = [u["world"] for u in mine(units, "ARMSOLAR")]
+    if not any(on_site(w, SITE_A) for w in solars) or not any(near(w, FRAME) for w in solars):
+        fails.append(f"the ARMSOLARs stand at {solars}, not on site A and at {FRAME}")
+    if PATROL not in handlers:
+        fails.append(f"no ARMPW's head is Patrol ({PATROL:#x}): {[h and hex(h) for h in handlers]}")
+    return fails
+
+
 def main(argv):
-    if len(argv) != 3 or argv[1] not in ("walked", "gaveup", "guarded", "air"):
+    if len(argv) != 3 or argv[1] not in ("walked", "gaveup", "guarded", "air", "busy"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     try:
@@ -289,6 +335,9 @@ def main(argv):
             fails = judge_guarded(sites, units, lines)
         elif argv[1] == "air":
             fails = judge_air(sites, units)
+        elif argv[1] == "busy":
+            pws = [u for u in mine(units, "ARMPW") if u["slot"] is not None]
+            fails = judge_busy(sites, units, [head_handler(cli, argv[2], u["slot"]) for u in pws])
         else:
             cks = mine(units, "ARMCK")
             if len(cks) != 1 or cks[0]["slot"] is None:

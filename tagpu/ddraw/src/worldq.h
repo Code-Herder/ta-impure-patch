@@ -157,7 +157,10 @@ enum { WQ_CMD_NEW = 1,          /* 0x43ADC0: no Shift replaces the list but its 
        WQ_CMD_CLICK,            /* 0x43AFC0: Shift takes off the first same-action node within 16 world
                                    units instead of adding one; no Shift replaces as NEW does              */
        WQ_CMD_REMOVE,           /* 0x439F80: exact removal of `expect`, found again by a fresh walk        */
-       WQ_CMD_QUEUE };          /* 0x43B0B0: a factory's queue gains `count` of `type`, appended          */
+       WQ_CMD_QUEUE,            /* 0x43B0B0: a factory's queue gains `count` of `type`, appended          */
+       WQ_CMD_FIRST };          /* a node of `action` at `pos`, no target, linked in front of the list by
+                                   0x43ACB0 and the rest kept: what the damage code does with a Paralyze
+                                   (0x489E72..0x489E97). The engine's world alone has it                   */
 #define WQ_QUEUE_MAX 5          /* the most units one QUEUE command adds                                   */
 /* WQ_CMD.inc: the incarnations a command is meant for. A command that names one is refused unless the slot
    holds that incarnation now (WQ_OBS.birth), so a command given later than it was decided cannot act on a

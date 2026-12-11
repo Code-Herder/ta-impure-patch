@@ -54,6 +54,10 @@ typedef unsigned char* (__attribute__((thiscall))* Action)(void*, const char*);
 typedef int (__stdcall* GroundHeight)(const int*);
 typedef int (__stdcall* Mapped)(const void*, const int*);
 typedef void (__stdcall* Queue)(int, void*, int, int);
+typedef char* (__cdecl* MemAlloc)(unsigned);
+typedef char* (__attribute__((thiscall))* OrderMake)(char*, unsigned, void*, const int32_t*, unsigned, unsigned,
+                                                       unsigned);
+typedef void (__stdcall* OrderFirst)(void*, char*);
 
 /* the build cursor's site test, decoded once at attach; the seat's own, set once at attach when its patch is in */
 static WqSiteFn s_cursor_site, s_seat_site;
@@ -682,6 +686,9 @@ static int order_check(WQ_ENGINE* c, const WQ_CMD* cmd, ORDER_OK* ok)
         return WQ_REFUSED;
     if (cmd->verb == WQ_CMD_NEW || cmd->verb == WQ_CMD_CLICK)
         return wq_cmd_formed(cmd, action_count(), c->ndefs, c->w, c->h) ? WQ_OK : WQ_REFUSED;
+    if (cmd->verb == WQ_CMD_FIRST)
+        return cmd->target == WQ_NONE && !cmd->type && wq_cmd_formed(cmd, action_count(), c->ndefs, c->w, c->h)
+            ? WQ_OK : WQ_REFUSED;
     if (cmd->verb == WQ_CMD_REMOVE) {
         const WQ_ORDER* e = &cmd->expect;
         char* node;
@@ -711,6 +718,14 @@ static int wq_order(const WORLDQ* q, const WQ_CMD* cmd)
         ((Order)0x0043AFC0u)(cmd->action, cmd->shift, ok.u, ok.target, cmd->pos, cmd->type, 0);
     else if (cmd->verb == WQ_CMD_REMOVE)
         ((RemoveOrder)0x00439F80u)(ok.u, ok.node);
+    else if (cmd->verb == WQ_CMD_FIRST) {
+        /* the Paralyze's three calls: MEM_Alloc 0x4B4F10 (cdecl) of a node, the constructor 0x43A0C0 (thiscall:
+           action, target, pos*, three dwords, ret 0x18) and the put-first 0x43ACB0 (stdcall: unit, node) */
+        char* n = ((MemAlloc)0x004B4F10u)(0x56);
+        if (!n) return WQ_REFUSED;
+        ((OrderMake)0x0043A0C0u)(n, cmd->action, NULL, cmd->pos, 0, 0, 0);
+        ((OrderFirst)0x0043ACB0u)(ok.u, n);
+    }
     else
         ((Queue)0x0043B0B0u)(ok.act, ok.u, cmd->type, cmd->count);
     return WQ_OK;

@@ -1,5 +1,5 @@
 #include "tagpu_simreg.h"
-SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter build-scatter-guard stock-build-scatter-guard build-scatter-air stock-build-scatter-air");
+SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter build-scatter-guard stock-build-scatter-guard build-scatter-air stock-build-scatter-air build-scatter-busy stock-build-scatter-busy");
 /* BUILD SCATTER: a builder that reaches its build site and finds its owner's idle units standing on it has them
    moved off, each to the nearest place it can reach and stand on (research/notes/build-scatter-plan.md; the
    module note research/notes/modules/build-scatter.md). The geometry is tagpu_scattergeo.c's; this file reads the
@@ -126,6 +126,14 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 #define SITE_SEAT_SHIFT  17            /* and the placing seat, four bits above it                              */
 #define VA_ACTION_OF     0x00438760u   /* thiscall (u8* out, const char* name): an order name's action byte     */
 #define S_MOVE_GROUND    0x005052E4u   /* "MOVE_GROUND", the name the resolver's mode 2 passes it (0x43F845)    */
+#define S_MOBILEBUILD    0x005013FCu   /* the ground orders BUSY tells apart, by the engine's own names        */
+#define S_HELPBUILD      0x005013F0u
+#define S_RECLAIM        0x00501380u
+#define S_RECLAIMUNIT    0x00501374u
+#define S_REPAIRUNIT     0x005013C4u
+#define S_CAPTURE        0x005013B0u
+#define S_FOLLOW         0x005014D8u   /* Follow_Ground, a ground unit's guard                                  */
+#define S_PARALYZE       0x00501194u
 
 #define U_CELLX          0x76          /* s16 the footprint's first cell (engine/units.md, The footprint cell)  */
 #define U_CELLZ          0x78
@@ -149,6 +157,8 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 #define STILL_TICKS      120           /* steps on one cell that make a failed move's unit idle: two of the
                                           order run's longest waits before it starts the node over, 59         */
 #define HOLD_MAX         20            /* refusals of one site that do not count: THE HOLD's bound             */
+#define WAIT_MAX         120           /* and while a unit it waits for works on the site: 3600 steps, two
+                                          minutes at normal speed                                              */
 #define OF_FAILED        0x800000u     /* a node's +0x42: the order run started it over after a result 9       */
 #define VA_SCRATCH_ALT   0x0051E684u   /* the site test's two scratch dwords (engine/recorder.md)              */
 #define VA_PLACE_TEST    0x0047DB70u   /* the placement test, stdcall (def, unit number, cell x | z << 16,
@@ -282,12 +292,15 @@ static int foot(const View* v, const char* u, int* x, int* z, int* fx, int* fz)
            *x + *fx <= v->wc.w && *z + *fz <= v->wc.h;
 }
 
-static unsigned char move_action(void)
+/* an order name's action byte in this level's descriptor table, 0 for none (a mod that has no such order) */
+static unsigned char action_of(uintptr_t name)
 {
     unsigned char a = 0;
-    ((ActionOf)VA_ACTION_OF)(&a, (const char*)S_MOVE_GROUND);
+    ((ActionOf)VA_ACTION_OF)(&a, (const char*)name);
     return a;
 }
+
+static unsigned char move_action(void) { return action_of(S_MOVE_GROUND); }
 
 /* IDLE (the header): the list empty, its head the type's default order as the controller made it, a lone Park,
    or a lone move the engine has failed on a unit that stands still: 2 for that last. `u` has a mover (movable). */
@@ -312,10 +325,11 @@ static int idle(const View* v, unsigned slot, const char* u)
 }
 
 /* WHO IS MOVED, the one rule the tick and the cursor apply: the view's seat's own live unit at slot `n` that is a
-   finished ground mover nothing carries, idle, of a known incarnation, standing on the map. */
-typedef struct Mover { int x, z, fx, fz; unsigned mclass, birth; int failed; /* idle by a failed move */ } Mover;
+   finished ground mover nothing carries, of a known incarnation, standing on the map -- idle or busy (BUSY says
+   what a busy one gets). */
+typedef struct Mover { int x, z, fx, fz; unsigned mclass, birth; int idle, failed; /* idle by a failed move */ } Mover;
 
-static int movable(const View* v, unsigned n, Mover* m)
+static int standing(const View* v, unsigned n, Mover* m)
 {
     const char* u = unit_at(v, n);
     WQ_UNIT wu;
@@ -324,12 +338,44 @@ static int movable(const View* v, unsigned n, Mover* m)
     if (!u || !v->q.ops->unit(&v->q, (int)n, &wu) || structure(u) || !wu.finished ||
         *(char* const*)(u + U_CARRIER) || !wu.type || !v->q.ops->def(&v->q, wu.type, &d) ||
         !(d.flags & WQ_DF_MOVER) || (d.flags & WQ_DF_VTOL) || d.mclass >= WQ_MCLASSES ||
-        !foot(v, u, &m->x, &m->z, &m->fx, &m->fz) || !(why = idle(v, n, u)) ||
-        !tagpu_unit_birth(n, &m->birth)) return 0;
+        !foot(v, u, &m->x, &m->z, &m->fx, &m->fz) || !tagpu_unit_birth(n, &m->birth)) return 0;
+    why = idle(v, n, u);
     m->mclass = d.mclass;
+    m->idle = why != 0;
     m->failed = why == 2;
     return 1;
 }
+
+/* BUSY (the header): what a busy unit on a site gets, by its head. BK_LEAVE nothing: under its own move, which
+   takes it off, or paralyzed, which ends by itself. BK_WAIT nothing, and its builder waits for it (THE HOLD, up to
+   WAIT_MAX): one-time work -- a build, a help on a frame, a reclaim, a repair, a capture -- that a step aside would
+   let it take up again from where it stood, with no range test. BK_FACTORY a step aside once the HelpBuild its
+   guard of a plant put in front of the guard is taken off, so the guard puts it back from within reach. BK_STEP a
+   move put in front of its list (WQ_CMD_FIRST), after which its own order runs again. `o` takes its first two
+   nodes. */
+enum { BK_STEP, BK_LEAVE, BK_WAIT, BK_FACTORY };
+static int busy_kind(const View* v, unsigned slot, const char* u, WQ_ORDER* o)
+{
+    const int n = v->q.ops->orders(&v->q, (int)slot, o, 2);
+    const char* t;
+    unsigned char a;
+    uint32_t stamp;
+    if (n < 1) return BK_LEAVE;
+    a = o[0].action;
+    if (a == move_action()) {
+        if (o[0].flags & OF_FAILED) return BK_STEP;
+        memcpy(&stamp, *(const char* const*)(u + U_MOVER) + MV_STAMP, 4);
+        return v->now - (int32_t)stamp <= STUCK_TICKS ? BK_LEAVE : BK_STEP;
+    }
+    if (a == action_of(S_PARALYZE)) return BK_LEAVE;
+    if (a == action_of(S_MOBILEBUILD) || a == action_of(S_RECLAIM) || a == action_of(S_RECLAIMUNIT) ||
+        a == action_of(S_REPAIRUNIT) || a == action_of(S_CAPTURE)) return BK_WAIT;
+    if (a == action_of(S_HELPBUILD))
+        return n >= 2 && o[1].action == action_of(S_FOLLOW) && o[1].target != WQ_NONE &&
+               (t = unit_at(v, o[1].target)) && structure(t) ? BK_FACTORY : BK_WAIT;
+    return BK_STEP;
+}
+
 
 /* ---- the rows ---- */
 
@@ -437,7 +483,7 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
     s->fx = (uint8_t)d.fx; s->fz = (uint8_t)d.fz;
     s->seen = v.now;
     s_diag.refusals++;
-    if (!s->hold || s->held >= HOLD_MAX) return;
+    if (!s->hold || s->held >= (s->hold == 2 ? WAIT_MAX : HOLD_MAX)) return;
     if (n > 1) {
         n--;
         memcpy(node + N_RETRY, &n, 4);
@@ -569,6 +615,7 @@ static void plan(const View* v, ScSite* s)
     uint16_t list[SC_PLAN];
     const unsigned char move = move_action();
     unsigned nlist = 0, k, moved = 0, failed = 0, noway = 0, busy = 0, foreign = 0, full = 0, guard = 0;
+    unsigned waited = 0, stepped = 0;
     int x, z, x1, z1;
     box.x0 = s->x0 - SC_GROW; box.z0 = s->z0 - SC_GROW;
     x1 = s->x0 + s->fx - 1 + SC_GROW; z1 = s->z0 + s->fz - 1 + SC_GROW;
@@ -593,16 +640,20 @@ static void plan(const View* v, ScSite* s)
         const uint8_t* pass;
         Mover m;
         WQ_CMD cmd;
+        WQ_ORDER head[2];
         ScRow* r;
-        int fx, fz, dx, dz;
+        int fx, fz, dx, dz, kind;
         if (!u || *(const uint8_t*)(u + U_OWNER) != s->owner) { foreign++; continue; }
         if ((r = row_of(n))) {
             if (!r->stuck) continue;                  /* on its way: its row holds the move still */
             memset(r, 0, sizeof *r);                  /* it did not get there: judged again, and the place it
                                                          was sent to stays marked for this plan              */
         }
-        if (!movable(v, n, &m)) {
-            if (tagpu_guard_seats(n)) guard++;        /* THE GUARD'S: its own manager takes it off the site */
+        if (tagpu_guard_seats(n)) { guard++; continue; }   /* THE GUARD'S: its own manager takes it off the site */
+        if (!standing(v, n, &m)) { busy++; continue; }
+        kind = BK_STEP;
+        if (!m.idle && (kind = busy_kind(v, n, u, head)) != BK_STEP && kind != BK_FACTORY) {
+            if (kind == BK_WAIT) waited++;
             else busy++;
             continue;
         }
@@ -624,6 +675,18 @@ static void plan(const View* v, ScSite* s)
         cmd.pos[1] = (int32_t)((uint32_t)(v->q.ops->ground(&v->q, cmd.pos) & 0x7FFF) << 16);
         if (v->q.ops->can(&v->q, (int)n, WQ_CAN_MOVE, WQ_NONE, cmd.pos) != move) { busy++; continue; }
         cmd.action = move;
+        if (!m.idle) cmd.verb = WQ_CMD_FIRST;         /* BUSY: its own order runs again once it is off */
+        if (kind == BK_FACTORY) {
+            WQ_CMD off;
+            memset(&off, 0, sizeof off);
+            off.verb = WQ_CMD_REMOVE;
+            off.inc = WQ_INC_UNIT;
+            off.unit = (uint16_t)n;
+            off.target = WQ_NONE;
+            off.birth = m.birth;
+            off.expect = head[0];
+            if (v->q.ops->order(&v->q, &off) != WQ_OK) { busy++; continue; }
+        }
         if (v->q.ops->order(&v->q, &cmd) != WQ_OK) { busy++; continue; }
         memset(r, 0, sizeof *r);
         r->used = 1;
@@ -642,45 +705,50 @@ static void plan(const View* v, ScSite* s)
         gg_sums(sc.taken, box.w, box.h, sc.tsums);
         moved++;
         failed += (unsigned)m.failed;
+        stepped += (unsigned)!m.idle;
     }
     tagpu_sim_scratch_free(sc.block);
     if (moved && s_install.zone) s->zone = 1;
     s_diag.moved += moved; s_diag.noway += noway; s_diag.full += full;
     if (moved || !s->told)
-        tagpu_logf("scatter: GameTime %d: site builder=%u type=%u cell=%d,%d %ux%u on=%u moved=%u (failed=%u) "
-                   "noway=%u busy=%u other=%u full=%u guard=%u", (int)v->now, (unsigned)s->builder,
-                   (unsigned)s->type, s->x0, s->z0, (unsigned)s->fx, (unsigned)s->fz, nlist, moved, failed, noway,
-                   busy, foreign, full, guard);
+        tagpu_logf("scatter: GameTime %d: site builder=%u type=%u cell=%d,%d %ux%u on=%u moved=%u (failed=%u "
+                   "stepped=%u) waited=%u noway=%u busy=%u other=%u full=%u guard=%u", (int)v->now,
+                   (unsigned)s->builder, (unsigned)s->type, s->x0, s->z0, (unsigned)s->fx, (unsigned)s->fz, nlist,
+                   moved, failed, stepped, waited, noway, busy, foreign, full, guard);
     s->told = 1;
 }
 
-/* THE HOLD's test: a unit this file moved still getting off the site, or another of the owner's movers crossing
+/* THE HOLD's test, 1: a unit this file moved still getting off the site, or another of the owner's movers crossing
    it under a move, or one the factory guard seats (THE GUARD'S), having changed cell within STUCK_TICKS; or one
-   the guard seats whose visit waits behind another order */
+   the guard seats whose visit waits behind another order. 2, which holds up to WAIT_MAX: a unit BUSY waits for
+   standing on it. 0 for neither. */
 static int progress(const View* v, const ScSite* s)
 {
     const unsigned char move = move_action();
-    int x, z;
+    int x, z, held = 0;
     for (z = s->z0; z < s->z0 + s->fz; z++)
         for (x = s->x0; x < s->x0 + s->fx; x++) {
             const unsigned n = cell_unit(v, x, z);
             const char* u = n && n != s->builder ? unit_at(v, n) : NULL;
             const ScRow* r;
-            WQ_ORDER h;
+            WQ_ORDER h, o[2];
+            Mover m;
             uint32_t stamp;
             int seats;
             if (!u || *(const uint8_t*)(u + U_OWNER) != s->owner || structure(u)) continue;
             if ((r = row_of(n))) {
-                if (!r->stuck) return 1;
+                if (!r->stuck && !held) held = 1;
                 continue;
             }
             seats = tagpu_guard_seats(n);
-            if (seats == 2) return 1;                 /* THE GUARD'S, an order in front of its guard */
+            if (!seats && standing(v, n, &m) && !m.idle && busy_kind(v, n, u, o) == BK_WAIT) return 2;
+            if (held) continue;
+            if (seats == 2) { held = 1; continue; }   /* THE GUARD'S, an order in front of its guard */
             if ((!move || v->q.ops->head(&v->q, (int)n, &h) != 1 || h.action != move) && !seats) continue;
             memcpy(&stamp, *(const char* const*)(u + U_MOVER) + MV_STAMP, 4);
-            if (v->now - (int32_t)stamp <= STUCK_TICKS) return 1;
+            if (v->now - (int32_t)stamp <= STUCK_TICKS) held = 1;
         }
-    return 0;
+    return held;
 }
 
 /* tagpu_scatter.h, THE SITES: a row within SITE_TTL of its last refusal */
@@ -897,7 +965,7 @@ static int __cdecl occupant_moves(unsigned* regs)
     View v;
     Mover m;
     if (!s_install.installed || tagpu_puppet_on() || !view_open(&v, seat)) return 0;
-    if (movable(&v, n, &m)) return 1;
+    if (standing(&v, n, &m)) return 1;                /* WHO IS MOVED: idle, or busy (BUSY) */
     return (u = unit_at(&v, n)) && *(const uint8_t*)(u + U_OWNER) == seat && tagpu_guard_seats(n);
 }
 
