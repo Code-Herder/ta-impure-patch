@@ -771,7 +771,9 @@ index `+0xA6` holds.
   MEASURED 2026-11-10 (`scenarios/sensor-preview.json`): a skirmish commander and a finished ARMRAD
   read 1, an ARMRAD 0 after its on/off button, an idle ARMAP 0 and `0x09` while it produces.
 - **`+0x10F`** bits 0–3 (COB `0x480B7A`, `0x480B9E`, `0x480BD9`; YARD_OPEN `0x47DAF1`); **`+0x114`**
-  bit 0 = def `+0x241` bit 7 at create (`0x485AE1`), read by the AI (`0x4586D6`).
+  bit 0 = def `+0x241` bit 7, the `zbuffer` key, at create (`0x485AE1`), read by the composite
+  builder `0x4586A0` (`0x4586D6`), which then gives the unit a depth plane and so sends its blit
+  down path B ([render](render.html), *The unit blit's shadow branches*) [DISASSEMBLED 2026-12-10].
 
 **`+0x110`, bit by bit** (MEASURED share of the live records set):
 

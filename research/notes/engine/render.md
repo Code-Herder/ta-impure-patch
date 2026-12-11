@@ -2169,6 +2169,8 @@ disassembly in this session.]
 
 **`0x459200` — the per-unit composite blit** (`ret 0x18`), reached from `0x458810` under
 `DrawUnit 0x45AC20`. It splits on the composite's depth-plane pointer at `0x45927E..0x459282`
+(the builder `0x4586A0` allocates one for unit `+0x114` bit 0, the `zbuffer` key, or an unfinished
+unit, `0x4586D6..0x4586F0`; it has no caller outside the draw `0x458810` and this blit)
 (`mov eax,[esi+0x14]; test eax,eax; jne 0x45949D`): **path A** (colour-only composite) at
 `0x459288`, **path B** (colour + depth) at `0x45949D`. Both open with the same shadow decision
 tree, drawn before the body. Every site in it:
@@ -2180,7 +2182,7 @@ tree, drawn before the body. Every site in it:
 | **`0x4592BF`** `test byte [ecx+0x113],0x20` | **`0x459522`** `test dword [ecx+0x110],0x20000000` | **the structure bit** of `unit+0x110`; with its `je` below, 9 bytes at A and 12 at B |
 | `0x4592C6` `74 5C` `je 0x459324` | `0x45952C` `74 4A` `je 0x459578` | not a structure → the COMPLETED branch |
 | — | `0x4594D6` `74 4A` `je 0x459522` | **the only branch in the image into either `test`+`je` pair** (a path-B instruction, hence the column), and it lands on the FIRST byte. [MEASURED 2026-09-18: `objdump -d -M intel` over the whole image, every byte of `0x4592BF..0x4592C7` and `0x459522..0x45952D` searched for an incoming `j*`/`call`; and each of the four addresses searched through the raw image as a little-endian 32-bit datum, **0 occurrences**, so no jump table points at one either. A `je` flip is immune to an incoming branch and a detour is not, which is why this row exists] |
-| `0x4592C8` `test [esp+0x10],0x40000000` (after the structure test) | `0x4594D0` `shr edx,0x1E; test dl,1` (**before** the structure test) | `digger`. Path A sends it to the COMPLETED branch, TShadow and `canhover`/`floater` tests included. Path B takes an **inline** branch `0x4594D8..0x45951D` — `0x45A470` silhouette, `0x4BA1B0(scratch, 0x7D)` ground clip, then `jmp 0x4595E9` to the shared blit — and applies neither test. So a digger never reaches the cached branch in either path |
+| `0x4592C8` `test [esp+0x10],0x40000000` (after the structure test) | `0x4594D0` `shr edx,0x1E; test dl,1` (**before** the structure test) | `digger`. Path A sends it to the COMPLETED branch, TShadow and `canhover`/`floater` tests included. Path B takes an **inline** branch `0x4594D8..0x45951D` — `0x45A470` silhouette, `0x4BA1B0(scratch, 0x7D)` ground clip, then `jmp 0x4595E9` to the shared blit — and applies neither test (nor the TShadow bit). So a digger never reaches the cached branch in either path, and a moving digger on path B casts its silhouette whatever `canhover` and `floater` say: every hovercraft of Escalation (51 types) and TA Zero (23) sets `digger=1` for that shadow, which GDI draws on land, on the water and across the shore [MEASURED 2026-12-10, [shadows](../modules/shadows.html)] |
 | `0x4592D5` `cmp word [eax+0xA6],0` | `0x45952E` | `unit+0xA6` — the **model index** (`U_MODELID` in the native pass), not a unit id. Zero → |
 | `0x4592E4` `movzx cx,byte [eax+0x1427F]` | `0x45953D` | sea level; `cmp word [esp+0x42],cx ; jl` skips the shadow for a model-0 unit below it |
 | `0x4592FE` `call 0x45A790` | `0x45955B` | build the cached slant shadow when `Object3do+0x14` is NULL |

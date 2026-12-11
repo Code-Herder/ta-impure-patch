@@ -37,7 +37,33 @@ regenerated.**
 `RDU8(ta, OFF_GFXOPT)` in the publisher, on the game thread, exactly as the marker pass reads
 `damagebars` (bit0) out of the same byte. Bit2 gates both kinds; bit3 gates the SILHOUETTE alone,
 because the engine tests it only on the completed-unit branch (`0x459324`) and never on the
-structure one. Bit4 is the feature pass's and is untouched.
+structure one -- nor on path B's digger branch, below. Bit4 is the feature pass's and is untouched.
+
+**A moving `digger` casts its silhouette whatever `canhover` and `floater` say.** On path B the
+blit tests `digger` first (`0x4594D0`) and its inline branch (`0x4594D8..0x45951D`) draws the
+silhouette with the ground clip `0x7D` alone: no TShadow bit, no `canhover`/`floater` test, no
+waterline erase. `tagpu_native.c` marks such a unit `digSil` -- shadow under bit2 and `!noshadow`,
+drawn without bit3, its shadow cut at `digT` and never at `waterT`. It is how a mod gives its
+hovercraft a shadow: every hovercraft of Escalation (51 types) and TA Zero (23) sets `digger=1`,
+and its documentation says so ("All hovercraft now cast shadows on land"). MEASURED 2026-12-10
+on Two Continents, GDI against Vulkan, stock ARMSH beside clones with `digger=1` and `digger=1`
++ `Upright=1`: the clones cast the same shadow on both on land, on the water (onto the seabed)
+and across the shore; ARMSH casts none on either. Over water the engine's shadow is teal and ours
+navy at the same darkness: the engine blends through the palette table `PALETTE.ALP`, we blend
+50 % black ([shadows and cloak](../shadows-cloak.html) §1), as for every shadow on water.
+
+**Path B on Vulkan comes from the engine's rule, not from its composite.** Which path a unit takes
+is whether its composite has a depth plane (`0x45927E`), and a Vulkan launch never builds a
+composite: DllMain removes the draw `0x458810`, and every call of the builder `0x4586A0`
+(`0x45890C`, `0x45936E`, `0x4595FC`, `0x459670`) is in that draw or in the blit `0x459200` it
+calls, whose only other caller `0x458430` has no caller [DISASSEMBLED 2026-12-10]. So the publisher (`tagpu_packet_pub.c`) sets
+`TAGPU_PK_U_DEPTHPLANE` from the composite when there is one (GDI) and otherwise from the
+builder's own choice (`0x4586A0`, `0x4586D6..0x4586F0`): unit `+0x114` bit 0 -- the type's
+`zbuffer` key, copied at create -- or a build fraction that is not 0.0. The digger branch, the
+waterline tint and erase and the digger clip of the body all hang on it; before this rule none of
+them ran on Vulkan. Not modelled: a bake the engine keeps from a unit's nanoframe, which would
+draw a finished unit with the depth plane it no longer needs ([INFERRED] in
+[cob](../engine/cob.html)); with no composite, a finished unit's path is its type's.
 
 **Two pipelines, because one 50 % blend per silhouette PIXEL is not one per surface.** This is the
 GL twin's stencil dance restored: mark the silhouette into the stencil with colour writes off,

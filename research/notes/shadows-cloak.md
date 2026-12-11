@@ -234,7 +234,12 @@ asymmetries the tree above flattens: path A tests the structure bit *before*
 `digger` and sends a digger structure to COMPLETED (with the TShadow and
 `canhover`/`floater` tests); path B tests `digger` *first* (`0x4594D0`) and
 takes an inline branch (`0x4594D8..0x45951D`: silhouette, ground clip
-`0x7D`, straight to the shared blit) that applies neither test.
+`0x7D`, straight to the shared blit) that applies neither test. That is the
+mods' hovercraft shadow: Escalation and TA Zero set `digger=1` on every
+hovercraft, which keeps `canhover` (its movement) and still casts the
+silhouette ([shadows](modules/shadows.html)). Path B is a unit whose type sets
+`zbuffer` (unit `+0x114` bit 0) or one that is unfinished: the builder
+`0x4586A0` gives only those a depth plane (`0x4586D6..0x4586F0`).
 
 ### `0x45A470` + `0x4B96A0` — the completed-unit shadow builder
 `0x45A470` copies the unit's composite (header W/H/Hot/ColorKey + colour plane +
@@ -429,7 +434,8 @@ failed to coincide.
 
 1. **Shadows exist — reproduce them.** For every drawn unit whose def lacks
    `noshadow` (mask bit25), when the Shadow option is on:
-   - *Completed units* (+ TShadow option, not `canhover`/`floater`): draw the
+   - *Completed units* (+ TShadow option, not `canhover`/`floater` -- except a
+     path-B `digger`, which takes neither test nor the TShadow bit): draw the
      unit's silhouette (its own sprite alpha-mask) in **black at 50 % opacity**,
      at `(sx+5, groundY)` where `groundY` uses the terrain height under the
      unit (`bodyY` uses the unit's altitude) — aircraft automatically get a
@@ -577,7 +583,9 @@ failed to coincide.
 
    **Waterline / digger clipping, implemented 2026-09-02** in the native
    pass, mirroring the rules above: per-vertex model height in the vertex
-   stream; per unit, only when the composite has a depth plane (path B),
+   stream; per unit, only when the composite has a depth plane (path B; on a
+   Vulkan launch, which builds no composite, the builder's own rule --
+   `zbuffer` or unfinished, [shadows](modules/shadows.html)),
    `sub = seaLevel(TA+0x1427F) − altitude`; if `sub > 0`, fragments with
    `vy <= sub` are erased for enemies without state bit `0x200` (the compare
    byte is `TA+0x2A43`) and tinted `r/2, g/2, b/2+0x32` for own / sonar-seen
