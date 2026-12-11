@@ -66,6 +66,12 @@ text is Poppins Medium, as in BAR: a subset face of 3 KB in `art/hud/fonts/` und
 License, packed in the DLL. Its glyphs are distance fields (`HUDM_SDF`), one a glyph in the HUD's
 atlas whatever the size, so a zoom rasterises nothing.
 
+**The digits are tabular** (`readout_pens`): the face's figures are proportional, its "1" 0.350 em
+wide and its "4" 0.647, so each digit stands in the middle of a cell as wide as the widest and a
+centred time keeps its place from one second to the next. MEASURED 2026-12-11 at 3840 x 2160 and
+zoom 4: over 13 captures of one build counting 02:02 down to 01:58 the label's and the time's left
+edges stay on one pixel column each.
+
 **The colours are the top bar's and the health bar's**, entries of the engine's GUI table
 (`main+0xDCB`, the packet's `gui_col`) through the palette the screen is shown with
 (`tagpu_pal_live`), so they follow the gamma and a mod's palette: the label entry 7, the grey of

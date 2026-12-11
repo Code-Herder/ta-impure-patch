@@ -1155,15 +1155,40 @@ int tagpu_huddraw_build_list(const HUDART* art, const HUDOPLIST* ops, int layer,
 
 static const HUDOP NOOP = { .clip = { 0, 0, -1, 0 } };
 
+/* THE DIGITS ARE TABULAR. The face's figures are proportional -- Poppins Medium's "1" is 0.350 em
+   wide and its "4" 0.647 -- so a centred time would change its width, and all of its text its
+   place, from one second to the next. Each digit stands in the middle of a cell as wide as the
+   widest, with no kerning to its neighbours; every other glyph keeps its own advance and kerning.
+   `s`'s glyphs in `gi`, their pens in `pen` (or NULL) and their count in `*count`; the width. */
+static float readout_pens(const stbtt_fontinfo* f, float size, const char* s, int* gi, float* pen, int* count)
+{
+    const float sc = stbtt_ScaleForMappingEmToPixels(f, size);
+    float width = 0, cell = 0;
+    int n = 0, d, adv, lsb, digit, was = 1;
+    for (d = '0'; d <= '9'; d++) {
+        stbtt_GetGlyphHMetrics(f, stbtt_FindGlyphIndex(f, d), &adv, &lsb);
+        if (sc * (float)adv > cell) cell = sc * (float)adv;
+    }
+    for (; *s && n < MAXCH; s++, n++, was = digit) {
+        gi[n] = stbtt_FindGlyphIndex(f, (unsigned char)*s);
+        stbtt_GetGlyphHMetrics(f, gi[n], &adv, &lsb);
+        digit = *s >= '0' && *s <= '9';
+        if (!digit && !was) width += sc * (float)stbtt_GetGlyphKernAdvance(f, gi[n - 1], gi[n]);
+        if (pen) pen[n] = digit ? width + (cell - sc * (float)adv) / 2 : width;
+        width += digit ? cell : sc * (float)adv;
+    }
+    *count = n;
+    return width;
+}
+
 /* `s` in distance-field glyphs from pen `x` on baseline `y`, each grown by `grow` pixels */
 static void sdf_text(B* c, int face, const char* s, float size, float x, float y, float grow, uint32_t rgb, float a)
 {
     const HUDFACE* f = &c->art->face[face];
     const float m = size / SDF_SIZE;
-    int gi[MAXCH], n = 0, i;
+    int gi[MAXCH], n, i;
     float pen[MAXCH];
-    for (; *s && n < MAXCH; s++) gi[n++] = stbtt_FindGlyphIndex(&f->info, (unsigned char)*s);
-    tagpu_hudtext_pens(&f->info, stbtt_ScaleForMappingEmToPixels(&f->info, size), 0, gi, n, pen);
+    readout_pens(&f->info, size, s, gi, pen, &n);
     for (i = 0; i < n; i++) {
         const GLYPH* g = glyph(f, face, SDF_SIZE, gi[i], SDF);
         HUDINST* q;
@@ -1183,10 +1208,8 @@ static void sdf_text(B* c, int face, const char* s, float size, float x, float y
 
 static float sdf_width(const B* c, int face, const char* s, float size)
 {
-    const stbtt_fontinfo* f = &c->art->face[face].info;
-    int gi[MAXCH], n = 0;
-    for (; *s && n < MAXCH; s++) gi[n++] = stbtt_FindGlyphIndex(f, (unsigned char)*s);
-    return tagpu_hudtext_pens(f, stbtt_ScaleForMappingEmToPixels(f, size), 0, gi, n, NULL);
+    int gi[MAXCH], n;
+    return readout_pens(&c->art->face[face].info, size, s, gi, NULL, &n);
 }
 
 int tagpu_huddraw_readouts(const HUDART* art, const HUDREADOUT* r, int n, int w, int h,
