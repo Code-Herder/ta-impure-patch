@@ -67,13 +67,15 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
    with nothing moving on it counts as stock and is abandoned as stock. THE BOUND: a site's row counts the
    refusals it has held and holds no more than HOLD_MAX of them, whatever keeps moving on the site; a row made
    for a node whose counter is already past 1 (its earlier row timed out while the builder's order was put
-   aside) holds none. A refusal is held only at a counter past 1, so an order's node is held HOLD_MAX times at
-   most and its builder gives up at the latest on refusal HOLD_MAX + 12, stock's twelfth plus the held ones.
-   A WAIT is the exception, and the one hold without a bound of ours: while a unit BUSY waits for stands on the site at the job the last held refusal waited
-   for (the same unit and incarnation, action, type, and target or point), the refusal is held and not counted,
-   for as long as the job lasts -- every such job ends by the engine's own rule. A job's first refusal counts
-   whether it is held or not, so a row re-made past 1 waits too, at the cost of one counted refusal each time it is
-   made. A new job counts one, so a unit
+   aside) holds one, enough to wait for the job in front of it. A row's first refusal is never held (its hold is
+   still 0), so each such re-making costs the order one counted refusal and they end with stock's twelfth.
+   Without a wait, an order's node is held HOLD_MAX times on its first row and its builder gives up at the
+   latest on refusal HOLD_MAX + 12, stock's twelfth plus the held ones.
+   A WAIT is the exception, and the one hold without a bound of ours: while a unit BUSY waits for stands on the
+   site at the job the last held refusal waited for (the same unit and incarnation, action, and target or point), the refusal is held and not counted, for as
+   long as the job lasts: a build or a reclaim ends by the engine's rule; a build stalled for resources, or a
+   repair that cannot outpace damage, keeps the builder waiting with it (the module note, *Gaps*). A new job's
+   first held refusal counts one, and past the bound a new job is not waited for, so a unit
    that takes job after job on the site (a patrolling builder's repairs) is waited for HOLD_MAX jobs at most. A
    MobileBuild waited for has its frame: one without is left to the engine, so two builders each refused on the
    other's site never wait for each other.
@@ -194,11 +196,13 @@ SIM_FEATURE(build_scatter, SIM_PUPPET_OWNER, "build-scatter stock-build-scatter 
 
 /* ---- the rows (SIM_STATE) ---- */
 
-/* ONE JOB a unit on a site works at (BUSY's BK_WAIT), by value: the unit by slot and birth, its head's action and
-   type, and what it works on -- the target unit's slot, or with none the head's point */
+/* ONE JOB a unit on a site works at (BUSY's BK_WAIT), by value: the unit by slot and birth, its head's action, and
+   what it works on -- the target unit's slot (a frame, a unit reclaimed, repaired or captured), or with none the
+   head's point (a feature reclaimed). Not node +0x36, which worldq reads as a type: for a feature's Reclaim and a
+   Capture it is the work's countdown, changed at every working call (0x404C7C..0x404C84, 0x404698..0x40469E). */
 typedef struct ScJob {
-    uint16_t unit, type, target;
-    uint8_t  action, pad;
+    uint16_t unit, target;
+    uint8_t  action, pad[3];
     uint32_t birth;
     int32_t  pos[3];
 } ScJob;
@@ -404,9 +408,13 @@ static int busy_kind(const View* v, unsigned slot, const char* u, WQ_ORDER* o)
     }
     if (a == action_of(S_PARALYZE)) return BK_LEAVE;
     /* MobileBuild's frame is the unit of its target reference, node +0x12's pointer +0x16, linked at 0x403D64 and
-       tested at 0x403D69. Without one the builder walks, waits for stance or is refused itself; a refused one
-       waited for could hold a builder refused on its own site for good, each waiting for the other. */
-    if (a == action_of(S_MOBILEBUILD)) return o[0].target != WQ_NONE ? BK_WAIT : BK_LEAVE;
+       tested at 0x403D69. Before that the reference holds whatever target the order was made with (the
+       constructor links its argument, 0x43A0E3 and 0x43A1C1), so only a unit with no mover there is taken for the
+       frame: a unit a build can be placed over always has one. Without a frame the builder walks, waits for its
+       stance or is refused itself; a refused one waited for could hold a builder refused on its own site for
+       good, each waiting for the other. */
+    if (a == action_of(S_MOBILEBUILD))
+        return o[0].target != WQ_NONE && (t = unit_at(v, o[0].target)) && structure(t) ? BK_WAIT : BK_LEAVE;
     if (a == action_of(S_RECLAIM) || a == action_of(S_RECLAIMUNIT) || a == action_of(S_REPAIRUNIT) ||
         a == action_of(S_CAPTURE)) return BK_WAIT;
     if (a == action_of(S_HELPBUILD))
@@ -516,7 +524,8 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
         s->hold = 0; s->told = 0; s->zone = 0;
         memset(&s->job, 0, sizeof s->job);
         memset(&s->waited, 0, sizeof s->waited);
-        s->held = n > 1 ? HOLD_MAX : 0;                        /* THE BOUND: a counter past 1 has had its row */
+        s->held = n > 1 ? HOLD_MAX - 1 : 0;   /* THE BOUND: a counter past 1 has had its row; this one holds once,
+                                                 which lets it wait for the job in front of it */
     }
     s->owner = (uint8_t)owner;
     s->type = (uint16_t)type;
@@ -529,8 +538,8 @@ static void blocked(char* node, char* b, const char* def, uint32_t cell)
        engine's own rule (a frame done or abandoned, a feature or a target gone, a capture taken). A new job, or
        anything else that holds, counts toward HOLD_MAX. */
     same = s->hold == 2 && !memcmp(&s->job, &s->waited, sizeof s->job);
-    if (s->hold == 2) s->waited = s->job;     /* a job's first refusal counts, held or not; then it is the same */
-    if (!same && s->held >= HOLD_MAX) return;
+    if (!same && s->held >= HOLD_MAX) return;  /* the bound spent: a new job is not waited for */
+    if (s->hold == 2) s->waited = s->job;
     if (n > 1) {
         n--;
         memcpy(node + N_RETRY, &n, 4);
@@ -793,7 +802,6 @@ static int progress(const View* v, const ScSite* s, ScJob* job)
                 job->unit = (uint16_t)n;
                 job->birth = m.birth;
                 job->action = o[0].action;
-                job->type = o[0].type;
                 job->target = o[0].target;
                 /* a target names the work; the point only without one (a feature's reclaim), since a handler may
                    move its node's point after the target */
