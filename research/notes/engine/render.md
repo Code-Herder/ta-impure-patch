@@ -394,7 +394,7 @@ front paints normally.
 | `0x4C1000`, the flat n-gon | `0x459830` (`0x459BB1`); the shadow `0x45A610` (`0x45A750`) | `0x4C1110` | `0x4C1206` | `0x4C12E2..0x4C12EB` → span `0x4C06E0` |
 | `0x4C8BB0`, the textured quad | the structure/nanoframe bake `0x459C70` (`0x45A39C`) | `0x4C8CF7` | `0x4C8EC8` | `0x4C9078..0x4C9081` → span `0x4C8020` |
 | `0x4C0C70`, the Gouraud n-gon | `0x459C70` (`0x45A3BA`) | `0x4C0D80` | `0x4C0EAA` | `0x4C0FBC..0x4C0FC5` |
-| `0x4C0820`, the wire's edge walk | the nanoframe wire `0x458FA0` | `0x4C08BB`; its step `(dx << 16) / dy` at `0x4C08FB..0x4C08FF` (`shl eax,0x10; cdq; idiv edi`: truncated toward zero) | `0x4C0988`; its step at `0x4C09C9..0x4C09CD`, the same | `0x4C0A53..0x4C0A5C`, and again in the row writer `0x4C0A90` (`0x4C0A9E..0x4C0AAC`) |
+| `0x4C0820`, the wire's edge walk | the nanoframe wire `0x458FA0` | `0x4C08BB`; its step `(dx << 16) / dy` at `0x4C08FB..0x4C08FF` (`shl eax,0x10; cdq; idiv edi`: truncated toward zero), its start `(x << 16) + 0xFFFF` at `0x4C0905..0x4C0908` | `0x4C0988`; its step at `0x4C09C9..0x4C09CD`, the same | `0x4C0A53..0x4C0A5C`, and again in the row writer `0x4C0A90` (`0x4C0A9E..0x4C0AAC`) |
 
 So the build-state wire outlines only the faces that face the viewer, too: "every face" in
 [build-state](../build-state.html) §`0x458FA0` is every face the walk visits, and the rasteriser then
