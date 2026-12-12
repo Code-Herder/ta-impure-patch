@@ -234,7 +234,7 @@ in short:
 
 | where | what |
 |---|---|
-| `tagpu_native.c` `selbox_emit`, `selbox_aabb` | the GL pass's geometry, unchanged: root-piece bounds (cached per template node, dropped in `cache_gen_check`), `0x4B6CC0`'s angle triple, `0x467A50`'s truncating projection, zoom snap; emitted in the unit hand-over loop at key `enc − 0.5`, ahead of every skip |
+| `tagpu_native.c` `selbox_emit`, `selbox_aabb` | the GL pass's geometry, unchanged: root-piece bounds (cached per model id in a table sized to `udef_count`, one slot per unit type; dropped in `cache_gen_check`), `0x4B6CC0`'s angle triple, `0x467A50`'s truncating projection, zoom snap; emitted in the unit hand-over loop at key `enc − 0.5`, ahead of every skip |
 | `tagpu_mark.c` `tagpu_mark_emit_selbox` | the bucket and the ownership gate (armed, not `passive`, not `noselbox`); the rects are the first draw of the list and its only `depth` draw; the vertex grows to 8 floats (clip z, 0 for every other marker) |
 | `tagpu_mark.c` `SVS`/`SFS` | a program of its own: the line is a band extended along the segment and `ceil(3·scale) + 2` target px wide, and the fragment stage keeps a sample only when its GAME pixel is on `DrawLine`'s Bresenham (`0x4CC7AB`) |
 | `tagpu_vk_mark.c` `s_pipeLineZ` | that program, Bresenham line mode, depth test `LESS`, writes off; `uPx` written at record time from the target's real extent (`FS_SZ` 48, `FS_PX` 32) |

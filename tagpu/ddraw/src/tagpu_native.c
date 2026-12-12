@@ -905,7 +905,11 @@ static int shown_selected(const TAGPU_PK_UNIT* pu)
    only on a non-zero flag (`0x4CB780`); the select box passes 0 (`push $0`
    @`0x46A55A`), so the walk never leaves the root.
 
-   CACHED PER ROOT NODE, AND DROPPED ON THE LEVEL EDGE (`cache_gen_check`), so
+   CACHED PER MODEL ID, ONE SLOT FOR EVERY UNIT TYPE THE LEVEL HAS: the table
+   is sized to the packet's `udef_count`, the same count that bounds every
+   model id (model_root), so it cannot fill and no type goes without a rect.
+   A slot also keeps the root node it was taken from and is refilled when
+   the id names another one. DROPPED ON THE LEVEL EDGE (`cache_gen_check`), so
    a template address reused by the next level cannot hand back the old
    model's bounds. WHY THE READ IS SAFE is model_root's argument, not a probe:
    the node came out of a bounded index into the live template table, and the
@@ -914,27 +918,35 @@ static int shown_selected(const TAGPU_PK_UNIT* pu)
    thread-safe-destruction.md §6a). A live template is internally consistent,
    so its vertex array holds `nvert` vertices; the count is still bounded as
    DATA before it sizes a loop. */
-typedef struct { const char* node; float mn[3], mx[3]; } SELAABB;
-static SELAABB s_sbox[256];
-static int     s_nsbox;
-static unsigned s_sboxFull;           /* types refused because the cache is full */
+typedef struct { const char* node; float mn[3], mx[3]; } SELAABB;   /* node NULL: empty */
+static SELAABB* s_sbox;               /* indexed by model id, s_sboxCap slots */
+static unsigned s_sboxCap;
+static int      s_nsbox;              /* slots filled this level */
+static unsigned s_sboxFull;           /* rects refused because the table would not grow */
 
-static const SELAABB* selbox_aabb(const char* nd)
+/* `mid` is below `n`, the packet's udef_count: model_root returned `nd` for it
+   only behind that bound. */
+static const SELAABB* selbox_aabb(const char* nd, unsigned mid, unsigned n)
 {
-    int i, nvert;
+    int nvert;
     const int* vb;
     SELAABB* a;
-    for (i = 0; i < s_nsbox; i++)
-        if (s_sbox[i].node == nd) return &s_sbox[i];
+    if (mid >= s_sboxCap) {
+        /* a grow keeps the old slots, but the stress lever's fresh block keeps nothing */
+        const unsigned kept = tagpu_grow_stress() ? 0 : s_sboxCap;
+        if (!grow_room((void**)&s_sbox, &s_sboxCap, n, sizeof *s_sbox)) { s_sboxFull++; return NULL; }
+        memset(s_sbox + kept, 0, (size_t)(s_sboxCap - kept) * sizeof *s_sbox);
+        if (!kept) s_nsbox = 0;
+    }
+    a = &s_sbox[mid];
+    if (a->node == nd) return a;
     if (!ptr_ok(nd)) return NULL;
-    if (s_nsbox >= 256) { s_sboxFull++; return NULL; }
     nvert = *(const int*)(nd + N_VCOUNT);
     vb = *(const int* const*)(nd + N_VERTS);
     /* past any stock model by an order of magnitude: not a template */
     if (nvert > 4096) return NULL;
     if (nvert > 2 && !ptr_ok(vb)) return NULL;
-    a = &s_sbox[s_nsbox];
-    a->node = nd;
+    if (!a->node) s_nsbox++;
     a->mn[0] = a->mn[1] = a->mn[2] = 0.0f;      /* the engine's {0,0,0} seed */
     a->mx[0] = a->mx[1] = a->mx[2] = 0.0f;
     if (nvert > 2) {                             /* 0x4CB6D9's threshold */
@@ -947,7 +959,7 @@ static const SELAABB* selbox_aabb(const char* nd)
                 if (v > a->mx[r]) a->mx[r] = v;
             }
     }
-    s_nsbox++;
+    a->node = nd;
     return a;
 }
 
@@ -967,7 +979,7 @@ static int selbox_emit(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* pu,
     int k;
     if (!pu->model_id) return 0;
     root = model_root(pk, pu->model_id);
-    a = root ? selbox_aabb(root) : NULL;
+    a = root ? selbox_aabb(root, pu->model_id, pk->udef_count) : NULL;
     if (!a) return 0;
     /* ALL THREE ANGLES, in 0x4B6CC0's order and sense: Rz(+0x64) on (x,y),
        Rx(+0x68) on (y,z), Ry(+0x66) on (x,z), each `a' = a*cos - b*sin`. The
@@ -1085,10 +1097,11 @@ static unsigned s_lastLevelGen;          /* the last packet's, carried over a fr
 static void cache_gen_check(unsigned g)
 {
     /* WHAT THIS DROPS: `s_sbox`, the selection rect's root-piece bounds,
-       keyed by template node. */
+       indexed by model id. */
     if (g == s_cacheGen) return;
     s_cacheGen = g;
-    s_nsbox = 0;          /* the selection rect's root-piece bounds */
+    if (s_sbox) memset(s_sbox, 0, (size_t)s_sboxCap * sizeof *s_sbox);
+    s_nsbox = 0;
 }
 
 /* Everything one unit's pose needs, accumulated down the piece tree. Shared
