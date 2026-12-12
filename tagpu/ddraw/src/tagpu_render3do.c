@@ -80,6 +80,8 @@ static const TAGPU_GAFENT* atlas_get(const char* g)
    colour as it is. Without the engine's table the rows are our own ramp, factor
    0.60 + 0.025*row, so row 16 is EXACT 1.0. */
 #define SH_ROWS    32
+/* the shade image is one column a row */
+typedef char shk_w_is_sh_rows[(TAGPU_R3D_SHK_W == SH_ROWS) ? 1 : -1];
 #define SH_NEUTRAL 16
 /* WHAT THE CALIBRATION IS BUILT FROM, AND THE KEY THAT REBUILDS IT: the
    engine's table (`s_shadePal`, its serial when the calibration was taken)

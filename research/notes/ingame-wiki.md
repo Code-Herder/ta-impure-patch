@@ -3847,8 +3847,9 @@ of the function it imitates; the code cites each address where it applies it.
   other unit on the neutral row, a textured quad mapped and shaded over its own frame, a face
   filled flat when its flat bit is set and textured otherwise, the bakes' own order
   (`tagpu_render3do.c` `face_colour`), so a flat colour 0, or no texture without the flat
-  bit, is not drawn but is outlined and still casts its slant, and a flat face whose index
-  reaches the composite as its key 1 is a hole (a finished structure's `cover` piece) (the wrecks carry dozens of such faces), and the nanoframe's wire walked on the game grid, each pixel an `ss` × `ss` block. `stage3dcheck.py` compares the whole image
+  bit, is not drawn but is outlined and still casts its slant (the wrecks carry dozens of such
+  faces), and a flat face whose index reaches the composite as its key 1 is a hole (a finished
+  structure's `cover` piece), and the nanoframe's wire walked on the game grid, each pixel an `ss` × `ss` block. `stage3dcheck.py` compares the whole image
   with the game's own: see the 3D stage's plan, landing 6h, for what it measured, and the COB
   plan's *L3b's gate* for the image with the poses.
 - **A 3D feature (a wreck, a heap: its section names a model) is drawn through the unit pass**,

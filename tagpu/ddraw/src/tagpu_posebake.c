@@ -903,7 +903,10 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
         } else {
             o[0] = -1.0f; o[1] = -1.0f;          /* the flat path              */
             o[2] = (range == TAGPU_PB_BODY) ? colv : 0.0f;
-            o[3] = -1.0f;
+            /* -1 marks a body face's colour as the composite's, which the
+               fragment stage tests against the key; the other ranges cast
+               from geometry, whatever the composite holds */
+            o[3] = (range == TAGPU_PB_BODY) ? -1.0f : 0.0f;
         }
         o[4] = skip ? 1.0f : 0.0f;
         if (quad) {

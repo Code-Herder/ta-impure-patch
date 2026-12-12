@@ -48,10 +48,13 @@ any value, and its texture is never read; a face without it is textured, and `+0
 colour there. Both bakes test it before anything else (`0x459B12` plain, `0x45A30E` lit) and their
 spans test only the height (`0x4C06E0`, `0x4C0B10`); the binder `0x42A140` keeps the file's bit
 when it binds a texture and sets it, with colour `0xD1`, on a name no bank holds. **Index 1 is the
-composite's key**: both bakes clear their frame to it and mark it at `+8`, and the blit and the
-build recolour skip it. So a flat face whose index reaches the composite as 1 is a hole: as it is
-under the plain rasteriser (a unit that is not lit, and a finished unit's dont-cache pieces, drawn
-live after the composite), through the shade table at its row under the lit one. Escalation's
+composite's key**: its allocators clear it to 1 and mark it at `+8`, and the blit and the build
+recolour skip it. So a flat face whose index reaches the composite as 1 is a hole: as it is under
+the plain rasteriser (a unit that is not lit, and a finished unit's dont-cache pieces, drawn live
+into a scratch keyed the same way when the unit has a depth plane), through the shade table at its
+row under the lit one. A finished unit without one (no `ZBuffer`: CORFAV and CORTRUCK in stock)
+draws its dont-cache pieces straight onto the frame, where colour 1 is palette index 1
+(`TAGPU_PD_SHADE_PAINT`, [render](engine/render.html) *A finished unit's dont-cache pieces*). Escalation's
 `cover` pieces are colour 1 and dont-cache: unseen on a finished structure, shaded into reds in a
 nanoframe's lit bake. The unit pass tests it in the fragment stage against the engine's own table,
 which travels to the GPU under the face-shade multiplier (`tagpu_render3do.h`

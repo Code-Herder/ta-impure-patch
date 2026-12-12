@@ -755,10 +755,11 @@ function emitUnits(p, L) {
       // 5 (tagpu_posedraw.c `shRow`) -- and any other the neutral row. A quad's corners are blended across the two
       // triangles, not bilinearly as the engine's rasteriser does. A vertex the engine draws through its plain
       // rasteriser -- any unit's but a lit one's, and a finished unit's live piece (`live`, tagpu_posedraw.h
-      // TAGPU_PD_SHADE_LIVE) -- is on the neutral row, and its flat index reaches the composite as it is (`raw`:
-      // the fragment stage's key test, tagpu_native.c FS).
+      // TAGPU_PD_SHADE_LIVE) -- is on the neutral row, and its flat index reaches the frame as it is (`raw`: the
+      // fragment stage's key test, tagpu_native.c FS), into the keyed composite or scratch, or, for a live piece of
+      // a unit without ZBuffer, straight onto the frame (`paint`, past every key).
       const es = inst.engineShade, vshade = es ? [0, 0, 0] : null, qrows = es ? [[], [], []] : null;
-      const raw = [false, false, false];
+      const raw = [false, false, false], paint = [false, false, false];
       if (es) {
         const nv = es.normals;
         const row = k => {
@@ -768,7 +769,9 @@ function emitUnits(p, L) {
         };
         for (let t2 = 0; t2 < 3; t2++) {
           const v = i / UNIT_STRIDE + t2, k = v * 15;
-          raw[t2] = !es.lit || !!(es.live && es.live[v] && !inst.nano);
+          const live = !!(es.live && es.live[v] && !inst.nano);
+          raw[t2] = !es.lit || live;
+          paint[t2] = live && !es.zbuf;
           if (raw[t2] || !nv || k + 14 >= nv.length) {
             vshade[t2] = SH_NEUTRAL / 31;
             qrows[t2] = [vshade[t2], vshade[t2], vshade[t2], vshade[t2]];
@@ -814,7 +817,7 @@ function emitUnits(p, L) {
         uVerts[q + 1] = (-z - y * 0.5) + hotY;
         uVerts[q + 2] = enc + md;
         uVerts[q + 3] = mesh[o + 3]; uVerts[q + 4] = mesh[o + 4];
-        uVerts[q + 5] = mesh[o + 5]; uVerts[q + 6] = mesh[o + 6] < 0 && raw[t2] ? -2 : mesh[o + 6];
+        uVerts[q + 5] = mesh[o + 5]; uVerts[q + 6] = mesh[o + 6] < 0 && raw[t2] ? (paint[t2] ? -3 : -2) : mesh[o + 6];
         uVerts[q + 7] = vshade ? vshade[t2] : shade;
         if (p.qout) {
           const qq = n * QVST, v = i / UNIT_STRIDE + t2, qd = es && es.quad;

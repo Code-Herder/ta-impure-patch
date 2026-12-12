@@ -292,11 +292,14 @@ window.WikiGfx = (() => {
            arrays are its own this frame, under a key of its slot's. */
         const meshOf = { ...d.meshes }, slantOf = { ...d.slants }, wireOf = { ...d.wires }, posedKeys = [];
         const inst = recs.map(r => {
-          const lit = r.feature || r.ghost || !(pack.units.meshes[r.type] || {}).mobile, pz = r.feature ? null : posedOf(r, poses);
-          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key], live: d.lives[r.key] } };
+          const ty = pack.units.meshes[r.type] || {}, lit = r.feature || r.ghost || !ty.mobile, pz = r.feature ? null : posedOf(r, poses);
+          /* a finished unit's dont-cache pieces drawn live (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE, _PAINT); a ghost is
+             no blit of 0x459200's and has none */
+          const live = r.ghost ? null : pz ? pz.live : d.lives[r.key], zbuf = !!ty.zbuffer;
+          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key], live, zbuf } };
           const key = `${r.key}@${r.slot}`;
           meshOf[key] = pz.mesh; slantOf[key] = pz.slant; wireOf[key] = pz.wire; posedKeys.push(key);
-          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad, live: pz.live } };
+          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad, live, zbuf } };
         });
         let need = 0;
         for (const i of inst) need += ((meshOf[i.type] || []).length / TR.UNIT_STRIDE + (slantOf[i.type] || []).length / 3) * TR.UVST;

@@ -76,7 +76,8 @@ typedef struct {
 
 #define TAGPU_PD_SHADE_DEFAULT 0u   /* COB dont-shade: the default row 15      */
 #define TAGPU_PD_SHADE_ROWS    1u   /* its vertices' own rows                  */
-#define TAGPU_PD_SHADE_LIVE    2u   /* drawn live, unlit                        */
+#define TAGPU_PD_SHADE_LIVE    2u   /* drawn live, unlit, into the keyed scratch */
+#define TAGPU_PD_SHADE_PAINT   3u   /* drawn live, unlit, onto the frame        */
 
 typedef struct {
     /* the type's bake. Both must be non-NULL and from the same frame's
@@ -89,13 +90,18 @@ typedef struct {
        showing, and collapses its triangles onto the model origin. */
     const float* pose;
     /* per piece, HOW THE ENGINE DRAWS IT, one of TAGPU_PD_SHADE_*: on a lit
-       unit's shade rows, on the dont-shade default row, or LIVE -- a finished
+       unit's shade rows, on the dont-shade default row, or live -- a finished
        unit's dont-cache piece, which the blit 0x459200 draws after the
-       composite through the unlit paths (the plain bake 0x459830 with mode 0
-       at 0x45962F..0x459641, or 0x4584D0 at 0x4593D4..0x4593FF), where the
-       builder bakes an unfinished unit's with the rest (0x459971..0x459985).
-       A LIVE piece is on no shade row, so its faces keep their raw indices,
-       and a flat colour 1 is the composite's key (tagpu_native.c FS). */
+       composite through the plain rasteriser, where the builder bakes an
+       unfinished unit's with the rest (0x459971..0x459985). A live piece is on
+       no shade row, so its faces keep their raw indices, and where they land
+       decides what a flat colour 1 is. With a depth plane (path B, every unit
+       with ZBuffer) 0x459830 mode 0 draws them at 0x45962F..0x459641 into the
+       scratch 0x4589C0 cleared to the composite's key, which the blit then
+       skips: LIVE, a hole. Without one (path A) 0x4584D0 at
+       0x4593D4..0x4593FF draws them straight onto the blit's destination, and
+       its flat span 0x4C0330 fills with no key test: PAINT, palette index 1
+       (tagpu_native.c FS). */
     const unsigned char* shaded;
     /* per piece, the visibility WORD the slant and the wire read:
          0  the unit is not showing this piece at all (`P_FLAGS` bit 0 clear)

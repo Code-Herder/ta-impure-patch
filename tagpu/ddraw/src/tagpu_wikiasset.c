@@ -1602,8 +1602,8 @@ static void unit_load(LOADER* L, const char* type, WIKI3DUNIT* u, UNITREC* r)
             u->mobile = tagpu_tdf_int(t, sec, "BMcode", 1) != 0;
             u->slant = !u->mobile && tagpu_tdf_int(t, sec, "Digger", 0) == 0;
             u->digger = tagpu_tdf_int(t, sec, "Digger", 0) != 0;
-            u->digsil = u->digger &&
-                        tagpu_tdf_int(t, sec, "ZBuffer", 0) != 0;
+            u->zbuffer = tagpu_tdf_int(t, sec, "ZBuffer", 0) != 0;
+            u->digsil = u->digger && u->zbuffer;
             u->shadow = tagpu_tdf_int(t, sec, "NoShadow", 0) == 0 &&
                         (u->slant || u->digsil ||
                          (tagpu_tdf_int(t, sec, "CanHover", 0) == 0 &&
@@ -1994,9 +1994,10 @@ static void unit_report(SB* b, const LOADER* L, const WIKI3DUNIT* u, const UNITR
     sb_raw(b, ",\"posed\":");
     unit_posed_report(b, L, u, r);
     if (r->info)
-        sb_raw(b, ",\"facts\":{\"mobile\":%s,\"slant\":%s,\"shadow\":%s,\"digsil\":%s,\"digger\":%s}",
+        sb_raw(b, ",\"facts\":{\"mobile\":%s,\"slant\":%s,\"shadow\":%s,\"digsil\":%s,\"digger\":%s,\"zbuffer\":%s}",
                u->mobile ? "true" : "false", u->slant ? "true" : "false", u->shadow ? "true" : "false",
-               u->digsil ? "true" : "false", u->digger ? "true" : "false");
+               u->digsil ? "true" : "false", u->digger ? "true" : "false",
+               u->zbuffer ? "true" : "false");
     else
         sb_raw(b, ",\"facts\":null");
     if (u->ok) {

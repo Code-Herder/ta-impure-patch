@@ -473,8 +473,9 @@ static const char* VS =
        a hook on 0x45A2EC with ShadingZeroFallbackLevel at its default 5); every
        other row stays the engine's. A piece whose shade flag is clear (COB
        dont-shade) takes the engine's default row 15, and a piece the engine
-       draws live (TAGPU_PD_SHADE_LIVE) the neutral row: it goes through the
-       plain rasteriser, which writes a face's indices as they are.
+       draws live (TAGPU_PD_SHADE_LIVE, _PAINT) the neutral row: it goes
+       through the plain rasteriser, which writes a face's indices as they
+       are.
 
        The engine's rasteriser carries those rows down a quad's two edge chains
        and across each row (0x4C8BB0), so a quad's shade is the BILINEAR blend of
@@ -494,8 +495,10 @@ static const char* VS =
     "  vShQ = vec4(shade);\n"
     "  vec3 un = vec3(0.0, 1.0, 0.0);\n"
     "  float pWord = uPose[clamp(uFlagBase + (pi >> 2), 0, pl)][pi & 3];\n"
-    /* the word is TAGPU_PD_SHADE_*: 0 default row, 1 own rows, 2 live */
+    /* the word is TAGPU_PD_SHADE_*: 0 default row, 1 own rows, 2 live into
+       the keyed scratch, 3 live onto the frame */
     "  bool pLive = pWord > 1.5;\n"
+    "  bool pPaint = pWord > 2.5;\n"
     "  bool pShaded = pWord > 0.5 && !pLive;\n"
     "  bool pRaw = uLit < 0.5 || pLive;\n"
     "  if (aGF >= 0.5) {\n"
@@ -519,11 +522,12 @@ static const char* VS =
     "  vec2 p = (p0 + shift - uZoomC) * uZoom + uZoomC;\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
-    /* a flat face's y says how its index reaches the composite, which the
-       fragment stage tests against the key (tagpu_native.c FS): -1 through
-       the shade table at its row, -2 as it is */
+    /* a flat face's y says how its index reaches the frame, which the
+       fragment stage tests against the key (tagpu_native.c FS): -1 into the
+       composite through the shade table at its row, -2 into it as it is, -3
+       onto the frame as it is, past every key */
     "  vUV = aUV; vFC = aFC;\n"
-    "  if (aFC.y < 0.0 && pRaw) vFC.y = -2.0;\n"
+    "  if (aFC.y < 0.0 && pRaw) vFC.y = pPaint ? -3.0 : -2.0;\n"
     "  vShade = shade;\n"
     "  vWorld = uAnchor.zw + vec2(px, py);\n"
     /* THE HEIGHT IS THE ENGINE'S INTEGER ONE. The bake truncates each posed

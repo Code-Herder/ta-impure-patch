@@ -528,17 +528,20 @@ static const char* FS =
     "    if (uRestored == 1) t = textureGrad(uAtlasRGB, uv, uvX, uvY);\n"
     "    if (b.a < 0.5 && uPass != " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") discard;\n"
     "    base = b.rgb;\n"
-    "  } else if (!wire && vFC.y < -0.5) {\n"
-    /* A FLAT FACE ON THE KEY IS A HOLE, as a key texel is. Both bakes mark
-       their frame's key 1 (0x4598AE in the plain 0x459830, 0x459CEC in the
-       lit 0x459C70); a flat face's span writes its index with no colour test
-       (0x4C06E0, 0x4C0B10), and the blit and the build recolour 0x458D30 skip
-       the key. The index is the face's own where the plain rasteriser draws
-       it (vFC.y -2: an unlit unit, a finished unit's live dont-cache piece),
-       else the shade table's at its row: the stock PALETTE.SHD maps colour 1
-       to 1 on rows 13..17 alone, so an Escalation `cover` piece in colour 1
-       is unseen on a finished structure and shows in a nanoframe's shaded
-       bake. The image's row 1 + c is that table (tagpu_render3do.h). */
+    "  } else if (!wire && vFC.y < -0.5 && vFC.y > -2.5) {\n"
+    /* A FLAT FACE ON THE KEY IS A HOLE, as a key texel is. The composite's
+       allocators clear it to 1 and mark 1 its key (0x437B50 at
+       0x437BB4..0x437BC7, 0x437BE0 at 0x437C5B..0x437C70); a flat face's span
+       writes its index with no colour test (0x4C06E0, 0x4C0B10), and the blit
+       and the build recolour 0x458D30 skip the key. The index is the face's
+       own where the plain rasteriser draws it (vFC.y -2: an unlit unit, a
+       finished unit's live dont-cache piece in the keyed scratch), else the
+       shade table's at its row: the stock PALETTE.SHD maps colour 1 to 1 on
+       rows 13..17 alone, so an Escalation `cover` piece in colour 1 is unseen
+       on a finished structure and shows in a nanoframe's shaded bake. The
+       image's row 1 + c is that table (tagpu_render3do.h). A live piece
+       painted straight onto the frame (vFC.y -3, path A) meets no key and is
+       not tested. */
     "    int fc = int(vFC.x * 255.0 + 0.5);\n"
     "    float ei = vFC.y < -1.5 ? float(fc)\n"
     "             : texelFetch(uShadeK, ivec2(min(int(floor(shd * 31.0 + 0.001)), 31), 1 + fc), 0).r;\n"
@@ -875,7 +878,7 @@ static void pose_rest_block_init(void)
     for (i = 0; i < TAGPU_PBMAXPIECE; i++) {
         float* m = s_poseRestPose + (size_t)i * 12;
         m[0] = m[5] = m[10] = 1.0f;
-        s_poseRestShaded[i] = 1;
+        s_poseRestShaded[i] = TAGPU_PD_SHADE_ROWS;
         s_poseRestVis[i] = 3;
     }
     filled = 1;
@@ -1265,6 +1268,9 @@ static int posed_pose(const TAGPU_PK_UNIT* pu, const TAGPU_PK_PIECE* pc,
     const unsigned short* bturn;
     unsigned short bt[3];
     int nparts, i, pass, left, anyShadeFlag = 0;
+    const int finished = !pu || !(pu->nano != 0.0f && pu->nano == pu->nano);
+    const unsigned char live = (unsigned char)(!pu || (pu->flags & TAGPU_PK_U_DEPTHPLANE)
+                                               ? TAGPU_PD_SHADE_LIVE : TAGPU_PD_SHADE_PAINT);
     /* smooth-motion.md option A: NULL unless tagpu_lerp.on is armed AND this
        unit has two adjacent sim ticks of history. NULL is the blend weight of
        1.0 that invariant 2 requires the degradation to be, and it is spelled
@@ -1354,11 +1360,14 @@ static int posed_pose(const TAGPU_PK_UNIT* pu, const TAGPU_PK_PIECE* pc,
         if (fl & 1) memcpy(out + (size_t)i * 12, acc[i], 12 * sizeof(float));
         else        memset(out + (size_t)i * 12, 0, 12 * sizeof(float));
         /* a finished unit's dont-cache pieces are drawn live and unlit
-           (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE); `nano` is unit+0x104, the
-           fraction the builder tests against 0.0 */
-        shaded[i] = (unsigned char)(((fl & 3) == 1 && pu->nano == 0.0f) ? TAGPU_PD_SHADE_LIVE
-                                    : !anyShadeFlag || (fl & 4)     ? TAGPU_PD_SHADE_ROWS
-                                                                    : TAGPU_PD_SHADE_DEFAULT);
+           (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE). `finished` is the builder's
+           `fcomp [unit+0x104], 0.0; test ah,0x40` (0x459971..0x459985), whose C3
+           a NaN sets as well; a wreck has no unit record and is drawn through a
+           scratch unit that is finished and has a depth plane
+           (engine/render.md, the husk's scratch fields). */
+        shaded[i] = (unsigned char)(((fl & 3) == 1 && finished) ? live
+                                    : !anyShadeFlag || (fl & 4) ? TAGPU_PD_SHADE_ROWS
+                                                                : TAGPU_PD_SHADE_DEFAULT);
         /* the visibility word the slant and the wire ranges read.
            The SLANT casts from a piece only when bit0 AND bit1 are set —
            visible, and `cached`, which a COB's dont-cache clears
@@ -1704,7 +1713,7 @@ static int ghost_one(const TAGPU_PACKET* pk, unsigned mid,
                 o[k*4+3] = rot[k*4+0]*rel[0] + rot[k*4+1]*rel[1] +
                            rot[k*4+2]*rel[2] + r0[k];
             }
-            s_shaded[i] = 1;
+            s_shaded[i] = TAGPU_PD_SHADE_ROWS;
             s_pvis[i] = 1;
             if (gm && (gm->bits[i >> 5] >> (i & 31) & 1)) {
                 memset(o, 0, 12 * sizeof *o);

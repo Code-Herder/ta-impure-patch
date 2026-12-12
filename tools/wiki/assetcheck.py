@@ -606,7 +606,8 @@ def reference(gamedir, exe, language, mounts=None, casting=None):
                               "shadow": atoi(sec.get("noshadow"), 0) == 0 and
                               (slant or digsil or
                                (atoi(sec.get("canhover"), 0) == 0 and atoi(sec.get("floater"), 0) == 0)),
-                              "digsil": digsil, "digger": atoi(sec.get("digger"), 0) != 0}
+                              "digsil": digsil, "digger": atoi(sec.get("digger"), 0) != 0,
+                              "zbuffer": atoi(sec.get("zbuffer"), 0) != 0}
                 if ascii_lower(un) == ascii_lower(t):
                     mp, mwhere, m, why = load_model(names["objects3d"], obj)
                     u["model"] = {}

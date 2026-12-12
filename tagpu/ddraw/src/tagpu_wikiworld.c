@@ -599,7 +599,8 @@ void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, c
         }
         if (fl & 1) memcpy(o, acc[i], 12 * sizeof *o);
         else        memset(o, 0, 12 * sizeof *o);
-        shaded[i] = (unsigned char)(((fl & 3) == 1 && built) ? TAGPU_PD_SHADE_LIVE
+        shaded[i] = (unsigned char)(((fl & 3) == 1 && built) ? (u->zbuffer ? TAGPU_PD_SHADE_LIVE
+                                                                            : TAGPU_PD_SHADE_PAINT)
                                     : !any_shade || (fl & 4)  ? TAGPU_PD_SHADE_ROWS
                                                               : TAGPU_PD_SHADE_DEFAULT);
         pvis[i] = (unsigned char)(!(fl & 1) ? 0 : (fl & 2) ? 3 : 1);
@@ -684,7 +685,9 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
             s_pvis[i] = 0;
         } else if (u && u->uncaches > 0 && (u->uncached[i >> 5] >> (i & 31) & 1u)) {
             s_pvis[i] = 1;
-            if (!m->nanoOn) s_shaded[i] = TAGPU_PD_SHADE_LIVE;
+            /* a ghost is no blit of 0x459200's: no live pieces */
+            if (!m->nanoOn && !m->ghost)
+                s_shaded[i] = (unsigned char)(u->zbuffer ? TAGPU_PD_SHADE_LIVE : TAGPU_PD_SHADE_PAINT);
         }
     }
     memset(&q, 0, sizeof q);

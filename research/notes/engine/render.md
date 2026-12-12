@@ -418,14 +418,16 @@ drops the back ones.
   count, face+0x00 colour)` (`0x459B9D..0x459BB1`), which fills the colour word's **low byte
   whatever its value**: its span `0x4C06E0` tests only the height (`cmp [esi],dl; ja`, then
   `mov [edi],bl`), so every colour paints, with its height: 0 is palette index 0, and 1 is the
-  frame's key. Both bakes clear the composite to 1 (`mov eax,0x1010101; rep stos` at `0x459900`
-  in the plain bake) and mark it the frame's key at `+8` (`0x4598AE` plain, `0x459CEC` lit), and
-  the blit and the build recolour `0x458D30` (`cmp al,[frame+8]; je` at `0x458D6F..0x458D7A`)
-  skip it, so a face painted 1 is a hole. The plain bake writes the index as it is; the lit one
+  composite's key. The composite's allocators clear it to 1 and mark 1 its key at `+8`
+  (`0x437B50` at `0x437BB4..0x437BC7`, colour only; `0x437BE0` at `0x437C5B..0x437C70`, colour and
+  depth), as do the bakes for their 2x scratch `[this+0x10]` (`0x4598AE`/`0x459900` plain,
+  `0x459CEC`/`0x459D44` lit), which `0x4B95A0` then halves into the composite; the blit and the
+  build recolour `0x458D30` (`cmp al,[frame+8]; je` at `0x458D6F..0x458D7A`) skip the key, so a
+  face painted 1 into the composite is a hole. The plain bake writes the index as it is; the lit one
   through the shade table at the pixel's row, and the stock `PALETTE.SHD` maps 1 to 1 on rows
   13..17 only (and 249 to 1 on rows 7..8, 215 on 19..25) [MEASURED 2026-12-11, the table].
   The face's texture words are never read on this branch, though the binder `0x42A140` may have
-  bound them: it keeps the file's bit 0 when it binds a texture (`0x42A190..0x42A295` set bits 1
+  bound them: it keeps the file's bit 0 when it binds a texture (`0x42A190..0x42A295` write bits 1
   and 2 only) and sets it with colour `0xD1` on a miss (`0x42A204..0x42A20F`). The lit bake has
   the same branch at `0x45A30E` → the shaded n-gon `0x4C0C70` (`0x45A3BA`), whose span `0x4C0B10`
   has the same lone height test. Escalation carries 142 flat faces of colour 1 (CORVIPE's `cover`
@@ -2432,12 +2434,21 @@ non-key pixel of the composite (`0x4B9E2E..0x4B9E38`), laying the composite onto
 the two hot spots less `(dx, dy) = (5, 0)` (`0x4B9D7C..0x4B9DC4`). The slant is blitted at `(sx + 0x85,
 groundY)`, so the hole lands at the body's x on the shadow's ground line: under the body for a unit on
 the ground, `groundY − bodyY` below it for a floating one. A finished body covers its own hole, so only a nanoframe
-shows it, and the unit pass reproduces it only there (below). `0x459200` itself was not disassembled past
-`0x459900`. A finished unit's dont-cache pieces, which the builder leaves out of its composite
-(`0x459963`), are drawn after it through the plain rasteriser: `0x459830` with mode 0 on path B
-(`0x45962F..0x459641`), `0x4584D0` on path A (`0x4593D4..0x4593FF`), whose flat branch is
-`0x4585DA` → `0x4C0310`. The plain bake keys its frame on 1 like any composite; where path A's
-`0x4C0310` writes was not traced.
+shows it, and the unit pass reproduces it only there (below).
+
+**A finished unit's dont-cache pieces**, which the builder leaves out of its composite
+(`0x459963`), are drawn by the blit after it through the plain rasteriser, and where they land
+differs by path [DISASSEMBLED 2026-12-11]. On **path B** (a depth plane: every unit with
+`ZBuffer`, gated on unit `+0x110` bit 29 and `+0x104` equal to 0.0 at `0x45960D..0x45962D`),
+`0x4589C0` copies the composite into the scratch `[this+0x10]` with its key
+(`0x458BAC..0x458BAF`) after clearing the scratch to it (`0x458C43..0x458C5D`); `0x459830` with
+mode 0 draws the pieces into that scratch (`0x459639..0x459641`) and the body blit takes the
+scratch as its source (`0x45979A..0x4597AB`), so a piece painted 1 is a hole. Mode 0 itself
+neither clears nor keys (`0x459875 test ebx,ebx; je 0x459913` skips both). On **path A** (no
+depth plane: a finished unit without `ZBuffer`, CORFAV and CORTRUCK in stock), `0x4584D0` at
+`0x4593D4..0x4593FF` draws them onto `ebx`, the blit's own destination, the frame the body blit
+writes at `0x4593A3`; its flat branch `0x4585DA` → `0x4C0310` → `0x4C0330` fills with a bare
+`rep stos` (`0x4C069B`), so a piece painted 1 is palette index 1 on the world frame.
 
 **A unit under construction casts its whole model's shadow, less what its whole model covers.**
 [DISASSEMBLED] A nanoframe's composite has a depth plane, so the blit takes path B (`0x459282 jne
