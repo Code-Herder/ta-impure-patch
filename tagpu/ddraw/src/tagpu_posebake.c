@@ -626,9 +626,9 @@ static void say_full(const char* table)
    registers in the engine's list (0x42A22F..0x42A234 skips a team face), so each
    has an entry there keyed by its address + 0x10. */
 typedef struct {
-    int n, over;
-    const char* face[TAGPU_PB_MAXANIM];
-    unsigned char piece[TAGPU_PB_MAXANIM];
+    int n, cap, nomem;
+    const char** face;
+    unsigned char* piece;
 } PBANIMCTX;
 
 static void anim_emit(void* vctx, int range, int p, const char* nd,
@@ -640,7 +640,20 @@ static void anim_emit(void* vctx, int range, int p, const char* nd,
     (void)range; (void)nd; (void)rv; (void)nvert; (void)fvc; (void)vi; (void)slot; (void)n;
     if ((fl & (FF_ANIM | FF_TEAM)) != FF_ANIM) return;
     if (c->n && c->face[c->n - 1] == fa) return;
-    if (c->n >= TAGPU_PB_MAXANIM) { c->over++; return; }
+    if (c->nomem) return;
+    if (c->n == c->cap) {
+        /* bounded by the walk: one entry a face, and the faces a model bakes
+           are bounded by PB_MAXVERT */
+        const int want = c->cap ? c->cap * 2 : 64;
+        const char** nf = (const char**)realloc((void*)c->face, (size_t)want * sizeof *nf);
+        unsigned char* np;
+        if (!nf) { c->nomem = 1; return; }
+        c->face = nf;
+        np = (unsigned char*)realloc(c->piece, (size_t)want);
+        if (!np) { c->nomem = 1; return; }
+        c->piece = np;
+        c->cap = want;
+    }
     c->face[c->n] = fa;
     c->piece[c->n] = (unsigned char)p;
     c->n++;
@@ -685,10 +698,10 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
     g->badNode = st.badNode; g->oddFace = st.oddFace;
     bake_topology(g, nd, nparts);
     {
-        static PBANIMCTX a;
-        a.n = 0; a.over = 0;
+        PBANIMCTX a;
+        a.n = 0; a.cap = 0; a.nomem = 0; a.face = NULL; a.piece = NULL;
         pb_walk(nd, nparts, TAGPU_PB_BODY, anim_emit, &a, NULL);
-        if (a.n) {
+        if (a.n && !a.nomem) {
             unsigned char* blk = (unsigned char*)malloc((size_t)a.n * (sizeof(char*) + 1));
             /* no block: the model keeps frame 0 on every face, as before the
                list existed, rather than failing its bake */
@@ -700,12 +713,12 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
                 g->nanim = a.n;
             }
         }
-        if (a.over) {
-            _snprintf(b, sizeof b, "posebake: root=%p has %d animated faces past the %d a "
-                      "model holds; they show frame 0", (const void*)nd[0], a.over,
-                      TAGPU_PB_MAXANIM);
+        if (a.n && !g->nanim) {
+            _snprintf(b, sizeof b, "posebake: root=%p: no memory for its animated-face "
+                      "list; its %d animated faces show frame 0", (const void*)nd[0], a.n);
             blog(b);
         }
+        free((void*)a.face); free(a.piece);
     }
     if (c.over) {
         _snprintf(b, sizeof b,
@@ -777,20 +790,28 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
 
 /* ---- the material stream ------------------------------------------------ */
 typedef struct { int nv; int owner; int nskip; int anom; int over; int defer;
-                 const TAGPU_PBGEOM* g; const unsigned char* akey; } PBMATCTX;
+                 const TAGPU_PBGEOM* g; const unsigned char* akey;
+                 int anext; } PBMATCTX;   /* anext: where the next list entry is looked for */
 
 /* THE FRAME ONE ANIMATED FACE SHOWS in the stream being baked: its byte of the
    key, found by the face's place in the geometry's list. A face not in the list
-   -- a team face, a plain texture, one past TAGPU_PB_MAXANIM -- is frame 0, as
-   is every face of the NULL key. */
-static int mat_anim(const PBMATCTX* c, const char* fa)
+   -- a team face, a plain texture -- is frame 0, as is every face of the NULL
+   key. The body walk meets the list's faces in the list's order, each once a
+   fan triangle, so the entry is the last one found or the next; the scan
+   over the whole list is only for a face out of that order. */
+static int mat_anim(PBMATCTX* c, const char* fa)
 {
-    int j;
+    const TAGPU_PBGEOM* g = c->g;
+    int j = -1, k;
     if (!c->akey) return 0;
-    for (j = 0; j < c->g->nanim; j++)
-        if (c->g->animFace[j] == fa)
-            return c->akey[j] == TAGPU_PB_ANIM_NONE ? TAGPU_R3D_ANIM_NONE : (int)c->akey[j];
-    return 0;
+    /* anim_emit's test: a face it did not list is not looked for */
+    if ((*(const unsigned*)(fa + F_FLAGS) & (FF_ANIM | FF_TEAM)) != FF_ANIM) return 0;
+    if (c->anext > 0 && g->animFace[c->anext - 1] == fa) j = c->anext - 1;
+    else if (c->anext < g->nanim && g->animFace[c->anext] == fa) j = c->anext;
+    else for (k = 0; k < g->nanim; k++) if (g->animFace[k] == fa) { j = k; break; }
+    if (j < 0) return 0;
+    c->anext = j + 1;
+    return c->akey[j] == TAGPU_PB_ANIM_NONE ? TAGPU_R3D_ANIM_NONE : (int)c->akey[j];
 }
 
 /* A TEXTURED QUAD'S OWN FRAME, which is what lets the fragment stage map it
@@ -933,7 +954,7 @@ static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
     int r, slot;
     char b[192];
     c.nv = 0; c.owner = owner; c.nskip = 0; c.anom = 0; c.over = 0; c.defer = 0;
-    c.g = g; c.akey = akey;
+    c.g = g; c.akey = akey; c.anext = 0;
     for (r = 0; r < TAGPU_PB_NRANGE; r++)
         pb_walk(nd, g->nparts, r, mat_emit, &c, NULL);
     /* A FACE WHOSE TEXTURE WAITS FOR THE ALLOWANCE (tagpu_r3d_atlas_uv's -1):
@@ -1276,6 +1297,16 @@ static unsigned char anim_frame(const TAGPU_PBANIM* a, const char* fa)
    when every byte is 0 -- the frame-0 stream, keyed NULL -- else 1 with the
    key's hash. A piece is live when it is visible (P_FLAGS bit0) and the unit's
    class takes it: every piece, or the dont-cache ones (bit1 clear). */
+/* Grow the key buffer to `need` bytes; 0 when it would not grow, and the unit
+   is then drawn from its frame-0 stream. */
+static int grow_kb(unsigned char** kb, unsigned* cap, unsigned need)
+{
+    unsigned char* q = (unsigned char*)realloc(*kb, need);
+    if (!q) return 0;
+    *kb = q; *cap = need;
+    return 1;
+}
+
 static int anim_key(const TAGPU_PBGEOM* g, const TAGPU_PK_PIECE* pc,
                     const TAGPU_PBANIM* a, unsigned char* kb, unsigned* hash)
 {
@@ -1368,9 +1399,13 @@ int tagpu_posebake_unit(const TAGPU_PK_PIECE* pc, int nparts, int owner,
     g->lastFrame = s_frame;
 
     {
-        static unsigned char kb[TAGPU_PB_MAXANIM];
+        /* one byte an animated face; render thread only, like every bake here */
+        static unsigned char* kb;
+        static unsigned kbCap;
         unsigned kh = 0;
-        const unsigned char* key = anim_key(g, pc, anim, kb, &kh) ? kb : NULL;
+        const unsigned char* key = NULL;
+        if ((unsigned)g->nanim <= kbCap || grow_kb(&kb, &kbCap, (unsigned)g->nanim))
+            key = anim_key(g, pc, anim, kb, &kh) ? kb : NULL;
         m = mat_find(g, nd[0], owner, agen, key, kh);
         if (!m && !owe_full()) m = mat_bake(g, nd, owner, agen, lvl, key, kh);
         /* A FRAME NOT IN THE ATLAS YET waits for the allowance like any face

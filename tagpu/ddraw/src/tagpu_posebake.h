@@ -189,14 +189,16 @@ typedef struct TAGPU_PBGEOM {
        than one frame and no team colour (FF_ANIM set, FF_TEAM clear), in walk
        order, with its piece. Their frames are the only part of a material that
        changes while a level runs, so they are what a material's `akey` names
-       (TAGPU_PBMAT). At most TAGPU_PB_MAXANIM a model; a face past it keeps
-       frame 0, and the model says so once. One block the entry owns. */
+       (TAGPU_PBMAT). As many as the model has: a structure of a large mod
+       carries hundreds (Escalation's ARMZIG 176, 144 of them its gold ring;
+       another of its models 384). If the list cannot be allocated, every
+       face keeps frame 0 and the model says so once. One block the entry
+       owns. */
     int          nanim;
     const char** animFace;
     unsigned char* animPiece;
     unsigned     lastFrame;                   /* for eviction                 */
 } TAGPU_PBGEOM;
-#define TAGPU_PB_MAXANIM 128
 
 typedef struct TAGPU_PBMAT {
     const TAGPU_PBGEOM* geom;

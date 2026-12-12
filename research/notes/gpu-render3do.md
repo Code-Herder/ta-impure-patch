@@ -63,9 +63,11 @@ colour a lit flat face shows is still the multiplier's, not the table's: the eng
 colour 1 walks through other hues (79, 191, 189, 207, 215 …), which the multiplier, a fit over
 the whole palette, does not follow, and Escalation's CORVIPE at 75 % built differs from GDI by
 12 % in colour on its shaft for that alone. Index 0
-is palette index 0 to the bake, which paints it like any other; we draw a flat colour 0 as
-nothing (`face_colour`), and whether anything after the bake hides it was not traced. Those faces
-are mostly internal caps (ARMCOM's arm and nanolathe).
+is palette index 0 to the bake, which paints it like any other, black, and nothing after the bake
+hides it: Escalation's `corvipe_dead1` (the wreck `corhlt_dead1`) is a frame round a `hole` piece
+of one flat colour-0 face, and GDI shows the pit black [MEASURED 2026-12-12, the render check].
+`face_colour` paints it so. Most such faces are internal caps (ARMCOM's arm and nanolathe), which
+the depth test hides.
 [DISASSEMBLED 2026-12-11; [render](engine/render.html) *The unit bake's face walk*.]
 
 | Case | Field state (live armcom) | Colour source |

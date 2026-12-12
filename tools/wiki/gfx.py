@@ -720,9 +720,9 @@ def unit_meshes(eng, models, owners):
                     # THE FLAT BIT DECIDES (the face word +0x1C, the file's last primitive word, bit 0), as
                     # both bakes test it first (tagpu_render3do.c `face_colour`): a flat face fills with its
                     # colour's low byte and its texture is never read; any other face is textured. A texture
-                    # name no bank holds is bound to FLAT_MISS, flat, whatever the bit. Colour 0 and a face
-                    # with neither paint nothing in the body; the slant still casts them and the wire outlines
-                    # them. Colour 1, the composite's key, is the unit shader's to test (tagpu_native.c FS).
+                    # name no bank holds is bound to FLAT_MISS, flat, whatever the bit. A flat colour 0 paints
+                    # palette 0, black; a face with neither paints nothing in the body, the slant still casts
+                    # it and the wire outlines it. Colour 1, the composite's key, is the unit shader's to test (tagpu_native.c FS).
                     flatbit = bool(prim.flags[2] & 1)
                     if first:
                         # the structure shadow's casters (0x45A610): every face, cast while its piece is visible
@@ -760,7 +760,7 @@ def unit_meshes(eng, models, owners):
                             cidx = FLAT_MISS
                             if not hid:
                                 stats["flatMiss"] += 1
-                    if rect is None and cidx == 0:
+                    if rect is None and cidx == 0 and not flatbit:
                         continue
                     flat = cidx / 255.0
                     if not hid:

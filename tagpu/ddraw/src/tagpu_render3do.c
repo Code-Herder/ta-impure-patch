@@ -313,20 +313,18 @@ static int gaf_sample(unsigned p)
    never read. The binder 0x42A140 keeps the file's bit 0 when it binds a
    texture and sets it, with colour 0xD1, on a name no bank holds. Index 1 is
    the composite's key, which the unit shader tests where the index reaches
-   the composite (tagpu_native.c FS). A flat colour 0 is drawn as nothing: the
-   bake paints palette index 0 there, and whether anything after it hides
-   that was not traced (the faces are mostly internal caps: ARMCOM's arm and
-   nanolathe). A face without the bit is textured: +0x00 is not a colour
+   the composite (tagpu_native.c FS). A flat colour 0 is palette index 0,
+   black, as the bake paints it and nothing after the bake hides it: MEASURED
+   2026-12-12 on GDI, Escalation's corvipe_dead1, whose `hole` piece is one
+   flat colour-0 face, shows a black pit. A face without the bit is textured: +0x00 is not a colour
    there (live ARMCOM faces carry 0x01E11F00) and is never read; when the
    atlas lacks its texture the texture's own sample colour stands in. */
 static int face_colour(const char* fa)
 {
     const unsigned fl = *(const unsigned*)(fa + F_FLAGS);
     int s;
-    if (fl & FF_FLAT) {
-        s = (int)(*(const unsigned*)(fa + F_COLORTAB) & 0xFFu);
-        return s ? s : -1;
-    }
+    if (fl & FF_FLAT)
+        return (int)(*(const unsigned*)(fa + F_COLORTAB) & 0xFFu);
     /* textured faces: the loader leaves resolved texture pointers in the
        TexState words -- live dumps show +0x10 for plain textures (ruparm) and
        +0x18 for the team-colour path (torso) -- and the target is the
