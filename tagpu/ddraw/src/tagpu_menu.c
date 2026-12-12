@@ -3379,8 +3379,8 @@ static int build_visuals_gui(char* b, int cap, int rows)
    The stock screen is Gamma, three toggles and Restore/Undo on the shared
    `commongui.visualsrt` art, whose recesses ARE its layout (gui-gadgets.md
    10.3). The three toggles are the store's now -- Shadows is the sprocket
-   panel's row, Shading and Anti-alias are pinned (the engine options section)
-   -- so the screen keeps Gamma and the two actions, on a ground of our own:
+   panel's row, Shading and Anti-alias follow keys with no row (the engine
+   options section) -- so the screen keeps Gamma and the two actions, on a ground of our own:
    left on the stock art, their three recesses would be empty bands.
 
    THE SAME RECT AND THE SAME NAMES as stock: the header at (128,128) 150x352,
@@ -3899,9 +3899,12 @@ static int vis_row_of(void* gi)
                0.5 + Gamma/24 through SetGamma 0x4BA590 [DISASSEMBLED 0x45BD86]
      +0x37F06  the option WORD. Bits 2..4 (Shadow, TShadow, FShadow) follow the
                Shadows row -- one stock click set all three (0x45E1CB). Bit 1
-               (Anti-alias) is PINNED ON: its only readers are the engine's own
-               unit bakes (0x459830, 0x459C70), which no Vulkan pass presents, and on the
-               GDI lane, which presents that bake, on is the stock default.
+               (Anti-alias) follows the store's `antialias`, on by default (the
+               stock default) and with no row: its only readers are the engine's
+               own unit bakes (0x459830, 0x459C70), which bake a structure at 2x
+               into a scratch cleared to palette 1 and halve it through the blend
+               table (0x4B95A0), so a texel beside a hole takes a red fringe. No
+               Vulkan pass presents that bake.
                Bit 5 (Shading) follows the store's `shading`, on by default and
                with no row: it sends a structure through the lit rasteriser
                0x459C70 (0x45873C, 0x45874A), and the unit pass follows the
@@ -4036,8 +4039,10 @@ static void eng_push(int what)
     }
     if (what & ENG_BITS) {
         const int shading = tagpu_settings_get(TS_SHADING, &v) ? v != 0 : 1;
-        eng_write_word(m, (unsigned short)(OPT_AA | (shading ? OPT_SHADING : 0)),
-                       (unsigned short)(shading ? 0 : OPT_SHADING), eng_shadows_on());
+        const int aa = tagpu_settings_get(TS_ANTIALIAS, &v) ? v != 0 : 1;
+        eng_write_word(m, (unsigned short)((aa ? OPT_AA : 0) | (shading ? OPT_SHADING : 0)),
+                       (unsigned short)((aa ? 0 : OPT_AA) | (shading ? 0 : OPT_SHADING)),
+                       eng_shadows_on());
     }
     if ((what & ENG_RES) && !eng_in_game(m) && tagpu_settings_get(TS_RESOLUTION, &v)) {
         int w, h;

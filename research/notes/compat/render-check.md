@@ -33,7 +33,12 @@ perfectly flat, no features. The units stand at the same places, with the same r
 (`tagpu_seeds.on`), the world held at the same tick, Impure in Classic. The engine's **Shading
 option is off in both** (`shading=off`, written into each lane's `impure.cfg`, and the lane refuses
 to play if the store's push left bit 5 set): a structure's faces are compared unshaded, as the engine
-remaps a lit face through `PALETTE.SHD` and Impure scales it. Ground shadows stay on. A structure
+remaps a lit face through `PALETTE.SHD` and Impure scales it. Ground shadows stay on. **Neither side
+antialiases** (`antialias=off`, `ss=1`; the lane refuses to play if bit 1 is set or Impure read
+another `ss`): the engine bakes a structure or a 3D wreck at 2× into a scratch cleared to palette 1,
+dark red, and halves it through its 8-bit blend table (`0x4B95A0`), so every texel beside a hole
+takes a red fringe, where Impure's supersampling blends with the ground in 32 bits. A heap, all
+chips and holes, is fringed nearly everywhere. A structure
 under construction is created as the engine's builder creates one, so its script's `Create` sees a
 build in progress ([scenario format](../scenario-format.html)). `--floor` plays GDI against
 GDI: **0 of 1771 stock subjects differ by one pixel** [MEASURED 2026-12-11], so whatever a run
@@ -68,28 +73,26 @@ first. None is accepted yet.
 
 ## What the pilot found
 
-Stock and Escalation, 2026-12-12, shading off, in 348 s with `--jobs 8 --parts 3` on the
-reference setup; failing subjects of those photographed:
+Stock and Escalation, 2026-12-12, shading and antialiasing off, `--jobs 8 --parts 3` on the
+reference setup (stock alone in 224 s); failing subjects of those photographed:
 
 | | `idle` | `build` | `hurt` | `wreck` |
 |---|---|---|---|---|
-| stock | 3 of 707 | 52 of 357 | 4 of 266 | 66 of 361 |
-| Escalation | 23 of 1555 | 67 of 593 | 198 of 536 | 20 of 732 |
+| stock | 1 of 707 | 17 of 357 | 4 of 266 | 6 of 361 |
+| Escalation | 7 of 1555 | 39 of 593 | 200 of 536 | 7 of 732 |
 
 The differences seen, none of them fixed:
 
 - **A building a quarter built**: the engine draws fewer of the wire's lines than Impure, which
-  draws them all. Every `build` failure but two is at 25 %; 50 and 75 % pass.
+  draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
 - **The selection box is missing** once 256 unit types have been selected in one game
-  (`selbox_aabb`'s table, `tagpu_native.c`): most of Escalation's `hurt` failures, all on the sheet
-  of 466 units, and beyond what a game reaches.
-- **A stock wreck's colour**: 63 of stock's 66 `wreck` failures, by about 9 %. Not traced; the
-  Shading option is off in both, so it is not the faces' lighting the option controls.
+  (`selbox_aabb`'s table, `tagpu_native.c`): all but four of Escalation's `hurt` failures, all on
+  the sheet of 466 units, and beyond what a game reaches.
 - **A wreck's rubble** differs in single texture pixels; Escalation's `corhlt_dead1` has a face the
-  engine paints black and Impure leaves out.
-- Cause not looked for: the colour of some structures (ARMZIG, ARMFORGE, CORVAULT, CORECS,
-  Escalation's ALL_L2 and ALL_L3), parts the engine cuts off (ARMNUKEBOMBER's wing tips,
-  Escalation's), and CORSPY.
+  engine paints black and Impure leaves out, and `corhlt_dead` and `corvipe_dead` differ in colour
+  by 14 %.
+- Cause not looked for: the colour of some structures (ARMZIG, ARMFORGE, CORVAULT), ARMNUKEBOMBER's
+  wing tips, which the engine cuts off, and a few sea wrecks' outlines.
 
 ## Limits
 

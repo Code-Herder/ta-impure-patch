@@ -171,6 +171,7 @@ static const Key s_key[TS_NKEYS] = {
     { "smartselect", O_ONOFF,    N(O_ONOFF),    1 },
     { "buildtime",   O_ONOFF,    N(O_ONOFF),    1 },
     { "shading",     O_ONOFF,    N(O_ONOFF),    1 },
+    { "antialias",   O_ONOFF,    N(O_ONOFF),    1 },
 };
 
 static volatile LONG s_val[TS_NKEYS];

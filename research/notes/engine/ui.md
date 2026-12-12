@@ -3855,8 +3855,8 @@ gates in `0x459200`), bit 4 at `0x46A6ED`, `0x46A784`, `0x46A7E0` (feature shado
 `0x486C74`/`0x494935`.
 
 **What the DLL does with it** (observers, no byte patch): `0x42F9A0` is watched — after the
-first load the store is pushed (Gamma, the shadow bits, Anti-alias pinned on, Shading from the
-store's `shading`, the resolved screen size);
+first load the store is pushed (Gamma, the shadow bits, Anti-alias from the store's `antialias`,
+Shading from the store's `shading`, the resolved screen size);
 after each later load what memory held before it is put back, so a reload never changes an
 owned value, and the battleroom's size and `+gamma` — which stock saves, at `0x4462FC` and
 `0x4172CE` — last only until the next launch pushes the store. `0x45CAE0` is watched and

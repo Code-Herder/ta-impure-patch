@@ -88,6 +88,10 @@ typedef enum {
     TS_SHADING,     /* 1 on | 0 off: the engine's Shading option, the option word's bit 5, which
                        sends a structure through the lit rasteriser in both lanes (tagpu_menu.c,
                        the engine options). No row: the render check turns it off */
+    TS_ANTIALIAS,   /* 1 on | 0 off: the engine's Anti-alias option, the option word's bit 1, which
+                       bakes a structure at 2x and halves it through the blend table, GDI only
+                       (tagpu_menu.c, the engine options). Impure's own is `ss`. No row: the
+                       render check turns it off */
     TS_NKEYS
 } TagpuSetting;
 
