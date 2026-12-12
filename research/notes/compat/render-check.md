@@ -35,9 +35,9 @@ option is off in both** (`shading=off`, written into each lane's `impure.cfg`, a
 to play if the store's push left bit 5 set): a structure's faces are compared unshaded, as the engine
 remaps a lit face through `PALETTE.SHD` and Impure scales it. Ground shadows stay on. **Neither side
 antialiases** (`antialias=off`, `ss=1`; the lane refuses to play if bit 1 is set or Impure read
-another `ss`): the engine bakes a structure or a 3D wreck at 2× into a scratch cleared to palette 1,
-dark red, and halves it through its 8-bit blend table (`0x4B95A0`), so every texel beside a hole
-takes a red fringe, where Impure's supersampling blends with the ground in 32 bits. A heap, all
+another `ss`): the engine bakes a structure or a 3D wreck at 2× into a scratch filled with its key, palette
+1, dark red, and halves it through its 8-bit blend table (`0x4B95A0`), so a hole averaged with a
+texel beside it becomes a colour that is not the key, a red fringe, where Impure's supersampling blends with the ground in 32 bits. A heap, all
 chips and holes, is fringed nearly everywhere. A structure
 under construction is created as the engine's builder creates one, so its script's `Create` sees a
 build in progress ([scenario format](../scenario-format.html)). `--floor` plays GDI against
@@ -86,8 +86,8 @@ The differences seen, none of them fixed:
 - **A building a quarter built**: the engine draws fewer of the wire's lines than Impure, which
   draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
 - **The selection box is missing** once 256 unit types have been selected in one game
-  (`selbox_aabb`'s table, `tagpu_native.c`): all but four of Escalation's `hurt` failures, all on
-  the sheet of 466 units, and beyond what a game reaches.
+  (`selbox_aabb`'s table, `tagpu_native.c`): 197 of Escalation's 200 `hurt` failures, all on the
+  sheet of 466 units, and beyond what a game reaches.
 - **A wreck's rubble** differs in single texture pixels; Escalation's `corhlt_dead1` has a face the
   engine paints black and Impure leaves out, and `corhlt_dead` and `corvipe_dead` differ in colour
   by 14 %.

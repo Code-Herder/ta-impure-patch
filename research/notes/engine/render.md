@@ -303,8 +303,9 @@ locally from stock models:
   whose check refuses every merge: the carried Peewee and the pad's nanoframe are left out of their
   carriers' composites (the log names them, `49×49 at (27,28)` in a `104×109` frame), no fault.
 - The 2× path of `0x459830` is taken from `0x4586A0` only when the shading bit (`main+0x37F06` bit 5)
-  is clear — `0x45874A` picks which bake that function calls — and the settings store never leaves
-  it clear. A local build that clears it measured the grow for 708 rows and the refusal for 1268
+  is clear — `0x45874A` picks which bake that function calls — and the anti-alias bit (bit 1) is
+  set (`0x459842..0x45984E` goes to the 1× path at `0x45991D` when it is clear); the store's
+  `shading` and `antialias` decide both. A local build that clears it measured the grow for 708 rows and the refusal for 1268
   there.
 - The Vulkan lane runs the same writers: the same grows and refusals, no fault.
 

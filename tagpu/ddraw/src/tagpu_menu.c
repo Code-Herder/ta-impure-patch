@@ -3900,11 +3900,13 @@ static int vis_row_of(void* gi)
      +0x37F06  the option WORD. Bits 2..4 (Shadow, TShadow, FShadow) follow the
                Shadows row -- one stock click set all three (0x45E1CB). Bit 1
                (Anti-alias) follows the store's `antialias`, on by default (the
-               stock default) and with no row: its only readers are the engine's
-               own unit bakes (0x459830, 0x459C70), which bake a structure at 2x
-               into a scratch cleared to palette 1 and halve it through the blend
-               table (0x4B95A0), so a texel beside a hole takes a red fringe. No
-               Vulkan pass presents that bake.
+               stock default) and with no row: its only readers that draw are
+               the engine's own unit bakes (0x459830, 0x459C70), which bake a
+               structure at 2x into a scratch filled with the key, palette 1, and
+               halve it through the blend table (0x4B95A0), so a hole averaged
+               with a texel beside it becomes a colour that is not the key: a red
+               fringe. No Vulkan pass presents that bake. The engine's registry
+               saver mirrors the pushed bit (engine/ui.md).
                Bit 5 (Shading) follows the store's `shading`, on by default and
                with no row: it sends a structure through the lit rasteriser
                0x459C70 (0x45873C, 0x45874A), and the unit pass follows the

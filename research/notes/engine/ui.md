@@ -3842,8 +3842,13 @@ fall to `0x45E48C` and be ignored.
 **Who reads bits 1 and 5** (a full scan): bit 1 at `0x459842` and `0x459BEA` in the plain
 rasteriser `0x459830`, and at `0x459C82` and `0x45A404` in the lit rasteriser `0x459C70` — the
 supersampled bake paths; bit 5 only at `0x45874A` in the builder `0x4586A0`, choosing `0x459C70`
-(Gouraud) over `0x459830` for units with the structure bit `0x20000000`. **All three are the
-engine's own unit bake**, which no Vulkan pass presents. The DLL's packet copies the word and
+(Gouraud) over `0x459830` for units with the structure bit `0x20000000`. **The readers that draw
+are all the engine's own unit bake**, which no Vulkan pass presents. Bit 1's other readers change
+no picture: the registry loader writing the default back when the value is absent (`0x42FF7C`),
+the registry saver (`0x431108`, through `0x430F00`), the stock Visuals screen seeding its toggle
+(`0x45E972`), and a console toggle that flips it and re-bakes (`0x416516`). The saver mirrors what
+the store pushed into the instance's registry, so under `tagpu_defaults.off` the registry holds
+the last value pushed, not stock's default. The DLL's packet copies the word and
 uses bits 0 and 2 to 5: bit 5 is the unit pass's `lit` (`tagpu_native.c`), which puts a
 structure, a 3D wreck and the build ghost on the engine's shade rows, as `0x45874A` puts a
 structure on `0x459C70`. MEASURED 2026-09-23, before the unit pass read bit 5, `crowd-static`

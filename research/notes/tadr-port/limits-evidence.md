@@ -689,8 +689,8 @@ moves an overrun threshold rather than bounding it.
     (`0x45A85B`). At most `2h(w+1)` bytes, so the bound there is `2h(w+1) ≤ A`.
   - Hook: `0x45A7B9`, `8B 4D 10 66 8B 54 24 10`.
 - **The 2× structure bake in `0x459830` / `0x459C70`.**
-  - Taken for anti-aliasing (which the settings store pins on), the structure bit, and a nonzero
-    mode.
+  - Taken for anti-aliasing (`main+0x37F06` bit 1, on unless the store's `antialias` is off), the
+    structure bit, and a nonzero mode.
   - The header is the unit's frame × 2 through a 16-bit `shl`, and it clears `4·w·h`.
   - Hooks: `0x459875` (`85 DB 0F 84 96 00 00 00`) and `0x459CB5` (`85 C0 0F 84 9A 00 00 00`),
     whose `je` targets are the engine's own 1× path.
