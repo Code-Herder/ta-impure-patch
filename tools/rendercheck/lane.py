@@ -1,5 +1,6 @@
 """One game of the render check: a mod on one renderer, held in lockstep, photographed sheet by sheet."""
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -83,7 +84,7 @@ def prepare(mod, renderer, dll, display):
     # Impure's own rings round what is selected and its build time over a unit under construction, which the
     # engine has not; and the engine's Shading option off in both lanes, so a structure's faces are compared
     # unshaded: the engine remaps a lit face's colour through PALETTE.SHD and ours scales it, which differs on
-    # the rows a face turned from the light wraps to (gpu-render3do.md). The ground shadows stay on.
+    # the rows a face turned from the light wraps to (renderers.md, the Units row). The ground shadows stay on.
     with (gamedir / "impure.cfg").open("a") as f:
         f.write("\nranges=off\nrangesensor=off\nsensorview=off\nbuildtime=off\nshading=off\n")
     tacli("registry", inst["name"], "damagebars=1")
@@ -105,6 +106,12 @@ def play(mod, renderer, dll, plan, out, say):
         t0 = time.monotonic()
         tacli("scenario", "load", name, where / "base.json", "--defaults", "--keep-dll", timeout=900)
         say(f"{mod} {renderer}: up in {time.monotonic() - t0:.0f} s")
+        # the Shading bit as the store pushed it: a setup whose store does not own the engine's options would
+        # compare shaded lanes without a word
+        pushed = re.findall(r"engine options from the store: .*?optword=0x([0-9A-Fa-f]{4})",
+                            tacli("log", name, "-g", "engine options from the store"))
+        assert pushed and not int(pushed[-1], 16) & 0x20, \
+            f"{mod} {renderer}: the engine's Shading option is not off (pushed: {pushed or 'nothing'})"
         game = Game(name)
         game.keys("pmove:1910,1070")
         record = []

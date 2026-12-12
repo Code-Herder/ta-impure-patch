@@ -3843,23 +3843,26 @@ fall to `0x45E48C` and be ignored.
 rasteriser `0x459830`, and at `0x459C82` and `0x45A404` in the lit rasteriser `0x459C70` — the
 supersampled bake paths; bit 5 only at `0x45874A` in the builder `0x4586A0`, choosing `0x459C70`
 (Gouraud) over `0x459830` for units with the structure bit `0x20000000`. **All three are the
-engine's own unit bake**, which no Vulkan pass presents; the DLL's packet copies the word and
-uses bits 0, 2, 3 and 4. MEASURED 2026-09-23, `crowd-static` paused, 1024×768: toggling
-`SHADING` or `ANTI` in the in-game screen changed **0 world pixels** under Classic++ and under
-Classic (the bits verified to flip: `0x3E` → `0x1E` → `0x1C`); the panel's own pixels are the
-whole difference. Bits 2 and 3 are read at `0x45928E`/`0x4594A2` and `0x459324` (the unit-shadow
+engine's own unit bake**, which no Vulkan pass presents. The DLL's packet copies the word and
+uses bits 0 and 2 to 5: bit 5 is the unit pass's `lit` (`tagpu_native.c`), which puts a
+structure, a 3D wreck and the build ghost on the engine's shade rows, as `0x45874A` puts a
+structure on `0x459C70`. MEASURED 2026-09-23, before the unit pass read bit 5, `crowd-static`
+paused, 1024×768: toggling `SHADING` or `ANTI` in the in-game screen changed **0 world pixels**
+under Classic++ and under Classic (the bits verified to flip: `0x3E` → `0x1E` → `0x1C`); bit 5
+now changes every structure's shading. Bits 2 and 3 are read at `0x45928E`/`0x4594A2` and `0x459324` (the unit-shadow
 gates in `0x459200`), bit 4 at `0x46A6ED`, `0x46A784`, `0x46A7E0` (feature shadows); ours in
 `tagpu_native.c` (2, 3) and `tagpu_feat.c` (4). Bit 6 at `0x484A5E`/`0x484A9F` (fog), bit 7 at
 `0x486C74`/`0x494935`.
 
 **What the DLL does with it** (observers, no byte patch): `0x42F9A0` is watched — after the
-first load the store is pushed (Gamma, the shadow bits, the pins, the resolved screen size);
+first load the store is pushed (Gamma, the shadow bits, Anti-alias pinned on, Shading from the
+store's `shading`, the resolved screen size);
 after each later load what memory held before it is put back, so a reload never changes an
 owned value, and the battleroom's size and `+gamma` — which stock saves, at `0x4462FC` and
 `0x4172CE` — last only until the next launch pushes the store. `0x45CAE0` is watched and
 the store pushed after it. The two slider callbacks are replaced per visit in the gadget's
 `+0x144`, only while they are still the engine's, by wrappers that call them and then record the
 field. The in-game `VISUALRT.GUI` is replaced by a generated one carrying `GAMMA`, `RESTORE` and
-`UNDO` under their stock names and rects. The re-bake `0x437C80` is called when the Shadows row
-changes the word in game, as the stock toggle does. Under `tagpu_defaults.off` none of this is installed: the
+`UNDO` under their stock names and rects. The re-bake `0x437C80` is called whenever a push
+changes the word in game, as the stock toggles do. Under `tagpu_defaults.off` none of this is installed: the
 Shadows row writes bits 2–4 directly, and `RESTORE`/`UNDO` reach the stock branches.

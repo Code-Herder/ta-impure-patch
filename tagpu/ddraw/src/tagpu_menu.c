@@ -3898,9 +3898,9 @@ static int vis_row_of(void* gi)
      +0x37F08  Gamma, a signed dword 0..20; the option screens apply
                0.5 + Gamma/24 through SetGamma 0x4BA590 [DISASSEMBLED 0x45BD86]
      +0x37F06  the option WORD. Bits 2..4 (Shadow, TShadow, FShadow) follow the
-               Shadows row -- one stock click set all three (0x45E1CB). Bits 1
-               (Anti-alias) is PINNED ON: its only reader is the engine's own
-               unit bake (0x459830), which no Vulkan pass presents, and on the
+               Shadows row -- one stock click set all three (0x45E1CB). Bit 1
+               (Anti-alias) is PINNED ON: its only readers are the engine's own
+               unit bakes (0x459830, 0x459C70), which no Vulkan pass presents, and on the
                GDI lane, which presents that bake, on is the stock default.
                Bit 5 (Shading) follows the store's `shading`, on by default and
                with no row: it sends a structure through the lit rasteriser
