@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 effort=high range=2e8c1d983..706867c6f findings=7 (M1 M2 L1-L5) acted=7 rejected=0; fixes in 13f9ccf45. M2 (the X server's processing of the hand-over is ordered by timing) is documented as a timing gap and put to the owner; L5: builder/advbuilder re-recorded and compared, not re-committed
