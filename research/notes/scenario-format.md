@@ -120,7 +120,11 @@ unit names by scanning the live definition table. This design follows its recipe
   still deterministic. `expand` reports the seed it used.
 - `health` is a **percentage** (mirrors `HealthPerA`); `nanoframe` is separate, for a
   half-built look, and is the percentage **built** — `40` is a 40%-complete scaffold.
-  The engine's own field is the fraction *remaining*, so the applier inverts it.
+  The engine's own field is the fraction *remaining*, so the applier inverts it. A unit asked for
+  below 100 is created as the engine's builder creates a build site (`0x485F50` with `finished`
+  0, as at `0x403D5B`), so its script's `Create` sees a build in progress — a pop-up's cover stays
+  hidden, an extractor's `Activate` waits for the build to finish — and no activation or `0x12`
+  is sent; the applier then writes the fraction and the health.
 - `stance` is a token (`hold` / `manoeuvre` / `roam`), never a raw mask. It is the MOVEMENT
   stance: a unit on `hold` still fires at what comes in range; what keeps a unit from firing is
   `fire`.
@@ -511,7 +515,7 @@ Every call is `__stdcall` and every address is from the merged community symbol 
 | Step | Call / field | Address | Notes |
 |---|---|---|---|
 | name → type index | scan `taPtr->UnitDef[i].UnitName` over `UNITINFOCount` | — | What TADR's spawner does. `UNITINFO_Name2ID 0x488B10` exists but the scan is the proven path and needs no call. Case-insensitive here, so the wire may carry either spelling. |
-| create a unit | `UNITS_CreateUnit(owner, typeIdx, x, height, y, fullHp, stateMask, unitNumber)` → `UnitStruct*` | `0x485F50` | Positions are **16.16 fixed point** in the 3-D convention `(x, altitude, depth)`. `unitNumber = 0` lets the engine allocate; `fullHp = 1`, `stateMask = 1`, exactly TADR's call. [VERIFIED live] |
+| create a unit | `UNITS_CreateUnit(owner, typeIdx, x, height, y, fullHp, stateMask, unitNumber)` → `UnitStruct*` | `0x485F50` | Positions are **16.16 fixed point** in the 3-D convention `(x, altitude, depth)`. `unitNumber = 0` lets the engine allocate; `stateMask = 1`; `fullHp` 1 for a finished unit, as TADR's call, and 0 for a part-built one, as the builder's (`0x403D5B`). [VERIFIED live] |
 | snap to ground | read `FeatureMap[(x>>20) + (z>>20)*FeatureMapSizeX].height` | `main+0x14287` | TADR's own height rule; feature cells are **16 world units**, `FeatureStruct` stride `0x0D`, `height` at `+0x04`. |
 | feature name → id | `FeatureName2ID(name)` | `0x422DD0` | Only a feature the level loaded: a name it did not load is an error ("no feature named … in this game"). TADR's `TAMap.PlaceFeatureOnMap` falls back to `LoadFeature 0x4224B0`, which is not safe in a live game: it searches the TDF index `[0x511FB4]`, which the level load frees and zeroes (`0x4223E0` at `0x4918DE`, the store at `0x422452`), so it reads through NULL at `0x4224BB` (DISASSEMBLED). |
 | feature grid cell | `GetGridPosPLOT(x/16, z/16)` → `PlotGrid*` | `0x481550` | `SpawnFeatureOnMap` wants the cell, not the coordinate. |
@@ -642,7 +646,7 @@ bug, and it loops its lane now.
 | owner slot | `+0xFF` `cOwnerID` | |
 | build fraction | `+0x104` `Nanoframe` | Fraction **REMAINING**, `0.0` = finished (`build-state.md`). The file's `nanoframe` is the percentage **built**, so the applier writes `1 - n/100`. |
 | kills | `+0xB8` | u16, zero-extended by every engine reader; the one increment is the destructor's `0x4869CA`. |
-| health | `+0x108` | Max HP needs no `UnitDefStruct` offset: create with `fullHp = 1` and this field *is* the maximum, so scale it in place. |
+| health | `+0x108` | The applier scales the def's health, `UnitDef+0x1FA` (u16, the HP a finished create writes, `0x485B17`); a build site is created with HP 0 (`0x485B37`). |
 | state mask | `+0x110` | `0x10000000` alive, and `(mask & 0xC0000) >> 18` is the stance: **0 hold, 1 manoeuvre, 2 roam** [VERIFIED, TADR `dialog.cpp:409-417`]. The applier also sets `0x20` for a nanoframe, which **the draw path does not read** — measured 2026-09-03 (G13l): under construction is `Nanoframe != 0` at `+0x104` and nothing else, and `0x20000000` is the **structure** bit, set by the engine for any building whether finished or not. A scenario nanoframe therefore renders correctly on the strength of `+0x104` alone, and the `0x20` write is inert. |
 
 **Catalogue sources**: `UnitDefStruct` gives `UnitName` `+0x20`, `UnitDescription` `+0x40`,

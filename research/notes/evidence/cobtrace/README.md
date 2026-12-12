@@ -83,9 +83,9 @@ alliance byte); `extension`'s also names its BOS `source` and the stock `model`.
 | 10 | builder | ARMCK | 957 | 480 | 477 | 0 | 0 | 0 | 27..1664 | tick=825 (12 pieces lines) | Create, Go, InitState, MotionControl, QueryNanoPiece, RequestState, SmokeUnit, StartBuilding, StartMoving, Stop, StopBuilding, StopMoving, close, open, stand, walk |
 | 11 | advbuilder | ARMACK | 655 | 329 | 326 | 0 | 0 | 0 | 28..1680 | tick=826 (16 pieces lines) | Create, Go, InitState, MotionControl, QueryNanoPiece, RequestState, SmokeUnit, StartBuilding, StartMoving, Stop, StopBuilding, StopMoving, close, open, stand, walk |
 | 12 | reclaim | ARMCK | 493 | 248 | 245 | 0 | 0 | 0 | 27..1660 | tick=825 (12 pieces lines) | Create, Go, InitState, MotionControl, QueryNanoPiece, RequestState, SmokeUnit, StartBuilding, StartMoving, Stop, StopBuilding, StopMoving, close, open, stand, walk |
-| 13 | mex | ARMMEX | 13 | 7 | 6 | 0 | 0 | 0 | 28..31 | tick=677 (3 pieces lines) | Activate, Create, Go, InitState, RequestState, SetSpeed, SmokeUnit |
-| 14 | moho | ARMMOHO | 13 | 7 | 6 | 0 | 0 | 0 | 29..32 | tick=678 (2 pieces lines) | Activate, Create, Go, InitState, RequestState, SetSpeed, SmokeUnit |
-| 15 | geo | ARMGEO | 3 | 2 | 1 | 0 | 0 | 0 | 27..27 | tick=524 (5 pieces lines) | Create, SmokeUnit |
+| 13 | mex | ARMMEX | 13 | 7 | 6 | 0 | 0 | 0 | 24..634 | tick=681 (3 pieces lines) | Activate, Create, Go, InitState, RequestState, SetSpeed, SmokeUnit |
+| 14 | moho | ARMMOHO | 13 | 7 | 6 | 0 | 0 | 0 | 25..955 | tick=1884 (2 pieces lines) | Activate, Create, Go, InitState, RequestState, SetSpeed, SmokeUnit |
+| 15 | geo | ARMGEO | 3 | 2 | 1 | 0 | 0 | 0 | 25..25 | tick=533 (5 pieces lines) | Create, SmokeUnit |
 | 16 | extension | COBEXT | 29 | 19 | 10 | 0 | 0 | 0 | 25..34 | tick=320 (5 pieces lines) | Create, allied_past_the_array, allied_with_me, max_id, min_id, mine_is_local, my_build_left, my_id, my_kills, my_owner, nobodys_build_left, prober, sleeper |
 
 What they show: a constructor finishing a nanoframe and one reclaiming a wreck run the same
@@ -95,9 +95,10 @@ nanolathe, and `StopBuilding`, `Stop`, `close` — so a reclaim is a build to th
 `QueryNanoPiece` lands **after** the unit's own script slice of its tick: its caller `0x43E400` is
 called by the order handlers (`0x40252E` … `0x405855`), which run after `DoScriptsNow`, and tacob's
 `ENGINE_STARTS` says so. The scenarios spawn the extractors and the geothermal plant as nanoframes,
-but the applier creates a unit whole and writes its build fraction afterwards, so their `Create`,
-`SetSpeed` (the metal, `2016` and `2352`) and `Activate` run in the spawn's own tick and the repair
-that finishes them adds no COB event. `extension` runs every getter in **record 9**, which the
+which the applier creates as the engine's builder creates a build site, unfinished, before their
+`Create` runs: `Create` and `SetSpeed` (the metal, `2016` and `2352`) run in the spawn's tick, and
+`Activate` with its `RequestState` and `Go` when the repair finishes the extractor (ticks 632 and
+953, the completion's `0x48B090`). `extension` runs every getter in **record 9**, which the
 engine's eight records do not have; its R lines are the values `cob-getters` (the replay test
 group) judges against the engine's state.
 

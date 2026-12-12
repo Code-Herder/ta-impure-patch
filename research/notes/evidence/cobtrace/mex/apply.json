@@ -1,7 +1,7 @@
 {
   "ok": 1,
-  "frame": 145,
-  "gametime": 28,
+  "frame": 160,
+  "gametime": 24,
   "seed": 7,
   "requested": {
     "units": 5,
@@ -15,6 +15,16 @@
     "issued": 1,
     "failed": 0
   },
+  "delayed": 0,
+  "features_cleared": false,
+  "scheduled": {
+    "units": 0,
+    "orders": 0
+  },
+  "cleared_slots": [
+    1,
+    501
+  ],
   "map": {
     "name": "RS mixed",
     "world": [
@@ -30,7 +40,7 @@
     "requested": 0,
     "total": 0,
     "per_player": 500,
-    "array_slots": 5000
+    "array_slots": 5001
   },
   "limit_requested": 500,
   "switches": {
@@ -138,8 +148,8 @@
         "energy": 5000
       },
       "now": {
-        "metal": 1050,
-        "energy": 3050
+        "metal": 5000,
+        "energy": 5000
       }
     }
   },
@@ -165,17 +175,19 @@
     8
   ],
   "errors": [],
-  "name": "cobl2",
+  "name": "cobfxsite",
   "scenario": "cob-mex",
   "catalogue": null,
   "loaded": {
     "steps": [
+      "no seat plays ImpAI",
       "launched 1024x768, map 'RS mixed', unit limit 500",
       "clicked SINGLE on MAINMENU.GUI \u2014 screen MAINMENU.GUI -> SINGLE.GUI",
       "clicked Skirmish on SINGLE.GUI \u2014 screen SINGLE.GUI -> SKIRMISH.GUI",
       "map unmapped -> mapped",
       "clicked Start on SKIRMISH.GUI",
       "live with 2 units",
+      "ActiveCommanderDeath 0",
       "map Maps\\RS mixed.TNT"
     ],
     "map_file": "Maps\\RS mixed.TNT",
@@ -185,9 +197,10 @@
       768
     ],
     "unit_limit": 500,
+    "commander_death": 0,
     "players": [
-      "0:1:0:0:5000:5000",
-      "1:2:1:1"
+      "0:1:0:0:5000:5000:5",
+      "1:2:1:1:::5"
     ],
     "alive_before_apply": 2,
     "window": [
@@ -197,6 +210,6 @@
       640,
       480
     ],
-    "pid": 2645698
+    "pid": 1748906
   }
 }
