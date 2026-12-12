@@ -88,6 +88,7 @@
 #include "tagpu_engine.h"
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
 #include "tagpu_scatter.h"
+#include "tagpu_owndraw.h"
 #include "tagpu_packet.h"
 #include "tagpu_nodraw.h"
 #include "tagpu_packet_pub.h"
@@ -677,7 +678,8 @@ static int wiki_iface(const char* ta)
    its move object's speed is 0 (`cmp [mover+0x20],0; sete`, 0x458862..
    0x45886C). It bakes a composite at a unit's first draw (0x458870..0x458875,
    0x4588FE..0x45890C), mobile units included, so a unit has one from then on
-   unless that bake failed:
+   unless that bake failed. A Vulkan launch removes that draw (tagpu_owndraw.c),
+   so there the composite the first draw would build stands in for it:
 
      composite, a depth  the composite holds the cached pieces, baked with
      plane               mode 1 (0x4586A0's calls), and the blit 0x459200
@@ -709,7 +711,8 @@ static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
 {
     const unsigned st = RDU32(u, U_STATE);
     const char* comp = ptr_ok(o3) ? *(const char* const*)(o3 + O3_COMPOSITE) : NULL;
-    int still;
+    const float nano = *(const float*)(u + U_NANO);
+    int still, depth;
     if (st & ST_STRUCTURE) {
         still = !(RDU8(u, U_CLOAKF) & UA_ACTIVE);
     } else {
@@ -717,13 +720,27 @@ static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
         still = !ptr_ok(mv) || RD32(mv, MV_SPEED) == 0;
     }
     *cargo = 0u;
-    if (!ptr_ok(comp)) return *(const char* const*)(u + U_CARRIER) ? 0u
-                            : still ? 0u : TAGPU_PK_U_ANIMALL;
-    if (!RDU32(comp, GF_PTRDEPTH)) *cargo = still ? 0u : TAGPU_PK_U_ANIMALL;
+    if (ptr_ok(comp)) {
+        depth = RDU32(comp, GF_PTRDEPTH) != 0;
+    } else if (tagpu_owndraw_removed()) {
+        /* A VULKAN LAUNCH BUILDS NO COMPOSITE (tagpu_owndraw.c), so the unit is
+           classed by the one its first draw would build: every unit gets one,
+           with a depth plane when +0x114 bit 0 is set or the build fraction
+           is not 0.0 (0x4586D6..0x4586F0), as fill_unit's DEPTHPLANE. Reading
+           the missing composite as the builder's failure would draw a
+           structure that is not activated at frame 0 on every face, which
+           GDI does not (Escalation's ARMFORGE glow, MEASURED 2026-12-12). */
+        depth = (RDU8(u, U_ZBUF) & 1u) || (nano == nano && nano != 0.0f);
+    } else {
+        /* on GDI, no composite after the draw: the builder failed, and every
+           visible piece is drawn directly with `still` (0x458972..0x458997) */
+        return *(const char* const*)(u + U_CARRIER) ? 0u
+               : still ? 0u : TAGPU_PK_U_ANIMALL;
+    }
+    if (!depth) *cargo = still ? 0u : TAGPU_PK_U_ANIMALL;
     if (*(const char* const*)(u + U_CARRIER)) return 0u;
-    if (RDU32(comp, GF_PTRDEPTH)) {
+    if (depth) {
         /* the engine's `fcomp 0.0; test ah,0x40`: equal, and a NaN alike, redraws */
-        const float nano = *(const float*)(u + U_NANO);
         if ((st & ST_STRUCTURE) && nano != 0.0f && nano == nano) return 0u;
         return TAGPU_PK_U_ANIMDC;
     }

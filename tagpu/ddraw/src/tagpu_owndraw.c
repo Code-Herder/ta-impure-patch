@@ -39,6 +39,8 @@
 #define COMPOSITE_SITE   0x0045AE73u
 #define COMPOSITE_VA     0x00458810u
 
+static int s_removed;    /* written at attach only */
+
 static void olog2(const char* s)
 {
     tagpu_log(s);
@@ -68,8 +70,11 @@ static void remove_composite(void)
         olog2("owndraw: the engine's unit draw is KEPT -- 0x45AE73 could not be written");
         return;
     }
+    s_removed = 1;
     olog2("owndraw: the engine's unit draw is removed (0x45AE73, Vulkan)");
 }
+
+int tagpu_owndraw_removed(void) { return s_removed; }
 
 void tagpu_owndraw_init(void)
 {
