@@ -77,7 +77,7 @@ window.WikiGfx = (() => {
     /* EACH TYPE'S ARRAYS: what the rest pose draws (meshes, slants, wires, normals, quads), and, from a pack that
        carries every piece with its piece table (gfx.py, *The pieces*), the whole arrays a script's pose is drawn from
        (`full`). The rest pose is the whole arrays less Create()'s hides (pose.js `rest`). */
-    const meshes = {}, slants = {}, wires = {}, normals = {}, quads = {}, full = {}, U = pack.units;
+    const meshes = {}, slants = {}, wires = {}, normals = {}, quads = {}, lives = {}, full = {}, U = pack.units;
     const units = U.atlas ? await bin(dir + U.atlas.file) : null;
     for (const [type, m] of Object.entries(U.meshes || {})) {
       const [s, w, nv, pc] = await Promise.all([bin(dir + m.slantFile), bin(dir + m.wireFile), bin(dir + m.normalsFile),
@@ -98,9 +98,10 @@ window.WikiGfx = (() => {
         }
         const r = pc ? WikiPose.rest(all, m.pieces) : all;
         meshes[key] = r.mesh; slants[key] = r.slant; wires[key] = r.wire; normals[key] = r.normals; quads[key] = r.quad;
+        lives[key] = r.live;
       }
     }
-    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, T, F, units, meshes, slants, wires, normals, quads, full }, rows);
+    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, T, F, units, meshes, slants, wires, normals, quads, lives, full }, rows);
   }
 
   /* THE STAGE OF A MAP `rows` TALL: the pack's ground is the description's (tools/wiki/stagemap.py GROUND_ROWS deep),
@@ -292,10 +293,10 @@ window.WikiGfx = (() => {
         const meshOf = { ...d.meshes }, slantOf = { ...d.slants }, wireOf = { ...d.wires }, posedKeys = [];
         const inst = recs.map(r => {
           const lit = r.feature || r.ghost || !(pack.units.meshes[r.type] || {}).mobile, pz = r.feature ? null : posedOf(r, poses);
-          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key] } };
+          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key], live: d.lives[r.key] } };
           const key = `${r.key}@${r.slot}`;
           meshOf[key] = pz.mesh; slantOf[key] = pz.slant; wireOf[key] = pz.wire; posedKeys.push(key);
-          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad } };
+          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad, live: pz.live } };
         });
         let need = 0;
         for (const i of inst) need += ((meshOf[i.type] || []).length / TR.UNIT_STRIDE + (slantOf[i.type] || []).length / 3) * TR.UVST;

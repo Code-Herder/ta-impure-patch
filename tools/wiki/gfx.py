@@ -716,11 +716,13 @@ def unit_meshes(eng, models, owners):
                         continue
                     pts = [(px + piece.vertices[ix][0], py + piece.vertices[ix][1], pz + piece.vertices[ix][2])
                            for ix in prim.indices]
-                    # A FACE THAT PAINTS NOTHING: no texture, and a colour index outside 2..254, which the game's
-                    # bake skips in the body and the wire as the engine's rasteriser does (tagpu_render3do.c
-                    # `face_colour`, tagpu_posebake.c); the slant still casts it. A texture name no bank holds
-                    # is bound to FLAT_MISS, a colour, and paints.
-                    paints = bool(prim.texture) or 1 < prim.color < 255
+                    # THE FLAT BIT DECIDES (the face word +0x1C, the file's last primitive word, bit 0), as
+                    # both bakes test it first (tagpu_render3do.c `face_colour`): a flat face fills with its
+                    # colour's low byte and its texture is never read; any other face is textured. A texture
+                    # name no bank holds is bound to FLAT_MISS, flat, whatever the bit. Colour 0 and a face
+                    # with neither paint nothing in the body; the slant still casts them and the wire outlines
+                    # them. Colour 1, the composite's key, is the unit shader's to test (tagpu_native.c FS).
+                    flatbit = bool(prim.flags[2] & 1)
                     if first:
                         # the structure shadow's casters (0x45A610): every face, cast while its piece is visible
                         # and cached
@@ -746,18 +748,20 @@ def unit_meshes(eng, models, owners):
                             out["wire"].extend(pts[e]); out["wire"].extend(pts[(e + 1) % len(pts)])
                             out["wire"].extend(pts[e][i] + un[i] for i in range(3))
                             out["wirePiece"].extend((k, k, k))
-                    if not paints:
-                        continue
                     rect = None
-                    flat = (prim.color & 0xFF) / 255.0
+                    cidx = prim.color & 0xFF if flatbit else 0
                     if prim.texture:
                         got = bind(eng, prim.texture, owner, binds)
                         if got:
-                            rect = rects[got[0]]
+                            if not flatbit:
+                                rect = rects[got[0]]
                         else:
-                            flat = FLAT_MISS / 255.0
+                            cidx = FLAT_MISS
                             if not hid:
                                 stats["flatMiss"] += 1
+                    if rect is None and cidx == 0:
+                        continue
+                    flat = cidx / 255.0
                     if not hid:
                         stats["faces"] += 1
                     n = len(pts)

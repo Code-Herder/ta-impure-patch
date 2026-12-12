@@ -497,14 +497,16 @@ typedef struct {
 static SLOT s_slot[TAGPU_VK_SLOTS];
 
 /* ONE STAGING BUFFER CARRIES THE TWO SMALL UPLOADS: the palette (256 x 1
-   RGBA8) and the face-shade multiplier (32 x 1 R32F), two copy regions at two
+   RGBA8) and the face-shade multiplier with the shade table under it (32 x 257
+   R32F, tagpu_render3do.h `tagpu_r3d_shade_k`), two copy regions at two
    offsets, made with the slot's fixed half. Both offsets are a multiple of 4
    and of their image's texel block size, which is what vkCmdCopyBufferToImage
    requires of a bufferOffset. The fog image is the slot's in tagpu_vk_fog.c,
    shared with every world pass. */
 #define SMALL_PALOFF 0                           /* 256 x 1  RGBA8            */
-#define SMALL_SHKOFF (256 * 4)                   /* 32 x 1   R32F             */
-#define SMALL_FIXED  (256 * 4 + 32 * 4)
+#define SMALL_SHKOFF (256 * 4)                   /* 32 x 257 R32F             */
+#define SMALL_SHKBYTES (TAGPU_R3D_SHK_W * TAGPU_R3D_SHK_H * 4)
+#define SMALL_FIXED  (SMALL_SHKOFF + SMALL_SHKBYTES)
 
 /* this frame's draw list, filled by `upload` and read by `cast` and `record` */
 typedef struct {
@@ -1001,7 +1003,7 @@ static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
         return 0;
     /* R32_SFLOAT: a multiplier above 1 with no quantisation, and a sampled
        format every Vulkan device must support */
-    if (!mk_image(d, 32, 1, 1, VK_FORMAT_R32_SFLOAT,
+    if (!mk_image(d, TAGPU_R3D_SHK_W, TAGPU_R3D_SHK_H, 1, VK_FORMAT_R32_SFLOAT,
                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                   VK_IMAGE_ASPECT_COLOR_BIT, &s->shk, &s->shkMem, &s->shkView))
         return 0;
@@ -3778,7 +3780,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
        UNDEFINED in, because the whole of each is re-sent every frame and there
        are therefore no contents to preserve and no layout to carry. */
     memcpy(s->smallMap + SMALL_PALOFF, h.pal, 256 * 4);
-    memcpy(s->smallMap + SMALL_SHKOFF, h.shadeK, 32 * sizeof(float));
+    memcpy(s->smallMap + SMALL_SHKOFF, h.shadeK, SMALL_SHKBYTES);
 
     img_barrier(cb, s->pal, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -3789,7 +3791,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     copy_rect(cb, s->smallStage, SMALL_PALOFF, s->pal, 0, 256, 1);
-    copy_rect(cb, s->smallStage, SMALL_SHKOFF, s->shk, 0, 32, 1);
+    copy_rect(cb, s->smallStage, SMALL_SHKOFF, s->shk, 0, TAGPU_R3D_SHK_W, TAGPU_R3D_SHK_H);
     img_barrier(cb, s->shk, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,

@@ -280,7 +280,9 @@ below is either grown to the frame's own count or fixed at a size asserted again
 time. The fixed sizes below are the 15 001-slot ones.
 
 **The pose is one storage buffer a frame.** The hand-over already kept the poses in three arenas
-(`rows`, `flags`, `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
+(`rows`; `flags`, per piece how the engine draws it — on its own shade rows, on the default row 15
+under COB dont-shade, or live and unlit, a finished unit's dont-cache piece: `TAGPU_PD_SHADE_*` in
+`inc/tagpu_posedraw.h`; `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
 one `readonly` storage buffer per frame slot, laid out as `tagpu_posebake.h` states, and each
 unit's `Unit` block carries three base indices into it (`uRowBase`, `uFlagBase`, `uVisBase`;
 *A unit's block* below). A unit costs what its model has: 2 016 bytes at stock's worst, 36 pieces.

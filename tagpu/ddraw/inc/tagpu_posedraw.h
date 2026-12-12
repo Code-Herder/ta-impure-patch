@@ -69,6 +69,15 @@ typedef struct {
     int   shNeutral;            /* the engine's neutral SHD row (unshaded)    */
 } TAGPU_PDVIEW;
 
+/* the shade image: row 0 the multiplier by SHD row, row 1 + c the index the
+   engine's table maps colour c to at each row (tagpu_render3do.h) */
+#define TAGPU_R3D_SHK_W 32
+#define TAGPU_R3D_SHK_H (1 + 256)
+
+#define TAGPU_PD_SHADE_DEFAULT 0u   /* COB dont-shade: the default row 15      */
+#define TAGPU_PD_SHADE_ROWS    1u   /* its vertices' own rows                  */
+#define TAGPU_PD_SHADE_LIVE    2u   /* drawn live, unlit                        */
+
 typedef struct {
     /* the type's bake. Both must be non-NULL and from the same frame's
        tagpu_posebake_unit(); the pass reads the body range and nparts. */
@@ -79,7 +88,15 @@ typedef struct {
        the body turn folded in. An all-zero matrix is a piece this unit is not
        showing, and collapses its triangles onto the model origin. */
     const float* pose;
-    const unsigned char* shaded;/* per piece: emit_geom_at's `pieceShaded`    */
+    /* per piece, HOW THE ENGINE DRAWS IT, one of TAGPU_PD_SHADE_*: on a lit
+       unit's shade rows, on the dont-shade default row, or LIVE -- a finished
+       unit's dont-cache piece, which the blit 0x459200 draws after the
+       composite through the unlit paths (the plain bake 0x459830 with mode 0
+       at 0x45962F..0x459641, or 0x4584D0 at 0x4593D4..0x4593FF), where the
+       builder bakes an unfinished unit's with the rest (0x459971..0x459985).
+       A LIVE piece is on no shade row, so its faces keep their raw indices,
+       and a flat colour 1 is the composite's key (tagpu_native.c FS). */
+    const unsigned char* shaded;
     /* per piece, the visibility WORD the slant and the wire read:
          0  the unit is not showing this piece at all (`P_FLAGS` bit 0 clear)
          1  showing it
@@ -419,7 +436,8 @@ typedef struct TAGPU_PDHAND {
        `atlasRgbAniso` above comes from the same accessor for the same
        reason. */
     int                               restoreDim, restoreMips;
-    /* the face-shade multiplier, 32 floats by SHD row (tagpu_r3d_shade_k),
+    /* the face-shade multiplier by SHD row with the engine's shade table
+       under it, TAGPU_R3D_SHK_W x TAGPU_R3D_SHK_H floats (tagpu_r3d_shade_k),
        aliased: it is the material layer's own array */
     const float*         shadeK;
     /* the engine's table and its serial (tagpu_pal_engine) */

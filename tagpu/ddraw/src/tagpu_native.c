@@ -430,8 +430,8 @@ static const char* FS =
     /* the base atlas: the unit atlas expanded through the engine's table,
        alpha 0 at the frame's key (tagpu_vk_unit.c) */
     "uniform sampler2D uBase;\n"
-    /* the face-shade multiplier by SHD row, 32 x 1 floats
-       (tagpu_render3do.c `s_shadeK`) */
+    /* the face-shade multiplier by SHD row in row 0, the shade table under
+       it (tagpu_render3do.h `tagpu_r3d_shade_k`) */
     "uniform sampler2D uShadeK;\n"
     /* game w, h and target w, h: the grid the line test runs on, read only
        when `vLineOn` is 1 (tagpu_posedraw.c WVS) */
@@ -528,6 +528,21 @@ static const char* FS =
     "    if (uRestored == 1) t = textureGrad(uAtlasRGB, uv, uvX, uvY);\n"
     "    if (b.a < 0.5 && uPass != " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") discard;\n"
     "    base = b.rgb;\n"
+    "  } else if (!wire && vFC.y < -0.5) {\n"
+    /* A FLAT FACE ON THE KEY IS A HOLE, as a key texel is. Both bakes mark
+       their frame's key 1 (0x4598AE in the plain 0x459830, 0x459CEC in the
+       lit 0x459C70); a flat face's span writes its index with no colour test
+       (0x4C06E0, 0x4C0B10), and the blit and the build recolour 0x458D30 skip
+       the key. The index is the face's own where the plain rasteriser draws
+       it (vFC.y -2: an unlit unit, a finished unit's live dont-cache piece),
+       else the shade table's at its row: the stock PALETTE.SHD maps colour 1
+       to 1 on rows 13..17 alone, so an Escalation `cover` piece in colour 1
+       is unseen on a finished structure and shows in a nanoframe's shaded
+       bake. The image's row 1 + c is that table (tagpu_render3do.h). */
+    "    int fc = int(vFC.x * 255.0 + 0.5);\n"
+    "    float ei = vFC.y < -1.5 ? float(fc)\n"
+    "             : texelFetch(uShadeK, ivec2(min(int(floor(shd * 31.0 + 0.001)), 31), 1 + fc), 0).r;\n"
+    "    if (ei == 1.0 && uPass != " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") discard;\n"
     "  }\n"
     /* A NANOFRAME'S WHOLE MODEL, for the stencil alone (colour writes are
        off in every pipeline that draws this kind, tagpu_vk_unit.c
@@ -1338,7 +1353,12 @@ static int posed_pose(const TAGPU_PK_UNIT* pu, const TAGPU_PK_PIECE* pc,
         unsigned char fl = pc[i].flags;
         if (fl & 1) memcpy(out + (size_t)i * 12, acc[i], 12 * sizeof(float));
         else        memset(out + (size_t)i * 12, 0, 12 * sizeof(float));
-        shaded[i] = (unsigned char)(anyShadeFlag ? ((fl & 4) != 0) : 1);
+        /* a finished unit's dont-cache pieces are drawn live and unlit
+           (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE); `nano` is unit+0x104, the
+           fraction the builder tests against 0.0 */
+        shaded[i] = (unsigned char)(((fl & 3) == 1 && pu->nano == 0.0f) ? TAGPU_PD_SHADE_LIVE
+                                    : !anyShadeFlag || (fl & 4)     ? TAGPU_PD_SHADE_ROWS
+                                                                    : TAGPU_PD_SHADE_DEFAULT);
         /* the visibility word the slant and the wire ranges read.
            The SLANT casts from a piece only when bit0 AND bit1 are set —
            visible, and `cached`, which a COB's dont-cache clears

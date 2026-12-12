@@ -3844,10 +3844,11 @@ of the function it imitates; the code cites each address where it applies it.
   `engineShade`): the model turned by the record's yaw after the loader's half turn, a posed unit
   composed by `pose.js`, back faces culled for the bodies and the shadows, a structure and
   every ghost on the engine's lit rows from its vertex normals (`gfx.py` `vertex_normals`), any
-  other unit on the neutral row, a textured quad mapped and shaded over its own frame, an
-  untextured face with no flat colour (an index outside 2..254) neither drawn nor outlined but
-  still casting its slant, as the game's bake skips it (`tagpu_render3do.c` `face_colour`; the
-  wrecks carry dozens of such faces), and the nanoframe's wire walked on the game grid, each pixel an `ss` × `ss` block. `stage3dcheck.py` compares the whole image
+  other unit on the neutral row, a textured quad mapped and shaded over its own frame, a face
+  filled flat when its flat bit is set and textured otherwise, the bakes' own order
+  (`tagpu_render3do.c` `face_colour`), so a flat colour 0, or no texture without the flat
+  bit, is not drawn but is outlined and still casts its slant, and a flat face whose index
+  reaches the composite as its key 1 is a hole (a finished structure's `cover` piece) (the wrecks carry dozens of such faces), and the nanoframe's wire walked on the game grid, each pixel an `ss` × `ss` block. `stage3dcheck.py` compares the whole image
   with the game's own: see the 3D stage's plan, landing 6h, for what it measured, and the COB
   plan's *L3b's gate* for the image with the poses.
 - **A 3D feature (a wreck, a heap: its section names a model) is drawn through the unit pass**,

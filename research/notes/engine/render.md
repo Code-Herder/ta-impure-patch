@@ -414,7 +414,23 @@ drops the back ones.
 - Each face's projected vertices are copied **in index order** (`0x459AD5..0x459B02`, 12 bytes a
   vertex from the piece's projected array at `[esp+0x154]`), so the winding the rasteriser sees is
   the file's.
-- Flag bit 0 (`face+0x1C`) → `0x4C1000(frame, verts, face+0x04 count, face+0x00 colour)`; else a
+- Flag bit 0 (`face+0x1C`, tested first at `0x459B12`) → `0x4C1000(frame, verts, face+0x04
+  count, face+0x00 colour)` (`0x459B9D..0x459BB1`), which fills the colour word's **low byte
+  whatever its value**: its span `0x4C06E0` tests only the height (`cmp [esi],dl; ja`, then
+  `mov [edi],bl`), so every colour paints, with its height: 0 is palette index 0, and 1 is the
+  frame's key. Both bakes clear the composite to 1 (`mov eax,0x1010101; rep stos` at `0x459900`
+  in the plain bake) and mark it the frame's key at `+8` (`0x4598AE` plain, `0x459CEC` lit), and
+  the blit and the build recolour `0x458D30` (`cmp al,[frame+8]; je` at `0x458D6F..0x458D7A`)
+  skip it, so a face painted 1 is a hole. The plain bake writes the index as it is; the lit one
+  through the shade table at the pixel's row, and the stock `PALETTE.SHD` maps 1 to 1 on rows
+  13..17 only (and 249 to 1 on rows 7..8, 215 on 19..25) [MEASURED 2026-12-11, the table].
+  The face's texture words are never read on this branch, though the binder `0x42A140` may have
+  bound them: it keeps the file's bit 0 when it binds a texture (`0x42A190..0x42A295` set bits 1
+  and 2 only) and sets it with colour `0xD1` on a miss (`0x42A204..0x42A20F`). The lit bake has
+  the same branch at `0x45A30E` → the shaded n-gon `0x4C0C70` (`0x45A3BA`), whose span `0x4C0B10`
+  has the same lone height test. Escalation carries 142 flat faces of colour 1 (CORVIPE's `cover`
+  among them), 503 of colour 255 and 122 flat faces that also name a texture; stock 15 of colour
+  255 and none of the others [MEASURED 2026-12-11, the model files] [DISASSEMBLED 2026-12-11]; else a
   face of other than 4 vertices is skipped (`0x459B1A`); else `0x4C8760(frame, texture, verts, 0)`
   with the texture the flags name (`0x459B0F..0x459B86`, DISASSEMBLED): **flag bit 1 clear** — the
   `GAFFrame` at `face+0x10`. **Bit 1 set and bit 2 set** — the team-coloured face:
@@ -2417,7 +2433,11 @@ the two hot spots less `(dx, dy) = (5, 0)` (`0x4B9D7C..0x4B9DC4`). The slant is 
 groundY)`, so the hole lands at the body's x on the shadow's ground line: under the body for a unit on
 the ground, `groundY − bodyY` below it for a floating one. A finished body covers its own hole, so only a nanoframe
 shows it, and the unit pass reproduces it only there (below). `0x459200` itself was not disassembled past
-`0x459900`.
+`0x459900`. A finished unit's dont-cache pieces, which the builder leaves out of its composite
+(`0x459963`), are drawn after it through the plain rasteriser: `0x459830` with mode 0 on path B
+(`0x45962F..0x459641`), `0x4584D0` on path A (`0x4593D4..0x4593FF`), whose flat branch is
+`0x4585DA` → `0x4C0310`. The plain bake keys its frame on 1 like any composite; where path A's
+`0x4C0310` writes was not traced.
 
 **A unit under construction casts its whole model's shadow, less what its whole model covers.**
 [DISASSEMBLED] A nanoframe's composite has a depth plane, so the blit takes path B (`0x459282 jne

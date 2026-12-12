@@ -43,9 +43,31 @@ step for a real palettiser or — the endgame — bypassing the 8bpp composite e
 `+0x04 VertexCount`, `+0x08 pTextureName`, `+0x0C pVertexIndices (u16*)`,
 `+0x10/14/18 TexState a/b/c`, `+0x1C flags`. What the loaded records actually hold:
 
+**`+0x1C` bit 0 decides first**: a face with it set is filled flat with the low byte of `+0x00`,
+any value, and its texture is never read; a face without it is textured, and `+0x00` is not a
+colour there. Both bakes test it before anything else (`0x459B12` plain, `0x45A30E` lit) and their
+spans test only the height (`0x4C06E0`, `0x4C0B10`); the binder `0x42A140` keeps the file's bit
+when it binds a texture and sets it, with colour `0xD1`, on a name no bank holds. **Index 1 is the
+composite's key**: both bakes clear their frame to it and mark it at `+8`, and the blit and the
+build recolour skip it. So a flat face whose index reaches the composite as 1 is a hole: as it is
+under the plain rasteriser (a unit that is not lit, and a finished unit's dont-cache pieces, drawn
+live after the composite), through the shade table at its row under the lit one. Escalation's
+`cover` pieces are colour 1 and dont-cache: unseen on a finished structure, shaded into reds in a
+nanoframe's lit bake. The unit pass tests it in the fragment stage against the engine's own table,
+which travels to the GPU under the face-shade multiplier (`tagpu_render3do.h`
+`tagpu_r3d_shade_k`); a textured face's texel is tested against its frame's key unshaded. The
+colour a lit flat face shows is still the multiplier's, not the table's: the engine's row for
+colour 1 walks through other hues (79, 191, 189, 207, 215 …), which the multiplier, a fit over
+the whole palette, does not follow, and Escalation's CORVIPE at 75 % built differs from GDI by
+12 % in colour on its shaft for that alone. Index 0
+is palette index 0 to the bake, which paints it like any other; we draw a flat colour 0 as
+nothing (`face_colour`), and whether anything after the bake hides it was not traced. Those faces
+are mostly internal caps (ARMCOM's arm and nanolathe).
+[DISASSEMBLED 2026-12-11; [render](engine/render.html) *The unit bake's face walk*.]
+
 | Case | Field state (live armcom) | Colour source |
 |---|---|---|
-| Flat-coloured face | `pColorTable` = small int? (none seen on armcom) | treat `1 < v < 255` at `+0x00` as a literal palette index |
+| Flat-coloured face (`+0x1C` bit 0) | `+0x00` = the colour; its texture words may still be bound | the low byte of `+0x00`; 0 shows nothing |
 | **Plain textured** (arms, legs, head…) | `+0x08` **zeroed** after resolution; **`+0x10` → a `GAFFrame`** (texture frames use **ColorKey 9**, `PtrDepth` garbage) | sample frame 0's 8bpp plane (we probe centre + 4 quarter texels, skip ColorKey) |
 | **Team-colour textured** (torso) | `+0x10` = non-pointer scalar (`0x00060000`), `+0x14` = 1, **`+0x18` → GAF anim entry** `{u16 nFrames; u16; u32; char name[32]; {GAFFrame*, u32}[nFrames] from +0x28}` (armcom torso: 8 frames, entry name reads "glow") | frame `k` of the sequence, where `k` is the owner's logo colour (`PlayerInfo+0x96`) and frame `k` is the pointer at `seq + 0x28 + 8k` — see the table layout below |
 | **Nothing resolved** (`ground` footprint quad, some interior faces) | `+0x00` = 0, `+0x10` = 0, `+0x18` = junk | **draw nothing** — the engine skips these too; painting them was the "green slab" bug |

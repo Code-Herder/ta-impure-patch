@@ -472,7 +472,9 @@ static const char* VS =
        taken as row 5, which is TADR's fix for the same defect (ShadingFix.cpp,
        a hook on 0x45A2EC with ShadingZeroFallbackLevel at its default 5); every
        other row stays the engine's. A piece whose shade flag is clear (COB
-       dont-shade) takes the engine's default row 15.
+       dont-shade) takes the engine's default row 15, and a piece the engine
+       draws live (TAGPU_PD_SHADE_LIVE) the neutral row: it goes through the
+       plain rasteriser, which writes a face's indices as they are.
 
        The engine's rasteriser carries those rows down a quad's two edge chains
        and across each row (0x4C8BB0), so a quad's shade is the BILINEAR blend of
@@ -491,10 +493,14 @@ static const char* VS =
     "  float shade = uShNeutral / 31.0;\n"
     "  vShQ = vec4(shade);\n"
     "  vec3 un = vec3(0.0, 1.0, 0.0);\n"
-    "  bool pShaded = uPose[clamp(uFlagBase + (pi >> 2), 0, pl)][pi & 3] > 0.5;\n"
+    "  float pWord = uPose[clamp(uFlagBase + (pi >> 2), 0, pl)][pi & 3];\n"
+    /* the word is TAGPU_PD_SHADE_*: 0 default row, 1 own rows, 2 live */
+    "  bool pLive = pWord > 1.5;\n"
+    "  bool pShaded = pWord > 0.5 && !pLive;\n"
+    "  bool pRaw = uLit < 0.5 || pLive;\n"
     "  if (aGF >= 0.5) {\n"
     "    vec3 n = shRot(pb, aNrm);\n"
-    "    if (uLit > 0.5) {\n"
+    "    if (!pRaw) {\n"
     "      if (pShaded) {\n"
     "        shade = shRow(n);\n"
     "        vShQ = vec4(shRow(shRot(pb, aCA.xyz)), shRow(shRot(pb, vec3(aCA.w, aCB.xy))),\n"
@@ -513,7 +519,11 @@ static const char* VS =
     "  vec2 p = (p0 + shift - uZoomC) * uZoom + uZoomC;\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
+    /* a flat face's y says how its index reaches the composite, which the
+       fragment stage tests against the key (tagpu_native.c FS): -1 through
+       the shade table at its row, -2 as it is */
     "  vUV = aUV; vFC = aFC;\n"
+    "  if (aFC.y < 0.0 && pRaw) vFC.y = -2.0;\n"
     "  vShade = shade;\n"
     "  vWorld = uAnchor.zw + vec2(px, py);\n"
     /* THE HEIGHT IS THE ENGINE'S INTEGER ONE. The bake truncates each posed
@@ -550,7 +560,9 @@ static const char* VS =
 
    WHAT EACH OUTPUT IS FOR AN EFFECT:
      vUV, vFC   the texel's centre in the unit atlas, or (-1, -1) and the
-                palette index -- the fragment stage's flat path
+                palette index -- the fragment stage's flat path -- with y 0:
+                the run is painted straight onto the frame, where no key
+                makes a hole of it
      vShade     the NEUTRAL SHD row, whose multiplier is exactly 1.0: neither
                 effects draw shades a face (0x46BAE0, 0x4211D0)
      vWorld     the effect's anchor, so the whole model reads the fog its
@@ -591,7 +603,7 @@ static const char* FXVS =
     "  vec2 p = (p0 - uZoomC) * uZoom + uZoomC;\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - uEnc/uDepthScale, 0.0, 1.0), 1.0);\n"
-    "  vUV = r1.xy; vFC = vec2(r1.z, -1.0);\n"
+    "  vUV = r1.xy; vFC = vec2(r1.z, 0.0);\n"
     "  vShade = uShNeutral / 31.0; vShQ = vec4(vShade);\n"
     "  vWorld = uAnchor.zw;\n"
     "  vEnc = uEnc; vVY = 0.0; vNrm = vec3(0.0, 1.0, 0.0);\n"
@@ -830,7 +842,7 @@ static int pose_words(const TAGPU_PDUNIT* u, float* flags, float* vis)
     memset(flags, 0, (size_t)nf * 4 * sizeof(float));
     memset(vis,   0, (size_t)nf * 4 * sizeof(float));
     for (i = 0; i < np; i++) {
-        flags[i] = (u->shaded && u->shaded[i]) ? 1.0f : 0.0f;
+        flags[i] = u->shaded ? (float)u->shaded[i] : (float)TAGPU_PD_SHADE_DEFAULT;
         vis[i]   = u->pvis ? (float)u->pvis[i] : 1.0f;
     }
     return np;
