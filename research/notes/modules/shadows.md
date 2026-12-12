@@ -87,9 +87,13 @@ before `0x459646`) and clips the merged sprite by the parent's waterline and dig
 (`0x4596EB..`), so the native pass gives cargo no shadow and the parent's thresholds, moved into
 the cargo's frame by the two altitudes' difference and the two depth bases' (`0x32`, `0x7D` for a
 digger: a cargo pixel is merged on its own base, the threshold is built on the parent's,
-`0x45971C..0x459722`). Not modelled: a bake the engine keeps from a unit's nanoframe, which would
-draw a finished unit with the depth plane it no longer needs ([INFERRED] in
-[cob](../engine/cob.html)); with no composite, a finished unit's path is its type's.
+`0x45971C..0x459722`). Not modelled: a bake the engine keeps from a unit's nanoframe, which draws a finished unit with
+the depth plane it no longer needs — `0x458810` rebuilds a composite only when `o3+4` is 0, for a
+structure under construction (`+0x110` bit 13) whose composite has no plane
+(`0x45889A..0x4588C1`), for a structure or a `ZBuffer` unit with none (`0x4588C9..0x4588EA`), and
+never because a finished unit's plane is no longer needed [DISASSEMBLED 2026-12-12]; with no
+composite, a finished unit's path is its type's. The animated faces' class has the same gap
+([units](units.html)).
 
 **Two pipelines, because one 50 % blend per silhouette PIXEL is not one per surface.** This is the
 GL twin's stencil dance restored: mark the silhouette into the stencil with colour writes off,

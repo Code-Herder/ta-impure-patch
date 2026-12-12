@@ -679,7 +679,8 @@ static int wiki_iface(const char* ta)
    0x45886C). It bakes a composite at a unit's first draw (0x458870..0x458875,
    0x4588FE..0x45890C), mobile units included, so a unit has one from then on
    unless that bake failed. A Vulkan launch removes that draw (tagpu_owndraw.c),
-   so there the composite the first draw would build stands in for it:
+   so there the composite a rebuild would make from the unit's state stands in
+   for it:
 
      composite, a depth  the composite holds the cached pieces, baked with
      plane               mode 1 (0x4586A0's calls), and the blit 0x459200
@@ -724,9 +725,13 @@ static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
         depth = RDU32(comp, GF_PTRDEPTH) != 0;
     } else if (tagpu_owndraw_removed()) {
         /* A VULKAN LAUNCH BUILDS NO COMPOSITE (tagpu_owndraw.c), so the unit is
-           classed by the one its first draw would build: every unit gets one,
-           with a depth plane when +0x114 bit 0 is set or the build fraction
-           is not 0.0 (0x4586D6..0x4586F0), as fill_unit's DEPTHPLANE. Reading
+           classed by the one a rebuild would make from its state now: every
+           unit gets one, with a depth plane when +0x114 bit 0 is set or the
+           build fraction is not 0.0 (0x4586D6..0x4586F0), as fill_unit's
+           DEPTHPLANE. GDI keeps the plane of a composite built under
+           construction after the unit is finished (0x458810 rebuilds only at
+           0x45889A..0x4588C1 and 0x4588DD), which this does not follow
+           (modules/shadows.md, the same gap for DEPTHPLANE). Reading
            the missing composite as the builder's failure would draw a
            structure that is not activated at frame 0 on every face, which
            GDI does not (Escalation's ARMFORGE glow, MEASURED 2026-12-12). */

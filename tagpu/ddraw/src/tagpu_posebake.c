@@ -642,8 +642,8 @@ static void anim_emit(void* vctx, int range, int p, const char* nd,
     if (c->n && c->face[c->n - 1] == fa) return;
     if (c->nomem) return;
     if (c->n == c->cap) {
-        /* bounded by the walk: one entry a face, and the faces a model bakes
-           are bounded by PB_MAXVERT */
+        /* bounded by the walk: one entry a face, and pb_walk takes at most
+           TAGPU_PBMAXFACE faces a piece, so nparts x TAGPU_PBMAXFACE */
         const int want = c->cap ? c->cap * 2 : 64;
         const char** nf = (const char**)realloc((void*)c->face, (size_t)want * sizeof *nf);
         unsigned char* np;
@@ -1292,11 +1292,6 @@ static unsigned char anim_frame(const TAGPU_PBANIM* a, const char* fa)
                                                   : (unsigned char)a->tab[lo].frame;
 }
 
-/* The unit's key into `kb` (g->nanim bytes): a face on a piece the engine drew
-   with mode 0 shows its state's frame, every other face frame 0. Returns 0
-   when every byte is 0 -- the frame-0 stream, keyed NULL -- else 1 with the
-   key's hash. A piece is live when it is visible (P_FLAGS bit0) and the unit's
-   class takes it: every piece, or the dont-cache ones (bit1 clear). */
 /* Grow the key buffer to `need` bytes; 0 when it would not grow, and the unit
    is then drawn from its frame-0 stream. */
 static int grow_kb(unsigned char** kb, unsigned* cap, unsigned need)
@@ -1307,6 +1302,11 @@ static int grow_kb(unsigned char** kb, unsigned* cap, unsigned need)
     return 1;
 }
 
+/* The unit's key into `kb` (g->nanim bytes): a face on a piece the engine drew
+   with mode 0 shows its state's frame, every other face frame 0. Returns 0
+   when every byte is 0 -- the frame-0 stream, keyed NULL -- else 1 with the
+   key's hash. A piece is live when it is visible (P_FLAGS bit0) and the unit's
+   class takes it: every piece, or the dont-cache ones (bit1 clear). */
 static int anim_key(const TAGPU_PBGEOM* g, const TAGPU_PK_PIECE* pc,
                     const TAGPU_PBANIM* a, unsigned char* kb, unsigned* hash)
 {

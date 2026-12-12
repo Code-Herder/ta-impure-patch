@@ -67,7 +67,7 @@ is palette index 0 to the bake, which paints it like any other, black, and nothi
 hides it: Escalation's `corvipe_dead1` (the wreck `corhlt_dead1`) is a frame round a `hole` piece
 of one flat colour-0 face, and GDI shows the pit black [MEASURED 2026-12-12, the render check].
 `face_colour` paints it so. Most such faces are internal caps (ARMCOM's arm and nanolathe), which
-the depth test hides.
+the depth test hides [INFERRED].
 [DISASSEMBLED 2026-12-11; [render](engine/render.html) *The unit bake's face walk*.]
 
 | Case | Field state (live armcom) | Colour source |
