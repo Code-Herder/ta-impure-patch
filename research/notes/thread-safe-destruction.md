@@ -229,10 +229,11 @@ observed by a frame that then drops the caches **and refills them from templates
 not freed yet** — stamping the new generation onto stale entries, which are then never dropped
 again. The first draft of this landing did exactly that; the landing review caught it.
 
-Its first client is `tagpu_native.c`'s three template caches — `s_aabb` (the whole-tree AABB the
-shadow height rule reads), `s_sbox` (the select box's bounds) and `s_pmap` (glTF piece → engine
-primitive). None of them was dropped by anything before this. Measured on a real teardown
-(surrender → main menu, Two Continents, one ARMCOM selected):
+Its client in `tagpu_native.c` is `s_sbox`, the select box's bounds, indexed by model id with each
+slot checking the template node it was taken from (`cache_gen_check` clears it). The measurement
+below is from when the pass also held two other template caches, `s_aabb` and `s_pmap`, since
+removed; its log line is no longer printed. Measured on a real teardown (surrender → main menu,
+Two Continents, one ARMCOM selected):
 
 ```
 reclaim: level teardown (gen 0 -> 1): flushed 1 queued object(s), reader idle; the cascade frees synchronously

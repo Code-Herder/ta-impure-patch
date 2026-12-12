@@ -938,9 +938,9 @@ static const SELAABB* selbox_aabb(const char* nd, unsigned mid, unsigned n)
         memset(s_sbox + kept, 0, (size_t)(s_sboxCap - kept) * sizeof *s_sbox);
         if (!kept) s_nsbox = 0;
     }
+    if (!ptr_ok(nd)) return NULL;          /* also what keeps an empty slot from matching */
     a = &s_sbox[mid];
     if (a->node == nd) return a;
-    if (!ptr_ok(nd)) return NULL;
     nvert = *(const int*)(nd + N_VCOUNT);
     vb = *(const int* const*)(nd + N_VERTS);
     /* past any stock model by an order of magnitude: not a template */
@@ -1089,7 +1089,7 @@ static int selbox_emit(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* pu,
    stale entries. Checked once per frame rather than per lookup: every one of
    these caches is consulted only from tagpu_native_frame's own call tree.
 
-   Such a cache holds no device objects, so dropping it is resetting one count and
+   Such a cache holds no device objects, so dropping it clears host memory only and
    the entries rebuild on the next frame that asks. */
 static unsigned s_cacheGen;              /* the level the template-keyed caches describe */
 static unsigned s_lastLevelGen;          /* the last packet's, carried over a frame with none */
