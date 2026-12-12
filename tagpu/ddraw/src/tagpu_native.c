@@ -390,7 +390,8 @@ static const char* VS =
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
     "  vUV = aUV; vFC = aFC; vShade = aShade; vShQ = vec4(aShade); vWorld = aWorld; vEnc = aPos.z;\n"
-    "  vVY = aVY; vNrm = aNrm;\n"
+    /* the engine's integer height, as tagpu_posedraw.c's VS gives it */
+    "  vVY = floor(aVY); vNrm = aNrm;\n"
     /* Classic++ shadows: the vertex's SHADOW-SPACE point, derived here rather
        than carried (renderers.md 2.11): real z = projected z + (altitude +
        height)/2, the height the ground plus the throw plus the model height
@@ -545,15 +546,16 @@ static const char* FS =
        height + bias) is at or below the water line; shadows are always
        erased there, except a digger's: its inline branch (0x4594D8) clips
        the shadow at 0x7D alone, so `digT` set says the waterline is not
-       tested. Our per-fragment height is the interpolated model y. */
-    "  if (vVY <= digT) discard;\n"
-    "  if (hard) { if (digT < -1.0e8 && vVY <= waterT) discard;\n"
+       tested. Our per-fragment height is the engine's integer one,
+       floor(lerp(floor(y))) (tagpu_posedraw.c's VS says why). */
+    "  if (floor(vVY) <= digT) discard;\n"
+    "  if (hard) { if (digT < -1.0e8 && floor(vVY) <= waterT) discard;\n"
     "              frag = vec4(0.0, 0.0, 0.0, 0.5); return; }\n"
     /* ABOVE: only the fragments the recolour below erases as ABOVE the band
        (uNanoC.x, stages A to C), keyed texels included, for the stencil
        (tagpu_vk_unit.c `build_nano_pipelines`, bit 0x08) */
     "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") {\n"
-    "    if (uNanoOn == 1 && vVY + 50.0 >= uNanoT && uNanoC.x < -1.5) { frag = vec4(0.0); return; }\n"
+    "    if (uNanoOn == 1 && floor(vVY) + 50.0 >= uNanoT && uNanoC.x < -1.5) { frag = vec4(0.0); return; }\n"
     "    discard;\n"
     "  }\n"
     /* build-state (nanoframe) recolour, engine 0x458D30 semantics
@@ -577,7 +579,7 @@ static const char* FS =
     "  float idx = vFC.x;\n"
     "  bool band = false;\n"
     "  if (uNanoOn == 1 && !wire) {\n"
-    "    float nd = vVY + 50.0;\n"
+    "    float nd = floor(vVY) + 50.0;\n"
     "    float nc = (nd < uNanoT - 4.0) ? uNanoC.z\n"
     "             : (nd < uNanoT)       ? uNanoC.y : uNanoC.x;\n"
     "    if (nc < -1.5) discard;\n"
@@ -605,7 +607,7 @@ static const char* FS =
     "  rgb *= taLambert(uLambert == 1 ? vNrm : vec3(0.0, 1.0, 0.0), vShW, taSx, taSy);\n"
     TAGPU_GLSL_FOG_GREY_RGB("rgb")
     /* engine water table (prog+0xD0): r/2, g/2, b/2+0x32 */
-    "  if (vVY <= waterT) {\n"
+    "  if (floor(vVY) <= waterT) {\n"
     "    if (uWaterMode == 1 && !wire) discard;\n"
     "    rgb = rgb * 0.5 + vec3(0.0, 0.0, 50.0/255.0);\n"
     "  }\n"

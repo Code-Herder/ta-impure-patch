@@ -516,7 +516,15 @@ static const char* VS =
     "  vUV = aUV; vFC = aFC;\n"
     "  vShade = shade;\n"
     "  vWorld = uAnchor.zw + vec2(px, py);\n"
-    "  vEnc = enc; vVY = m.y; vNrm = un;\n"
+    /* THE HEIGHT IS THE ENGINE'S INTEGER ONE. The bake truncates each posed
+       vertex's 16.16 y to whole units (`sar 0x10` at 0x4599CB / 0x4599ED)
+       before it interpolates the depth plane, and its spans take the integer
+       part of what they interpolate, so every per-pixel height test -- the
+       build band's edges, the digger cut, the waterline cut and tint -- falls
+       on floor(lerp(floor(y))). The vertex floors here and tagpu_native.c's FS
+       floors the interpolated value. Only those tests read vVY: the shape,
+       the depth order and the shading stay on the exact pose. */
+    "  vEnc = enc; vVY = floor(m.y); vNrm = un;\n"
     /* the vertex's SHADOW-SPACE point, the expression tagpu_native.c's
        vertex stage writes to its own `vShW`, so a unit's fragments look their
        shadow up on their own caster */
@@ -713,7 +721,8 @@ static const char* WVS =
     "  float mdA = clamp((2.0 * mA.y - mA.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float mdB = clamp((2.0 * mB.y - mB.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float enc = mix(uEnc + mdA, uEnc + mdB, t) + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
-    "  float vy = mix(mA.y, mB.y, t);\n"
+    /* each end's height whole, as VS floors a vertex's */
+    "  float vy = mix(floor(mA.y), floor(mB.y), t);\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
     /* the wire's colour is per UNIT (the nanoframe's animated blue), on the

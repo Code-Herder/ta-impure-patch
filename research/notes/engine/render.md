@@ -2547,6 +2547,17 @@ height plus **0x32, or 0x7D when `UnitDef+0x241` bit 30 is set**. Bit 30 is the 
 ARMCOM (`0x0495C0C8`). The higher base leaves room below the origin for the `0x7D` clip to
 erase.
 
+**The height it adds the base to is whole units.** The projection above it, `0x4599BB..0x459A20`,
+reads the posed vertex's 16.16 x, y and z at `[edi]`, `[edi+4]`, `[edi+8]` and truncates each with
+`sar 0x10` (y at `0x4599CB` on the 2× path, `0x4599ED` on the 1×), z negated; the 2× path doubles
+all three (`0x4599DF..0x4599E3`), and its depth halves y again with `cdq; sub; sar 1`
+(`0x459A14..0x459A1E`, toward zero) before the base. The screen y is `z − (y >> 1)`
+(`0x459A03..0x459A09`). So a vertex's plane value is `floor(y) + base` — `floor` toward −∞, as `sar`
+is — and the spans interpolate between those and keep the integer part: every height test on the
+composite (the build band, the digger clip, the waterline) falls on `floor(lerp(floor(y)))`, which
+the unit shader takes as its height ([build-state](../build-state.html) §7) [DISASSEMBLED
+2026-12-11].
+
 ### The graphics globals block — `globals = *(void**)0x51FBD0` [VERIFIED]
 
 `0x4B6220` is `mov eax,[0x51FBD0]; ret`. The fields the UI path uses:

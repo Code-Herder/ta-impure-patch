@@ -611,6 +611,19 @@ commander or factory building it. Reported from play, reproduced on a scripted
   every height on `0x32`, so the threshold is moved by the unit's own base before it is handed over
   (`tagpu_nanostage_on_base`, in the game's gather and the wiki stage's, by the def's Digger bit; the
   mockup the same). Stock's Diggers are the pop-up guns ARMAMB, CORVIPE and CORTOAST.
+- **The height tests take the engine's whole heights.** The bake truncates each posed vertex's
+  16.16 y (`sar 0x10`, `0x4599CB` / `0x4599ED`) before it interpolates the plane, and its spans
+  keep the integer part of what they interpolate, so the band's edges, the digger cut and the
+  waterline cut and tint fall on `floor(lerp(floor(y)))`. The unit shader's height (`vVY`) is
+  that: each vertex stage floors the vertex's (the wire each end's), and the fragment stage floors
+  the interpolated value. Only those tests read it; the shape, the depth order and the shading
+  stay on the exact pose. With the exact height a Digger's cut fell up to two units off the
+  engine's on a sloped bevel (CORTOAST's frame clipped at x ±22.7 against the engine's ±20).
+  [MEASURED 2026-12-11, the render check over stock built, idle, hurt and wrecks and Escalation
+  built and idle, against the same build with exact heights: 3839 subjects, 10 that failed now
+  pass — CORTOAST at every stage, idle and hurt, ARMSY at 25 %, Escalation's CORAMPH (a Digger) at
+  every facing — none newly failing, the few scores that rose up by under one point; in every changed
+  picture inspected, the change is on one of those edges.]
 - **The slant of a nanoframe structure** is cut the same way, through stencil bit 2: the
   whole model, as `uPass` 3 on the shadow's ground line (the vertex stage's HOLE: the punch lays
   the composite on the slant's own frame, whose y is the ground's) with the depth test off, marks its
@@ -618,8 +631,8 @@ commander or factory building it. Reported from play, reproduced on a scripted
   mark, which passes only outside it, and is drawn again to clear it — the engine's punch
   `0x4B9D70` of the full bake (below, and [render](engine/render.html)). Without the
   pipelines the slant is dropped (`s_holeOk`).
-- **Not modelled:** the engine tests whole height units and point-samples the 2× bake's depth
-  (§5); ours tests the continuous depth, per sample, so an edge within a height unit of the
+- **Not modelled:** the wire's hiding tests whole height units and point-samples the 2× bake's
+  depth in the engine (§5); ours tests the continuous depth, per sample, so an edge within a height unit of the
   surface behind it can win or lose differently (the engine's dotted hatch lines on CORSILO
   are solid here, the owner's choice of 2026-12-11), and the hiding bias that keeps a face off
   its own edges lets an edge show that lies behind a face by less than it. The ends are the
