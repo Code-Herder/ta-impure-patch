@@ -157,9 +157,15 @@ static int depth_base(const TAGPU_PK_UNIT* u)
 {
     return (u->type_row != 0xFFFFu && (u->def_mask & UD_DIGGER)) ? 0x7D : 0x32;
 }
+/* the cargo's altitude over its parent's in whole units, the high word of the
+   16.16 difference */
+static int cargo_dalt(const TAGPU_PK_UNIT* parent, const TAGPU_PK_UNIT* c)
+{
+    return (int)(short)(((unsigned)c->pos[1] - (unsigned)parent->pos[1]) >> 16);
+}
 static float cargo_md_bias(const TAGPU_PK_UNIT* parent, const TAGPU_PK_UNIT* c)
 {
-    int dAlt = (int)(short)(((unsigned)c->pos[1] - (unsigned)parent->pos[1]) >> 16);
+    int dAlt = cargo_dalt(parent, c);
     return (float)(2 * (depth_base(c) - depth_base(parent) + dAlt)) / 256.0f;
 }
 static void pose_dump(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u,
@@ -2517,14 +2523,17 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
            plane -- the engine splits on frame+0x14 at 0x45927E; stationary
            path-A buildings are never clipped). Threshold is in vertex-height
            units: depth = vy + 0x32 <= (sea - alt) + 0x32  <=>  vy <= sea - alt.
+           The altitude is the position's high word, whole units
+           (0x459257 `movsx edx,[esp+0x42]`, subtracted at 0x45959F), as the
+           height it is compared with is (tagpu_posedraw.c's VS).
            Enemy without the sonar bit: erased; own / sonar-seen: tinted.
            Digger: everything below the unit origin is erased. */
         {
             if (pu->flags & TAGPU_PK_U_DEPTHPLANE) {
-                float sub = (float)pk->sea_level - fz;
-                if (sub > 0.0f) {
+                int sub = pk->sea_level - (int)(short)((unsigned)pu->pos[1] >> 16);
+                if (sub > 0) {
                     int local = pk->local_player;
-                    n2->waterT = sub;
+                    n2->waterT = (float)sub;
                     n2->waterMode = (owner != local && !(st & ST_SONAR)) ? 1 : 2;
                 }
                 if (mask & UD_DIGGER) n2->digT = 0.0f;
@@ -2617,8 +2626,8 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                            0x7D at 0x45976E for a digger parent); so the
                            thresholds move into the cargo's own frame by the
                            altitudes' difference and the bases' difference. */
-                        const float dy = units[a].wy - units[b].wy +
-                                         (float)(depth_base(parent) - depth_base(c));
+                        const float dy = (float)(depth_base(parent) - depth_base(c) -
+                                                 cargo_dalt(parent, c));
                         units[b].shadow = 0;
                         units[b].digSil = 0;
                         units[b].waterMode = units[a].waterMode;

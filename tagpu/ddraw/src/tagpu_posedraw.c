@@ -721,8 +721,7 @@ static const char* WVS =
     "  float mdA = clamp((2.0 * mA.y - mA.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float mdB = clamp((2.0 * mB.y - mB.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float enc = mix(uEnc + mdA, uEnc + mdB, t) + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
-    /* each end's height whole, as VS floors a vertex's */
-    "  float vy = mix(floor(mA.y), floor(mB.y), t);\n"
+    "  float vy = mix(mA.y, mB.y, t);\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
     /* the wire's colour is per UNIT (the nanoframe's animated blue), on the
@@ -731,7 +730,9 @@ static const char* WVS =
     "  vShade = uShNeutral / 31.0; vShQ = vec4(vShade);\n"
     "  vWorld = uAnchor.zw + mix(vec2(mA.x, -mA.z - mA.y * 0.5),\n"
     "                            vec2(mB.x, -mB.z - mB.y * 0.5), t);\n"
-    "  vEnc = enc; vVY = vy; vNrm = vec3(0.0, 1.0, 0.0);\n"
+    /* the height tests take each end's height whole, as VS floors a
+       vertex's; the shadow lookup below keeps the exact one */
+    "  vEnc = enc; vVY = mix(floor(mA.y), floor(mB.y), t); vNrm = vec3(0.0, 1.0, 0.0);\n"
     /* the shadow-space point of a wire is its own height over its own
        world point: the unit's uCast is its body's */
     "  vShW = vec3(vWorld.x, vy, vWorld.y + vy * 0.5);\n"
