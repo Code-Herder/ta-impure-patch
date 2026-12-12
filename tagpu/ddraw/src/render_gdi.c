@@ -9,6 +9,8 @@
 #include "debug.h"
 #include "config.h"
 #include "tagpu_menu.h"
+#include "tagpu_gui.h"
+#include "tagpu_shown.h"
 
 
 DWORD WINAPI gdi_render_main(void)
@@ -55,6 +57,11 @@ DWORD WINAPI gdi_render_main(void)
         /* tagpu: the settings store is written from the render thread on
            either lane (tagpu_settings.h) */
         tagpu_menu_present();
+
+        /* tagpu: the flip this copy shows at least, read before it (tagpu_shown.h): the game
+           thread counts flip n in before_flip, after flip n - 1 has swapped the primary */
+        unsigned flips = tagpu_gui_flips();
+        BOOL copied = FALSE;
 
         EnterCriticalSection(&g_ddraw.cs);
 
@@ -146,9 +153,20 @@ DWORD WINAPI gdi_render_main(void)
 
             if (g_config.lock_surfaces)
                 LeaveCriticalSection(&g_ddraw.primary->cs);
+
+            copied = !g_ddraw.bnet_active;
         }
 
         LeaveCriticalSection(&g_ddraw.cs);
+
+        /* tagpu: Wine hands a window's surface to the X server at a GdiFlush, and otherwise at most
+           every 50 ms; the note waits for it [INFERRED from Wine 9.0's win32u: NtGdiFlush calls
+           flush_window_surfaces(TRUE)] */
+        if (copied && flips > 1)
+        {
+            GdiFlush();
+            tagpu_shown_note(flips - 1);
+        }
 
         /* Force redraw for GDI games (ClueFinders) */
         if (!g_ddraw.primary)

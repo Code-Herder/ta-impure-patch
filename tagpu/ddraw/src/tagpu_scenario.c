@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tagpu_scenario.h"
+#include "tagpu_regstore.h"
 #include "tagpu_log.h"
 #include "tagpu_limits.h"   /* TAGPU_LIM_UNITS: the arena holds a full game */
 #include "tagpu_zoom.h"     /* tagpu_zoom_place_eye: the camera's range */
@@ -1394,7 +1395,7 @@ static void fresh_unit(char* u, int finished)
 /* The create's sixth argument. A unit the wire asks for part built is created as the engine's builder
    creates a build site (0x485F50 at 0x403D5B, finished 0): 0x485A40 makes it unfinished, +0x104 = 1.0,
    HP 0 (0x485B27..0x485B37), before 0x485D40 starts its script's Create (0x4860A6), and the create
-   skips the finished unit's activation and 0x12 (0x48611A..0x486176). Its Create therefore reads a
+   skips the finished unit's activation and 0x12 (0x48611A..0x486171). Its Create therefore reads a
    BUILD_PERCENT_LEFT that is not 0, as in a real build; dress_unit then writes the wire's fraction. */
 static int created_finished(const TASIM_WIRE_UNIT* wu)
 {
@@ -3471,12 +3472,13 @@ static void do_switches(void)
 }
 
 /* --------------------------------------------------------------- the per-frame
-   Same cadence as the other on-demand modules: the CLI polls the result in an
-   auto-wait loop, so a five-frame worst case is what it feels like. */
+   A test launch looks at every visit of the trigger family (16 ms), as the peek does: a harness
+   waits on each answer. A player's launch looks at one visit in five, the cadence of the other
+   on-demand modules. */
 
 void tagpu_scenario_frame(const TAGPU_FRAME* f)
 {
-    if (f && (f->frame_counter % 5))
+    if (f && !tagpu_regstore_active() && (f->frame_counter % 5))
         return;
 
     g_frame = f ? f->frame_counter : 0;

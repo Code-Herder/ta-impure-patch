@@ -135,6 +135,7 @@
 
 #include "hook.h"
 #include "tagpu_vk.h"
+#include "tagpu_shown.h"
 #include "tagpu_settings.h"
 #include "tagpu_vkcap.h"
 #include "tagpu_window.h"
@@ -2078,6 +2079,18 @@ static int vk_depth_image(uint32_t i)
     return 1;
 }
 
+/* WHICH ENGINE FLIP THE WINDOW SHOWS (tagpu_shown.h). `s_frameFlips` is the frame packet's
+   `gui_flips` for the frame being presented (tagpu_vk_frame's argument, 0 for a frame with no
+   packet). `s_imgFlips[i]` is the flip last presented from image i, until an acquire hands that
+   image back; the flip is then pending on the slot that acquired it, `s_slotPend[fi]`, because the
+   presentation engine may read the image until `semAcquire[fi]` signals, and only the fence of the
+   submit that waited on it proves that: the note is made after that fence is waited on, a round of
+   the slots later. 0 is "nothing": the flips count from 1. Render thread only; both tables are
+   cleared with the per-image objects, which only drops notes. */
+static unsigned s_frameFlips;
+static unsigned s_imgFlips[MAXIMG];
+static unsigned s_slotPend[MAXIMG];
+
 /* The per-image sync and command objects. Sized by the swapchain, so they are
    built after it and torn down with it -- and the image views and
    framebuffers a pass draws into are among them. */
@@ -2087,6 +2100,9 @@ static int vk_perimage(void)
     VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     uint32_t i;
+
+    memset(s_imgFlips, 0, sizeof s_imgFlips);
+    memset(s_slotPend, 0, sizeof s_slotPend);
 
     /* SIGNALLED, so the first frame's wait returns at once rather than timing
        out on a fence nothing has ever submitted. */
@@ -2813,6 +2829,9 @@ static int vk_present(void)
     }
     /* slot `fi`'s last frame has completed, restorer work and all */
     tagpu_rguard_fenced(fi);
+    /* ...and the image it acquired is done with: what was presented from it before is shown */
+    if (s_slotPend[fi]) tagpu_shown_note(s_slotPend[fi]);
+    s_slotPend[fi] = 0;
 
     /* ---- tagpu_ftime: THIS SLOT'S PREVIOUS PAIR, AND IT COSTS NO WAIT.
        The fence above has just signalled, which is precisely the statement that
@@ -2933,6 +2952,8 @@ static int vk_present(void)
         vklog("the swapchain handed back image %u of %u - down", idx, s_vk.nimg);
         return -2;
     }
+    s_slotPend[fi] = s_imgFlips[idx];
+    s_imgFlips[idx] = 0;
 
     /* THE FENCE ABOVE IS THE CAPTURE'S PROOF TOO. It has just been waited on,
        so the submit that used this slot -- and any copy recorded into it -- has
@@ -3537,6 +3558,7 @@ static int vk_present(void)
     r = vkQueuePresentKHR(s_vk.queue, &pi);
     tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_LOOP);
     s_vk.frame++;
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) s_imgFlips[idx] = s_frameFlips;
     /* A pending capture is NOT touched on any exit from here: the buffer is
        owned by the GPU until this slot's fence is waited on again, and every
        path that cannot get there -- a rebuild, a teardown -- goes through
@@ -3637,8 +3659,9 @@ static int vk_resize(int w, int h)
     return 1;
 }
 
-int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter)
+int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter, unsigned flips)
 {
+    s_frameFlips = flips;
     LONG st;
     DWORD now = GetTickCount();
 
