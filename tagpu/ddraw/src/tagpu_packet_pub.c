@@ -602,40 +602,41 @@ static uint16_t players_sim_here(const char* ta)
     return m;
 }
 
-#define OFF_BLOCKSLOTS 0x37EE6  /* u16 MaxUnits: the slots of a block; the round robin's slot is GameTime % this (0x48BA9F) */
-#define PL_STREAMTIME 0x18      /* u32: the GameTime of the player's last 0x2C, stored by its sender (0x48B769) and
-                                   by its receiver (0x48B963) */
-#define PL_BLOCKFIRST 0x6F      /* u16: the first slot of the player's unit block (0x4858ED) */
-_Static_assert(TAGPU_PK_PLAYERS == PLAYER_COUNT, "the packet's per-player rows are the engine's records");
-static void players_stream(const char* ta, TAGPU_PACKET* p)
-{
-    unsigned i;
-    p->block_slots = RDU16(ta, OFF_BLOCKSLOTS);
-    for (i = 0; i < PLAYER_COUNT; i++) {
-        const char* pl = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
-        p->block_first[i] = RDU16(pl, PL_BLOCKFIRST);
-        /* a puppet seat's +0x18 is the replay's own stamp of every step (tagpu_replay.c, pace), no
-           clock of its owner's: none is told */
-        p->stream_time[i] = tagpu_puppet_seat(i) ? 0 : RDU32(pl, PL_STREAMTIME);
-    }
-}
-
 /* THE BUILDS A REMOTE PLAYER'S PEER TELLS OF: a player not simulated here whose peer's contributions
    this one applies (tagpu_rec_mp_heard: an Impure peer, the channel running) has each unit under
    construction in the packet's unit table listed with its owner's own fraction. The table is in slot
-   order, so the list is. Past TAGPU_PK_MAX_TOLD the rest are told by the engine's copy, as every
-   build of a player with no such peer is. */
+   order, so the list is. A build past TAGPU_PK_MAX_TOLD, and every build of a remote player whose peer
+   tells of none, has no time. And every player's economy as its own peer keeps it, which is what says
+   whether a build is paid for. */
 #define PL_NATIVE 0x04          /* u32: the player's DirectPlay ID, the channel's name for its source */
+_Static_assert(TAGPU_PK_PLAYERS == PLAYER_COUNT, "the packet's per-player rows are the engine's records");
 static void players_told(const char* ta, TAGPU_PACKET* p)
 {
+    static const unsigned STORED[2] = { 0x98, 0x8C }, INCOME[2] = { 0x9C, 0x90 }, SPENDING[2] = { 0xA0, 0x94 };
     const TAGPU_PK_UNIT* uu = tagpu_pk_units(p);
-    unsigned native[PLAYER_COUNT], i;
+    unsigned native[PLAYER_COUNT], i, k;
     p->told_owners = 0;
     p->n_told = 0;
+    memset(p->econ, 0, sizeof p->econ);
     for (i = 0; i < PLAYER_COUNT; i++) {
-        native[i] = RDU32(ta + OFF_PLAYERS + i * PLAYER_STRIDE, PL_NATIVE);
+        const char* pl = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
+        TAGPU_REC_ECON e;
+        native[i] = RDU32(pl, PL_NATIVE);
         p->told_time[i] = (p->sim_here >> i & 1) || tagpu_puppet_seat(i) ? 0 : tagpu_rec_mp_heard(native[i]);
         if (p->told_time[i]) p->told_owners |= (uint16_t)(1u << i);
+        if (p->sim_here >> i & 1) {
+            for (k = 0; k < 2; k++) {
+                memcpy(&p->econ[i].stored[k], pl + STORED[k], 4);
+                memcpy(&p->econ[i].in[k], pl + INCOME[k], 4);
+                memcpy(&p->econ[i].out[k], pl + SPENDING[k], 4);
+            }
+        } else if (p->told_time[i] && tagpu_rec_mp_economy(native[i], &e)) {
+            for (k = 0; k < 2; k++) {
+                p->econ[i].stored[k] = e.stored[k];
+                p->econ[i].in[k] = e.in[k];
+                p->econ[i].out[k] = e.out[k];
+            }
+        }
     }
     for (i = 0; p->told_owners && i < p->n_units && p->n_told < TAGPU_PK_MAX_TOLD; i++) {
         const TAGPU_PK_UNIT* u = &uu[i];
@@ -3782,7 +3783,6 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     }
     p->allies       = player_allies(ta, p->local_player);
     p->sim_here     = players_sim_here(ta);
-    players_stream(ta, p);
     p->n_jobs = (uint16_t)tagpu_sweep_jobs(p->jobs, TAGPU_PK_MAX_JOBS);
     p->watched      = RDU8(ta, OFF_WATCHED);
     p->sea_level    = RDU8(ta, OFF_SEALEVEL);

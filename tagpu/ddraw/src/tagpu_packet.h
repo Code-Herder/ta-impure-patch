@@ -1179,13 +1179,20 @@ typedef struct TAGPU_PK_JOB {
 /* 8 B, at most TAGPU_PK_MAX_TOLD, in slot order: a remote player's unit under construction, and the
    fraction of its build remaining as its owner's peer last published it (the recorder's
    contribution channel, tagpu_rec_mp_built), where the unit record's `nano` is the engine's copy,
-   whole once a round of the owner's block. A value: the reader does arithmetic on it. */
+   whole only once a round of the owner's block. A value: the reader does arithmetic on it. */
 typedef struct TAGPU_PK_TOLD {
     uint16_t slot;
     uint16_t pad;
     float    nano;
 } TAGPU_PK_TOLD;
 #define TAGPU_PK_MAX_TOLD 256
+
+/* A player's economy at its last economy pass (player record +0x98/+0x8C stored, +0x9C/+0x90
+   income, +0xA0/+0x94 spending: every request of the second, refused ones included;
+   engine/weapons.md, *The ledger*), [0] metal, [1] energy, per second. */
+typedef struct TAGPU_PK_ECON {
+    float stored[2], in[2], out[2];
+} TAGPU_PK_ECON;
 
 /* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
    frame packet below and the command record after it — starts with these
@@ -1238,15 +1245,6 @@ typedef struct TAGPU_PACKET {
     uint16_t sim_here;          /* bit p: player p's units are exact here every
                                    tick: a local human's or AI's, and in a replay
                                    a seat that was one where it was recorded    */
-    /* THE COPY OF A REMOTE PLAYER'S UNIT IS WHOLE ONCE A ROUND OF ITS BLOCK: the
-       owner's stream carries the full state of slot `GameTime % block_slots`
-       (engine/network.md, *The round robin's carrier*), so the copy in slot s holds
-       its owner's state as of the last such GameTime below stream_time (0 for a
-       seat a recording drives, whose +0x18 is the replay's pacing stamp). The three
-       are DATA: the reader does arithmetic on them and indexes nothing. */
-    uint16_t block_slots;       /* MaxUnits: the slots of each player's block   */
-    uint16_t block_first[TAGPU_PK_PLAYERS];  /* player p's +0x6F: its block's
-                                   first slot, in the units' `id`               */
     uint16_t n_jobs;            /* jobs[0 .. n_jobs)                            */
     TAGPU_PK_JOB jobs[TAGPU_PK_MAX_JOBS];
     /* A REMOTE PLAYER WHOSE PEER PUBLISHES ITS UNITS HERE EVERY TICK has its builds in `told`, and
@@ -1255,10 +1253,10 @@ typedef struct TAGPU_PACKET {
     uint16_t n_told;            /* told[0 .. n_told)                            */
     uint32_t told_time[TAGPU_PK_PLAYERS];
     TAGPU_PK_TOLD told[TAGPU_PK_MAX_TOLD];
-    uint32_t stream_time[TAGPU_PK_PLAYERS];  /* player p's +0x18: the GameTime of
-                                   its last unit-stream message, the owner's own
-                                   clock: sent for a local player, taken in for
-                                   a remote one                                 */
+    /* EACH PLAYER'S ECONOMY AS ITS OWN PEER KEEPS IT, for the build times: a player whose
+       units are exact here (sim_here) from its record, one in told_owners from the
+       channel's image of its record; zeros for any other. [0] metal, [1] energy. Values. */
+    TAGPU_PK_ECON econ[TAGPU_PK_PLAYERS];
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;
