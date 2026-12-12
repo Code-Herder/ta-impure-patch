@@ -26,42 +26,76 @@ plant whose model has given way to its icon, and one held by a transport have no
 ## The time
 
 `unit+0x104` is the fraction of the build remaining, carried by the frame packet
-(`TAGPU_PK_UNIT.nano`). The rate is measured over the last 60 ticks, at least 12 of them, and the
-time is what is left over the rate. So helpers, a stall and the game's speed need no rule of their
-own. Progress that starts again is timed from its start. A second more than is shown is shown only
-once the estimate is well into it, so a wavering estimate does not flicker.
+(`TAGPU_PK_UNIT.nano`). While the build advances steadily the rate is measured over the last 60
+ticks, at least 12 of them, and the time is what is left over the rate, so a helper and the
+game's speed need no rule of their own. Progress that starts again is timed from the first
+sample that shows it. A second more than is shown is shown only once the estimate is well into
+it, so a wavering estimate does not flicker.
 
-**A remote ally's fraction is another machine's.** Its owner sends one unit's full state a tick,
-the slot `GameTime % MaxUnits` of its block ([network](../engine/network.html), *What the round
-robin means for a copy*), so the copy here changes once every MaxUnits ticks, 50 s at 1500 units,
-and is still between; the fraction is sent as a byte and taken back from it (`sent`). Each turn is one sample, dated on the owner's clock: the packet
-carries the slots of a block, each player's first slot and the GameTime of each player's last
-stream message (`block_slots`, `block_first`, `stream_time`), and the turn a copy holds is the
-last tick below that GameTime whose slot is the copy's (`refresh`). A copy that appears while
-the local peer watches gives one more sample, nothing built at the tick it appeared. A time is told
-once two samples stand 450 ticks and 4/255 of the build apart: a constructor is about 2 s into
-its order before a frame's first progress, which a shorter span counts as rate (MEASURED
-2026-12-11: 18 % too long a time from a span of 11 s). The time then counts down on the owner's
-clock between turns. Before that the build has no readout, and it reads "???" after a round with
-no change. A stream message that is lost reads as one round still and the next at twice the rate.
-MEASURED 2026-12-11, two allied peers on loopback, an ARMVP the host's ARMCK built in 164 s under
-a metal stall, both screens captured every 0.8 s: at 500 units the joiner's time was 2 s long at
-most from 45 s into the build to its end, and 8 to 14 s long on 126 to 148 s before that, while
-the sample at the copy's appearance was one of the two; at 1500 units, no readout before the
-first turn, then until the second 4 s long on 79 to 122 s when the first came 50 s after the copy
-appeared and 18 to 19 s long on 112 to 147 s when it came 21 s after, and within a second from
-the second turn to the end in both.
+**A build the economy cannot pay for advances in runs of whole seconds.** A builder asks its own
+ledger for each tick's cost, and the ask is refused while the ledger owes anything; debts are
+paid only at its owner's economy pass, once a second, the debts first and then what was granted,
+each the same fraction of what there is, and a ledger owes what its share left unpaid
+([weapons](../engine/weapons.html), *The ledger*). So a stalled player's consumers are paid a
+whole second together and then refused whole seconds until the income has paid the debt off: the
+build goes at its full rate or not at all, and no two seconds' rate tells its time. MEASURED
+2026-12-11, an ARMCK's ARMVP under a heavy stall: 30 ticks of progress, then 180 or 210 of none,
+start to start 210 ticks eleven times in thirteen and 240 twice; under a mild one, runs and rests
+of one and two seconds. Its time is counted in such cycles (`estimate`):
+
+- a run starts at the first sample that shows progress after 15 ticks without; from the run
+  starts of the last two minutes, the cycle is their mean distance and what one cycle builds their
+  mean progress, and the time is the rest of the newest run, then whole cycles from the newest
+  start, the last one paid only as far as it needs (`cycles_left`);
+- a cycle more than 45 ticks from the mean is another economy's (more income, another consumer, a
+  helper), and the measure starts again from it; a run that outlasts every one before it by two
+  seconds is no stall's, and the build is timed by that run alone; no run for twice the longest
+  cycle and two seconds, and it has stopped;
+- **before four cycles are measured, the owner's economy says the share**: per resource asked for
+  beyond its income, the stored amount over the shortfall is how long the full rate lasts, and the
+  income over the spending is the share of seconds paid once it has gone (`economy`). The spending
+  counts every ask, refused ones too (the same section), so it is
+  the demand whatever is paid. It is read only while the build moves in a run before it stalled: a
+  rest's pass pays a stalled player's metal makers nothing, so its income says less than the
+  economy makes. The packet carries each player's stored, income and spending (`econ`): a player
+  simulated here from its record (`+0x8C`..`+0xA0`), a remote ally from the channel's image of its
+  record.
+
+**A remote ally's build is timed from its owner's own record.** Its peer publishes its units
+over the recorder's contribution channel every tick they change ([recorder](recorder.html)), so
+the packet lists each of its builds with the owner's fraction (`told`, from
+`tagpu_rec_mp_built`) and the owner's tick of the newest packet applied from that peer
+(`told_time`, `tagpu_rec_mp_heard`), and the build is timed as one simulated here is, on that
+clock. The engine's own copy of a remote unit is whole only once a round of the owner's block
+([network](../engine/network.html), *What the round robin means for a copy*), so a remote build
+the channel does not tell of has no time.
 
 **What times a build is whether its copy is exact every tick** (the packet's `sim_here`): a
 local human's or AI's units, by the player record's controller byte `+0x73`, so an allied AI is
 timed as the player's own; and in a replay the seats that were local where the segment was
-recorded (`tagpu_puppet_local`), whose units the recording carries tick for tick. A seat that was
-remote there has the recorder's copies and no clock of its owner's — a puppet seat's `+0x18` is
-the replay's own stamp — so its builds have no readout in a replay. MEASURED 2026-12-11, the two
-peers' recordings of one game played back from each recorder's seat: the host's own plant read
-"ETA 02:28" falling in the host's file, and had no readout in the joiner's. The packet's `allies`
-mask is the local player's alliance row, the player record's `+0x108`
-([units](../engine/units.html)).
+recorded (`tagpu_puppet_local`), and in a multiplayer replay every seat, whose units the
+owner-authority materialiser applies from each owner's own images tick for tick
+(`tagpu_puppet_owner_timed`). The packet's `allies` mask is the local player's alliance row, the
+player record's `+0x108` ([units](../engine/units.html)).
+
+**How close it is.** MEASURED 2026-12-12, two allied peers on loopback at 1500 units and game speed
+2x, the host's ARMCK building, each peer's estimate logged before rounding every 6 ticks against the
+tick the build ended; the joiner's readout timed from the channel. "Off" is the estimate less the
+time truly left:
+
+| the build | first 10 s | 10 to 60 s | after | last minute |
+|---|---|---|---|---|
+| an ARMSOLAR, 44 s, paid in full | within 0.2 s on both | | | |
+| an ARMVP, 169 s, a mild stall (a fusion plant, two metal makers) | within 1 s | −5 to +1 s | within 1 s | within 2 s |
+| an ARMVP, 769 s, a heavy stall: one paid second in seven or eight | 3 to 6 s short | −6 to +15 s | −5 to +11 s | within 1 s |
+| two ARMVPs by two ARMCKs, the second ordered 60 s after the first | within 2.5 s (one reading of the joiner's 38 s long) | −5 to +2 s | within 1.2 s | within 2 s |
+
+97 to 100 % of the readings of every one of these were within the larger of 2 s and 3 % of the time
+left. **A change of economy or of builders shows once it has happened, not before.** Three metal makers
+and a fusion plant added 58 s into the mild stall slowed the build (the makers' energy): the time
+before was the economy's then, 35 s short of the end that came, and within 1 s from about 10 s after.
+A second ARMCK sent to help 60 s in: the one builder's time before, 48 s long, and within 3 s from
+about 10 s after it began to help, within 1 s from 20 s.
 
 A build is followed by its unit id and forgotten when it leaves the packet, when its id comes back
 as another type or owner or at a lower fraction built, when the level changes, and when the tick
@@ -133,7 +167,7 @@ and of a whole health bar (`#53DF4F`); "Decaying" entries 12 and 15, an emptying
 top bar's grey and the time's the health bar's green, value for value.
 
 **Threads.** The readouts are the render thread's alone, reading the frame packet alone; the
-jobs and the stream figures are values the game thread put in it. `tagpu_buildtime_frame` runs
+jobs, the told builds and the players' economies are values the game thread put in it. `tagpu_buildtime_frame` runs
 in the native pass; the HUD pass takes the items later in the same frame,
 and only for the frame counter they were made for. At most 1024 builds are followed and 128
 readouts drawn; past either, a build has none.
@@ -150,15 +184,12 @@ Off, no readout is drawn. Off under `tagpu_defaults.off`.
   an allied AI's, which are here, are not read. Nor has the reclaim of another player's unit. A
   replay shows none either: the seat it watches is a puppet, whose orders are not run.
 - **A replay's whole-battlefield view has no readout at all**: the readouts are the watched
-  player's and its allies', and that view watches none. Nor has a seat that was remote where the
-  replay was recorded.
+  player's and its allies', and that view watches none.
 - **An aircraft's readout stands on the aircraft**: it hovers over what it reclaims.
-- A remote ally's time was measured with two peers on loopback, at 500 and 1500 units; a lost
-  stream message, and a first turn less than 450 ticks after the copy appeared, were not run.
-- **A remote ally's first time is long by the constructor's opening over the span it is told
-  from** — 12 % from a span of 21 s, more from a shorter one — and drops to the true time at the
-  second turn; and a build shorter than a round may have no readout at all, the one turn it gets
-  being less than 450 ticks after it appeared. When the owner's constructor starts its progress
-  is not in what the copy carries.
+- A remote ally's time was measured with two peers on loopback; a peer far away, and one whose
+  channel delivery stalls, were not run. A build past the packet's 256 told builds has no time.
+- **A stall's first cycles are told by the owner's economy**, as its last passes before the stall
+  said: a consumer that starts or stops in them, or an income the stall itself cuts (a metal maker
+  refused its energy), is not in it until four cycles are measured.
 - The estimate says nothing of the units still queued in a plant.
 - The in-game wiki's stage shows no readout.

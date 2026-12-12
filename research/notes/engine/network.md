@@ -630,7 +630,10 @@ holds is dated by `+0x18`, not by the local clock: the last tick T below it with
 copy's slot, the slot being the unit's index `+0xA8` less the block's first (the player record's
 `+0x6F`). Below, not at: Impure's sender puts a tick's stream in up to four messages and the
 round robin rides the last, so the turn of the tick `+0x18` names may not have come yet.
-[Build time](../modules/build-time.html) times a remote ally's build from these turns.
+So a copy's fraction is no rate: [build time](../modules/build-time.html) times a remote ally's
+build from its owner's own record, which the contribution channel carries every tick it changes
+([recorder](../modules/recorder.html)), and gives a build the channel does not tell
+of no time.
 
 Locally none of these indices can be 0 (`0x4864B0` writes the live unit's own `+0xA8`, ≥ 1), so only a
 malformed or foreign message reaches them — the fix is stock-exact for every well-formed one and is

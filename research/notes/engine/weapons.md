@@ -327,7 +327,11 @@ times for the 17 sites: each Reclaim pair shares one call (`0x404CC4`, `0x4149A9
   each a `mov` out, a store of `ebx` (0) and a `mov` in [DISASSEMBLED 2026-11-17] --, and debt := granted ×
   (1 − the fraction of granted paid) + debt × (1 − the fraction of debts paid), in that order of
   `fmul`, `fsubr` and `faddp`. So a stalled owner's builders fail every request until a later pass
-  pays. Before the payment the base storage `+0xDC`/`+0xE0` joins the storages only while `+0x149`
+  pays, and a build under a stall advances at its full rate for whole seconds and not at all
+  between: MEASURED 2026-12-11, an ARMCK's ARMVP, `+0x104` read every tick, runs of 30 ticks of
+  progress starting at the pass, then 180 or 210 ticks of none (start to start 210 ticks eleven
+  times in thirteen, 240 twice), and runs and rests of one and two seconds under a milder stall
+  ([build time](../modules/build-time.html) counts its time in these cycles). Before the payment the base storage `+0xDC`/`+0xE0` joins the storages only while `+0x149`
   bit 0 is set (`0x401941`, `0x401988..0x4019AA`), and the player's rates are written
   (`0x4019C6..0x401A2D`): income `+0x90`/`+0x9C` the summed produced (`0x4019C6`, `0x401A05`), and
   expense `+0x94`/`+0xA0` the summed **requested**, refused requests included (`0x4019DD`,
