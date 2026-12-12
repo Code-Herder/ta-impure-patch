@@ -46,17 +46,25 @@ of one and two seconds. Its time is counted in such cycles (`estimate`):
 - a run starts at the first sample that shows progress after 15 ticks without; from the run
   starts of the last two minutes, the cycle is their mean distance and what one cycle builds their
   mean progress, and the time is the rest of the newest run, then whole cycles from the newest
-  start, the last one paid only as far as it needs (`cycles_left`);
-- a cycle more than 45 ticks from the mean is another economy's (more income, another consumer, a
-  helper), and the measure starts again from it; a run that outlasts every one before it by two
-  seconds is no stall's, and the build is timed by that run alone; no run for twice the longest
-  cycle and two seconds, and it has stopped;
-- **before four cycles are measured, the owner's economy says the share**: per resource asked for
+  start, the last one paid only as far as it needs (`cycles_left`). A run's rate is the highest
+  its window reached in it;
+- the build's first run, and the run a stall ended in, are steady progress that lasted as long as
+  what was stored, so the cycles are measured from the run after them;
+- the measure starts again from the newest cycles when they are another economy's (more income,
+  another consumer, a helper): when the last four cycles' rate differs from the whole span's by
+  more than a second over their span and a twentieth, or when a run goes more than 15 % faster or
+  slower than the one before it (a run goes at what its builders build, so a helper come or gone);
+- a run that outlasts every one before it by two seconds is no stall's, and the build is timed by
+  that run alone; a build resting for twice its longest cycle and two seconds has stopped;
+- **before four cycles are measured, another of the owner's builds that has them says the share**
+  (the paid part of its cycles, from the one with the most that has not stopped: one economy pays
+  all of an owner's builds in the same seconds), **and without one the owner's economy**: per resource asked for
   beyond its income, the stored amount over the shortfall is how long the full rate lasts, and the
   income over the spending is the share of seconds paid once it has gone (`economy`). The spending
   counts every ask, refused ones too (the same section), so it is
-  the demand whatever is paid. It is read only while the build moves in a run before it stalled: a
-  rest's pass pays a stalled player's metal makers nothing, so its income says less than the
+  the demand whatever is paid. It is summed over the passes the build sees while it moves in a run before it stalled, every
+  frame whether it is in view or not, from the second pass (the first is from before it asked for
+  anything): a rest's pass pays a stalled player's metal makers nothing, so its income says less than the
   economy makes. The packet carries each player's stored, income and spending (`econ`): a player
   simulated here from its record (`+0x8C`..`+0xA0`), a remote ally from the channel's image of its
   record.
@@ -74,8 +82,8 @@ the channel does not tell of has no time.
 local human's or AI's units, by the player record's controller byte `+0x73`, so an allied AI is
 timed as the player's own; and in a replay the seats that were local where the segment was
 recorded (`tagpu_puppet_local`), and in a multiplayer replay every seat, whose units the
-owner-authority materialiser applies from each owner's own images tick for tick
-(`tagpu_puppet_owner_timed`). The packet's `allies` mask is the local player's alliance row, the
+owner-authority materialiser applies from each owner's own images at the tick the recording peer
+applied them (`tagpu_puppet_owner_timed`). The packet's `allies` mask is the local player's alliance row, the
 player record's `+0x108` ([units](../engine/units.html)).
 
 **How close it is.** MEASURED 2026-12-12, two allied peers on loopback at 1500 units and game speed
@@ -86,16 +94,20 @@ time truly left:
 | the build | first 10 s | 10 to 60 s | after | last minute |
 |---|---|---|---|---|
 | an ARMSOLAR, 44 s, paid in full | within 0.2 s on both | | | |
-| an ARMVP, 169 s, a mild stall (a fusion plant, two metal makers) | within 1 s | −5 to +1 s | within 1 s | within 2 s |
-| an ARMVP, 769 s, a heavy stall: one paid second in seven or eight | 3 to 6 s short | −6 to +15 s | −5 to +11 s | within 1 s |
-| two ARMVPs by two ARMCKs, the second ordered 60 s after the first | within 2.5 s (one reading of the joiner's 38 s long) | −5 to +2 s | within 1.2 s | within 2 s |
+| an ARMVP, 171 s, a mild stall (a fusion plant, two metal makers) | within 1.5 s | −1.6 to +4.1 s | within 1.1 s | within 1.2 s |
+| an ARMVP, 768 s, a heavy stall: one paid second in seven or eight | 2.4 to 5.8 s short | −5.8 to +27 s | −5.8 to +9.5 s | within 0.7 s |
+| two ARMVPs by two ARMCKs, the second ordered 60 s after the first | within 2 s, but for the second build's first rest (below) | −2.1 to +3.1 s | within 1.2 s | within 1.2 s |
 
-97 to 100 % of the readings of every one of these were within the larger of 2 s and 3 % of the time
-left. **A change of economy or of builders shows once it has happened, not before.** Three metal makers
-and a fusion plant added 58 s into the mild stall slowed the build (the makers' energy): the time
-before was the economy's then, 35 s short of the end that came, and within 1 s from about 10 s after.
-A second ARMCK sent to help 60 s in: the one builder's time before, 48 s long, and within 3 s from
-about 10 s after it began to help, within 1 s from 20 s.
+99 to 100 % of the readings of every one of these were within the larger of 2 s and 3 % of the time
+left; the heavy stall's +27 s is the time its first four measured cycles give, 9 s after its
+fifth run started and +10 s from then. **A build started inside a stall can read up to a third long for its
+first rest**: its first run's rate is what its first window saw, part of a paid second, and the
+second build above read 57 s long on the host (19 s on the joiner) for 3 s, until its next run
+measured the full rate. **A change of economy or of builders shows once it has happened, not
+before.** Three metal makers and a fusion plant added 60 s into the mild stall slowed the build
+(the makers' energy): the time before was the economy's then, 35 s short of the end that came, and
+within 2 s from about 10 s after. A second ARMCK sent to help 60 s in: the one builder's time
+before, 48 s long, and within 1 s from about 10 s after it began to help.
 
 A build is followed by its unit id and forgotten when it leaves the packet, when its id comes back
 as another type or owner or at a lower fraction built, when the level changes, and when the tick
@@ -187,9 +199,15 @@ Off, no readout is drawn. Off under `tagpu_defaults.off`.
   player's and its allies', and that view watches none.
 - **An aircraft's readout stands on the aircraft**: it hovers over what it reclaims.
 - A remote ally's time was measured with two peers on loopback; a peer far away, and one whose
-  channel delivery stalls, were not run. A build past the packet's 256 told builds has no time.
-- **A stall's first cycles are told by the owner's economy**, as its last passes before the stall
-  said: a consumer that starts or stops in them, or an income the stall itself cuts (a metal maker
+  channel delivery stalls, were not run. An ally's build past the packet's 256 told builds has no
+  time.
+- **A multiplayer replay times a seat that was remote when it was recorded on the replay's clock**,
+  as the recording peer applied its images: a delivery gap of half a second or more in the recorded
+  game reads there as a rest, and the time follows it as a stall's.
+- **A stall's first cycles are told by the owner's economy** when no other build of its has
+  measured cycles, as its last passes before the stall said: a consumer that starts or stops in them, or an income the stall itself cuts (a metal maker
   refused its energy), is not in it until four cycles are measured.
+- **A build started inside a stall reads long for its first rest**, by up to a third: its run's
+  rate is a part of a paid second until its next run.
 - The estimate says nothing of the units still queued in a plant.
 - The in-game wiki's stage shows no readout.
