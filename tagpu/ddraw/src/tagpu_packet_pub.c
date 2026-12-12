@@ -638,10 +638,12 @@ static void players_told(const char* ta, TAGPU_PACKET* p)
             }
         }
     }
-    for (i = 0; p->told_owners && i < p->n_units && p->n_told < TAGPU_PK_MAX_TOLD; i++) {
+    /* only an ally's builds are shown, so only theirs take the list's places */
+    const unsigned shown = p->told_owners & p->allies;
+    for (i = 0; shown && i < p->n_units && p->n_told < TAGPU_PK_MAX_TOLD; i++) {
         const TAGPU_PK_UNIT* u = &uu[i];
         float left;
-        if (u->owner >= PLAYER_COUNT || !(p->told_owners >> u->owner & 1) || !(u->nano > 0.0f) ||
+        if (u->owner >= PLAYER_COUNT || !(shown >> u->owner & 1) || !(u->nano > 0.0f) ||
             !tagpu_rec_mp_built(native[u->owner], u->slot, &left)) continue;
         p->told[p->n_told].slot = u->slot;
         p->told[p->n_told].pad = 0;

@@ -363,7 +363,7 @@ static RecMpFile* s_mp_file;
 static void mp_record_begin(const Level* L, int tick, const RecMpConfig* config);
 static void mp_record_end(int channel_ended);
 static RecMpRoster s_mp_roster;
-static unsigned s_mp_heard[RECMP_ACTORS];   /* by roster actor: the source tick of the newest packet applied */
+static unsigned s_mp_heard[RECMP_ACTORS];   /* by roster actor: the newest source tick whose packets are all taken */
 static RecMpPlayers* s_mp_players;
 static RecMpSeatMaps* s_mp_seats;
 static RecMpUnits* s_mp_units;
@@ -1275,7 +1275,7 @@ unsigned tagpu_rec_mp_heard(unsigned native)
 
 int tagpu_rec_mp_built(unsigned native, unsigned slot, float* left)
 {
-    static RecMpUnitState st;       /* the game thread's alone: an image is too large for a stack frame a frame's walk repeats */
+    RecMpUnitState st;
     if (!s_mp_units || !s_mp_consuming || !tagpu_recmp_units_get(s_mp_units, s_mp_seats, slot, &st) ||
         st.origin != native) return 0;
     *left = 0.0f;
@@ -1325,9 +1325,12 @@ static int mp_apply(const Level* L, unsigned tick)
     int taken;
     while ((taken = tagpu_recmp_take_at(s_mp_channel, &packet, tick)) > 0) {
         RecMpPlayerState before, state;
-        for (i = 0; i < s_mp_roster.count && i < RECMP_ACTORS; i++)
-            if (s_mp_roster.actor[i].origin == packet.h.origin && packet.h.tick > s_mp_heard[i])
-                s_mp_heard[i] = packet.h.tick;
+        /* a source's stream is in order: a packet of tick T says every packet of T - 1 is taken, and
+           a seal, published after its tick's last packet, says that of its own */
+        const unsigned whole = packet.h.kind == RECMP_SEAL ? packet.h.tick : packet.h.tick - 1;
+        for (i = 0; packet.h.tick && i < s_mp_roster.count && i < RECMP_ACTORS; i++)
+            if (s_mp_roster.actor[i].origin == packet.h.origin && whole > s_mp_heard[i])
+                s_mp_heard[i] = whole;
         if (packet.h.kind == RECMP_SEAL) {
             if (!tagpu_recmp_orders_idle(s_mp_orders, packet.h.origin) ||
                 !tagpu_recmp_explored_idle(s_mp_explored,packet.h.origin) ||

@@ -80,7 +80,8 @@ typedef struct {
     int      clean;                 /* 0 once the cycles' measure started again: what it said is old */
     int      passes;
     float    in[2], out[2];         /* the sums                                                   */
-    float    seen_in[2], seen_out[2];   /* the pass last summed                                   */
+    float    seen_in[2], seen_out[2];   /* the pass last seen                                     */
+    int      looked;                /* a pass was seen: the first only marks where the build began  */
     float    stock;                 /* the tick what was stored runs out, on the build's clock    */
     int      shown;                 /* the seconds on screen, -1 none                             */
 } TRACK;
@@ -192,6 +193,7 @@ static void run_start(TRACK* t, unsigned tick, float left)
         t->run[0] = t->run[1];
         t->nrun = 1;
         t->opening = 0;
+        t->runlen = t->moved - t->run[0].t;
     }
     /* the last CYCLES_TOLD cycles at another rate than the whole are another economy's (an income, a
        consumer or a helper come or gone): beyond what whole seconds make of their rate (a second over
@@ -266,6 +268,16 @@ static void sample_here(TRACK* t, unsigned tick, float left)
     }
 }
 
+/* no run for two of its longest cycles and a window: the build has stopped (cycles measured only) */
+static int stopped(const TRACK* t, unsigned now)
+{
+    unsigned longest = 0;
+    int i;
+    for (i = 1; i < t->nrun; i++)
+        if (t->run[i].t - t->run[i - 1].t > longest) longest = t->run[i].t - t->run[i - 1].t;
+    return now > t->run[t->nrun - 1].t && now - t->run[t->nrun - 1].t > 2u * longest + WINDOW;
+}
+
 /* THE TICKS UNTIL `left` IS BUILT IN CYCLES that each build `per` at `rate` a tick and take `cycle`
    ticks, the next starting `next` ticks from now: the whole cycles it needs, and the paid part of
    the last */
@@ -290,15 +302,22 @@ static void economy(const float* in, const float* out, const float* stored, floa
     }
 }
 
-/* a pass the build's first run has seen: summed once, when the owner's figures change */
+/* a pass the build's first run has seen: summed once, when the owner's figures change. Every frame,
+   in view or not, while the build moves in a run before it stalled: the pass that stops it already
+   says less */
 static void heed(TRACK* t, const TAGPU_PK_ECON* e, unsigned now)
 {
     float in[2], out[2], share;
     int k;
-    if (t->passes && !memcmp(t->seen_in, e->in, sizeof t->seen_in) && !memcmp(t->seen_out, e->out, sizeof t->seen_out))
+    if (t->looked && !memcmp(t->seen_in, e->in, sizeof t->seen_in) && !memcmp(t->seen_out, e->out, sizeof t->seen_out))
         return;
     memcpy(t->seen_in, e->in, sizeof t->seen_in);
     memcpy(t->seen_out, e->out, sizeof t->seen_out);
+    /* the figures the build first sees are a pass's from before it asked for anything */
+    if (!t->looked) {
+        t->looked = 1;
+        return;
+    }
     for (k = 0; k < 2; k++) { t->in[k] += e->in[k]; t->out[k] += e->out[k]; }
     t->passes++;
     for (k = 0; k < 2; k++) { in[k] = t->in[k] / (float)t->passes; out[k] = t->out[k] / (float)t->passes; }
@@ -328,25 +347,18 @@ static float estimate(TRACK* t, const TAGPU_PK_ECON* e, unsigned now, int* decay
     const unsigned start = t->nrun ? t->run[t->nrun - 1].t : 0;
     const unsigned since = t->nrun && now > start ? now - start : 0;
     float rate, cycle, per, share, stock, ticks;
-    unsigned longest = 0;
-    int i;
     *decay = 0;
     if (fast < 0) {
         *decay = 1;
         return fmaxf((1 - left) / -fast - (float)past, 0) / TICKS;
     }
     if (!t->nrun || !(left > 0)) return -1;
-    /* in its one run, a build that has not stalled since the measure started reads the economy, while
-       it moves: the pass that stops it already says less */
-    if (t->nrun == 1 && !quiet && t->clean && e) heed(t, e, now);
     share = t->owner < TAGPU_PK_PLAYERS ? s_paid[t->owner] : 0;
     stock = 0;
     if (!(share > 0 && share < 1) && (share = said(t)) >= 0) stock = t->stock - (float)now;
     if (t->nrun >= 2 && (t->nrun > CYCLES_TOLD || !(share >= 0 && share < 1))) {
         /* CYCLES SEEN: their mean, start to start, and the newest's start the phase */
-        for (i = 1; i < t->nrun; i++)
-            if (t->run[i].t - t->run[i - 1].t > longest) longest = t->run[i].t - t->run[i - 1].t;
-        if (since > 2u * longest + WINDOW) return -1;       /* no run for two cycles: it has stopped */
+        if (!running && stopped(t, now)) return -1;
         cycle = (float)(start - t->run[0].t) / (float)(t->nrun - 1);
         per = (t->run[0].left - t->run[t->nrun - 1].left) / (float)(t->nrun - 1);
         rate = t->full > 0 ? t->full : per / TICKS;
@@ -558,7 +570,7 @@ static void jobs(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w, float k, float 
 
 /* each stalled player's share of paid seconds, from its build with the most cycles measured: the
    ticks a cycle's progress takes at the run's rate over the ticks the cycle takes */
-static void paid(void)
+static void paid(const TAGPU_PACKET* pk)
 {
     int most[TAGPU_PK_PLAYERS] = { 0 }, i;
     memset(s_paid, 0, sizeof s_paid);
@@ -566,7 +578,7 @@ static void paid(void)
         const TRACK* t = &s_track[i];
         float cycle, per;
         if (!t->used || t->owner >= TAGPU_PK_PLAYERS || t->nrun <= CYCLES_TOLD || t->nrun <= most[t->owner] ||
-            !(t->full > 1e-7f)) continue;
+            !(t->full > 1e-7f) || stopped(t, t->src == SRC_TOLD ? pk->told_time[t->owner] : pk->tick)) continue;
         cycle = (float)(t->run[t->nrun - 1].t - t->run[0].t) / (float)(t->nrun - 1);
         per = (t->run[0].left - t->run[t->nrun - 1].left) / (float)(t->nrun - 1);
         if (!(cycle > 0) || !(per > 0)) continue;
@@ -598,7 +610,7 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
     s_tick = pk->tick;
     s_allies = pk->allies;
     z = v->zoom * (float)w->vw / (float)w->gw / k;
-    paid();
+    paid(pk);
 
     uu = tagpu_pk_units(pk);
     for (ui = 0; ui < pk->n_units; ui++) {
@@ -620,6 +632,7 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
         if (!(t = track(u, o ? SRC_TOLD : SRC_HERE, left, pk->tick, v->frame_counter))) continue;
         sample_here(t, now, left);
         t->last = left;
+        if (t->nrun == 1 && !(now > t->moved) && t->clean && u->owner < TAGPU_PK_PLAYERS) heed(t, &pk->econ[u->owner], now);
         if (z <= 0.6f || s_nitem >= NITEM) continue;
         if (!unit_shown(u, ui) || job_on(pk, u->slot)) continue;
         on = plant_of(pk, uu, (int)ui);

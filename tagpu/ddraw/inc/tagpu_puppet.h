@@ -28,7 +28,7 @@
 /* 1 while this level plays a recording */
 int tagpu_puppet_on(void);
 /* 1 while this level plays a multiplayer segment, where every seat's units are their owner's own
-   state at every tick, a seat that was remote on the recording machine among them */
+   state as the recording peer applied it, a seat that was remote there among them */
 int tagpu_puppet_owner_timed(void);
 /* 1 when `player` is below 10 and a puppet seat of this level */
 int tagpu_puppet_seat(unsigned player);

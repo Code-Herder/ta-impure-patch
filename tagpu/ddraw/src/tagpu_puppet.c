@@ -33,8 +33,9 @@ SIM_VAR(s_pup, SIM_CONTENT);
 
 int tagpu_puppet_on(void) { return s_pup.on; }
 
-/* a multiplayer segment's units are each their owner's own, tick for tick: the recording carries every
-   owner's images and the replay applies them (tagpu_replay.c, the owner-authority materializer) */
+/* a multiplayer segment's units are each their owner's own, as the recording peer applied them: the
+   recording carries every owner's images at the tick that peer applied them (tagpu_replay.c, the
+   owner-authority materializer), so a seat remote there moves in its delivery's steps */
 int tagpu_puppet_owner_timed(void) { return s_pup.on && s_pup.mp_state; }
 
 int tagpu_puppet_seat(unsigned player)

@@ -289,8 +289,8 @@ typedef struct {
 } TAGPU_REC_ECON;
 int tagpu_rec_mp_economy(unsigned native, TAGPU_REC_ECON* out);
 
-/* THE OWNER'S CLOCK AS THE CHANNEL LAST TOLD IT: the source tick of the newest packet this peer
-   applied from the source with native ID `native`, under the conditions of tagpu_rec_mp_economy;
+/* THE OWNER'S CLOCK AS THE CHANNEL LAST TOLD IT: the newest source tick of which this peer has
+   taken every packet from the source with native ID `native`, under the conditions of tagpu_rec_mp_economy;
    0 otherwise, or before the first. A source seals at least once in 30 of its ticks and publishes
    whatever changed at each, so this follows the owner's GameTime by the channel's delivery. And
    THE BUILD OF ONE OF ITS UNITS AS IT LAST PUBLISHED IT: 1 with the fraction left of the unit in
