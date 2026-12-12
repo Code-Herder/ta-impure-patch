@@ -53,15 +53,17 @@ def say(text):
 
 
 def plans(mods, states):
-    out = {}
+    """({mod: {state: [sheet]}}, {mod: the unit type a game of it starts with})"""
+    out, first = {}, {}
     for mod in mods:
         units, wrecks, unplaced = roster.read(mod)
         out[mod] = {s: sheets.sheets(sheets.subjects(s, units, wrecks)) for s in states}
+        first[mod] = next((u for u in units if u.commander), units[0]).name
         n = sum(len(x) for ss in out[mod].values() for x in ss)
         say(f"{mod}: {len(units)} units, {len(wrecks)} wrecks, {n} subjects"
             + "".join(f"; {len(some)} left out, {why}: {', '.join(some)}" for why in sorted(set(unplaced.values()))
                       for some in [sorted(n for n, w in unplaced.items() if w == why)]))
-    return out
+    return out, first
 
 
 def played(mod, plan, out, left, right):
@@ -99,7 +101,7 @@ def finish(plan, out, take, left, right):
 def cmd_run(a):
     mods = a.mods or list(roster.MODS)
     states = a.states.split(",")
-    plan = plans(mods, states)
+    plan, first = plans(mods, states)
     left, right = ("gdi", "gdi2") if a.floor else ("gdi", "impure")
     lanes = [(m, r, p) for m in mods for p in range(a.parts) for r in (left, right)]
     runlock.hold(TREE, f"rendercheck {' '.join(mods)}", min(a.jobs, len(lanes)), suite="render")
@@ -109,7 +111,7 @@ def cmd_run(a):
         (a.out / mod / "plan.json").write_text(json.dumps(plan[mod]))
     failed = []
     with concurrent.futures.ThreadPoolExecutor(min(a.jobs, len(lanes), runlock.games() or a.jobs)) as pool:
-        todo = {pool.submit(lane.play, m, r, dll, plan[m], a.out, say, p, a.parts): (m, r, p) for m, r, p in lanes}
+        todo = {pool.submit(lane.play, m, r, dll, plan[m], first[m], a.out, say, p, a.parts): (m, r, p) for m, r, p in lanes}
         for f in concurrent.futures.as_completed(todo):
             e = f.exception()
             if e is not None:

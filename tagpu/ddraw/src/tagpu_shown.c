@@ -7,7 +7,7 @@ static volatile LONG s_shown;
 
 void tagpu_shown_note(unsigned flips)
 {
-    if ((LONG)flips > s_shown)
+    if (flips > (unsigned)s_shown)
         InterlockedExchange(&s_shown, (LONG)flips);
 }
 

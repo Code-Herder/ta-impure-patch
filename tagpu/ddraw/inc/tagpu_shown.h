@@ -9,19 +9,25 @@
    picture taken once `@shown` passes a flip F read at a peek is a picture of a frame drawn after
    that peek.
 
-   ONE WRITER, THE RENDER THREAD; it only rises. Each renderer notes a flip only when its picture
-   is on the window:
-   - Vulkan (tagpu_vk.c): when vkAcquireNextImageKHR hands an image back, the presentation engine
-     is done with what was last presented from it, which it has shown or replaced with a later
-     present, so the window holds that frame's flip or a newer one. The flip is the frame
-     packet's `gui_flips`.
+   ONE WRITER, THE RENDER THREAD; it only rises. Each renderer notes a flip only once its picture
+   has left the renderer for the display:
+   - Vulkan (tagpu_vk.c): once the image it was presented from has been acquired again AND the
+     fence of the submit that waited on that acquire's semaphore has been waited on. The acquire
+     returning proves nothing; its semaphore signalling is what says the presentation engine has
+     released the image. Released means shown or replaced by a later present only because the
+     present mode is FIFO or IMMEDIATE (vk_swapchain): MAILBOX would release a present it skipped.
+     The flip is the frame packet's `gui_flips`.
    - GDI (render_gdi.c): the copy of the primary surface, after GdiFlush has handed the window's
      surface to the display [INFERRED from Wine 9.0's win32u, where NtGdiFlush flushes the
      window surfaces]. The primary then holds flip `tagpu_gui_flips() - 1` or a newer one,
      read before the copy: the game thread counts a flip in before_flip, after the flip before it
      has swapped.
-   What neither can see is the display's own work after it took the picture: the X server
-   composing the window. */
+   THE LAST HOP IS NOT ORDERED. Both prove the pixels have been sent to the X server (Wine's
+   XPutImage and XFlush; the Vulkan WSI's copy out of the released image), not that the server has
+   carried the request out before another client's XGetImage, which comes over its own connection
+   and nothing in the protocol orders against them. It holds in practice because the server's
+   single dispatch loop serves a client whose request is already queued before a new client's
+   connection, and the peek's round trip adds at least 16 ms; that is an argument from timing. */
 
 /* Render thread: the window now shows flip `flips` or a later one. */
 void tagpu_shown_note(unsigned flips);

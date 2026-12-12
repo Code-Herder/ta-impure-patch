@@ -159,8 +159,8 @@ DWORD WINAPI gdi_render_main(void)
 
         LeaveCriticalSection(&g_ddraw.cs);
 
-        /* tagpu: Wine hands a window's surface to the X server at a GdiFlush, and otherwise at most
-           every 50 ms; the note waits for it [INFERRED from Wine 9.0's win32u: NtGdiFlush calls
+        /* tagpu: the note waits until Wine has handed the window's surface to the X server, which a
+           GdiFlush does [INFERRED from Wine 9.0's win32u: NtGdiFlush calls
            flush_window_surfaces(TRUE)] */
         if (copied && flips > 1)
         {

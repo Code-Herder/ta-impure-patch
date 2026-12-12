@@ -66,8 +66,9 @@ class Game(Check):
         """The camera's corner at (x, y), by a scenario that does nothing else (the camera's hold,
         tagpu_eye.txt, is read by Impure's renderer alone), and on the window: the camera and the
         engine's flip count are read at one flip F, every frame drawn after it is drawn from that
-        camera, and the renderer counts a flip as shown only once the window holds it
-        (tagpu_shown.h), so a picture taken once F + 1 is shown is of this camera."""
+        camera, and the renderer counts a flip as shown only once its picture has been handed to the
+        X server (tagpu_shown.h), so a picture taken once F + 1 is shown is of this camera. The
+        server's own processing of that hand-over is the one step ordered by timing (tagpu_shown.h)."""
         for _ in range(2):
             self.apply(sheets.look(x + self.aim[0], y + self.aim[1]), path)
             *at, flip = (int(v.split()[0]) for v in
@@ -138,9 +139,9 @@ def share(plan, part, parts):
     return [t for i, t in enumerate(todo) if i in mine]
 
 
-def play(mod, renderer, dll, plan, out, say, part=0, parts=1):
-    """Plays game `part` of `parts` of `plan` ({state: [sheet]}): its share's pictures, and sheets-<part>.json,
-    under out/<mod>/<renderer>."""
+def play(mod, renderer, dll, plan, first, out, say, part=0, parts=1):
+    """Plays game `part` of `parts` of `plan` ({state: [sheet]}), started with one unit of type `first`: its
+    share's pictures, and sheets-<part>.json, under out/<mod>/<renderer>."""
     where = out / mod / renderer
     where.mkdir(parents=True, exist_ok=True)
     mine = share(plan, part, parts)
@@ -149,9 +150,8 @@ def play(mod, renderer, dll, plan, out, say, part=0, parts=1):
     name = lease = None
     try:
         name, gamedir, lease = prepare(mod, renderer, dll, xv.tacompat_display, part)
-        first = next(p.subject.thing for ss in plan.values() for s in ss for p in s if p.subject.unit is not None)
         base = {"format": "ta-scenario/1", "seed": 1, "setup": sheets.SETUP,
-                "units": [{"type": first.name, "owner": 0, "pos": list(ground.STARTS[0])}]}
+                "units": [{"type": first, "owner": 0, "pos": list(ground.STARTS[0])}]}
         (where / f"base-{part}.json").write_text(json.dumps(base))
         t0 = time.monotonic()
         tacli("scenario", "load", name, where / f"base-{part}.json", "--defaults", "--keep-dll", timeout=900)
@@ -175,7 +175,9 @@ def play(mod, renderer, dll, plan, out, say, part=0, parts=1):
     finally:
         if name:
             subprocess.run(["python3", str(tacompat.TACLI), "stop", name], capture_output=True, timeout=300)
-            shutil.copytree(gamedir / "log", where / f"log-{part}", dirs_exist_ok=True)
+            # a game that never started has no log, and the error that stopped it is the one to report
+            if (gamedir / "log").is_dir():
+                shutil.copytree(gamedir / "log", where / f"log-{part}", dirs_exist_ok=True)
             if (gamedir / "ErrorLog.txt").exists():
                 shutil.copy(gamedir / "ErrorLog.txt", where / f"ErrorLog-{part}.txt")
             tacli("rm", name, "--force")

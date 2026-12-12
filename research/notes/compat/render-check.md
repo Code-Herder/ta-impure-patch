@@ -16,13 +16,15 @@ picture is a camera move, one peek, a wait and the window's capture, all in the 
 process (tacli as a module, `lane.api`): in a test launch the DLL answers a peek and a scenario at
 the next visit of its trigger family, 16 ms, instead of one visit in 15 and in 5.
 
-**The picture is of the camera it was taken for, by construction.** The peek reads the camera and
-the engine's flip count (`@flips`) at one flip F; the harness then waits until the renderer reports
-a later flip on the window (`@shown`, `inc/tagpu_shown.h`). The window is not the game thread's
-state: Vulkan presents a few frames behind the engine, through a swapchain of several images, so a
-capture taken once the camera reads right can still show the previous screen. Vulkan counts a flip
-as shown once the image it was presented from has been acquired again and that acquire's
-submission has completed; GDI once its copy of the primary has been flushed to the display.
+**The picture is of the camera it was taken for.** The peek reads the camera and the engine's flip
+count (`@flips`) at one flip F; the harness then waits until the renderer reports a later flip handed
+to the display (`@shown`, `inc/tagpu_shown.h`). The window is not the game thread's state: Vulkan
+presents a few frames behind the engine, through a swapchain of several images, so a capture taken
+once the camera reads right can still show the previous screen. Vulkan counts a flip as shown once
+the image it was presented from has been released by the presentation engine, which the fence of the
+next acquire's submission proves; GDI once its copy of the primary has been flushed to the X server.
+That much is ordered by construction. The X server's own processing of that hand-over, before
+`import`'s read over another connection, is ordered by timing alone (the header says why it holds).
 
 ## What is compared
 
