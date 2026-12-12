@@ -80,9 +80,10 @@ def prepare(mod, renderer, dll, display):
     (gamedir / "tagpu_classicpp.off").write_text("")
     if renderer.startswith("gdi"):
         (gamedir / "tagpu_gdi.on").write_text("")
-    # Impure's own rings round what is selected, which the engine has not
+    # Impure's own rings round what is selected and its build time over a unit under construction, which the
+    # engine has not
     with (gamedir / "impure.cfg").open("a") as f:
-        f.write("\nranges=off\nrangesensor=off\nsensorview=off\n")
+        f.write("\nranges=off\nrangesensor=off\nsensorview=off\nbuildtime=off\n")
     tacli("registry", inst["name"], "damagebars=1")
     return inst["name"], gamedir, lease
 
