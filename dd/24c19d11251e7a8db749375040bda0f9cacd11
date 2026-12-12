@@ -1,0 +1,1 @@
+landing-review: model=claude-opus-5-5 effort=high range=13f9ccf45..dd24c19d1 findings=6 (M1 L1-L5) acted=6 rejected=0; fixes in b23a4039d
