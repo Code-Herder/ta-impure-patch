@@ -49,6 +49,7 @@ static const PACE LOCAL = { 60, SPAN_MIN, 3, 0, 0 };
 
 typedef struct {
     int      used, owner;
+    int      src;                   /* what tells it: SRC_* ; another is another clock and fraction */
     unsigned id, type, seen;        /* seen: the frame it was last in a packet                    */
     unsigned first;                 /* the tick it was first seen                                 */
     float    last;                  /* the fraction left in the last packet                       */
@@ -79,7 +80,20 @@ static void forget(void)
     s_ntrack = 0;
 }
 
-static TRACK* track(const TAGPU_PK_UNIT* u, unsigned tick, unsigned frame)
+enum { SRC_HERE, SRC_TOLD, SRC_FAR };
+
+/* the build's entry in the packet's told list, which is in slot order as the unit table is */
+static const TAGPU_PK_TOLD* told_of(const TAGPU_PACKET* pk, unsigned slot)
+{
+    unsigned lo = 0, hi = pk->n_told < TAGPU_PK_MAX_TOLD ? pk->n_told : TAGPU_PK_MAX_TOLD;
+    while (lo < hi) {
+        const unsigned mid = lo + (hi - lo) / 2u;
+        if (pk->told[mid].slot < slot) lo = mid + 1u; else hi = mid;
+    }
+    return lo < pk->n_told && lo < TAGPU_PK_MAX_TOLD && pk->told[lo].slot == slot ? &pk->told[lo] : NULL;
+}
+
+static TRACK* track(const TAGPU_PK_UNIT* u, int src, float left, unsigned tick, unsigned frame)
 {
     TRACK* t = s_of[u->id] ? &s_track[s_of[u->id] - 1] : NULL;
     int i;
@@ -92,12 +106,12 @@ static TRACK* track(const TAGPU_PK_UNIT* u, unsigned tick, unsigned frame)
         t->used = 0;
     }
     /* a unit id comes back to another build: of another type, or one back at its start */
-    if (!t->used || t->type != u->type_row || t->owner != u->owner || u->nano > t->last + 0.25f) {
+    if (!t->used || t->type != u->type_row || t->owner != u->owner || t->src != src || left > t->last + 0.25f) {
         memset(t, 0, sizeof *t);
         t->used = 1;
-        t->id = u->id; t->type = u->type_row; t->owner = u->owner;
-        t->first = t->lastTick = tick;
-        t->last = u->nano;
+        t->id = u->id; t->type = u->type_row; t->owner = u->owner; t->src = src;
+        t->first = tick;
+        t->last = left;
         t->shown = -1;
     }
     t->seen = frame;
@@ -412,20 +426,25 @@ void tagpu_buildtime_frame(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w)
         const int mine = u->owner == pk->local_player;
         /* the watched player may be a remote one: what times a build is whether its copy is exact */
         const int local = u->owner < TAGPU_PK_PLAYERS && (pk->sim_here >> u->owner & 1);
+        /* a remote ally whose peer publishes its units: its owner's own fraction, on its owner's clock */
+        const TAGPU_PK_TOLD* o = !local && u->owner < TAGPU_PK_PLAYERS && (pk->told_owners >> u->owner & 1)
+                                     ? told_of(pk, u->slot) : NULL;
+        const int src = local ? SRC_HERE : o ? SRC_TOLD : SRC_FAR;
+        const float left = o ? o->nano : u->nano;
         PACE theirs;
         const PACE* p = &LOCAL;
-        unsigned now = pk->tick;
+        unsigned now = o ? pk->told_time[u->owner] : pk->tick;
         int told = 1;
         TRACK* t;
         float x, top;
-        if (!(u->nano > 0.0f && u->nano <= 1.0f)) continue;
+        if (!(u->nano > 0.0f && u->nano <= 1.0f) || !(left > 0.0f && left <= 1.0f)) continue;
         if (!mine && !(u->owner < TAGPU_PK_PLAYERS && (pk->allies >> u->owner & 1))) continue;
-        if (!(t = track(u, pk->tick, v->frame_counter))) { whole = 0; continue; }
-        if (local) sample_here(t, pk->tick, u->nano);
-        else       told = sample_far(t, &theirs, pk, u, &now), p = &theirs;
-        t->last = u->nano;
-        /* a remote ally's says nothing until it has a span to tell a time from */
-        if (!local && !told) continue;
+        if (!(t = track(u, src, left, pk->tick, v->frame_counter))) { whole = 0; continue; }
+        if (src != SRC_FAR) sample_here(t, now, left);
+        else                told = sample_far(t, &theirs, pk, u, &now), p = &theirs;
+        t->last = left;
+        /* a remote ally's copy says nothing until it has a span to tell a time from */
+        if (!told) continue;
         if (z <= 0.6f || s_nitem >= NITEM) continue;
         if (!unit_shown(u, ui) || job_on(pk, u->slot)) continue;
         on = plant_of(pk, uu, (int)ui);

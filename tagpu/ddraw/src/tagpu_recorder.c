@@ -363,6 +363,7 @@ static RecMpFile* s_mp_file;
 static void mp_record_begin(const Level* L, int tick, const RecMpConfig* config);
 static void mp_record_end(int channel_ended);
 static RecMpRoster s_mp_roster;
+static unsigned s_mp_heard[RECMP_ACTORS];   /* by roster actor: the source tick of the newest packet applied */
 static RecMpPlayers* s_mp_players;
 static RecMpSeatMaps* s_mp_seats;
 static RecMpUnits* s_mp_units;
@@ -1263,6 +1264,25 @@ int tagpu_rec_mp_economy(unsigned native, TAGPU_REC_ECON* out)
     return 1;
 }
 
+unsigned tagpu_rec_mp_heard(unsigned native)
+{
+    unsigned i;
+    if (!s_mp_units || !s_mp_consuming || !tagpu_recmp_source_live(s_mp_channel, native)) return 0;
+    for (i = 0; i < s_mp_roster.count && i < RECMP_ACTORS; i++)
+        if (s_mp_roster.actor[i].origin == native) return s_mp_heard[i];
+    return 0;
+}
+
+int tagpu_rec_mp_built(unsigned native, unsigned slot, float* left)
+{
+    static RecMpUnitState st;       /* the game thread's alone: an image is too large for a stack frame a frame's walk repeats */
+    if (!s_mp_units || !s_mp_consuming || !tagpu_recmp_units_get(s_mp_units, s_mp_seats, slot, &st) ||
+        st.origin != native) return 0;
+    *left = 0.0f;
+    if (st.live) memcpy(left, (const unsigned char*)st.image + 0x104, sizeof *left);
+    return 1;
+}
+
 /* A RECMP_MARK body to the drawing board, as its seat's: a seat the roster gives this packet's
    origin. A body that is not one is dropped and counted, never refused: the board is display
    state, and refusing would end every other kind's consumption with it. */
@@ -1305,6 +1325,9 @@ static int mp_apply(const Level* L, unsigned tick)
     int taken;
     while ((taken = tagpu_recmp_take_at(s_mp_channel, &packet, tick)) > 0) {
         RecMpPlayerState before, state;
+        for (i = 0; i < s_mp_roster.count && i < RECMP_ACTORS; i++)
+            if (s_mp_roster.actor[i].origin == packet.h.origin && packet.h.tick > s_mp_heard[i])
+                s_mp_heard[i] = packet.h.tick;
         if (packet.h.kind == RECMP_SEAL) {
             if (!tagpu_recmp_orders_idle(s_mp_orders, packet.h.origin) ||
                 !tagpu_recmp_explored_idle(s_mp_explored,packet.h.origin) ||
@@ -1503,6 +1526,7 @@ static void mp_capture(const Level* L, unsigned tick)
         s_mp_players = tagpu_recmp_players_begin(&roster);
         s_mp_seats = tagpu_recmp_seats_begin(&roster);
         s_mp_units = tagpu_recmp_units_begin(&roster);
+        memset(s_mp_heard, 0, sizeof s_mp_heard);
         s_mp_named = tagpu_recmp_named_begin(&roster);
         s_mp_roots = tagpu_recmp_roots_begin(&roster);
         s_mp_roots_queue = tagpu_recmp_roots_queue_begin();

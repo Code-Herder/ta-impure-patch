@@ -1176,6 +1176,17 @@ typedef struct TAGPU_PK_JOB {
 } TAGPU_PK_JOB;
 #define TAGPU_PK_MAX_JOBS 32
 
+/* 8 B, at most TAGPU_PK_MAX_TOLD, in slot order: a remote player's unit under construction, and the
+   fraction of its build remaining as its owner's peer last published it (the recorder's
+   contribution channel, tagpu_rec_mp_built), where the unit record's `nano` is the engine's copy,
+   whole once a round of the owner's block. A value: the reader does arithmetic on it. */
+typedef struct TAGPU_PK_TOLD {
+    uint16_t slot;
+    uint16_t pad;
+    float    nano;
+} TAGPU_PK_TOLD;
+#define TAGPU_PK_MAX_TOLD 256
+
 /* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
    frame packet below and the command record after it — starts with these
    three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
@@ -1238,6 +1249,12 @@ typedef struct TAGPU_PACKET {
                                    first slot, in the units' `id`               */
     uint16_t n_jobs;            /* jobs[0 .. n_jobs)                            */
     TAGPU_PK_JOB jobs[TAGPU_PK_MAX_JOBS];
+    /* A REMOTE PLAYER WHOSE PEER PUBLISHES ITS UNITS HERE EVERY TICK has its builds in `told`, and
+       its own tick of the newest it published in told_time: the clock those fractions are of. */
+    uint16_t told_owners;       /* bit p: player p's builds are in `told`       */
+    uint16_t n_told;            /* told[0 .. n_told)                            */
+    uint32_t told_time[TAGPU_PK_PLAYERS];
+    TAGPU_PK_TOLD told[TAGPU_PK_MAX_TOLD];
     uint32_t stream_time[TAGPU_PK_PLAYERS];  /* player p's +0x18: the GameTime of
                                    its last unit-stream message, the owner's own
                                    clock: sent for a local player, taken in for
