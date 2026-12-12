@@ -3899,11 +3899,14 @@ static int vis_row_of(void* gi)
                0.5 + Gamma/24 through SetGamma 0x4BA590 [DISASSEMBLED 0x45BD86]
      +0x37F06  the option WORD. Bits 2..4 (Shadow, TShadow, FShadow) follow the
                Shadows row -- one stock click set all three (0x45E1CB). Bits 1
-               (Anti-alias) and 5 (Shading) are PINNED ON: their only readers
-               are the engine's own unit bake (0x459830, 0x459C70, 0x4586A0),
-               which no Vulkan pass presents -- MEASURED 2026-09-23, 0 world
-               pixels changed toggling either, Classic and Classic++ -- and on
-               the GDI lane, which presents that bake, on is the stock default.
+               (Anti-alias) is PINNED ON: its only reader is the engine's own
+               unit bake (0x459830), which no Vulkan pass presents, and on the
+               GDI lane, which presents that bake, on is the stock default.
+               Bit 5 (Shading) follows the store's `shading`, on by default and
+               with no row: it sends a structure through the lit rasteriser
+               0x459C70 (0x45873C, 0x45874A), and the unit pass follows the
+               same bit (tagpu_native.c `lit`), so off draws every unit
+               unshaded in both lanes.
      +0x37F1B / +0x37F1F  the in-game screen size, dwords at odd offsets;
                written on the front end, as every stock writer does, and by size_switch.
    The registry is only a mirror: the engine loads it (0x42F9A0) and writes it
@@ -3990,13 +3993,14 @@ static int eng_shadows_on(void)
     return tagpu_settings_get(TS_SHADOWS, &v) ? v != 0 : 1;
 }
 
-/* Set `pin` in the option word, and the three shadow bits together as the
-   stock BSHADOWS click does (0x45E1CB). The engine re-bakes after a stock
-   toggle in game (0x45E26B); a unit baked under the old bits would otherwise
-   keep them. */
-static void eng_write_word(char* m, unsigned short pin, int shadows)
+/* Set `pin` and clear `unpin` in the option word, and the three shadow bits
+   together as the stock BSHADOWS click does (0x45E1CB). The engine re-bakes
+   after a stock toggle in game (0x45E26B); a unit baked under the old bits
+   would otherwise keep them. */
+static void eng_write_word(char* m, unsigned short pin, unsigned short unpin, int shadows)
 {
-    unsigned short was = *(unsigned short*)(m + OFF_OPTWORD), now = was | pin;
+    unsigned short was = *(unsigned short*)(m + OFF_OPTWORD),
+                   now = (unsigned short)((was | pin) & ~unpin);
     now = shadows ? (unsigned short)(now | OPT_SHADOWS) : (unsigned short)(now & ~OPT_SHADOWS);
     *(unsigned short*)(m + OFF_OPTWORD) = now;
     if (now != was && eng_in_game(m)) {
@@ -4017,7 +4021,7 @@ static int eng_shadows_bit(void)
 static void eng_set_shadows(int on)
 {
     char* m = eng_main();
-    if (m) eng_write_word(m, 0, on);
+    if (m) eng_write_word(m, 0, 0, on);
 }
 
 static void eng_push(int what)
@@ -4030,8 +4034,11 @@ static void eng_push(int what)
         wr32(m + OFF_GAMMA, v);
         ((setgamma_fn)VA_SETGAMMA)(0.5f + (float)v / 24.0f);
     }
-    if (what & ENG_BITS)
-        eng_write_word(m, (unsigned short)(OPT_AA | OPT_SHADING), eng_shadows_on());
+    if (what & ENG_BITS) {
+        const int shading = tagpu_settings_get(TS_SHADING, &v) ? v != 0 : 1;
+        eng_write_word(m, (unsigned short)(OPT_AA | (shading ? OPT_SHADING : 0)),
+                       (unsigned short)(shading ? 0 : OPT_SHADING), eng_shadows_on());
+    }
     if ((what & ENG_RES) && !eng_in_game(m) && tagpu_settings_get(TS_RESOLUTION, &v)) {
         int w, h;
         if (eng_resolve(v, &w, &h)) {

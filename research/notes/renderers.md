@@ -1335,6 +1335,7 @@ exception: nothing but the menu ever wrote it and it was never released, so it i
 | `icondist` | 100 | 50, 75, 100, 150 or 200: the distance the icons take over at, percent of BAR's 3000 elmos; 200 = icons only from twice as far |
 | `iconfade` | 33 | 0, 33 or 67: the fade band, percent; 0 = BAR's hard switch, 67 = Recoil's own. 33 keeps 1× the stock frame on every frame up to about 2600 px tall. The three icon keys have no row ([settings](modules/settings.html) §2.12), are read live by both threads, and under `tagpu_defaults.off` take these defaults |
 | `formation` | `on` | `on` or `off` (`1`/`0` also read): formation move — a drag with the order button lays the selection out along the drawn line ([formation](modules/formation.html)). The in-game panel's *Formation move* row; read at each press, so a change applies from the next one. Its levers `tagpu_formation.on`/`.off` win over the key; under `tagpu_defaults.off` the store is ignored and the move is off |
+| `shading` | `on` | `on` or `off` (`1`/`0` also read): the engine's Shading option, option word bit 5 — a structure's faces on the lit rasteriser's rows, in the GDI lane and in ours alike. No row; the render check turns it off, so the two lanes are compared unshaded. Read at the store's push, as the other engine bits are |
 | `buildtime` | `on` | `on` or `off` (`1`/`0` also read): the time left over everything being built, above its health bar ([build time](modules/build-time.html)). The in-game panel's *Build time left* row; read every frame; under `tagpu_defaults.off` it is off |
 | `smartselect` | `on` | `on` or `off` (`1`/`0` also read): smart box select — a left box takes the army in it before its builders and its buildings, with BAR's keys held at the release ([smart select](modules/smart-select.html)). The in-game panel's *Smart select* row; read at each release. Its levers `tagpu_smartsel.on`/`.off` win over the key; under `tagpu_defaults.off` the store is ignored and the box is stock's |
 | `ranges`, `rangeshift`, `rangecursor`, `sensorview`, `rangesensor` | `on`, `off`, `on`, `on`, `on` | `on` or `off` (`1`/`0` also read): the weapon range rings, the attack rings only under Shift, the rings of the unit under the cursor, the own and allied sensor coverage always, the sensor preview while a building is placed ([range rings](modules/range-rings.html)). The in-game panel's *Range rings*, *Attack rings*, *Cursor range*, *Sensor ranges* and *Sensor preview* rows; read every frame by the game thread. `ranges=off` brings the engine's `ShowRanges` circles back; the two sensor keys are independent of it |
@@ -1430,11 +1431,11 @@ What each value does:
   2–4 together, as the stock `BSHADOWS` click did, and re-bakes (`0x437C80`) when it changes the
   word in game. Our hard shadows were already gated on those bits (`tagpu_native.c`, and bit 4 in
   `tagpu_feat.c`), so there were two switches for one thing.
-- **Shading (bit 5) and Anti-aliasing (bit 1) left the screen, pinned on.** Their only readers
-  are the engine's own unit bake, and the A/B — both toggles, both looks, a paused game —
-  changed **0 world pixels** with the bits verified to flip (`0x3E` → `0x1E` → `0x1C`). Pinned to
-  on, the stock default, because the GDI lane presents that bake: its behaviour there is the
-  stock game's by construction. GDI was not A/B'd.
+- **Shading (bit 5) and Anti-aliasing (bit 1) left the screen.** Anti-aliasing is pinned on:
+  its only reader is the engine's own unit bake, which the GDI lane presents, and on is the stock
+  default there. Shading follows the store's `shading` (on, no row): it sends a structure
+  through the engine's lit rasteriser, and the unit pass reads the same bit, so `shading=off`
+  draws every unit unshaded in both lanes. The render check sets it off (`tools/rendercheck`).
 - **`gamma=`** is bounded to 0..20 and applied through `SetGamma 0x4BA590`. `+gamma N` is
   session-only: stock saves it to the registry (`0x4172CE`), and so does this build, but the store
   never records it and the next launch pushes the store over it. A CANCEL after it puts the

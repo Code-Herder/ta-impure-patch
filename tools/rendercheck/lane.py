@@ -81,9 +81,11 @@ def prepare(mod, renderer, dll, display):
     if renderer.startswith("gdi"):
         (gamedir / "tagpu_gdi.on").write_text("")
     # Impure's own rings round what is selected and its build time over a unit under construction, which the
-    # engine has not
+    # engine has not; and the engine's Shading option off in both lanes, so a structure's faces are compared
+    # unshaded: the engine remaps a lit face's colour through PALETTE.SHD and ours scales it, which differs on
+    # the rows a face turned from the light wraps to (gpu-render3do.md). The ground shadows stay on.
     with (gamedir / "impure.cfg").open("a") as f:
-        f.write("\nranges=off\nrangesensor=off\nsensorview=off\nbuildtime=off\n")
+        f.write("\nranges=off\nrangesensor=off\nsensorview=off\nbuildtime=off\nshading=off\n")
     tacli("registry", inst["name"], "damagebars=1")
     return inst["name"], gamedir, lease
 
