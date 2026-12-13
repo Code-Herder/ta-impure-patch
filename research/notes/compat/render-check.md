@@ -103,16 +103,15 @@ and `wreck` again then, unchanged); failing subjects of those photographed:
 
 | | `idle` | `build` | `frame` | `hurt` | `wreck` |
 |---|---|---|---|---|---|
-| stock | 0 of 707 | 0 of 238 | 12 of 119 | 0 of 266 | 0 of 361 |
-| Escalation | 0 of 1553 | 0 of 394 | 26 of 197 | 0 of 536 | 2 of 732 |
+| stock | 0 of 707 | 0 of 238 | 11 of 119 | 0 of 266 | 0 of 361 |
+| Escalation | 0 of 1553 | 0 of 394 | 24 of 197 | 0 of 536 | 2 of 732 |
 
 The differences seen:
 
 - **A building a quarter built** (`frame`, 2026-12-13): wire pixels one renderer draws and the
   other does not, every failure an outline score between 1 and 6 %. The wire's hiding compares
   the engine's whole heights ([build state](../build-state.html) §8), which took ARMAP's centre
-  line, CORSILO's and CORFMD's away (stock's wire pixels drawn by Impure alone 401 → 294 over the
-  failing subjects, those drawn by the engine alone 89 → 98). What is left is of two kinds: rows
+  line, CORSILO's and CORFMD's away. What is left is of two kinds: rows
   where an edge and the face behind it stand within one height of each other and the engine's
   integer walk and Impure's sampled one part differently — CORGANT's inner tubes, dotted in the
   engine, are dotted at other rows here — and two whole lines on ARMALAB (72 pixels) that the

@@ -320,7 +320,9 @@ GLSL_ES_HEADER = ("#version 300 es\n"
                   "precision highp sampler2D;\n"
                   "precision highp usampler2D;\n"        # the fog source (tagpu_glsl.h); the terrain's tile map and keys
                   "precision highp sampler2DShadow;\n"    # the Classic++ shadow map's compare view
-                  "precision highp sampler2DArray;\n")    # the terrain's atlases, a layer a page (tagpu_terr.h)
+                  "precision highp sampler2DArray;\n"     # the terrain's atlases, a layer a page (tagpu_terr.h)
+                  # GLSL ES 3.00 has no `precise`; WebGL contracts nothing it would forbid (tagpu_native.c FS)
+                  "#define precise\n")
 
 
 def _unescape(lit: str) -> str:

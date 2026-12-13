@@ -240,7 +240,7 @@ static int s_fogW, s_fogH;
     X(vkCreateSampler) X(vkDestroySampler) \
     X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) \
     X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) X(vkCmdBindDescriptorSets) \
-    X(vkCmdDraw) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetDepthBias) \
+    X(vkCmdDraw) X(vkCmdSetViewport) X(vkCmdSetScissor) \
     X(vkCmdCopyBuffer) X(vkCmdCopyBufferToImage) X(vkCmdPipelineBarrier) \
     X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage)
 
@@ -1696,18 +1696,21 @@ done:
    (`uHideR`, written per frame in `record_stage`). The engine's wire and its
    depth plane come out of the same edge walks: a row's span starts at the
    walk's x with the edge's height, so a face ties with its own edges exactly.
-   Ours samples the face at the lit pixel's centre and reads the edge on its
-   segment at that centre's row, so the two differ by the face's slope across
-   the row over the distance from the pixel's centre to the segment, at most
-   two game pixels. A face level across the screen -- the ground, a wall
-   facing the viewer -- is lowered by nothing and compares as the engine's
-   does.
+   Ours takes the face at the lit game pixel's centre and the edge on its exact
+   segment at that pixel's row centre, so the two differ by the face's slope
+   across the row over the distance between them: under two game pixels for
+   an edge that crosses at most one game pixel a row (tools/line-band-check.py
+   claim 5 measures 1.86 at most over ss 1..4). A face level across the
+   screen -- the ground, a wall facing the viewer -- is lowered by nothing.
 
-   WHAT IS NOT REPRODUCED: a face sloped across the row that stands one
-   height above an edge of another face within that reach keeps the edge,
-   where the engine hides it; and the ends are the posed fractional ones, not
-   the engine's integer vertices (tagpu_glsl.h), so an edge's height at a row
-   can differ from the engine's by one. */
+   WHAT IS NOT REPRODUCED: a shallower edge's lit pixel can stand further off
+   its segment (13 game pixels for the flattest the check draws), so a face
+   sloped across the row can hide its own edge there on some rows; a face
+   sloped across the row that stands one height above an edge of another
+   face within the reach keeps the edge, where the engine hides it; and the
+   ends are the posed fractional ones, not the engine's integer vertices
+   (tagpu_glsl.h), so an edge's height at a row can differ from the engine's
+   by one. */
 static VkPipeline nano_pipeline(const TAGPU_VKPASS* d, VkShaderModule vs,
                                 VkShaderModule fs, int wire, int colour,
                                 VkBool32 dtest, VkBool32 dwrite, VkCompareOp dop,
@@ -4349,11 +4352,11 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     if (stage == RS_WIRE) {
         int g[4];
         const int gw = (int)(s_gw + 0.5f);
-        /* the reach: the row walk, on ends floored to game pixels, lights a
-           game pixel whose centre stands from half a pixel left to one and a
-           half right of the segment at its row, and a sample of its block up
-           to half a game pixel further -- two game pixels, in THIS target's
-           pixels, which hold gw game pixels across w */
+        /* the reach: two game pixels, how far across its row a lit game
+           pixel's centre stands from its edge's exact segment for every edge
+           that crosses at most one game pixel a row (tools/line-band-check.py
+           claim 5), in THIS target's pixels, which hold gw game pixels
+           across w */
         const float reach = 2.0f * (float)w / (float)(gw > 0 ? gw : 1);
         int k;
         tagpu_line_grid(g, gw, (int)(s_gh + 0.5f), s_ss, (int)w, (int)h);

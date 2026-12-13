@@ -522,8 +522,11 @@
 
    THE NANOFRAME WIRE'S BAND IS 3 (taWireBandR): its rows are walked on the
    game grid (taOnRows), so a lit block's centre lies at most about one game
-   pixel from the segment between its end pixels' centres (tagpu_vk_unit.c
-   `build_nano_pipelines`), the block reaches 0.71 beyond its centre, and an
+   pixel from the segment between its end pixels' centres -- the walk keeps
+   the pixel whose left edge is the crossing's ceiling, so its centre stands
+   at most 1.5 right of the segment at the row's centre plus the step's
+   truncation drift, which is 1.5 / sqrt(1 + s^2) across it for a slope
+   s = dx/dy -- the block reaches 0.71 beyond its centre, and an
    end pixel's centre lies within sqrt(2) (1/2 - 1/(2 ss)) <= 0.53 of the
    line-grid end centre the band is drawn about: under 2.3, inside 3.
    tools/line-band-check.py checks it over ss 1..4 on every kept pixel's

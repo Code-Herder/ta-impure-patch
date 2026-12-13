@@ -662,7 +662,10 @@ static const char* FXVS =
    one end of the band share a `t`, so each value is an affine function of
    the position along the segment alone, and the rasteriser's interpolation
    over the two triangles reproduces it exactly: a fragment's depth is the
-   segment's depth where the fragment projects onto it. */
+   segment's depth where the fragment projects onto it. That is the depth of
+   the wire a device without the stencil pipelines draws; the stencil draws
+   write their own key from the whole heights (tagpu_native.c FS,
+   TAGPU_HEIGHT_DEPTH). */
 static const char* WVS =
     "#version 330 core\n"
     /* the wire's mark and its draw are two pipelines, and the draw passes
@@ -683,10 +686,10 @@ static const char* WVS =
     "out vec2 vQH; flat out vec2 vQAB; flat out vec4 vQR;\n"
     TAGPU_GLSL_BAND_FN
     /* one end, posed and placed: its 16.16 posed vertex `m`, its line-grid
-       pixel `e`, and whether it is drawn. Every index into `uPose` is clamped
+       pixel `e` and exact line-grid row `ey`, and whether it is drawn. Every index into `uPose` is clamped
        to the bound range, as VS's are: on data that reaches a draw the clamps
        are no-ops (the bake's piece index stays below the unit's pose count). */
-    "bool wEnd(vec3 a, float piece, out vec3 m, out ivec2 e){\n"
+    "bool wEnd(vec3 a, float piece, out vec3 m, out ivec2 e, out float ey){\n"
     "  int pl = uPose.length() - 1;\n"
     "  int pi = int(piece + 0.5);\n"
     "  int pb = clamp(uRowBase + pi * 3, 0, pl - 2);\n"
@@ -700,6 +703,7 @@ static const char* WVS =
     "  precise vec2 pu = uWireKf + pq * uLineS;\n"
     "  m = pg;\n"
     "  e = uWireKi + ivec2(floor(pu));\n"
+    "  ey = float(uWireKi.y) + pu.y;\n"
     "  return pvis >= 0.5 &&\n"
     "         all(lessThanEqual(abs(e), ivec2(" TAGPU_GLSL_STR(TAGPU_LINE_MAXC) ")));\n"
     "}\n"
@@ -708,8 +712,9 @@ static const char* WVS =
     "  vQH = vec2(0.0); vQAB = vec2(1.0); vQR = vec4(-1.0);\n"
     "  vec3 mA, mB;\n"
     "  ivec2 eA, eB;\n"
-    "  bool okA = wEnd(aPosA, aPieceA, mA, eA);\n"
-    "  bool okB = wEnd(aPosB, aPieceB, mB, eB);\n"
+    "  float yA, yB;\n"
+    "  bool okA = wEnd(aPosA, aPieceA, mA, eA, yA);\n"
+    "  bool okB = wEnd(aPosB, aPieceB, mB, eB, yB);\n"
     "  int pl = uPose.length() - 1;\n"
     "  int fb = clamp(uRowBase + int(aPieceA + 0.5) * 3, 0, pl - 2);\n"
     "  vec3 n = vec3(dot(uPose[fb].xyz, aArea), dot(uPose[fb + 1].xyz, aArea),\n"
@@ -746,10 +751,12 @@ static const char* WVS =
        world point: the unit's uCast is its body's */
     "  vShW = vec3(vWorld.x, vy, vWorld.y + vy * 0.5);\n"
     "  vLine = line; vLineOn = 1;\n"
-    /* the two ends' whole heights, in vLine's order, for the height test's
-       row walk (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH); a wire maps no quad
-       (vQR.x is -1), so the fragment stage reads vQAB for nothing else */
+    /* for the height test (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH), in
+       vLine's order: the two ends' whole heights, and their exact rows in
+       vLine's game units. A wire maps no quad (vQR.x is -1), so the fragment
+       stage reads vQAB and vQR for nothing else */
     "  vQAB = vec2(floor(mA.y), floor(mB.y));\n"
+    "  vQR = vec4(-1.0, yA / uLineSs, yB / uLineSs, -1.0);\n"
     "}\n";
 
 /* the depth stage writes no fragment at all and discards nothing, so a

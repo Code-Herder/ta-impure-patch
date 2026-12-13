@@ -28,14 +28,18 @@ w = 1 (the engine's line) and 2, 3 and 4 (supersampled, up to TAGPU_SS_MAX):
      -- `0x4BEA20` then `0x4CC650` -- on random lines across each edge, long
      ones and ones with an end out to TAGPU_LINE_FAR, and its ends lie on the
      surface.
-  5. THE WIRE'S ROWS STAY IN THEIR BAND AND UNDER THEIR BIAS. For random edges
-     with posed fractional ends at ss = 1..4, every game pixel `taRowKeeps`
-     keeps (0x4C0820's walk on the game grid, `rows` below, written from the
-     disassembly) has every corner inside `taBandAt`'s rectangle of radius
-     taWireBandR = 3 game pixels about the segment between the two line-grid
-     end centres, and every sample of its ss x ss block lies within the bound
-     tagpu_vk_unit.c's hiding bias is built on, 1.59 + 2 sqrt(2) (1/2 -
-     1/(2 ss)) game pixels across that segment (`check_wire`).
+  5. THE WIRE'S ROWS STAY IN THEIR BAND AND IN THEIR FACE'S REACH. For random
+     edges with posed fractional ends at ss = 1..4, every game pixel
+     `taRowKeeps` keeps (0x4C0820's walk on the game grid, `rows` below,
+     written from the disassembly) has every corner inside `taBandAt`'s
+     rectangle of radius taWireBandR = 3 game pixels about the segment between
+     the two line-grid end centres; and, for an edge that crosses at most one
+     game pixel a row (|dx| <= |dy|), its block centre stands within REACH =
+     2 game pixels across its row of the exact segment at the row's centre --
+     the distance tagpu_native.c FS's height test lowers a face by its slope
+     over (`uHideR`), so that a face does not hide its own edge. A shallower
+     edge's distance is reported, not bounded: it is the residual the test
+     states (`check_wire`).
 
 The walk and the clips here are written from the disassembly
 (exe-reverse-engineering.md, `0x4CC7AB`, `0x4BEA20`, `0x4CC650`), not from the
@@ -367,6 +371,7 @@ BLOCKS_SAID = [""]
 
 
 WIRE_BAND = 3.0      # tagpu_glsl.h taWireBandR
+REACH = 2.0          # tagpu_vk_unit.c `record_stage`'s uHideR, in game pixels
 WIRE_SAID = [""]
 
 
@@ -387,12 +392,12 @@ def rows(ax, ay, bx, by):
 
 def check_wire():
     """Claim 5. The line-grid ends are floor(ss * p) of a posed fractional end p; the band is drawn about
-    their centres; the walk runs between the game pixels that hold them."""
+    their centres; the walk runs between the game pixels that hold them; the height test reads the edge at
+    the row's centre on the segment between the exact ends."""
     rng = random.Random(5)
     worst = {}
     for ss in range(1, 5):
-        bound = 1.59 + 2 * math.sqrt(2) * (0.5 - 0.5 / ss)
-        worst[ss] = (0.0, 0.0)
+        worst[ss] = (0.0, 0.0, 0.0)
         for _ in range(20000):
             pa = (rng.uniform(0, 60), rng.uniform(0, 60))
             pb = (pa[0] + rng.uniform(-30, 30), pa[1] + rng.uniform(-30, 30))
@@ -402,10 +407,11 @@ def check_wire():
             cb = [(g + 0.5) / ss for g in gb]
             d = (cb[0] - ca[0], cb[1] - ca[1])
             L = math.hypot(*d)
-            if L == 0:
+            if L == 0 or pb[1] == pa[1]:
                 continue
             u = (d[0] / L, d[1] / L)
             n = (-u[1], u[0])
+            steep = abs(pb[0] - pa[0]) <= abs(pb[1] - pa[1])
             for x, y in rows(ga[0] // ss, ga[1] // ss, gb[0] // ss, gb[1] // ss):
                 for cx, cy in ((x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)):
                     r = (cx - ca[0], cy - ca[1])
@@ -413,18 +419,18 @@ def check_wire():
                     along = r[0] * u[0] + r[1] * u[1]
                     if across > WIRE_BAND or along < -WIRE_BAND or along > L + WIRE_BAND:
                         return "ss %d: %s-%s keeps (%d,%d), out of the band" % (ss, pa, pb, x, y)
-                    worst[ss] = (max(worst[ss][0], across, -along, along - L), worst[ss][1])
-                for kx in range(ss):
-                    for ky in range(ss):
-                        sx, sy = x + (kx + 0.5) / ss, y + (ky + 0.5) / ss
-                        across = abs((sx - ca[0]) * n[0] + (sy - ca[1]) * n[1])
-                        if across > bound:
-                            return "ss %d: %s-%s sample %.3f across, over the bias bound %.3f" % (
-                                ss, pa, pb, across, bound)
-                        worst[ss] = (worst[ss][0], max(worst[ss][1], across))
-    WIRE_SAID[0] = "wire rows: corners within %.2f of %.1f, samples " % (
-        max(w[0] for w in worst.values()), WIRE_BAND) + ", ".join(
-        "%.2f/%.2f" % (worst[ss][1], 1.59 + 2 * math.sqrt(2) * (0.5 - 0.5 / ss)) for ss in worst)
+                    worst[ss] = (max(worst[ss][0], across, -along, along - L), worst[ss][1], worst[ss][2])
+                t = min(max((y + 0.5 - pa[1]) / (pb[1] - pa[1]), 0.0), 1.0)
+                off = abs(x + 0.5 - (pa[0] + t * (pb[0] - pa[0])))
+                if steep and off > REACH:
+                    return "ss %d: %s-%s keeps (%d,%d) %.3f across its row from the edge, past the reach %.1f" % (
+                        ss, pa, pb, x, y, off, REACH)
+                w0, w1, w2 = worst[ss]
+                worst[ss] = (w0, max(w1, off) if steep else w1, w2 if steep else max(w2, off))
+    WIRE_SAID[0] = "wire rows: corners within %.2f of %.1f, steep edges' rows within %s of the reach %.1f " \
+        "(shallower: %s)" % (max(w[0] for w in worst.values()), WIRE_BAND,
+                             "/".join("%.2f" % worst[ss][1] for ss in worst), REACH,
+                             "/".join("%.2f" % worst[ss][2] for ss in worst))
     return None
 
 

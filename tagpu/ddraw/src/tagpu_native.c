@@ -470,8 +470,7 @@ static const char* FS =
        are whole heights: the plane's floor(lerp(floor(y))), the highest of
        the model at the pixel (tagpu_vk_unit.c, bit 0x04), and the edge's its
        two ends' whole heights interpolated to the row and floored. So the key
-       written here
-       is the unit's md with the height replaced by that whole height -- md
+       written here is the unit's md with the height replaced by that whole height -- md
        is 2.5 y + py over 256, and py, the pixel's own game row less the
        anchor's, is the same number for every draw at one pixel, so two draws
        compare on the whole heights alone. The wire stands half a step up: a
@@ -479,28 +478,44 @@ static const char* FS =
        needs a whole step more, which a py that differs in the last float bits
        cannot carry it across.
 
-       A FACE MUST NOT HIDE ITS OWN EDGE. In the engine it cannot: a row's
-       span starts at the walk's own x with the edge's own height. Here the
-       face is sampled at the pixel's centre and the edge is read on its
-       segment at that centre's row (vLine, the ends' whole heights in vQAB),
-       so the two stand apart across the row only: the row walk lights a
-       pixel whose centre is within two game pixels of the segment there
-       (uHideR, in target pixels), and the face is lowered by its slope
-       across the row over that reach. A face level across the screen --
-       the ground, a wall facing the viewer -- is lowered by nothing and
-       compares as the engine's does. */
+       ONE GAME PIXEL, ONE ANSWER. The engine decides a whole game pixel at
+       once; so does this: every sample of one game pixel's ss x ss block
+       takes the pixel's row centre for the wire and its block centre for the
+       face, through the line grid (`taLinePx`, the same map the row walk's
+       test takes, whatever the target's scale). The wire's height is its
+       ends' whole heights mixed at the row centre's place between the ends'
+       exact posed rows (vQR.y, vQR.z; tagpu_posedraw.c WVS), as 0x4C0820
+       steps the edge's height down its rows.
+
+       A FACE IS LOWERED BY ITS SLOPE ACROSS THE ROW over uHideR, so that it
+       does not hide its own edge. The engine's span starts at its edge's own
+       walk with that edge's height; here the face is taken at the block
+       centre, which stands off the exact segment across its row by as much as
+       tools/line-band-check.py claim 5 measures, and uHideR is that distance
+       for every edge steeper than one game pixel across a row. A face level
+       across the screen -- the ground, a wall facing the viewer -- is lowered
+       by nothing. Every value on the way to the key is `precise`, so the
+       mark and the draw, two pipelines over one module, write one key and the
+       draw's LEQUAL finds it. */
     "#ifdef TAGPU_HEIGHT_DEPTH\n"
     "  {\n"
-    "    float hW;\n"
+    "    int hs = max(uGrid.x >> 16, 1);\n"
+    "    ivec2 hg = taLinePx(gl_FragCoord.xy, uGrid) / hs;\n"
+    "    precise vec2 hc = vec2(hg) + 0.5;\n"
+    "    precise float hW;\n"
     "    if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_WIRE) ") {\n"
-    "      float hy = gl_FragCoord.y / uSS, hd = vLine.w - vLine.y;\n"
-    "      float ht = abs(hd) > 1e-6 ? clamp((hy - vLine.y) / hd, 0.0, 1.0) : 0.0;\n"
+    "      precise float hd = vQR.z - vQR.y;\n"
+    "      precise float ht = abs(hd) > 1e-6 ? clamp((hc.y - vQR.y) / hd, 0.0, 1.0) : 0.0;\n"
     "      hW = floor(mix(vQAB.x, vQAB.y, ht)) + 0.5;\n"
     "    } else {\n"
-    "      hW = floor(vVY - abs(dFdx(vVY)) * uHideR);\n"
+    /* the block centre in target pixels, from the line grid's own scale */
+    "      vec2 hk = vec2(uGrid.zw) / vec2(uGrid.x & 65535, uGrid.y) * float(hs);\n"
+    "      vec2 ho = hc * hk - gl_FragCoord.xy;\n"
+    "      float hx = dFdx(vVY), hy = dFdy(vVY);\n"
+    "      hW = floor(vVY + hx * ho.x + hy * ho.y - abs(hx) * uHideR);\n"
     "    }\n"
-    "    vec2 hq = (gl_FragCoord.xy / uSS - uZoomCF) / uZoomF + uZoomCF;\n"
-    "    float hEnc = uEnc + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) " +\n"
+    "    precise vec2 hq = (hc - uZoomCF) / uZoomF + uZoomCF;\n"
+    "    precise float hEnc = uEnc + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) " +\n"
     "                 clamp((2.5 * hW + hq.y - uAnchor.y) / 256.0 + uMdBias, -1.8, 1.8);\n"
     /* gl_FragDepth is the WINDOW's depth, past the viewport transform the
        vertex stages' z goes through: the unit pass's viewport is

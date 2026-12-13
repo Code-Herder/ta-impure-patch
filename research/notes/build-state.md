@@ -589,13 +589,18 @@ commander or factory building it. Reported from play, reproduced on a scripted
   All three draws write their key from the engine's whole heights (`tagpu_native::WFS`, the
   `TAGPU_HEIGHT_DEPTH` variant of the unit fragment stage), which is `0x4C0A90`'s test: the
   model's key is `floor(lerp(floor(y)))`, the byte the plane holds; the wire's is its ends'
-  whole heights interpolated by row along its segment and floored, half a step up so that a tie
-  is the wire's (`plane <= edge`); both keys take the pixel's own row, so at one pixel they
-  compare on the heights alone. A face is lowered by its slope across the row over two game
-  pixels (`uHideR`) before it may hide: the engine's span starts at its own edge's walk with
-  that edge's height, so a face ties with its edges exactly, while ours samples the face at a
-  lit pixel's centre, up to two game pixels across the row from the segment. A face level
-  across the screen — the ground, a wall facing the viewer — is lowered by nothing. The model writes no depth;
+  whole heights mixed at the row's place between the ends' exact rows and floored, half a step
+  up so that a tie is the wire's (`plane <= edge`); both keys take the game pixel's own row, so
+  at one pixel they compare on the heights alone. Every sample of a game pixel's block takes
+  that pixel's row centre for the wire and its block centre for the face, so a whole game pixel
+  is hidden or kept, as in the engine. A face is lowered by its slope across the row over two
+  game pixels (`uHideR`) before it may hide: the engine's span starts at its own edge's walk
+  with that edge's height, so a face ties with its edges exactly, while ours takes the face at
+  the lit pixel's centre, which stands under two game pixels across the row from the exact
+  segment for every edge that crosses at most one game pixel a row (`tools/line-band-check.py`
+  claim 5). A face level across the screen — the ground, a wall facing the viewer — is lowered
+  by nothing. The key is written as window depth, `0.5 + 0.5 z`, the unit pass's `[0.5, 1]`
+  viewport. The model writes no depth;
   the mark does, at the hidden edges too, so a later draw of the same depth band behind a
   hidden back edge — another nanoframe's wire, a ghost — loses that pixel, where the engine,
   whose erased pixels are transparent, shows it. Restoring it needs the depth from before the
@@ -639,13 +644,17 @@ commander or factory building it. Reported from play, reproduced on a scripted
   mark, which passes only outside it, and is drawn again to clear it — the engine's punch
   `0x4B9D70` of the full bake (below, and [render](engine/render.html)). Without the
   pipelines the slant is dropped (`s_holeOk`).
-- **Not modelled:** the wire's hiding compares whole heights as the engine's does, but from the
-  posed fractional ends and a face sampled at the pixel's centre, where the engine walks integer
-  vertices and spans from its own edges; an edge and a face standing within one height of each
-  other can therefore part differently on some rows (the engine's dotted hatch lines on CORSILO
-  and CORGANT's inner tubes come out solid or dotted at other rows here), and the lowering that
-  keeps a sloped face off its own edges keeps an edge the engine hides behind a face sloped
-  across the row by less than its rise over two game pixels. The ends are the
+- **Not modelled:** the engine point-samples the 2× bake's depth plane for a structure under the
+  2× option (§5); ours tests at the game pixel. The wire's hiding compares whole heights as the
+  engine's does, but from the posed fractional ends and a face taken at the pixel's centre,
+  where the engine walks integer vertices and spans from its own edges; an edge and a face
+  standing within one height of each other can therefore part differently on some rows (the
+  engine's dotted hatch lines on CORSILO and CORGANT's inner tubes come out solid or dotted at
+  other rows here). The lowering that keeps a sloped face off its own edges keeps an edge the
+  engine hides behind a face sloped across the row by less than its rise over two game pixels;
+  and an edge that crosses more than one game pixel a row can light a pixel further than two
+  game pixels off its segment (up to 13 for the flattest the check draws), where a face sloped
+  across the row can still hide its own edge. The ends are the
   posed fractional ones floored, not the engine's integer vertices, so an edge's first pixel can
   differ from the engine's by one. The engine
   lights a row only where the polygon's two chains part, so a pointed top vertex and a face

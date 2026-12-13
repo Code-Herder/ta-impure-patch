@@ -235,11 +235,12 @@ window.WikiGfx = (() => {
           wout[q + 8] = wx + mix(A.q[0], B.q[0]); wout[q + 9] = wz + mix(A.q[1], B.q[1]); wout[q + 10] = mix(A.y, B.y);
           wout[q + 12] = 1;
           lout[l] = A.c[0]; lout[l + 1] = A.c[1]; lout[l + 2] = B.c[0]; lout[l + 3] = B.c[1];
-          // the quad stream: no quad (aQR -1), the shade quad the constants give, and the ends' whole heights
+          /* the quad stream: no quad (aQR.x -1), the shade quad the constants give, the ends' whole heights in aQAB
+             and their exact rows in aQR.y, aQR.z (tagpu_posedraw.c WVS's vQAB, vQR) */
           const w = (at + n) * TR.QVST;
           wq.fill(0, w, w + TR.QVST);
           wq[w + 2] = Math.floor(A.y); wq[w + 3] = Math.floor(B.y);
-          wq.fill(-1, w + 4, w + 8);
+          wq[w + 4] = -1; wq[w + 5] = hotY + A.q[1]; wq[w + 6] = hotY + B.q[1]; wq[w + 7] = -1;
           n++;
         }
       }
