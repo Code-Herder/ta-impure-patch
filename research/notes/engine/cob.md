@@ -711,8 +711,8 @@ cobtrace fixtures below are its gate.
 
 ### The object — `unit+0x9A`, 0x544 bytes, vtable `0x4FD698`
 
-Built by `UNITS_CreateModelScripts 0x485D40` (`stdcall(unit)`, one caller each from the two
-create paths): when the def's script pointer `def+0x18E` is non-null it `MEM_Alloc(0x544)`s
+Built by `UNITS_CreateModelScripts 0x485D40` (`stdcall(unit)`; three callers: `0x4860A6` in the
+create `0x485F50`, `0x4862BE` in CreateFromNetwork `0x4861D0`, `0x485EFE` in the uncalled `0x485E90`): when the def's script pointer `def+0x18E` is non-null it `MEM_Alloc(0x544)`s
 (`0x4B4F10`), runs the base constructor `0x4B0610` (vtable `0x4FDB00`; zeroes `+8`, `+0x10`,
 `+0x14`, the eight record status words and `+0x53C`; **`+4 = 0x4B6330()` = `[[0x51FBD0]+0xE8]`**,
 the sim rate the `sleep` conversion below divides by — 30 `[INFERRED from that use]`), sets the

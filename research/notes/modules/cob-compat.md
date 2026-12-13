@@ -63,6 +63,13 @@ the trace. Its state is a tail of the object (`CobTail`: the VM, bound at the ob
 and the script's name), zeroed at `0x485D78`; a saved game's records pass `tagpu_cobvm_loaded`, and
 a fault is `cob_fault` with the VM's reason.
 
+**A new unit's statics are zero**, in both layouts and with the oracle armed. `0x4B0720` takes them
+from its realloc and writes nothing into them, so a script would start on the heap block's earlier
+bytes, often a dead unit's statics ([cob](../engine/cob.html), the object's `+0x10` row). Its one
+call, at `0x485DAC`, goes to `cob_attach_zeroed`, which runs it and zeroes the statics before Create
+(`0x485DE6`); a saved game's statics are copied over them afterwards (`cob_load`). The stock-limits
+build keeps the engine's statics as they come.
+
 **The block** (`tagpu_patches.c`, THE BLOCK; the [speed plan](../cob-speed-plan.html), L4). Unless
 the oracle is armed, a unit's COB object is one block sized by its script's program: the engine's
 header line (`+0x00..+0x1B`), the running count `+0x1C`, the model pointer `+0x20`, the tail from
@@ -76,12 +83,7 @@ installed, is a fault); the constructor at `0x485D88` is the block's (the engine
 header words without its record loop) and so is the destructor's free at `0x485E40`. The guard's
 model and count operands take the block's offsets, and the trace and the puppet read the model
 through `tagpu_cob_model_offset()`. The statics and the animation stay the engine's allocations,
-which its destructor frees. The statics start at zero: `0x4B0720` takes them from its realloc and
-writes nothing into them, so its one call, at `0x485DAC`, goes to `cob_attach_zeroed`, which runs it
-and zeroes them before Create starts; without that a script started on whatever the heap block held
-(often a dead unit's statics), and ARMNUKEBOMBER's and ARMFSCAR's first SmokeUnit pass opened their
-wings or not by it, differently on GDI and on Vulkan. A saved game's statics are copied over the zeros
-afterwards (`cob_load`). The stock-limits build keeps the engine's statics as they come. A save writes the 128-word format, a stack's words past the depth as
+which its destructor frees. A save writes the 128-word format, a stack's words past the depth as
 zero (`cob_records_get`); a load whose record the stack proof does not cover gives the object
 stacks of 128 words of its own, also the engine allocator's and freed with the block
 (`cob_records_put`). With the oracle armed
