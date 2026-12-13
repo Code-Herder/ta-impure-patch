@@ -16240,6 +16240,21 @@ static void __cdecl cob_block_free(char* cob)
     cob_engine_free(raw);
 }
 
+/* 0x485DAC's call, 0x4B0720(script file) on the object (thiscall, `ret 4`): the engine's, then the
+   statics zeroed. 0x4B0720 takes the statics from the realloc 0x4D84A0 (0x4B0769, count at file+0x10)
+   and writes nothing into them -- its `rep stos` (0x4B078A..0x4B0791) is the animation block's -- so a
+   script would start on whatever the heap block held, often a dead unit's statics, and branch on it
+   differently from one session or machine to the next: ARMNUKEBOMBER's and ARMFSCAR's first SmokeUnit
+   pass opened the wings or not by it. Scripts are written for zero. 0x485DAC is 0x4B0720's only caller
+   (DISASSEMBLED), and Create runs after it (0x485DE6); a saved game's statics are copied over these
+   zeros later (cob_load). */
+static void __attribute__((thiscall)) cob_attach_zeroed(char* cob, const unsigned char* file)
+{
+    ((void (__attribute__((thiscall)) *)(char*, const unsigned char*))0x004B0720u)(cob, file);
+    if (file && *(void**)(cob + 0x10))
+        memset(*(void**)(cob + 0x10), 0, *(const uint32_t*)(const void*)(file + 0x10) * 4u);
+}
+
 /* One entry call: the host, its run, the getter world. */
 typedef struct CobCall {
     char*            cob;
@@ -17348,6 +17363,7 @@ static void cob_game_sites(void)
     static const unsigned char tick[] = {0x53, 0x8B, 0x5C, 0x24, 0x08};
     static const unsigned char construct[] = {0xE8, 0x83, 0xA8, 0x02, 0x00};  /* call 0x4B0610 */
     static const unsigned char release[] = {0xE8, 0xDB, 0xF0, 0x02, 0x00};    /* call 0x4B4F20 */
+    static const unsigned char attach[] = {0xE8, 0x6F, 0xA9, 0x02, 0x00};     /* call 0x4B0720 */
     unsigned char* stub = lim_code(16);
     if (!stub) return;
     stub[0] = 0x56;                                         /* push esi: the unit (0x485D48) */
@@ -17363,6 +17379,8 @@ static void cob_game_sites(void)
         lim_branch(0x00485E40u, sizeof release, release, 0xE8, (unsigned)(size_t)cob_block_free,
                    "COB object free: the block's");
     }
+    lim_branch(0x00485DACu, sizeof attach, attach, 0xE8, (unsigned)(size_t)cob_attach_zeroed,
+               "COB script attach: the statics zeroed");
     lim_branch(0x004B0940u, sizeof by_name, by_name, 0xE9, (unsigned)(size_t)cg_start_name,
                "COB start by name: the game's VM");
     lim_branch(0x004B0B00u, sizeof by_idx, by_idx, 0xE9, (unsigned)(size_t)cg_start_idx,

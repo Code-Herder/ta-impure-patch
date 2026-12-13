@@ -185,7 +185,7 @@ new skirmish's init, or from a recording. Simulation.
 
 The game's COB scripts run in Impure's VM `tagpu_cobvm.c` on each unit's own COB object
 ([the COB module](cob-compat.md), *The game's COB interpreter*): the four entries jump to the game
-host, which calls every effect through the object's own vtable slot. All eight sites are in the
+host, which calls every effect through the object's own vtable slot. All nine sites are in the
 fail-closed table, byte-matched with the rest of it (the block's two, `0x485D88` and `0x485E40`,
 only with the oracle unarmed); the stock-limits build writes none and runs
 the engine's interpreter. With `tagpu_cobverify.on` the oracle's sites, the last three rows, go in
@@ -197,6 +197,7 @@ as well. Simulation.
 | `0x485D78` | `call 0x4B4F10` (`E8 93 F1 02 00`), the setup's allocation of the object, its one | `tagpu_patches.c` (always in) | rel32 redirect to a 14-byte stub (`push esi`, the unit; `push [esp+8]`, the size; `call cob_block_alloc`; `add esp,8`; `ret`): the block sized by the unit's script's program (`unit+0x92` → def `+0x18E`), 64-aligned from the engine's `MEM_Alloc` `0x4B4F10`, zeroed; with the oracle armed the engine's `MEM_Alloc` of the size, zeroed, so a new object's tail starts unbound |
 | `0x485D88` | **the block only (the oracle unarmed)**: `call 0x4B0610` (`E8 83 A8 02 00`), the object's constructor, its one call from the setup | `tagpu_patches.c` (always in) | rel32 redirect to `cob_block_construct` (`thiscall`, returns the object): the constructor's header words (`+0` = `0x4FDB00`, `+8`/`+0x10`/`+0x14` = 0, `+4` = `0x4B6330()`) and the block's count, without its record loop, whose status words at the guard's `0x224` stride would land in the block's tail and headers and past its end |
 | `0x485E40` | **the block only (the oracle unarmed)**: `call 0x4B4F20` (`E8 DB F0 02 00`), the destructor `0x485E30`'s free of the object when its flag bit 0 is set | `tagpu_patches.c` (always in) | rel32 redirect to `cob_block_free` (`cdecl`, the caller's `add esp,4`): frees a loaded save's 128-word stacks of the object's own, then the block by the engine allocation's pointer kept before it, both through `0x4B4F20` |
+| `0x485DAC` | `call 0x4B0720` (`E8 6F A9 02 00`), the setup's attach of the script file, `0x4B0720`'s only caller (DISASSEMBLED) | `tagpu_patches.c` (always in) | rel32 redirect to `cob_attach_zeroed` (`thiscall`, `ret 4`): the engine's `0x4B0720`, then the statics `*(cob+0x10)` zeroed, file `+0x10` words, before Create (`0x485DE6`) runs; `0x4B0720` leaves the realloc's bytes there ([cob](../engine/cob.md), the object's `+0x10` row) |
 | `0x4B0940` | the start by name's entry (`51 53 55 56 57`) | `tagpu_patches.c` (always in) | `E9` to `cg_start_name` (`thiscall`, `ret 0xC`) |
 | `0x4B0B00` | the start by index's entry (`8B 44 24 04 57`) | `tagpu_patches.c` (always in) | `E9` to `cg_start_idx` (`ret 0x20`) |
 | `0x4B0C40` | the query's entry (`8B 44 24 04 57`) | `tagpu_patches.c` (always in) | `E9` to `cg_query` (`ret 0x14`) |
