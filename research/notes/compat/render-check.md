@@ -74,26 +74,29 @@ first. None is accepted yet.
 ## What the pilot found
 
 Stock and Escalation, 2026-12-12, shading and antialiasing off, `--jobs 8 --parts 3` on the
-reference setup (stock alone in 224 s); failing subjects of those photographed (`hurt` re-run
-the same day with every unit type's selection box):
+reference setup (stock alone in 224 s); failing subjects of those photographed:
 
 | | `idle` | `build` | `hurt` | `wreck` |
 |---|---|---|---|---|
-| stock | 1 of 707 | 17 of 357 | 1 of 266 | 6 of 361 |
-| Escalation | 7 of 1555 | 39 of 593 | 5 of 536 | 7 of 732 |
+| stock | 0 of 707 | 17 of 357 | 0 of 266 | 3 of 361 |
+| Escalation | 5 of 1555 | 39 of 593 | 6 of 536 | 3 of 732 |
 
 The differences seen:
 
 - **A building a quarter built**: the engine draws fewer of the wire's lines than Impure, which
   draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
-- **An animated panel** caught at another frame: stock CORTARG's screen is lit in one picture
-  and dark in the other; it passes on other runs.
-- **A wreck's rubble** differs in single texture pixels; Escalation's `corhlt_dead1` has a face the
-  engine paints black and Impure leaves out, and `corhlt_dead` and `corvipe_dead` differ in colour
-  by 14 %.
-- Cause not looked for: the colour of some structures (ARMZIG, ARMFORGE, CORVAULT), ARMNUKEBOMBER's
-  wing tips, which the engine cuts off, a few sea wrecks' outlines, and four selected Escalation
-  units on one picture (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of outline).
+- **Small heaps** (`corspy_heap`, `armaser_heap`, `armflea_heap`, Escalation's `corsc_dead`): 1.3 to
+  1.5 % of outline, a pixel or two of a box a few pixels across.
+- **ARMFSCAR's pose** differs on some runs and not others (15.8 % `idle` at 210°, 6.1 % `hurt`), at
+  the same tick on both renderers: its wings stand folded in Impure's picture. A script state, not
+  the draw; cause not found.
+- Cause not looked for: ARMNUKEBOMBER's wing tips, which the engine cuts off; four selected
+  Escalation units on one `hurt` picture (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of outline) and
+  ALL_L3 beside them (1.1 %); and one Escalation `idle` picture with 25 pixels drawn where nothing
+  stands.
+- **Not reachable here**: two cases where a unit's composite differs from GDI after a builder
+  finishes it, accepted ([units](../modules/units.html), *animated faces*). The check never
+  finishes a build.
 
 ## Limits
 

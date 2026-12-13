@@ -728,10 +728,14 @@ static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
            classed by the one a rebuild would make from its state now: every
            unit gets one, with a depth plane when +0x114 bit 0 is set or the
            build fraction is not 0.0 (0x4586D6..0x4586F0), as fill_unit's
-           DEPTHPLANE. GDI keeps the plane of a composite built under
-           construction after the unit is finished (0x458810 rebuilds only at
-           0x45889A..0x4588C1 and 0x4588DD), which this does not follow
-           (modules/shadows.md, the same gap for DEPTHPLANE). Reading
+           DEPTHPLANE. A finished unit matches GDI: the finish 0x41B8D0
+           clears the composite (0x41B923), so its next draw rebuilds it
+           colour only. Two cases differ, accepted (modules/units.md): a
+           finish 0x41B8D0 refuses because the builder's type has no build
+           list (0x41B8F1..0x41B8FF), where GDI keeps the nanoframe's plane;
+           and a finished mobile unit without +0x114 bit 0, which GDI draws
+           piece by piece with no composite (0x45895A..0x4589AA) until
+           Object3do+4 is next cleared. Reading
            the missing composite as the builder's failure would draw a
            structure that is not activated at frame 0 on every face, which
            GDI does not (Escalation's ARMFORGE glow, MEASURED 2026-12-12). */
