@@ -16,9 +16,10 @@ once. The states:
   wreck  the wreck it leaves, and what that breaks into
 A subject's picture is everything in its box that is not the flat ground. Its two scores are the part of it
 drawn by one renderer with nothing of the other's within a pixel (the outline), and the part drawn by both
-in colours nothing like each other (the colour). It fails over judge.OUTLINE or judge.COLOUR, or, when
-accepted/<mod>.tsv holds scores of it over those, when it is worse than them by judge.SLACK. `--accept`
-writes that file from this run: look at the report first, for what is accepted is not reported again.
+in colours nothing like each other (the colour). It fails over judge.OUTLINE or judge.COLOUR and past
+judge.FEW pixels, or, when accepted/<mod>.tsv holds scores of it over those, when it is worse than them by
+judge.SLACK. `--accept` writes that file from this run: look at the report first, for what is accepted is
+not reported again. A screen fails past judge.STRAY pixels drawn where nothing stands by one renderer alone.
 
 `--floor` plays the engine's renderer against itself, which says what two runs alone differ by.
 Writes DIR/report.html and DIR/results.tsv; the exit status is 1 when a subject fails.

@@ -65,9 +65,14 @@ and those only an AI builds, which a player does meet.
   every pixel within one). Limit 8 %, **a placeholder**: what the two renderers' texture sampling
   alone costs is not settled.
 
+A score over its limit fails only past `judge.FEW` pixels as well (6): on a box a few pixels across,
+one pixel is a percent. In the 2026-12-12 runs the outline of a difference with no cause reached 4
+pixels (small heaps) and the fewest a real one had was 9 (a wire's line).
+
 A subject both renderers draw nothing of is noted, not failed (a dragon's tooth becomes a map
-feature when it is made), and so is a picture that reaches its box's edge. More than 20 pixels where
-nothing stands fail the screen. `--accept` writes a run's scores over the limits to
+feature when it is made), and so is a picture that reaches its box's edge. Where nothing stands, a
+screen fails past 20 pixels that one renderer draws with nothing of the other's within a pixel:
+what both draw there is no difference between them. `--accept` writes a run's scores over the limits to
 `tools/rendercheck/accepted/<mod>.tsv`, and a later run fails only what got worse: read the report
 first. None is accepted yet.
 
@@ -78,22 +83,21 @@ reference setup (stock alone in 224 s); failing subjects of those photographed:
 
 | | `idle` | `build` | `hurt` | `wreck` |
 |---|---|---|---|---|
-| stock | 0 of 707 | 17 of 357 | 0 of 266 | 3 of 361 |
-| Escalation | 5 of 1555 | 39 of 593 | 6 of 536 | 3 of 732 |
+| stock | 0 of 707 | 17 of 357 | 0 of 266 | 0 of 361 |
+| Escalation | 3 of 1553 | 37 of 591 | 5 of 536 | 2 of 732 |
 
 The differences seen:
 
 - **A building a quarter built**: the engine draws fewer of the wire's lines than Impure, which
   draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
-- **Small heaps** (`corspy_heap`, `armaser_heap`, `armflea_heap`, Escalation's `corsc_dead`): 1.3 to
-  1.5 % of outline, a pixel or two of a box a few pixels across.
+- **Two Escalation heaps** (`corspy_heap`, `armflea_heap`): colour 8.3 %, ten single texture pixels
+  of a heap about 120 across; stock's same heaps score 7.4 % and pass.
 - **ARMFSCAR's pose** differs on some runs and not others (15.8 % `idle` at 210°, 6.1 % `hurt`), at
   the same tick on both renderers: its wings stand folded in Impure's picture. A script state, not
   the draw; cause not found.
-- Cause not looked for: ARMNUKEBOMBER's wing tips, which the engine cuts off; four selected
-  Escalation units on one `hurt` picture (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of outline) and
-  ALL_L3 beside them (1.1 %); and one Escalation `idle` picture with 25 pixels drawn where nothing
-  stands.
+- Cause not looked for: ARMNUKEBOMBER's wing tips at 30° and 300°, which the engine cuts off; and
+  a glow round four Escalation units at half health (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of
+  outline), dithered on GDI and smooth on Impure.
 - **Not reachable here**: two cases where a unit's composite differs from GDI after a builder
   finishes it, accepted ([units](../modules/units.html), *animated faces*). The check never
   finishes a build.

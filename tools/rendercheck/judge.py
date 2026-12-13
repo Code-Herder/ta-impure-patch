@@ -12,7 +12,10 @@ HERE = Path(__file__).resolve().parent
 ACCEPTED = HERE / "accepted"
 OUTLINE, COLOUR = 0.01, 0.08    # the most of a picture that may differ, unless accepted
 SLACK = 0.005                   # past an accepted score before it counts as worse
-STRAY = 20                      # pixels drawn where nothing stands that pass
+# pixels a score over its limit must also pass: on a box a few pixels across, one pixel is a percent. The
+# pixel noise of the 2026-12-12 runs reaches 4 (small heaps); the fewest a real difference had was 9 (a wire)
+FEW = 6
+STRAY = 20                      # pixels drawn by one renderer alone where nothing stands that pass
 BARE = 8                        # of 255: nearer the ground's colour than this is ground
 FAR = 60                        # of 255, in the channel that differs most: another colour
 
@@ -56,8 +59,8 @@ def score(a, b, bg_a, bg_b):
 
 
 def strays(picture, bg, boxes):
-    """The pixels of the world that are neither ground, nor in a subject's box, nor where the game is known to
-    write (sheets.WRITTEN): something else is drawn there, and may be drawn over a subject too."""
+    """Where the world is neither ground, nor in a subject's box, nor where the game is known to write
+    (sheets.WRITTEN): something else is drawn there, and may be drawn over a subject too."""
     x0, y0, x1, y1 = sheets.VIEW
     mask = np.zeros(picture.shape[:2], bool)
     mask[y0:y1, x0:x1] = np.abs(picture[y0:y1, x0:x1] - bg).max(axis=2) > BARE
@@ -65,7 +68,7 @@ def strays(picture, bg, boxes):
         mask[y0 + k[1]:y0 + k[3], x0 + k[0]:x0 + k[2]] = False
     for x, y, r in boxes:
         mask[y - r:y + r, x - r:x + r] = False
-    return int(mask.sum())
+    return mask
 
 
 def accepted(mod):
@@ -83,7 +86,7 @@ def accept(mod, rows):
     for r in rows:
         key = (r["name"], r["state"], r["variant"])
         keep.pop(key, None)
-        if r["outline"] is not None and (r["outline"] > OUTLINE or r["colour"] > COLOUR):
+        if r["outline"] is not None and verdict(key, r["outline"], r["colour"], {}, r["pixels"]):
             keep[key] = (r["outline"], r["colour"])
     ACCEPTED.mkdir(exist_ok=True)
     with (ACCEPTED / f"{mod}.tsv").open("w", newline="") as f:
@@ -91,10 +94,11 @@ def accept(mod, rows):
             [*k, f"{o:.4f}", f"{c:.4f}"] for k, (o, c) in sorted(keep.items()))
 
 
-def verdict(key, outline, colour, held):
+def verdict(key, outline, colour, held, pixels):
+    """What fails of a subject's scores; `pixels` the counts of its two, (outline, colour)."""
     o, c = held.get(key, (OUTLINE - SLACK, COLOUR - SLACK))
-    why = [f"outline {100 * outline:.1f} %"] if outline > max(OUTLINE, o + SLACK) else []
-    return why + ([f"colour {100 * colour:.1f} %"] if colour > max(COLOUR, c + SLACK) else [])
+    why = [f"outline {100 * outline:.1f} %"] if outline > max(OUTLINE, o + SLACK) and pixels[0] > FEW else []
+    return why + ([f"colour {100 * colour:.1f} %"] if colour > max(COLOUR, c + SLACK) and pixels[1] > FEW else [])
 
 
 def records(where):
@@ -118,11 +122,13 @@ def judge(mod, plan, out, left="gdi", right="impure"):
                 a, b = read(left, name), read(right, name)
                 bg_a, bg_b = ground_of(a), ground_of(b)
                 boxes = [(placed[i].x, placed[i].y, placed[i].r) for i in idx]
-                for w, pic, bg in ((left, a, bg_a), (right, b, bg_b)):
-                    n = strays(pic, bg, boxes)
+                # what both draw, a pixel apart at most, is no difference between them
+                sa, sb = strays(a, bg_a, boxes), strays(b, bg_b, boxes)
+                for w, mine, other in ((left, sa, sb), (right, sb, sa)):
+                    n = int((mine & ~grow(other)).sum())
                     if n > STRAY:
                         rows.append(dict(mod=mod, name=name, state=state, variant=w, outline=None, colour=None,
-                                         note="", fail=f"{n} pixels drawn where nothing stands", picture=name))
+                                         note="", fail=f"{n} pixels drawn where nothing stands and the other renderer draws nothing", picture=name))
                 for i in idx:
                     p, s = placed[i], placed[i].subject
                     h = ("u" if s.unit is not None else "f") + str(i)
@@ -142,8 +148,9 @@ def judge(mod, plan, out, left="gdi", right="impure"):
                         row["note"] = "nothing drawn by either"
                         continue
                     row["outline"], row["colour"], (line, far), edge = got
+                    row["pixels"] = int(line.sum()), int(far.sum())
                     row["note"] = "reaches the edge of its box" if edge else ""
-                    row["fail"] = ", ".join(verdict(key, row["outline"], row["colour"], held))
+                    row["fail"] = ", ".join(verdict(key, row["outline"], row["colour"], held, row["pixels"]))
                     if row["fail"]:
                         diff = np.zeros_like(a[box])
                         diff[line], diff[far] = (255, 60, 60), (255, 220, 0)
