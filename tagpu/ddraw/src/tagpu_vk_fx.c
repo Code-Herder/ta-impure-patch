@@ -171,12 +171,13 @@ static int s_saidLht;                      /* ...the light table's              
    (tagpu_vk_world.c `build_ordered`, depth alone) with the ordered editions FSO, LFSO and
    NFSO, which read the pixel under the fragment, apply the table to an ALP texel or the fixed
    function's blend to any other, and write it back, inside the interlock (tagpu_fx.c
-   TAGPU_FX_ALP_FN); they read the sprite's index from `s_iImg` (binding 46: the base atlas's
-   texels, unexpanded), the table and the sorted palette from `s_tImg` (binding 47) and read
-   and write the pixel through the world target's colour view (binding 48, a storage image in
-   GENERAL). On any other frame -- a device without the interlock, no table yet, the world
-   drawn straight into the swapchain image -- the ALP sprites keep FS's and NFS's 50 % mix in
-   RGB. */
+   TAGPU_FX_ALP_FN); an explosion's flash goes through the engine's light table the same way
+   (`0x4B8EC0`, `LHT[level << 8 | dst]`). They read the sprite's index from `s_iImg` (binding
+   46: the base atlas's texels, unexpanded), both tables and the sorted palette from `s_tImg`
+   (binding 47) and read and write the pixel through the world target's colour view (binding
+   48, a storage image in GENERAL). On any other frame -- a device without the interlock, no
+   table yet, the world drawn straight into the swapchain image -- the ALP sprites keep FS's
+   and NFS's 50 % mix in RGB and a flash adds its level's mean colour (FS mode 3). */
 static VkPipeline     s_pipeOTri, s_pipeOLine, s_pipeOFlash, s_pipeOEvt;
 static int            s_ordBuilt;           /* the ordered pipelines and bindings exist */
 static VkImage        s_iImg, s_tImg;
@@ -944,9 +945,10 @@ static int build_descriptors(const TAGPU_VKPASS* d)
 
 /* THE ORDERED EDITIONS' TWO IMAGES (*The ALP blend*), with the atlas and for its square: the
    index atlas (R8_UINT, the base atlas's texels as palette indices, uploaded beside it by
-   `base_upload`) and the ALP table with the sorted palette (R32_UINT, TAGPU_FX_ALPT_W x
-   TAGPU_FX_ALPT_H, `alp_upload`), and bindings 46 and 47 naming them. Either refused, the
-   ordered path stays off and the ALP sprites keep their 50 % mix. */
+   `base_upload`) and the ALP and light tables with the sorted palette (R32_UINT,
+   TAGPU_FX_ALPT_W x TAGPU_FX_ALPT_H, `alp_upload`), and bindings 46 and 47 naming them. Either
+   refused, the ordered path stays off: the ALP sprites keep their 50 % mix and the flashes
+   their added colour. */
 static void ord_images(const TAGPU_VKPASS* d, int dim)
 {
     uint32_t i;
@@ -980,7 +982,7 @@ static void ord_images(const TAGPU_VKPASS* d, int dim)
     }
 }
 
-/* THE ALP TABLE, when the gather's moved (tagpu_fx.c `s_alpT`): through the slot's staging
+/* THE BLEND TABLES, when the gather's moved (tagpu_fx.c `s_alpT`): through the slot's staging
    after `base_upload`'s copies -- a buffer this frame has not begun is begun here, one it has
    is added to -- and only whole. 1 the image holds the hand-over's table, 0 not this frame. */
 static int alp_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s, const TAGPU_FXHAND* h)

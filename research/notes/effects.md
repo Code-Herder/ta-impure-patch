@@ -197,9 +197,10 @@ Armed by `tagpu_fx.on` (tokens `log`, `nolines`, `nomodels`, `nosprites`, `noexp
   and sub-frame frames decoded on first use, `tagpu_gaf.c`), four modes — flat colour
   (lines, Bresenham on the Vulkan lane, [gpu-status](gpu-status.html) §2.31), opaque
   colour-keyed, **ALP** (the engine's table against the pixel underneath, §7.5 *The ALP
-  blend*; a 50 % mix in RGB on a device that cannot read it in order), and **flash** = additive with a
-  per-level colour derived from the live LHT table (mean palette delta of each of the 32
-  rows; an RGB approximation of a palette-space remap). Depth tested and never written, at
+  blend*; a 50 % mix in RGB on a device that cannot read it in order), and **flash** — the
+  engine's light table against the pixel underneath, the same way (§7.5); on a device that
+  cannot read it in order, additive with a per-level colour derived from the live LHT table
+  (mean palette delta of each of the 32 rows, an RGB approximation of the remap). Depth tested and never written, at
   the keys above, drawn after the unit pass; the same fog rule as units (unexplored
   discarded, explored-out-of-LOS darkened). Buckets drawn in order — the lower particle
   layers, lines, flashes (additive), sprites — so explosion sprites sit over their flash
@@ -303,8 +304,8 @@ across owndraw, tracer, suppress, scenario and fxown.
   on screen; no crash. At that density the shared vertex stream hits its cap (49 152
   verts): effects models are the last emitted, so they are the first dropped — raise
   `MAXNV` or emit effects first when armies that size matter.
-- Gaps: rendertype 2 (refraction ball) is dropped while owning; the flash is an additive
-  RGB approximation of the LHT remap; the session was locked, so no 60 fps video — burst
+- Gaps: rendertype 2 (refraction ball) is dropped while owning; without the ordered pixel
+  interlock the flash is an additive RGB approximation of the LHT remap (§7.5); the session was locked, so no 60 fps video — burst
   GL shots at sim speed −6 correlated with the `fx: proj=` log line stood in. (The
   particle layers, engine-drawn at the time of this section, are native since §7.)
 
@@ -523,14 +524,28 @@ colour that is the engine's pixel exactly; under Classic++ the ground's restored
 and moves by what the table does to its nearest entry. The table is the engine's own,
 `[0x51FBD0]+0xC0`, copied once a pointer by the packet's publisher (`alp_snapshot`) — what the
 install's PALETTE.ALP or the generator put there, so a mod's table is a mod's.
+
+**The flash** goes through the same rule with the engine's light table: `0x4B8EC0` writes
+`LHT[(src − 0x4F)·256 + dst]` (its rasterisers `0x4CC332` and `0x4CC1BF`, [render](engine/render.html)),
+so the ordered edition takes the flash texel's level (the base atlas's alpha, `tagpu_fx.h`
+`TAGPU_FX_FLASH_ALPHA`, clamped to the 32 rows where the engine does not clamp), finds the
+destination's index by the same search and moves the pixel by `pal[LHT[level][i]] − pal[i]`,
+keeping its alpha. The light table's 32 rows sit in the same image as the ALP table, after
+the sorted palette (`TAGPU_FX_ALPT_LHT`), copied from the packet whenever it or the palette
+moves. On flat ground a flash is therefore a few bands of palette colours with the art's
+dither at their edges, as on GDI; the mean-colour addition of the 50 % path is smooth.
+MEASURED 2026-12-13 on the reference setup: Escalation's ARMCOM eight ticks after it is made
+(its Create script explodes `flip` three times, an arrival flash), a 150 × 120 crop of the
+glow — GDI 57 distinct colours, the addition 558, the light table 59, with the five commonest
+colours of GDI's crop within 1 % of GDI's counts.
 - **How the pixel underneath is read**: in the ordered pixel interlock
   (`VK_EXT_fragment_shader_interlock`, `pixel_interlock_ordered`), which runs the critical
   sections of every fragment on one pixel in primitive order, so a stack of overlapping
   sprites in one draw applies the table one sprite after another, as the engine's blits do.
   The world target is bound as a storage image (in GENERAL, read and written without a
   format, since the swapchain's format is BGRA and no GLSL qualifier names it), and each
-  fragment of the effects pass loads the pixel, blends — the table for an ALP texel, the fixed
-  function's premultiplied rule or a flash's addition for every other — and stores it inside
+  fragment of the effects pass loads the pixel, blends — the ALP table for an ALP texel, the
+  light table for a flash texel, the fixed function's premultiplied rule for every other — and stores it inside
   the interlock; the depth test runs early, so a hidden fragment never stores. **The image is
   declared `coherent`**: the interlock orders the critical sections, not the caches, and
   without the qualifier a later fragment's load can be served from a cache that has not seen
