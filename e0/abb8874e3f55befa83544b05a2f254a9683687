@@ -1,0 +1,6 @@
+landing-review: model=claude-opus-5-5 effort=medium range=c9cc88f5e..e0abb8874 findings=4 acted=4 rejected=0 date=2026-12-13
+1 LOW tagpu_mark.h depth field said never written. Fixed.
+2 LOW icons.md/markers.md said icons are the second draw after the rects. Fixed.
+3 LOW ghost vs rect picture change unstated. Stated in world_records and ui-markers §1.
+4 NIT top-row overclaim (bodies span enc+-1.8). Reworded.
+Disassembly 0x469800..0x469D40 confirmed the sweep/layer/explosion order. Verified: stock+Escalation hurt 0/802; ARMCOM colour 1.48->0.83 %.
