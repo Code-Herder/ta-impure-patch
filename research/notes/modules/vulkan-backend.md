@@ -147,6 +147,13 @@ the compiler does. `$(CC) -E` is what does it — and its `# <line> "<file>"` ma
 skipped, because the quoted FILE NAME in one of them is otherwise spliced into the middle of a
 shader, which compiles and then draws something wrong.
 
+**A variant is one shader with one define**, inserted after its version line (`VARIANTS`): the
+C source keeps one text, which `tools/tascene` copies the same way for the wiki mockup
+(`SHADER_SET`, a `(symbol, define)` pair). `tagpu_native::WFS` is `tagpu_native::FS` with
+`TAGPU_HEIGHT_DEPTH`, for the nanoframe wire's three stencil draws: it writes `gl_FragDepth`,
+which the body's fragment stage must not pay for, since a stage that writes its depth loses
+the early depth test.
+
 **The invariant, checked on every run rather than argued.** Strip the global-scope `in` / `out` /
 `uniform` declarations out of a shader and out of its translation, and the two must be
 **byte-identical** — every function, every constant, every line of every body. That residual is
@@ -411,7 +418,7 @@ the map of what implements it.
 | `tagpu_fx.c` `LVS`/`LFS`; `tagpu_vk_fx.c` | the `LINES` bucket holds one record a line at the bucket stride, drawn `vkCmdDraw(6, n, 0, first)`; `uGrid` at 64 of the 80-byte fragment block, `ss` from the hand-over |
 | `tagpu_posedraw.c` `WVS`; `tagpu_vk_unit.c` `wire_layout`, `wire_anchor`, `wire_ref` | the wire posed on the device, one instance an edge out of the unit's own geometry stream bound at instance rate, two vertices a step (the ends' positions and pieces and the face's area); an edge of a face wound against the screen dropped: the body's 16.16 rounding and projection, key + 0.15, each end put on the line grid as `uWireKi + floor(uWireKf + q·uLineS)` — the anchor's `ss·Z(anchor)` split in double once a unit, every step after it `precise` and rounded once (units.md, *The nanoframe wire*); `WVS` mixes the per-end key, height and world point along `t`; `uGrid` at 208 of `tagpu_native::FS`'s 224-byte block. `wire_ref` places the same ends on the CPU for the A/B frame's list alone |
 | `tagpu_native.c` FS | `vLineOn`/`vLine`: the line test for the wire (`taRowKeeps`); 0 from `VS` and `FXVS`; `uPass` 3 (`TAGPU_GLSL_PASS_MASK`) writes nothing but the stencil and keeps the key test |
-| `tagpu_vk_unit.c` `build_nano_pipelines` | a nanoframe's whole model in the stencil: bit 2 cuts its footprint out of its slant, bit 4 hides its wire's back lines (mark, model with a slope bias, draw), bit 8 keeps its body to the nearest surface (erased-above fragments, keyed texels included, mark; the body where clear; the same fragments clear), one unit at a time; each group dropped when its pipelines are refused, named on the `unit: up` line |
+| `tagpu_vk_unit.c` `build_nano_pipelines` | a nanoframe's whole model in the stencil: bit 2 cuts its footprint out of its slant, bit 4 hides its wire's back lines (mark, model, draw, all three writing their key from the engine's whole heights: `tagpu_native::WFS`), bit 8 keeps its body to the nearest surface (erased-above fragments, keyed texels included, mark; the body where clear; the same fragments clear), one unit at a time; each group dropped when its pipelines are refused, named on the `unit: up` line |
 
 **The invariant, and why each part holds by construction.** The pixel decision takes only
 integers: two line-grid ends decided once on the CPU, the fragment's own integer target pixel,

@@ -188,8 +188,9 @@
    (`Unit`'s are tagpu_glsl.h's table, which the compiled modules were decoded
    against). */
 #define VPASS_SZ 112                       /* tagpu_posedraw::VS  _Globals    */
-#define FPASS_SZ 224                       /* tagpu_native::FS    _Globals    */
+#define FPASS_SZ 240                       /* tagpu_native::FS    _Globals    */
 #define FPASS_GRID 208                     /* ...its `uGrid`, the line test's */
+#define FPASS_HIDER 228                    /* ...its `uHideR`, the height test's */
 #define UNIT_SZ  128                       /* both stages' `Unit`             */
 /* WHAT A FRAME SHARES, ONE BLOCK A DRAW KIND. A draw binds the kind's block of
    each stage and the unit's own, so nothing a unit carries is written twice
@@ -1648,8 +1649,10 @@ done:
                is clear; the model clears it again.
      bit 0x04  the wire. The wire is marked with its depth WRITTEN, the whole
                model (MASK) is drawn against that depth and clears the bit
-               where it stands nearer, and the wire is drawn where the bit
-               survives, taking it down as it goes.
+               where it stands a whole height above, and the wire is drawn
+               where the bit survives, taking it down as it goes -- each draw
+               keyed on the engine's whole heights (THE HEIGHTS ARE THE
+               ENGINE'S WHOLE ONES, below).
      bit 0x08  the body's nearest surface. The engine bakes the whole model
                into the composite first, keeping at each pixel the surface
                whose height byte is highest -- the depth plane IS the height,
@@ -1682,31 +1685,33 @@ done:
    it. Restoring it needs the depth from before the mark, which the shared
    buffer does not keep.
 
-   THE WHOLE MODEL IS PUSHED BACK BY ITS OWN SLOPE before it may hide an edge
-   (`depthBiasSlopeFactor`, set per frame in `record_stage`). The engine's
-   wire and its depth plane come out of the same edge walks, so a face ties
-   with its own edges exactly; ours are sampled apart -- a wire pixel's depth
-   is its segment's, a face's is at the sample -- and a kept sample lies at
-   most 1.59 + 2 * sqrt(2) * (1/2 - 1/(2 ss)) GAME pixels across the segment
-   the wire's depth is carried along (2.30 at ss = 2). The row walk
-   (tagpu_glsl.h, on the game grid) keeps a game pixel whose centre lies at
-   most one pixel right of the segment between the two end pixels' centres at
-   its row's centre, plus the step's truncation drift (under half a pixel at
-   dy = 32766), so within 1.5 / sqrt(1 + s^2) for a slope s = dx/dy; 1.59 is
-   that with a margin; a sample of its ss x ss block
-   lies within (1/2 - 1/(2 ss)) of the block's centre on each axis; and an end
-   pixel's centre lies as near the line-grid end centre the depth is carried
-   from, on each axis. tools/line-band-check.py checks every kept sample
-   of random edges over ss 1..4 against the bound (1.59, 2.30, 2.53, 2.65). Over that a face's depth moves by at most sqrt(2) times its
-   steeper slope. Pushed back by that much, a face cannot
-   hide an edge it owns; one standing nearer by more still hides it.
+   THE HEIGHTS ARE THE ENGINE'S WHOLE ONES. The wire's three draws take WFS,
+   which writes each fragment's key from a whole height: the model's
+   floor(lerp(floor(y))), the byte the depth plane holds, and the wire's the
+   same along its segment, half a step up so that a tie is the wire's
+   (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH). The model hides a wire pixel where
+   it stands a whole height above it, as the plane does.
 
-   WHAT IS NOT REPRODUCED: the engine's heights are bytes, ours are not, so an
-   edge and a face within one height unit of it may part differently. */
+   A FACE IS LOWERED BY ITS SLOPE ACROSS THE ROW before it may hide an edge
+   (`uHideR`, written per frame in `record_stage`). The engine's wire and its
+   depth plane come out of the same edge walks: a row's span starts at the
+   walk's x with the edge's height, so a face ties with its own edges exactly.
+   Ours samples the face at the lit pixel's centre and reads the edge on its
+   segment at that centre's row, so the two differ by the face's slope across
+   the row over the distance from the pixel's centre to the segment, at most
+   two game pixels. A face level across the screen -- the ground, a wall
+   facing the viewer -- is lowered by nothing and compares as the engine's
+   does.
+
+   WHAT IS NOT REPRODUCED: a face sloped across the row that stands one
+   height above an edge of another face within that reach keeps the edge,
+   where the engine hides it; and the ends are the posed fractional ones, not
+   the engine's integer vertices (tagpu_glsl.h), so an edge's height at a row
+   can differ from the engine's by one. */
 static VkPipeline nano_pipeline(const TAGPU_VKPASS* d, VkShaderModule vs,
                                 VkShaderModule fs, int wire, int colour,
                                 VkBool32 dtest, VkBool32 dwrite, VkCompareOp dop,
-                                int bias, const VkStencilOpState* so)
+                                const VkStencilOpState* so)
 {
     VkPipelineShaderStageCreateInfo st[2];
     VkVertexInputBindingDescription vb[2];
@@ -1719,8 +1724,7 @@ static VkPipeline nano_pipeline(const TAGPU_VKPASS* d, VkShaderModule vs,
     VkPipelineDepthStencilStateCreateInfo ds;
     VkPipelineColorBlendAttachmentState cba;
     VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-    VkDynamicState dyn[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                              VK_DYNAMIC_STATE_DEPTH_BIAS };
+    VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     VkGraphicsPipelineCreateInfo gp = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkPipeline pipe = VK_NULL_HANDLE;
@@ -1740,7 +1744,6 @@ static VkPipeline nano_pipeline(const TAGPU_VKPASS* d, VkShaderModule vs,
        paints; the wire's bands are never culled (build_body_pipeline) */
     rs.cullMode = wire ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
-    rs.depthBiasEnable = bias ? VK_TRUE : VK_FALSE;
     rs.lineWidth = 1.0f;
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
@@ -1765,7 +1768,7 @@ static VkPipeline nano_pipeline(const TAGPU_VKPASS* d, VkShaderModule vs,
                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) : 0;
     cb.attachmentCount = 1; cb.pAttachments = &cba;
 
-    dy.dynamicStateCount = bias ? 3 : 2; dy.pDynamicStates = dyn;
+    dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
 
     gp.stageCount = 2; gp.pStages = st;
     gp.pVertexInputState = &vi;
@@ -1791,14 +1794,15 @@ static void nano_drop(const TAGPU_VKPASS* d, VkPipeline* p)
 
 static void build_nano_pipelines(const TAGPU_VKPASS* d)
 {
-    VkShaderModule vs, wvs, fs;
+    VkShaderModule vs, wvs, fs, wfs;
     VkStencilOpState so;
     s_holeOk = s_hideOk = s_frontOk = 0;
     if (!d->stencilok) return;
     vs = mk_module(d, tagpu_spv_tagpu_posedraw_VS, sizeof tagpu_spv_tagpu_posedraw_VS / 4);
     wvs = mk_module(d, tagpu_spv_tagpu_posedraw_WVS, sizeof tagpu_spv_tagpu_posedraw_WVS / 4);
     fs = mk_module(d, tagpu_spv_tagpu_native_FS, sizeof tagpu_spv_tagpu_native_FS / 4);
-    if (vs && wvs && fs) {
+    wfs = mk_module(d, tagpu_spv_tagpu_native_WFS, sizeof tagpu_spv_tagpu_native_WFS / 4);
+    if (vs && wvs && fs && wfs) {
         memset(&so, 0, sizeof so);
         so.failOp = VK_STENCIL_OP_KEEP;
         so.depthFailOp = VK_STENCIL_OP_KEEP;
@@ -1807,17 +1811,17 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
         so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
         so.compareMask = 0xFF; so.writeMask = 0x02; so.reference = 0x02;
         s_pipeHoleSet = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
-                                      VK_COMPARE_OP_ALWAYS, 0, &so);
+                                      VK_COMPARE_OP_ALWAYS, &so);
         so.passOp = VK_STENCIL_OP_ZERO;
         s_pipeHoleClr = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
-                                      VK_COMPARE_OP_ALWAYS, 0, &so);
+                                      VK_COMPARE_OP_ALWAYS, &so);
         /* the shadow's own mark, EQUAL on the hole bit alone: (1 & 2) is 0,
            so it passes where the hole is clear, and writes the 1 the shadow's
            blending half then tests for and zeroes */
         so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_REPLACE;
         so.compareMask = 0x02; so.writeMask = 0xFF; so.reference = 1;
         s_pipeShMarkHole = nano_pipeline(d, vs, fs, 0, 0, VK_TRUE, VK_FALSE,
-                                         VK_COMPARE_OP_LESS, 0, &so);
+                                         VK_COMPARE_OP_LESS, &so);
         s_holeOk = s_pipeHoleSet && s_pipeHoleClr && s_pipeShMarkHole;
         if (!s_holeOk) {
             nano_drop(d, &s_pipeHoleSet); nano_drop(d, &s_pipeHoleClr);
@@ -1825,20 +1829,23 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
         }
 
         /* the wire: marked into the depth, hidden by the whole model, drawn.
-           The draw tests LESS_OR_EQUAL against the depth its own mark left,
-           so the nearest of its pixels at a spot passes; a farther one fails
-           and KEEPS the bit, so the nearest still finds it whichever is
-           drawn first. */
+           All three take WFS, which writes the key from the engine's whole
+           heights (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH), so the model hides
+           a wire pixel where it is a whole height above it, as 0x4C0A90's
+           depth plane does. The draw tests LESS_OR_EQUAL against the depth
+           its own mark left, so the nearest of its pixels at a spot passes; a
+           farther one fails and KEEPS the bit, so the nearest still finds it
+           whichever is drawn first. */
         so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
         so.compareMask = 0xFF; so.writeMask = 0x04; so.reference = 0x04;
-        s_pipeWireMark = nano_pipeline(d, wvs, fs, 1, 0, VK_TRUE, VK_TRUE,
-                                       VK_COMPARE_OP_LESS, 0, &so);
+        s_pipeWireMark = nano_pipeline(d, wvs, wfs, 1, 0, VK_TRUE, VK_TRUE,
+                                       VK_COMPARE_OP_LESS, &so);
         so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_ZERO;
         so.compareMask = 0x04;
-        s_pipeWireHide = nano_pipeline(d, vs, fs, 0, 0, VK_TRUE, VK_FALSE,
-                                       VK_COMPARE_OP_LESS, 1, &so);
-        s_pipeWireDraw = nano_pipeline(d, wvs, fs, 1, 1, VK_TRUE, VK_FALSE,
-                                       VK_COMPARE_OP_LESS_OR_EQUAL, 0, &so);
+        s_pipeWireHide = nano_pipeline(d, vs, wfs, 0, 0, VK_TRUE, VK_FALSE,
+                                       VK_COMPARE_OP_LESS, &so);
+        s_pipeWireDraw = nano_pipeline(d, wvs, wfs, 1, 1, VK_TRUE, VK_FALSE,
+                                       VK_COMPARE_OP_LESS_OR_EQUAL, &so);
         s_hideOk = s_pipeWireMark && s_pipeWireHide && s_pipeWireDraw;
         if (!s_hideOk) {
             nano_drop(d, &s_pipeWireMark); nano_drop(d, &s_pipeWireHide);
@@ -1851,16 +1858,16 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
         so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
         so.compareMask = 0xFF; so.writeMask = 0x08; so.reference = 0x08;
         s_pipeAboveSet = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
-                                       VK_COMPARE_OP_ALWAYS, 0, &so);
+                                       VK_COMPARE_OP_ALWAYS, &so);
         /* the clear draws the setter's own fragments (FP_ABOVE), so it
            covers every bit the setter set */
         so.passOp = VK_STENCIL_OP_ZERO;
         s_pipeAboveClr = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
-                                       VK_COMPARE_OP_ALWAYS, 0, &so);
+                                       VK_COMPARE_OP_ALWAYS, &so);
         so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_KEEP;
         so.compareMask = 0x08; so.writeMask = 0; so.reference = 0;
         s_pipeFrontBody = nano_pipeline(d, vs, fs, 0, 1, VK_TRUE, VK_TRUE,
-                                        VK_COMPARE_OP_LESS, 0, &so);
+                                        VK_COMPARE_OP_LESS, &so);
         s_frontOk = s_pipeAboveSet && s_pipeAboveClr && s_pipeFrontBody;
         if (!s_frontOk) {
             nano_drop(d, &s_pipeAboveSet); nano_drop(d, &s_pipeAboveClr);
@@ -1870,6 +1877,7 @@ static void build_nano_pipelines(const TAGPU_VKPASS* d)
     if (vs) vkDestroyShaderModule(d->dev, vs, NULL);
     if (wvs) vkDestroyShaderModule(d->dev, wvs, NULL);
     if (fs) vkDestroyShaderModule(d->dev, fs, NULL);
+    if (wfs) vkDestroyShaderModule(d->dev, wfs, NULL);
 }
 
 /* The caster pipeline, built against the SHADOW pass's render pass. Every piece
@@ -2603,11 +2611,12 @@ static int wire_anchor(const TAGPU_PDHAND* h, const TAGPU_PDUREC* r, int ki[2], 
     return 1;
 }
 
-typedef union { float f[56]; int i[56]; } UBLK;
+typedef union { float f[60]; int i[60]; } UBLK;
 
 /* THE FRAME'S SHARED BLOCKS, every draw kind's of both stages, at byte 0 of
-   the slot's uniform buffer (`vp_off`, `fp_off`). The wire's line grid is
-   not written here: only `record` knows it (FPASS_GRID). */
+   the slot's uniform buffer (`vp_off`, `fp_off`). The wire's line grid and
+   the hiding model's reach are not written here: only `record` knows them
+   (FPASS_GRID, FPASS_HIDER). */
 static void pass_blocks(unsigned char* ub, const TAGPU_PDHAND* h)
 {
     UBLK b;
@@ -2674,7 +2683,9 @@ static void pass_blocks(unsigned char* ub, const TAGPU_PDHAND* h)
     b.f[46] = h->shScale[2];                           /* uShScale   vec3 @176 */
     b.f[47] = h->penumbra;                             /* uPenumbra float @188 */
     b.f[48] = h->shade;                                /* uShade    float @192 */
-    /* uGrid @208 is the wire's alone, and `record`'s to write */
+    /* uGrid @208 and uHideR @228 are the wire's and its hiding model's, and
+       `record`'s to write */
+    b.f[56] = h->depthScale;                           /* uDepthScale float @224 */
     memcpy(ub + fp_off(FP_BODY), b.f, FPASS_SZ);
     /* THE HARD SHADOW reads this block as far as the fog discard and the
        scaffold test, which come before its return (tagpu_native.c FS) */
@@ -4330,18 +4341,27 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
        are placed on, and THIS target's extent, which only `record` knows --
        on a frame the offscreen target refused, the world goes into the
        swapchain image at whatever scale that is. The block is host-coherent
-       and read only when `cb` executes. */
+       and read only when `cb` executes. So is THE HIDING MODEL'S REACH
+       (`uHideR`, FPASS_HIDER, into the wire's block and the model's): how far
+       across its row a lit wire pixel can stand from its segment, which WFS
+       multiplies by the model's slope across the row to keep a face from
+       hiding its own edge. */
     if (stage == RS_WIRE) {
         int g[4];
         const int gw = (int)(s_gw + 0.5f);
-        /* the whole model's slope bias, in THIS target's pixels: the bound is
-           in line-grid pixels, and the target holds w of them across gw * ss */
-        const float lgw = (float)(gw > 0 ? gw : 1) * (float)(s_ss > 0 ? s_ss : 1);
-        const float ssf = (float)(s_ss > 0 ? s_ss : 1);
-        const float slope = 1.4143f * (1.59f * ssf + 1.4143f * (ssf - 1.0f)) *
-                            ((float)w > lgw ? (float)w / lgw : 1.0f);
+        /* the reach: the row walk, on ends floored to game pixels, lights a
+           game pixel whose centre stands from half a pixel left to one and a
+           half right of the segment at its row, and a sample of its block up
+           to half a game pixel further -- two game pixels, in THIS target's
+           pixels, which hold gw game pixels across w */
+        const float reach = 2.0f * (float)w / (float)(gw > 0 ? gw : 1);
+        int k;
         tagpu_line_grid(g, gw, (int)(s_gh + 0.5f), s_ss, (int)w, (int)h);
-        memcpy(s_slot[slot].umap + fp_off(FP_WIRE) + FPASS_GRID, g, sizeof g);
+        for (k = 0; k < 2; k++) {
+            unsigned char* fb = s_slot[slot].umap + fp_off(k ? FP_MASK : FP_WIRE);
+            memcpy(fb + FPASS_GRID, g, sizeof g);
+            memcpy(fb + FPASS_HIDER, &reach, sizeof reach);
+        }
         if (!s_hideOk) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWire);
         for (i = 0; i < s_ndraw; i++) {
             const DRAW* q = &s_draw[i];
@@ -4370,7 +4390,6 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
             offs[0] = 0;      offs[1] = 0;
             vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWireHide);
-            vkCmdSetDepthBias(cb, 0.0f, 0.0f, slope);
             vkCmdDraw(cb, q->count, 1, q->first, 0);
             /* and the wire where it survived */
             dyn[0] = (uint32_t)vp_off(VP_BODY); dyn[2] = (uint32_t)fp_off(FP_WIRE);

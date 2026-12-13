@@ -584,10 +584,18 @@ commander or factory building it. Reported from play, reproduced on a scripted
   model's heights where the colour was erased. The unit pass gives each nanoframe the same, one
   unit at a time, through stencil bit 4 (`build_nano_pipelines`): its wire is drawn colour-off
   with a depth write and marks the bit; its whole model, drawn as `uPass` 3 (every face it
-  paints, the key texels out, no recolour, the wire's notch nearer, pushed back by its own
-  slope so a face cannot hide its own edges), clears the bit where it stands nearer; the wire
-  is drawn where the bit survives, `LEQUAL` against the depth its mark left (both stages
-  `invariant gl_Position`, so the two pipelines compute it alike). The model writes no depth;
+  paints, the key texels out, no recolour), clears the bit where it stands a whole height
+  above; the wire is drawn where the bit survives, `LEQUAL` against the depth its mark left.
+  All three draws write their key from the engine's whole heights (`tagpu_native::WFS`, the
+  `TAGPU_HEIGHT_DEPTH` variant of the unit fragment stage), which is `0x4C0A90`'s test: the
+  model's key is `floor(lerp(floor(y)))`, the byte the plane holds; the wire's is its ends'
+  whole heights interpolated by row along its segment and floored, half a step up so that a tie
+  is the wire's (`plane <= edge`); both keys take the pixel's own row, so at one pixel they
+  compare on the heights alone. A face is lowered by its slope across the row over two game
+  pixels (`uHideR`) before it may hide: the engine's span starts at its own edge's walk with
+  that edge's height, so a face ties with its edges exactly, while ours samples the face at a
+  lit pixel's centre, up to two game pixels across the row from the segment. A face level
+  across the screen — the ground, a wall facing the viewer — is lowered by nothing. The model writes no depth;
   the mark does, at the hidden edges too, so a later draw of the same depth band behind a
   hidden back edge — another nanoframe's wire, a ghost — loses that pixel, where the engine,
   whose erased pixels are transparent, shows it. Restoring it needs the depth from before the
@@ -631,11 +639,13 @@ commander or factory building it. Reported from play, reproduced on a scripted
   mark, which passes only outside it, and is drawn again to clear it — the engine's punch
   `0x4B9D70` of the full bake (below, and [render](engine/render.html)). Without the
   pipelines the slant is dropped (`s_holeOk`).
-- **Not modelled:** the wire's hiding tests whole height units and point-samples the 2× bake's
-  depth in the engine (§5); ours tests the continuous depth, per sample, so an edge within a height unit of the
-  surface behind it can win or lose differently (the engine's dotted hatch lines on CORSILO
-  are solid here, the owner's choice of 2026-12-11), and the hiding bias that keeps a face off
-  its own edges lets an edge show that lies behind a face by less than it. The ends are the
+- **Not modelled:** the wire's hiding compares whole heights as the engine's does, but from the
+  posed fractional ends and a face sampled at the pixel's centre, where the engine walks integer
+  vertices and spans from its own edges; an edge and a face standing within one height of each
+  other can therefore part differently on some rows (the engine's dotted hatch lines on CORSILO
+  and CORGANT's inner tubes come out solid or dotted at other rows here), and the lowering that
+  keeps a sloped face off its own edges keeps an edge the engine hides behind a face sloped
+  across the row by less than its rise over two game pixels. The ends are the
   posed fractional ones floored, not the engine's integer vertices, so an edge's first pixel can
   differ from the engine's by one. The engine
   lights a row only where the polygon's two chains part, so a pointed top vertex and a face

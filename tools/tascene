@@ -445,7 +445,8 @@ def expand_glsl(body: str, macros, ints=None) -> str:
 
 
 def extract_shaders(pairs):
-    """[(c_source, {glsl_name: c_symbol})] -> {glsl_name: source}, GLSL ES 300."""
+    """[(c_source, {glsl_name: c_symbol})] -> {glsl_name: source}, GLSL ES 300. A symbol given as
+    (c_symbol, DEFINE) is that shader with DEFINE defined, as tools/spirv-gen.py's VARIANTS build it."""
     macros = read_glsl_macros(SRC_ROOT / "tagpu/ddraw/src/tagpu_glsl.h")
     ints = read_int_macros(SRC_ROOT / "tagpu/ddraw/src")
     out = {}
@@ -455,6 +456,7 @@ def extract_shaders(pairs):
             die(f"no such tagpu source: {path}")
         text = _strip_comments(path.read_text())
         for glsl_name, symbol in wanted.items():
+            symbol, define = symbol if isinstance(symbol, tuple) else (symbol, None)
             m = re.search(r"static const char\*\s+" + re.escape(symbol) + r"\s*=(.*?);\s*\n",
                           text, flags=re.S)
             if not m:
@@ -462,13 +464,16 @@ def extract_shaders(pairs):
             body = expand_glsl(m.group(1), macros, ints)
             if not body.startswith("#version 330 core\n"):
                 die(f"{src}:{symbol} does not start with #version 330 core")
-            out[glsl_name] = GLSL_ES_HEADER + body[len("#version 330 core\n"):]
+            out[glsl_name] = (GLSL_ES_HEADER + (f"#define {define} 1\n" if define else "")
+                              + body[len("#version 330 core\n"):])
     return out
 
 
 SHADER_SET = [("tagpu_terr.c", {"terrain.vert": "VS", "terrain.frag": "FS"}),
               ("tagpu_feat.c", {"sprite.vert": "VS", "sprite.frag": "FS"}),
-              ("tagpu_native.c", {"unit.vert": "VS", "unit.frag": "FS"})]
+              ("tagpu_native.c", {"unit.vert": "VS", "unit.frag": "FS",
+                                  # the nanoframe wire's three stencil draws (tagpu_vk_unit.c build_nano_pipelines)
+                                  "unit.wfrag": ("FS", "TAGPU_HEIGHT_DEPTH")})]
 
 # --------------------------------------------------------------------------- undither
 

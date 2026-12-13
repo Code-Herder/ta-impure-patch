@@ -447,13 +447,6 @@ static const char* VS =
        +-1.8 band into a neighbour's. */
     "  float md = clamp((2.0 * m.y - m.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float enc = uEnc + md;\n"
-    /* A NANOFRAME'S WHOLE MODEL, drawn to hide its own wire's back edges
-       (tagpu_vk_unit.c `record_stage`, RS_WIRE), stands the wire's own notch
-       nearer, so that it and the wire compare on md alone. At one pixel md
-       orders as the height does -- the pixel fixes -z - y/2, and md is then
-       2.5 y plus a constant -- so that is 0x4C0A90's test, the depth plane's
-       height against the edge's. */
-    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") enc += " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
     /* THE SHADE, and it is the engine's only for a LIT unit (uLit: the
        structure bit and the Shading option, tagpu_native.c). The sprite builder
        sends a structure through 0x459C70 and everything else through the plain
@@ -753,6 +746,10 @@ static const char* WVS =
        world point: the unit's uCast is its body's */
     "  vShW = vec3(vWorld.x, vy, vWorld.y + vy * 0.5);\n"
     "  vLine = line; vLineOn = 1;\n"
+    /* the two ends' whole heights, in vLine's order, for the height test's
+       row walk (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH); a wire maps no quad
+       (vQR.x is -1), so the fragment stage reads vQAB for nothing else */
+    "  vQAB = vec2(floor(mA.y), floor(mB.y));\n"
     "}\n";
 
 /* the depth stage writes no fragment at all and discards nothing, so a

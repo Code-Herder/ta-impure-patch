@@ -389,10 +389,7 @@ static const char* VS =
     /* the lab's geometry carries no quad frame: every face keeps aUV */
     "  vQH = vec2(0.0); vQAB = vec2(1.0); vQR = vec4(-1.0);\n"
     "  vec2 p = (aPos.xy + uOffset - uZoomC) * uZoom + uZoomC;\n"
-    /* a nanoframe's whole model stands its wire's notch nearer, as in
-       tagpu_posedraw.c's VS, where the reason is */
     "  float enc = aPos.z;\n"
-    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") enc += " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
     "  vUV = aUV; vFC = aFC; vShade = aShade; vShQ = vec4(aShade); vWorld = aWorld; vEnc = aPos.z;\n"
@@ -436,6 +433,12 @@ static const char* FS =
     /* game w, h and target w, h: the grid the line test runs on, read only
        when `vLineOn` is 1 (tagpu_posedraw.c WVS) */
     "uniform ivec4 uGrid;\n"
+    /* the height test's (TAGPU_HEIGHT_DEPTH below): the depth scale the vertex
+       stages divide a key by, and how far across its row a wire pixel can
+       stand from its segment, in target pixels (tagpu_vk_unit.c `record`,
+       RS_WIRE) */
+    "uniform float uDepthScale;\n"
+    "uniform float uHideR;\n"
     TAGPU_GLSL_LIGHT_FN
     TAGPU_GLSL_LINE_FN
     TAGPU_GLSL_ROWS_FN
@@ -460,6 +463,53 @@ static const char* FS =
     /* the shadow point's screen derivatives FIRST, while every fragment of
        the quad is still running -- the discards below end that (tagpu_glsl.h) */
     "  vec3 taSx = dFdx(vShW), taSy = dFdy(vShW);\n"
+    /* THE ENGINE'S HIDDEN-LINE TEST, in the wire's three stencil draws alone
+       (tagpu_native::WFS, the variant tools/spirv-gen.py compiles with this
+       defined; tagpu_vk_unit.c `build_nano_pipelines`). 0x4C0A90 draws a wire
+       pixel where the depth plane's byte is not above the edge's, and both
+       are whole heights: the plane's floor(lerp(floor(y))), the highest of
+       the model at the pixel (tagpu_vk_unit.c, bit 0x04), and the edge's its
+       two ends' whole heights interpolated to the row and floored. So the key
+       written here
+       is the unit's md with the height replaced by that whole height -- md
+       is 2.5 y + py over 256, and py, the pixel's own game row less the
+       anchor's, is the same number for every draw at one pixel, so two draws
+       compare on the whole heights alone. The wire stands half a step up: a
+       tie is the wire's, as `plane <= edge` makes it, and the hiding model
+       needs a whole step more, which a py that differs in the last float bits
+       cannot carry it across.
+
+       A FACE MUST NOT HIDE ITS OWN EDGE. In the engine it cannot: a row's
+       span starts at the walk's own x with the edge's own height. Here the
+       face is sampled at the pixel's centre and the edge is read on its
+       segment at that centre's row (vLine, the ends' whole heights in vQAB),
+       so the two stand apart across the row only: the row walk lights a
+       pixel whose centre is within two game pixels of the segment there
+       (uHideR, in target pixels), and the face is lowered by its slope
+       across the row over that reach. A face level across the screen --
+       the ground, a wall facing the viewer -- is lowered by nothing and
+       compares as the engine's does. */
+    "#ifdef TAGPU_HEIGHT_DEPTH\n"
+    "  {\n"
+    "    float hW;\n"
+    "    if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_WIRE) ") {\n"
+    "      float hy = gl_FragCoord.y / uSS, hd = vLine.w - vLine.y;\n"
+    "      float ht = abs(hd) > 1e-6 ? clamp((hy - vLine.y) / hd, 0.0, 1.0) : 0.0;\n"
+    "      hW = floor(mix(vQAB.x, vQAB.y, ht)) + 0.5;\n"
+    "    } else {\n"
+    "      hW = floor(vVY - abs(dFdx(vVY)) * uHideR);\n"
+    "    }\n"
+    "    vec2 hq = (gl_FragCoord.xy / uSS - uZoomCF) / uZoomF + uZoomCF;\n"
+    "    float hEnc = uEnc + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) " +\n"
+    "                 clamp((2.5 * hW + hq.y - uAnchor.y) / 256.0 + uMdBias, -1.8, 1.8);\n"
+    /* gl_FragDepth is the WINDOW's depth, past the viewport transform the
+       vertex stages' z goes through: the unit pass's viewport is
+       [0.5, 1] (tagpu_vk_unit.c `record_stage`) and WebGL's (z + 1) / 2 is
+       the same map, so the key written here compares with every other
+       draw's in the shared buffer as the vertex stages' would */
+    "    gl_FragDepth = 0.5 + 0.5 * clamp(1.0 - hEnc / uDepthScale, 0.0, 1.0);\n"
+    "  }\n"
+    "#endif\n"
     /* WHAT A DRAW KIND CHANGES OF THE UNIT'S OWN NUMBERS, in one place.
 
        THE HARD SHADOW paints `vec4(0, 0, 0, 0.5)` -- premultiplied black at

@@ -98,21 +98,26 @@ Stock and Escalation, 2026-12-12, shading and antialiasing off, `--jobs 8 --part
 reference setup (stock alone in 224 s); Escalation's `idle` and `hurt` again on 2026-12-13, after
 new units' COB statics start at zero, and both mods' `hurt` and `wreck` after explosion flashes
 went through the engine's light table, and both mods' `build` and `frame` once the quarter-built
-pictures had a state of their own; failing subjects of those photographed:
+pictures had a state of their own and the wire's hiding compared whole heights (stock's `idle`
+and `wreck` again then, unchanged); failing subjects of those photographed:
 
 | | `idle` | `build` | `frame` | `hurt` | `wreck` |
 |---|---|---|---|---|---|
-| stock | 0 of 707 | 0 of 238 | 19 of 119 | 0 of 266 | 0 of 361 |
-| Escalation | 0 of 1553 | 0 of 394 | 37 of 197 | 0 of 536 | 2 of 732 |
+| stock | 0 of 707 | 0 of 238 | 12 of 119 | 0 of 266 | 0 of 361 |
+| Escalation | 0 of 1553 | 0 of 394 | 26 of 197 | 0 of 536 | 2 of 732 |
 
 The differences seen:
 
-- **A building a quarter built** (`frame`, 2026-12-13): a wire line the engine hides and Impure
-  draws, a whole line on one side only. On ARMAP it is the edge between the two halves of the
-  base's top, at height −0.18, under the pad at 0.24: the engine compares whole heights (−1 and
-  0) and hides it; Impure's pass that hides the wire's back edges is drawn with a slope-scaled
-  depth offset worth about 0.9 height units on the flat pad, which cancels the 0.42 between them.
-  The same lines stand at 50 and 75 % as colour differences within the limit.
+- **A building a quarter built** (`frame`, 2026-12-13): wire pixels one renderer draws and the
+  other does not, every failure an outline score between 1 and 6 %. The wire's hiding compares
+  the engine's whole heights ([build state](../build-state.html) §8), which took ARMAP's centre
+  line, CORSILO's and CORFMD's away (stock's wire pixels drawn by Impure alone 401 → 294 over the
+  failing subjects, those drawn by the engine alone 89 → 98). What is left is of two kinds: rows
+  where an edge and the face behind it stand within one height of each other and the engine's
+  integer walk and Impure's sampled one part differently — CORGANT's inner tubes, dotted in the
+  engine, are dotted at other rows here — and two whole lines on ARMALAB (72 pixels) that the
+  engine hides and Impure draws, whose cause is not found: setting the face lowering to nothing
+  leaves them. The same lines stand at 50 and 75 % as colour differences within the limit.
 - **Two Escalation heaps** (`corspy_heap`, `armflea_heap`): colour 8.3 %, ten single texture pixels
   of a heap about 120 across; stock's same heaps score 7.4 % and pass.
 - **A glow round four Escalation units in `hurt`** (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of

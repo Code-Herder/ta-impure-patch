@@ -67,9 +67,10 @@ window.WikiGfx = (() => {
   async function open(id, rows) {
     const dir = `${BASE}${id}/`, pack = await fetch(dir + 'scene.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
     const sh = n => fetch(dir + pack.shaders + n).then(r => r.text());
-    const [pal, shd, tv, tf, sv, sf, uv, uf] = await Promise.all([bin(dir + pack.palette.file),
+    const [pal, shd, tv, tf, sv, sf, uv, uf, uwf] = await Promise.all([bin(dir + pack.palette.file),
       pack.palette.shd ? bin(dir + pack.palette.shd) : new Uint8Array(32 * 256),
-      sh('terrain.vert'), sh('terrain.frag'), sh('sprite.vert'), sh('sprite.frag'), sh('unit.vert'), sh('unit.frag')]);
+      sh('terrain.vert'), sh('terrain.frag'), sh('sprite.vert'), sh('sprite.frag'), sh('unit.vert'), sh('unit.frag'),
+      sh('unit.wfrag')]);
     const ground = pack.ground.ok && pack.map;
     const T = ground ? await Promise.all([bin(dir + pack.map.atlas.file), bin(dir + pack.map.tilemap.file)]) : null;
     const F = ground && pack.features && pack.features.count
@@ -101,7 +102,7 @@ window.WikiGfx = (() => {
         lives[key] = r.live;
       }
     }
-    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, T, F, units, meshes, slants, wires, normals, quads, lives, full }, rows);
+    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, uwf, T, F, units, meshes, slants, wires, normals, quads, lives, full }, rows);
   }
 
   /* THE STAGE OF A MAP `rows` TALL: the pack's ground is the description's (tools/wiki/stagemap.py GROUND_ROWS deep),
@@ -135,13 +136,15 @@ window.WikiGfx = (() => {
         }
       }
     }
-    let cu = null, ua = null, wa = null;
+    let cu = null, cw = null, ua = null, wa = null;
     if (d.units) {
       TR.tex2D(gl, 6, gl.R8, pack.units.atlas.w, pack.units.atlas.h, gl.RED, gl.UNSIGNED_BYTE, d.units);
       // the bodies with the quad stream (a textured quad mapped and shaded over its own frame, as the game's posed
-      // pass does); the wires without it
-      ua = TR.unitArray(gl, true); wa = TR.unitArray(gl, false, true);
+      // pass does); the wires with it too, for each edge's two whole heights in aQAB (tagpu_posedraw.c WVS's vQAB)
+      ua = TR.unitArray(gl, true); wa = TR.unitArray(gl, true, true);
       cu = TR.classicUnits(gl, TR.unitQuadVS(d.uv), d.uf, pack.units, d.units, d.pal, d.shd, pack.palette.shdRows, pack.palette.neutral[0]);
+      // the wire's three stencil draws write the engine's whole-height key (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH)
+      cw = TR.classicUnits(gl, TR.unitQuadVS(d.uv), d.uwf, pack.units, d.units, d.pal, d.shd, pack.palette.shdRows, pack.palette.neutral[0]);
     }
     gl.activeTexture(gl.TEXTURE0);
     // the target: colour and depth+stencil (the silhouettes blend once a pixel through the stencil)
@@ -164,6 +167,7 @@ window.WikiGfx = (() => {
     const meshTop = {};
     const look = { lane: 'parity', shadowSun: [0, 1, 0], shadowlen: null, airshadow: 'len' };
     let out = new Float32Array(1), qout = new Float32Array(1), wout = new Float32Array(1), lout = new Float32Array(1);
+    let wq = new Float32Array(1);
     const [neutral] = pack.palette.neutral;
 
     /* THE MODEL AS THE ENGINE HOLDS IT. A record's yaw turns the model as the engine holds it, X and Z negated by the
@@ -198,6 +202,7 @@ window.WikiGfx = (() => {
       const need = (at + (w.length / 9) * 6) * TR.UVST;
       if (wout.length < need) { const g = new Float32Array(need * 2); g.set(wout); wout = g; }
       if (lout.length < need / TR.UVST * 4) { const g = new Float32Array(need / TR.UVST * 8); g.set(lout); lout = g; }
+      if (wq.length < need / TR.UVST * TR.QVST) { const g = new Float32Array(need / TR.UVST * TR.QVST * 2); g.set(wq); wq = g; }
       const fx = v => Math.floor(v * 65536 + 0.5) / 65536;
       let n = 0;
       for (let i = 0; i + 9 <= w.length; i += 9) {
@@ -230,6 +235,11 @@ window.WikiGfx = (() => {
           wout[q + 8] = wx + mix(A.q[0], B.q[0]); wout[q + 9] = wz + mix(A.q[1], B.q[1]); wout[q + 10] = mix(A.y, B.y);
           wout[q + 12] = 1;
           lout[l] = A.c[0]; lout[l + 1] = A.c[1]; lout[l + 2] = B.c[0]; lout[l + 3] = B.c[1];
+          // the quad stream: no quad (aQR -1), the shade quad the constants give, and the ends' whole heights
+          const w = (at + n) * TR.QVST;
+          wq.fill(0, w, w + TR.QVST);
+          wq[w + 2] = Math.floor(A.y); wq[w + 3] = Math.floor(B.y);
+          wq.fill(-1, w + 4, w + 8);
           n++;
         }
       }
@@ -365,16 +375,25 @@ window.WikiGfx = (() => {
           gl.bufferData(gl.ARRAY_BUFFER, wout.subarray(0, wn * TR.UVST), gl.DYNAMIC_DRAW);
           gl.bindBuffer(gl.ARRAY_BUFFER, wa.lvbo);
           gl.bufferData(gl.ARRAY_BUFFER, lout.subarray(0, wn * 4), gl.DYNAMIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, wa.qvbo);
+          gl.bufferData(gl.ARRAY_BUFFER, wq.subarray(0, wn * TR.QVST), gl.DYNAMIC_DRAW);
+          cw.use(f);
           // the line grid: the target's own pixels, SS to a game pixel, the thickness SS (tagpu_line.h `tagpu_line_grid`)
-          gl.uniform4i(gl.getUniformLocation(cu.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
+          gl.uniform4i(gl.getUniformLocation(cw.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
+          // the hiding model's reach, two game pixels in the target's (tagpu_vk_unit.c `record_stage`, RS_WIRE)
+          gl.uniform1f(gl.getUniformLocation(cw.prog, 'uHideR'), 2 * SS);
           /* EACH UNIT'S WIRE MARKED, HIDDEN BY ITS OWN WHOLE MODEL, THEN DRAWN, before the next unit's, through stencil
-             bit 4 (tagpu_vk_unit.c `build_nano_pipelines`): the mark writes the wire's depth, the body range drawn as
-             uPass 3 -- pushed back by its own slope, (1.59 SS + sqrt(2) (SS - 1)) * sqrt(2) line-grid pixels, so a face cannot hide its own
-             edges -- clears the bit where it stands nearer, and the wire is drawn where the bit survives, LEQUAL
-             against the depth its mark left, taking the bit down. */
-          const slope = 1.4143 * (1.59 * SS + 1.4143 * (SS - 1));
+             bit 4 (tagpu_vk_unit.c `build_nano_pipelines`), all three on WFS, which writes the key from the engine's
+             whole heights: the mark writes the wire's, the body range drawn as uPass 3 -- each face lowered by its
+             slope across the row over uHideR, so it cannot hide its own edges -- clears the bit where it stands a whole
+             height above, and the wire is drawn where the bit survives, LEQUAL against the depth its mark left, taking
+             the bit down. The vertices carry their keys whole (emitUnits), so the block's uEnc and uAnchor.y are the
+             unit's here for the fragment stage alone: the key it writes is uEnc + md, md taken from the row less the
+             anchor's, as the game's block gives it. */
           gl.enable(gl.STENCIL_TEST);
           for (const [a, k, r] of wr) {
+            cw.unit.set({ uEnc: r.enc, uAnchor: [r.hot[0], r.hot[1], 0, 0], uMdBias: 0 });
+            gl.uniform1i(cw.U.uPass, 2);
             gl.colorMask(false, false, false, false);
             gl.depthMask(true); gl.depthFunc(gl.LESS);
             gl.stencilMask(0x04); gl.stencilFunc(gl.ALWAYS, 0x04, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
@@ -382,12 +401,10 @@ window.WikiGfx = (() => {
             gl.bindVertexArray(ua.vao);
             gl.depthMask(false);
             gl.enable(gl.CULL_FACE);
-            gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(slope, 0);
-            gl.uniform1i(cu.U.uPass, 3);
+            gl.uniform1i(cw.U.uPass, 3);
             gl.stencilFunc(gl.EQUAL, 0x04, 0x04); gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
             gl.drawArrays(gl.TRIANGLES, r.first, r.count);
-            gl.uniform1i(cu.U.uPass, 0);
-            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.uniform1i(cw.U.uPass, 2);
             gl.disable(gl.CULL_FACE);
             gl.bindVertexArray(wa.vao);
             gl.colorMask(true, true, true, true);
@@ -396,6 +413,7 @@ window.WikiGfx = (() => {
           }
           gl.depthFunc(gl.LESS); gl.depthMask(true);
           gl.stencilMask(0xFF); gl.disable(gl.STENCIL_TEST);
+          cu.use(f);
           gl.bindVertexArray(ua.vao);
         }
         // the ghost stage: translucent, depth writes off, so ghosts blend with each other

@@ -144,8 +144,9 @@
 #define TAGPU_GLSL_PASS_HOLE   4    /* the same, on the shadow's ground line       */
 #define TAGPU_GLSL_PASS_ABOVE  5    /* a nanoframe's erased-above fragments, stencil */
 /* THE NOTCH a nanoframe's wire is drawn nearer than the surface it traces
-   (tagpu_posedraw.c WVS), in md units, and the same notch the MASK draw puts
-   the whole model at, so that the two compare as the engine's heights do */
+   (tagpu_posedraw.c WVS), in md units, and the notch the wire's height-test
+   draws put the wire and the model that hides it at alike (tagpu_native.c
+   FS, TAGPU_HEIGHT_DEPTH), so that the two compare on their heights alone */
 #define TAGPU_GLSL_WIRE_NEAR   0.15
 /* a macro's value as shader text: TAGPU_GLSL_STR(TAGPU_GLSL_PASS_WIRE) is "2" */
 #define TAGPU_GLSL_STR2(x) #x
