@@ -102,7 +102,7 @@ class Game(Check):
         assert r.returncode == 0, f"import: {r.stderr.strip()}"
 
 
-def prepare(mod, renderer, dll, display, part):
+def prepare(mod, renderer, dll, display, part, shadows):
     inst = tacompat.prepare_wine(roster.setup_of(mod), dll, display, ("-rg" if renderer == "gdi" else "-ri") + str(part))
     lease = tacompat.as_test_instance(inst)
     gamedir = Path(inst["gamedir"])
@@ -121,10 +121,24 @@ def prepare(mod, renderer, dll, display, part):
     # And no antialiasing on either side, one sample a pixel: the engine's own (`antialias`) halves a 2x bake
     # through its 8-bit blend table from a background of palette 1, which fringes every texel beside a hole in
     # red, and Impure's (`ss`) blends in 32 bits with the ground beneath (render-check.md, What is compared).
+    # The ground shadows are the engine's option too, off in the games of sheets.SHADOWLESS.
     with (gamedir / "impure.cfg").open("a") as f:
-        f.write("\nranges=off\nrangesensor=off\nsensorview=off\nbuildtime=off\nshading=off\nantialias=off\nss=1\n")
+        f.write("\nranges=off\nrangesensor=off\nsensorview=off\nbuildtime=off\nshading=off\nantialias=off\nss=1\n"
+                f"shadows={'hard' if shadows else 'off'}\n")
     tacli("registry", inst["name"], "damagebars=1")
     return inst["name"], gamedir, lease
+
+
+def games(plan, parts):
+    """[(tag, plan, shadows, part, parts)]: the games a renderer plays a mod's plan in, `parts` of them for the
+    states with the ground shadows and as many as those without have sheets, `parts` at most
+    (sheets.SHADOWLESS); each game plays share(plan, part, parts), and `tag` names its files and instance."""
+    out = []
+    for shadows, tag in ((True, ""), (False, "n")):
+        some = {s: v for s, v in plan.items() if (s not in sheets.SHADOWLESS) == shadows}
+        n = min(parts, sum(len(v) for v in some.values()))
+        out += [(f"{tag}{p}", some, shadows, p, n) for p in range(n)]
+    return out
 
 
 def share(plan, part, parts):
@@ -142,30 +156,34 @@ def share(plan, part, parts):
     return [t for i, t in enumerate(todo) if i in mine]
 
 
-def play(mod, renderer, dll, plan, first, out, say, part=0, parts=1):
-    """Plays game `part` of `parts` of `plan` ({state: [sheet]}), started with one unit of type `first`: its
-    share's pictures, and sheets-<part>.json, under out/<mod>/<renderer>."""
+def play(mod, renderer, dll, plan, first, out, say, part=0, parts=1, shadows=True, tag=None):
+    """Plays game `part` of `parts` of `plan` ({state: [sheet]}), started with one unit of type `first` and the
+    ground shadows on or off: its share's pictures, and sheets-<tag>.json, under out/<mod>/<renderer>. `tag`
+    names the game's files and instance, `part` by default."""
     where = out / mod / renderer
     where.mkdir(parents=True, exist_ok=True)
     mine = share(plan, part, parts)
-    who = f"{mod} {renderer} {part + 1}/{parts}"
+    part = tag if tag is not None else part
+    who = f"{mod} {renderer} game {part}"
     xv = tacompat.start_xvfb(screen="1920x1200x24")
     name = lease = None
     try:
-        name, gamedir, lease = prepare(mod, renderer, dll, xv.tacompat_display, part)
+        name, gamedir, lease = prepare(mod, renderer, dll, xv.tacompat_display, part, shadows)
         base = {"format": "ta-scenario/1", "seed": 1, "setup": sheets.SETUP,
                 "units": [{"type": first, "owner": 0, "pos": list(ground.STARTS[0])}]}
         (where / f"base-{part}.json").write_text(json.dumps(base))
         t0 = time.monotonic()
         tacli("scenario", "load", name, where / f"base-{part}.json", "--defaults", "--keep-dll", timeout=900)
         say(f"{who}: up in {time.monotonic() - t0:.0f} s, {len(mine)} sheets")
-        # the Shading and Anti-alias bits as the store pushed them, and the supersampling the store read: a
-        # setup whose store does not own the engine's options would compare shaded or antialiased lanes without
-        # a word
+        # the Shading, Anti-alias and shadow bits as the store pushed them, and the supersampling the store read:
+        # a setup whose store does not own the engine's options would compare shaded, antialiased or wrongly
+        # shadowed lanes without a word
         pushed = re.findall(r"engine options from the store: .*?optword=0x([0-9A-Fa-f]{4})",
                             tacli("log", name, "-g", "engine options from the store"))
         assert pushed and not int(pushed[-1], 16) & 0x22, \
             f"{who}: the engine's Shading or Anti-alias option is not off (pushed: {pushed or 'nothing'})"
+        assert int(pushed[-1], 16) & 0x1C == (0x1C if shadows else 0), \
+            f"{who}: the engine's shadow bits are not {'on' if shadows else 'off'} (pushed: {pushed[-1]})"
         read = re.findall(r"settings: impure\.cfg: .*? ss=(\d+) ", tacli("log", name, "-g", "settings: impure.cfg"))
         assert read and read[-1] == "1", f"{who}: Impure's supersampling is not 1 (read: {read or 'nothing'})"
         game = Game(name)

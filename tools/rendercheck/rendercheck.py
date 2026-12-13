@@ -11,7 +11,9 @@ same places, the same random numbers (tagpu_seeds.on), the world held at the sam
 sheets are shared among `--parts` games (lane.share), the same way for both, and `--jobs` games play at
 once. The states:
   idle   standing, a mobile unit at four headings
-  build  a building under construction, 25, 50 and 75 % built
+  build  a building under construction, 50 and 75 % built
+  frame  a building a quarter built, its wire alone, in games with the ground shadows off
+         (sheets.SHADOWLESS says why)
   hurt   selected, at half health, with its health bar
   wreck  the wreck it leaves, and what that breaks into
 A subject's picture is everything in its box that is not the flat ground. Its two scores are the part of it
@@ -104,7 +106,7 @@ def cmd_run(a):
     states = a.states.split(",")
     plan, first = plans(mods, states)
     left, right = ("gdi", "gdi2") if a.floor else ("gdi", "impure")
-    lanes = [(m, r, p) for m in mods for p in range(a.parts) for r in (left, right)]
+    lanes = [(m, r, g) for m in mods for g in lane.games(plan[m], a.parts) for r in (left, right)]
     runlock.hold(TREE, f"rendercheck {' '.join(mods)}", min(a.jobs, len(lanes)), suite="render")
     dll = tacompat.snapshot_dll(a.dll)
     for mod in mods:
@@ -112,13 +114,14 @@ def cmd_run(a):
         (a.out / mod / "plan.json").write_text(json.dumps(plan[mod]))
     failed = []
     with concurrent.futures.ThreadPoolExecutor(min(a.jobs, len(lanes), runlock.games() or a.jobs)) as pool:
-        todo = {pool.submit(lane.play, m, r, dll, plan[m], first[m], a.out, say, p, a.parts): (m, r, p) for m, r, p in lanes}
+        todo = {pool.submit(lane.play, m, r, dll, some, first[m], a.out, say, p, n, shadows, tag): (m, r, tag)
+                for m, r, (tag, some, shadows, p, n) in lanes}
         for f in concurrent.futures.as_completed(todo):
             e = f.exception()
             if e is not None:
                 failed.append(todo[f])
-                m, r, p = todo[f]
-                say(f"{m} {r} {p + 1}/{a.parts}: FAILED: {type(e).__name__}: {e}")
+                m, r, tag = todo[f]
+                say(f"{m} {r} game {tag}: FAILED: {type(e).__name__}: {e}")
     return finish(plan, a.out, a.accept, left, right) or (1 if failed else 0)
 
 

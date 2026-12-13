@@ -33,7 +33,9 @@ perfectly flat, no features. The units stand at the same places, with the same r
 (`tagpu_seeds.on`), the world held at the same tick, Impure in Classic. The engine's **Shading
 option is off in both** (`shading=off`, written into each lane's `impure.cfg`, and the lane refuses
 to play if the store's push left bit 5 set): a structure's faces are compared unshaded, as the engine
-remaps a lit face through `PALETTE.SHD` and Impure scales it. Ground shadows stay on. **Neither side
+remaps a lit face through `PALETTE.SHD` and Impure scales it. Ground shadows stay on, except in the
+`frame` state's games (below; the lane refuses to play if the store's push left the shadow bits
+`0x1C` other than its state wants). **Neither side
 antialiases** (`antialias=off`, `ss=1`; the lane refuses to play if bit 1 is set or Impure read
 another `ss`): the engine bakes a structure or a 3D wreck at 2× into a scratch filled with its key, palette
 1, dark red, and halves it through its 8-bit blend table (`0x4B95A0`), so a hole averaged with a
@@ -47,11 +49,25 @@ shows is the renderers' own.
 | state | what | pictures a unit |
 |---|---|---|
 | `idle` | standing | a mobile unit at headings 30, 120, 210 and 300, a structure at 0 |
-| `build` | a structure under construction | 25, 50 and 75 % |
+| `build` | a structure under construction | 50 and 75 % |
+| `frame` | a structure a quarter built, its wire alone, ground shadows off | 25 % |
 | `hurt` | selected, at half health, with its bar | 1 |
 | `wreck` | its wreck, and what that breaks into | 1 each |
 
 A mobile unit under construction is not photographed: the engine draws one only in its factory.
+
+**Why `frame` has no ground shadow.** A quarter built, the engine has erased the whole model, and it
+still cuts the whole model's outline out of the structure's ground shadow ([engine
+render](../engine/render.html), *A unit under construction casts its whole model's shadow*). The
+engine places a model's corners floored to whole pixels, each term apart (`sy = floor(-vz) -
+(floor(vy) >> 1)`, [build-state](../build-state.html) §5); Impure places them where they project. So
+a flat edge can stand a row apart: on a finished model that row is a colour difference within the
+limit, and on an erased one it is a row of shadow on bare ground, an outline difference. MEASURED
+on the 17 stock buildings that failed a quarter built with the shadow on: 533 of their 847
+differing pixels were that shadow. Impure keeps the exact positions, so the state that shows only
+the wire is photographed without the shadow, and `build` at 50 and 75 % keeps it. The states with
+the shadow and those without play in games of their own (`lane.games`): the option is the
+engine's, set when a game starts.
 
 **Which units.** Each side's commander and everything its build menus lead to, as the in-game
 wiki's tech tree walks them (`roster.buildable`). The rest are listed by the run and left out:
@@ -81,17 +97,22 @@ first. None is accepted yet.
 Stock and Escalation, 2026-12-12, shading and antialiasing off, `--jobs 8 --parts 3` on the
 reference setup (stock alone in 224 s); Escalation's `idle` and `hurt` again on 2026-12-13, after
 new units' COB statics start at zero, and both mods' `hurt` and `wreck` after explosion flashes
-went through the engine's light table; failing subjects of those photographed:
+went through the engine's light table, and both mods' `build` and `frame` once the quarter-built
+pictures had a state of their own; failing subjects of those photographed:
 
-| | `idle` | `build` | `hurt` | `wreck` |
-|---|---|---|---|---|
-| stock | 0 of 707 | 17 of 357 | 0 of 266 | 0 of 361 |
-| Escalation | 0 of 1553 | 37 of 591 | 0 of 536 | 2 of 732 |
+| | `idle` | `build` | `frame` | `hurt` | `wreck` |
+|---|---|---|---|---|---|
+| stock | 0 of 707 | 0 of 238 | 19 of 119 | 0 of 266 | 0 of 361 |
+| Escalation | 0 of 1553 | 0 of 394 | 37 of 197 | 0 of 536 | 2 of 732 |
 
 The differences seen:
 
-- **A building a quarter built**: the engine draws fewer of the wire's lines than Impure, which
-  draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
+- **A building a quarter built** (`frame`, 2026-12-13): a wire line the engine hides and Impure
+  draws, a whole line on one side only. On ARMAP it is the edge between the two halves of the
+  base's top, at height −0.18, under the pad at 0.24: the engine compares whole heights (−1 and
+  0) and hides it; Impure's pass that hides the wire's back edges is drawn with a slope-scaled
+  depth offset worth about 0.9 height units on the flat pad, which cancels the 0.42 between them.
+  The same lines stand at 50 and 75 % as colour differences within the limit.
 - **Two Escalation heaps** (`corspy_heap`, `armflea_heap`): colour 8.3 %, ten single texture pixels
   of a heap about 120 across; stock's same heaps score 7.4 % and pass.
 - **A glow round four Escalation units in `hurt`** (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of

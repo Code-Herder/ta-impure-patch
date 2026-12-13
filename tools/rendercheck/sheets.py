@@ -21,9 +21,17 @@ EDGE = 256                      # world units kept clear of the map's edges and 
 W, H = VIEW[2] - VIEW[0], VIEW[3] - VIEW[1]
 
 # ticks a state is given before its pictures, and the scenario keys it adds
-SETTLE = {"idle": 150, "build": 3, "wreck": 10, "hurt": 8}
+SETTLE = {"idle": 150, "build": 3, "frame": 3, "wreck": 10, "hurt": 8}
 CLEARED = 150                   # ticks the emptied level is given, for its smoke to go
 STATES = tuple(SETTLE)
+# how built a building under construction is, by state
+BUILT = {"build": (50, 75), "frame": (25,)}
+# States photographed with the ground shadows off. A quarter built, the engine has erased the whole model and
+# still cuts the whole model's outline out of its ground shadow; Impure's model and that cut-out are placed
+# from the exact projected corners and the engine's from corners floored to whole pixels, so an edge can stand
+# a row apart, which on a finished model is a colour difference and here is shadow on bare ground. Without the
+# shadow the frame state compares the wire alone; build, idle, hurt and wreck keep the shadows.
+SHADOWLESS = {"frame"}
 
 
 def subjects(state, units, wrecks):
@@ -34,10 +42,10 @@ def subjects(state, units, wrecks):
         # off the axes, where a model turned the wrong way cannot look right
         return [Subject(t, state, str(f), dict(still, facing=f)) for t in units
                 for f in ((30, 120, 210, 300) if t.mobile else (0,))]
-    if state == "build":
+    if state in BUILT:
         # the engine draws a mobile unit under construction only in the factory that builds it
         return [Subject(t, state, str(n), dict(still, facing=0, nanoframe=n))
-                for t in units if not t.mobile for n in (25, 50, 75)]
+                for t in units if not t.mobile for n in BUILT[state]]
     return [Subject(t, state, "50", dict(still, facing=30 if t.mobile else 0, health=50)) for t in units]
 
 
