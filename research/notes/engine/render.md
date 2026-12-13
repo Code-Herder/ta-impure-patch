@@ -1630,7 +1630,11 @@ a single call site inside `DrawGameScreen`.
 
 ```
 0x4699EB  call 0x46A530                             selection rect, ground sweep
+                                                    (after particle layers 0..4)
+0x469B2C  call 0x420B00                             explosion pass (flash), after
+                                                    layers 5, 6; layer 7 at 0x469B38
 0x469B8A  call 0x46A530                             selection rect, air sweep
+                                                    (before layers 8, 9)
 0x469BD7  hook 8                                    (was capture window A; G13p
                                                      retired it — the hook now only
                                                      brackets our order arena's block

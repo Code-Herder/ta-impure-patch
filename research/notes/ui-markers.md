@@ -315,13 +315,31 @@ the division of labour is the order markers':
   `passive` and not `noselbox` — the same conditions `mark_selbox` is told. The rects are the
   **first** draw of the marker list and the only **depth-tested** one.
 - **`tagpu_vk_mark.c` draws it** with the marker pass's line program (`LVS`/`LFS`) in its own
-  depth-tested pipeline, `s_pipeLineZ`; every other marker line takes `s_pipeLine`.
+  depth-tested, depth-writing pipeline, `s_pipeLineZ`, in a record of its own
+  (`tagpu_vk_mark_record_rects`) between the units and the effects; every other marker line takes
+  `s_pipeLine`, at the top of the frame.
 
 **Why depth, and which key.** The engine draws each rect immediately before its own unit, so
 it is under that unit and every later row and over everything earlier. The unit pass's depth
-keys already encode exactly that order, so the rect is drawn after the world with the test on
-(`LESS`, writes off) at the GL pass's key, `enc − 0.5` — the body's keys run `enc ± 1.8`, so
-the part of the unit standing above its base hides the rect, and a row is 4 keys. The marker
+keys already encode exactly that order, so the rect is drawn after the units with the test on
+(`LESS`) at the GL pass's key, `enc − 0.5` — the body's keys run `enc ± 1.8`, so
+the part of the unit standing above its base hides the rect, and a row is 4 keys.
+
+**Why before the effects, with its depth written.** `DrawGameScreen` draws a ground unit's rect
+in its row sweep (`0x4699EB`) — after particle layers 0..4 (`0x469849..0x469970`), before layers
+5 and 6 (`0x469AFD`, `0x469B18`), the explosion pass (`0x420B00` from `0x469B2C`) and layer 7
+(`0x469B38`) — and an aircraft's in the air sweep (`0x469B8A`), before layers 8 and 9
+([effects](effects.html) §7.5's layer table; DISASSEMBLED 2026-12-13). The effects pass keys
+layers 0..4 under every unit row, layers 5..7 and the projectiles and explosions above every
+ground row and under the air band, and layers 8..9 above the air band, so the rect's written
+key puts every effect on the engine's side of it. What that shows: an explosion's flash over a
+ground unit lightens its rect through the light table, as the engine's does — the green rect
+(palette 83,223,79, the glow's own brightest band) turns white. MEASURED 2026-12-13 on the
+reference setup, Escalation's ARMCOM eight ticks into its arrival flash: 60 of the rect's pixels
+on the glow are (255,255,255) on both renderers; drawn after the effects they were the
+untouched green. The keys share the unit pass's one limit: the top row's rect (key 0.5) is
+under feature smoke (layer 4, key 0.60), as that row's bodies are. The range rings, untested and
+drawn after the effects, cross over a rect where the two meet. The marker
 vertex carries clip z for this (`MVST` 8; 0 on every other marker, whose draws test nothing).
 **Checked against the stock game**, where the engine draws trees too: a tree in a later row
 covers the rect's front tip in both, and a tree in a nearer row covers the rect's far half in

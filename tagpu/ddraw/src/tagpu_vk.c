@@ -2732,7 +2732,8 @@ fail:
    when there is a target, and the frame's own render pass when there is not.
 
    IT IS ONE FUNCTION BECAUSE THE ORDER IS THE FRAGILE PART. The world's
-   layers go terrain, features, units, effects, ghosts, markers, and two passes
+   layers go terrain, features, units, selection rects, effects, ghosts, range
+   rings, markers, and two passes
    that blend are not commutative -- so an order that drifted between the two arms
    would be a picture that changes when the offscreen target happens to fail.
    Nothing here decides anything; the `draw_*` flags are their own `prepare`s'
@@ -2755,6 +2756,11 @@ static void world_records(VkCommandBuffer cb, uint32_t fi, uint32_t w, uint32_t 
        tagpu_native.c draws them, and two passes that blend are not
        commutative. */
     if (draw_unit) tagpu_vk_unit_record(&s_pass, cb, fi, w, h);
+    /* THE SELECTION RECTS, over the units and with their depth written, so the
+       effects' keys put each effect on the engine's side of them
+       (tagpu_vk_mark.c `s_pipeLineZ`): a flash over a ground unit lightens its
+       rect, as the engine's does. */
+    if (draw_mark) tagpu_vk_mark_record_rects(&s_pass, cb, fi, s_vk.rp, w, h);
     if (draw_fx)   tagpu_vk_fx_record(&s_pass, cb, fi, w, h);
     /* AND THE BUILD GHOSTS AFTER THEM, which is the same rule applied a second
        time: tagpu_native.c draws the units, then the effects, then ghost_pass.
@@ -2764,7 +2770,9 @@ static void world_records(VkCommandBuffer cb, uint32_t fi, uint32_t w, uint32_t 
        Both calls or neither: the second is what ends the unit pass's frame. */
     if (draw_unit) tagpu_vk_unit_record_ghosts(&s_pass, cb, fi, w, h);
     /* THE RANGE RINGS over the world and under the markers, BAR's layer: a
-       ring passes under the selection rects and the health bars it surrounds */
+       ring passes under the health bars it surrounds. The selection rects are
+       drawn before the effects, so a ring crosses over a rect where the two
+       meet. */
     if (draw_range) tagpu_vk_range_record(&s_pass, cb, fi, s_vk.rp, w, h);
     if (draw_mark) tagpu_vk_mark_record(&s_pass, cb, fi, s_vk.rp, w, h);
 }
