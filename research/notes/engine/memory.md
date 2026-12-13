@@ -461,8 +461,10 @@ owner holds its own value; a copy's value comes from exactly these writers:
     change) and `0x488462` (the map's placed units). After the sends, `0x488700` sets the new unit's HP and `+0x104` either from the `0x14`
     record (`0x488729..0x48873D`, the fraction `fild` from an integer the sender truncated at
     `0x488614..0x488623`) or from the old unit (`0x488774..0x48878B`). `0x48718E` (the saved-game restore), `0x41794F` [role not traced], and
-    `tacli`'s scenario applier (`tagpu_scenario.c`, `create_units`). The build paths `0x4028EA`,
-    `0x403D5B`, `0x405104` and `0x41409B` pass 0.
+    `tacli`'s scenario applier (`tagpu_scenario.c`, `create_one`) for a unit given no `nanoframe` or
+    one of 100. The build paths `0x4028EA`, `0x403D5B`, `0x405104` and `0x41409B` pass 0, and so
+    does the applier for a part-built unit, as the builder creates a build site
+    ([scenario format](../scenario-format.html)).
   - **Four callers set the new unit's state after the create returns**, so after its `0x09` has
     left (DIS): `0x488700` as above; `0x488462` (the map's placed units, `0x488310` from the loader
     at `0x497B40`), HP = `def+0x1FA × (i16)[esi+0x1A] / 100` at `0x48848E..0x4884A5` (the divide is

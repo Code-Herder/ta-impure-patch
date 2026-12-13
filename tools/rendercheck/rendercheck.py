@@ -2,12 +2,14 @@
 """Every unit a player can build in every mod, drawn by Impure and by the engine itself, compared.
 
     rendercheck.py run [stock mayhem prota twilight escalation tazero] [--states idle,build,hurt,wreck]
-                       [--dll FILE] [--out DIR] [--jobs N] [--accept] [--floor]
+                       [--dll FILE] [--out DIR] [--jobs N] [--parts N] [--accept] [--floor]
     rendercheck.py judge DIR [--accept]         the pictures of an earlier run again
 
 Run before each release. Each mod is played twice on a generated flat map (ground.py), once on the
 engine's renderer (GDI), which is the ground truth, and once on Impure's, in Classic: the same units at the
-same places, the same random numbers (tagpu_seeds.on), the world held at the same tick. The states:
+same places, the same random numbers (tagpu_seeds.on), the world held at the same tick. Each renderer's
+sheets are shared among `--parts` games (lane.share), the same way for both, and `--jobs` games play at
+once. The states:
   idle   standing, a mobile unit at four headings
   build  a building under construction, 25, 50 and 75 % built
   hurt   selected, at half health, with its health bar
@@ -51,20 +53,28 @@ def say(text):
 
 
 def plans(mods, states):
-    out = {}
+    """({mod: {state: [sheet]}}, {mod: the unit type a game of it starts with})"""
+    out, first = {}, {}
     for mod in mods:
         units, wrecks, unplaced = roster.read(mod)
         out[mod] = {s: sheets.sheets(sheets.subjects(s, units, wrecks)) for s in states}
+        first[mod] = next((u for u in units if u.commander), units[0]).name
         n = sum(len(x) for ss in out[mod].values() for x in ss)
         say(f"{mod}: {len(units)} units, {len(wrecks)} wrecks, {n} subjects"
             + "".join(f"; {len(some)} left out, {why}: {', '.join(some)}" for why in sorted(set(unplaced.values()))
                       for some in [sorted(n for n, w in unplaced.items() if w == why)]))
-    return out
+    return out, first
+
+
+def played(mod, plan, out, left, right):
+    """Every sheet of the mod's plan photographed by both renderers' games."""
+    want = {(state, k) for state, some in plan.items() for k in range(len(some))}
+    return all(want <= judge.records(out / mod / w).keys() for w in (left, right))
 
 
 def finish(plan, out, take, left, right):
-    rows = [r for mod in plan if (out / mod / left / "sheets.json").exists()
-            and (out / mod / right / "sheets.json").exists() for r in judge.judge(mod, plan[mod], out, left, right)]
+    rows = [r for mod in plan if played(mod, plan[mod], out, left, right)
+            for r in judge.judge(mod, plan[mod], out, left, right)]
     missing = [mod for mod in plan if mod not in {r["mod"] for r in rows}]
     with (out / "results.tsv").open("w", newline="") as f:
         w = csv.DictWriter(f, ["mod", "name", "state", "variant", "outline", "colour", "fail", "note", "picture"],
@@ -91,9 +101,9 @@ def finish(plan, out, take, left, right):
 def cmd_run(a):
     mods = a.mods or list(roster.MODS)
     states = a.states.split(",")
-    plan = plans(mods, states)
+    plan, first = plans(mods, states)
     left, right = ("gdi", "gdi2") if a.floor else ("gdi", "impure")
-    lanes = [(m, r) for m in mods for r in (left, right)]
+    lanes = [(m, r, p) for m in mods for p in range(a.parts) for r in (left, right)]
     runlock.hold(TREE, f"rendercheck {' '.join(mods)}", min(a.jobs, len(lanes)), suite="render")
     dll = tacompat.snapshot_dll(a.dll)
     for mod in mods:
@@ -101,12 +111,13 @@ def cmd_run(a):
         (a.out / mod / "plan.json").write_text(json.dumps(plan[mod]))
     failed = []
     with concurrent.futures.ThreadPoolExecutor(min(a.jobs, len(lanes), runlock.games() or a.jobs)) as pool:
-        todo = {pool.submit(lane.play, m, r, dll, plan[m], a.out, say): (m, r) for m, r in lanes}
+        todo = {pool.submit(lane.play, m, r, dll, plan[m], first[m], a.out, say, p, a.parts): (m, r, p) for m, r, p in lanes}
         for f in concurrent.futures.as_completed(todo):
             e = f.exception()
             if e is not None:
                 failed.append(todo[f])
-                say(f"{' '.join(todo[f])}: FAILED: {type(e).__name__}: {e}")
+                m, r, p = todo[f]
+                say(f"{m} {r} {p + 1}/{a.parts}: FAILED: {type(e).__name__}: {e}")
     return finish(plan, a.out, a.accept, left, right) or (1 if failed else 0)
 
 
@@ -125,7 +136,8 @@ def main():
     r.add_argument("--states", default=",".join(sheets.STATES))
     r.add_argument("--dll", type=Path, default=TREE / "tagpu/ddraw/ddraw.dll")
     r.add_argument("--out", type=Path)
-    r.add_argument("--jobs", type=int, default=4)
+    r.add_argument("--jobs", type=int, default=8)
+    r.add_argument("--parts", type=int, default=3)
     r.add_argument("--accept", action="store_true")
     r.add_argument("--floor", action="store_true")
     r.set_defaults(fn=cmd_run)

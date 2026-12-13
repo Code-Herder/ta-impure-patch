@@ -83,8 +83,11 @@
    the SAME number the gathers stamped their hand-overs with earlier in this
    iteration of render_vk.c's loop. It reaches a pass as TAGPU_VKPASS::frame,
    and a pass uses it to refuse a hand-over published on any other frame; see
-   tagpu_vk_pass.h for why that refusal is a safety property and not tidiness. */
-int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter);
+   tagpu_vk_pass.h for why that refusal is a safety property and not tidiness.
+
+   `flips` is the frame packet's `gui_flips`, 0 for a frame with no packet: the engine flip this
+   frame shows, which reaches tagpu_shown once the window is known to hold it (tagpu_shown.h). */
+int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter, unsigned flips);
 
 /* A ready lane may outlive a render thread when its actual window remains
    live. Called on the exiting render thread; its caller must join that thread

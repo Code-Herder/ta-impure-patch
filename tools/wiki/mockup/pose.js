@@ -144,15 +144,18 @@ const WikiPose = (() => {
      quad: 8, normals: 15, slant: 3, wire: 3, and the pieces of the body's, the slant's and the wire's vertices), `table`
      its pieces, `p` the parsed posed model, (cs, sn) the record's yaw. Returns the arrays emitUnits and gfx.js's wire
      take, with the yaw [1, 0]: a hidden piece's vertices left out of all of them, a slant caster kept only while its
-     piece is visible and cached ((flags & 3) == 3, the stage's slant rule). */
+     piece is visible and cached ((flags & 3) == 3, the stage's slant rule), and `live` 1 on a body vertex of a piece
+     visible and not cached, which a finished unit draws live and unlit (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE). */
   function model(full, table, p, cs, sn) {
     const c = compose(table, p, cs, sn), { bp, sp, wp } = full;
     const nb = bp.reduce((s, i) => s + (c.vis[i] > 0), 0);
     const mesh = new Float32Array(nb * 7), quad = new Float32Array(nb * 8), normals = new Float32Array(nb * 15);
+    const live = new Uint8Array(nb);
     let o = 0;
     for (let v = 0; v < bp.length; v++) {
       const i = bp[v];
       if (!c.vis[i]) continue;
+      live[o] = c.vis[i] === 1 ? 1 : 0;
       point(c, table, i, full.mesh[7 * v], full.mesh[7 * v + 1], full.mesh[7 * v + 2], mesh, 7 * o);
       for (let k = 3; k < 7; k++) mesh[7 * o + k] = full.mesh[7 * v + k];
       quad.set(full.quad.subarray(8 * v, 8 * v + 8), 8 * o);
@@ -170,7 +173,7 @@ const WikiPose = (() => {
     o = 0;
     for (let v = 0; v < wp.length; v++)
       if (c.vis[wp[v]]) point(c, table, wp[v], full.wire[3 * v], full.wire[3 * v + 1], full.wire[3 * v + 2], wire, 3 * o++);
-    return { mesh, quad, normals, slant, wire };
+    return { mesh, quad, normals, slant, wire, live };
   }
 
   /* The rest pose's arrays, every vertex of a piece Create() hides left out, and a slant caster of a dont-cache one:
@@ -185,9 +188,10 @@ const WikiPose = (() => {
       return out;
     };
     const shown = r => !r.hidden, cast = r => !r.hidden && !r.uncached;
+    const live = Uint8Array.from(full.bp.filter(i => shown(table[i])), i => table[i].uncached ? 1 : 0);
     return { mesh: keep(full.mesh, 7, full.bp, shown), quad: keep(full.quad, 8, full.bp, shown),
              normals: keep(full.normals, 15, full.bp, shown), slant: keep(full.slant, 3, full.sp, cast),
-             wire: keep(full.wire, 3, full.wp, shown) };
+             wire: keep(full.wire, 3, full.wp, shown), live };
   }
 
   return { parse, compose, model, rest, point };

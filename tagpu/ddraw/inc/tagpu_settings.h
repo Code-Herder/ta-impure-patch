@@ -85,6 +85,13 @@ typedef enum {
                        0xDC (VK_OEM_5, `\` on a US layout) by default */
     TS_SMARTSEL,    /* 1 on | 0 off: smart box select (tagpu_smartsel.c) */
     TS_BUILDTIME,   /* 1 on | 0 off: the time left over what is being built (tagpu_buildtime.c) */
+    TS_SHADING,     /* 1 on | 0 off: the engine's Shading option, the option word's bit 5, which
+                       sends a structure through the lit rasteriser in both lanes (tagpu_menu.c,
+                       the engine options). No row: the render check turns it off */
+    TS_ANTIALIAS,   /* 1 on | 0 off: the engine's Anti-alias option, the option word's bit 1, which
+                       bakes a structure at 2x and halves it through the blend table, GDI only
+                       (tagpu_menu.c, the engine options). Impure's own is `ss`. No row: the
+                       render check turns it off */
     TS_NKEYS
 } TagpuSetting;
 

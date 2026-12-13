@@ -85,6 +85,7 @@ DWORD WINAPI vk_render_main(void)
 #define VK_RETRY_EARNED_FRAMES 18000
 
     unsigned fc = 0;
+    unsigned flips = 0;     /* the engine flip this frame shows (tagpu_shown.h), 0 with no packet */
     int gave_up = 0, retries = 0;
     /* the process's, not the thread's: a mode change starts a thread in the middle of a rebuild, and
        a lane that has presented keeps its retries. One render thread at a time: the last is joined. */
@@ -167,6 +168,7 @@ DWORD WINAPI vk_render_main(void)
             tagpu_reclaim_pass_begin();
             tagpu_overlay_draw(&f);
             tagpu_reclaim_pass_end(f.frame_counter);
+            flips = f.packet ? f.packet->gui_flips : 0;
             tagpu_packet_frame_end(f.frame_counter);
             tagpu_prof_leave(TAGPU_PROF_RENDER);
             /* The render-options screen's deferred cfg write, off the game
@@ -189,7 +191,7 @@ DWORD WINAPI vk_render_main(void)
            next one: the lane rebuilds its swapchain when the answer changes,
            and fpsl_frame_start reads the same key for its backstop. */
         if (tagpu_vk_frame(g_ddraw.hwnd, g_ddraw.render.width, g_ddraw.render.height,
-                           tagpu_settings_vsync(), fc)) {
+                           tagpu_settings_vsync(), fc, flips)) {
             came_up = 1;
             /* the world's fog witnesses count what reached the screen */
             tagpu_native_presented(fc);

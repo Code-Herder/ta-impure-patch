@@ -304,8 +304,9 @@ the division of labour is the order markers':
 
 - **`tagpu_native.c` `selbox_emit` computes it**, in the unit hand-over loop, because that is
   where the unit's depth key is decided. The geometry is the GL pass's, unchanged: the root
-  piece's bounds unioned with the origin (`selbox_aabb`, cached per template node and dropped
-  on the level edge in `cache_gen_check`), the full angle triple in `0x4B6CC0`'s order, the
+  piece's bounds unioned with the origin (`selbox_aabb`, cached in a table indexed by model id and
+  sized to `udef_count`, so every unit type has a slot, and dropped on the level edge in
+  `cache_gen_check`), the full angle triple in `0x4B6CC0`'s order, the
   term-by-term truncating projection of `0x467A50`, corners on the engine pixels' centres, which
   every line's one endpoint rule then carries through the zoom (`tagpu_line.h`). It is emitted
   **ahead of every `continue`** in that loop, since `0x46A530` has no

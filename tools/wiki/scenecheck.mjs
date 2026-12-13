@@ -173,7 +173,7 @@ try {
     packs[id] = pack;
     const meshes = Object.entries((pack.units || {}).meshes || {});
     const wr = pack.features3d || [];
-    types += `${id} ${meshes.length} ${wr.length}\n` + meshes.map(([t, m]) => `${t} ${+!!m.mobile} ${+!!m.slant} ${+!!m.shadow} ${+!!m.digsil}\n`).join('')
+    types += `${id} ${meshes.length} ${wr.length}\n` + meshes.map(([t, m]) => `${t} ${+!!m.mobile} ${+!!m.slant} ${+!!m.shadow} ${+!!m.digsil} ${+!!m.digger}\n`).join('')
       + wr.map(f => `${f.key} ${f.cell[0]} ${f.cell[1]} ${f.footprint[0]} ${f.footprint[1]}\n`).join('');
     if (!pack.ground.ok) { console.log(`scenecheck: ${id}: the pack's ground fell back (${pack.ground.miss}) - not paired`); continue; }
     grounds[id] = mockupGround(dir, pack);

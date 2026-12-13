@@ -472,7 +472,10 @@ static const char* VS =
        taken as row 5, which is TADR's fix for the same defect (ShadingFix.cpp,
        a hook on 0x45A2EC with ShadingZeroFallbackLevel at its default 5); every
        other row stays the engine's. A piece whose shade flag is clear (COB
-       dont-shade) takes the engine's default row 15.
+       dont-shade) takes the engine's default row 15, and a piece the engine
+       draws live (TAGPU_PD_SHADE_LIVE, _PAINT) the neutral row: it goes
+       through the plain rasteriser, which writes a face's indices as they
+       are.
 
        The engine's rasteriser carries those rows down a quad's two edge chains
        and across each row (0x4C8BB0), so a quad's shade is the BILINEAR blend of
@@ -491,10 +494,16 @@ static const char* VS =
     "  float shade = uShNeutral / 31.0;\n"
     "  vShQ = vec4(shade);\n"
     "  vec3 un = vec3(0.0, 1.0, 0.0);\n"
-    "  bool pShaded = uPose[clamp(uFlagBase + (pi >> 2), 0, pl)][pi & 3] > 0.5;\n"
+    "  float pWord = uPose[clamp(uFlagBase + (pi >> 2), 0, pl)][pi & 3];\n"
+    /* the word is TAGPU_PD_SHADE_*: 0 default row, 1 own rows, 2 live into
+       the keyed scratch, 3 live onto the frame */
+    "  bool pLive = pWord > 1.5;\n"
+    "  bool pPaint = pWord > 2.5;\n"
+    "  bool pShaded = pWord > 0.5 && !pLive;\n"
+    "  bool pRaw = uLit < 0.5 || pLive;\n"
     "  if (aGF >= 0.5) {\n"
     "    vec3 n = shRot(pb, aNrm);\n"
-    "    if (uLit > 0.5) {\n"
+    "    if (!pRaw) {\n"
     "      if (pShaded) {\n"
     "        shade = shRow(n);\n"
     "        vShQ = vec4(shRow(shRot(pb, aCA.xyz)), shRow(shRot(pb, vec3(aCA.w, aCB.xy))),\n"
@@ -513,10 +522,23 @@ static const char* VS =
     "  vec2 p = (p0 + shift - uZoomC) * uZoom + uZoomC;\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
+    /* a flat face's y says how its index reaches the frame, which the
+       fragment stage tests against the key (tagpu_native.c FS): -1 into the
+       composite through the shade table at its row, -2 into it as it is, -3
+       onto the frame as it is, past every key */
     "  vUV = aUV; vFC = aFC;\n"
+    "  if (aFC.y < 0.0 && pRaw) vFC.y = pPaint ? -3.0 : -2.0;\n"
     "  vShade = shade;\n"
     "  vWorld = uAnchor.zw + vec2(px, py);\n"
-    "  vEnc = enc; vVY = m.y; vNrm = un;\n"
+    /* THE HEIGHT IS THE ENGINE'S INTEGER ONE. The bake truncates each posed
+       vertex's 16.16 y to whole units (`sar 0x10` at 0x4599CB / 0x4599ED)
+       before it interpolates the depth plane, and its spans take the integer
+       part of what they interpolate, so every per-pixel height test -- the
+       build band's edges, the digger cut, the waterline cut and tint -- falls
+       on floor(lerp(floor(y))). The vertex floors here and tagpu_native.c's FS
+       floors the interpolated value. Only those tests read vVY: the shape,
+       the depth order and the shading stay on the exact pose. */
+    "  vEnc = enc; vVY = floor(m.y); vNrm = un;\n"
     /* the vertex's SHADOW-SPACE point, the expression tagpu_native.c's
        vertex stage writes to its own `vShW`, so a unit's fragments look their
        shadow up on their own caster */
@@ -542,7 +564,9 @@ static const char* VS =
 
    WHAT EACH OUTPUT IS FOR AN EFFECT:
      vUV, vFC   the texel's centre in the unit atlas, or (-1, -1) and the
-                palette index -- the fragment stage's flat path
+                palette index -- the fragment stage's flat path -- with y 0:
+                the run is painted straight onto the frame, where no key
+                makes a hole of it
      vShade     the NEUTRAL SHD row, whose multiplier is exactly 1.0: neither
                 effects draw shades a face (0x46BAE0, 0x4211D0)
      vWorld     the effect's anchor, so the whole model reads the fog its
@@ -583,7 +607,7 @@ static const char* FXVS =
     "  vec2 p = (p0 - uZoomC) * uZoom + uZoomC;\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - uEnc/uDepthScale, 0.0, 1.0), 1.0);\n"
-    "  vUV = r1.xy; vFC = vec2(r1.z, -1.0);\n"
+    "  vUV = r1.xy; vFC = vec2(r1.z, 0.0);\n"
     "  vShade = uShNeutral / 31.0; vShQ = vec4(vShade);\n"
     "  vWorld = uAnchor.zw;\n"
     "  vEnc = uEnc; vVY = 0.0; vNrm = vec3(0.0, 1.0, 0.0);\n"
@@ -593,11 +617,12 @@ static const char* FXVS =
 /* THE NANOFRAME WIRE'S VERTEX STAGE, paired with tagpu_native::FS as VS and
    FXVS are, and declaring their uniforms and outputs in their order for the
    same reason. One INSTANCE an edge, six vertices a band over it (tagpu_glsl.h
-   `taBand`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
+   `taBandAt`); the fragment stage keeps the pixels 0x4C0820 lights for the edge
    between the two line-grid ends (`vLineOn` 1, tagpu_glsl.h `taOnRows`): one a
-   row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the bottom row
-   not, none for a horizontal edge -- on the world target's own pixels,
-   thickened to `ss` of them.
+   row, where 0x4C0820's 16.16 walk crosses it, the top row drawn and the
+   bottom row not, none for a horizontal edge -- walked on the game-pixel
+   grid, each pixel the whole ss x ss block of the world target's, over a band
+   of taWireBandR.
 
    THE EDGE IS THE BAKE'S, READ AS THE BODY READS ITS VERTICES. The unit's
    geometry stream is bound at INSTANCE rate with a stride of two vertices,
@@ -708,7 +733,7 @@ static const char* WVS =
        neighbour, which no float error reaches (tagpu_line.h) */
     "  vec4 line = (vec4(vec2(eA), vec2(eB)) + 0.5) / uLineSs;\n"
     "  float t;\n"
-    "  vec2 p = taBand(line.xy, line.zw, c, t);\n"
+    "  vec2 p = taBandAt(line.xy, line.zw, c, taWireBandR, t);\n"
     "  float mdA = clamp((2.0 * mA.y - mA.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float mdB = clamp((2.0 * mB.y - mB.z) / 256.0 + uMdBias, -1.8, 1.8);\n"
     "  float enc = mix(uEnc + mdA, uEnc + mdB, t) + " TAGPU_GLSL_STR(TAGPU_GLSL_WIRE_NEAR) ";\n"
@@ -721,7 +746,9 @@ static const char* WVS =
     "  vShade = uShNeutral / 31.0; vShQ = vec4(vShade);\n"
     "  vWorld = uAnchor.zw + mix(vec2(mA.x, -mA.z - mA.y * 0.5),\n"
     "                            vec2(mB.x, -mB.z - mB.y * 0.5), t);\n"
-    "  vEnc = enc; vVY = vy; vNrm = vec3(0.0, 1.0, 0.0);\n"
+    /* the height tests take each end's height whole, as VS floors a
+       vertex's; the shadow lookup below keeps the exact one */
+    "  vEnc = enc; vVY = mix(floor(mA.y), floor(mB.y), t); vNrm = vec3(0.0, 1.0, 0.0);\n"
     /* the shadow-space point of a wire is its own height over its own
        world point: the unit's uCast is its body's */
     "  vShW = vec3(vWorld.x, vy, vWorld.y + vy * 0.5);\n"
@@ -819,7 +846,7 @@ static int pose_words(const TAGPU_PDUNIT* u, float* flags, float* vis)
     memset(flags, 0, (size_t)nf * 4 * sizeof(float));
     memset(vis,   0, (size_t)nf * 4 * sizeof(float));
     for (i = 0; i < np; i++) {
-        flags[i] = (u->shaded && u->shaded[i]) ? 1.0f : 0.0f;
+        flags[i] = u->shaded ? (float)u->shaded[i] : (float)TAGPU_PD_SHADE_DEFAULT;
         vis[i]   = u->pvis ? (float)u->pvis[i] : 1.0f;
     }
     return np;

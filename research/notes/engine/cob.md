@@ -669,6 +669,11 @@ create (`0x4860B2` in the local create `0x485F50`, `0x4862CA` in `0x4861D0`, `0x
   reads the key (`0x503B6C`) with `0x4C46C0`, keeps `and 1`, shifts it to bit 18 and merges it into
   def `+0x241` (`0x42C6B9..0x42C6DE`). It is `0x41B8D0`'s only script start: without
   ActivateWhenBuilt a finished structure is not switched on by the engine.
+  The create's whole finished-only block is `0x48611A..0x486171`, skipped to `0x486177` when
+  `finished` (edi) is 0: `0x4560C0(u, u)` when def `+0x22F` is 0 (`0x48611E..0x48612A`), the
+  activation above, and for def `+0x241` bit 24 (`0x48614D..0x48615F`) `+0xF5 = 7` and `+0x110 |=
+  0x4000` (`0x486161..0x486171`) [DISASSEMBLED]. A scenario's part-built unit is created with
+  `finished` 0 for this reason ([scenario format](../scenario-format.html)).
 - **The player's on and off**: the orders Activate `0x403010` and Deactivate `0x403040` call
   `0x48B090(1, 1)` / `(1, 0)` (`0x40302C`, `0x40305C`) only when def `+0x245` bit 2 is set (the
   dword read at `0x40301A` and `0x40304A`, `shr 2`, `test 1`) — FBI

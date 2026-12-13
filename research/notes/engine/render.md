@@ -303,8 +303,9 @@ locally from stock models:
   whose check refuses every merge: the carried Peewee and the pad's nanoframe are left out of their
   carriers' composites (the log names them, `49×49 at (27,28)` in a `104×109` frame), no fault.
 - The 2× path of `0x459830` is taken from `0x4586A0` only when the shading bit (`main+0x37F06` bit 5)
-  is clear — `0x45874A` picks which bake that function calls — and the settings store never leaves
-  it clear. A local build that clears it measured the grow for 708 rows and the refusal for 1268
+  is clear — `0x45874A` picks which bake that function calls — and the anti-alias bit (bit 1) is
+  set (`0x459842..0x45984E` goes to the 1× path at `0x45991D` when it is clear); the store's
+  `shading` and `antialias` decide both. A local build that clears it measured the grow for 708 rows and the refusal for 1268
   there.
 - The Vulkan lane runs the same writers: the same grows and refusals, no fault.
 
@@ -394,7 +395,7 @@ front paints normally.
 | `0x4C1000`, the flat n-gon | `0x459830` (`0x459BB1`); the shadow `0x45A610` (`0x45A750`) | `0x4C1110` | `0x4C1206` | `0x4C12E2..0x4C12EB` → span `0x4C06E0` |
 | `0x4C8BB0`, the textured quad | the structure/nanoframe bake `0x459C70` (`0x45A39C`) | `0x4C8CF7` | `0x4C8EC8` | `0x4C9078..0x4C9081` → span `0x4C8020` |
 | `0x4C0C70`, the Gouraud n-gon | `0x459C70` (`0x45A3BA`) | `0x4C0D80` | `0x4C0EAA` | `0x4C0FBC..0x4C0FC5` |
-| `0x4C0820`, the wire's edge walk | the nanoframe wire `0x458FA0` | `0x4C08BB`; its step `(dx << 16) / dy` at `0x4C08FB..0x4C08FF` (`shl eax,0x10; cdq; idiv edi`: truncated toward zero) | `0x4C0988`; its step at `0x4C09C9..0x4C09CD`, the same | `0x4C0A53..0x4C0A5C`, and again in the row writer `0x4C0A90` (`0x4C0A9E..0x4C0AAC`) |
+| `0x4C0820`, the wire's edge walk | the nanoframe wire `0x458FA0` | `0x4C08BB`; its step `(dx << 16) / dy` at `0x4C08FB..0x4C08FF` (`shl eax,0x10; cdq; idiv edi`: truncated toward zero), its start `(x << 16) + 0xFFFF` at `0x4C0905..0x4C0908` | `0x4C0988`; its step at `0x4C09C9..0x4C09CD`, the same | `0x4C0A53..0x4C0A5C`, and again in the row writer `0x4C0A90` (`0x4C0A9E..0x4C0AAC`) |
 
 So the build-state wire outlines only the faces that face the viewer, too: "every face" in
 [build-state](../build-state.html) §`0x458FA0` is every face the walk visits, and the rasteriser then
@@ -414,7 +415,25 @@ drops the back ones.
 - Each face's projected vertices are copied **in index order** (`0x459AD5..0x459B02`, 12 bytes a
   vertex from the piece's projected array at `[esp+0x154]`), so the winding the rasteriser sees is
   the file's.
-- Flag bit 0 (`face+0x1C`) → `0x4C1000(frame, verts, face+0x04 count, face+0x00 colour)`; else a
+- Flag bit 0 (`face+0x1C`, tested first at `0x459B12`) → `0x4C1000(frame, verts, face+0x04
+  count, face+0x00 colour)` (`0x459B9D..0x459BB1`), which fills the colour word's **low byte
+  whatever its value**: its span `0x4C06E0` tests only the height (`cmp [esi],dl; ja`, then
+  `mov [edi],bl`), so every colour paints, with its height: 0 is palette index 0, and 1 is the
+  composite's key. The composite's allocators clear it to 1 and mark 1 its key at `+8`
+  (`0x437B50` at `0x437BB4..0x437BC7`, colour only; `0x437BE0` at `0x437C5B..0x437C70`, colour and
+  depth), as do the bakes for their 2x scratch `[this+0x10]` (`0x4598AE`/`0x459900` plain,
+  `0x459CEC`/`0x459D44` lit), which `0x4B95A0` then halves into the composite; the blit and the
+  build recolour `0x458D30` (`cmp al,[frame+8]; je` at `0x458D6F..0x458D7A`) skip the key, so a
+  face painted 1 into the composite is a hole. The plain bake writes the index as it is; the lit one
+  through the shade table at the pixel's row, and the stock `PALETTE.SHD` maps 1 to 1 on rows
+  13..17 only (and 249 to 1 on rows 7..8, 215 on 19..25) [MEASURED 2026-12-11, the table].
+  The face's texture words are never read on this branch, though the binder `0x42A140` may have
+  bound them: it keeps the file's bit 0 when it binds a texture (`0x42A190..0x42A295` write bits 1
+  and 2 only) and sets it with colour `0xD1` on a miss (`0x42A204..0x42A20F`). The lit bake has
+  the same branch at `0x45A30E` → the shaded n-gon `0x4C0C70` (`0x45A3BA`), whose span `0x4C0B10`
+  has the same lone height test. Escalation carries 142 flat faces of colour 1 (CORVIPE's `cover`
+  among them), 503 of colour 255 and 122 flat faces that also name a texture; stock 15 of colour
+  255 and none of the others [MEASURED 2026-12-11, the model files] [DISASSEMBLED 2026-12-11]; else a
   face of other than 4 vertices is skipped (`0x459B1A`); else `0x4C8760(frame, texture, verts, 0)`
   with the texture the flags name (`0x459B0F..0x459B86`, DISASSEMBLED): **flag bit 1 clear** — the
   `GAFFrame` at `face+0x10`. **Bit 1 set and bit 2 set** — the team-coloured face:
@@ -501,6 +520,17 @@ the depth tie (`gpu-status.md` §2.98).
   clipped at 0, with u, v and the third coordinate advanced by as many steps
   (`0x4C7A80..0x4C7AB9`), and xr is clamped to the frame's last column, its `u16 +0x00` less one
   (`0x4C7ABC..0x4C7ACD`).
+- **The depth test is the height, highest wins.** For each pixel the span loads the depth plane's
+  byte into `dl` and the third coordinate's integer part into `al`, and skips the pixel on
+  `cmp dl,al; ja`, in each of its copies, one per texture width chosen through the table at
+  `0x4C7EF4` (8: `0x4C7CF3`, 16: `0x4C7C8B`, 32: `0x4C7C23`, 64: `0x4C7BBB`, 128: `0x4C7B53`, any
+  other: `0x4C7D5B`): a pixel is written when its height byte is at least the plane's, ties to the
+  later face, with no key test, so a keyed texel takes its pixel's height too. With no plane
+  (`ecx` 0) it branches at `0x4C7B10` to a copy with no test (`0x4C7DBC`). The lit span `0x4C8020`
+  tests the same way (`0x4C8187`, `0x4C821E`, `0x4C82B0`). The third coordinate is
+  the bake's height, `floor(vy) + 0x32` ([build-state](../build-state.html) §5), so a nanoframe's
+  composite holds the highest surface at each pixel, and its recolour `0x458D30` sees that one
+  surface alone. [DISASSEMBLED 2026-12-11]
 
 So the texture is linear along each edge and along each screen row. That is the quad's bilinear
 map in two cases: when two opposite sides lie along rows, and for a parallelogram whichever way
@@ -1513,8 +1543,8 @@ corner. `ctx+0x08` is the pitch and `ctx+0x0C` the pixel base, the same two fiel
 Unrolled: pixel `i` of the walk sits at major offset `i` and minor offset
 `(2·minor·i + major) / (2·major)` in integer division — round-half-up of `i·minor/major`, measured
 from the smaller-x end. `tagpu_glsl.h`'s `taOnLine` evaluates exactly this for every line the
-Vulkan lane draws (G21b: order markers, build sites, selection rects, lasers and lightning, the
-nanoframe wire), per pixel of the world target (`ss` to a game pixel), and thickens it to `ss`
+Vulkan lane draws (G21b: order markers, build sites, selection rects, lasers and lightning; the
+nanoframe wire is the polygon edge walk `0x4C0820` instead), per pixel of the world target (`ss` to a game pixel), and thickens it to `ss`
 pixels across the minor axis; at `ss = 1` it is this walk on game pixels.
 `tools/line-band-check.py` checks that closed form against a step-by-step transcription of the
 two loops above, pixel for pixel, at thickness 1, 2, 3 and 4 — every shape with one end at
@@ -2405,8 +2435,21 @@ non-key pixel of the composite (`0x4B9E2E..0x4B9E38`), laying the composite onto
 the two hot spots less `(dx, dy) = (5, 0)` (`0x4B9D7C..0x4B9DC4`). The slant is blitted at `(sx + 0x85,
 groundY)`, so the hole lands at the body's x on the shadow's ground line: under the body for a unit on
 the ground, `groundY − bodyY` below it for a floating one. A finished body covers its own hole, so only a nanoframe
-shows it, and the unit pass reproduces it only there (below). `0x459200` itself was not disassembled past
-`0x459900`.
+shows it, and the unit pass reproduces it only there (below).
+
+**A finished unit's dont-cache pieces**, which the builder leaves out of its composite
+(`0x459963`), are drawn by the blit after it through the plain rasteriser, and where they land
+differs by path [DISASSEMBLED 2026-12-11]. On **path B** (a depth plane: every unit with
+`ZBuffer`, gated on unit `+0x110` bit 29 and `+0x104` equal to 0.0 at `0x45960D..0x45962D`),
+`0x4589C0` copies the composite into the scratch `[this+0x10]` with its key
+(`0x458BAC..0x458BAF`) after clearing the scratch to it (`0x458C43..0x458C5D`); `0x459830` with
+mode 0 draws the pieces into that scratch (`0x459639..0x459641`) and the body blit takes the
+scratch as its source (`0x45979A..0x4597AB`), so a piece painted 1 is a hole. Mode 0 itself
+neither clears nor keys (`0x459875 test ebx,ebx; je 0x459913` skips both). On **path A** (no
+depth plane: a finished unit without `ZBuffer`, CORFAV and CORTRUCK in stock), `0x4584D0` at
+`0x4593D4..0x4593FF` draws them onto `ebx`, the blit's own destination, the frame the body blit
+writes at `0x4593A3`; its flat branch `0x4585DA` → `0x4C0310` → `0x4C0330` fills with a bare
+`rep stos` (`0x4C069B`), so a piece painted 1 is palette index 1 on the world frame.
 
 **A unit under construction casts its whole model's shadow, less what its whole model covers.**
 [DISASSEMBLED] A nanoframe's composite has a depth plane, so the blit takes path B (`0x459282 jne
@@ -2535,6 +2578,17 @@ height plus **0x32, or 0x7D when `UnitDef+0x241` bit 30 is set**. Bit 30 is the 
 (`tagpu_native.c` `UD_DIGGER`), not "airborne": MEASURED clear on ARMATLAS (`0x00808889`) and
 ARMCOM (`0x0495C0C8`). The higher base leaves room below the origin for the `0x7D` clip to
 erase.
+
+**The height it adds the base to is whole units.** The projection above it, `0x4599BB..0x459A20`,
+reads the posed vertex's 16.16 x, y and z at `[edi]`, `[edi+4]`, `[edi+8]` and truncates each with
+`sar 0x10` (y at `0x4599CB` on the 2× path, `0x4599ED` on the 1×), z negated; the 2× path doubles
+all three (`0x4599DF..0x4599E3`), and its depth halves y again with `cdq; sub; sar 1`
+(`0x459A14..0x459A1E`, toward zero) before the base. The screen y is `z − (y >> 1)`
+(`0x459A03..0x459A09`). So a vertex's plane value is `floor(y) + base` — `floor` toward −∞, as `sar`
+is — and the spans interpolate between those and keep the integer part: every height test on the
+composite (the build band, the digger clip, the waterline) falls on `floor(lerp(floor(y)))`, which
+the unit shader takes as its height ([build-state](../build-state.html) §7) [DISASSEMBLED
+2026-12-11].
 
 ### The graphics globals block — `globals = *(void**)0x51FBD0` [VERIFIED]
 

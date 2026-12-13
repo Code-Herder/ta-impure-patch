@@ -280,7 +280,9 @@ below is either grown to the frame's own count or fixed at a size asserted again
 time. The fixed sizes below are the 15 001-slot ones.
 
 **The pose is one storage buffer a frame.** The hand-over already kept the poses in three arenas
-(`rows`, `flags`, `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
+(`rows`; `flags`, per piece how the engine draws it — on its own shade rows, on the default row 15
+under COB dont-shade, or live and unlit, a finished unit's dont-cache piece: `TAGPU_PD_SHADE_*` in
+`inc/tagpu_posedraw.h`; `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
 one `readonly` storage buffer per frame slot, laid out as `tagpu_posebake.h` states, and each
 unit's `Unit` block carries three base indices into it (`uRowBase`, `uFlagBase`, `uVisBase`;
 *A unit's block* below). A unit costs what its model has: 2 016 bytes at stock's worst, 36 pieces.
@@ -386,11 +388,13 @@ draw binds that stream again from the range's first vertex at INSTANCE rate, two
 (`wire_layout`), so instance `i` is the pair `2i, 2i+1`: both rest positions and pieces, and the
 area. `vkCmdDraw(6, wireCount / 2)`. `WVS` poses each end as `VS` poses a vertex, puts it on the
 line grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts to `0x4C0820`'s rows
-(`taOnRows`: one pixel a row where the engine's 16.16 walk crosses the row, the top row in, the bottom row out).
+(`taOnRows`: one pixel a row where the engine's 16.16 walk crosses the row, the top row in, the bottom row out),
+walked on the game-pixel grid, each pixel the whole `ss` × `ss` block, over a band of 3 game pixels (`taWireBandR`).
 An edge of a face wound against the screen (the posed area `n`, `n · (0, 1, −1/2) <= 0`), on a
 hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses outside the clip volume. The unit's
-own whole model hides its back lines through stencil bit 4 (`build_nano_pipelines`;
-[build-state](../build-state.html) §7).
+own whole model hides its back lines through stencil bit 4, and its body shows only where no part
+erased above the band covers it, through stencil bit 8, as the engine's bake keeps only the highest
+surface (`build_nano_pipelines`; [build-state](../build-state.html) §7).
 
 **The ends are exact by construction against a CPU reference.** `tagpu_line.h`'s rule is
 `floor(ss·Z(anchor + q))`, `q` the posed end's offset from the anchor. `Z` is affine, so the rule

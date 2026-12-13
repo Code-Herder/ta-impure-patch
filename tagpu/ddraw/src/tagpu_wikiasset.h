@@ -163,8 +163,13 @@ typedef struct {
        or it takes `digsil`: a Digger with ZBuffer, whose finished composite has the depth plane
        (the builder 0x4586A0 gives one for unit +0x114 bit 0, the ZBuffer copy, 0x4586D6) that
        sends its blit down path B's digger branch, a silhouette cast without the TShadow bit or the
-       CanHover/Floater test (tagpu_native.c `digSil`). */
-    uint8_t     mobile, slant, shadow, digsil;
+       CanHover/Floater test (tagpu_native.c `digSil`); `digger` for any Digger, whose bake puts
+       its depth plane on the 0x7D base (tagpu_nanostage.h `tagpu_nanostage_on_base`). */
+    uint8_t     mobile, slant, shadow, digsil, digger;
+    /* ZBuffer: a depth plane on a finished unit, so its blit takes path B and
+       draws its dont-cache pieces into a keyed scratch (tagpu_posedraw.h
+       TAGPU_PD_SHADE_LIVE, _PAINT) */
+    uint8_t     zbuffer;
     /* THE SCRIPT the wiki's COB host runs (tagpu_wikicob.h WIKICOBTYPE): the file's bytes, kept in
        the arena, NULL when the type has none or no model; and its posed model, `pieces` primitives
        in the order COB pieces drive them (tagpu_cobscan_posed: the engine's order for a new unit,

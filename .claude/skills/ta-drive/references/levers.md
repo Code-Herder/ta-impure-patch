@@ -190,7 +190,9 @@ need `damagebars`, and the damaged tank smokes, so turn `fx`/`sfx` off for a pix
   the unzoomed projection into `tacli shot` only (`tacli log <i> -g 'markown: engine selection'`
   → `restored`). With `worldphase.off` as well, the engine's boxes reach the window.
 - The selection-rect count is in the native heartbeat: `native: vulkan lane handed over … sel=N/M
-  selcache=K full=F` — `N` rects handed to the marker pass of `M` selected units on screen;
+  selcache=K full=F` — `N` rects handed to the marker pass of `M` selected units on screen, `K`
+  unit types whose root-piece bounds are cached this level (one slot per type), `F` rects refused
+  because the table could not grow (0 unless an allocation failed);
   `mark.on=log` adds `sel=` and `selover=` (rects past the bucket) to the `mark:` line.
 - `ShowRanges` is a typed cheat, not a switch: `keys <i> return`, then `char:+ char:s char:h …`,
   then `keys <i> return`, and confirm with `tacli peek <i> '*0x511DE8+0x391BF:4'` — on a

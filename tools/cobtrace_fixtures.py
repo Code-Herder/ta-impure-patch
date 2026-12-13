@@ -51,7 +51,7 @@ CLASSES = [("kbot",     "ARMPW",     8,  3),
            ("advbuilder", "ARMACK", 25,  3),
            ("reclaim",  "ARMCK",    25,  3),
            ("mex",      "ARMMEX",   20,  3),
-           ("moho",     "ARMMOHO",  20,  3),
+           ("moho",     "ARMMOHO",  60,  3),
            ("geo",      "ARMGEO",   15,  3),
            # the extensions: tools/cob_ext_fixture.py's generated unit, in this instance only
            ("extension", "COBEXT",   8,  3)]

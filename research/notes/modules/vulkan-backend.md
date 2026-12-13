@@ -390,8 +390,9 @@ check that its picture did not); `stencilok` now 1 wherever `dfmt` is set.
 minor axis, each end a `w` × `w` block, decided in integer arithmetic in the fragment stage. One rule for every preset:
 smooth when supersampled, and at `ss = 1` the engine's own line by construction. That covers the
 order markers' target and range circles, queued build sites, selection rects, lasers and lightning.
-The nanoframe wire takes the same grid, ends and band but its own engine rule, `0x4C0820`'s rows
-(`tagpu_glsl.h` `taOnRows`; [build-state](../build-state.html) §7). The owner's decision and the gate's numbers are in
+The nanoframe wire takes the same ends but its own engine rule, `0x4C0820`'s rows, walked on the
+game-pixel grid with each pixel a whole `ss` × `ss` block, over a wider band (`tagpu_glsl.h`
+`taOnRows`, `taWireBandR`; [build-state](../build-state.html) §7). The owner's decision and the gate's numbers are in
 [Hardware portability](../hardware-portability.html), decision 4 and the G21b block; this section is
 the map of what implements it.
 
@@ -410,7 +411,7 @@ the map of what implements it.
 | `tagpu_fx.c` `LVS`/`LFS`; `tagpu_vk_fx.c` | the `LINES` bucket holds one record a line at the bucket stride, drawn `vkCmdDraw(6, n, 0, first)`; `uGrid` at 64 of the 80-byte fragment block, `ss` from the hand-over |
 | `tagpu_posedraw.c` `WVS`; `tagpu_vk_unit.c` `wire_layout`, `wire_anchor`, `wire_ref` | the wire posed on the device, one instance an edge out of the unit's own geometry stream bound at instance rate, two vertices a step (the ends' positions and pieces and the face's area); an edge of a face wound against the screen dropped: the body's 16.16 rounding and projection, key + 0.15, each end put on the line grid as `uWireKi + floor(uWireKf + q·uLineS)` — the anchor's `ss·Z(anchor)` split in double once a unit, every step after it `precise` and rounded once (units.md, *The nanoframe wire*); `WVS` mixes the per-end key, height and world point along `t`; `uGrid` at 208 of `tagpu_native::FS`'s 224-byte block. `wire_ref` places the same ends on the CPU for the A/B frame's list alone |
 | `tagpu_native.c` FS | `vLineOn`/`vLine`: the line test for the wire (`taRowKeeps`); 0 from `VS` and `FXVS`; `uPass` 3 (`TAGPU_GLSL_PASS_MASK`) writes nothing but the stencil and keeps the key test |
-| `tagpu_vk_unit.c` `build_nano_pipelines` | a nanoframe's whole model in the stencil: bit 2 cuts its footprint out of its slant, bit 4 hides its wire's back lines (mark, model with a slope bias, draw), one unit at a time; each pair dropped when its pipelines are refused, named on the `unit: up` line |
+| `tagpu_vk_unit.c` `build_nano_pipelines` | a nanoframe's whole model in the stencil: bit 2 cuts its footprint out of its slant, bit 4 hides its wire's back lines (mark, model with a slope bias, draw), bit 8 keeps its body to the nearest surface (erased-above fragments, keyed texels included, mark; the body where clear; the same fragments clear), one unit at a time; each group dropped when its pipelines are refused, named on the `unit: up` line |
 
 **The invariant, and why each part holds by construction.** The pixel decision takes only
 integers: two line-grid ends decided once on the CPU, the fragment's own integer target pixel,

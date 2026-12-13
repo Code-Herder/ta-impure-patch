@@ -47,6 +47,9 @@ const WikiScene = (() => {
     else               { t = idiv(p * 255, 30);                         c = [-1, B1, -1]; }
     return { t, c, wire };
   }
+  /* tagpu_nanostage.h `tagpu_nanostage_on_base`: a Digger's bake puts its depth plane on the 0x7D base, the shader
+     takes every height on 0x32, so its threshold moves down by 0x4B */
+  const onBase = (n, digger) => n && digger ? { ...n, t: n.t - (0x7D - 0x32) } : n;
 
   /* ---- the fog grid: `fog` one value a cell (0 clear, 1 or 'grey' seen before, 2 or 'black' unexplored), mw x mh
      cells; the stage's fog rects are whole tiles, so each 32-unit block is uniform and its top-left cell stands for
@@ -131,7 +134,8 @@ const WikiScene = (() => {
     (v.units || []).forEach((u, i) => {
       const built = u.built == null ? 1 : Math.min(1, Math.max(0, F(+u.built)));
       const nano = built < 1 ? nanoState(F(1 - built), i, tick) : null;
-      const r = record(pack, u, owner8(u.owner), { nano, slot: i });
+      const m = pack.units && pack.units.meshes && pack.units.meshes[u.type];
+      const r = record(pack, u, owner8(u.owner), { nano: onBase(nano, m && m.digger), slot: i });
       if (r) out.units.push(r);
     });
     /* THE GHOST STAGE, in ghost_record's order (tagpu_native.c): the placement ghost, each gesture site's (whatever

@@ -9,11 +9,38 @@ run escalation` plays one mod, no name plays the six, `judge DIR` scores an earl
 again. `DIR/report.html` shows what fails, worst first: the engine's picture, Impure's, and where
 they differ. The exit status is 1 when a subject fails or a mod could not be judged.
 
+**How it plays.** Each renderer's sheets (one scenario each, up to 28 screens) are shared among
+`--parts` games, 3 by default, the same way for both renderers (`lane.share`: the dearest sheet first,
+to the game least loaded), and `--jobs` games play at once, 8 by default, inside the run lock. A
+picture is a camera move, one peek, a wait and the window's capture, all in the harness's own
+process (tacli as a module, `lane.api`): in a test launch the DLL answers a peek and a scenario at
+the next visit of its trigger family, 16 ms, instead of one visit in 15 and in 5.
+
+**The picture is of the camera it was taken for.** The peek reads the camera and the engine's flip
+count (`@flips`) at one flip F; the harness then waits until the renderer reports a later flip handed
+to the display (`@shown`, `inc/tagpu_shown.h`). The window is not the game thread's state: Vulkan
+presents a few frames behind the engine, through a swapchain of several images, so a capture taken
+once the camera reads right can still show the previous screen. Vulkan counts a flip as shown once
+the image it was presented from has been released by the presentation engine, which the fence of the
+next acquire's submission proves; GDI once its copy of the primary has been flushed to the X server.
+That much is ordered by construction. The X server's own processing of that hand-over, before
+`import`'s read over another connection, is ordered by timing alone (the header says why it holds).
+
 ## What is compared
 
 Each mod is played twice on a generated map: land of one palette green, sea of one palette blue,
 perfectly flat, no features. The units stand at the same places, with the same random numbers
-(`tagpu_seeds.on`), the world held at the same tick, Impure in Classic. `--floor` plays GDI against
+(`tagpu_seeds.on`), the world held at the same tick, Impure in Classic. The engine's **Shading
+option is off in both** (`shading=off`, written into each lane's `impure.cfg`, and the lane refuses
+to play if the store's push left bit 5 set): a structure's faces are compared unshaded, as the engine
+remaps a lit face through `PALETTE.SHD` and Impure scales it. Ground shadows stay on. **Neither side
+antialiases** (`antialias=off`, `ss=1`; the lane refuses to play if bit 1 is set or Impure read
+another `ss`): the engine bakes a structure or a 3D wreck at 2× into a scratch filled with its key, palette
+1, dark red, and halves it through its 8-bit blend table (`0x4B95A0`), so a hole averaged with a
+texel beside it becomes a colour that is not the key, a red fringe, where Impure's supersampling blends with the ground in 32 bits. A heap, all
+chips and holes, is fringed nearly everywhere. A structure
+under construction is created as the engine's builder creates one, so its script's `Create` sees a
+build in progress ([scenario format](../scenario-format.html)). `--floor` plays GDI against
 GDI: **0 of 1771 stock subjects differ by one pixel** [MEASURED 2026-12-11], so whatever a run
 shows is the renderers' own.
 
@@ -46,25 +73,27 @@ first. None is accepted yet.
 
 ## What the pilot found
 
-Stock and Escalation, 2026-12-11; failing subjects of those photographed:
+Stock and Escalation, 2026-12-12, shading and antialiasing off, `--jobs 8 --parts 3` on the
+reference setup (stock alone in 224 s); failing subjects of those photographed (`hurt` re-run
+the same day with every unit type's selection box):
 
 | | `idle` | `build` | `hurt` | `wreck` |
 |---|---|---|---|---|
-| stock | 15 of 707 | 268 of 357 | 22 of 266 | 136 of 361 |
-| Escalation | 32 of 1555 | 484 of 593 | 272 of 536 | 201 of 732 |
+| stock | 1 of 707 | 17 of 357 | 1 of 266 | 6 of 361 |
+| Escalation | 7 of 1555 | 39 of 593 | 5 of 536 | 7 of 732 |
 
-The differences seen, none of them fixed:
+The differences seen:
 
-- **A building under construction**: the engine casts its shadow and draws fewer of the wire's
-  lines; Impure casts none and draws them all.
-- **The selection box is missing** once 256 unit types have been selected in one game
-  (`selbox_aabb`'s table, `tagpu_native.c`): most of Escalation's `hurt` failures, and beyond what a
-  game reaches.
+- **A building a quarter built**: the engine draws fewer of the wire's lines than Impure, which
+  draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
+- **An animated panel** caught at another frame: stock CORTARG's screen is lit in one picture
+  and dark in the other; it passes on other runs.
 - **A wreck's rubble** differs in single texture pixels; Escalation's `corhlt_dead1` has a face the
-  engine paints black and Impure leaves out.
-- Cause not looked for: the colour of some structures (CORFRAD, ARMFORGE, ARMZIG, CORSOLAR, ARMASON),
-  parts the engine cuts off (CORAMPH's foot, ARMNUKEBOMBER's wing tips, both Escalation's), and the
-  glow round Escalation's commanders, larger and smoother on Impure.
+  engine paints black and Impure leaves out, and `corhlt_dead` and `corvipe_dead` differ in colour
+  by 14 %.
+- Cause not looked for: the colour of some structures (ARMZIG, ARMFORGE, CORVAULT), ARMNUKEBOMBER's
+  wing tips, which the engine cuts off, a few sea wrecks' outlines, and four selected Escalation
+  units on one picture (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of outline).
 
 ## Limits
 

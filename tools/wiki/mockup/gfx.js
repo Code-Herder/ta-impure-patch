@@ -77,7 +77,7 @@ window.WikiGfx = (() => {
     /* EACH TYPE'S ARRAYS: what the rest pose draws (meshes, slants, wires, normals, quads), and, from a pack that
        carries every piece with its piece table (gfx.py, *The pieces*), the whole arrays a script's pose is drawn from
        (`full`). The rest pose is the whole arrays less Create()'s hides (pose.js `rest`). */
-    const meshes = {}, slants = {}, wires = {}, normals = {}, quads = {}, full = {}, U = pack.units;
+    const meshes = {}, slants = {}, wires = {}, normals = {}, quads = {}, lives = {}, full = {}, U = pack.units;
     const units = U.atlas ? await bin(dir + U.atlas.file) : null;
     for (const [type, m] of Object.entries(U.meshes || {})) {
       const [s, w, nv, pc] = await Promise.all([bin(dir + m.slantFile), bin(dir + m.wireFile), bin(dir + m.normalsFile),
@@ -98,9 +98,10 @@ window.WikiGfx = (() => {
         }
         const r = pc ? WikiPose.rest(all, m.pieces) : all;
         meshes[key] = r.mesh; slants[key] = r.slant; wires[key] = r.wire; normals[key] = r.normals; quads[key] = r.quad;
+        lives[key] = r.live;
       }
     }
-    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, T, F, units, meshes, slants, wires, normals, quads, full }, rows);
+    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, T, F, units, meshes, slants, wires, normals, quads, lives, full }, rows);
   }
 
   /* THE STAGE OF A MAP `rows` TALL: the pack's ground is the description's (tools/wiki/stagemap.py GROUND_ROWS deep),
@@ -185,12 +186,13 @@ window.WikiGfx = (() => {
        every outline edge of a face wound clockwise on the screen -- its third point is the first end moved along the
        face's unit vector area (gfx.py), so the two posed together give the area's posed direction n, and the face is
        drawn when n . (0, 1, -1/2) > 0 -- posed as emitUnits poses the body, each end at 1/65536 and on the line grid
-       (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBand`, 2 game pixels about
-       the segment) that the fragment stage cuts to 0x4C0820's rows thickened to SS; the depth and the height carried
+       (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBandAt`, taWireBandR = 3 game
+       pixels about the segment) that the fragment stage cuts to 0x4C0820's rows on the game grid, each pixel a whole
+       SS x SS block; the depth and the height carried
        along the segment, one notch nearer than the surface it traces (TAGPU_GLSL_WIRE_NEAR), on the flat path in the
        second oscillator's colour. `at` counts vertices; `r` is emitUnits' range, whose yaw is already the held one, or
        [1, 0] for a posed record's edges, which pose.js has turned; `w` the range's wire edges. */
-    const BAND = 2.0, WIRE_NEAR = 0.15;
+    const BAND = 3.0, WIRE_NEAR = 0.15;
     function wire(r, at, w) {
       const [cs, sn] = r.yaw, [hotX, hotY] = r.hot, wx = r.inst.pos[0], wz = r.inst.pos[1];
       const need = (at + (w.length / 9) * 6) * TR.UVST;
@@ -290,11 +292,14 @@ window.WikiGfx = (() => {
            arrays are its own this frame, under a key of its slot's. */
         const meshOf = { ...d.meshes }, slantOf = { ...d.slants }, wireOf = { ...d.wires }, posedKeys = [];
         const inst = recs.map(r => {
-          const lit = r.feature || r.ghost || !(pack.units.meshes[r.type] || {}).mobile, pz = r.feature ? null : posedOf(r, poses);
-          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key] } };
+          const ty = pack.units.meshes[r.type] || {}, lit = r.feature || r.ghost || !ty.mobile, pz = r.feature ? null : posedOf(r, poses);
+          /* a finished unit's dont-cache pieces drawn live (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE, _PAINT); a ghost is
+             no blit of 0x459200's and has none */
+          const live = r.ghost ? null : pz ? pz.live : d.lives[r.key], zbuf = !!ty.zbuffer;
+          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key], live, zbuf } };
           const key = `${r.key}@${r.slot}`;
           meshOf[key] = pz.mesh; slantOf[key] = pz.slant; wireOf[key] = pz.wire; posedKeys.push(key);
-          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad } };
+          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad, live, zbuf } };
         });
         let need = 0;
         for (const i of inst) need += ((meshOf[i.type] || []).length / TR.UNIT_STRIDE + (slantOf[i.type] || []).length / 3) * TR.UVST;
@@ -323,11 +328,30 @@ window.WikiGfx = (() => {
         // the shadows first, as the engine emits them inside each unit's own draw; then the bodies
         cu.silhouettes(look.unitRanges, r => !r.inst.ghost);
         gl.depthMask(true);
+        /* A NANOFRAME'S BODY ONLY WHERE NOTHING ERASED ABOVE THE BAND COVERS IT, through stencil bit 8
+           (tagpu_vk_unit.c `build_nano_pipelines`): its erased-above fragments (uPass 5) set the bit, depth
+           untested, keyed texels included, the body is drawn where it is clear, and the same fragments clear it. */
         for (const r of look.unitRanges) {
           if (r.inst.ghost || !r.count) continue;
           const nn = r.inst.nano;
           cu.unit.set(nn ? { uNanoOn: 1, uNanoT: nn.t, uNanoC: nn.c } : { uNanoOn: 0 });
+          if (!nn) { gl.drawArrays(gl.TRIANGLES, r.first, r.count); continue; }
+          gl.enable(gl.STENCIL_TEST);
+          gl.colorMask(false, false, false, false); gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
+          gl.stencilMask(0x08); gl.stencilFunc(gl.ALWAYS, 0x08, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+          gl.uniform1i(cu.U.uPass, 5);
           gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+          gl.uniform1i(cu.U.uPass, 0);
+          gl.colorMask(true, true, true, true); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+          gl.stencilMask(0); gl.stencilFunc(gl.EQUAL, 0, 0x08);
+          gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+          gl.colorMask(false, false, false, false); gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
+          gl.stencilMask(0x08); gl.stencilFunc(gl.ALWAYS, 0, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+          gl.uniform1i(cu.U.uPass, 5);
+          gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+          gl.uniform1i(cu.U.uPass, 0);
+          gl.colorMask(true, true, true, true); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+          gl.stencilMask(0xFF); gl.disable(gl.STENCIL_TEST);
         }
         cu.unit.set({ uNanoOn: 0 });
         gl.disable(gl.CULL_FACE);
@@ -345,10 +369,10 @@ window.WikiGfx = (() => {
           gl.uniform4i(gl.getUniformLocation(cu.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
           /* EACH UNIT'S WIRE MARKED, HIDDEN BY ITS OWN WHOLE MODEL, THEN DRAWN, before the next unit's, through stencil
              bit 4 (tagpu_vk_unit.c `build_nano_pipelines`): the mark writes the wire's depth, the body range drawn as
-             uPass 3 -- pushed back by its own slope, (floor(SS / 2) + 2.3) * sqrt(2), so a face cannot hide its own
+             uPass 3 -- pushed back by its own slope, (1.59 SS + sqrt(2) (SS - 1)) * sqrt(2) line-grid pixels, so a face cannot hide its own
              edges -- clears the bit where it stands nearer, and the wire is drawn where the bit survives, LEQUAL
              against the depth its mark left, taking the bit down. */
-          const slope = 1.4143 * (Math.floor(SS / 2) + 2.3);
+          const slope = 1.4143 * (1.59 * SS + 1.4143 * (SS - 1));
           gl.enable(gl.STENCIL_TEST);
           for (const [a, k, r] of wr) {
             gl.colorMask(false, false, false, false);

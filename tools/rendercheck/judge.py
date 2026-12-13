@@ -97,6 +97,12 @@ def verdict(key, outline, colour, held):
     return why + ([f"colour {100 * colour:.1f} %"] if colour > max(COLOUR, c + SLACK) else [])
 
 
+def records(where):
+    """{(state, sheet): record} of every game of one renderer: lane.play's sheets-<part>.json."""
+    return {(r["state"], r["sheet"]): r for f in sorted(where.glob("sheets-*.json"))
+            for r in json.loads(f.read_text())}
+
+
 def judge(mod, plan, out, left="gdi", right="impure"):
     """A row a subject; the pictures of those that fail under out/<mod>/tiles."""
     tiles = out / mod / "tiles"
@@ -104,8 +110,7 @@ def judge(mod, plan, out, left="gdi", right="impure"):
     held = accepted(mod)
     rows = []
     read = lambda w, n: np.asarray(Image.open(out / mod / w / n).convert("RGB")).astype(int)
-    recs = {w: {(r["state"], r["sheet"]): r for r in json.loads((out / mod / w / "sheets.json").read_text())}
-            for w in (left, right)}
+    recs = {w: records(out / mod / w) for w in (left, right)}
     for state, todo in plan.items():
         for k, placed in enumerate(todo):
             ra, rb = recs[left][state, k], recs[right][state, k]

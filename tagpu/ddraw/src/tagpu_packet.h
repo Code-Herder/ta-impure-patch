@@ -1236,7 +1236,8 @@ typedef struct TAGPU_PACKET {
     uint32_t udef_count;        /* UNITINFOCount: the bound on every model id   */
     uint32_t unit_slots;        /* the unit array's slot count, 10 x MaxUnits+1 */
     uint16_t los_type;          /* bit1 true LOS, bit3 the screen fog grid is current */
-    uint16_t gfx_opt;           /* bit2 Shadow, bit3 TShadow                    */
+    uint16_t gfx_opt;           /* bit2 Shadow, bit3 TShadow, bit4 FShadow,
+                                   bit5 Shading (the unit pass's `lit`)        */
     uint16_t ui_gates;          /* bit2 SelBoxes                                */
     uint16_t load_flags;        /* the loader's flag word (bit0 started, bit1
                                    done, bit2/3 the handshake): for the level log */

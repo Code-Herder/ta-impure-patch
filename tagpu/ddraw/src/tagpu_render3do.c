@@ -14,6 +14,7 @@
 #include "tagpu_model3do.h"   /* F_COLORTAB: the Model3DOFace layout */
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
 #include "tagpu_render3do.h"
+#include "tagpu_posedraw.h"  /* the shade image's size, the hand-over's */
 #include "tagpu_nanostage.h"
 #include "tagpu_pal.h"
 #include "tagpu_gaf.h"
@@ -79,6 +80,8 @@ static const TAGPU_GAFENT* atlas_get(const char* g)
    colour as it is. Without the engine's table the rows are our own ramp, factor
    0.60 + 0.025*row, so row 16 is EXACT 1.0. */
 #define SH_ROWS    32
+/* the shade image is one column a row */
+typedef char shk_w_is_sh_rows[(TAGPU_R3D_SHK_W == SH_ROWS) ? 1 : -1];
 #define SH_NEUTRAL 16
 /* WHAT THE CALIBRATION IS BUILT FROM, AND THE KEY THAT REBUILDS IT: the
    engine's table (`s_shadePal`, its serial when the calibration was taken)
@@ -116,7 +119,7 @@ static int s_shNeutral = SH_NEUTRAL;   /* the row that leaves a colour as it is 
    about the shade table. Without the engine's SHD it is the computed ramp's
    own factor, 0.60 + 0.025 * row (row 16 exactly 1.0). */
 #define SH_CLIP 250
-static float s_shadeK[SH_ROWS];
+static float s_shadeK[TAGPU_R3D_SHK_W * TAGPU_R3D_SHK_H];
 static int   s_kBuilt;
 
 static void shade_k_build(const unsigned char* shd, const unsigned char* pal)
@@ -143,6 +146,12 @@ static void shade_k_build(const unsigned char* shd, const unsigned char* pal)
     } else {
         for (r = 0; r < SH_ROWS; r++) s_shadeK[r] = 0.60f + 0.025f * (float)r;
     }
+    /* THE TABLE ITSELF below the multiplier, colour by colour: without the
+       engine's, every row leaves a colour as it is */
+    for (i = 0; i < 256; i++)
+        for (r = 0; r < SH_ROWS; r++)
+            s_shadeK[(size_t)(1 + i) * TAGPU_R3D_SHK_W + r] =
+                (float)(shd ? shd[r * 256 + i] : i);
     s_kBuilt = 1;
     o = _snprintf(b, sizeof b, "r3d shade: face-shade k[] from the %s:",
                   shd ? "engine SHD" : "computed ramp");
@@ -296,22 +305,33 @@ static int gaf_sample(unsigned p)
     return ck;   /* fully transparent texture */
 }
 
-/* Returns the face's palette index, or -1 for "draw nothing": a face with no
-   flat colour AND no resolved texture (e.g. the 'ground' footprint quad) is
-   skipped by the engine's rasteriser too — painting it draws a green slab. */
+/* Returns the face's palette index, or -1 for "draw nothing".
+   THE FACE'S FLAG BIT 0 DECIDES, as both bakes decide it before anything else
+   (0x459B12 plain, 0x45A30E lit: `test al,1` on +0x1C): a flat face fills with
+   the LOW BYTE of +0x00, whatever its value -- the spans 0x4C06E0 and 0x4C0B10
+   test only the height before they write it -- and a flat face's texture is
+   never read. The binder 0x42A140 keeps the file's bit 0 when it binds a
+   texture and sets it, with colour 0xD1, on a name no bank holds. Index 1 is
+   the composite's key, which the unit shader tests where the index reaches
+   the composite (tagpu_native.c FS). A flat colour 0 is drawn as nothing: the
+   bake paints palette index 0 there, and whether anything after it hides
+   that was not traced (the faces are mostly internal caps: ARMCOM's arm and
+   nanolathe). A face without the bit is textured: +0x00 is not a colour
+   there (live ARMCOM faces carry 0x01E11F00) and is never read; when the
+   atlas lacks its texture the texture's own sample colour stands in. */
 static int face_colour(const char* fa)
 {
-    /* pColorTable is NOT always a live pointer: live armcom faces carry the
-       deterministic non-pointer value 0x01E11F00 there, which passes a naive
-       range check and faults on deref. Only
-       trust a small value as a literal palette index; never dereference it.
-       Textured faces (pColorTable==0): the loader leaves resolved texture
-       pointers in the TexState words — live dumps show +0x10 for plain
-       textures (ruparm) and +0x18 for the team-colour path (torso) — and the
-       target is the ubiquitous GAFFrame header, so validate + sample both. */
-    unsigned ct = *(const unsigned*)(fa + F_COLORTAB);
-    int s = (ct > 1 && ct < 255) ? (int)ct : -1;
-    if (s < 0) s = gaf_sample(*(const unsigned*)(fa + 0x10));
+    const unsigned fl = *(const unsigned*)(fa + F_FLAGS);
+    int s;
+    if (fl & FF_FLAT) {
+        s = (int)(*(const unsigned*)(fa + F_COLORTAB) & 0xFFu);
+        return s ? s : -1;
+    }
+    /* textured faces: the loader leaves resolved texture pointers in the
+       TexState words -- live dumps show +0x10 for plain textures (ruparm) and
+       +0x18 for the team-colour path (torso) -- and the target is the
+       ubiquitous GAFFrame header, so validate + sample both */
+    s = gaf_sample(*(const unsigned*)(fa + 0x10));
     if (s < 0) s = gaf_sample(*(const unsigned*)(fa + 0x18));
     if (s < 0) {
         unsigned ap = *(const unsigned*)(fa + 0x18);
@@ -340,11 +360,12 @@ static int face_colour(const char* fa)
    engine draws with a nonzero mode, the anim state's current frame for one it
    draws with mode 0 (tagpu_packet.h, TAGPU_PK_U_ANIMDC), which the caller has
    from the frame packet; TAGPU_R3D_ANIM_NONE when that state names no frame,
-   for which the engine paints nothing. Returns NULL for untextured faces and
+   for which the engine paints nothing. Returns NULL for flat faces and
    for every face the engine paints nothing for. */
 static const char* face_texframe(const char* fa, int owner, int anim)
 {
     const unsigned fl = *(const unsigned*)(fa + F_FLAGS);
+    if (fl & FF_FLAT) return NULL;   /* filled flat: face_colour */
     if (fl & FF_ANIM) {
         unsigned ap = *(const unsigned*)(fa + 0x18);
         if (ptr_ok((void*)(size_t)ap) && !IsBadReadPtr((void*)(size_t)ap, 0x2C)) {

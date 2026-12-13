@@ -73,6 +73,7 @@
 #include "tagpu_native.h"
 #include "tagpu_posemath.h"
 #include "tagpu_render3do.h"
+#include "tagpu_nanostage.h" /* tagpu_nanostage_on_base: a Digger's threshold */
 #include "tagpu_scaffold.h"
 #include "tagpu_fx.h"
 #include "tagpu_fxmodel.h"   /* the effects models' runs, handed to the unit window */
@@ -156,9 +157,15 @@ static int depth_base(const TAGPU_PK_UNIT* u)
 {
     return (u->type_row != 0xFFFFu && (u->def_mask & UD_DIGGER)) ? 0x7D : 0x32;
 }
+/* the cargo's altitude over its parent's in whole units, the high word of the
+   16.16 difference */
+static int cargo_dalt(const TAGPU_PK_UNIT* parent, const TAGPU_PK_UNIT* c)
+{
+    return (int)(short)(((unsigned)c->pos[1] - (unsigned)parent->pos[1]) >> 16);
+}
 static float cargo_md_bias(const TAGPU_PK_UNIT* parent, const TAGPU_PK_UNIT* c)
 {
-    int dAlt = (int)(short)(((unsigned)c->pos[1] - (unsigned)parent->pos[1]) >> 16);
+    int dAlt = cargo_dalt(parent, c);
     return (float)(2 * (depth_base(c) - depth_base(parent) + dAlt)) / 256.0f;
 }
 static void pose_dump(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* u,
@@ -389,7 +396,8 @@ static const char* VS =
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - enc/uDepthScale, 0.0, 1.0), 1.0);\n"
     "  vUV = aUV; vFC = aFC; vShade = aShade; vShQ = vec4(aShade); vWorld = aWorld; vEnc = aPos.z;\n"
-    "  vVY = aVY; vNrm = aNrm;\n"
+    /* the engine's integer height, as tagpu_posedraw.c's VS gives it */
+    "  vVY = floor(aVY); vNrm = aNrm;\n"
     /* Classic++ shadows: the vertex's SHADOW-SPACE point, derived here rather
        than carried (renderers.md 2.11): real z = projected z + (altitude +
        height)/2, the height the ground plus the throw plus the model height
@@ -422,8 +430,8 @@ static const char* FS =
     /* the base atlas: the unit atlas expanded through the engine's table,
        alpha 0 at the frame's key (tagpu_vk_unit.c) */
     "uniform sampler2D uBase;\n"
-    /* the face-shade multiplier by SHD row, 32 x 1 floats
-       (tagpu_render3do.c `s_shadeK`) */
+    /* the face-shade multiplier by SHD row in row 0, the shade table under
+       it (tagpu_render3do.h `tagpu_r3d_shade_k`) */
     "uniform sampler2D uShadeK;\n"
     /* game w, h and target w, h: the grid the line test runs on, read only
        when `vLineOn` is 1 (tagpu_posedraw.c WVS) */
@@ -518,8 +526,26 @@ static const char* FS =
     "  if (vUV.x >= 0.0) {\n"
     "    vec4 b = texture(uBase, uv);\n"
     "    if (uRestored == 1) t = textureGrad(uAtlasRGB, uv, uvX, uvY);\n"
-    "    if (b.a < 0.5) discard;\n"
+    "    if (b.a < 0.5 && uPass != " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") discard;\n"
     "    base = b.rgb;\n"
+    "  } else if (!wire && vFC.y < -0.5 && vFC.y > -2.5) {\n"
+    /* A FLAT FACE ON THE KEY IS A HOLE, as a key texel is. The composite's
+       allocators clear it to 1 and mark 1 its key (0x437B50 at
+       0x437BB4..0x437BC7, 0x437BE0 at 0x437C5B..0x437C70); a flat face's span
+       writes its index with no colour test (0x4C06E0, 0x4C0B10), and the blit
+       and the build recolour 0x458D30 skip the key. The index is the face's
+       own where the plain rasteriser draws it (vFC.y -2: an unlit unit, a
+       finished unit's live dont-cache piece in the keyed scratch), else the
+       shade table's at its row: the stock PALETTE.SHD maps colour 1 to 1 on
+       rows 13..17 alone, so an Escalation `cover` piece in colour 1 is unseen
+       on a finished structure and shows in a nanoframe's shaded bake. The
+       image's row 1 + c is that table (tagpu_render3do.h). A live piece
+       painted straight onto the frame (vFC.y -3, path A) meets no key and is
+       not tested. */
+    "    int fc = int(vFC.x * 255.0 + 0.5);\n"
+    "    float ei = vFC.y < -1.5 ? float(fc)\n"
+    "             : texelFetch(uShadeK, ivec2(min(int(floor(shd * 31.0 + 0.001)), 31), 1 + fc), 0).r;\n"
+    "    if (ei == 1.0 && uPass != " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") discard;\n"
     "  }\n"
     /* A NANOFRAME'S WHOLE MODEL, for the stencil alone (colour writes are
        off in every pipeline that draws this kind, tagpu_vk_unit.c
@@ -528,9 +554,9 @@ static const char* FS =
        recolour and no erase -- and none of its key texels, which the
        discard above has just taken out, as 0x4B9D70 skips them. */
     "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_MASK) ") { frag = vec4(0.0); return; }\n"
-    /* A LINE (the nanoframe wire): the band WVS drew keeps only the line-grid
-       pixels the polygon edge walk lights between its two ends, one a row
-       (tagpu_glsl.h `TAGPU_GLSL_ROWS_FN`) */
+    /* A LINE (the nanoframe wire): the band WVS drew keeps only the game
+       pixels the polygon edge walk lights between its two ends, one a row,
+       each its whole ss x ss block (tagpu_glsl.h `TAGPU_GLSL_ROWS_FN`) */
     "  if (vLineOn == 1 &&\n"
     "      !taRowKeeps(gl_FragCoord.xy, vLine, uGrid))\n"
     "    discard;\n"
@@ -544,14 +570,23 @@ static const char* FS =
        height + bias) is at or below the water line; shadows are always
        erased there, except a digger's: its inline branch (0x4594D8) clips
        the shadow at 0x7D alone, so `digT` set says the waterline is not
-       tested. Our per-fragment height is the interpolated model y. */
-    "  if (vVY <= digT) discard;\n"
-    "  if (hard) { if (digT < -1.0e8 && vVY <= waterT) discard;\n"
+       tested. Our per-fragment height is the engine's integer one,
+       floor(lerp(floor(y))) (tagpu_posedraw.c's VS says why). */
+    "  if (floor(vVY) <= digT) discard;\n"
+    "  if (hard) { if (digT < -1.0e8 && floor(vVY) <= waterT) discard;\n"
     "              frag = vec4(0.0, 0.0, 0.0, 0.5); return; }\n"
+    /* ABOVE: only the fragments the recolour below erases as ABOVE the band
+       (uNanoC.x, stages A to C), keyed texels included, for the stencil
+       (tagpu_vk_unit.c `build_nano_pipelines`, bit 0x08) */
+    "  if (uPass == " TAGPU_GLSL_STR(TAGPU_GLSL_PASS_ABOVE) ") {\n"
+    "    if (uNanoOn == 1 && floor(vVY) + 50.0 >= uNanoT && uNanoC.x < -1.5) { frag = vec4(0.0); return; }\n"
+    "    discard;\n"
+    "  }\n"
     /* build-state (nanoframe) recolour, engine 0x458D30 semantics
        (build-state.md): classify the fragment by its composite DEPTH byte —
        the model height plus 0x32 — against the threshold that sweeps with the
-       build, then erase it, keep the texture, or paint one of the two animated
+       build (a Digger's plane is on 0x7D, so its threshold arrives moved onto
+       0x32: tagpu_nanostage.h `tagpu_nanostage_on_base`), then erase it, keep the texture, or paint one of the two animated
        blues. An ERASED fragment is DISCARDED: it writes no depth, because
        ours is the world target's one shared depth buffer, and an erased
        fragment that wrote one would be an invisible occluder for everything
@@ -559,15 +594,16 @@ static const char* FS =
        nearly the whole model; the cargo on a factory's pad sorts against
        its far wall by md alone, and the nanolathe spray and later-indexed
        units would be culled the same way. What the engine still owes the
-       erased model -- its pixels punched out of the slant shadow, and its
+       erased model -- its pixels punched out of the slant shadow, its
        heights hiding the wire's back edges, since 0x458D30 never writes the
-       depth plane -- is given back through the stencil, per unit, by the
-       MASK draw above (tagpu_vk_unit.c `record_stage`). */
+       depth plane, and the surfaces it covers, since the bake kept only the
+       nearest -- is given back through the stencil, per unit, by the MASK
+       and ABOVE draws (tagpu_vk_unit.c `build_nano_pipelines`). */
     /* a flat face's colour is an index, and so is a nanoframe band's */
     "  float idx = vFC.x;\n"
     "  bool band = false;\n"
     "  if (uNanoOn == 1 && !wire) {\n"
-    "    float nd = vVY + 50.0;\n"
+    "    float nd = floor(vVY) + 50.0;\n"
     "    float nc = (nd < uNanoT - 4.0) ? uNanoC.z\n"
     "             : (nd < uNanoT)       ? uNanoC.y : uNanoC.x;\n"
     "    if (nc < -1.5) discard;\n"
@@ -595,7 +631,7 @@ static const char* FS =
     "  rgb *= taLambert(uLambert == 1 ? vNrm : vec3(0.0, 1.0, 0.0), vShW, taSx, taSy);\n"
     TAGPU_GLSL_FOG_GREY_RGB("rgb")
     /* engine water table (prog+0xD0): r/2, g/2, b/2+0x32 */
-    "  if (vVY <= waterT) {\n"
+    "  if (floor(vVY) <= waterT) {\n"
     "    if (uWaterMode == 1 && !wire) discard;\n"
     "    rgb = rgb * 0.5 + vec3(0.0, 0.0, 50.0/255.0);\n"
     "  }\n"
@@ -842,7 +878,7 @@ static void pose_rest_block_init(void)
     for (i = 0; i < TAGPU_PBMAXPIECE; i++) {
         float* m = s_poseRestPose + (size_t)i * 12;
         m[0] = m[5] = m[10] = 1.0f;
-        s_poseRestShaded[i] = 1;
+        s_poseRestShaded[i] = TAGPU_PD_SHADE_ROWS;
         s_poseRestVis[i] = 3;
     }
     filled = 1;
@@ -869,7 +905,11 @@ static int shown_selected(const TAGPU_PK_UNIT* pu)
    only on a non-zero flag (`0x4CB780`); the select box passes 0 (`push $0`
    @`0x46A55A`), so the walk never leaves the root.
 
-   CACHED PER ROOT NODE, AND DROPPED ON THE LEVEL EDGE (`cache_gen_check`), so
+   CACHED PER MODEL ID, ONE SLOT FOR EVERY UNIT TYPE THE LEVEL HAS: the table
+   is sized to the packet's `udef_count`, the same count that bounds every
+   model id (model_root), so it cannot fill and no type goes without a rect.
+   A slot also keeps the root node it was taken from and is refilled when
+   the id names another one. DROPPED ON THE LEVEL EDGE (`cache_gen_check`), so
    a template address reused by the next level cannot hand back the old
    model's bounds. WHY THE READ IS SAFE is model_root's argument, not a probe:
    the node came out of a bounded index into the live template table, and the
@@ -878,27 +918,35 @@ static int shown_selected(const TAGPU_PK_UNIT* pu)
    thread-safe-destruction.md §6a). A live template is internally consistent,
    so its vertex array holds `nvert` vertices; the count is still bounded as
    DATA before it sizes a loop. */
-typedef struct { const char* node; float mn[3], mx[3]; } SELAABB;
-static SELAABB s_sbox[256];
-static int     s_nsbox;
-static unsigned s_sboxFull;           /* types refused because the cache is full */
+typedef struct { const char* node; float mn[3], mx[3]; } SELAABB;   /* node NULL: empty */
+static SELAABB* s_sbox;               /* indexed by model id, s_sboxCap slots */
+static unsigned s_sboxCap;
+static int      s_nsbox;              /* slots filled this level */
+static unsigned s_sboxFull;           /* rects refused because the table would not grow */
 
-static const SELAABB* selbox_aabb(const char* nd)
+/* `mid` is below `n`, the packet's udef_count: model_root returned `nd` for it
+   only behind that bound. */
+static const SELAABB* selbox_aabb(const char* nd, unsigned mid, unsigned n)
 {
-    int i, nvert;
+    int nvert;
     const int* vb;
     SELAABB* a;
-    for (i = 0; i < s_nsbox; i++)
-        if (s_sbox[i].node == nd) return &s_sbox[i];
-    if (!ptr_ok(nd)) return NULL;
-    if (s_nsbox >= 256) { s_sboxFull++; return NULL; }
+    if (mid >= s_sboxCap) {
+        /* a grow keeps the old slots, but the stress lever's fresh block keeps nothing */
+        const unsigned kept = tagpu_grow_stress() ? 0 : s_sboxCap;
+        if (!grow_room((void**)&s_sbox, &s_sboxCap, n, sizeof *s_sbox)) { s_sboxFull++; return NULL; }
+        memset(s_sbox + kept, 0, (size_t)(s_sboxCap - kept) * sizeof *s_sbox);
+        if (!kept) s_nsbox = 0;
+    }
+    if (!ptr_ok(nd)) return NULL;          /* also what keeps an empty slot from matching */
+    a = &s_sbox[mid];
+    if (a->node == nd) return a;
     nvert = *(const int*)(nd + N_VCOUNT);
     vb = *(const int* const*)(nd + N_VERTS);
     /* past any stock model by an order of magnitude: not a template */
     if (nvert > 4096) return NULL;
     if (nvert > 2 && !ptr_ok(vb)) return NULL;
-    a = &s_sbox[s_nsbox];
-    a->node = nd;
+    if (!a->node) s_nsbox++;
     a->mn[0] = a->mn[1] = a->mn[2] = 0.0f;      /* the engine's {0,0,0} seed */
     a->mx[0] = a->mx[1] = a->mx[2] = 0.0f;
     if (nvert > 2) {                             /* 0x4CB6D9's threshold */
@@ -911,7 +959,7 @@ static const SELAABB* selbox_aabb(const char* nd)
                 if (v > a->mx[r]) a->mx[r] = v;
             }
     }
-    s_nsbox++;
+    a->node = nd;
     return a;
 }
 
@@ -931,7 +979,7 @@ static int selbox_emit(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* pu,
     int k;
     if (!pu->model_id) return 0;
     root = model_root(pk, pu->model_id);
-    a = root ? selbox_aabb(root) : NULL;
+    a = root ? selbox_aabb(root, pu->model_id, pk->udef_count) : NULL;
     if (!a) return 0;
     /* ALL THREE ANGLES, in 0x4B6CC0's order and sense: Rz(+0x64) on (x,y),
        Rx(+0x68) on (y,z), Ry(+0x66) on (x,z), each `a' = a*cos - b*sin`. The
@@ -1041,7 +1089,7 @@ static int selbox_emit(const TAGPU_PACKET* pk, const TAGPU_PK_UNIT* pu,
    stale entries. Checked once per frame rather than per lookup: every one of
    these caches is consulted only from tagpu_native_frame's own call tree.
 
-   Such a cache holds no device objects, so dropping it is resetting one count and
+   Such a cache holds no device objects, so dropping it clears host memory only and
    the entries rebuild on the next frame that asks. */
 static unsigned s_cacheGen;              /* the level the template-keyed caches describe */
 static unsigned s_lastLevelGen;          /* the last packet's, carried over a frame with none */
@@ -1049,10 +1097,11 @@ static unsigned s_lastLevelGen;          /* the last packet's, carried over a fr
 static void cache_gen_check(unsigned g)
 {
     /* WHAT THIS DROPS: `s_sbox`, the selection rect's root-piece bounds,
-       keyed by template node. */
+       indexed by model id. */
     if (g == s_cacheGen) return;
     s_cacheGen = g;
-    s_nsbox = 0;          /* the selection rect's root-piece bounds */
+    if (s_sbox) memset(s_sbox, 0, (size_t)s_sboxCap * sizeof *s_sbox);
+    s_nsbox = 0;
 }
 
 /* Everything one unit's pose needs, accumulated down the piece tree. Shared
@@ -1232,6 +1281,9 @@ static int posed_pose(const TAGPU_PK_UNIT* pu, const TAGPU_PK_PIECE* pc,
     const unsigned short* bturn;
     unsigned short bt[3];
     int nparts, i, pass, left, anyShadeFlag = 0;
+    const int finished = !pu || !(pu->nano != 0.0f && pu->nano == pu->nano);
+    const unsigned char live = (unsigned char)(!pu || (pu->flags & TAGPU_PK_U_DEPTHPLANE)
+                                               ? TAGPU_PD_SHADE_LIVE : TAGPU_PD_SHADE_PAINT);
     /* smooth-motion.md option A: NULL unless tagpu_lerp.on is armed AND this
        unit has two adjacent sim ticks of history. NULL is the blend weight of
        1.0 that invariant 2 requires the degradation to be, and it is spelled
@@ -1320,7 +1372,15 @@ static int posed_pose(const TAGPU_PK_UNIT* pu, const TAGPU_PK_PIECE* pc,
         unsigned char fl = pc[i].flags;
         if (fl & 1) memcpy(out + (size_t)i * 12, acc[i], 12 * sizeof(float));
         else        memset(out + (size_t)i * 12, 0, 12 * sizeof(float));
-        shaded[i] = (unsigned char)(anyShadeFlag ? ((fl & 4) != 0) : 1);
+        /* a finished unit's dont-cache pieces are drawn live and unlit
+           (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE). `finished` is the builder's
+           `fcomp [unit+0x104], 0.0; test ah,0x40` (0x459971..0x459985), whose C3
+           a NaN sets as well; a wreck has no unit record and is drawn through a
+           scratch unit that is finished and has a depth plane
+           (engine/render.md, the husk's scratch fields). */
+        shaded[i] = (unsigned char)(((fl & 3) == 1 && finished) ? live
+                                    : !anyShadeFlag || (fl & 4) ? TAGPU_PD_SHADE_ROWS
+                                                                : TAGPU_PD_SHADE_DEFAULT);
         /* the visibility word the slant and the wire ranges read.
            The SLANT casts from a piece only when bit0 AND bit1 are set —
            visible, and `cached`, which a COB's dont-cache clears
@@ -1666,7 +1726,7 @@ static int ghost_one(const TAGPU_PACKET* pk, unsigned mid,
                 o[k*4+3] = rot[k*4+0]*rel[0] + rot[k*4+1]*rel[1] +
                            rot[k*4+2]*rel[2] + r0[k];
             }
-            s_shaded[i] = 1;
+            s_shaded[i] = TAGPU_PD_SHADE_ROWS;
             s_pvis[i] = 1;
             if (gm && (gm->bits[i >> 5] >> (i & 31) & 1)) {
                 memset(o, 0, 12 * sizeof *o);
@@ -2468,6 +2528,8 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                    with no shade. A digger structure is still a structure here --
                    the digger test decides the shadow branch, not this one. */
                 n2->lit = (st & ST_STRUCT) != 0 && (pk->gfx_opt & 0x20u) != 0;
+                if (n2->nanoOn)
+                    n2->nanoT = tagpu_nanostage_on_base(n2->nanoT, (mask & UD_DIGGER) != 0);
                 if (n2->slant) {
                     /* Nothing about the engine's own slant enters here: no
                        composite shows it. This field feeds
@@ -2503,14 +2565,17 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
            plane -- the engine splits on frame+0x14 at 0x45927E; stationary
            path-A buildings are never clipped). Threshold is in vertex-height
            units: depth = vy + 0x32 <= (sea - alt) + 0x32  <=>  vy <= sea - alt.
+           The altitude is the position's high word, whole units
+           (0x459257 `movsx edx,[esp+0x42]`, subtracted at 0x45959F), as the
+           height it is compared with is (tagpu_posedraw.c's VS).
            Enemy without the sonar bit: erased; own / sonar-seen: tinted.
            Digger: everything below the unit origin is erased. */
         {
             if (pu->flags & TAGPU_PK_U_DEPTHPLANE) {
-                float sub = (float)pk->sea_level - fz;
-                if (sub > 0.0f) {
+                int sub = pk->sea_level - (int)(short)((unsigned)pu->pos[1] >> 16);
+                if (sub > 0) {
                     int local = pk->local_player;
-                    n2->waterT = sub;
+                    n2->waterT = (float)sub;
                     n2->waterMode = (owner != local && !(st & ST_SONAR)) ? 1 : 2;
                 }
                 if (mask & UD_DIGGER) n2->digT = 0.0f;
@@ -2603,8 +2668,8 @@ void tagpu_native_frame(const TAGPU_FRAME* f)
                            0x7D at 0x45976E for a digger parent); so the
                            thresholds move into the cargo's own frame by the
                            altitudes' difference and the bases' difference. */
-                        const float dy = units[a].wy - units[b].wy +
-                                         (float)(depth_base(parent) - depth_base(c));
+                        const float dy = (float)(depth_base(parent) - depth_base(c) -
+                                                 cargo_dalt(parent, c));
                         units[b].shadow = 0;
                         units[b].digSil = 0;
                         units[b].waterMode = units[a].waterMode;

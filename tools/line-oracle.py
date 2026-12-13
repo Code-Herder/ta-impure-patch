@@ -21,13 +21,14 @@ pixel is lit in one and not the other. At w = 1 the model is DrawLine's own
 line on the game-pixel grid.
 
 THE NANOFRAME WIRE (`posedraw`) IS NOT DRAWLINE. 0x4C0820 outlines a face with
-one pixel a row per edge, where the engine's 16.16 walk crosses the row, its top row drawn
-and its bottom row not, none for a horizontal edge (research/notes/
-build-state.md §3), and the pass draws that rule (tagpu_glsl.h `taOnRows`), so
-for that pass `rows` is the model: a transcription of `taOnRows`, thickened as
-it thickens. The list holds the edges of the faces wound toward the screen
-(`wire_ref`); which of their pixels the unit's own model hides is not
-modelled, so the capture must be of the wire alone.
+one pixel a row per edge, where the engine's 16.16 walk crosses the row, its
+top row drawn and its bottom row not, none for a horizontal edge
+(research/notes/build-state.md §3), and the pass draws that rule on the game
+grid, each game pixel a whole w x w block (tagpu_glsl.h `taRowKeeps`), so for
+that pass `rows` is the model: a transcription of it. The list holds the edges
+of the faces wound toward the screen (`wire_ref`); which of their pixels the
+unit's own model hides is not modelled, so the capture must be of the wire
+alone.
 
 THE CAPTURE MUST HOLD ONLY LINES. Anything else the pass draws (a marker's
 bar, an effect's sprite, a unit's body) is lit pixels the model does not have,
@@ -98,19 +99,21 @@ def read_lines(path):
 
 
 def rows(ax, ay, bx, by, w):
-    """The pixels tagpu_glsl.h's `taOnRows` keeps for one edge on the line grid."""
+    """The line-grid pixels tagpu_glsl.h's `taRowKeeps` keeps for one edge between line-grid ends:
+    `taOnRows` on the game grid (the ends floored to their game pixel), each game pixel its w x w block."""
+    ax, ay, bx, by = ax // w, ay // w, bx // w, by // w
     if ay > by:
         ax, ay, bx, by = bx, by, ax, ay
-    dy, dx, lo = by - ay, bx - ax, w // 2
+    dy, dx = by - ay, bx - ax
     if dy == 0:
         return
-    for gy in range(ay - lo, by - lo):
-        j = max(gy - ay, 0)
-        sa = (abs(dx) << 16) // dy
-        st = sa if dx >= 0 else -sa
+    sa = (abs(dx) << 16) // dy
+    st = sa if dx >= 0 else -sa
+    for j in range(dy):
         x0 = ax + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16)
-        for k in range(w):
-            yield x0 - lo + k, gy
+        for kx in range(w):
+            for ky in range(w):
+                yield x0 * w + kx, (ay + j) * w + ky
 
 
 def model(lines, lw, lh, w, rect, eng, edge_rows=False):

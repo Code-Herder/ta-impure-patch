@@ -869,9 +869,12 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
            is never baked flat for want of a texel that arrives next frame */
         if (got < 0) c->defer = 1;
         if (!hasTex) {
-            /* a live face whose anim state names no frame: 0x4B7EE0 returns 0
-               and the rasteriser paints nothing, so it takes no flat colour */
-            int fc = anim == TAGPU_R3D_ANIM_NONE ? -1 : tagpu_r3d_face_colour(fa);
+            /* a live textured face whose anim state names no frame: 0x4B7EE0
+               returns 0 and the rasteriser paints nothing, so it takes no flat
+               colour. A flat face fills whatever its anim state says: the
+               bake tests the flat bit first (tagpu_render3do.c `face_colour`). */
+            const int flat = (*(const unsigned*)(fa + F_FLAGS) & FF_FLAT) != 0;
+            int fc = (anim == TAGPU_R3D_ANIM_NONE && !flat) ? -1 : tagpu_r3d_face_colour(fa);
             /* neither a texture the atlas has nor a flat colour: the engine's
                rasteriser paints nothing for this face and neither do we. It is
                baked and collapsed, so the two buffers stay the same length
@@ -900,7 +903,10 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
         } else {
             o[0] = -1.0f; o[1] = -1.0f;          /* the flat path              */
             o[2] = (range == TAGPU_PB_BODY) ? colv : 0.0f;
-            o[3] = -1.0f;
+            /* -1 marks a body face's colour as the composite's, which the
+               fragment stage tests against the key; the other ranges cast
+               from geometry, whatever the composite holds */
+            o[3] = (range == TAGPU_PB_BODY) ? -1.0f : 0.0f;
         }
         o[4] = skip ? 1.0f : 0.0f;
         if (quad) {

@@ -170,6 +170,8 @@ static const Key s_key[TS_NKEYS] = {
     { "drawkey",     NULL,       0,             0xDC },
     { "smartselect", O_ONOFF,    N(O_ONOFF),    1 },
     { "buildtime",   O_ONOFF,    N(O_ONOFF),    1 },
+    { "shading",     O_ONOFF,    N(O_ONOFF),    1 },
+    { "antialias",   O_ONOFF,    N(O_ONOFF),    1 },
 };
 
 static volatile LONG s_val[TS_NKEYS];
@@ -1051,8 +1053,8 @@ static void migrate(void)
 void tagpu_settings_attach(void)
 {
     int i, first;
-    /* the attach line names every key: about 410 characters at the defaults, and 160 more for the
-       tagpu_defaults.off preamble */
+    /* the attach line names every key: about 500 characters with a 4K resolution and a monitor
+       name, and 175 more for the tagpu_defaults.off preamble */
     char b[768];
     int at;
 

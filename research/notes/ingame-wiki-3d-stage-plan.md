@@ -983,8 +983,8 @@ the game's options give them; a type the running game does not have stays a box.
 - The mockup draws as the game does (`gfx.py`, `gfx.js`, `tascene-render.js` `engineShade`): the
   file's mesh turned by the record's yaw after the loader's half turn; a structure and every ghost
   on the engine's lit rows from its vertex normals, any other unit on the neutral row; a textured
-  quad mapped and shaded over its own frame; the nanoframe's wire on the line grid thickened to
-  `ss`.
+  quad mapped and shaded over its own frame; the nanoframe's wire walked on the game grid, each pixel
+  an `ss` × `ss` block.
 - 3D features through the unit path were built afterwards, by the reclaim entry's L4
   ([its plan](ingame-wiki-reclaim-plan.html)): a record per standing feature, between the units and
   the ghosts.

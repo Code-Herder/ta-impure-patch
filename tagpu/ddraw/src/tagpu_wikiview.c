@@ -121,7 +121,7 @@ static int fit(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const float* g, cons
     float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, q[3], ext = 0;
     const int v0 = bg->first[TAGPU_PB_BODY], n = bg->count[TAGPU_PB_BODY];
     int v, k, any = 0;
-    tagpu_wikiworld_pose_compose(u, bg, NULL, 0, I, s_pose, s_shaded, s_pvis);
+    tagpu_wikiworld_pose_compose(u, bg, NULL, 0, 1, I, s_pose, s_shaded, s_pvis);
     for (v = v0; v < v0 + n; v++) {
         const float* gv = g + (size_t)v * TAGPU_PB_GEOMST;
         const int p = (int)(gv[6] + 0.5f);
@@ -212,7 +212,7 @@ void tagpu_wikiview_frame(const TAGPU_FRAME* f)
        the rest pose */
     npose = w->tv_npose;
     if (!npose || npose != u->pieces || u->nwalk != np || npose > WIKISTAGE_PIECES) npose = 0;
-    tagpu_wikiworld_pose_compose(u, bg, npose ? w->tv_pose : NULL, npose, I, s_pose, s_shaded, s_pvis);
+    tagpu_wikiworld_pose_compose(u, bg, npose ? w->tv_pose : NULL, npose, 1, I, s_pose, s_shaded, s_pvis);
 
     /* THE STREAM: the body's triangles of the pieces the pose shows, less what the bake collapses */
     {
