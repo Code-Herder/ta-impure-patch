@@ -80,12 +80,13 @@ first. None is accepted yet.
 
 Stock and Escalation, 2026-12-12, shading and antialiasing off, `--jobs 8 --parts 3` on the
 reference setup (stock alone in 224 s); Escalation's `idle` and `hurt` again on 2026-12-13, after
-new units' COB statics start at zero; failing subjects of those photographed:
+new units' COB statics start at zero, and both mods' `hurt` and `wreck` after explosion flashes
+went through the engine's light table; failing subjects of those photographed:
 
 | | `idle` | `build` | `hurt` | `wreck` |
 |---|---|---|---|---|
 | stock | 0 of 707 | 17 of 357 | 0 of 266 | 0 of 361 |
-| Escalation | 0 of 1553 | 37 of 591 | 4 of 536 | 2 of 732 |
+| Escalation | 0 of 1553 | 37 of 591 | 0 of 536 | 2 of 732 |
 
 The differences seen:
 
@@ -93,8 +94,13 @@ The differences seen:
   draws them all. Every `build` failure is at 25 %; 50 and 75 % pass.
 - **Two Escalation heaps** (`corspy_heap`, `armflea_heap`): colour 8.3 %, ten single texture pixels
   of a heap about 120 across; stock's same heaps score 7.4 % and pass.
-- **A glow round four Escalation units at half health** (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 %
-  of outline), dithered on GDI and smooth on Impure. Cause not looked for.
+- **A glow round four Escalation units in `hurt`** (ARMCOM, CORCOM, XOMNI, XHACK; 14 to 29 % of
+  outline), dithered on GDI and smooth on Impure, until explosion flashes went through the
+  engine's light table ([effects](../effects.html) §7.5). It is the flash of an explosion at the
+  unit's creation — the commanders' Create script explodes `flip` three times, XOMNI and XHACK
+  self-destruct at once — which `hurt` photographs eight ticks in and `idle` after it has gone.
+  Now 0.00 % outline on all four. Where the flash covers a selected unit, GDI draws the selection
+  box over it and Impure under it (colour 1.5 % on ARMCOM, a pass).
 - **ARMFSCAR's and ARMNUKEBOMBER's wings** opened in one renderer's picture and not the other's
   until new units' COB statics were zeroed ([cob](../modules/cob-compat.html)): their first
   SmokeUnit pass branched on a dead unit's leftover statics. Both now rest folded in both.
