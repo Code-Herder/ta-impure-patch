@@ -1,0 +1,4 @@
+landing-review: model=claude-opus-5-5 effort=high range=main..010ca7da4 findings=6 acted=4 rejected=0 date=2026-12-13
+Two independent read-only reviewers (general; patch, sim and saves). No correctness defect: 0x485DAC is 0x4B0720's only call and no data reference names it; +0x10 is 0 on entry in both layouts; cob_load copies statics last; thiscall wrapper balanced and callee-saved regs kept; memset length equals the realloc's.
+Acted (2dbec1412): cob-compat sentence moved out of the block paragraph (zeroed in both layouts and with the oracle), story dropped; hook-map fields-we-write names the zeroing and its threads; the 0x485DAC row in address order; cob.md 0x485D40's three callers.
+Context, no change: LIM_MAXSITE 512 with ~504 sites installed is little headroom; Impure peers have no DLL build check, so a mixed-version game could diverge (it already could on garbage statics).
