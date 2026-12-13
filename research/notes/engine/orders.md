@@ -8,8 +8,10 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 
 ### The resurrect order `Order_Resurrect 0x404DB0`, and its exits after the unit is made
 
-`0x404DB0` is `stdcall(builder, order, flags)`, `ret 0xC`, the handler of order descriptor 18
-(record `0x4FC8AA`: "Resurrecting", the handler at `+4`, the name "Resurrect" at `+0x15`)
+`0x404DB0` is `stdcall(builder, order, flags)`, `ret 0xC`, the handler of the Resurrect order
+(static record `0x4FC8AA`, the 18th of the block at `0x4FC6E8`: "Resurrecting", the handler at
+`+4`, the name "Resurrect" at `+0x15`; a node's type byte is the record's rank in the name-sorted
+vector `*(0x512344)`, not that position)
 [DISASSEMBLED; MEASURED live: the counters below fire inside it on RESURRECT orders]. Its state is
 the order's byte `+0x5`, dispatched through the table `0x4052D8` (states 0–6). The full walk, and
 why TADR's post-create fix was not ported, are in
@@ -20,8 +22,11 @@ why TADR's post-create fix was not ported, are in
   return 8, and a FeatureDef without `+0xFE` bit 7 → return 8.
 - **The countdown** (state 3, `0x404F92..0x404FEE`): `order+0x3A = BuildTime × 0.3 /
   ⌊WorkerTime / 30⌋`, the resurrected type's UnitDef `+0x1EA` against the builder's `+0x1FE`, the
-  0.3 being the double at `0x4FC948`, made an integer by `0x4E43A0` [INFERRED: `_ftol`]. State 4
-  (`0x405005`) counts it down, one per call.
+  0.3 being the double at `0x4FC948`, made an integer by `0x4E43A0` [INFERRED: `_ftol`]. State 3
+  returns 1 with no wait set, so state 4 runs in the same tick. State 4 (`0x405005`) counts it
+  down, one per call and a call a tick (`0x439E80(1)` at `0x4050BD`): it tests the value before
+  it takes 1 off (`test eax,eax` at `0x405008`, `je 0x405234` at `0x405010`), so with the node's
+  wake tick W and the count N stored, the unit is made at W + N (*The reclaim family's counts*).
 - **The second lookup, after `CreateUnit`** (state 5): `0x4815F0(order+0x22)` → the anchor cell,
   and `GetGridPosFeature 0x421E60` → its def. **`0x4815F0` follows the `0xFFFE` hop itself**
   (`0x481640..0x481679`, bounded), so an order on any cell of a multi-cell wreck reads the
@@ -372,14 +377,17 @@ representative reclaimer's player bounded to one of the ten player records first
 the table `0x404D8C` (states 0..5). State 1 sets the countdown `order+0x36 = 15 + (energy +
 metal) / 2` (`0x404BBA..0x404BDC`: `fld [def+0xEC]`, `fadd [def+0xF0]`, `fmul` by −0.5 at
 `0x4FC940`, `fsubr` 15.0 at `0x4FC944`, `0x4E43A0` [INFERRED: `_ftol`], the store at `0x404BDC`);
-state 4 takes 2 off it per working call (`0x404C7C..0x404C84`, after `0x439E80(2)` at `0x404C77`)
-and tests it at `0x404C89`: above 0 it carries on, at 0 or below it returns 1 without paying
-(`0x404C8B`). The controller takes 1 as "next state" (the jump table `0x43BAA4`, entry 1 →
+states 3 and 4 share the code that takes 2 off it per call (`0x404C7C..0x404C84`, after
+`0x439E80(2)` at `0x404C77`): state 3 (`0x404C69`) starts the unit's script entry through
+`0x47F780(unit, 0xB, 0)` and falls into state 4's `0x404C73`. The count is tested at `0x404C89`:
+above 0 the call returns 2 and the node keeps its state, so **the count runs in state 3**; at 0 or
+below it returns 1 without paying (`0x404C8B`), and state 4 is one more call of the same code. The controller takes 1 as "next state" (the jump table `0x43BAA4`, entry 1 →
 `0x43B897`, `inc byte [order+5]`) and loops, and the order's timer bit set by `0x439E80(2)`
 (`order+6 |= 1`, `order+0xA = now + 2`) skips it there (`0x43B817..0x43B81D`) until the two ticks
 are up; state 5 then pays out (the table's entry 5, `0x404D60`: the reclaim completion `0x4237D0(unit, ebp)`, *map.md*, at `0x404D66`, then `mov eax,5`, result 5; DISASSEMBLED 2026-11-11) -- after the entry's lookup,
 so a feature gone in between fails as above. The calls are two ticks apart and a countdown C0
-takes `ceil(C0 / 2)` working calls, its payout `2 · ceil(C0 / 2)` ticks after the first
+takes `ceil(C0 / 2)` calls in state 3, one in state 4 and the payout in state 5, `2 · ceil(C0 / 2)
++ 2` ticks after the first call of state 3
 [DISASSEMBLED 2026-10-29; the timer skip assumes no `unit+0xBA` event is pending]. **The countdown
 lives on the node**, so an order that replaces the reclaim (`0x43ADC0` with no Shift) starts it
 over, and the node's destructor starts StopBuilding (`0x43A251`), whose fold of the arms the next
@@ -396,6 +404,29 @@ FootprintZ] (`0x404CEB..0x404D0D`); the bottom the ground height `0x485070` answ
 both emissions are called with the same box and the nano piece's point (`0x404D37` stores the last
 corner). The wiki's stage, whose ground is 0, sprays from the same box (`tasim_fx.c`
 `spray_feature`).
+
+**The reclaim family's counts.** What each handler's node holds while it works, and the tick its
+work ends, with W the node's wake tick `+0xA` (a GameTime; `0x439E80(n)` sets `node+6 |= 1` and
+`+0xA = now + n`, `0x439E80..0x439E9D`) [DISASSEMBLED 2026-12-11]:
+
+| the order | its handler's working state | the count | done at |
+|---|---|---|---|
+| Reclaim | 3 of `0x404AD0` | `+0x36`, i32, 2 off every 2 ticks | W + 2 · ceil(C / 2) + 2; in state 4, W + 2; in state 5, W |
+| VTOL_Reclaim | 3 of `0x414770` (`0x414955`; table `0x414A6C`, states 0..4) | `+0x36`, set in state 2 to `_ftol(30 + (energy + metal) / 2)` (`0x414919..0x414936`, 30.0 at `0x4FCC50`, −0.5 at `0x4FCC54`), 2 off every 2 ticks (`0x41495E..0x41496B`) | W + 2 · ceil(C / 2), state 4's payout `0x4237D0` at `0x414A4A`; in state 4, W |
+| Resurrect | 4 of `0x404DB0` | `+0x3A`, 1 off a tick; `+0x36` holds the unit type | W + N |
+| ReclaimUnit | 5 of `0x404730` | `+0x36` the step, `+0x3A` the hit counter | a hit at W + 16 − counter and every 16 ticks after |
+| VTOL_ReclaimUnit | 2 of `0x414A80` | the same two (`cmp [order+0x3A],0xF; jl` at `0x414B7A`, the hit at `0x414B8D`, `+0x3A += 2` at `0x414C51..0x414C57`) | the same |
+
+The hit counter grows by 2 a call from 0, a call every 2 ticks, and the hit is sent when it is 15
+or more (`0x40496E`), which is at 16: **a hit every 16 ticks**. What the target loses is the
+sender's scaling of the step ([weapons](weapons.html), `0x489BB0`). MEASURED 2026-12-11 on Two
+Continents, the readout of [build time](../modules/build-time.html) computed from these against
+the game, read at about 1.2 s a capture: an ARMCK on an `armfus_dead` wreck, a time of 67 s shown
+between GameTime 385 and 422 and the wreck gone between 2366 and 2438; an ARMCA on the same wreck
+type, 64 s and gone between 2292 and 2366; a CORNECRO resurrecting an `armck_dead`, 4 s and the
+unit made between 497 and 570; an ARMCK on an ARMSOLAR of 326 hit points, 8 a hit and 8 hits in
+131 ticks; on one with 25 kills, 6 a hit; an ARMCA on one, 5 a hit, a time of 35 s shown between
+GameTime 254 and 276, 11 hit points left between 1161 and 1265 and dead by 1412.
 
 **The walk's arrival, `0x44DCB0(x, z)`** (thiscall, `ret 8`): 1 exactly on the border cells of
 the rect at `this+0x08..+0x14` -- `x` equal to `+0x08` or `+0x0C` with `z` in `[+0x10, +0x14]`,

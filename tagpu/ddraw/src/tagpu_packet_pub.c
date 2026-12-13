@@ -98,6 +98,8 @@
 #include "tagpu_resource.h"
 #include "tagpu_place.h"
 #include "tagpu_sweep.h"
+#include "tagpu_puppet.h"
+#include "tagpu_recorder.h"   /* a remote unit's build as its owner's peer published it */
 #include "tagpu_board.h"
 #include "tagpu_rangeown.h"
 #include "tagpu_impai.h"
@@ -586,15 +588,68 @@ static uint16_t player_allies(const char* ta, unsigned id)
     return m;
 }
 
+/* THE PLAYERS WHOSE UNITS ARE EXACT HERE EVERY TICK: those simulated here, and in a replay the seats
+   that were simulated where the segment was recorded -- a puppet seat's record is type 3 whatever it
+   was, and the recording carries such a seat's units tick for tick (tagpu_puppet_local). */
 static uint16_t players_sim_here(const char* ta)
 {
     uint16_t m = 0;
     unsigned p;
     for (p = 0; p < PLAYER_COUNT; p++) {
         const unsigned c = RDU8(ta + OFF_PLAYERS + p * PLAYER_STRIDE, PL_CONTROL);
-        if (c == 1 || c == 2) m |= (uint16_t)(1u << p);
+        if (tagpu_puppet_seat(p) ? tagpu_puppet_local(p) || tagpu_puppet_owner_timed() : c == 1 || c == 2)
+            m |= (uint16_t)(1u << p);
     }
     return m;
+}
+
+/* THE BUILDS A REMOTE PLAYER'S PEER TELLS OF: a player not simulated here whose peer's contributions
+   this one applies (tagpu_rec_mp_heard: an Impure peer, the channel running) has each unit under
+   construction in the packet's unit table listed with its owner's own fraction. The table is in slot
+   order, so the list is. A build past TAGPU_PK_MAX_TOLD, and every build of a remote player whose peer
+   tells of none, has no time. And every player's economy as its own peer keeps it, which is what says
+   whether a build is paid for. */
+#define PL_NATIVE 0x04          /* u32: the player's DirectPlay ID, the channel's name for its source */
+_Static_assert(TAGPU_PK_PLAYERS == PLAYER_COUNT, "the packet's per-player rows are the engine's records");
+static void players_told(const char* ta, TAGPU_PACKET* p)
+{
+    static const unsigned STORED[2] = { 0x98, 0x8C }, INCOME[2] = { 0x9C, 0x90 }, SPENDING[2] = { 0xA0, 0x94 };
+    const TAGPU_PK_UNIT* uu = tagpu_pk_units(p);
+    unsigned native[PLAYER_COUNT], i, k;
+    p->told_owners = 0;
+    p->n_told = 0;
+    memset(p->econ, 0, sizeof p->econ);
+    for (i = 0; i < PLAYER_COUNT; i++) {
+        const char* pl = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
+        TAGPU_REC_ECON e;
+        native[i] = RDU32(pl, PL_NATIVE);
+        p->told_time[i] = (p->sim_here >> i & 1) || tagpu_puppet_seat(i) ? 0 : tagpu_rec_mp_heard(native[i]);
+        if (p->told_time[i]) p->told_owners |= (uint16_t)(1u << i);
+        if (p->sim_here >> i & 1) {
+            for (k = 0; k < 2; k++) {
+                memcpy(&p->econ[i].stored[k], pl + STORED[k], 4);
+                memcpy(&p->econ[i].in[k], pl + INCOME[k], 4);
+                memcpy(&p->econ[i].out[k], pl + SPENDING[k], 4);
+            }
+        } else if (p->told_time[i] && tagpu_rec_mp_economy(native[i], &e)) {
+            for (k = 0; k < 2; k++) {
+                p->econ[i].stored[k] = e.stored[k];
+                p->econ[i].in[k] = e.in[k];
+                p->econ[i].out[k] = e.out[k];
+            }
+        }
+    }
+    /* only an ally's builds are shown, so only theirs take the list's places */
+    const unsigned shown = p->told_owners & p->allies;
+    for (i = 0; shown && i < p->n_units && p->n_told < TAGPU_PK_MAX_TOLD; i++) {
+        const TAGPU_PK_UNIT* u = &uu[i];
+        float left;
+        if (u->owner >= PLAYER_COUNT || !(shown >> u->owner & 1) || !(u->nano > 0.0f) ||
+            !tagpu_rec_mp_built(native[u->owner], u->slot, &left)) continue;
+        p->told[p->n_told].slot = u->slot;
+        p->told[p->n_told].pad = 0;
+        p->told[p->n_told++].nano = left;
+    }
 }
 
 typedef int (__stdcall *UnitLosFn)(const char* player, const char* unit);
@@ -3756,6 +3811,7 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     }
     p->allies       = player_allies(ta, p->local_player);
     p->sim_here     = players_sim_here(ta);
+    p->n_jobs = (uint16_t)tagpu_sweep_jobs(p->jobs, TAGPU_PK_MAX_JOBS);
     p->watched      = RDU8(ta, OFF_WATCHED);
     p->sea_level    = RDU8(ta, OFF_SEALEVEL);
     p->paused       = RDU8(ta, OFF_GAMEPAUSED) & 1u;
@@ -3810,6 +3866,7 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     /* ---- the world tables ---- */
     tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_PUB_WORLD);
     e = fill_world(p, ta, &cursor);
+    players_told(ta, p);        /* after the unit table: it lists that table's builds */
     tagpu_prof_leave(TAGPU_PROF_GAME);
     if (e > need) need = e;
     /* ---- the map's own features, until the mirror holds them: inside the

@@ -289,6 +289,16 @@ typedef struct {
 } TAGPU_REC_ECON;
 int tagpu_rec_mp_economy(unsigned native, TAGPU_REC_ECON* out);
 
+/* THE OWNER'S CLOCK AS THE CHANNEL LAST TOLD IT: the newest source tick of which this peer has
+   taken every packet from the source with native ID `native`, under the conditions of tagpu_rec_mp_economy;
+   0 otherwise, or before the first. A source seals at least once in 30 of its ticks and publishes
+   whatever changed at each, so this follows the owner's GameTime by the channel's delivery. And
+   THE BUILD OF ONE OF ITS UNITS AS IT LAST PUBLISHED IT: 1 with the fraction left of the unit in
+   `slot` (the image's +0x104; 0.0 for a slot it published as empty), 0 when the cache holds no
+   image of that slot from that source. A value, not checked. Game thread. */
+unsigned tagpu_rec_mp_heard(unsigned native);
+int tagpu_rec_mp_built(unsigned native, unsigned slot, float* left);
+
 /* The drawing board's half of the contribution channel, every frame from the in-play handler
    (tagpu_board.c): the player's queued operations sent as RECMP_MARK at the channel's capture
    tick, then every RECMP_MARK at the head of the delivered queue applied, up to the first packet

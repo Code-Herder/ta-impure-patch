@@ -1161,6 +1161,39 @@ typedef struct TAGPU_PK_HUDSTAT {
    first 65 536 in row order, and TAGPU_PK_TRUNC_MAPFEAT says so. */
 #define TAGPU_PK_MAX_MAPFEAT  TAGPU_PK_MAX_ANCHORS
 
+#define TAGPU_PK_PLAYERS 10     /* the engine's player records */
+
+/* 16 B, at most TAGPU_PK_MAX_JOBS: a reclaim or a resurrection the controlled player's constructors
+   have in hand, and the game ticks until it is done by the engine's own count (tagpu_sweep.c,
+   tagpu_sweep_jobs). A feature's readout stands over the rect its bracket frames (`box_item`): x the
+   rect's middle and z its top edge, world px on the projected plane the marker pass draws on. A
+   unit's stands over the unit, named by its slot. */
+typedef struct TAGPU_PK_JOB {
+    int32_t  x, z;
+    uint32_t ticks;
+    uint16_t slot;              /* the unit reclaimed; 0 for a feature          */
+    uint16_t pad;
+} TAGPU_PK_JOB;
+#define TAGPU_PK_MAX_JOBS 32
+
+/* 8 B, at most TAGPU_PK_MAX_TOLD, in slot order: a remote player's unit under construction, and the
+   fraction of its build remaining as its owner's peer last published it (the recorder's
+   contribution channel, tagpu_rec_mp_built), where the unit record's `nano` is the engine's copy,
+   whole only once a round of the owner's block. A value: the reader does arithmetic on it. */
+typedef struct TAGPU_PK_TOLD {
+    uint16_t slot;
+    uint16_t pad;
+    float    nano;
+} TAGPU_PK_TOLD;
+#define TAGPU_PK_MAX_TOLD 256
+
+/* A player's economy at its last economy pass (player record +0x98/+0x8C stored, +0x9C/+0x90
+   income, +0xA0/+0x94 spending: every request of the second, refused ones included;
+   engine/weapons.md, *The ledger*), [0] metal, [1] energy, per second. */
+typedef struct TAGPU_PK_ECON {
+    float stored[2], in[2], out[2];
+} TAGPU_PK_ECON;
+
 /* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
    frame packet below and the command record after it — starts with these
    three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
@@ -1210,8 +1243,21 @@ typedef struct TAGPU_PACKET {
                                    done, bit2/3 the handshake): for the level log */
     uint16_t allies;            /* bit p: the local player's own alliance row
                                    (+0x108) marks player p, p in 0..9           */
-    uint16_t sim_here;          /* bit p: player p's units are simulated on this
-                                   end: a local human's or an AI's              */
+    uint16_t sim_here;          /* bit p: player p's units are exact here every
+                                   tick: a local human's or AI's, and in a replay
+                                   a seat that was one where it was recorded    */
+    uint16_t n_jobs;            /* jobs[0 .. n_jobs)                            */
+    TAGPU_PK_JOB jobs[TAGPU_PK_MAX_JOBS];
+    /* A REMOTE PLAYER WHOSE PEER PUBLISHES ITS UNITS HERE EVERY TICK has its builds in `told`, and
+       its own tick of the newest it published in told_time: the clock those fractions are of. */
+    uint16_t told_owners;       /* bit p: player p's builds are in `told`       */
+    uint16_t n_told;            /* told[0 .. n_told)                            */
+    uint32_t told_time[TAGPU_PK_PLAYERS];
+    TAGPU_PK_TOLD told[TAGPU_PK_MAX_TOLD];
+    /* EACH PLAYER'S ECONOMY AS ITS OWN PEER KEEPS IT, for the build times: a player whose
+       units are exact here (sim_here) from its record, one in told_owners from the
+       channel's image of its record; zeros for any other. [0] metal, [1] energy. Values. */
+    TAGPU_PK_ECON econ[TAGPU_PK_PLAYERS];
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;
