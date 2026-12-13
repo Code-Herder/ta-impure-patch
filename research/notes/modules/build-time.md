@@ -20,6 +20,11 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 | a wreck, a rock or a tree one of the player's constructors is reclaiming, or a wreck it is resurrecting | "ETA mm:ss" over the feature |
 | a unit, built or half built, one of the player's constructors is reclaiming | "ETA mm:ss" over the unit, in place of a build's readout |
 
+Every mm:ss is real time at the game speed set: the estimate, in ticks, over the ticks the engine
+runs a second, 3 × the live speed `main+0x38A4D` (the packet's `game_speed`) and at most 150, its
+scheduler's clamp (`real_seconds`; [sim](../engine/sim.html), *The engine's rates*). At speed 20 a
+build with a minute of game time left reads 00:30, and the readout jumps when the speed changes.
+
 The player's own builds and the allies'; an enemy's has nothing. A build the fog hides, one in a
 plant whose model has given way to its icon, and one held by a transport have nothing.
 

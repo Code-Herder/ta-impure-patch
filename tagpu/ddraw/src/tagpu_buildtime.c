@@ -482,6 +482,18 @@ static void lay(HUDREADOUT* q, float x, float top, float k, float z)
     q->y = floorf(top - 8 * k - 0.45f * q->size + 0.5f);
 }
 
+/* THE CLOCK ON SCREEN IS THE PLAYER'S: game seconds over the engine's ticks a real second. The
+   scheduler 0x495230 runs 3 x the live speed `+0x38A4D` ticks a second (the packet's game_speed), and
+   its clamp 0x4953F5 passes at most five ticks a clock step of a thirtieth, 150 a second: so speed 50
+   and above all run at 150 (engine/sim.md, *The engine's rates*). No speed yet reads as the normal 10. */
+static float real_seconds(const TAGPU_PACKET* pk, float ticks)
+{
+    int speed = pk->game_speed;
+    if (speed < 1) speed = 10;
+    if (speed > 50) speed = 50;
+    return ticks / (3.0f * (float)speed);
+}
+
 static void clock_text(HUDREADOUT* q, const TAGPU_PACKET* pk, int sec)
 {
     strcpy(q->text[0], "ETA ");
@@ -507,7 +519,7 @@ static void item(HUDREADOUT* q, const TAGPU_PACKET* pk, TRACK* t, unsigned now, 
         strcpy(q->text[1], "???");  q->rgb[1] = grey;
         return;
     }
-    sec = seconds(t, s);
+    sec = seconds(t, real_seconds(pk, s * TICKS));
     clock_text(q, pk, sec);
     if (decay) {
         strcpy(q->text[0], "Decaying ");
@@ -564,7 +576,7 @@ static void jobs(const TAGPU_FXVIEW* v, const TAGPU_WORLDTGT* w, float k, float 
         }
         if (!in_view(w, x, top, k)) continue;
         lay(&s_item[s_nitem], x, top, k, z);
-        clock_text(&s_item[s_nitem++], pk, (int)((j->ticks + 29u) / 30u > 5999u ? 5999u : (j->ticks + 29u) / 30u));
+        clock_text(&s_item[s_nitem++], pk, (int)fminf(ceilf(real_seconds(pk, (float)j->ticks)), 5999.0f));
     }
 }
 
