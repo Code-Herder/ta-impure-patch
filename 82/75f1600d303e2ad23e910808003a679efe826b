@@ -1,1 +1,3 @@
 landing-review: model=claude-opus-5-5 effort=high range=603d9a9cd..8275f1600 findings=3 (M1 L2 L3) acted=3 rejected=0; fixes in 8ed72dc1a. M1's by-construction fix (a sticky per-unit depth bit on the publisher) put to the owner.
+
+landing-review addendum: M1's premise was wrong for a normal finish (0x41B8D0 clears the composite at 0x41B923); the two cases that do differ (a refused finish, a finished non-ZBuffer mobile unit drawn directly) accepted by the owner, documented in 6d79d9eb6 (comments and docs only, no review).
