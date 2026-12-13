@@ -51,7 +51,7 @@ per-frame re-arm. The behaviour flags on top of the patches *are* re-read live.
 | `0x469B22` | `call 0x49BE60` — projectile pass | `fxown` (every Vulkan launch) | call-site redirect |
 | `0x469B2C` | `call 0x420B00` — explosions/particles pass | `fxown` | call-site redirect |
 | `0x46BAE0` | model-projectile leaf (`ret 0x10`) | `fxown` | prologue detour, 5 stolen |
-| `0x4B8EC0` | muzzle-flash leaf (`ret 0x10`) | `fxown` | prologue detour, 6 stolen |
+| `0x4B8EC0` | explosion-flash blit, the light table (`ret 0x10`) | `fxown` | prologue detour, 6 stolen |
 | `0x4211D0` | debris-piece leaf (`ret 0x0C`) | `fxown` | prologue detour, 5 stolen |
 | `0x4B7F90` | GAF-frame blit (`ret 0x10`) — **shared, see below** | `fxown` | prologue detour, 6 stolen, on a SCOPED flag |
 | `0x471F90` | particle layer-draw walker (`ret 8`) | `fxown` | prologue detour, 5 stolen |

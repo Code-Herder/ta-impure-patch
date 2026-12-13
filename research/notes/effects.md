@@ -203,7 +203,7 @@ Armed by `tagpu_fx.on` (tokens `log`, `nolines`, `nomodels`, `nosprites`, `noexp
   (mean palette delta of each of the 32 rows, an RGB approximation of the remap). Depth tested and never written, at
   the keys above, drawn after the unit pass; the same fog rule as units (unexplored
   discarded, explored-out-of-LOS darkened). Buckets drawn in order — the lower particle
-  layers, lines, flashes (additive), sprites — so explosion sprites sit over their flash
+  layers, lines, flashes, sprites — so explosion sprites sit over their flash
   as in the engine and nothing is dropped however often kinds alternate. **The flashes
   draw before every sprite of the frame**, a projectile's included, where the engine
   draws them after the projectiles: a flash over a projectile's sprite is under it here.
@@ -532,7 +532,9 @@ so the ordered edition takes the flash texel's level (the base atlas's alpha, `t
 destination's index by the same search and moves the pixel by `pal[LHT[level][i]] − pal[i]`,
 keeping its alpha. The light table's 32 rows sit in the same image as the ALP table, after
 the sorted palette (`TAGPU_FX_ALPT_LHT`), copied from the packet whenever it or the palette
-moves. On flat ground a flash is therefore a few bands of palette colours with the art's
+moves; the image reaches the device only once the ALP table has been seen, since an opaque
+frame's alpha sub-frame is drawn by the ALP rows whatever bit 5 says, so a game whose engine
+has the light table and no ALP table keeps the added flash. On flat ground a flash is therefore a few bands of palette colours with the art's
 dither at their edges, as on GDI; the mean-colour addition of the 50 % path is smooth.
 MEASURED 2026-12-13 on the reference setup: Escalation's ARMCOM eight ticks after it is made
 (its Create script explodes `flip` three times, an arrival flash), a 150 × 120 crop of the

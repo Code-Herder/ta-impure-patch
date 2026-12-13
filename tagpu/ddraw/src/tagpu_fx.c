@@ -37,8 +37,8 @@
    frames (raw or TA-RLE, sub-frame lists) are decoded into a private atlas.
    ALP sprites take the engine's table against the pixel underneath where the
    device has the ordered pixel interlock (TAGPU_FX_ALP_FN), a 50 % mix in RGB where it
-   cannot; the LHT flash = additive, per-level colour derived
-   from the live table. Armed by tagpu_fx.on; tokens: log, nolines, nomodels,
+   cannot; an explosion's flash takes the engine's light table the same way, and where the
+   device cannot, adds a per-level colour derived from the live table. Armed by tagpu_fx.on; tokens: log, nolines, nomodels,
    nosprites, noexpl, nodebris, passive (gather + log, nothing drawn).
    The particle sfx pass (tagpu_sfx.c, armed by tagpu_sfx.on) rides the same
    buckets and shaders: layers 0..6 are emitted before the projectiles so the
@@ -248,12 +248,16 @@ static unsigned char s_lhtSrc[TAGPU_PK_LHT_BYTES];
    has), whenever either copy or the engine palette moves; `s_alpInit` 0 until the first.
    Both tables are kept, never cleared by a packet without one, so the light-table rows are
    filled exactly when `s_lhtRGB` is (the same packet's table, the same `pal && lht` test):
-   a frame that draws a flash has its light table published (`s_pub.lht`), and so its rows. */
+   a frame that draws a flash has its light table published (`s_pub.lht`), and so its rows.
+   The image is published only once `s_alpHasAlp` says its ALP rows came from an engine
+   table: an ALP sprite can be emitted without bit 5 (an opaque frame's `subalp` sub-frame,
+   `emit_sprite_r`), and zero rows would paint it with entry 0, so without the table the
+   frame keeps the 50 % path, its flashes their added colour. */
 static uint32_t      s_alpT[TAGPU_FX_ALPT_W * TAGPU_FX_ALPT_H];
 static unsigned char s_alpSrc[TAGPU_PK_ALP_BYTES];
 static unsigned char s_alpLht[TAGPU_PK_LHT_BYTES];
 static unsigned      s_alpPal, s_alpSerial;
-static int           s_alpInit;
+static int           s_alpInit, s_alpHasAlp;
 
 /* 0x4BA920: each entry's R+G+B and its index, exchange-sorted by the sum with a strict `>` --
    not a stable order, so the loop is the engine's as it stands: entries of equal sum keep the
@@ -1469,6 +1473,7 @@ static void gather_fx(const TAGPU_FXVIEW* v)
             if (alp && memcmp(alp, s_alpSrc, sizeof s_alpSrc) != 0) {
                 memcpy(s_alpSrc, alp, sizeof s_alpSrc); moved = 1;
             }
+            if (alp) s_alpHasAlp = 1;
             if (lht && memcmp(lht, s_alpLht, sizeof s_alpLht) != 0) {
                 memcpy(s_alpLht, lht, sizeof s_alpLht); moved = 1;
             }
@@ -1661,7 +1666,7 @@ static void fx_publish(const TAGPU_FXVIEW* v, int total)
        and no table has no colour for its flashes, so tagpu_vk_fx.c refuses it
        rather than guess one. */
     s_pub.lht = s_lhtInit ? s_lhtRGB : NULL;
-    s_pub.alpT = s_alpInit ? s_alpT : NULL;
+    s_pub.alpT = (s_alpInit && s_alpHasAlp) ? s_alpT : NULL;
     s_pub.alpSerial = s_alpSerial;
     s_pub.vpL = v->vpL; s_pub.vpT = v->vpT; s_pub.vw = v->vw; s_pub.vh = v->vh;
     /* WHETHER THE CLIP IS ACTUALLY ON, not whether a rect exists: the native
