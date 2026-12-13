@@ -149,9 +149,11 @@ typedef struct TAGPU_MKDRAW {
     int text;                   /* uText */
     int fog;                    /* uFog, AS THE DRAW SET IT -- not derived  */
     int tex;                    /* TAGPU_MK_TEX_*                           */
-    int depth;                  /* 1 = depth-TESTED against the world (never
-                                   written): the selection rects alone. Every
-                                   other draw is the frame's top layer.      */
+    int depth;                  /* 1 = depth-tested and depth-WRITTEN at the
+                                   rect's key, recorded alone before the
+                                   effects (tagpu_vk_mark_record_rects): the
+                                   selection rects alone. Every other draw is
+                                   the frame's top layer.                    */
     int blend;                  /* 1 = blended at the vertex alpha: the order
                                    art's and the icons' triangles,
                                    TAGPU_MK_TEX_ART and TAGPU_MK_TEX_ICON    */

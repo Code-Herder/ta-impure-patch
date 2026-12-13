@@ -338,8 +338,11 @@ ground unit lightens its rect through the light table, as the engine's does — 
 reference setup, Escalation's ARMCOM eight ticks into its arrival flash: 60 of the rect's pixels
 on the glow are (255,255,255) on both renderers; drawn after the effects they were the
 untouched green. The keys share the unit pass's one limit: the top row's rect (key 0.5) is
-under feature smoke (layer 4, key 0.60), as that row's bodies are. The range rings, untested and
-drawn after the effects, cross over a rect where the two meet. The marker
+under feature smoke (layer 4, key 0.60), as the lower part of that row's bodies is — a row 16
+above the view the sweep expands to, so not one that shows. Two later draws meet the rect
+differently from when it was drawn last: the range rings, untested and drawn after the effects,
+cross over it where the two meet, and a translucent build ghost (tested, not written) blends over
+a rect keyed behind it and is refused on the pixels of one keyed in front. The marker
 vertex carries clip z for this (`MVST` 8; 0 on every other marker, whose draws test nothing).
 **Checked against the stock game**, where the engine draws trees too: a tree in a later row
 covers the rect's front tip in both, and a tree in a nearer row covers the rect's far half in

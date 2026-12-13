@@ -2767,7 +2767,9 @@ static void world_records(VkCommandBuffer cb, uint32_t fi, uint32_t w, uint32_t 
        Recorded inside the body stage above, the ghosts would land on the wrong
        side of an effect they overlap -- `over` is not commutative and the
        difference is up to the ghost's own alpha share.
-       Both calls or neither: the second is what ends the unit pass's frame. */
+       Both calls or neither: the second is what ends the unit pass's frame.
+       The ghosts test the selection rects' written depth: a ghost keyed in
+       front of a rect blends over it, one keyed behind it is refused there. */
     if (draw_unit) tagpu_vk_unit_record_ghosts(&s_pass, cb, fi, w, h);
     /* THE RANGE RINGS over the world and under the markers, BAR's layer: a
        ring passes under the health bars it surrounds. The selection rects are

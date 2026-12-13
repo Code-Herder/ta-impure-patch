@@ -203,8 +203,9 @@ whole on any target pixel, so the snap falls back to the target grid (`snap_devi
 keeps the finer step.
 
 **The strategic icons are a draw of this pass** ([strategic icons](icons.html), *The draw*): one
-blended, unfogged, untested quad an icon, constant screen size and snapped like the text, drawn
-second — after the selection rects, under the orders, the bars, the digits and every UI layer —
+blended, unfogged, untested quad an icon, constant screen size and snapped like the text, the
+first draw of the pass's top-layer record (the selection rects are recorded on their own, before
+the effects) — under the orders, the bars, the digits and every UI layer —
 with its own texture kind (`TAGPU_MK_TEX_ICON`), its own atlas and the FS branch `uText == 2`. The
 health-bar loop and the group digits skip a unit whose model an icon hides, and the draw list's
 cap `TAGPU_MK_MAXDRAW` is 24, room above the 22 draws a full frame can record (23 draw sites; the placement and the sweep never draw on one frame) (a draw past it drops the

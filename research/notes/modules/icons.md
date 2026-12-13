@@ -396,7 +396,7 @@ slab, fog and cloak gates before the no-pieces exit.
 
 **Order** — BAR's, with its depth sort on: by layer, then far to near (a smaller anchor y is
 further up the screen), then packet index; the sort key is `layer << 48 | sortable(ay) << 16 |
-index`, and the hover ring after all of them (*Radar dots*). **Place** — the marker pass's second draw, right after the selection rects: over the world,
+index`, and the hover ring after all of them (*Radar dots*). **Place** — the first draw of the marker pass's top-layer record (the selection rects are recorded on their own, before the effects): over the world,
 under the orders, the bars, the digits and every UI layer, not fogged (the gather placed each over a
 unit it judged visible, or a radar contact), not depth-tested, blended at the icon's alpha.
 
