@@ -2672,6 +2672,12 @@ arg 1 is dereferenced at `+0x18` (`TheActive_GUIMEM`) at `0x4AA917`, and arg 2 i
   callers pass a name that already ends `.GUI`. **A name we invent is loaded if the file
   exists** — our DLL is the call site, and no stock screen has to be sacrificed. *This closes
   the question both this page's §6 and roadmap G18e recorded as open.*
+- **The shell's main menu is loaded at `0x426422`**, in the main menu's builder `0x4263B0`
+  [DISASSEMBLED 2026-12-13]: `GUI_Load(main+0x519, 0x5031E4 = "MAINMENU.GUI", 0x80)`, after the
+  builder has popped every screen (`0x4263C8..0x4263E0`: `GUI_Pop 0x4A9660` while `main+0x531`,
+  the top screen, is non-zero), and `0x425D80` is stored at the returned object's `+0x08`
+  (`0x426432`). With the stamp below, the top screen's record-0 name is that string for as long
+  as the main menu is on top, which is the test `tagpu_gui_hook.c`'s `shell_menu_on_top` makes.
 - **`flags` bit `0x800` is the MODAL DIM** (`0x4AA912..0x4AA984`, re-read 2026-09-26): before
   anything else, the screen about to be covered is darkened by the box shader at level −24
   (row 8 of PALETTE.SHD). With a screen on top (`gi+0x18`) the box is its panel record's rect —
@@ -3217,7 +3223,7 @@ entry, on the game thread ([GUI gadgets](../gui-gadgets.html) §2.4.1).*
   branch in that span, and it skips the pop when the pump took the head: *Who pushes the two
   rings*); `0x4C2DE0` is a peek and moves nothing. So between two entries of the pump the read
   index moves at most two slots. The one other writer of the
-  indices is the flush `0x4C2BB0` (both to 0), called once, at `0x426636`, in the in-game setup
+  indices is the flush `0x4C2BB0` (both to 0), called once, at `0x426636`, in the main menu's builder
   `0x4263B0` (the frontend state machine's call at `0x4270A9`), which discards whatever was
   queued. The list wheel's ordering rests on these facts ([GUI gadgets](../gui-gadgets.html) §2.4.1).
 - **A gadget's rect is inclusive**: the pump's panel test (`0x4AA0F9..0x4AA128`) compares

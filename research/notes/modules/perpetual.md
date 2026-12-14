@@ -101,3 +101,12 @@ which is the painting.
 `tools/tacli arm <i> perpetual.on=online` (or `perpetual.on` for offline) before the launch, on
 an instance with the UI layer (`--defaults`). The button takes device tokens: `dmove:`, `ddown:`,
 `dup:`, `dclick:` (`references/levers.md` of the ta-drive skill has its position).
+
+## The mode behind the button
+
+Nothing of the mode is in the DLL. Its rules are tried in a browser prototype,
+`tools/perpetual/proto`: plain ES modules with no build step, served by its `run.sh`, one file a
+rule under `src/sim/systems`, the numbers in `src/config.js`, and scripted checks under `test/`
+that play the rules without a page. Its `README.md` is the map: the rules it has, where each
+lives, and what it leaves out. The unit pictures it draws are rendered from an install's models
+into `renders/`, which is ignored; without them it draws plain shapes.
