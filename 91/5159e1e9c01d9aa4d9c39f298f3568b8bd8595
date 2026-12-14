@@ -1,0 +1,20 @@
+landing-review: model=claude-fable-5-2 effort=high range=8a2ec2523..915159e1e findings=7 acted=7 rejected=0 deferred=0 date=2026-12-14
+
+Read-only review of the mode's screen change (915159e1e) and a second look at
+the tile cache's fixes (22d621ff5). No HIGH. The engine call sequence, the
+conventions, the eight new guard hashes, the leave's path to 0x491A70 through
+the redirected builder call, the thread joins and the cache fixes were checked
+and found sound.
+
+MEDIUM 1: tagpu_patches_alloc_try sat in a sim file, unreachable by any replay
+test group. Moved: tagpu_menu_alloc_try (presentation file).
+MEDIUM 2: the comment and note named another thread as the only way 0x4C69F0
+could fail after the try; the device's own two surfaces are made in between on
+the same thread. Three frames are tried now and the text says the try is a
+filter.
+LOW 3-7: notes (0x491A70's three callers, "sixteen ranges", the masked ranges'
+convention, tagpu_replay.c as the redirecting file, the logical screen's store
+at 0x4981A7..0x4981BE).
+
+Fixes in the commit after 915159e1e. Not verified by the reviewer: the measured
+runs.
