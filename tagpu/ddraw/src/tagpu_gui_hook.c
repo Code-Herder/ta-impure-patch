@@ -3555,12 +3555,12 @@ static const char* top_screen_name(void)
 }
 
 /* The shell's main menu is the screen on top: the test the engine's own GUICONTROL_IsOnTop
-   0x4AB060 makes, 16 bytes of the top screen's record-0 name against the name the builder loads
-   it by (0x426422). GAME THREAD ONLY: the GUI stack is pushed and popped by this thread's own
+   0x4AB060 makes, 16 bytes of the top screen's record-0 name, case folded as its _strnicmp
+   0x4FAB50 folds it, against the name the builder loads it by (0x426422). GAME THREAD ONLY: the GUI stack is pushed and popped by this thread's own
    pump, so at a flip and inside a window message the top screen and its records are whole. */
 static int shell_menu_on_top(void)
 {
-    return !strncmp(top_screen_name(), "MAINMENU.GUI", 16);
+    return !_strnicmp(top_screen_name(), "MAINMENU.GUI", 16);
 }
 
 int tagpu_gui_menu_on_top(void)

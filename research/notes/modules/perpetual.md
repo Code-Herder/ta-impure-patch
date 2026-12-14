@@ -34,11 +34,15 @@ The widget lies over the main menu's picture and over no other screen's, by an o
 than a test at draw time. At each flip the game thread records in the flip's own marker whether
 the flip showed the main menu: not an in-play flip, not a movie's flip, and the engine's top screen
 named `MAINMENU.GUI` (the comparison `GUICONTROL_IsOnTop` `0x4AB060` makes: 16 bytes of the top
-screen's first record's name). The marker crosses in the flip's `PK_FRAME`, the render thread's
+screen's first record's name, without regard to case). The marker crosses in the flip's `PK_FRAME`, the render thread's
 drain keeps it with the twins it has drained up to that flip, and it reaches the HUD pass in the
 hand-over of the composite drawn this frame (`TAGPU_GUIHAND::shellMenu`,
-`tagpu_gui_shell_menu`). `menu_present` draws on that word and nothing else, after the Mods
-screen, which lies over the menu and hides the widget while it is open.
+`tagpu_gui_shell_menu`). `menu_present` lays the widget out on that word and nothing else, after
+the Mods screen, which lies over the menu and hides the widget while it is open. The word is the
+hand-over's as published; the pass may still not draw that composite (it is behind after a start,
+or its build failed). So the pass records the widget, and posts its button, only on a frame whose
+composite it has recorded (`tagpu_vk.c`, `tagpu_wikistate_menu`): no main menu's picture, no
+widget.
 
 MEASURED 2026-12-08 on the reference setup, 60 fps lossless window recordings of a 1280x960
 window scanned frame by frame: main menu to `SINGLE.GUI` and back, the Mods screen opened, the
@@ -49,17 +53,21 @@ The composite's own transitions show under the widget as they show under the res
 on the one frame where the menu is still presented under the movie's palette, and while the menu
 is presented again after the movie before its colour is restored. Seen once and not reproduced
 in three further plays, with the lever present and absent: the menu's flips after a movie
-composited black for 40 frames, with the widget drawn over the black.
+composited black for 40 frames, with the widget drawn over the black. That was before the widget
+was held to a recorded composite; whether those frames recorded one, black, was not established.
 
 ## Input
 
 The button's box is the hot rect of the frame last presented, in client pixels, posted by the
 render thread when the pass draws the widget and withdrawn by the first present whose frame does
-not. A left press is the button's when, on the game thread at the press: the lever is present,
+not, and by a frame the overlay sits out (`tagpu_overlay.off`, a level's teardown). A left press is the button's when, on the game thread at the press: the lever is present,
 the press carries a client point (a device token or the real mouse), the main menu is the engine's
 top screen, the Mods screen is closed, and the point is inside the box. The press and its release
 are then kept from the engine. The release acts when the same holds at the release; a release
-elsewhere ends the hold with no action. Hover is the render thread's own: the last client point
+elsewhere ends the hold with no action. A release that never reaches the widget (the Mods screen
+opened by its key during the hold takes it) leaves the button drawn held until the next press, or for a real press the next real move
+with the button up, either of which ends the hold; the next press's release is
+then the engine's own. Hover is the render thread's own: the last client point
 against the hot rect's snapped edges, the same edges the hit map carries.
 
 Two values cross the threads under one lock (`tagpu_perpetual.c`): game to render, whether the

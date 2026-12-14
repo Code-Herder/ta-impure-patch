@@ -93,6 +93,17 @@ void tagpu_wikistate_drawn(int drew, int cursor, unsigned tree_sent, int tree_de
    pointer is, so none is drawn. */
 int  tagpu_wikistate_cursor(unsigned frame);
 
+/* THE MAIN MENU'S WIDGET (tagpu_perpetual.h) IS DRAWN OVER THE MAIN MENU'S PICTURE OR NOT AT ALL.
+   tagpu_wikistate_menu: 1 when `frame`'s page is the widget's; the pass then records the wiki
+   layer only when it has recorded this frame's UI composite, and says so with
+   tagpu_wikistate_menu_drawn for the same frame, which posts the button's box. A frame that lays the widget out and
+   records no composite draws no widget and posts no box.
+   tagpu_wikistate_absent: a frame the overlay sits out lays no page out; the box is withdrawn.
+   Render thread. */
+int  tagpu_wikistate_menu(unsigned frame);
+void tagpu_wikistate_menu_drawn(unsigned frame);
+void tagpu_wikistate_absent(void);
+
 /* ANY THREAD: 1 once the layout has refused, for the rest of the session -- no frame draws the
    wiki again, so tagpu_wiki_fill closes the window and the button is gone. The kit's icons and
    style are checked at the load (tagpu_wikilay_check), and the build refuses nothing else but a

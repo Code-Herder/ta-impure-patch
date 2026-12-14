@@ -2721,7 +2721,9 @@ game it reads `ARMMAIN2.GUI` or `CORMAIN2.GUI`.
 
 **`GUICONTROL_IsOnTop 0x4AB060(gi, name)` is strict — it does NOT walk the stack.** It reads
 `gi->TheActive_GUIMEM` (`+0x18`), then `->ControlsAry` (`+0x04`), adds 2 for the panel's
-`name`, and `strncmp`s 16 bytes through `0x4FAB50`. Only the **topmost** screen can match.
+`name`, and compares 16 bytes through `_strnicmp` `0x4FAB50`, which folds `A..Z` to lower case
+(`0x4FAB73..0x4FAB9C`: `0x41`, `0x5A`, add `0x20`) [DISASSEMBLED 2026-12-14]. Only the **topmost**
+screen can match.
 
 **`UpdateIngameGUI 0x491D70` pops until that is true** — `0x491DCA` tests, `0x491DE0` calls
 `GUI_Pop 0x4A9660`, `0x491DF2` loops. **21 call sites.** So anything pushed over the world is

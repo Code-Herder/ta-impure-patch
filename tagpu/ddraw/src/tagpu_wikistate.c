@@ -111,8 +111,10 @@ static UIFACES     s_faces;
 static int         s_mods;     /* this frame's page is the Mods screen's */
 static unsigned    s_modsGen;  /* ...and its generation */
 /* THE MAIN MENU'S WIDGET'S BOX, kept level with what is on screen (tagpu_perpetual_drawn): posted
-   by the frame that draws the widget, withdrawn by the first present whose frame is not going to
-   draw it, and by the present after a frame that meant to and did not (the pass refused). */
+   by the frame whose pass recorded the widget (tagpu_wikistate_menu_drawn), withdrawn by the
+   first present whose frame is not going to draw it, by the present after a frame that meant to
+   and did not (the pass refused, or drew no main menu to lay it over), and by a frame the overlay
+   sits out (tagpu_wikistate_absent). */
 static int         s_menu;     /* this frame's page is the main menu's widget (menu_present)   */
 static int         s_menuDrew; /* ...and the pass drew it                                       */
 static int         s_menuOut;  /* a box is posted                                               */
@@ -1545,11 +1547,28 @@ void tagpu_wikistate_drawn(int drew, int cursor, unsigned tree_sent, int tree_de
         s_map.rep_serial = s_modsGen;   /* for the screen, the generation of the page this map was drawn from */
         tagpu_modsui_drawn(&s_map);
     }
-    if (s_menu) {
-        tagpu_perpetual_drawn(&s_map);
-        s_menuOut = s_menuDrew = 1;
-    }
     s_drew = 1;
+}
+
+int tagpu_wikistate_menu(unsigned frame)
+{
+    return s_have && s_menu && s_frame == frame;
+}
+
+void tagpu_wikistate_menu_drawn(unsigned frame)
+{
+    if (!tagpu_wikistate_menu(frame) || !s_drew) return;
+    tagpu_perpetual_drawn(&s_map);
+    s_menuOut = s_menuDrew = 1;
+}
+
+void tagpu_wikistate_absent(void)
+{
+    s_menu = s_menuDrew = 0;
+    if (s_menuOut) {
+        tagpu_perpetual_drawn(NULL);
+        s_menuOut = 0;
+    }
 }
 
 int tagpu_wikistate_cursor(unsigned frame)

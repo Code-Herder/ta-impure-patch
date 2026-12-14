@@ -102,7 +102,7 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
        would leave it bending clicks against the last viewport it saw — menu
        clicks included (tagpu_zoom.h). */
     if (GetFileAttributesA("tagpu_overlay.off")!=INVALID_FILE_ATTRIBUTES)
-        { tagpu_zoom_frame_end(); return; }
+        { tagpu_wikistate_absent(); tagpu_zoom_frame_end(); return; }
     if (!s_said) say_ready();
     /* tagpu_reclaim: a level teardown is freeing the MODEL TEMPLATES and the
        per-map arrays the fenced passes still index; sit the rest of this frame
@@ -110,7 +110,7 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
        keeps a unit read safe — it is the fence for the assets, which the
        packet does not carry. The pass bracket's end is the caller's, in
        render_vk.c. */
-    if (tagpu_reclaim_teardown_active()) { tagpu_zoom_frame_end(); return; }
+    if (tagpu_reclaim_teardown_active()) { tagpu_wikistate_absent(); tagpu_zoom_frame_end(); return; }
 
     /* THE FOUR PASSES BELOW DRAW NOTHING THEMSELVES. `tagpu_scaffold_frame`,
        `tagpu_native_frame`, `tagpu_gui_present` and `tagpu_fps_present` are

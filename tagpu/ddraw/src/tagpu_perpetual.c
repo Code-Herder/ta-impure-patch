@@ -57,6 +57,14 @@ static void hold(int on)
 
 static int press(int cx, int cy, int real)
 {
+    /* A NEW PRESS ENDS A HOLD WHOSE RELEASE NEVER CAME HERE: the button was up for this press to
+       be made, so the release went elsewhere (the Mods screen opened over the menu by its key,
+       an injected press never let up). Left owed, it would take this press's release from the
+       engine, which would then hold the button down. */
+    if (s_owed) {
+        s_owed = 0;
+        hold(0);
+    }
     if (!tagpu_perpetual_on() || cx < 0 || !tagpu_gui_menu_on_top() || !on_button(cx, cy)) return 0;
     s_owed = 1;
     s_real = real;

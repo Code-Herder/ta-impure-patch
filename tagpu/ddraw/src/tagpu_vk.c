@@ -3390,7 +3390,10 @@ static int vk_present(void)
                    (tagpu_wikistage_image), the stage's ops over it and the page's top layer up to
                    the unit view's note, the view's picture, then the rest of that layer -- draws in
                    record order in one render pass. */
-                {
+                /* THE MAIN MENU'S WIDGET IS THE WIKI LAYER'S PAGE ONLY OVER THE MAIN MENU'S COMPOSITE:
+                   a frame whose composite was not recorded draws no widget and posts no button
+                   (tagpu_wikistate_menu). */
+                if (!tagpu_wikistate_menu(s_pass.frame) || gui_drew) {
                     int wdrew = tagpu_vk_hud_record_wiki(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
                     if (wiki_image) {
                         QueryPerformanceCounter(&wiki_t0);
@@ -3403,6 +3406,7 @@ static int vk_present(void)
                     wdrew |= tagpu_vk_hud_record_wiki_top(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
                     if (wdrew && gui_drew && tagpu_wikistate_cursor(s_pass.frame))
                         tagpu_vk_gui_record_cursor(&s_pass, cb, fi, s_vk.ext.width, s_vk.ext.height);
+                    if (wdrew) tagpu_wikistate_menu_drawn(s_pass.frame);
                 }
             }
             if (draw_scaf)
