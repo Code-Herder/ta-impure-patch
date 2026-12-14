@@ -1,0 +1,2 @@
+landing-review: model=claude-fable-5-2 effort=high range=2bacee78c..f8dc67ffb findings=3 acted=3 rejected=0 date=2026-12-14
+one read-only reviewer on tagpu_pomode.c/.h and tagpu_wiki.c of the fix commit, which added the main menu's OnCommand as a written field. No medium or high finding. Acted in the next commit: the stand-in forwards outside a stay and is never put back; a debt ended under the Mods screen; one comment. Noted, not a defect: system keys (Alt+F4, F10) are the mode's during a stay.
