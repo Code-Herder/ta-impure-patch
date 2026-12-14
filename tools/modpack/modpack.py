@@ -1669,13 +1669,18 @@ URL_RE = re.compile(r"https://[^\s\"<>]{1,200}")
 
 
 def face_chars() -> set:
-    """The characters every HUD face carries (art/hud/fonts/, cut by tools/hudart/fonts.py): the Mods screen draws a
-    showcase's text in them, and draws nothing for a character they lack."""
+    """The characters every face of the HUD layout's text styles carries (art/hud/fonts/, cut by
+    tools/hudart/fonts.py): the Mods screen draws a showcase's text in them, and draws nothing for a character they
+    lack. A style's face is fonts/<font, lower case, no spaces>-<weight>.ttf, as tagpu_hudart.c's faces() opens it.
+    The folder holds faces no style names -- the build time's digits-only poppins-500 -- which draw no showcase."""
     sys.path.insert(0, str(ROOT / "tools" / "wiki"))
     import wikilaycheck  # noqa: E402 -- its cmap reader, the standard library's only
+    hud = ROOT / "art" / "hud"
+    styles = json.loads((hud / "layout.json").read_text())["styles"].values()
     have = None
-    for f in sorted((ROOT / "art" / "hud" / "fonts").glob("*.ttf")):
-        have = wikilaycheck.cmap(f) if have is None else have & wikilaycheck.cmap(f)
+    for name in sorted({f"{s['font'].replace(' ', '').lower()}-{s['weight']}.ttf" for s in styles}):
+        cm = wikilaycheck.cmap(hud / "fonts" / name)
+        have = cm if have is None else have & cm
     return have or set()
 
 
