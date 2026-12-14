@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tagpu_scenario.h"
+#include "tagpu_regstore.h"
 #include "tagpu_log.h"
 #include "tagpu_limits.h"   /* TAGPU_LIM_UNITS: the arena holds a full game */
 #include "tagpu_zoom.h"     /* tagpu_zoom_place_eye: the camera's range */
@@ -98,6 +99,7 @@
 #define UD_ESTORE     0x1E2        /* float energystorage, and                    */
 #define UD_MSTORE     0x1E6        /* float metalstorage (engine/keys.md)         */
 #define UD_BITS       0x241        /* u32 the def's flag word: bit 24 (0x486159) */
+#define UD_MAXHP      0x1FA        /* u16 the def's health, a finished create's HP (0x485B17) */
 #define UD_WEAPON0    0x1EE        /* WeaponDef* of slot 0, which the slot init
                                       0x49E070 copies to the slot's +0xC (0x49E0B0) */
 
@@ -1264,7 +1266,8 @@ static void dress_unit(const TASIM_WIRE_UNIT* wu, scn_unit* u)
 {
     char*    p = (char*)u->unit;
     unsigned state = *(unsigned*)(p + U_STATE);
-    int      maxhp = *(short*)(p + U_HEALTH);   /* created fullHp: this is the max */
+    const char* def = *(const char**)(p + U_UDEF);
+    int      maxhp = *(const unsigned short*)(def + UD_MAXHP);
 
     if (wu->facing != TASIM_WIRE_UNSET)
         *(unsigned short*)(p + U_HEADING) = (unsigned short)heading_of(wu->facing);
@@ -1389,8 +1392,15 @@ static void fresh_unit(char* u, int finished)
     *(unsigned*)(u + U_STATE) &= ~U_STATE_KEPT;
 }
 
-#define SCN_FINISHED 1                    /* the create's sixth argument: a finished unit, which
-                                             dress_unit then makes a nanoframe where the wire asks */
+/* The create's sixth argument. A unit the wire asks for part built is created as the engine's builder
+   creates a build site (0x485F50 at 0x403D5B, finished 0): 0x485A40 makes it unfinished, +0x104 = 1.0,
+   HP 0 (0x485B27..0x485B37), before 0x485D40 starts its script's Create (0x4860A6), and the create
+   skips the finished unit's activation and 0x12 (0x48611A..0x486171). Its Create therefore reads a
+   BUILD_PERCENT_LEFT that is not 0, as in a real build; dress_unit then writes the wire's fraction. */
+static int created_finished(const TASIM_WIRE_UNIT* wu)
+{
+    return wu->nano == TASIM_WIRE_UNSET || wu->nano >= 100;
+}
 
 static int  sched_slot_ok(char* ta, unsigned idx);
 static int  sched_add(int ord, int alt);
@@ -1402,13 +1412,14 @@ static void sched_counted(int made);
    wire's (fresh_unit, dress_unit). 0 when the engine refused it, or returned another record. */
 static int create_one(const TASIM_WIRE_UNIT* wu, scn_unit* u, int alt, unsigned idx, int fresh)
 {
-    char* want = idx ? *(char**)(*(char**)TA_MAINPP + OFF_BEGIN) + (size_t)idx * UNIT_STRIDE : 0;
+    char*     want = idx ? *(char**)(*(char**)TA_MAINPP + OFF_BEGIN) + (size_t)idx * UNIT_STRIDE : 0;
+    const int finished = created_finished(wu);
 
     /* In a network game the create's messages leave at the flush, after dress_unit, so the
        other peers' copies start with the HP and build state it writes (sim-fixes.md B8). */
     tagpu_kill_hold();
     u->unit = UNITS_CreateUnit(wu->owner, u->defIdx, wu->x << 16, alt << 16, wu->y << 16,
-                               SCN_FINISHED, 1, (int)idx);
+                               finished, 1, (int)idx);
 
     if (!u->unit || (want && (char*)u->unit != want) || !readable(u->unit, UNIT_STRIDE))
     {
@@ -1419,7 +1430,7 @@ static int create_one(const TASIM_WIRE_UNIT* wu, scn_unit* u, int alt, unsigned 
     }
 
     if (fresh)
-        fresh_unit((char*)u->unit, SCN_FINISHED);
+        fresh_unit((char*)u->unit, finished);
     dress_unit(wu, u);
     tagpu_kill_flush();
     return 1;
@@ -1561,13 +1572,15 @@ static void create_features(void)
         alt = wf->height != TASIM_WIRE_UNSET ? wf->height : ground_at(wf->x, wf->y);
 
         /* TPosition is the 3-D convention {x, altitude, depth}, 16.16 fixed point;
-           TTurn is {bank, pitch, heading} as words [TA_MemoryStructures.pas]. */
+           the turn is a unit's own +0x64 triple, {bank, heading, pitch} as words: a corpse's
+           spawn passes that address (0x4863F1), and a 3D wreck's draw copies the words back
+           into one (0x46A73D, DISASSEMBLED). */
         pos[0] = wf->x << 16;
         pos[1] = alt << 16;
         pos[2] = wf->y << 16;
         turn[0] = 0;
-        turn[1] = 0;
-        turn[2] = (unsigned short)heading_of(wf->facing != TASIM_WIRE_UNSET ? wf->facing : 0);
+        turn[1] = (unsigned short)heading_of(wf->facing != TASIM_WIRE_UNSET ? wf->facing : 0);
+        turn[2] = 0;
 
         plot = GetGridPosPLOT(wf->x / 16, wf->y / 16);
 
@@ -3459,12 +3472,13 @@ static void do_switches(void)
 }
 
 /* --------------------------------------------------------------- the per-frame
-   Same cadence as the other on-demand modules: the CLI polls the result in an
-   auto-wait loop, so a five-frame worst case is what it feels like. */
+   A test launch looks at every visit of the trigger family (16 ms), as the peek does: a harness
+   waits on each answer. A player's launch looks at one visit in five, the cadence of the other
+   on-demand modules. */
 
 void tagpu_scenario_frame(const TAGPU_FRAME* f)
 {
-    if (f && (f->frame_counter % 5))
+    if (f && !tagpu_regstore_active() && (f->frame_counter % 5))
         return;
 
     g_frame = f ? f->frame_counter : 0;

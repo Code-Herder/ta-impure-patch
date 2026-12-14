@@ -383,7 +383,8 @@ snapshot.
 `apply_now` (`tagpu_scenario.c:1844-1896`) applies in one visit (T1, T5): it resolves every entity
 (with `on_error: abort` a failure creates nothing), writes the switches and resources, snapshots and
 clears, creates units with
-`UNITS_CreateUnit 0x485F50(owner, type, x<<16, alt<<16, y<<16, fullHp 1, stateMask 1, index 0)`
+`UNITS_CreateUnit 0x485F50(owner, type, x<<16, alt<<16, y<<16, fullHp, stateMask 1, index)`, `fullHp` 0
+for a part-built unit and 1 otherwise ([scenario format](../scenario-format.html)),
 inside `tagpu_kill_hold`/`tagpu_kill_flush`, then spawns features, issues orders and resolves the
 camera target. The visit is at `0x4969D2`, after the draw call at `0x4969CD` in the frame
 `0x496790`: on the game thread, outside the tick loop. The camera itself is placed afterwards from

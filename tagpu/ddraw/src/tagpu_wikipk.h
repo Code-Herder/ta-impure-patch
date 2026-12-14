@@ -112,6 +112,8 @@ typedef struct TAGPU_PK_WIKI {
     uint8_t  tech_fit;          /* the tree is fitted to the canvas the frame draws: tech_cam
                                    is not read                                               */
     uint8_t  tech_all;          /* All links: every builder's edge                            */
+    uint8_t  tech_more;         /* the picked unit's weapon cards whose details are unfolded,
+                                   bit i for slot i (weapons.js `card`)                      */
     int16_t  tech_sel;          /* the picked unit, an order index of the side's walk; -1 none */
     float    tech_cam[3];       /* z (device pixels a tree unit), x, y (the tree point at the
                                    canvas's top-left corner)                                 */

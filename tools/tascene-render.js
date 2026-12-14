@@ -165,9 +165,12 @@ function baseAtlas(pal, r8, w, h, rects, pad) {
 // THE FACE-SHADE MULTIPLIER, tagpu_render3do.c's `s_shadeK` in the same
 // order of operations: per SHD row, the least-squares slope through the
 // origin of the shaded colour against the unshaded one over every channel
-// the row does not clip (>= 250), normalised so the neutral row is 1.0
+// the row does not clip (>= 250), normalised so the neutral row is 1.0; and
+// under it, row 1 + c, the index the table maps colour c to at each row (a
+// row past `rows` leaves it as it is) -- the unit shader's key test for a flat
+// face (tagpu_native.c FS)
 function shadeK(pal, shd, rows, neutral) {
-  const raw = new Float64Array(32), k = new Float32Array(32);
+  const raw = new Float64Array(32), k = new Float32Array(32 * 257);
   for (let r = 0; r < 32; r++) {
     let sxy = 0, sxx = 0;
     if (r < rows)
@@ -183,6 +186,8 @@ function shadeK(pal, shd, rows, neutral) {
   }
   const n = raw[neutral] > 0 ? raw[neutral] : 1;
   for (let r = 0; r < 32; r++) k[r] = raw[r] / n;
+  for (let c = 0; c < 256; c++)
+    for (let r = 0; r < 32; r++) k[(1 + c) * 32 + r] = r < rows ? shd[r * 256 + c] : c;
   return k;
 }
 
@@ -748,8 +753,13 @@ function emitUnits(p, L) {
       // THE ENGINE'S RULE, when the instance asks for it (the in-game wiki's stage): a lit unit takes each vertex's
       // row from its own normal, posed -- ftol(dot(N, L) * 5) & 31, L the engine's light at 0x5065F8, row 0 taken as
       // 5 (tagpu_posedraw.c `shRow`) -- and any other the neutral row. A quad's corners are blended across the two
-      // triangles, not bilinearly as the engine's rasteriser does.
+      // triangles, not bilinearly as the engine's rasteriser does. A vertex the engine draws through its plain
+      // rasteriser -- any unit's but a lit one's, and a finished unit's live piece (`live`, tagpu_posedraw.h
+      // TAGPU_PD_SHADE_LIVE) -- is on the neutral row, and its flat index reaches the frame as it is (`raw`: the
+      // fragment stage's key test, tagpu_native.c FS), into the keyed composite or scratch, or, for a live piece of
+      // a unit without ZBuffer, straight onto the frame (`paint`, past every key).
       const es = inst.engineShade, vshade = es ? [0, 0, 0] : null, qrows = es ? [[], [], []] : null;
+      const raw = [false, false, false], paint = [false, false, false];
       if (es) {
         const nv = es.normals;
         const row = k => {
@@ -758,8 +768,11 @@ function emitUnits(p, L) {
           return (r === 0 ? 5 : r) / 31;
         };
         for (let t2 = 0; t2 < 3; t2++) {
-          const k = (i / UNIT_STRIDE + t2) * 15;
-          if (!es.lit || !nv || k + 14 >= nv.length) {
+          const v = i / UNIT_STRIDE + t2, k = v * 15;
+          const live = !!(es.live && es.live[v] && !inst.nano);
+          raw[t2] = !es.lit || live;
+          paint[t2] = live && !es.zbuf;
+          if (raw[t2] || !nv || k + 14 >= nv.length) {
             vshade[t2] = SH_NEUTRAL / 31;
             qrows[t2] = [vshade[t2], vshade[t2], vshade[t2], vshade[t2]];
             continue;
@@ -804,7 +817,7 @@ function emitUnits(p, L) {
         uVerts[q + 1] = (-z - y * 0.5) + hotY;
         uVerts[q + 2] = enc + md;
         uVerts[q + 3] = mesh[o + 3]; uVerts[q + 4] = mesh[o + 4];
-        uVerts[q + 5] = mesh[o + 5]; uVerts[q + 6] = mesh[o + 6];
+        uVerts[q + 5] = mesh[o + 5]; uVerts[q + 6] = mesh[o + 6] < 0 && raw[t2] ? (paint[t2] ? -3 : -2) : mesh[o + 6];
         uVerts[q + 7] = vshade ? vshade[t2] : shade;
         if (p.qout) {
           const qq = n * QVST, v = i / UNIT_STRIDE + t2, qd = es && es.quad;
@@ -890,14 +903,14 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
                                 "uBase", "uShadeK", "uSun", "uAmb", "uNorm",
                                 "uShadowOn"]);
   // one draw's own numbers: the shaders' `Unit` block (tagpu_glsl.h). `uPass` says which of a unit's draws it is,
-  // 0 the body and 1 the hard shadow (TAGPU_GLSL_PASS_*).
+  // 0 the body, 1 the hard shadow and 3 a nanoframe's whole model for the stencil (TAGPU_GLSL_PASS_*).
   const unit = uniformBlock(gl, prog, "Unit", 0);
   nameShadowUnits(gl, prog);
   const pad = units.atlas.pad || 0;
   const rects = Object.values(units.atlas.frames || {});
   tex2D(gl, 18, gl.RGBA8, units.atlas.w, units.atlas.h, gl.RGBA,
         gl.UNSIGNED_BYTE, baseAtlas(pal, r8, units.atlas.w, units.atlas.h, rects, pad));
-  tex2D(gl, 19, gl.R32F, 32, 1, gl.RED, gl.FLOAT, shadeK(pal, shd, rows, neutral));
+  tex2D(gl, 19, gl.R32F, 32, 257, gl.RED, gl.FLOAT, shadeK(pal, shd, rows, neutral));
   gl.activeTexture(gl.TEXTURE0);
   return {
     prog, U, unit,
@@ -951,10 +964,31 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
     // cover the same fragments and leave no mark behind. Clearing per unit keeps
     // two units' shadows stacking the way the engine's two separate blits do.
     // The same scheme as tagpu_native.c, which this lane exists to mirror.
+    //
+    // A NANOFRAME STRUCTURE'S SLANT goes round its whole model (tagpu_vk_unit.c
+    // `build_nano_pipelines`): the body range drawn as uPass 3 -- every face it
+    // paints, its key texels out, no build recolour -- on the shadow's ground
+    // line (the slant's own dy, without its 5) sets stencil bit 2 with the
+    // depth test off, the mark passes only where that bit is clear, and the
+    // body clears it again. The engine punches the full composite out of the
+    // slant (0x4B9D70), so the ground under the model stays bare.
     silhouettes(ranges, want) {
       gl.depthMask(false);
       gl.enable(gl.STENCIL_TEST);
       gl.uniform1i(U.uPass, 1);
+      const body = (r, op, ref) => {
+        gl.uniform1i(U.uPass, 3);
+        gl.uniform2f(U.uOffset, 0, r.dy);
+        gl.disable(gl.DEPTH_TEST);
+        gl.stencilMask(0x02);
+        gl.stencilFunc(gl.ALWAYS, ref, 0xFF);
+        gl.stencilOp(gl.KEEP, gl.KEEP, op);
+        gl.colorMask(false, false, false, false);
+        gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+        gl.enable(gl.DEPTH_TEST);
+        gl.stencilMask(0xFF);
+        gl.uniform1i(U.uPass, 1);
+      };
       for (const r of ranges) {
         if (!r.shadow || !want(r)) continue;
         // a structure's shadow is the slant range (emitUnits), a mobile
@@ -963,8 +997,10 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
         const first = r.slant ? r.slantFirst : r.first;
         const count = r.slant ? r.slantCount : r.count;
         if (!count) continue;
+        const hole = r.slant && r.inst && r.inst.nano && r.count > 0;
+        if (hole) body(r, gl.REPLACE, 0x02);
         gl.uniform2f(U.uOffset, 5, r.dy);
-        gl.stencilFunc(gl.ALWAYS, 1, 0xFF);
+        gl.stencilFunc(hole ? gl.EQUAL : gl.ALWAYS, 1, hole ? 0x02 : 0xFF);
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
         gl.colorMask(false, false, false, false);
         gl.drawArrays(gl.TRIANGLES, first, count);
@@ -972,6 +1008,7 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
         gl.colorMask(true, true, true, true);
         gl.drawArrays(gl.TRIANGLES, first, count);
+        if (hole) body(r, gl.ZERO, 0);
       }
       gl.colorMask(true, true, true, true);
       gl.disable(gl.STENCIL_TEST);

@@ -237,6 +237,7 @@ PAGES = [
     ("compat/identify",           "Identifying a setup",       "Compatibility"),
     ("compat/mod-credits",        "Who makes each mod",        "Compatibility"),
     ("compat/suite",              "The compat suite",          "Compatibility"),
+    ("compat/render-check",       "The render check",          "Compatibility"),
 
     ("impai/overview",            "Overview & where to read",  "ImpAI & tasim"),
     ("impai/decisions",           "Decisions",                 "ImpAI & tasim", "The plan"),

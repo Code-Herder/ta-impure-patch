@@ -127,14 +127,15 @@ int  tagpu_wikiworld_units_begin(const struct TAGPU_FRAME* f);
 
 /* One posed unit's piece matrices onto the facing `rot` (a 4x3, rows), in the stage's walk order:
    `pose` its script's posed model (`npose` primitives, matched against the unit's `posed_of`), or
-   npose 0 for the rest pose with what Create() hides hidden. Each piece's 12 floats into `out`,
+   npose 0 for the rest pose with what Create() hides hidden. `built` is a finished unit's, whose
+   dont-cache pieces the engine draws live and unlit (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE). Each piece's 12 floats into `out`,
    its shade flag into `shaded` and its visibility word into `pvis` -- 0 hidden (an all-zero
    matrix), 1 drawn dont-cache, 3 drawn and cached. `u` and `bg` are the type's resolved unit and
    its bake (tagpu_wikiasset.h WIKI3DUNIT, tagpu_posebake.h TAGPU_PBGEOM), each array bg->nparts
    long. Render thread only: it composes in a static. */
 struct TAGPU_PBGEOM;
 void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const struct TAGPU_PBGEOM* bg,
-                                  const WIKISTAGEPIECE* pose, int npose, const float* rot,
+                                  const WIKISTAGEPIECE* pose, int npose, int built, const float* rot,
                                   float* out, unsigned char* shaded, unsigned char* pvis);
 
 #endif

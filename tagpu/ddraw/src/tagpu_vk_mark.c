@@ -559,11 +559,19 @@ static int build_pipelines(const TAGPU_VKPASS* d, VkRenderPass rp)
                                   &s_pipeLine) != VK_SUCCESS)
         goto done;
     /* the selection rects: the depth TEST on with LESS -- the unit pass's own
-       compare, against the keys that pass wrote -- and never written, so a
-       rect cannot hide anything drawn after it. NOT A FAILURE OF THE PASS IF
-       IT WILL NOT BUILD: the rects are dropped and the rest of the markers
-       still draw (`record` reads the NULL). */
+       compare, against the keys that pass wrote -- and the depth WRITTEN, at the
+       rect's key (tagpu_native.c `selbox_emit`: its unit's key less half). The
+       rects are recorded before the effects (`tagpu_vk_mark_record_rects`), and
+       the write is what puts each effect on the engine's side of them: the
+       engine draws a ground unit's rect in its row sweep (0x4699EB), after
+       particle layers 0..4 and before layers 5..6, its explosions (the flash
+       lightens the rect) and layer 7, and an aircraft's in its air sweep
+       (0x469B8A), before layers 8..9 -- and the effects pass keys exactly those
+       below and above the rect keys. NOT A FAILURE OF THE PASS IF IT WILL NOT
+       BUILD: the rects are dropped and the rest of the markers still draw
+       (`record_rects` reads the NULL). */
     ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_TRUE;
     ds.depthCompareOp = VK_COMPARE_OP_LESS;
     if (vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL,
                                   &s_pipeLineZ) != VK_SUCCESS) {
@@ -994,8 +1002,10 @@ static void mk_scissor(const TAGPU_MKHAND* h, uint32_t w, uint32_t hh,
     out->extent.width = (uint32_t)ww; out->extent.height = (uint32_t)hgt;
 }
 
-void tagpu_vk_mark_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
-                          VkRenderPass rp, uint32_t w, uint32_t h)
+/* The list's draws of one kind into the caller's render pass: the depth-written
+   selection rects (`rects` 1), or every other draw (`rects` 0). */
+static void record_draws(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
+                         VkRenderPass rp, uint32_t w, uint32_t h, int rects)
 {
     VkDeviceSize zero = 0;
     VkViewport vp;
@@ -1081,6 +1091,7 @@ void tagpu_vk_mark_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
            VK_NULL_HANDLE is undefined rather than loud and the cost of the
            branch is nothing. The rects' pipeline may be NULL, and then the
            rects alone are not drawn. */
+        if (!g->depth != !rects) continue;
         if (g->lines && !s_pipeLine) continue;
         if (g->depth && !s_pipeLineZ) continue;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1103,7 +1114,7 @@ void tagpu_vk_mark_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
         if (g->lines) vkCmdDraw(cb, 6, (uint32_t)g->count, 0, (uint32_t)g->first);
         else          vkCmdDraw(cb, (uint32_t)g->count, 1, (uint32_t)g->first, 0);
     }
-    if (!s_saidDrew) {
+    if (!rects && !s_saidDrew) {
         s_saidDrew = 1;
         plog(d, "mark: drew %d list entr(ies), %d vertices; first entry "
                 "first=%d count=%d lines=%d text=%d fog=%d tex=%d",
@@ -1111,6 +1122,18 @@ void tagpu_vk_mark_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
              s_h.draws[0].lines, s_h.draws[0].text, s_h.draws[0].fog,
              s_h.draws[0].tex);
     }
+}
+
+void tagpu_vk_mark_record_rects(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
+                                VkRenderPass rp, uint32_t w, uint32_t h)
+{
+    record_draws(d, cb, slot, rp, w, h, 1);
+}
+
+void tagpu_vk_mark_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
+                          VkRenderPass rp, uint32_t w, uint32_t h)
+{
+    record_draws(d, cb, slot, rp, w, h, 0);
 }
 
 int tagpu_vk_mark_ab_frame(void) { return s_abFrame; }

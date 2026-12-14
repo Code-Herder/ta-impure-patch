@@ -324,7 +324,8 @@ state dump's `tech`: the view asked, the camera the last frame drew, its canvas 
   (tt7) About narrows the canvas the tree is fitted to, clears the pick, and closes;
   (tt8) the unit's view: the commander's script runs on the view's host and its picture is drawn (`wikiview:`'s
        vertices; --shots grabs it), Walk moves its pieces, Reset makes a new host with Turn kept, a drag turns the
-       camera and stops the spin, a notch moves it in, and the close ends it;
+       camera and stops the spin, a notch moves it in, its first weapon card's More unfolds the card's details
+       (the panel's limit grows), and the close ends it and folds them;
   (tt9) with --shots: ARMCV's and ARMSOLAR's views grabbed with Turn off, with their cameras (views.json), for
        tools/wiki/viewcheck.py to hold to the mockup's at the same camera.
 mods, per setup of tools/compat/setups.json (`all`: retail, Escalation, Total Mayhem, ProTA, TA Zero,
@@ -787,6 +788,21 @@ def press(c, d, key):
     t0 = time.monotonic()
     c.keys("dclick:%d,%d" % c.centre(c.hit(d, key)))
     return t0
+
+
+def panel_until(c, d, want, what, notches=16):
+    """The unit's panel wheeled down a notch at a time until the drawn frame has a hit `want(key)` takes: its
+    sections below the first screen (the Weapons section's cards push the chips down). Returns the frame."""
+    for _ in range(notches):
+        if any(want(h["key"]) for h in d["hits"]):
+            return d
+        top = d["scroll_drawn"][3]
+        assert top < d["scroll_max"][3], f"{what}: the panel is scrolled to its end and shows none"
+        x, y = c.centre(c.hit(d, "scroll:unit"))
+        c.keys(f"dwheel:{x},{y},-1")
+        d = wait_dump(c, lambda d: d["scroll_drawn"][3] != top, f"{what}: the wheel over the panel did not scroll it")
+    assert any(want(h["key"]) for h in d["hits"]), f"{what}: {notches} notches down the panel show none"
+    return d
 
 
 def to_entry(c, entry, what):
@@ -4143,8 +4159,9 @@ def techtree(c, shots, res):
     d = wait_dump(c, lambda d: page_drawn(d) and d["tech"]["drawn"] and any(h["key"] == "uclose" for h in d["hits"])
                   and d["tech"]["cv"][2] < cv0[2] - 1, "(tt5) the pick opened no panel over the stage")
     cvp = d["tech"]["cv"][2]
-    chips = [h for h in d["hits"] if h["key"].startswith("unit:") and int(h["key"][5:]) != d["tech"]["sel"]]
-    assert chips, "(tt5) the panel shows no chip of another unit"
+    other = lambda k, sel=d["tech"]["sel"]: k.startswith("unit:") and int(k[5:]) != sel  # noqa: E731
+    d = panel_until(c, d, other, "(tt5) a chip of another unit")
+    chips = [h for h in d["hits"] if other(h["key"])]
     k3 = int(chips[0]["key"][5:])
     press(c, d, chips[0]["key"])
     d = wait_dump(c, lambda d: d["tech"]["sel"] == k3 and not d["tech"]["fit"] and d["tech"]["drawn"],
@@ -4237,8 +4254,16 @@ def techtree(c, shots, res):
     print(f"wiki techtree: (tt8) the view of {d['tech']['sel_name']} drew {nv} vertices and ran {v0['pieces']} pieces; Walk moved them; Reset "
           f"made host {d['tech']['view']['serial']}; a drag turned the camera to {cam[0]:.3f}, {cam[1]:.3f}; a notch to "
           f"{d['tech']['view']['cam'][2]:.3f} of the fitted distance")
+    # the first weapon card's More unfolds its details: the panel grows by them; a closed panel folds them again
+    d = panel_until(c, d, lambda k: k == "wfold:0", f"(tt8) {d['tech']['sel_name']}'s first weapon card's More")
+    mx0 = d["scroll_max"][3]
+    press(c, d, "wfold:0")
+    d = wait_dump(c, lambda d: d["tech"]["more"] == 1 and d["scroll_max"][3] > mx0, "(tt8) More unfolded no weapon's details")
+    print(f"wiki techtree: (tt8) More on {d['tech']['sel_name']}'s first weapon: the panel's limit {mx0:.1f} -> "
+          f"{d['scroll_max'][3]:.1f} units")
     press(c, d, "uclose")
     d = wait_dump(c, lambda d: d["tech"]["sel"] == -1 and d["tech"]["view"]["body"] == -1, "(tt8) the view outlived its panel")
+    assert d["tech"]["more"] == 0, f"(tt8) the closed panel kept its weapon cards unfolded: {d['tech']['more']}"
 
     # (tt9) the pictures tools/wiki/viewcheck.py holds to the mockup's: ARMCV, a builder's card, and ARMSOLAR, a chip of
     # the commander's panel -- the cull and the per-pixel quads -- each view grabbed with Turn off, its camera and rect

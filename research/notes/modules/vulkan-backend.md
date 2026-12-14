@@ -147,6 +147,13 @@ the compiler does. `$(CC) -E` is what does it — and its `# <line> "<file>"` ma
 skipped, because the quoted FILE NAME in one of them is otherwise spliced into the middle of a
 shader, which compiles and then draws something wrong.
 
+**A variant is one shader with one define**, inserted after its version line (`VARIANTS`): the
+C source keeps one text, which `tools/tascene` copies the same way for the wiki mockup
+(`SHADER_SET`, a `(symbol, define)` pair). `tagpu_native::WFS` is `tagpu_native::FS` with
+`TAGPU_HEIGHT_DEPTH`, for the nanoframe wire's three stencil draws: it writes `gl_FragDepth`,
+which the body's fragment stage must not pay for, since a stage that writes its depth loses
+the early depth test.
+
 **The invariant, checked on every run rather than argued.** Strip the global-scope `in` / `out` /
 `uniform` declarations out of a shader and out of its translation, and the two must be
 **byte-identical** — every function, every constant, every line of every body. That residual is
@@ -389,8 +396,10 @@ check that its picture did not); `stencilok` now 1 wherever `dfmt` is set.
 — the world target's own pixels, `ss` to a game pixel — thickened to `w = ss` pixels across its
 minor axis, each end a `w` × `w` block, decided in integer arithmetic in the fragment stage. One rule for every preset:
 smooth when supersampled, and at `ss = 1` the engine's own line by construction. That covers the
-order markers' target and range circles, queued build sites, selection rects, lasers and lightning,
-and the nanoframe wire. The owner's decision and the gate's numbers are in
+order markers' target and range circles, queued build sites, selection rects, lasers and lightning.
+The nanoframe wire takes the same ends but its own engine rule, `0x4C0820`'s rows, walked on the
+game-pixel grid with each pixel a whole `ss` × `ss` block, over a wider band (`tagpu_glsl.h`
+`taOnRows`, `taWireBandR`; [build-state](../build-state.html) §7). The owner's decision and the gate's numbers are in
 [Hardware portability](../hardware-portability.html), decision 4 and the G21b block; this section is
 the map of what implements it.
 
@@ -407,8 +416,9 @@ the map of what implements it.
 | `tagpu_line.h` `tagpu_line_nudge` | an end moved by whole game pixels of the ZOOMED frame, `n·ss` line-grid pixels, after `tagpu_line_px` has placed it; re-bounded to `TAGPU_LINE_FAR` after the move. For a line the engine draws a fixed pixel beside another, whose offset belongs to the screen: an end nudged by one and its neighbour differ by exactly `ss` = `w`, so the two bands abut at every zoom, and at 1× `floor(ss·(k + 0.5)) − ss = floor(ss·(k − 0.5))` is the engine's own offset |
 | `tagpu_order.c` `draw_build` | `0x438C00`'s eight lines in integers, in its order (exe-reverse-engineering.md). The colour-B lines are the engine's ends; the colour-A lines are those same ends nudged by the engine's `±1` in zoomed game pixels (`tagpu_mark_emit_line`'s `nudge`), where the engine takes it in 1× pixels. Taken in the 1× frame, that pixel is `zoom` screen pixels, and the pair drew `zoom − 1` pixels apart at a zoom-in (3 px at 4×; at a fractional wheel level the gap differs from edge to edge with each end's own rounding) and on one pixel at a zoom-out. MEASURED 2026-09-25 on `marker-mix` with a queued ARMSOLAR, `ss = 2`, 1024×768: the frame at 1× byte-identical to the build before (0 px in the viewport); at 0.5, 0.8, 1.5, 2, 2.37, 3 and 4 the two lines one contiguous run across every edge, where the build before had a gap of 1–3 px from 2× up |
 | `tagpu_fx.c` `LVS`/`LFS`; `tagpu_vk_fx.c` | the `LINES` bucket holds one record a line at the bucket stride, drawn `vkCmdDraw(6, n, 0, first)`; `uGrid` at 64 of the 80-byte fragment block, `ss` from the hand-over |
-| `tagpu_posedraw.c` `WVS`; `tagpu_vk_unit.c` `wire_layout`, `wire_anchor`, `wire_ref` | the wire posed on the device, one instance an edge out of the unit's own geometry and material streams bound at instance rate, two vertices a step: the body's 16.16 rounding and projection, key + 0.15, each end put on the line grid as `uWireKi + floor(uWireKf + q·uLineS)` — the anchor's `ss·Z(anchor)` split in double once a unit, every step after it `precise` and rounded once (units.md, *The nanoframe wire*); `WVS` mixes the per-end key, height and world point along `t`; `uGrid` at 208 of `tagpu_native::FS`'s 224-byte block. `wire_ref` places the same ends on the CPU for the A/B frame's list alone |
-| `tagpu_native.c` FS | `vLineOn`/`vLine`: the line test for the wire; 0 from `VS` and `FXVS` |
+| `tagpu_posedraw.c` `WVS`; `tagpu_vk_unit.c` `wire_layout`, `wire_anchor`, `wire_ref` | the wire posed on the device, one instance an edge out of the unit's own geometry stream bound at instance rate, two vertices a step (the ends' positions and pieces and the face's area); an edge of a face wound against the screen dropped: the body's 16.16 rounding and projection, key + 0.15, each end put on the line grid as `uWireKi + floor(uWireKf + q·uLineS)` — the anchor's `ss·Z(anchor)` split in double once a unit, every step after it `precise` and rounded once (units.md, *The nanoframe wire*); `WVS` mixes the per-end key, height and world point along `t`; `uGrid` at 208 of `tagpu_native::FS`'s 240-byte block, `uDepthScale` and `uHideR` at 224 and 228 (the height test's, `tagpu_native::WFS`). `wire_ref` places the same ends on the CPU for the A/B frame's list alone |
+| `tagpu_native.c` FS | `vLineOn`/`vLine`: the line test for the wire (`taRowKeeps`); 0 from `VS` and `FXVS`; `uPass` 3 (`TAGPU_GLSL_PASS_MASK`) writes nothing but the stencil and keeps the key test |
+| `tagpu_vk_unit.c` `build_nano_pipelines` | a nanoframe's whole model in the stencil: bit 2 cuts its footprint out of its slant, bit 4 hides its wire's back lines (mark, model, draw, all three writing their key from the engine's whole heights: `tagpu_native::WFS`), bit 8 keeps its body to the nearest surface (erased-above fragments, keyed texels included, mark; the body where clear; the same fragments clear), one unit at a time; each group dropped when its pipelines are refused, named on the `unit: up` line |
 
 **The invariant, and why each part holds by construction.** The pixel decision takes only
 integers: two line-grid ends decided once on the CPU, the fragment's own integer target pixel,
@@ -474,9 +484,8 @@ thickening to `w`, and dropping what lies outside the rect, as the viewport scis
 refuses a capture that is not the line grid rather than resampling it.
 
 **Gaps.** The line-only capture the gate used came from a diagnostic build; the shipped build has
-no switch for it. The wire's rule is the walk, not the engine's polygon edge walk: they agree on
-steep edges and differ on shallow ones, where the engine lights two pixels a scanline and the
-walk a full run (hardware-portability.md, G21b). The clip at 8× was measured under the
+no switch for it. The oracle models the wire's rows (`rows`, for the `posedraw` list), not which of
+them the unit's own model hides, and the rows have not been re-run against a capture. The clip at 8× was measured under the
 game-pixel rule the branch had before and not re-run under this one.
 
 ### 2.94 The Windows gate: every pass on an AMD GCN card, and the restorer's unsigned limits (`tagpu_restore_core.c`, `tagpu_vk_restore.c`) — G21d
@@ -711,7 +720,7 @@ every frame, so a refusal is settled once. How depends on what the picture loses
 
 | the pass | what its refusal does | when it comes back |
 |---|---|---|
-| `gui`, `terr`, `unit`, `feat` | the frame would have no UI, ground, units or features, so the seam returns `-2` at the top of the next frame: `vk_down`, `ST_FAILED`, and `render_vk.c` retries | at once, on the rebuilt lane. `VK_RETRY_BUDGET` (3 per render thread) then ends the session: `vk: the lane cannot draw - the session ends`, a box saying so, and the process terminated (`vk_give_up`). Nothing hands a Vulkan session to GDI; GDI is `tagpu_gdi.on`'s, at launch. `VK_RETRY_EARNED_FRAMES` (18 000 presented frames since the last failure, five minutes at 60 Hz) earns the spent retries back, so the budget bounds a lane that keeps failing and not the failures of a long session |
+| `gui`, `terr`, `unit`, `feat` | the frame would have no UI, ground, units or features, so the seam returns `-2` at the top of the next frame: `vk_down`, `ST_FAILED`, and `render_vk.c` retries | at once, on the rebuilt lane. `VK_RETRY_BUDGET` (3 per render thread) then ends the session: `vk: the lane cannot draw - the session ends`, a box saying so, and the process terminated (`vk_give_up`). **A device asked for by name gives way to Auto first** (`tagpu_vk_gpu_fall_back`), for the session and with a fresh budget, whether it failed at its bring-up or spent its retries; the stored choice stays, and Auto failing ends the session, so a name buys one more round and no more. Nothing hands a Vulkan session to GDI; GDI is `tagpu_gdi.on`'s, at launch. `VK_RETRY_EARNED_FRAMES` (18 000 presented frames since the last failure, five minutes at 60 Hz) earns the spent retries back, so the budget bounds a lane that keeps failing and not the failures of a long session |
 | `fx`, `shadow`, `mark`, `scaffold` | the seam drains the device, tears that pass down and it stays off | the next `vk_down`, or a swapchain rebuild that changes the extent, image count or format |
 | `world`'s target | the world draws on the swapchain image at 1×, with its own Gamma path | the same |
 | the HUD and the wiki | `tagpu_hudstate_refuse` | the same (`tagpu_vk_hud_down` forgives), and a cause that remains refuses again |

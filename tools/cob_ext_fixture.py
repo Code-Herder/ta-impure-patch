@@ -48,20 +48,22 @@ def load(name, path):
     return SourceFileLoader(name, str(path)).load_module()
 
 
-def build(gamedir):
+def build(gamedir, unit=UNIT, bos=BOS, archive="cobext.ufo"):
+    """`archive` in `gamedir`: ARMSOLAR's model and FBI as `unit`, its script compiled from `bos`
+    (tools/cob_bits_fixture.py builds COBBITS the same way)."""
     hpipack = load("hpipack", TOOLS / "hpipack.py")
     tacob = load("tacob", TOOLS / "tacob")
     ta = hpipack.Archive(gamedir / "totala1.hpi")
-    fbi, n = re.subn(r"UnitName\s*=[^;]*;", f"UnitName={UNIT};",
+    fbi, n = re.subn(r"UnitName\s*=[^;]*;", f"UnitName={unit};",
                      ta.read("units/armsolar.fbi").decode("latin-1"), count=1, flags=re.I)
     if n != 1:
         sys.exit("cob_ext_fixture: ARMSOLAR's FBI has no UnitName")
-    cob = tacob.write_cob(tacob.compile_bos(BOS.read_text(encoding="latin-1"), str(BOS)))
+    cob = tacob.write_cob(tacob.compile_bos(bos.read_text(encoding="latin-1"), str(bos)))
     tree = {}
-    hpipack.insert(tree, f"units/{UNIT.lower()}.fbi", fbi.encode("latin-1"))
-    hpipack.insert(tree, f"scripts/{UNIT.lower()}.cob", cob)
-    (gamedir / "cobext.ufo").write_bytes(hpipack.build(tree))
-    print(f"{gamedir / 'cobext.ufo'}: {UNIT}, {len(cob)} bytes of script")
+    hpipack.insert(tree, f"units/{unit.lower()}.fbi", fbi.encode("latin-1"))
+    hpipack.insert(tree, f"scripts/{unit.lower()}.cob", cob)
+    (gamedir / archive).write_bytes(hpipack.build(tree))
+    print(f"{gamedir / archive}: {unit}, {len(cob)} bytes of script")
 
 
 def peek(instance, *specs):

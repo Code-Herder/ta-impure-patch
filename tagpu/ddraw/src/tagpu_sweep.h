@@ -52,4 +52,10 @@ int tagpu_sweep_fill(TAGPU_PK_SWEEP* h, TAGPU_PK_SWEEPITEM* items, unsigned max,
    when no record stands. */
 void tagpu_sweep_take(const TAGPU_CMD_SWEEP* c);
 
+/* THE WORK IN HAND, for the time-left readout (tagpu_buildtime.c): the features and units the
+   controlled player's constructors are reclaiming or resurrecting now, one entry a target, each with
+   the ticks the engine's own count leaves it. Game thread, in the packet's fill; the entries written,
+   at most `max`. */
+unsigned tagpu_sweep_jobs(TAGPU_PK_JOB* out, unsigned max);
+
 #endif

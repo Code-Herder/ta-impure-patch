@@ -644,7 +644,7 @@ positional reader agrees with an instruction-for-instruction emulation of `0x4C2
 **A screen's pictures.**
 
 - **The panel**, the id-0 case of the stage pass (`0x4A84F2..0x4A8658`). It looks up `panel=` in
-  `<anims>\<SCREEN>.GAF`, then in commongui (`0x50925C`), then takes commongui's `BackTile` with
+  `<anims>\<SCREEN>.GAF` (the path built at `0x4A8537`), then in commongui (`0x50925C`), then takes commongui's `BackTile` with
   its hotspots zeroed (`0x4A8638..0x4A8656`). `0x4B0230` (called at `0x4A9127`) draws a
   one-frame picture once, at (0, 0) minus its hotspot, untiled. A picture of two or more frames
   is drawn as a 3 × 3 nine-slice of frame 0's size (`0x4B0344..0x4B0439`), its last row and
@@ -652,8 +652,11 @@ positional reader agrees with an instruction-for-instruction emulation of `0x4C2
 - **A button**, the id-1 case (`0x4A8B4B`). It looks up its name in the screen's bank, then in
   commongui (`0x4A8BA1..0x4A8BF7`), with base frame `+0x13B` 0. When neither has it, it takes
   commongui's generic `CHECKBOX`, `stagebuttn%d` or `BUTTONS0` at the frame nearest the gadget's
-  size (`0x4A8C00..0x4A8DC9`). **The gadget is then resized to its picture's frame**
+  size (`0x4A8C00..0x4A8DC9`). The sequence goes to `+0x2F` (`0x4A8DCD`). **The gadget is then resized to its picture's frame**
   (`0x4A8DCB..0x4A8DF3`), so a pictured button's hit rect is the picture's, not the .GUI's.
+- **What the teardown frees of a record** (stage 2, `0x4A9562..0x4A95C0`): `+0x2B` when `+0xB4` bit 0
+  is set, an id 0's `+0xC0` and the `+0xD6` of ids 7 and 8. Not `+0x2F`, nor an id 12's `+0xB8`: a
+  pointer written there after stage 1 is the writer's own for as long as the screen stands.
 - **A download slot** (`+0xB4` bit 0, set by the fill above or by `gaffile=1;` in COMMON,
   `0x4AD4C1`) takes `<anims>\<NAME>_gadget.GAF`'s sequence named `<NAME>` (`_gadget` is
   `0x509970`), with no fallback (`0x4A83E2..0x4A84D8`).
@@ -694,7 +697,10 @@ Python tool, is `tools/ta3do`'s `gaf_compose`.
   handler's at `0x4A6B79..0x4A6B95` (press) and `0x4A6E84..0x4A6EAC` (release).
 - **The scan.** The pump offers each event to gadgets 1..N in file order and stops at the first
   whose handler returns 1 (`0x4AA549..0x4AA54E`). An inactive gadget (`+0x29` = 0) is skipped
-  before anything else (`0x4AA1CE..0x4AA1D3`). A greyed one's handler, `0x4A6AE0`, returns 0 at
+  before anything else (`0x4AA1CE..0x4AA1D3`), as the draw loop skips it (`0x4A915D`): the in-game
+  options panel's tabs are that byte. The hovered gadget's help string goes to the gadget named
+  `HELPTEXT` (`0x4AA573..0x4AA654`, the search from `0x4AA5B5`; [GUI gadgets](../gui-gadgets.html)
+  §7). A label's font is the screen's n-th id 7 record's (`0x4A56F1..0x4A577D`, §3 there). A greyed one's handler, `0x4A6AE0`, returns 0 at
   once (`0x4A6B10..0x4A6B19`): no capture, no action and no quick key, though the pump still
   records it as hovered.
 - **A plain button** acts on the release. On the press each button holding the point drops the
@@ -1672,7 +1678,12 @@ which is why `slot` is the third argument. Glyphs then come out of it through `G
 
 **How a screen reaches the frame: `0x4AB0B0(GUIMEMSTRUCT*, OFFSCREEN* dst, RECT* dirty)`** —
 `stdcall`, `ret 0xC`, prologue `83 EC 10 57 8B 7C 24 18` (8): recurses bottom-to-top over
-`per_active`, and blits **`0x4C6B70(dst, panel+0xBC, xpos, ypos)`** (`0x4AB158`) only if
+`per_active` (`0x4AB0C5..0x4AB0D5`: `[screen+0]` first, so the lowest screen is blitted first; a NULL
+screen returns at `0x4AB0B8`; the test and blit run `0x4AB0DA..0x4AB15D`, reading `ControlsAry` and the
+rect `+0x13..+0x19` of every screen unchecked),
+and the mark `+0x14` it tests is set by GUI_Pop on the screen it uncovers (`0x4A96A7`), by the gadget
+draw `0x4A5F40` on the top screen (`0x4A5F5E`), and by GUI_Load on the screen a load with flag `0x800`
+covers, after its modal dim (`0x4AA975`) [DISASSEMBLED 2026-12-11], and blits **`0x4C6B70(dst, panel+0xBC, xpos, ypos)`** (`0x4AB158`) only if
 `mem+0x14 == 1` (cleared after) or `0x4B67D0(&panelRect, dirty)` [INFERRED name] says the rect
 overlaps. Two callers: `0x49FA28` in the **message-box loop `0x49F9C0(gi, untilScreen)`**
 (one caller, `0x4437B0`, for `MSGBOX.GUI`; *Who pushes the two rings*) —
@@ -2989,8 +3000,9 @@ records 1 to the count `+0xB6` of `[top+4]`, `0x15B` bytes apart, comparing each
 bytes (`0x4E4760`, `0x4A0850`), into that record's `+0xB6`, sets `gi+0xCCA = 1` (`0x4A085E`) and
 calls `0x4A05E0(gi, index)` (`0x4A0868`). It never searches below the top screen, so it is called
 right after the opener has pushed YESORNO. One direct call in the image: `0x4265C9`. Impure calls
-it with `"TITLE"` to retitle Leave's question, and with `"DRAWKEY"` for the in-game panel's Draw
-key caption ([settings](../modules/settings.html)).
+it with `"TITLE"` to retitle Leave's question, with `"DRAWKEY"` for the in-game panel's Draw
+key caption, and at the panel's open for the buttons given a plate of its own, whose captions stage 1
+cut to the plate it found ([settings](../modules/settings.html)).
 
 **`0x4A05E0(gi, index)`: a button's accelerator from its caption** [DISASSEMBLED 2026-11-16,
 `0x4A05E0..0x4A07C4`]. Called by the label setter (`0x4A0868`), GUI_Load's build (`0x4A8B83`, and
@@ -3038,8 +3050,9 @@ button with it answers; the reader responsible was not found -- the pump's click
 (`0x4C69F0`, from `0x4A9071..0x4A907C`), stores it at `+0xBC`, and copies the screen under it from
 `(-x, -y)` (`0x4A9081..0x4A9098`, through `0x4C6B70`); the copy `0x4CBBE0` refuses an origin outside
 either surface and clamps the size to both (`0x4CBBE0..0x4CBC90`). An `id 12` picture resolves its
-frame by NAME in the panel's bank, then the shared one, into `+0xB8` (`0x4A8ACA`), and is drawn by
-`0x4A4660`; a panel's background is `0x4B0230` (one frame blitted at (0,0), several nine-sliced,
+frame by NAME in the panel's bank, then the shared one, into `+0xB8` (`0x4A8ACA`; NULL, and nothing
+drawn, when neither has it; stored at `0x4A8B44`), and is drawn by `0x4A5E50` from that field
+(`0x4A5E86`); a panel's background is `0x4B0230` (one frame blitted at (0,0), several nine-sliced,
 `0x4B039C..0x4B0439`). The GAF blitter's single-frame path `0x4B7F90` intersects the frame's rect
 with the context's clip (`0x4C6AE0`, `0x4B7E60`) and returns on an empty one; an uncompressed frame
 (`+9 == 0`) goes to `0x4CBE70` with the key `+8` (`0x4B8021..0x4B8108`; the clip at
@@ -3829,24 +3842,32 @@ fall to `0x45E48C` and be ignored.
 **Who reads bits 1 and 5** (a full scan): bit 1 at `0x459842` and `0x459BEA` in the plain
 rasteriser `0x459830`, and at `0x459C82` and `0x45A404` in the lit rasteriser `0x459C70` — the
 supersampled bake paths; bit 5 only at `0x45874A` in the builder `0x4586A0`, choosing `0x459C70`
-(Gouraud) over `0x459830` for units with the structure bit `0x20000000`. **All three are the
-engine's own unit bake**, which no Vulkan pass presents; the DLL's packet copies the word and
-uses bits 0, 2, 3 and 4. MEASURED 2026-09-23, `crowd-static` paused, 1024×768: toggling
-`SHADING` or `ANTI` in the in-game screen changed **0 world pixels** under Classic++ and under
-Classic (the bits verified to flip: `0x3E` → `0x1E` → `0x1C`); the panel's own pixels are the
-whole difference. Bits 2 and 3 are read at `0x45928E`/`0x4594A2` and `0x459324` (the unit-shadow
+(Gouraud) over `0x459830` for units with the structure bit `0x20000000`. **The readers that draw
+are all the engine's own unit bake**, which no Vulkan pass presents. Bit 1's other readers change
+no picture: the registry loader writing the default back when the value is absent (`0x42FF7C`),
+the registry saver (`0x431108`, through `0x430F00`), the stock Visuals screen seeding its toggle
+(`0x45E972`), and a console toggle that flips it and re-bakes (`0x416516`). The saver mirrors what
+the store pushed into the instance's registry, so under `tagpu_defaults.off` the registry holds
+the last value pushed, not stock's default. The DLL's packet copies the word and
+uses bits 0 and 2 to 5: bit 5 is the unit pass's `lit` (`tagpu_native.c`), which puts a
+structure, a 3D wreck and the build ghost on the engine's shade rows, as `0x45874A` puts a
+structure on `0x459C70`. MEASURED 2026-09-23, before the unit pass read bit 5, `crowd-static`
+paused, 1024×768: toggling `SHADING` or `ANTI` in the in-game screen changed **0 world pixels**
+under Classic++ and under Classic (the bits verified to flip: `0x3E` → `0x1E` → `0x1C`); bit 5
+now changes every structure's shading. Bits 2 and 3 are read at `0x45928E`/`0x4594A2` and `0x459324` (the unit-shadow
 gates in `0x459200`), bit 4 at `0x46A6ED`, `0x46A784`, `0x46A7E0` (feature shadows); ours in
 `tagpu_native.c` (2, 3) and `tagpu_feat.c` (4). Bit 6 at `0x484A5E`/`0x484A9F` (fog), bit 7 at
 `0x486C74`/`0x494935`.
 
 **What the DLL does with it** (observers, no byte patch): `0x42F9A0` is watched — after the
-first load the store is pushed (Gamma, the shadow bits, the pins, the resolved screen size);
+first load the store is pushed (Gamma, the shadow bits, Anti-alias from the store's `antialias`,
+Shading from the store's `shading`, the resolved screen size);
 after each later load what memory held before it is put back, so a reload never changes an
 owned value, and the battleroom's size and `+gamma` — which stock saves, at `0x4462FC` and
 `0x4172CE` — last only until the next launch pushes the store. `0x45CAE0` is watched and
 the store pushed after it. The two slider callbacks are replaced per visit in the gadget's
 `+0x144`, only while they are still the engine's, by wrappers that call them and then record the
 field. The in-game `VISUALRT.GUI` is replaced by a generated one carrying `GAMMA`, `RESTORE` and
-`UNDO` under their stock names and rects. The re-bake `0x437C80` is called when the Shadows row
-changes the word in game, as the stock toggle does. Under `tagpu_defaults.off` none of this is installed: the
+`UNDO` under their stock names and rects. The re-bake `0x437C80` is called whenever a push
+changes the word in game, as the stock toggles do. Under `tagpu_defaults.off` none of this is installed: the
 Shadows row writes bits 2–4 directly, and `RESTORE`/`UNDO` reach the stock branches.

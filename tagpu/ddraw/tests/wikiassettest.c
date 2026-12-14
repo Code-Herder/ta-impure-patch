@@ -181,7 +181,7 @@ static int input_make(int argc, char** argv, INPUT* I)
         { 0x50925Cu, "commongui", in->names.commongui }, { 0x5031BCu, "palettes", in->names.palettes },
         { 0x5033A4u, "palette", in->names.palette }, { 0x5031C8u, "guipal", in->names.guipal },
         { 0x50338Cu, "fonts", in->names.fonts }, { 0x503394u, "fnt_ext", in->names.fnt_ext },
-        { 0x504728u, "logos_seq", in->names.logos_seq } };
+        { 0x504728u, "logos_seq", in->names.logos_seq }, { 0x50392Cu, "weapons", in->names.weapons } };
     memset(I, 0, sizeof *I);
     for (i = 4; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--mounts")) mounts = argv[i + 1];
@@ -389,6 +389,46 @@ static int cmd_tech3d(int argc, char** argv)
     return 0;
 }
 
+/* a slot's or a death's weapon: its id, slot and, when a section has the id, the figures the cards
+   read (assetcheck.py tech_ref computes the same from gfx.py's tdf keys) */
+static void tech_num(const char* k, double v) { printf(",\"%s\":%.17g", k, v); }
+static void tech_weapon(const WIKITECH* t, const WIKITECHWEAPON* y)
+{
+    static const char* const KEY[WIKITECH_TRAITS + 1] = {
+        "interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+        "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow",
+        "targetable", "turret" };
+    const WIKITECHWEAP* x = y->weap >= 0 && y->weap < t->nweap ? &t->weap[y->weap] : NULL;
+    uint32_t q;
+    int k, n = 0;
+    printf("{\"id\":");
+    tech_bytes((const unsigned char*)y->id);
+    printf(",\"slot\":%d,\"name\":", y->slot);
+    tech_bytes((const unsigned char*)(x ? x->name : y->id));
+    if (x) {
+        printf(",\"range\":%d,\"damage\":%d,\"flags\":[", x->range, x->damage);
+        for (k = 0; k <= WIKITECH_TRAITS; k++) if (x->flags & (1u << k)) printf("%s\"%s\"", n++ ? "," : "", KEY[k]);
+        putchar(']');
+        tech_num("burst", x->burst); tech_num("burstrate", x->burstrate); tech_num("reload", x->reload);
+        tech_num("aoe", x->aoe); tech_num("velocity", x->velocity); tech_num("turnrate", x->turnrate);
+        tech_num("flight", x->flight); tech_num("eshot", x->eshot); tech_num("mshot", x->mshot);
+        tech_num("metal", x->metal); tech_num("energy", x->energy); tech_num("coverage", x->coverage);
+        tech_num("fire", x->fire);
+        if (x->flags & WTW_HAS_EDGE) tech_num("edge", x->edge); else printf(",\"edge\":null");
+        if (x->flags & WTW_HAS_TOLERANCE) tech_num("tolerance", x->tolerance); else printf(",\"tolerance\":null");
+        if (x->flags & WTW_HAS_ACCURACY) tech_num("accuracy", x->accuracy); else printf(",\"accuracy\":null");
+        if (x->flags & WTW_HAS_SPRAY) tech_num("spray", x->spray); else printf(",\"spray\":null");
+        printf(",\"vs\":[");
+        for (q = 0; q < x->nvs && x->vs + q < t->nvs; q++) {
+            printf("%s[", q ? "," : "");
+            tech_key(t->unit[t->vs[x->vs + q].unit].name);
+            printf(",%d]", t->vs[x->vs + q].damage);
+        }
+        putchar(']');
+    }
+    putchar('}');
+}
+
 static int cmd_tech(int argc, char** argv)
 {
     static INPUT I;
@@ -433,7 +473,7 @@ static int cmd_tech(int argc, char** argv)
     printf("],\"units\":{");
     for (i = 0; i < t->nunit; i++) {
         const WIKITECHUNIT* u = &t->unit[i];
-        int w;
+        int w, k2;
         printf("%s", i ? "," : "");
         tech_key(u->name);
         printf(":{\"name\":");
@@ -451,15 +491,21 @@ static int cmd_tech(int argc, char** argv)
                u->metal, u->energy, u->buildtime, u->speed, u->workertime, u->energymake, u->metalmake, u->extracts,
                u->mstore, u->estore);
         for (w = 0; w < u->nweapon; w++) {
-            const WIKITECHWEAPON* x = &u->weapon[w];
-            printf("%s{\"id\":", w ? "," : "");
-            tech_bytes((const unsigned char*)x->id);
-            printf(",\"name\":");
-            tech_bytes((const unsigned char*)x->name);
-            if (x->known) printf(",\"range\":%d,\"damage\":%d", x->range, x->damage);
-            putchar('}');
+            if (w) putchar(',');
+            tech_weapon(t, &u->weapon[w]);
         }
-        printf("],\"pic\":");
+        printf("],\"death\":{");
+        for (w = 0, k2 = 0; w < 2; w++) {
+            if (!u->death[w].id[0]) continue;
+            printf("%s\"%s\":", k2++ ? "," : "", w ? "selfdestructas" : "explodeas");
+            tech_weapon(t, &u->death[w]);
+        }
+        printf("},\"badtarget\":[");
+        for (w = 0; w < 4; w++) { if (w) putchar(','); tech_bytes((const unsigned char*)u->badtarget[w]); }
+        printf("],\"armour\":%.17g,\"aims\":", u->armour);
+        if (u->aims < 0) printf("null");
+        else printf("[%d,%d,%d]", u->aims & 1, (u->aims >> 1) & 1, (u->aims >> 2) & 1);
+        printf(",\"pic\":");
         if (u->pic >= 0 && u->pic < t->npic) {
             const WIKITECHPIC* p = &t->pic[u->pic];
             printf("{\"w\":%d,\"h\":%d,\"tkey\":%d,\"fnv\":\"%08lx\"}", p->w, p->h, p->tkey,

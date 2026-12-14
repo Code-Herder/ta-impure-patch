@@ -88,6 +88,7 @@
 #include "tagpu_engine.h"
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
 #include "tagpu_scatter.h"
+#include "tagpu_owndraw.h"
 #include "tagpu_packet.h"
 #include "tagpu_nodraw.h"
 #include "tagpu_packet_pub.h"
@@ -97,6 +98,8 @@
 #include "tagpu_resource.h"
 #include "tagpu_place.h"
 #include "tagpu_sweep.h"
+#include "tagpu_puppet.h"
+#include "tagpu_recorder.h"   /* a remote unit's build as its owner's peer published it */
 #include "tagpu_board.h"
 #include "tagpu_rangeown.h"
 #include "tagpu_impai.h"
@@ -571,6 +574,84 @@ static int player_logo(const char* ta, unsigned id)
     return b < PLAYER_COUNT ? (int)b : -1;
 }
 
+#define PL_CONTROL 0x73 /* u8: 1 local human, 2 local AI, 3 remote human, 4 remote AI */
+#define PL_ALLY 0x108   /* u8[10]: 1 where this player allies player j */
+/* player `id`'s own alliance row, bit p for player p; none of an id past the ten records */
+static uint16_t player_allies(const char* ta, unsigned id)
+{
+    const char* row = ta + OFF_PLAYERS + id * PLAYER_STRIDE + PL_ALLY;
+    uint16_t m = 0;
+    unsigned p;
+    if (id >= PLAYER_COUNT) return 0;
+    for (p = 0; p < PLAYER_COUNT; p++)
+        if (RDU8(row, p) == 1) m |= (uint16_t)(1u << p);
+    return m;
+}
+
+/* THE PLAYERS WHOSE UNITS ARE EXACT HERE EVERY TICK: those simulated here, and in a replay the seats
+   that were simulated where the segment was recorded -- a puppet seat's record is type 3 whatever it
+   was, and the recording carries such a seat's units tick for tick (tagpu_puppet_local). */
+static uint16_t players_sim_here(const char* ta)
+{
+    uint16_t m = 0;
+    unsigned p;
+    for (p = 0; p < PLAYER_COUNT; p++) {
+        const unsigned c = RDU8(ta + OFF_PLAYERS + p * PLAYER_STRIDE, PL_CONTROL);
+        if (tagpu_puppet_seat(p) ? tagpu_puppet_local(p) || tagpu_puppet_owner_timed() : c == 1 || c == 2)
+            m |= (uint16_t)(1u << p);
+    }
+    return m;
+}
+
+/* THE BUILDS A REMOTE PLAYER'S PEER TELLS OF: a player not simulated here whose peer's contributions
+   this one applies (tagpu_rec_mp_heard: an Impure peer, the channel running) has each unit under
+   construction in the packet's unit table listed with its owner's own fraction. The table is in slot
+   order, so the list is. A build past TAGPU_PK_MAX_TOLD, and every build of a remote player whose peer
+   tells of none, has no time. And every player's economy as its own peer keeps it, which is what says
+   whether a build is paid for. */
+#define PL_NATIVE 0x04          /* u32: the player's DirectPlay ID, the channel's name for its source */
+_Static_assert(TAGPU_PK_PLAYERS == PLAYER_COUNT, "the packet's per-player rows are the engine's records");
+static void players_told(const char* ta, TAGPU_PACKET* p)
+{
+    static const unsigned STORED[2] = { 0x98, 0x8C }, INCOME[2] = { 0x9C, 0x90 }, SPENDING[2] = { 0xA0, 0x94 };
+    const TAGPU_PK_UNIT* uu = tagpu_pk_units(p);
+    unsigned native[PLAYER_COUNT], i, k;
+    p->told_owners = 0;
+    p->n_told = 0;
+    memset(p->econ, 0, sizeof p->econ);
+    for (i = 0; i < PLAYER_COUNT; i++) {
+        const char* pl = ta + OFF_PLAYERS + i * PLAYER_STRIDE;
+        TAGPU_REC_ECON e;
+        native[i] = RDU32(pl, PL_NATIVE);
+        p->told_time[i] = (p->sim_here >> i & 1) || tagpu_puppet_seat(i) ? 0 : tagpu_rec_mp_heard(native[i]);
+        if (p->told_time[i]) p->told_owners |= (uint16_t)(1u << i);
+        if (p->sim_here >> i & 1) {
+            for (k = 0; k < 2; k++) {
+                memcpy(&p->econ[i].stored[k], pl + STORED[k], 4);
+                memcpy(&p->econ[i].in[k], pl + INCOME[k], 4);
+                memcpy(&p->econ[i].out[k], pl + SPENDING[k], 4);
+            }
+        } else if (p->told_time[i] && tagpu_rec_mp_economy(native[i], &e)) {
+            for (k = 0; k < 2; k++) {
+                p->econ[i].stored[k] = e.stored[k];
+                p->econ[i].in[k] = e.in[k];
+                p->econ[i].out[k] = e.out[k];
+            }
+        }
+    }
+    /* only an ally's builds are shown, so only theirs take the list's places */
+    const unsigned shown = p->told_owners & p->allies;
+    for (i = 0; shown && i < p->n_units && p->n_told < TAGPU_PK_MAX_TOLD; i++) {
+        const TAGPU_PK_UNIT* u = &uu[i];
+        float left;
+        if (u->owner >= PLAYER_COUNT || !(shown >> u->owner & 1) || !(u->nano > 0.0f) ||
+            !tagpu_rec_mp_built(native[u->owner], u->slot, &left)) continue;
+        p->told[p->n_told].slot = u->slot;
+        p->told[p->n_told].pad = 0;
+        p->told[p->n_told++].nano = left;
+    }
+}
+
 typedef int (__stdcall *UnitLosFn)(const char* player, const char* unit);
 #define VA_UNITINLOS 0x00465AC0u        /* UnitInPlayerLOS(player, unit), ret 8 */
 
@@ -652,7 +733,9 @@ static int wiki_iface(const char* ta)
    its move object's speed is 0 (`cmp [mover+0x20],0; sete`, 0x458862..
    0x45886C). It bakes a composite at a unit's first draw (0x458870..0x458875,
    0x4588FE..0x45890C), mobile units included, so a unit has one from then on
-   unless that bake failed:
+   unless that bake failed. A Vulkan launch removes that draw (tagpu_owndraw.c),
+   so there the composite a rebuild would make from the unit's state stands in
+   for it:
 
      composite, a depth  the composite holds the cached pieces, baked with
      plane               mode 1 (0x4586A0's calls), and the blit 0x459200
@@ -684,7 +767,8 @@ static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
 {
     const unsigned st = RDU32(u, U_STATE);
     const char* comp = ptr_ok(o3) ? *(const char* const*)(o3 + O3_COMPOSITE) : NULL;
-    int still;
+    const float nano = *(const float*)(u + U_NANO);
+    int still, depth;
     if (st & ST_STRUCTURE) {
         still = !(RDU8(u, U_CLOAKF) & UA_ACTIVE);
     } else {
@@ -692,13 +776,35 @@ static unsigned anim_class(const char* u, const char* o3, unsigned* cargo)
         still = !ptr_ok(mv) || RD32(mv, MV_SPEED) == 0;
     }
     *cargo = 0u;
-    if (!ptr_ok(comp)) return *(const char* const*)(u + U_CARRIER) ? 0u
-                            : still ? 0u : TAGPU_PK_U_ANIMALL;
-    if (!RDU32(comp, GF_PTRDEPTH)) *cargo = still ? 0u : TAGPU_PK_U_ANIMALL;
+    if (ptr_ok(comp)) {
+        depth = RDU32(comp, GF_PTRDEPTH) != 0;
+    } else if (tagpu_owndraw_removed()) {
+        /* A VULKAN LAUNCH BUILDS NO COMPOSITE (tagpu_owndraw.c), so the unit is
+           classed by the one a rebuild would make from its state now: every
+           unit gets one, with a depth plane when +0x114 bit 0 is set or the
+           build fraction is not 0.0 (0x4586D6..0x4586F0), as fill_unit's
+           DEPTHPLANE. A finished unit matches GDI: the finish 0x41B8D0
+           clears the composite (0x41B923), so its next draw rebuilds it
+           colour only. Two cases differ, accepted (modules/units.md): a
+           finish 0x41B8D0 refuses because the builder's type has no build
+           list (0x41B8F1..0x41B8FF), where GDI keeps the nanoframe's plane;
+           and a finished mobile unit without +0x114 bit 0, which GDI draws
+           piece by piece with no composite (0x45895A..0x4589AA) until
+           Object3do+4 is next cleared. Reading
+           the missing composite as the builder's failure would draw a
+           structure that is not activated at frame 0 on every face, which
+           GDI does not (Escalation's ARMFORGE glow, MEASURED 2026-12-12). */
+        depth = (RDU8(u, U_ZBUF) & 1u) || (nano == nano && nano != 0.0f);
+    } else {
+        /* on GDI, no composite after the draw: the builder failed, and every
+           visible piece is drawn directly with `still` (0x458972..0x458997) */
+        return *(const char* const*)(u + U_CARRIER) ? 0u
+               : still ? 0u : TAGPU_PK_U_ANIMALL;
+    }
+    if (!depth) *cargo = still ? 0u : TAGPU_PK_U_ANIMALL;
     if (*(const char* const*)(u + U_CARRIER)) return 0u;
-    if (RDU32(comp, GF_PTRDEPTH)) {
+    if (depth) {
         /* the engine's `fcomp 0.0; test ah,0x40`: equal, and a NaN alike, redraws */
-        const float nano = *(const float*)(u + U_NANO);
         if ((st & ST_STRUCTURE) && nano != 0.0f && nano == nano) return 0u;
         return TAGPU_PK_U_ANIMDC;
     }
@@ -834,6 +940,19 @@ static void fill_unit(TAGPU_PK_UNIT* e, const char* ta, const char* u,
             e->comp_hx = RDI16(fr, GF_HOTX);
             e->comp_hy = RDI16(fr, GF_HOTY);
             if (RDU32(fr, GF_PTRDEPTH)) e->flags |= TAGPU_PK_U_DEPTHPLANE;
+        } else {
+            /* NO COMPOSITE -- every unit on a Vulkan launch, whose DllMain
+               removes the draw 0x458810 that builds one, and any unit before
+               its first draw on GDI: the plane the draw's builder would give
+               it. 0x4586A0(obj, 0, 1) from 0x4588FE allocates colour + depth
+               (0x437BE0) when +0x114 bit 0 is set or the build fraction is
+               not 0.0 (0x4586D6..0x4586F0, `fcomp` whose C3 is set for 0.0,
+               -0.0 and a NaN alike), else colour only (0x437B50). The plane
+               is what sends the blit down path B (0x45927E): the digger
+               branch, the waterline and digger clips. */
+            const float f = e->nano;
+            if ((RDU8(u, U_ZBUF) & 1u) || (f == f && f != 0.0f))
+                e->flags |= TAGPU_PK_U_DEPTHPLANE;
         }
     }
     e->flags |= (unsigned char)anim_class(u, o3, &s_fillCargoCls);
@@ -874,6 +993,41 @@ static unsigned append_table(TAGPU_PACKET* p, unsigned* cursor, const void* src,
     tagpu_pk_copy((unsigned char*)p + at, src, n * stride);
     *off_out = at; *n_out = n; *cursor = end;
     return end;
+}
+
+/* THE GROUND HEIGHT AT A WORLD POINT (map pixels), 0..255, or -1 off the map:
+   where a unit's or a 3D wreck's shadow lies.
+
+   IT IS THE ENGINE'S BILINEAR BLEND, NOT THE NEAREST CELL, and the difference
+   is the shadow's whole vertical accuracy on a slope. The engine takes this
+   height from `GetPosHeight 0x485070`, which `0x459252` calls immediately
+   before it blits the shadow; that function splits the position into tile
+   (`sar 4`) and sub-tile fraction (`and 0xF`) on both axes and blends the 2x2
+   neighbourhood, with each of its three steps dividing by 16 TOWARD ZERO
+   (`cdq / and edx,0xf / add / sar 4`, which is what C's int `/` does). The
+   nearest cell instead would put the silhouette and the slant up to half a
+   tile's height out on any sloped ground, and make `gy == ay` -- the claim the
+   unit pass rests its zero shift on -- true only on the flat.
+
+   THE BOUND IS THE ENGINE'S OWN, one cell stricter than a plain index check
+   because the blend reads `tx+1` and `ty+1`. Outside it the engine returns -1
+   and its caller draws the shadow at a nonsense height; this falls back to the
+   nearest cell, which is a height rather than a sentinel. */
+static int ground_under(const char* fmap, int mapW, int mapH, int wx, int wy)
+{
+    int tx = wx >> 4, ty = wy >> 4;
+    const unsigned char* h00;
+    int fx, fz, a, b, c, d, r0, r1, hv;
+    if (!ptr_ok(fmap) || tx < 0 || ty < 0 || tx >= mapW || ty >= mapH) return -1;
+    h00 = (const unsigned char*)(fmap + ((size_t)ty * mapW + tx) * FT_STRIDE + FT_HEIGHT);
+    if (tx + 1 >= mapW || ty + 1 >= mapH) return h00[0];
+    fx = wx & 0xF; fz = wy & 0xF;
+    a = h00[0];                            b = h00[FT_STRIDE];
+    c = h00[(size_t)mapW * FT_STRIDE];     d = h00[(size_t)mapW * FT_STRIDE + FT_STRIDE];
+    r0 = a + (b - a) * fx / 16;
+    r1 = c + (d - c) * fx / 16;
+    hv = r0 + (r1 - r0) * fz / 16;
+    return hv < 0 ? 0 : hv > 255 ? 255 : hv;
 }
 
 /* one unit's or wreck's pieces into the arena; returns the pieces written */
@@ -1638,6 +1792,47 @@ static void iset_level(const char* udefs, unsigned n)
     b[sizeof b - 1] = 0; plog(b);
 }
 
+/* TAGPU_PK_UTYPE.top_px of type `m`, in [1, UNITINFOCount) (utype_level's bound): over the pieces
+   its Create() leaves shown, since what a script hides -- a muzzle flash at a barrel's end -- is
+   not on screen, and at the heading a structure stands at, 0x8000. The walk is tagpu_model_walk's, each node's rest offset summed down its parents,
+   over a template that lives as long as the level this table is built in; the node and vertex
+   counts are bounded as DATA before they size a loop. */
+#define MODEL_VERTS 4096        /* past any model by an order of magnitude: not a template */
+static uint16_t model_top(const char* ta, const char* def, unsigned m)
+{
+    struct { const char* nd; int y, z; } st[TAGPU_PBMAXPIECE];
+    const char* walk[TAGPU_PBMAXPIECE];
+    uint32_t hid[(TAGPU_PBMAXPIECE + 31) / 32];
+    const char* const* ptrs = *(const char* const* const*)(ta + OFF_MODELPTRS);
+    double top = 0;
+    int sp = 0, np, n, k;
+    if (!ptr_ok(ptrs) || (np = tagpu_model_walk(ptrs[m], walk, TAGPU_PBMAXPIECE)) <= 0) return 0;
+    memset(hid, 0, sizeof hid);
+    if (tagpu_datakeys_create_mask(ptrs[m], *(const char* const*)(def + UD_COB), walk, np, hid) < 0)
+        memset(hid, 0, sizeof hid);             /* refused: every piece counts */
+    st[sp].nd = ptrs[m]; st[sp].y = st[sp].z = 0;
+    sp++;
+    for (n = 0; sp > 0 && n < np; n++) {        /* tagpu_model_walk's own order: node n is walk[n] */
+        const char* nd = st[--sp].nd;
+        const int y = st[sp].y + RD32(nd, N_OFF + 4), z = st[sp].z + RD32(nd, N_OFF + 8);
+        const int nv = RD32(nd, N_VCOUNT);
+        const int* v = *(const int* const*)(nd + N_VERTS);
+        const char* ch;
+        if (nv > 0 && nv <= MODEL_VERTS && tagpu_m3_ptr_ok(v) && !(hid[n >> 5] >> (n & 31) & 1))
+            for (k = 0; k < nv; k++) {
+                const double t = ((double)y + v[k * 3 + 1]) * 0.5 - ((double)z + v[k * 3 + 2]);
+                if (t > top) top = t;
+            }
+        for (ch = *(const char* const*)(nd + N_CHILD); tagpu_m3_ptr_ok(ch) && sp < TAGPU_PBMAXPIECE;
+             ch = *(const char* const*)(ch + N_SIB)) {
+            st[sp].nd = ch; st[sp].y = y; st[sp].z = z;
+            sp++;
+        }
+    }
+    top /= 65536.0;
+    return (uint16_t)(top > 0xFFFF ? 0xFFFF : top);
+}
+
 /* The table for the level in play, built at its first in-play fill; a no-op
    once built for it. A level with more types than the table holds has none,
    and every unit of it is drawn as its model. */
@@ -1671,6 +1866,7 @@ static void utype_level(const char* ta)
            radius per model id is this row's model radius */
         r = row ? tagpu_zoom_hit_radius(ta, row) : 0u;
         t->r_px = (unsigned short)(r > 0xFFFFu ? 0xFFFFu : r);
+        t->top_px = row ? model_top(ta, def, row) : 0u;
     }
     /* each type's picture of the mod's set, when one is loaded */
     iset_level(udefs, n);
@@ -1769,46 +1965,13 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
                before this draw (fill_overlay below states the ordering) */
             ue->rsel = (uint16_t)tagpu_replay_rsel(i);
             ue->bsel = pv ? (uint8_t)tagpu_smartsel_preview_slot(i) : (uint8_t)TAGPU_PK_BSEL_NONE;
-            /* the ground height under the anchor: the shadow's height, and the
-               one feature-grid read a unit needs.
-
-               IT IS THE ENGINE'S BILINEAR BLEND, NOT THE NEAREST CELL, and the
-               difference is the shadow's whole vertical accuracy on a slope.
-               The engine takes this height from `GetPosHeight 0x485070`, which
-               `0x459252` calls immediately before it blits the shadow; that
-               function splits the position into tile (`sar 4`) and sub-tile
-               fraction (`and 0xF`) on both axes and blends the 2x2
-               neighbourhood, with each of its three steps dividing by 16
-               TOWARD ZERO (`cdq / and edx,0xf / add / sar 4`, which is what C's
-               int `/` does). Publishing the nearest cell instead would put the
-               silhouette and the slant up to half a tile's height out on any
-               sloped ground, and make `gy == ay` -- the claim the unit pass
-               rests its zero shift on -- true only on the flat.
-
-               THE BOUND IS THE ENGINE'S OWN, one cell stricter than a plain
-               index check because the blend reads `tx+1` and `ty+1`. Outside
-               it the engine returns -1 and its caller draws the shadow at a
-               nonsense height; we fall back to the nearest cell, which is a
-               height rather than a sentinel. */
+            /* the ground height under the anchor: the shadow's height */
             {
                 int wx = (int)(short)(ue->pos[0] >> 16);
                 int wy = (int)(short)(ue->pos[2] >> 16);
-                int tx = wx >> 4, ty = wy >> 4;
-                if (ptr_ok(fmap) && tx >= 0 && ty >= 0 && tx < mapW && ty < mapH) {
-                    const unsigned char* h00 =
-                        (const unsigned char*)(fmap + ((size_t)ty * mapW + tx) * FT_STRIDE + FT_HEIGHT);
-                    if (tx + 1 < mapW && ty + 1 < mapH) {
-                        int fx = wx & 0xF, fz = wy & 0xF;
-                        int a  = h00[0],            b = h00[FT_STRIDE];
-                        int c  = h00[(size_t)mapW * FT_STRIDE],
-                            d  = h00[(size_t)mapW * FT_STRIDE + FT_STRIDE];
-                        int r0 = a + (b - a) * fx / 16;
-                        int r1 = c + (d - c) * fx / 16;
-                        int hv = r0 + (r1 - r0) * fz / 16;
-                        ue->ground_h = (unsigned char)(hv < 0 ? 0 : hv > 255 ? 255 : hv);
-                    } else {
-                        ue->ground_h = h00[0];
-                    }
+                int gh = ground_under(fmap, mapW, mapH, wx, wy);
+                if (gh >= 0) {
+                    ue->ground_h = (unsigned char)gh;
                     ue->flags |= TAGPU_PK_U_GROUND;
                 }
                 /* in the reach, tested on the pass's own projection
@@ -2013,7 +2176,16 @@ static unsigned fill_world(TAGPU_PACKET* p, const char* ta, unsigned* cursor)
                 we->col = a->col; we->row = a->row;
                 we->base_piece = 0xFFFFu;
                 if (np && np <= TAGPU_PK_MAXPIECE) we->nparts = (unsigned short)np;
-                for (k = 0; k < 3; k++) we->bturn[k] = RDU16(o3, O3_BTURN + k * 2);
+                /* FROM THE RECORD, not the Object3do's cached copy: that copy is
+                   written only by the engine's draw of the husk (0x46A721 into
+                   0x45AC20), which a Vulkan launch removes (tagpu_featown.c), so
+                   it stays the zero it was made with. */
+                for (k = 0; k < 3; k++) we->bturn[k] = RDU16(rec, WR_TURN + k * 2);
+                {
+                    int gh = ground_under(fmap, mapW, mapH, (int)(short)(we->pos[0] >> 16),
+                                          (int)(short)(we->pos[2] >> 16));
+                    we->ground_h = (unsigned short)(gh < 0 ? (we->pos[1] >> 16) & 0xFF : gh);
+                }
                 {
                     const char* bp = *(const char* const*)(o3 + O3_BASEPRIM);
                     const char* p0 = o3 + O3_PRIM0;
@@ -3637,6 +3809,9 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
         const int lg = player_logo(ta, p->local_player);
         p->local_logo = lg < 0 ? TAGPU_PK_LOGO_NONE : (unsigned char)lg;
     }
+    p->allies       = player_allies(ta, p->local_player);
+    p->sim_here     = players_sim_here(ta);
+    p->n_jobs = (uint16_t)tagpu_sweep_jobs(p->jobs, TAGPU_PK_MAX_JOBS);
     p->watched      = RDU8(ta, OFF_WATCHED);
     p->sea_level    = RDU8(ta, OFF_SEALEVEL);
     p->paused       = RDU8(ta, OFF_GAMEPAUSED) & 1u;
@@ -3691,6 +3866,7 @@ static unsigned fill_frame(TAGPU_PACKET* p, void* ctx)
     /* ---- the world tables ---- */
     tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_PUB_WORLD);
     e = fill_world(p, ta, &cursor);
+    players_told(ta, p);        /* after the unit table: it lists that table's builds */
     tagpu_prof_leave(TAGPU_PROF_GAME);
     if (e > need) need = e;
     /* ---- the map's own features, until the mirror holds them: inside the

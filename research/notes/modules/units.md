@@ -19,7 +19,7 @@ byte-identical to what it was.
 |---|---|
 | **the geometry buffer**, per type | rest position, the mean normal of the vertex, the piece index, a flags word and a quad's four corner normals as twelve SNORM16 (§2.106) — 14 floats — with body triangles, slant triangles and wire lines laid down as three ranges of one buffer. Keyed on primitive 0's node pointer plus the level and GL generations |
 | **the material stream**, per (type, owner, atlas generation, animated frames) | UV, flat colour, colour key and a **skip** flag — 5 floats. The two buffers always hold the **same** vertex count: a face the engine paints nothing for is baked and collapsed by its flag rather than dropped, which is what lets either be rebuilt without the other |
-| **animated faces** | a face whose texture is a sequence of more than one frame and no team colour shows its anim state's current frame on a piece the engine draws with mode 0, and frame 0 on any other ([the engine map](../engine/render.html), *Which pieces animate*): the dont-cache pieces of a unit drawn through its composite (an energy storage's glow, a lab's lights; with a depth plane always, without one only while the unit is activated or moving), never its cached pieces, and a carried unit's pieces only when its carrier's composite has no depth plane and the carrier moves. The publisher copies the engine's animated-face list as values each frame (`PK_ANIM`, sorted by state, each frame bounded below its sequence's count on the game thread) and classes each unit after the engine's draw (`TAGPU_PK_U_ANIMDC` / `ANIMALL`, `tagpu_packet_pub.c` `anim_class`), a carried unit by its carrier's blit. The geometry entry lists its animated faces (at most 128 a model); a unit's key is one byte a face — the live face's frame, 0 for the rest — and a key of all zeros is the one frame-0 stream, so a model with no animated face keys as before. A stream whose new frame waits for the atlas allowance falls back to the frame-0 stream for that frame. The build ghost, wrecks and the wiki's stage take frame 0 on every face |
+| **animated faces** | a face whose texture is a sequence of more than one frame and no team colour shows its anim state's current frame on a piece the engine draws with mode 0, and frame 0 on any other ([the engine map](../engine/render.html), *Which pieces animate*): the dont-cache pieces of a unit drawn through its composite (an energy storage's glow, a lab's lights; with a depth plane always, without one only while the unit is activated or moving), never its cached pieces, and a carried unit's pieces only when its carrier's composite has no depth plane and the carrier moves. The publisher copies the engine's animated-face list as values each frame (`PK_ANIM`, sorted by state, each frame bounded below its sequence's count on the game thread) and classes each unit after the engine's draw (`TAGPU_PK_U_ANIMDC` / `ANIMALL`, `tagpu_packet_pub.c` `anim_class`), a carried unit by its carrier's blit. On a Vulkan launch no unit has a composite (the draw that builds one is removed, below), so a unit is classed by the composite a rebuild would make from its state now — with a depth plane when `+0x114` bit 0 is set or it is under construction — not as a failed build, which would hold a structure that is not activated at frame 0 on every face. A finished unit matches GDI: the finish `0x41B8D0` clears the composite (`0x41B923`), so the engine's next draw rebuilds it colour only ([the engine map](../engine/cob.html), *The build finish*). Two cases differ, both accepted: a finish that `0x41B8D0` refuses because the builder's type has no build list (`+0x156` NULL, `0x41B8F1..0x41B8FF`; a nano turret [INFERRED]), where GDI keeps the nanoframe's depth plane; and a finished mobile unit without `ZBuffer`, whose cleared composite GDI does not rebuild while `Object3do+4` is nonzero (`0x458870`), so it draws the pieces directly (`0x45895A..0x4589AA`) — every animated face animating while it moves, and no shadow — until a turn of a cached piece, a `show`/`hide` or the pose sync clears the stamp. The render check reaches neither: its units are created whole or with the fraction written, never finished by a builder. The shadow's DEPTHPLANE has the same two gaps ([shadows](shadows.html)). The geometry entry lists every animated face the model has (Escalation's ARMZIG has 176), in the body walk's order, which the material bake follows with a cursor; a unit's key is one byte a face — the live face's frame, 0 for the rest — and a key of all zeros is the one frame-0 stream, so a model with no animated face keys as before. A stream whose new frame waits for the atlas allowance falls back to the frame-0 stream for that frame. The build ghost, wrecks and the wiki's stage take frame 0 on every face |
 | **the topology**, per type | the parent array and the accumulated rest offsets, so `pose_accum_body`'s per-unit sibling scan stops being a per-frame cost. Cached now, consumed in step 5 |
 | **invalidated by** | the level generation (the frame packet's `level_gen`), the GL generation, the **atlas** generation — new, `TAGPU_GAFATLAS.gen`, bumped by every `atlas_reset` and `atlas_lost` because every UV moves — and the owner, which is in the key |
 
@@ -53,7 +53,7 @@ the frame packet (§2.89), so `tagpu_native.c` builds no vertices at all.
 | **the Classic silhouette** | routed through the posed program too — it reuses the body geometry, so a posed unit would otherwise lose its shadow whenever Classic++ is off |
 | **who gates it** | `shadows=`, not the Classic++ master arm and not `assets`/`light` (G18a/G18b, merged in 2026-09-09). Both posed shadow loops in `tagpu_native.c` skip on `cpp && !hard`, so **Classic++ at `shadows=2` (HARD) draws the Classic pair through this program** and `tagpu_shadow_begin` then refuses the depth pass outright (it requires `TAGPU_SHADOWS_SOFT`, `tagpu_shadow.c:368`). At `shadows=0` nothing is drawn, an aircraft's `airshadow=drop` included. This gating was written against the CPU emitters G16 step 8 deleted and was **re-expressed**, not merged |
 | **the ground does NOT cast** (2026-09-09) | **Since 2026-09-23 nothing builds a ground caster at all — `build_hills` and `tagpu_terr_hills_draw` are deleted and `terrainshadow=` is parsed and logged only.** The record: `terrainshadow` now defaults to **0** (`tagpu_classicpp.c` `shadow_defaults`), so `tagpu_shadow.c:398` returns before `tagpu_terr_hills_draw` and the heightfield contributes nothing to the depth map. Units are unaffected — this is the caster's own gate, not the shared bias. The ground casting on itself darkened open water in the caster's own 16-unit lattice and got worse as `Shadow quality` went up; seven candidate fixes were swept and costed and every one removed the artifact and the terrain-shadow feature together, because a cell's own relief *is* the terrain shadow ([renderers](../renderers.html) §2.7b). `terrainshadow=1` in the cfg still turns it on and is the fixture the eventual fix is measured in; the render-options screen has no row for the key and never writes it, so nothing a player can click re-enables it. The hills mesh is still BUILT at map load (6.4 MB + 12.9 MB on Two Continents) — it is simply never drawn, which is an **open TODO**: `build_hills` is unconditional where the draw is gated, and the fix is a lazy build on first draw rather than gating the build (the flag is live, and `terrainshadow=1` mid-session is the fixture the shadow fix is measured in). See [roadmap](../roadmap.html) |
-| **the three ranges** (step 6) | `uRange` selects. **BODY** as above. **SLANT** takes `0x45A610`'s projection `(x + y/4, −z − y/4)` off the posed vertex snapped to whole units, the neutral SHD row, `waterT`/`digT` pinned at −1e9 by the pass itself (the structure branch never erases — the G14j fix), and its own per-piece rule `(P_FLAGS & 3) == 3`. **WIRE** is `GL_LINES` on the body projection, one notch nearer (+0.15), the nanoframe's animated blue from a uniform because it is per unit while the material stream is per type and owner |
+| **the three ranges** (step 6) | `uRange` selects. **BODY** as above. **SLANT** takes `0x45A610`'s projection `(x + y/4, −z − y/4)` off the posed vertex snapped to whole units, the neutral SHD row, `waterT`/`digT` pinned at −1e9 by the pass itself (the structure branch never erases — the G14j fix), and its own per-piece rule `(P_FLAGS & 3) == 3`. **WIRE** is `WVS`'s: the body projection, one notch nearer (+0.15), the nanoframe's animated blue from a uniform because it is per unit while the material stream is per type and owner (*The nanoframe wire*, below) |
 | **the 16.16 snap** (step 6) | the posed vertex is rounded onto the engine's own grid — `floor(m·65536 + 0.5)/65536` — **before anything reads it**, in every range. The engine holds each posed vertex as three 16.16 integers and every CPU emitter reads them back as `v[i]/65536.0f`, so a float compose that stops short sits up to half an LSB off a value that is exactly representable; `recon_prim` rounds the same way. This is what makes the slant portable at all (its `>>16` is a FLOOR, so half an LSB is a whole screen unit) and it took the body's residual to zero as well |
 | **the pose** | a std140 block, `vec4 uRow[3*256]` + two packed per-piece words, `uPieceFlag[64]` (shaded) and `uPieceVis[64]` (0 not drawn / 1 drawn / 3 drawn and casting) = **14 336 bytes**. `GL_MAX_UNIFORM_BLOCK_SIZE` is read at build time and the pass **refuses to arm** below that. There is no CPU emitter to leave those units to, and the engine paints none on a Vulkan launch, so a refusal draws no unit — see "when it cannot arm" below. The wire reads the same word rather than the all-zero matrix: a zero-area triangle provably produces no fragments, a zero-length LINE is not promised away, and one bright pixel per hidden edge would land on the unit's origin |
 | **the topology** | consumed from the bake entry's `parent[]` — `pose_accum_body`'s per-unit sibling scan is gone from the posed path, which is what §2.10 cached it for |
@@ -87,7 +87,7 @@ game none of them ever does:
 |---|---|---|
 | `rest=` | the frame's pose arena was full | that unit drawn **at rest** for the frame — right geometry, material, position, fog, shadow and depth, only its animation frozen. The block it takes is one shared static set of identities, so the degradation allocates nothing and cannot itself fail |
 | `unpl=` | a piece's node did not read, or its parent link never resolved | that **piece** at rest inside a unit that is otherwise posed — `hires_pose`'s answer for the same condition |
-| `nobake=` | the type would not bake: over `TAGPU_PBMAXPIECE` (256) pieces or past `PB_MAXVERT` (49152) vertices | **nothing drawn for that unit.** The one honest drop, and it is counted whether or not `posebake.on` is armed — without a count an undrawable model is a unit missing from the screen with nothing in the log. Stock's worst model is 36 pieces and 574 vertices |
+| `nobake=` | the type would not bake: over `TAGPU_PBMAXPIECE` (256) pieces or past `PB_MAXVERT` (262144) vertices | **nothing drawn for that unit.** The one honest drop, and it is counted whether or not `posebake.on` is armed — without a count an undrawable model is a unit missing from the screen with nothing in the log. Stock's worst model is 36 pieces and 574 vertices |
 
 `q=` is the fourth and is not a degradation: it prints the units the gather **queued** against the
 units the pass **drew**, only when they disagree, because since step 8 a queued unit the draw
@@ -243,6 +243,21 @@ drawn. A unit that is drawn and stands below the sea is still clipped at the wat
 depth-plane path: a foreign one with no sonar contact erased under it, the player's own or a sonar
 contact tinted.
 
+**A unit in a transport's hold has no picture** (`tagpu_pk_held`, `tagpu_packet.h`): `+0x110` bit
+17, which the attach `0x48AB70` sets for a unit attached at point `0xFF`
+([units](../engine/units.html), *attach and detach*). The gather leaves it out — no model, no
+shadow, no selection rect —, `tagpu_icon_frame` gives it no icon, and the pick (`icon_hides`,
+`tagpu_zoom.c`) answers as for a unit that is none. Its health bar and its radar dot stay, as the
+engine's do. It is not selected either: the engine deselects what is loaded and no way of
+selecting takes it ([units](../engine/units.html), *attach and detach*), an air pad's cargo
+apart, and a held unit's rect is left out there too, by the owner's decision. A unit attached to a *piece* — on a factory's pad, or hung under a
+stock Atlas — is drawn (§2.87).
+
+`tools/transport_regression.py <instance>` is the test, on `scenarios/transport-escalation.json`:
+Total Annihilation: Escalation's twelve transports, whose fire-order button is a load/unload
+toggle, loaded and unloaded, each against the engine's renderer at the same tick; and
+`scenarios/escalation-large-models.json`, whose ten models must all be drawn.
+
 The own-unit tests above key on the packet's `watched` (`main+0x2A42`); the draw-list test keys on
 the viewed player `main+0x2A43`, as the cull does.
 
@@ -265,7 +280,9 @@ below is either grown to the frame's own count or fixed at a size asserted again
 time. The fixed sizes below are the 15 001-slot ones.
 
 **The pose is one storage buffer a frame.** The hand-over already kept the poses in three arenas
-(`rows`, `flags`, `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
+(`rows`; `flags`, per piece how the engine draws it — on its own shade rows, on the default row 15
+under COB dont-shade, or live and unlit, a finished unit's dont-cache piece: `TAGPU_PD_SHADE_*` in
+`inc/tagpu_posedraw.h`; `vis`) with per-record offsets; the Vulkan pass now copies the three whole into
 one `readonly` storage buffer per frame slot, laid out as `tagpu_posebake.h` states, and each
 unit's `Unit` block carries three base indices into it (`uRowBase`, `uFlagBase`, `uVisBase`;
 *A unit's block* below). A unit costs what its model has: 2 016 bytes at stock's worst, 36 pieces.
@@ -363,14 +380,21 @@ from the linked program. A change to the block is checked there by the wiki gate
 
 ### The nanoframe wire: one instance an edge, posed on the device (`tagpu_posedraw.c` `WVS`, `tagpu_vk_unit.c`)
 
-**A nanoframe costs the CPU one draw, as its body does.** The bake's WIRE range is vertex pairs,
-one an edge, in the unit's own geometry and material streams. The wire's draw binds both streams
-again from the range's first vertex at INSTANCE rate, two vertices a step (`wire_layout`), so
-instance `i` is the pair `2i, 2i+1`: both rest positions and pieces, both skip flags.
-`vkCmdDraw(6, wireCount / 2)`. `WVS` poses each end as `VS` poses a vertex, puts it on the line
-grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts to `0x4CC7AB`'s walk.
-An edge on a skipped face, on a hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses
-outside the clip volume.
+**A nanoframe costs the CPU three draws: its wire marked, its whole model, its wire.** The bake's
+WIRE range is vertex pairs, one an edge, in the unit's own geometry stream: every outline edge of
+every face, whatever its material, face 0 left out when the piece has a selection primitive (as
+`0x458FA0`), each vertex carrying its face's vector area in floats 3-5 (`geom_emit`). The wire's
+draw binds that stream again from the range's first vertex at INSTANCE rate, two vertices a step
+(`wire_layout`), so instance `i` is the pair `2i, 2i+1`: both rest positions and pieces, and the
+area. `vkCmdDraw(6, wireCount / 2)`. `WVS` poses each end as `VS` poses a vertex, puts it on the
+line grid by `tagpu_line.h`'s rule, and draws the band the fragment stage cuts to `0x4C0820`'s rows
+(`taOnRows`: one pixel a row where the engine's 16.16 walk crosses the row, the top row in, the bottom row out),
+walked on the game-pixel grid, each pixel the whole `ss` × `ss` block, over a band of 3 game pixels (`taWireBandR`).
+An edge of a face wound against the screen (the posed area `n`, `n · (0, 1, −1/2) <= 0`), on a
+hidden piece, or with an end past `TAGPU_LINE_MAXC` collapses outside the clip volume. The unit's
+own whole model hides its back lines through stencil bit 4, and its body shows only where no part
+erased above the band covers it, through stencil bit 8, as the engine's bake keeps only the highest
+surface (`build_nano_pipelines`; [build-state](../build-state.html) §7).
 
 **The ends are exact by construction against a CPU reference.** `tagpu_line.h`'s rule is
 `floor(ss·Z(anchor + q))`, `q` the posed end's offset from the anchor. `Z` is affine, so the rule
@@ -382,8 +406,8 @@ is `precise` in `WVS` (26 `NoContraction` decorations in its SPIR-V), and Vulkan
 a multiply correctly, so each operation rounds once; `wire_ref` performs the same operations in the
 same order on the CPU, each rounded to single through a store (the file builds for the x87, whose
 64-bit significand makes one rounding to single the correctly rounded result). `wire_ref` runs only
-on the A/B frame, for the line list `tools/line-oracle.py` walks; the bake keeps the WIRE range
-and the skip flags for it (*Vertex streams*, below).
+on the A/B frame, for the line list `tools/line-oracle.py` walks (its `rows` model for this
+list, the hiding not modelled); the bake keeps the WIRE range for it (*Vertex streams*, below).
 
 MEASURED 2026-11-21, `scenarios/nanoframe-ladder`, 1024×768, `ss = 2`, `--defaults`, a diagnostic
 build that drew the wire alone into the world target: 1 384 edges at four zooms (1×, 0.877×, 0.59×,
@@ -443,6 +467,16 @@ same two 20-s windows a zoom as *The nanoframe wire* above:
 What is left of `sweep` is DrawUnit's repose and the sort: the engine transforms every posed piece
 of every unit in view into the pose cache, which the simulation's SweetSpot and EXPLODE read.
 
+**A 3D wreck is drawn as the engine's scratch unit has it**
+([render](../engine/render.html), *The 3D wreck draw*): a structure with model index 0 and the sonar bit. The packet
+takes its turn from the wreck record (`rec+0x20`), because only the engine's own draw copies it into
+the Object3do; it is lit, it casts the slant shadow at the ground's height under it unless it stands
+below the sea, and what of it is under water is tinted. Its team faces take logo frame 0, where the engine's scratch
+(owner 0) takes player 0's colour; they differ when player 0 plays another colour. Compared with GDI on
+flat land and on a flat sea floor over every wreck of stock and Escalation
+([the render check](../compat/render-check.html), 2026-12-11); not on a slope, and the cost of the
+added shadow draws is not measured.
+
 ### Vertex streams: bounded on the way up, and held only until sent (`tagpu_vk_unit.c`, `tagpu_posebake.c`, `tagpu_vk_stage.c`)
 
 The process is 32-bit and not large-address aware. A ten-seat battle with the whole map in view
@@ -482,8 +516,8 @@ the entry's pointer and serial as the accessors do; a stale one does nothing.
   and drawn from the frame that bakes it. An owed stream that the frame just ended did not ask
   for has no consumer left to send it, and its entry is dropped.
 - **What the A/B frame's wire list is placed from stays in the bake**: a geometry stream's WIRE
-  range, four floats a vertex, and a material stream's skip flags, a byte a vertex
-  (`tagpu_posebake_geom_wire`, `_mat_skip`). The device reads the same pairs out of the uploaded
+  range, `TAGPU_PB_WIREST` (7) floats a vertex — the position, the piece and the face's area
+  (`tagpu_posebake_geom_wire`). The device reads the same pairs out of the uploaded
   streams; the CPU places them only for that list (`wire_ref`, *The nanoframe wire* below).
 - **The wiki's instance keeps its streams** (`TAGPU_PB_KEEPSTREAMS` 1, `tagpu_scene.h`): the tech
   tree's view poses its picture from them every frame, and its stage bounds how many there are.
@@ -648,14 +682,9 @@ body's argument above.
 - Only ARMCV, ARMSOLAR and one nanoframe were looked at. Other units, wrecks and Classic++ were
   not compared against GDI; by the argument above they change only where a face is seen from
   behind.
-- **The nanoframe wire still outlines faces seen from behind.** The engine's wire walk `0x4C0820`
-  drops them like the fills do; ours draws every face's edges and relies on the body's depth, which
-  hides them behind a closed hull but not on a single-sided face seen from behind. Not new with this
-  change. Closing it needs each wire pair to carry its face's winding (a third vertex) so the
-  wire's vertex stage can drop the edges of back faces.
 - Whether the engine's face-0 skip (`0x459AA2`) meets the file's selection primitive or a real face
-  is open (engine map, the same section); `tagpu_posebake.c` keeps face 0 in the body and wire
-  ranges.
+  is open (engine map, the same section); `tagpu_posebake.c` keeps face 0 in the body range and
+  leaves it out of the slant and wire ranges when the piece has a selection primitive.
 
 ### 2.99 A textured quad is mapped per pixel (`tagpu_posebake.c` `quad_frame`, `tagpu_native.c` FS `taQuadST`)
 
@@ -761,7 +790,8 @@ carries.
   panel — one of them is rows 0, 0, 1: a black half-panel the engine does not draw. Every vertex
   stage that feeds `tagpu_native::FS` writes `vShQ`.
 - **Who is lit** (`TAGPU_PDUNIT.lit`, `tagpu_native.c`): the structure bit **and** the option word's
-  Shading bit (`pk->gfx_opt & 0x20`) — the engine's two tests. A mobile unit, a wreck and an effect
+  Shading bit (`pk->gfx_opt & 0x20`) — the engine's two tests. A 3D wreck is lit as a structure is: the
+  engine draws it through a scratch unit with the structure bit set. A mobile unit and an effect
   are not lit. A build ghost is lit as the finished building would be **[INFERRED]**: the engine
   draws no model at the placement cursor to compare with.
 - `shDir`, `tagpu_r3d_shade_dir` and the old `neutral + dir · round(12 · N·SH_L)` quantiser are gone,

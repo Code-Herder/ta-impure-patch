@@ -47,7 +47,9 @@
 void tagpu_gui_init(void);                          /* DllMain                */
 void tagpu_gui_flush(unsigned int frame_counter);   /* render thread: the heartbeat line */
 int  tagpu_gui_installed(void);
-unsigned tagpu_gui_flips(void);                     /* the publisher's flip count, game thread */
+unsigned tagpu_gui_flips(void);                     /* the publisher's flip count: the game thread
+                                                       writes it, any thread reads it (an aligned
+                                                       volatile word; render_gdi.c, tagpu_shown.h) */
 /* 1 when the shell's main menu (MAINMENU.GUI) is the screen on top, now. GAME THREAD ONLY; 0 on
    any other thread. */
 int  tagpu_gui_menu_on_top(void);

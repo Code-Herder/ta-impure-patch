@@ -115,17 +115,21 @@ typedef struct TAGPU_FXMODEL {
 #define TAGPU_FXMODE_FLASH  3
 
 /* THE FLASH LEVEL OF A TEXEL, AND WHERE IT TRAVELS. A flash sprite (mode 3)
-   adds the light-table colour of level `index - 0x4F`, the engine's own blit
-   (0x4B8EC0: `dst = LHT[(src - 0x4F) * 256 + dst]`, effects.md), clamped to
-   the table's 32 levels. The base atlas the Vulkan pass samples is RGBA and
+   is the engine's blit (0x4B8EC0, its raw rasteriser 0x4CC332: `dst = LHT[(src
+   - 0x4F) * 256 + dst]` on every non-key texel, effects.md) at level `index -
+   0x4F`, clamped to the table's 32 levels where the engine does not clamp, so
+   no level reads outside the table. The ordered editions apply that row to
+   the pixel underneath (tagpu_fx.c TAGPU_FX_ALP_FN); the 50 % path adds the
+   level's mean colour instead. The base atlas the Vulkan pass samples is RGBA and
    has no index left, so the level travels in its ALPHA: 255 - level at an art
    texel (224..255, so the hole test every reader makes, alpha < 0.5, is
    exact) and 0 at the frame's key (tagpu_pal_expand). The fragment stage
    reads it back as 255 - alpha. */
-/* The ALP image's shape (tagpu_fx.c `s_alpT`): 256 rows of the engine's table and one row of
-   the sorted palette. */
+/* The blend image's shape (tagpu_fx.c `s_alpT`): 256 rows of the engine's ALP table, one row
+   of the sorted palette, then the engine's 32 light-table rows from TAGPU_FX_ALPT_LHT. */
 #define TAGPU_FX_ALPT_W 256
-#define TAGPU_FX_ALPT_H 257
+#define TAGPU_FX_ALPT_LHT 257
+#define TAGPU_FX_ALPT_H (TAGPU_FX_ALPT_LHT + 32)
 #define TAGPU_FX_FLASH_LO 0x4F
 #define TAGPU_FX_FLASH_ALPHA(i) \
     (255 - ((i) < TAGPU_FX_FLASH_LO ? 0 : (i) > TAGPU_FX_FLASH_LO + 31 ? 31 : (i) - TAGPU_FX_FLASH_LO))
@@ -222,7 +226,8 @@ int  tagpu_fog_at(const TAGPU_FOGSRC* f, int wx, int wzp);
 /* THE THREE BUCKETS, IN DRAW ORDER, which is the order they are concatenated
    into one vertex buffer in. They are not three draws of one
    pipeline: the lines are instanced bands with a program of their own
-   (tagpu_fx.c LVS/LFS) and the flashes blend additively. */
+   (tagpu_fx.c LVS/LFS) and the flashes take the engine's light table in the pixel interlock,
+   and blend additively where the device has none. */
 enum { TAGPU_FXB_LINES = 0, TAGPU_FXB_FLASH = 1, TAGPU_FXB_SPRITES = 2, TAGPU_FXB_N = 3 };
 #define TAGPU_FX_MAXV_OF(b) ((b) == TAGPU_FXB_SPRITES ? TAGPU_FX_MAXV_SPRITES : TAGPU_FX_MAXV)
 
@@ -302,8 +307,8 @@ typedef struct TAGPU_FXHAND {
        flash vertices is refused rather than drawn with no colour for its
        flashes. */
     const unsigned char*  lht;        /* 32 x 3 bytes, or NULL                */
-    /* THE ALP BLEND TABLE AND THE SORTED PALETTE (tagpu_fx.c `s_alpT`), TAGPU_FX_ALPT_W x
-       TAGPU_FX_ALPT_H words, or NULL while the engine has none; `alpSerial` moves whenever
+    /* THE BLEND TABLES AND THE SORTED PALETTE (tagpu_fx.c `s_alpT`), TAGPU_FX_ALPT_W x
+       TAGPU_FX_ALPT_H words, or NULL until the engine's ALP table has been seen; `alpSerial` moves whenever
        its words do. Only the ordered path reads it (tagpu_vk_fx.c). */
     const uint32_t*       alpT;
     unsigned              alpSerial;

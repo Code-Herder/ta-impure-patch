@@ -83,8 +83,11 @@
    the SAME number the gathers stamped their hand-overs with earlier in this
    iteration of render_vk.c's loop. It reaches a pass as TAGPU_VKPASS::frame,
    and a pass uses it to refuse a hand-over published on any other frame; see
-   tagpu_vk_pass.h for why that refusal is a safety property and not tidiness. */
-int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter);
+   tagpu_vk_pass.h for why that refusal is a safety property and not tidiness.
+
+   `flips` is the frame packet's `gui_flips`, 0 for a frame with no packet: the engine flip this
+   frame shows, which reaches tagpu_shown once the window is known to hold it (tagpu_shown.h). */
+int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter, unsigned flips);
 
 /* A ready lane may outlive a render thread when its actual window remains
    live. Called on the exiting render thread; its caller must join that thread
@@ -240,6 +243,12 @@ int tagpu_vk_gpu_active(void);
    the render thread's next frame, which rebuilds the device. Persisting it is
    `tagpu_vk_gpu_store`, called from the render thread with the deferred write. */
 void tagpu_vk_gpu_select(int i);
+
+/* RENDER THREAD, when the lane has failed for good: a device asked for by name gives way to Auto
+   until the next click, and 1 says there is something left to try: that, or a click the bring-up
+   that failed had not seen. 0 when Auto is what failed, which bounds it: only a click makes it 1
+   again. The stored choice stays. */
+int tagpu_vk_gpu_fall_back(void);
 
 /* Record the request in the settings store, by name. RENDER THREAD ONLY: the
    name is handed to the store on the thread that flushes it, so no string

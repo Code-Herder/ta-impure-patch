@@ -38,8 +38,8 @@ typedef struct {
     WTLIST*         upgrades;           /* its menu's upgrades                                   */
     WTLIST*         parents;            /* every builder whose menu holds it, in walk order      */
     WTLIST*         unlocks;            /* what of `builds` it is the first to reach             */
-    WTLIST*         icons;              /* a card's icons: its unlocks that are no card, then its
-                                           upgrades (techtree.js cardIcons); empty on no card    */
+    WTLIST*         icons;              /* a card's icons: its whole menu, builds then upgrades
+                                           (techtree.js cardIcons); empty on no card             */
     int32_t*        pool;
     int             nspine;             /* the cards: the commander, every builder and factory   */
     int32_t*        spine;              /* nspine order indices, in walk order                   */

@@ -20,7 +20,7 @@ seeks of 6.5 s wall each, back to back), so stall_s alone decides when that is a
 
 THE BOUND. GameTime that stops moving at a moment t is named no later than t + EVERY + one answer
 + stall_s: the read asked at most EVERY after t sees the stopped value, the game answers it at its
-next peek visit (every 15th flip, tagpu_peek_frame), and stall_s runs from that answer. A read
+next peek visit (tagpu_peek_frame: in a test launch every visit of the trigger family, 16 ms), and stall_s runs from that answer. A read
 never answered counts from when it was asked, so a level that never answers is named at most
 EVERY + stall_s after the wait began.
 

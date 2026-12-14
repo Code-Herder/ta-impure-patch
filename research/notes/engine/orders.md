@@ -8,8 +8,10 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 
 ### The resurrect order `Order_Resurrect 0x404DB0`, and its exits after the unit is made
 
-`0x404DB0` is `stdcall(builder, order, flags)`, `ret 0xC`, the handler of order descriptor 18
-(record `0x4FC8AA`: "Resurrecting", the handler at `+4`, the name "Resurrect" at `+0x15`)
+`0x404DB0` is `stdcall(builder, order, flags)`, `ret 0xC`, the handler of the Resurrect order
+(static record `0x4FC8AA`, the 18th of the block at `0x4FC6E8`: "Resurrecting", the handler at
+`+4`, the name "Resurrect" at `+0x15`; a node's type byte is the record's rank in the name-sorted
+vector `*(0x512344)`, not that position)
 [DISASSEMBLED; MEASURED live: the counters below fire inside it on RESURRECT orders]. Its state is
 the order's byte `+0x5`, dispatched through the table `0x4052D8` (states 0–6). The full walk, and
 why TADR's post-create fix was not ported, are in
@@ -20,8 +22,11 @@ why TADR's post-create fix was not ported, are in
   return 8, and a FeatureDef without `+0xFE` bit 7 → return 8.
 - **The countdown** (state 3, `0x404F92..0x404FEE`): `order+0x3A = BuildTime × 0.3 /
   ⌊WorkerTime / 30⌋`, the resurrected type's UnitDef `+0x1EA` against the builder's `+0x1FE`, the
-  0.3 being the double at `0x4FC948`, made an integer by `0x4E43A0` [INFERRED: `_ftol`]. State 4
-  (`0x405005`) counts it down, one per call.
+  0.3 being the double at `0x4FC948`, made an integer by `0x4E43A0` [INFERRED: `_ftol`]. State 3
+  returns 1 with no wait set, so state 4 runs in the same tick. State 4 (`0x405005`) counts it
+  down, one per call and a call a tick (`0x439E80(1)` at `0x4050BD`): it tests the value before
+  it takes 1 off (`test eax,eax` at `0x405008`, `je 0x405234` at `0x405010`), so with the node's
+  wake tick W and the count N stored, the unit is made at W + N (*The reclaim family's counts*).
 - **The second lookup, after `CreateUnit`** (state 5): `0x4815F0(order+0x22)` → the anchor cell,
   and `GetGridPosFeature 0x421E60` → its def. **`0x4815F0` follows the `0xFFFE` hop itself**
   (`0x481640..0x481679`, bounded), so an order on any cell of a multi-cell wreck reads the
@@ -372,14 +377,17 @@ representative reclaimer's player bounded to one of the ten player records first
 the table `0x404D8C` (states 0..5). State 1 sets the countdown `order+0x36 = 15 + (energy +
 metal) / 2` (`0x404BBA..0x404BDC`: `fld [def+0xEC]`, `fadd [def+0xF0]`, `fmul` by −0.5 at
 `0x4FC940`, `fsubr` 15.0 at `0x4FC944`, `0x4E43A0` [INFERRED: `_ftol`], the store at `0x404BDC`);
-state 4 takes 2 off it per working call (`0x404C7C..0x404C84`, after `0x439E80(2)` at `0x404C77`)
-and tests it at `0x404C89`: above 0 it carries on, at 0 or below it returns 1 without paying
-(`0x404C8B`). The controller takes 1 as "next state" (the jump table `0x43BAA4`, entry 1 →
+states 3 and 4 share the code that takes 2 off it per call (`0x404C7C..0x404C84`, after
+`0x439E80(2)` at `0x404C77`): state 3 (`0x404C69`) starts the unit's script entry through
+`0x47F780(unit, 0xB, 0)` and falls into state 4's `0x404C73`. The count is tested at `0x404C89`:
+above 0 the call returns 2 and the node keeps its state, so **the count runs in state 3**; at 0 or
+below it returns 1 without paying (`0x404C8B`), and state 4 is one more call of the same code. The controller takes 1 as "next state" (the jump table `0x43BAA4`, entry 1 →
 `0x43B897`, `inc byte [order+5]`) and loops, and the order's timer bit set by `0x439E80(2)`
 (`order+6 |= 1`, `order+0xA = now + 2`) skips it there (`0x43B817..0x43B81D`) until the two ticks
 are up; state 5 then pays out (the table's entry 5, `0x404D60`: the reclaim completion `0x4237D0(unit, ebp)`, *map.md*, at `0x404D66`, then `mov eax,5`, result 5; DISASSEMBLED 2026-11-11) -- after the entry's lookup,
 so a feature gone in between fails as above. The calls are two ticks apart and a countdown C0
-takes `ceil(C0 / 2)` working calls, its payout `2 · ceil(C0 / 2)` ticks after the first
+takes `ceil(C0 / 2)` calls in state 3, one in state 4 and the payout in state 5, `2 · ceil(C0 / 2)
++ 2` ticks after the first call of state 3
 [DISASSEMBLED 2026-10-29; the timer skip assumes no `unit+0xBA` event is pending]. **The countdown
 lives on the node**, so an order that replaces the reclaim (`0x43ADC0` with no Shift) starts it
 over, and the node's destructor starts StopBuilding (`0x43A251`), whose fold of the arms the next
@@ -396,6 +404,29 @@ FootprintZ] (`0x404CEB..0x404D0D`); the bottom the ground height `0x485070` answ
 both emissions are called with the same box and the nano piece's point (`0x404D37` stores the last
 corner). The wiki's stage, whose ground is 0, sprays from the same box (`tasim_fx.c`
 `spray_feature`).
+
+**The reclaim family's counts.** What each handler's node holds while it works, and the tick its
+work ends, with W the node's wake tick `+0xA` (a GameTime; `0x439E80(n)` sets `node+6 |= 1` and
+`+0xA = now + n`, `0x439E80..0x439E9D`) [DISASSEMBLED 2026-12-11]:
+
+| the order | its handler's working state | the count | done at |
+|---|---|---|---|
+| Reclaim | 3 of `0x404AD0` | `+0x36`, i32, 2 off every 2 ticks | W + 2 · ceil(C / 2) + 2; in state 4, W + 2; in state 5, W |
+| VTOL_Reclaim | 3 of `0x414770` (`0x414955`; table `0x414A6C`, states 0..4) | `+0x36`, set in state 2 to `_ftol(30 + (energy + metal) / 2)` (`0x414919..0x414936`, 30.0 at `0x4FCC50`, −0.5 at `0x4FCC54`), 2 off every 2 ticks (`0x41495E..0x41496B`) | W + 2 · ceil(C / 2), state 4's payout `0x4237D0` at `0x414A4A`; in state 4, W |
+| Resurrect | 4 of `0x404DB0` | `+0x3A`, 1 off a tick; `+0x36` holds the unit type | W + N |
+| ReclaimUnit | 5 of `0x404730` | `+0x36` the step, `+0x3A` the hit counter | a hit at W + 16 − counter and every 16 ticks after |
+| VTOL_ReclaimUnit | 2 of `0x414A80` | the same two (`cmp [order+0x3A],0xF; jl` at `0x414B7A`, the hit at `0x414B8D`, `+0x3A += 2` at `0x414C51..0x414C57`) | the same |
+
+The hit counter grows by 2 a call from 0, a call every 2 ticks, and the hit is sent when it is 15
+or more (`0x40496E`), which is at 16: **a hit every 16 ticks**. What the target loses is the
+sender's scaling of the step ([weapons](weapons.html), `0x489BB0`). MEASURED 2026-12-11 on Two
+Continents, the readout of [build time](../modules/build-time.html) computed from these against
+the game, read at about 1.2 s a capture: an ARMCK on an `armfus_dead` wreck, a time of 67 s shown
+between GameTime 385 and 422 and the wreck gone between 2366 and 2438; an ARMCA on the same wreck
+type, 64 s and gone between 2292 and 2366; a CORNECRO resurrecting an `armck_dead`, 4 s and the
+unit made between 497 and 570; an ARMCK on an ARMSOLAR of 326 hit points, 8 a hit and 8 hits in
+131 ticks; on one with 25 kills, 6 a hit; an ARMCA on one, 5 a hit, a time of 35 s shown between
+GameTime 254 and 276, 11 hit points left between 1161 and 1265 and dead by 1412.
 
 **The walk's arrival, `0x44DCB0(x, z)`** (thiscall, `ret 8`): 1 exactly on the border cells of
 the rect at `this+0x08..+0x14` -- `x` equal to `+0x08` or `+0x0C` with `z` in `[+0x10, +0x14]`,
@@ -637,6 +668,50 @@ before installing any observer. `tagpu_detour_observe` alone compares an
 already registered Impure stub; its first-install path does not match the
 engine's bytes. A mismatch therefore leaves all three new observers uninstalled,
 and the harness refuses AI activity observation.
+
+#### A node put in front, and what the order under it does [DISASSEMBLED 2026-12-10]
+
+**The put-first `0x43ACB0(unit, node)`** (stdcall `ret 8`, `0x43ACB0..0x43AD04`) links `node` before the head of
+the main list (`unit+0x5C`, or `+0x60` when the node's `+0x42` has `0x40000`): owner `+0x0E = unit`, `+0x4A` = the
+old head, and the old head's `0x4000` ORed onto the node. **It writes nothing of the old head**: its state `+0x05`,
+mask `+0x06`, deadline `+0x0A` and events `+0x4E` keep their values. The engine's own pattern is the damage path's
+Paralyze (`0x489E72..0x489E97`): `MEM_Alloc 0x4B4F10(0x56)` (cdecl), the constructor
+`0x43A0C0(action, target, point*, p36, p3A, p3E)` (thiscall, `ret 0x18`: state 0, mask 0, events 0, deadline -1,
+`+0x42` from the descriptor, `+0x46` = GameTime, `+0x52` = 0), then the put-first; a failed allocation puts a NULL
+node (`0x489EA6`). Impure's worldq makes the same three calls for `WQ_CMD_FIRST` (`tagpu_worldq.c`), with a point
+and no target.
+
+**When the front node ends (result 5 or 8), the old head runs in the same tick** at its saved state, with its saved
+mask, deadline and accumulated `+0x4E` (the controller `0x43B7C0` loops back to the head at `0x43B99F`). What it
+then does depends on whether the front node installed a goal on the course. Paralyze `0x402D10` does not (its
+`0x4388D0(node, 0)` is a no-op with its own `+0x52` 0), so the order under it resumes as it was. **A front
+Move_Ground does**: its state 0 calls `0x438930` (`0x40323F`), whose set goal `0x44F2A0` first ORs `0x80` into the
+course's current goal's node (`0x44F2BA..0x44F2C6` -> `0x44CED0`), i.e. into the interrupted order when it was
+walking. Per handler, resumed under a finished front move:
+
+| handler | interrupted in | what it does once it is the head again |
+|---|---|---|
+| Move_Ground (its row in *What an idle unit does*) | state 1, mask `0xE0` (`0x403244`) | the pending `0x80` wakes it; state 1 returns 5 only on `0x20` (`0x4031EB`), else 9 (`0x403209`): a lone node is marked `0x800000` and restarts at state 0 after 30-59 ticks (`0x43B8E5..0x43B970`); **a node with a successor (a Shift queue) is unlinked and freed: that point is dropped** |
+| Patrol (its row in *What an idle unit does*) | state 2, mask `0xE0` + timer 15 (`0x403441..0x40344F`) | `0x80` -> result 6 (`0x4033C4..0x4033D6`): the node goes to the list's end, so **one patrol point is skipped**; a lone Patrol re-issues its goal |
+| Follow_Ground `0x406300` | state 1, mask `0x18` + timer 30 (`0x4066E5..0x4066F6`) | `0x80` is outside its mask; on its timer it re-issues the home move from the target's position: resumes |
+| Attack_Chase (its row in *What an idle unit does*) | state 3 (`0x40381C..0x403835`) or 1 (`0x40360B`) | state 3: `0x80` -> state 1, result 4 (`0x4037B6..0x4037CE`), aims or chases from where it stands: resumes, and ends on its leash `+0x3E` if the step took it past |
+| MobileBuild (*MobileBuild's blocked site*) | state 1 walking, mask `0xE0` (`0x403B2F`) | `0x80` and no `0x40` -> the site test at once from where the builder stands (`0x403B63` -> `0x403CC7`); a pass **starts the frame with no distance test** (`0x403D24..0x403DE6`) |
+| MobileBuild | state 3 building, mask `0x0B` (`0x403EFE..0x403F0C`) | works on through `0x41BA60` from the new position: none of the build path reads the distance |
+| HelpBuild (*HelpBuild's walk and its abandon*) | state 1 walking, mask `0xE8` (`0x404053`) | `0x80` -> StartBuilding from where it stands (`0x40408E..0x4040DF`), no range test |
+| Reclaim (*The reclaim order's countdown*, above) | state 1 walking, mask `0xE0` (`0x404B8E`) | `0x80` -> reclaims from where it stands (`0x404BBA..0x404C43`) |
+| Standby (its row in *What an idle unit does*) | state 1, mask `0x10001` (`0x406022..0x40603A`) | `0x80` is outside its mask: resumes on its timer |
+| Park (its row in *What an idle unit does*) | state 1, mask `0xE0` (`0x4062E6`) | a lone Park sleeps 30 and makes a new ring around its **current** position (`0x40625B..0x4062E1`) |
+
+So a work order resumed under a step aside works from wherever the step left the unit, with no range test: build
+scatter waits for one-time work rather than stepping it aside (`modules/build-scatter.md`, *Busy units*).
+**A node's `+0x36` is not always the type.** For a build it is the product's def; a feature's Reclaim
+counts its work down in it, 2 a working call (`0x404C7C..0x404C84`, *The reclaim order's countdown*),
+and Capture `0x404270` counts up, 2 a working call (`0x404698..0x40469E`, then a 2-tick sleep through
+`0x439E80` at `0x4046A3` and result 2) [DISASSEMBLED 2026-12-11]. So a value read from it identifies a
+build's product and nothing of a reclaim or a capture: build scatter's job identity leaves it out.
+
+**Not read:** ReclaimUnit `0x404730`'s resume (it has an in-range test at `0x404961`), Capture's and
+RepairUnit's resume, QMove.
 
 #### The AI object, its lifecycle and its ten planners [DISASSEMBLED 2026-11-11]
 
@@ -926,7 +1001,7 @@ correct by construction, and which roots fit an AI:
 | move, attack a unit or the ground, guard, repair or assist, patrol, stop, build at a site | `0x43F0E0` with mode 2, 3 (target NULL for the ground), 7, 8, 9, 10, 14, then `0x43ADC0` | test the resolver's byte and issue nothing on 0. Mode 8 has no alliance test (*What each resolver mode answers*); a build's `pos` is the footprint centre `(2·origin + size) << 19`, as the manual build `0x4196D8..0x419714`, with `p1` the type and `p2` 1, as the builder planner |
 | reclaim a feature | `0x438760("RECLAIM" / "VTOL_RECLAIM")` and `0x43ADC0` | not mode 12, whose map test is the viewed player's (*The order resolver's reclaim case*); a unit target's reclaim is mode 2 against an enemy |
 | a weapon's stockpile build | `0x43B0B0(BUILDWEAPON, unit, 0, count)`, the action by name (`0x438760("BUILDWEAPON")`, the string `0x502678`) | the build menu's MAKENUKE / MAKEANTI call (`0x419B97..0x419BA8`, the name pushed at `0x419B9E`); p1 0 is slot 0, as in every stock creator. The node goes on `+0x60` (BuildWeapon's descriptor carries `0x40000`) and only the secondary controller `0x43BAD0` runs it, for a type-1/2 owner. BuildWeapon `0x402B70` reads slot p1's weapon `[unit + p1·0x1C + 0x10]` (`0x402B89`) and its reload `+0xE4` (`0x402BDE..0x402BE0`) with no test, so the caller bounds the slot to a stockpile weapon (`+0x111` bit 28) and the count to ≥ 1; it sends nothing to the network (it calls only `0x4E43A0`, `0x4011C0`, `0x439E80`, `0x41C150`). DIS. Impure's scenario `buildweapon` order (`tagpu_scenario.c` `issue_buildweapon`) |
-| a factory's queue | `0x43B0B0(BUILDINGBUILD, unit, type, count)` | the type bounded below the def count; not `0x419B00`, which plays the build sound for the viewed player and finds the type by a linear scan (`0x488B10`). **The build button's count** [DISASSEMBLED 2026-11-14]: `0x41ABFA..0x41AC3C` passes `0x419B00` a count of 5 while Shift is down (`0x4C1B80(0xF9)`, `0x41AC13`) and 1 without (`0x41AC2B`), the negative for the other button (`0x41AC17`, `0x41AC34`) [INFERRED: `0x4AB6B0` the click's button, 1 the left] -- one shift-click queues five; the stock AI's factory orders queue 1 (`0x408648`, `0x4087A6`). ImpAI's army order in a surplus queues the five for a seat with an action budget (`impai_econ.c`, THE GOVERNOR, A SURPLUS), WORLDQ's `WQ_QUEUE_MAX` |
+| a factory's queue | `0x43B0B0(BUILDINGBUILD, unit, type, count)` | the type bounded below the def count; not `0x419B00`, which plays the build sound for the viewed player and finds the type by a linear scan (`0x488B10`). **The build button's count** [DISASSEMBLED 2026-11-14]: `0x41ABFA..0x41AC3C` passes `0x419B00` a count of 5 while Shift is down (`0x4C1B80(0xF9)`, `0x41AC13`) and 1 without (`0x41AC2B`), the negative for the other button (`0x41AC17`, `0x41AC34`) (`0x4AB6B0` returns the click's button `gi+0x58`, 1 the left and 2 the right, [UI](ui.html)) -- one shift-click queues five; the stock AI's factory orders queue 1 (`0x408648`, `0x4087A6`). ImpAI's army order in a surplus queues the five for a seat with an action budget (`impai_econ.c`, THE GOVERNOR, A SURPLUS), WORLDQ's `WQ_QUEUE_MAX` |
 | the standing states | `0x43ADC0` with `Standing_MoveOrder` / `Standing_FireOrder`, or the stock group assignment | fire state 2 is what the weapon scan needs |
 | not for an AI | `0x480460`, `0x43AFC0`, `0x48CF30` | issues `Ready` on a refusal; toggles a queued node with Shift; walks the selection of `main+0x2A42` |
 
@@ -1045,7 +1120,12 @@ On placement refusal, `node+0x3E` counts retries. The first refusal emits its me
 10 emits the final message at `0x403D10` and returns 8 at `0x403D15`, abandoning the
 command. Acceptance calls `0x47DDC0` at `0x403D2F`, creates a nanoframe through
 `0x485F50` at `0x403D5B`, and links it into `node+0x16` through `0x489690` at
-`0x403D64`. Failure to obtain a unit retries after 300 ticks (`0x403D7D..0x403D89`),
+`0x403D64` (thiscall on the node's target reference `+0x12`, whose unit pointer is `+0x16`), and
+tests `+0x16` at `0x403D69`. Before that link the reference holds the target the node was made with:
+the constructor initialises it with its target argument (`0x4895C0` at `0x43A0E3`, a NULL or a slot
+whose `+0xA6` is 0 leaving it empty) and links that argument again at `0x43A1C1` unless `+0x42` has
+`0x200` (`0x43A1B6..0x43A1BC`). What target a placed build's click passes was not traced, so build
+scatter's *Busy units* takes a MobileBuild's target for its frame only when that unit has no mover. Failure to obtain a unit retries after 300 ticks (`0x403D7D..0x403D89`),
 which is distinct from placement refusal. These contracts are disassembly, not proof
 that a particular reported upgrade failed for constructor overlap.
 

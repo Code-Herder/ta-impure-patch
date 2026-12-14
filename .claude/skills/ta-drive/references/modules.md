@@ -788,6 +788,12 @@ tacli log <i> -g '^settings:'                 # what the store loaded, migrated 
   off)`; a click rebuilds the swapchain on the next frame, in place (`swapchain rebuilt in
   place … - the passes kept`), so the restored art stays. A tacli instance's `--vsync` is written
   over it at every launch.
+- **The in-game panel has the screen's rows too**, on `TABGRAPHICS`: `DISPMODE`, `GPUPICK`, and the
+  size in two, `SCREENSIZE` (a click picks the next larger, in its caption; `tacli click <i> x y
+  --right` the next smaller) then `SIZEGO`, which logs `menu: screen size WxH -> WxH` and leaves
+  the panel up on the same tab. A private Xvfb offers its own size and the one in
+  force, whatever modes `xrandr` adds. The game at 2560×1600 needs more than the replay suite's
+  384 MiB cap: hold the lock with `--suite wiki`.
 - **At most eight devices are listed** (our cap; a stage button's art index is clamped by the
   engine, so a row past four stages draws the four-bar plate and still works). Names are truncated
   to 31 characters at a word boundary.
@@ -1266,9 +1272,14 @@ block that reads to its last complete block.
 
 ## Resource snapping and Quick Build
 
-The Impure options screen exposes `RESOURCE` (manual radius) and `QUICKBUILD` independently;
-`PROFILE` shows the detected rules or a rejected-edit error. `arm menu.open` opens the gear
-screen; `arm menu.open=off` closes it. This screen has no OK button. Effective controls are
+`arm menu.open` opens the Impure options screen; `arm menu.open=off` closes it, as does
+`ui click MENUDONE`. Its rows are on four tabs, `TABGRAPHICS`, `TABCONTROLS`, `TABMAP` and
+`TABRANGES`: `ui click` the row's tab first, or the row answers `inactive` (a snapshot lists every
+tab's rows with their stages either way). The tab stays as last left. `TABRESTORE` restores the
+shown tab's defaults.
+
+`RESOURCE` (manual radius) and `QUICKBUILD`, on `TABCONTROLS`, are independent; `PROFILE` shows the
+detected rules or a rejected-edit error. Effective controls are
 locked when the profile forbids them or the resource hooks are unavailable.
 
 Before a contextual Quick Build test, leave manual placement with Stop and wait for cursor

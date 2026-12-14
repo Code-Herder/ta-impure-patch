@@ -111,7 +111,8 @@ Read by the FBI loader `0x42BF40`. Integers and floats default to 0 and strings 
 - **Other ints.** `sortbias` (word `+0x21A`); `standingmoveorder` (default **2**, def `+0x241` bits
   0–1, the int `& 3`) and `standingfireorder` (default **2**, bits 2–3).
 - **Flags in def `+0x241`**, one key a bit (each read masked to bit 0 and shifted in):
-  `init_cloaked` 4, `downloadable` 5, `builder` 6, `zbuffer` 7, `stealth` 8, `isairbase` 9,
+  `init_cloaked` 4, `downloadable` 5, `builder` 6, `zbuffer` 7 (copied to unit `+0x114` bit 0 at
+  create: a depth plane on the unit's composite, [units](units.html)), `stealth` 8, `isairbase` 9,
   `istargetingupgrade` 10, `canfly` 11, `canhover` 12, `teleporter` 13, `hidedamage` 14, `shootme`
   15, `armoredstate` 17, `activatewhenbuilt` 18, `floater` 19, `upright` 20, `amphibious` 21,
   `isfeature` 24, `noshadow` 25, `immunetoparalyzer` 26, `hoverattack` 27, `kamikaze` 28,

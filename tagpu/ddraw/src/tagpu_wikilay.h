@@ -85,6 +85,7 @@ typedef struct {
        its HOP_PIC ops name pictures of tech->t (tagpu_wikistate.c gives the draw their uv) */
     const WIKITECHTREE* tech;
     int      tech_sel;
+    unsigned tech_more;         /* the weapon cards whose details are unfolded, bit i slot i  */
     unsigned tech_act;          /* the view's toggled actions, drawn pressed: TAGPU_TV_* bits
                                    (tagpu_wikitech.h) -- Turn alone as a view opens             */
     int      tech_note;         /* the view's note, TAGPU_TV_NOTE_*: unitview.js `say`'s line   */

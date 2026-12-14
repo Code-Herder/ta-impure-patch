@@ -17,12 +17,15 @@ typedef struct {
                            rounded box, the grid's box, the cells' unsnapped box; a line's or a
                            curve's two ends; a
                            triangle's first two points; a drop shadow's box; a ring's circle,
-                           unsnapped; a chart band's segments j0, j1 and its column           */
+                           unsnapped; a chart band's segments j0, j1 and its column; an SDF
+                           glyph's grown edge and its distance per unit of the atlas, both in
+                           pixels                                                             */
     float uv[4];        /* u0, v0, u1, v1; a drop shadow's offset down in u0 and u1 and its
                            corner radius in v0 and v1; a curve's dash in u0 and u1; the grid's
                            pitch in u0 and u1 and its square's side in v0 and v1; the cells'
                            first cell plus 256 times their count, across in u0 and u1, down in
-                           v0 and v1; a triangle's
+                           v0 and v1;
+                           a triangle's
                            third point less its first, in (u0, v0) and (u1, v1) -- an offset,
                            so a group's move of px moves the whole triangle                   */
     float rgba[4];      /* premultiplied; a part's opacity in all four                        */
@@ -33,7 +36,7 @@ typedef struct {
 } HUDINST;
 
 enum { HUDM_PART, HUDM_SOLID, HUDM_SHADE, HUDM_DOT, HUDM_GLYPH, HUDM_LINE, HUDM_CHART, HUDM_DROP, HUDM_RING, HUDM_TRI,
-       HUDM_RRECT, HUDM_CURVE, HUDM_GRID, HUDM_CELLS };
+       HUDM_RRECT, HUDM_CURVE, HUDM_GRID, HUDM_CELLS, HUDM_SDF };
 
 /* A HOP_CURVE's pieces: the vertex stage builds its stroke as a strip of HUD_CURVE_SEG + 1 pairs of
    vertices, one pair at each end of a piece (tagpu_huddraw.c) */
@@ -155,6 +158,23 @@ int tagpu_huddraw_build_list(const HUDART* art, const HUDOPLIST* ops, int layer,
                              int w, int h, HUDINST* inst, int cap, HUDBATCH* b, int bcap, int* nb,
                              int* nmain, int* nminst, HUDLAYREG* g, int* ng, HUDSHELF* shelf,
                              int* dropped, int* unfit, int* watched);
+
+/* A BUILD READOUT (tagpu_buildtime.h): the time a build has left, as Beyond All Reason writes it.
+   Lengths are device pixels on the attachment. */
+typedef struct {
+    float    x, y;              /* the middle of the text                                     */
+    float    size;              /* the text's em                                              */
+    float    alpha;
+    char     text[2][12];       /* the line's two runs, ASCII; both empty: no text            */
+    uint32_t rgb[2];            /* each run's colour, 0xRRGGBB                                */
+} HUDREADOUT;
+
+/* The instances of `n` readouts in order, each one's text over the one before, on a
+   `w` x `h` attachment: the instance count, `*nb` batches. Between tagpu_huddraw_begin and the
+   frame's upload, as tagpu_huddraw_build. Its glyphs are distance fields, one a glyph whatever
+   the size, so a zoom rasterises none. */
+int tagpu_huddraw_readouts(const HUDART* art, const HUDREADOUT* r, int n, int w, int h,
+                           HUDINST* inst, int cap, HUDBATCH* b, int bcap, int* nb, int* dropped);
 
 /* THE GLYPH ATLAS: one R8 coverage image. `gen` changes when it is emptied because a glyph did
    not fit; the rows [*y0, *y1) are the ones changed since tagpu_huddraw_atlas_sent last covered

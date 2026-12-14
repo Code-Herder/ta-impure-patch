@@ -124,7 +124,7 @@ static const Opt O_MARKLIFE[] = { {"60", 60}, {"erased", 0} };
    (`tagpu_settings_monitors`), the resolution as `native` or `WxH`. */
 static const Key s_key[TS_NKEYS] = {
     { "style",     O_STYLE,   N(O_STYLE),   TS_STYLE_PP },
-    { "assets",    O_BOOL,    N(O_BOOL),    1 },
+    { "assets",    O_BOOL,    N(O_BOOL),    0 },
     { "light",     O_BOOL,    N(O_BOOL),    1 },
     { "shadows",   O_SHADOWS, N(O_SHADOWS), 2 },
     { "shadowres", O_RES,     N(O_RES),     2048 },
@@ -169,6 +169,9 @@ static const Key s_key[TS_NKEYS] = {
     { "marklife",    O_MARKLIFE, N(O_MARKLIFE), 60 },
     { "drawkey",     NULL,       0,             0xDC },
     { "smartselect", O_ONOFF,    N(O_ONOFF),    1 },
+    { "buildtime",   O_ONOFF,    N(O_ONOFF),    1 },
+    { "shading",     O_ONOFF,    N(O_ONOFF),    1 },
+    { "antialias",   O_ONOFF,    N(O_ONOFF),    1 },
 };
 
 static volatile LONG s_val[TS_NKEYS];
@@ -259,7 +262,7 @@ static const char* spelling(TagpuSetting k, int v)
 int tagpu_settings_preset(TagpuSetting key)
 {
     switch (key) {
-    case TS_ASSETS:    return 1;
+    case TS_ASSETS:    return 0;           /* the game's own dithered art */
     case TS_LIGHT:     return 1;
     case TS_SHADOWRES: return 2048;
     default:           return s_key[key].def;
@@ -1050,8 +1053,8 @@ static void migrate(void)
 void tagpu_settings_attach(void)
 {
     int i, first;
-    /* the attach line names every key: about 410 characters at the defaults, and 160 more for the
-       tagpu_defaults.off preamble */
+    /* the attach line names every key: about 500 characters with a 4K resolution and a monitor
+       name, and 175 more for the tagpu_defaults.off preamble */
     char b[768];
     int at;
 
@@ -1319,6 +1322,13 @@ int tagpu_settings_radardots(void)
     int v;
     if (s_ignored) return 0;
     return tagpu_settings_get(TS_RADARDOTS, &v) ? v : s_key[TS_RADARDOTS].def;
+}
+
+int tagpu_settings_buildtime(void)
+{
+    int v;
+    if (s_ignored) return 0;
+    return tagpu_settings_get(TS_BUILDTIME, &v) ? v : s_key[TS_BUILDTIME].def;
 }
 
 int tagpu_settings_marklife(void)

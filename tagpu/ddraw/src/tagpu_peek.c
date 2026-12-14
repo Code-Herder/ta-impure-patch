@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include "tagpu_peek.h"
 #include "tagpu_log.h"
+#include "tagpu_regstore.h"
+#include "tagpu_shown.h"
+#include "tagpu_gui.h"
+#include <string.h>
 
 #define PEEK_TRIGGER "tagpu_peek.trigger"
 #define PEEK_MAX     256          /* bytes per s<N>/x<N> read */
@@ -83,6 +87,16 @@ static void eval(const char* spec)
 
     while (*p == ' ' || *p == '\t')
         p++;
+
+    /* the two counters that order a picture of the window after a peek (tagpu_shown.h) */
+    if (!strcmp(p, "@flips") || !strcmp(p, "@shown"))
+    {
+        unsigned int v = p[1] == 'f' ? tagpu_gui_flips() : tagpu_shown();
+        _snprintf(out, sizeof out, "peek: %s = %u (0x%08X)", p, v, v);
+        out[sizeof out - 1] = 0;
+        plog(out);
+        return;
+    }
 
     if (*p == '*')
     {
@@ -210,7 +224,10 @@ void tagpu_peek_frame(unsigned int frame_counter)
     HANDLE h;
     char* line;
 
-    if (frame_counter % 15)
+    /* A test launch looks at every visit of the trigger family (16 ms, tagpu_gui_hook.c
+       triggers_tick): a harness waits on each answer, and a render check asks thousands. A
+       player's launch looks at one visit in 15, its trigger file never there. */
+    if (!tagpu_regstore_active() && frame_counter % 15)
         return;
 
     if (GetFileAttributesA(PEEK_TRIGGER) == INVALID_FILE_ATTRIBUTES)

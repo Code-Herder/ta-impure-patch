@@ -51,13 +51,133 @@ rewriting a code byte of the draw (`0x469E7F`) from inside the test.
    use is re-validated; the test group plays all three.
 6. **Safe by construction**: no order list is touched from inside an order handler.
 
+## The owner's decisions for landing 3 (2026-12-10)
+
+Asked after the owner found the square red over a site where only their own units stood: any busy
+unit on it refused the cursor.
+
+7. **Every own ground unit on the site leaves the square yellow**, idle or busy. A busy unit must not
+   stop a player from queuing a building. (Aircraft are not in this decision and stay a gap.)
+8. **A busy unit is handled by what it is doing:**
+   - **Working on a one-time job -- a builder building a structure, or helping a structure's frame --
+     is waited for**: it is not moved, and its builder waits while that work goes on. *Implementer's
+     reading, to state to the owner:* reclaiming, repairing and capturing are one-time work too, and
+     the wait lasts while the work progresses (the frame's fraction rising), so a build that stalls
+     for want of resources is abandoned as stock.
+   - **Assisting a factory is moved aside**: a plant's production may never end. It keeps its guard
+     of the plant.
+   - **Any other busy unit steps aside and keeps its order**: a move is put in front of its list, as
+     the engine puts a Paralyze in front (`0x489E49..0x489E97`), and its own order runs again once it
+     has stepped off.
+   - A unit crossing the site under a move of its own is left to leave, as today.
+9. **The keep-out zone**: the site and a one-cell border, closed to the owner's other units **only
+   while the scatter is active and the builder is ready to build** -- the builder has reached its site
+   and been refused, and the scatter has moved or stepped aside one of the owner's units there. It
+   closes when the frame stamps the ground, when the builder gives up or takes another order, or when
+   the site's row lapses (`SITE_TTL`). The builder and the units assisting it may cross it when there
+   is no way round. A site with nothing to scatter has no zone, so pathing elsewhere is stock.
+
+### What the engine gives landing 3 (scouted 2026-12-10)
+
+The scout's facts file is archived outside the repository (`.data/build-scatter-busy/scout-pathing.md`
+in the main checkout); every fact below goes into the engine map with its landing.
+
+- **Two gates keep a mover off ground, and the zone needs both.** The path search in play is
+  Impure's (`ts_pf_search`, `tasim_path.c`); its cell read takes the movement class's map and a
+  per-search patch rectangle (`TS_PFPATCH`, filled by `patch_of` in `tagpu_pathfind.c`), so a zone cell
+  can read closed (code 0) for the owner's other units and open at a cost (code 1, +30 a step) for the
+  builder and its helpers. The step test is the relink `0x43D6D0`'s call of the yard test
+  `0x47DB70` at `0x43D912`, once a tick per unit whose footprint cell changes, with the unit in `esi`
+  and the mover in `ebp`; a refusal holds the unit on its cell. The planner alone is not enough: a
+  blocked mover re-plans only 60 ticks after its last search.
+- **Nothing reserves a site before its frame.** MobileBuild's states 0 and 1 write only the node and
+  the builder's goal; the frame's create `0x485F50` (called at `0x403D5B`) stamps slot A at
+  `0x48610F`, in the same handler call as the test that passed, so a zone that holds until the stamp
+  leaves no gap.
+- **A put-first move costs the order under it its goal.** `0x43ACB0` leaves the old head untouched and
+  the controller runs it at its saved state when the move ends, but the move's state 0 sets a new goal
+  (`0x438930` → `0x44F2A0`), which posts `0x80` to the node whose goal it replaced (`0x44F2C6`). Guard,
+  attack and stand-by take their order up cleanly; a lone move starts over 30 to 59 ticks later and a
+  Shift-queued one is dropped; Patrol skips one point; **MobileBuild walking, HelpBuild and Reclaim
+  take up their work from where they stand, with no range test** -- which decision 8 keeps out of the
+  step-aside class by waiting for finite work and by taking a factory helper's HelpBuild node off before
+  its guard is stepped aside, so the guard puts it back from within reach.
+- **Where the builder stands**: MobileBuild's approach ends with the builder's footprint touching the
+  site's; units helping a frame stand in an annulus around its centre out to their build distance;
+  a guard of the builder, before the frame, near a point `(fx + target fx + 2)·16` from it.
+
 ## Landings
 
 | | what | state |
 |---|---|---|
 | 1 | Idle units are moved off a refused site; the cursor accepts a site under them and draws it yellow; the test groups | built 2026-11-20 |
 | 2 | The factory guard's seated builders on a site (decision 3), and scatter destinations kept off the guard's lanes and seats | built 2026-11-20 |
-| 3 | Units standing on the site under an order (decision 1's later landing): which orders may be interrupted, and how the unit takes its order up again | open: needs the owner's rule |
+| 3a | The keep-out zone (decision 9): the site and a one-cell border closed to the owner's other units while its builder is refused there and the scatter has moved a unit off it | built 2026-12-10 |
+| 3b | Units standing on the site under an order (decisions 7 and 8): the cursor yellow over every own ground unit, finite work waited for, a factory's helper and every other busy unit stepped aside with its order kept | built 2026-12-10 |
+
+3a went first: without the zone, a unit that steps aside with its order kept is free to walk
+straight back, and the zone already serves landing 1's idle moves.
+
+## Landing 3 as built
+
+The mechanism is the module note's (*Busy units*, *The keep-out zone*). What was decided while
+building it:
+
+- **The zone's plan gate is the search's own cell read**, not a write to the class maps: the maps
+  are a cache any re-mark recomputes, and they serve every unit of a class. A query carries the open
+  zones as rectangles (`TS_PFZONES`, 32 at most) and the cell read takes the least code; the
+  scheduler fills them where it fills the patch, with the game thread waiting for its helpers.
+- **The step gate is the relink's call `0x43D912`, redirected**: the only per-unit test of a step.
+  The zone's own (the builder, a guard of the builder) are never refused there; in the search they
+  pay the bad cell's +30 a step, so they cross only when the way round is longer.
+- **The zone closes on the builder's head**, checked each step: no longer that product's MobileBuild
+  at a point on the site, or a structure on the site's centre cell (the frame, stamped in the same
+  call as the test that passed). A row that lapses closes it too.
+- **The wait lasts as long as the job.** Decision 8's reading waited while the frame's fraction
+  rose; the build waits instead while the same unit works at the same job (unit, action, and target
+  or point -- not the node's `+0x36`, which a reclaim and a capture count their work in), with no
+  bound of ours: every such job ends by the engine's rule, and a build
+  stalled for resources keeps its builder waiting with it (the owner's choice, 2026-12-10, after a
+  first cut bounded the wait at 120 refusals, which a large building outlasts). Only a run of
+  different jobs is bounded, 20 jobs, for a patrolling builder that repairs one unit after another.
+  A build of its own is waited for only on its frame: two builders each refused on the other's
+  site would otherwise wait for each other for good.
+- **The step aside is the engine's put-first**, through a new WORLDQ verb (`WQ_CMD_FIRST`) that
+  makes the damage path's three calls; the coarse simulator's world refuses it (it has no busy units
+  to step aside).
+- **A factory helper is told by its next node**: a HelpBuild whose successor is a Follow_Ground of a
+  structure. The help is removed by value and the move put in front of the guard.
+
+### MEASURED 2026-12-10 (landing 3)
+
+- **The zone** (`zonetest`, GDI; the wreck of `build-scatter-wreck.json` keeping site A, first cell
+  57,470, refused; an ARMPW patrolling from x 700 to 1250 across it at z 7560, cells 472-473): with
+  the zone open the patroller went round the zone's cells x 56..62, z 469..475 on every pass from
+  tick 409, through z 476-479 or 464-467. With the search's gate switched off for the test the step
+  gate alone held it at 62,474, refusing every step.
+- **Busy units** (`scenarios/build-scatter-busy.json`): the first plan, at GameTime 775, counted
+  three on the site, moved two -- the idle ARMPW and the patroller, stepped aside -- and waited for
+  the ARMCK helping the frame north of it; at 1435, the frame done, a second plan moved the ARMCK.
+  Both solars stood and the patroller's head was Patrol again. The test group passed all its checks
+  on the harness, with the three earlier groups.
+- **A factory helper** (an ARMCK guarding an ARMLAB that was making ARMPW, the factory guard
+  switched off for the test so the plain engine guard ran): a solar ordered over the helper's cell
+  logged `moved=1 (failed=0 stepped=1)`; the solar was built and the ARMCK's head was HelpBuild
+  again, from the plant's other side.
+
+- **The long wait** (an ARMCK helping an ARMFUS frame from inside the site, game speed 20): the
+  solar's first refusal at GameTime 1089, the builder still waiting at 14 791 with its counter at 2;
+  the helper stopped by hand, the next plan moved it and the solar was built. A reclaim of an
+  ARMFUS wreck from inside the site: first refusal at 1209, the reclaimer moved at 2709 once idle,
+  the solar built. An ARMCK building an ARMLAB from the site's top row: refused at 2602, moved at 4972
+  with the lab done.
+
+### Not closed by landing 3
+
+The module note's *Gaps* -- a stepped-aside patrol skips a point and a Shift-queued move loses one;
+work longer than the wait; a search planned before the zone opened -- and: no zone or busy-unit run in
+a network game; the factory helper case has no test group (it needs the factory guard switched off,
+which no scenario can do).
 
 ## Landing 1 as built
 

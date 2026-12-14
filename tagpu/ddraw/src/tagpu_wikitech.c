@@ -57,7 +57,7 @@ int tagpu_wikitech_tree(const WIKITECH* t, int side, WIKITECHTREE* out)
     T.n = n;
     T.unit = t->order + sd->first;
     /* BOUND: every list is drawn from the side's menus, each entry once a list: builds, upgrades,
-       parents and unlocks hold at most the menus' entries each, the icons at most a card's unlocks
+       parents and unlocks hold at most the menus' entries each, the icons at most a card's builds
        and upgrades */
     cap = 0;
     for (i = 0; i < (uint32_t)n; i++) cap += t->mcount[sd->first + i];
@@ -154,11 +154,11 @@ int tagpu_wikitech_tree(const WIKITECH* t, int side, WIKITECHTREE* out)
         while (p >= 0 && T.card[p] < 0 && steps++ < n) p = T.first[p];
         T.sp[T.spine[i]] = p;
     }
-    /* a card's icons: its unlocks that are no card, then its upgrades */
+    /* a card's icons: its whole menu, its builds then its upgrades (techtree.js cardIcons) */
     for (i = 0; i < (uint32_t)n; i++) {
         T.icons[i].at = at;
         if (T.card[i] >= 0) {
-            for (q = 0; q < T.unlocks[i].n; q++) if (T.card[T.pool[T.unlocks[i].at + q]] < 0) T.pool[at++] = T.pool[T.unlocks[i].at + q];
+            for (q = 0; q < T.builds[i].n; q++) T.pool[at++] = T.pool[T.builds[i].at + q];
             for (q = 0; q < T.upgrades[i].n; q++) T.pool[at++] = T.pool[T.upgrades[i].at + q];
         }
         T.icons[i].n = at - T.icons[i].at;

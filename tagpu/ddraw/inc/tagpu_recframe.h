@@ -141,8 +141,9 @@ static __inline uint32_t unzz32(uint32_t z) { return (0u - (z & 1)) ^ (z >> 1); 
 /* ---- THE COLUMNS ------------------------------------------------------------------------------
 
    A record frame's section is
-       u8      scheme             the frame's coding: a reader takes its own scheme alone, so a
-                                  file of another build's coding is refused, never misread
+       u8      scheme             the frame's coding: a reader takes the schemes it names (its
+                                  own; the events frame 2 as well, the orders frame by RT_HOLD),
+                                  so a file of another build's coding is refused, never misread
        varint  ncols              1..RECF_COLS_MAX: a reader takes its own count alone
        varint  len[ncols]         each column's bytes
        bytes   the columns, in order, which fill the section exactly

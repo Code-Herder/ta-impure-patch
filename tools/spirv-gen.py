@@ -209,6 +209,10 @@ PROGRAMS = [
     ("pose_fx",      "tagpu_posedraw::FXVS",    "tagpu_native::FS"),
     # ...and the nanoframe wire: line records posed on the CPU, drawn as bands
     ("pose_wire",    "tagpu_posedraw::WVS",     "tagpu_native::FS"),
+    # ...and the wire's stencil draws, which write the engine's whole-height
+    # key (VARIANTS): the wire's mark and draw, and the model that hides it
+    ("pose_wire_h",  "tagpu_posedraw::WVS",     "tagpu_native::WFS"),
+    ("pose_hide",    "tagpu_posedraw::VS",      "tagpu_native::WFS"),
     # one pass each
     ("fps",          "tagpu_fps::VS",           "tagpu_fps::FS"),
     # tagpu_huddraw.c (paired in tagpu_vk_hud.c) -- the replay HUD: parts, fills and glyphs
@@ -885,6 +889,13 @@ def tool_hash():
 # its consumer cannot drift apart while one of them is unwritten. A shader read
 # here that is deliberately never a program goes in this set, and the reason
 # goes beside it.
+# SHADERS DERIVED FROM ANOTHER BY ONE DEFINE, inserted after its version line:
+# one text in the C source, so tools/tascene's copy of it is the same string,
+# and a second SPIR-V where a pass needs what the define turns on.
+# tagpu_native::WFS writes gl_FragDepth, which a body must not pay for: a
+# fragment stage that writes its depth loses the early depth test.
+VARIANTS = {"tagpu_native::WFS": ("tagpu_native::FS", "TAGPU_HEIGHT_DEPTH")}
+
 NOT_PROGRAMS = frozenset({
     # the unposed unit vertex stage: no pass draws it, and it stays in the
     # source because tools/tascene extracts it (with tagpu_native::FS) as the
@@ -902,6 +913,11 @@ def build_all():
             continue
         for name, src in extract(cfile).items():
             texts["%s::%s" % (cfile, name)] = normalise_blocks(src)
+    for key, (base, define) in VARIANTS.items():
+        head = "#version 330 core\n"
+        if not texts.get(base, "").startswith(head):
+            die("the variant %s needs %s, which does not open with %r" % (key, base, head))
+        texts[key] = head + "#define %s 1\n" % define + texts[base][len(head):]
 
     stage = {}
     for _, vs, fs in PROGRAMS:

@@ -26,8 +26,8 @@ struct TAGPU_FRAME;
      12-15 quad rect         its 9-12, (-1, ...) for a face that keeps its uv */
 #define TAGPU_WV_STRIDE 16
 
-/* The most vertices the stream holds: the bake's bound on a whole model (tagpu_posebake.c
-   PB_MAXVERT), so every body range fits. */
+/* The most vertices the stream holds, a model's body range: a larger one shows no picture. The
+   largest of the compatibility suite's mods is 26 262 (Escalation's CORMS). */
 #define TAGPU_WV_MAXVERT 49152
 
 /* This frame's view, from the frame's packet: run before tagpu_wikistate_present, whose layout

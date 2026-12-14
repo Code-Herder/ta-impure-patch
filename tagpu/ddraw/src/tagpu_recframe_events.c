@@ -16,8 +16,9 @@
    - A death's image is the unit as the destructor 0x4866D0 found it (RK_EV_DEATH); MEASURED by
      the same research, it differs from the unit copy in 0 to 17 dwords.
 
-   THE BYTES. Scheme 2, EV_COLS columns (C_* below), every record's fields in record order. An ID
-   is coded as zz(ID - the last ID coded), and the last ID becomes it.
+   THE BYTES. Scheme 3, EV_COLS columns (C_* below), every record's fields in record order. An ID
+   is coded as zz(ID - the last ID coded), and the last ID becomes it. Scheme 2 is the same but
+   for RK_EV_STATE, which carries +4 alone; the decoder reads both, writing zero at +5 for 2.
      RK_EV_SHOT        C_ID the shooter (+0x21, at most 0xFFFF); C_SH_TGT 0 for a target of
                        0xFFFF, else 1 + zz(target - shooter); C_SH_START the start's x, y, z and
                        C_SH_TARGET the target point's, each zz(point - its unit's +0x6A, +0x6E,
@@ -50,7 +51,7 @@
      RK_EV_NET_CREATE  C_ID; C_CREATE +4..+0x1D
      RK_EV_DRAW        C_DRAW +0 and +4..+0xB
      RK_EV_BUILT       C_ID; C_RAW the built unit's ID
-     RK_EV_STATE       C_ID; C_RAW +4
+     RK_EV_STATE       C_ID; C_RAW +4 and +5 (THE STATE'S NUMBER)
      RK_EV_INTERCEPT   C_RAW +0..+0xD
      RK_EV_SLICE       C_ID
      RK_EV_QUERY       C_ID; C_RAW +4
@@ -78,7 +79,7 @@
    the body through recf_body_put. */
 #include "tagpu_recframe.h"
 
-#define EVENTS_SCHEME 2
+#define EVENTS_SCHEME 3
 
 enum {
     C_ID, C_SH_TGT, C_SH_START, C_SH_TARGET, C_SH_RAW,
@@ -141,6 +142,7 @@ typedef struct Events {
     uint32_t death[REC_DEATHS_MAX];
     unsigned ndeaths;
     int latched;                        /* the encoder met an event it cannot carry            */
+    unsigned scheme;                    /* the decoder's section's: 2 or EVENTS_SCHEME          */
     RecBytes col[EV_COLS];              /* the encoder's columns, this block's                 */
     RecCol rd[EV_COLS];                 /* the decoder's                                       */
 } Events;
@@ -372,7 +374,7 @@ static int well_formed(unsigned kind, const unsigned char* b, unsigned len)
     case RK_EV_START:       return len == 28;
     case RK_EV_START_NAMED: return len >= 24 && len <= 24 + REC_NAME_MAX && zero(b + 6, 2);
     case RK_EV_BUILT:       return len == 8;
-    case RK_EV_STATE:       return len == 8 && zero(b + 5, 3);
+    case RK_EV_STATE:       return len == 8 && zero(b + 6, 2);
     case RK_EV_REPLY:       return len >= 12 && len <= 12 + REC_TEXT_MAX && zero(b + 10, 2);
     case RK_EV_SPRAY:       return len == 48;
     case RK_EV_DRAW:        return len == 12 && zero(b + 1, 3);
@@ -601,6 +603,9 @@ static void events_enc_rec(void* f, const RecFrameAt* a, unsigned kind, const un
         rb_put(&x->col[C_RAW], b + 4, 4);
         break;
     case RK_EV_STATE:
+        put_id(x, get32(b));
+        rb_put(&x->col[C_RAW], b + 4, 2);
+        break;
     case RK_EV_QUERY:
     case RK_EV_YARD:
         put_id(x, get32(b));
@@ -634,8 +639,10 @@ static int events_enc_write(void* f, RecBytes* sec)
 static int events_dec_open(void* f, const unsigned char* sec, size_t n, unsigned iterations,
                            char* why, unsigned cap)
 {
+    Events* x = (Events*)f;
     (void)iterations;
-    return recf_open(sec, n, EVENTS_SCHEME, EV_COLS, ((Events*)f)->rd, "events", why, cap);
+    x->scheme = n >= 1 && sec[0] == 2 ? 2u : EVENTS_SCHEME;
+    return recf_open(sec, n, x->scheme, EV_COLS, x->rd, "events", why, cap);
 }
 
 static int events_dec_iter(void* f, const RecFrameAt* a, char* why, unsigned cap)
@@ -885,7 +892,9 @@ static int events_dec_rec(void* f, const RecFrameAt* a, unsigned kind, unsigned 
         if (!get_id(x, &id)) CUT(C_ID);
         memset(body, 0, 8);
         put32(body, id);
-        if (!recf_bytes(&x->rd[C_RAW], body + 4, kind == RK_EV_BUILT ? 4 : 1)) CUT(C_RAW);
+        if (!recf_bytes(&x->rd[C_RAW], body + 4,
+                        kind == RK_EV_BUILT ? 4 : kind == RK_EV_STATE && x->scheme >= 3 ? 2 : 1))
+            CUT(C_RAW);
         blen = 8;
         break;
     case RK_EV_INTERCEPT:

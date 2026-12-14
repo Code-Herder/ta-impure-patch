@@ -771,7 +771,10 @@ index `+0xA6` holds.
   MEASURED 2026-11-10 (`scenarios/sensor-preview.json`): a skirmish commander and a finished ARMRAD
   read 1, an ARMRAD 0 after its on/off button, an idle ARMAP 0 and `0x09` while it produces.
 - **`+0x10F`** bits 0–3 (COB `0x480B7A`, `0x480B9E`, `0x480BD9`; YARD_OPEN `0x47DAF1`); **`+0x114`**
-  bit 0 = def `+0x241` bit 7 at create (`0x485AE1`), read by the AI (`0x4586D6`).
+  bit 0 = def `+0x241` bit 7, the `zbuffer` key, at create (`0x485AE1`), read by the composite
+  builder `0x4586A0` (`0x4586D6`) and by the draw `0x458810` (`0x4588DD`: set, with no composite
+  yet, it forces the build), and the builder then gives the unit a depth plane and so sends its blit
+  down path B ([render](render.html), *The unit blit's shadow branches*) [DISASSEMBLED 2026-12-10].
 
 **`+0x110`, bit by bit** (MEASURED share of the live records set):
 
@@ -1888,9 +1891,21 @@ clear); a unit that is itself carrying something cannot be attached (`+0x8A` mus
 
 **`+0x110 & 0x20000` is set iff the attach point is `0xFF`** (`and edx,0xfffdffff` /
 `cmp cl,0xff` / `sete al` / `shl eax,0x11` / `or edx,eax`, `0x48AC88..0x48ACA7`). It is a
-**"drawn by nobody" flag, not an "is cargo" flag**: the blit's cargo loop skips it at `0x459657`
-*and* `DrawUnit 0x45AC20` skips it at `0x45AD43`, so a unit in a transport hold is drawn neither
-by itself nor by its carrier. A unit attached to a *piece* — the one on a factory pad — has the
+**"drawn by nobody" flag, not an "is cargo" flag**: `DrawUnit 0x45AC20` returns at once for any
+carried unit (`0x45AC29..0x45AC2F`), and every walk of the carrier's chain steps over the bit —
+the composite's extent walk at `0x458A2B`, the blit's path A at `0x459423` and path B at
+`0x459657`, DrawUnit's repose at `0x45AD43` — so a unit in a transport hold is drawn neither by
+itself nor by its carrier. Detaching clears it (`0x48ACAF..0x48ACC6`, with `+0x86`). **What the
+engine still draws for it** (DISASSEMBLED 2026-12-11): its health bar, whose loop
+`0x469C9C..0x469CF9` tests only the owner. Neither call of the selection box `0x46A530`
+(`0x4699EB`, `0x469B8A`) tests a carrier, but **a carried unit is not selected**: the attach's
+last call, `0x48C9B0` (`0x48AD25`), and the unit's own tick (`0x48AE13..0x48AE59`) clear bit 4 of
+`+0x110` for one that fails the four tests every way of selecting asks — `+0x110` bit 5, `+0x104`
+0.0, `+0xFB` 0, and carried by nothing or by an **air pad**, `+0x110` bit 30 of the carrier, which
+the spawn copies from its def's `isairbase` (`0x485AE7..0x485B03`). The purge of the cargo's
+orders spares an air pad's too (`0x48AD13..0x48AD1F`). MEASURED 2026-12-11 on
+`scenarios/transport-escalation.json`: 22 passengers selected before they were loaded were all
+deselected once aboard, Ctrl+A then took none, and none of the twelve carriers has bit 30. A unit attached to a *piece* — the one on a factory pad — has the
 bit clear and is drawn by its carrier, merged through `0x4B90A0`.
 
 **Call sites (4).** `0x455403`, the network dispatcher's case for code `0x0A` (`0x4553FE`, entry 8

@@ -86,6 +86,7 @@
 #include "tagpu_vk_hud.h"
 #include "tagpu_vk_stage.h"
 #include "tagpu_huddraw.h"
+#include "tagpu_buildtime.h"
 #include "tagpu_hudstate.h"
 #include "tagpu_wikistate.h"
 #include "spirv/tagpu_huddraw.spv.h"
@@ -213,9 +214,10 @@ static VkRect2D              s_top;             /* the top layer's device pixels
    take them keeps them due and does not draw the tree: never an older tree at another zoom. They
    come after the frame's own instances in the staging, so a staging smaller than the two
    (tagpu_vk_stage_begin halves a refused mapping) never can, and says so once. TREE_MAXINST bounds
-   the copy: techcheck's budget case, every card at the most zoom with every link, is at most
-   1 348 ops and 4 976 bytes of text (Escalation), some 10 600 quads, 1.0 MB, at the most; a quad
-   past it is dropped and said. The tree's entry draws a page of a few thousand quads beside it,
+   the copy: techcheck's budget case, every card at the most zoom with every link, counts the
+   tree's quads and batches by tagpu_huddraw.c's rules and fails past TREE_MAXINST or
+   TREE_MAXBATCH -- at most 7 761 quads (0.7 MB) and 268 batches over the six compatibility
+   setups (MEASURED 2026-12-08, TA Twilight and TA Escalation); a quad past it is dropped and said. The tree's entry draws a page of a few thousand quads beside it,
    inside a full staging's 2 MB (TAGPU_VK_STAGE_CAP). */
 #define TREE_MAXINST  16384
 #define TREE_MAXBATCH 1024
@@ -1385,6 +1387,8 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     char err[160];
     float px = 0;
     int dropped = 0, unfit = 0, r, due, ox = 0, oy = 0, hud, wiki;
+    const HUDREADOUT* eta;
+    int neta = 0;                   /* the build readouts */
     int wcur = 0, wcurSprite = 0;   /* the stage's cursor's instances, and whether they are sprites */
     unsigned char* ip = NULL;       /* the instances' bytes of the slot's staging, taken first      */
     VkDeviceSize ioff = 0;
@@ -1411,7 +1415,8 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         else tagpu_hudart_start();
         return 0;
     }
-    if (!hud && !wiki) return 0;
+    eta = tagpu_buildtime_items(d->frame, &neta);
+    if (!hud && !wiki && !neta) return 0;
     if (slot >= d->slots || slot >= TAGPU_VK_SLOTS || w == 0 || h == 0) return 0;
     /* THE PASS IS BUILT ONCE THE WIKI'S LOAD HAS ENDED TOO, loaded or failed: it follows the HUD's
        on the same thread, and its parts are textures of the same pass */
@@ -1435,22 +1440,33 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         tagpu_hudstate_refuse("its layout did not build");
         return 0;
     }
-    if (!hud && !wiki) return 0;
-    /* THREE LAYERS IN ONE RANGE: the HUD's base layer's instances and batches first, its top
-       layer's after them, the wiki's last, each batch's `first` an index into the slot's whole
-       range and each group's b0 an index into s_batch. One begin before every build keeps them on
+    if (!hud && !wiki && !neta) return 0;
+    /* THREE LAYERS IN ONE RANGE: the base layer's instances and batches first -- the build
+       readouts' (tagpu_buildtime.h), then the HUD's --, the HUD's top layer's after them, the
+       wiki's last, each batch's `first` an index into the slot's whole range and each group's b0
+       an index into s_batch. One begin before every build keeps them on
        one glyph atlas, and one shelf carried through all of them packs every layer's groups on one
        layer image (tagpu_huddraw.h). */
     {
         HUDINST* in = s_in;
         HUDSHELF sh;
-        int n0 = 0, n1 = 0, nb0 = 0, nb1 = 0, m1 = 0, mi0 = 0, mi1 = 0, g0, d1 = 0, u1 = 0, i;
+        int ne = 0, nbe = 0, n0 = 0, n1 = 0, nb0 = 0, nb1 = 0, m1 = 0, mi0 = 0, mi1 = 0, g0, d1 = 0, u1 = 0, i;
         memset(&sh, 0, sizeof sh);
         tagpu_huddraw_begin();
+        if (neta) {
+            ne = tagpu_huddraw_readouts(art, eta, neta, (int)w, (int)h, in, HUD_MAXINST, s_batch, HUD_MAXBATCH, &nbe, &dropped);
+            n0 = ne;
+            s_nbase = nb0 = nbe;
+        }
         if (hud) {
-            n0 = tagpu_huddraw_build(art, &s_ops, 0, px, ox, oy, (int)w, (int)h, in, HUD_MAXINST,
-                                     s_batch, HUD_MAXBATCH, &nb0, &s_nbase, &mi0, s_group, &s_ngroup,
-                                     &sh, &dropped, &unfit);
+            n0 = ne + tagpu_huddraw_build(art, &s_ops, 0, px, ox, oy, (int)w, (int)h, in + ne, HUD_MAXINST - ne,
+                                          s_batch + nbe, HUD_MAXBATCH - nbe, &nb0, &s_nbase, &mi0, s_group, &s_ngroup,
+                                          &sh, &d1, &unfit);
+            dropped += d1;
+            for (i = nbe; i < nbe + nb0; i++) s_batch[i].first += ne;
+            for (i = 0; i < s_ngroup; i++) s_group[i].b0 += nbe;
+            nb0 += nbe;
+            s_nbase += nbe;
             g0 = s_ngroup;
             n1 = tagpu_huddraw_build(art, &s_ops, 1, px, ox, oy, (int)w, (int)h, in + n0,
                                      HUD_MAXINST - n0, s_batch + nb0, HUD_MAXBATCH - nb0,
@@ -1739,7 +1755,10 @@ int tagpu_vk_hud_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         unsigned gen;
         int y0, y1;
         tagpu_huddraw_atlas(&gen, &y0, &y1);
-        if (gen != s_agen || y1 > y0) hide_mode(s_in, s_ninst, HUDM_GLYPH);
+        if (gen != s_agen || y1 > y0) {
+            hide_mode(s_in, s_ninst, HUDM_GLYPH);
+            hide_mode(s_in, s_ninst, HUDM_SDF);
+        }
         /* and each chart slot's lines only from the generation this build wrote */
         tagpu_huddraw_chart(0, &gen);
         if (gen != s_cgen[0])

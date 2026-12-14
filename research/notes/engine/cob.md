@@ -232,7 +232,12 @@ the file for each entry's address as a dword.
 | `0x4B18BB` | the VM's START | inside a slice (the caller key `0x4B18C0`) |
 | `0x4B1928` | the VM's CALL | inside a slice (the caller key `0x4B192D`) |
 
-The start by name with arguments `0x4B0A70` calls `0x4B0B00` (`0x4B0AEE`). A start by name of a
+The start by name with arguments `0x4B0A70` calls `0x4B0B00` (`0x4B0AEE`). It finds the name by a
+first-match walk of its own over the loaded script's name pointers (`+0x1C`, `0x4B0A85..0x4B0AC1`),
+each compared byte for byte to the NUL, two bytes a step (`0x4B0A8E..0x4B0AB4`): no case folding.
+A name the script lacks forwards index -1 (`0x4B0AC3`), the start by index's allocator refuses it,
+and the refusal calls the callback with 0 (`0x4B0B11..0x4B0B1D`), so a missing `AimPrimary` reads
+as not aimed and its slot never fires [DISASSEMBLED 2026-12-09]. A start by name of a
 script the COB lacks still reaches the allocator, with -1 (`0x4B0995..0x4B099F`; the name is found
 by the start's own first-match byte compare over the file's names, `0x4B0957..0x4B0993`, not by
 Name2Index `0x4B07C0`), which refuses it; the allocator's return address there is `0x4B09A4`, the
@@ -425,8 +430,12 @@ ARMLAB ordered `teleport` three times moved the four ARMPW 16 wu either side of 
 order's position minus its own in the next step, and the counts named the flare live 8, puppet 0
 over [301, 751) (`sink 0x471FD0 from 0x406BA4`).
 
-`0x4B0BC0` reads the object at once (`mov eax,[ecx+8]`, `0x4B0BC1`), so a unit with no script
-(`+0x9A` NULL, `0x485DFF`) never reaches either call in a running game. It finds the script by
+`0x4B0BC0` reads the object at once (`mov eax,[ecx+8]`, `0x4B0BC1`), so a unit whose type has
+no script (def `+0x18E` zero, tested at `0x485D6A`; `+0x9A` NULL, `0x485DFF`) faults there. Its own
+create reaches it, through the weapons' init `0x49E070` (`0x4860AC`), so making one ends the game
+[INFERRED from the disassembly and from Escalation's `XARMMLS`, the one such type of a check's
+sheet that crashed there and did not without it, MEASURED 2026-12-11]. No build menu leads to one
+in stock or in Escalation. It finds the script by
 name (`0x4B0BDE..0x4B0C11`; a missing one gives -1) and calls the query `0x4B0C40` (`0x4B0C2F`),
 which allocates a thread (`0x4B0C48`, the count key `0x4B08C0` from `0x4B0C4D`), reads each
 non-NULL argument pointer in (`0x4B0C5C..0x4B0CCA`), runs that thread alone at `dt` 0
@@ -660,6 +669,11 @@ create (`0x4860B2` in the local create `0x485F50`, `0x4862CA` in `0x4861D0`, `0x
   reads the key (`0x503B6C`) with `0x4C46C0`, keeps `and 1`, shifts it to bit 18 and merges it into
   def `+0x241` (`0x42C6B9..0x42C6DE`). It is `0x41B8D0`'s only script start: without
   ActivateWhenBuilt a finished structure is not switched on by the engine.
+  The create's whole finished-only block is `0x48611A..0x486171`, skipped to `0x486177` when
+  `finished` (edi) is 0: `0x4560C0(u, u)` when def `+0x22F` is 0 (`0x48611E..0x48612A`), the
+  activation above, and for def `+0x241` bit 24 (`0x48614D..0x48615F`) `+0xF5 = 7` and `+0x110 |=
+  0x4000` (`0x486161..0x486171`) [DISASSEMBLED]. A scenario's part-built unit is created with
+  `finished` 0 for this reason ([scenario format](../scenario-format.html)).
 - **The player's on and off**: the orders Activate `0x403010` and Deactivate `0x403040` call
   `0x48B090(1, 1)` / `(1, 0)` (`0x40302C`, `0x40305C`) only when def `+0x245` bit 2 is set (the
   dword read at `0x40301A` and `0x40304A`, `shr 2`, `test 1`) — FBI
@@ -678,8 +692,7 @@ create (`0x4860B2` in the local create `0x485F50`, `0x4862CA` in `0x4861D0`, `0x
 read), and so whether a builder already in range reaches state 1 in the tick of state 0; the move
 object's word `+0x24`; whether ARMCK's and
 ARMPW's FBIs set `moverate1` (their fixtures show StartMoving and StopMoving and no MoveRate,
-consistent with scripts that have none [INFERRED]); whether an `Activate` started by a `SET`
-runs in the same `DoScriptsNow` pass (the runner's walk `0x4B0DA0` not read for new records); the
+consistent with scripts that have none [INFERRED]); the
 other writers of `unit+0xBA` bit 2.
 
 ## The COB engine — mapped by us (tacob landing 2, 2026-09-07)
@@ -698,8 +711,8 @@ cobtrace fixtures below are its gate.
 
 ### The object — `unit+0x9A`, 0x544 bytes, vtable `0x4FD698`
 
-Built by `UNITS_CreateModelScripts 0x485D40` (`stdcall(unit)`, one caller each from the two
-create paths): when the def's script pointer `def+0x18E` is non-null it `MEM_Alloc(0x544)`s
+Built by `UNITS_CreateModelScripts 0x485D40` (`stdcall(unit)`; three callers: `0x4860A6` in the
+create `0x485F50`, `0x4862BE` in CreateFromNetwork `0x4861D0`, `0x485EFE` in the uncalled `0x485E90`): when the def's script pointer `def+0x18E` is non-null it `MEM_Alloc(0x544)`s
 (`0x4B4F10`), runs the base constructor `0x4B0610` (vtable `0x4FDB00`; zeroes `+8`, `+0x10`,
 `+0x14`, the eight record status words and `+0x53C`; **`+4 = 0x4B6330()` = `[[0x51FBD0]+0xE8]`**,
 the sim rate the `sleep` conversion below divides by — 30 `[INFERRED from that use]`), sets the
@@ -719,7 +732,7 @@ vtable handler takes (`0x480770`, `0x480C30`, `0x480EB0` all open with it).
 | `+0x04` | sim rate (30) — `sleep` ticks = `ms × rate / 1000`, MOVE/TURN speeds `/ rate` | `0x4B0641`; `0x4B1363..0x4B1370`; `0x4B0EDE`, `0x4B0F7B` |
 | `+0x08` | the loaded `.cob`: `+4` script count, `+8` piece count, `+0x10` static count, `+0x18` entry table (word indices), `+0x1C` name pointers, `+0x24` code words — the on-disk header (`file-formats.md` §2.1) with the offsets relocated to pointers | `0x4B072A`, `0x4B08CA`, `0x4B0900`, `0x4B07D0`, `0x4B0E5D`, `0x4B073B`, `0x4B0759` |
 | `+0x0C` | `0x4B26F0(scriptfile)` result `[unknown]` | `0x4B0735` |
-| `+0x10` | static variables, `count × 4`, **not filled**: `0x4B0720` takes it from the realloc `0x4D84A0` and writes nothing into it (`0x4B0769..0x4B0795`; only the animation block gets the `rep stos`), and the allocator does not zero | `0x4B076E`; read by `PUSH_STATIC` `0x4B13AA` |
+| `+0x10` | static variables, `count × 4`, **not filled**: `0x4B0720` takes it from the realloc `0x4D84A0` and writes nothing into it (`0x4B0769..0x4B0795`; only the animation block gets the `rep stos`), and the allocator does not zero, so a new unit's statics hold the heap block's earlier bytes, often a dead unit's statics. `0x4B0720`'s only caller is `0x485DAC` (DISASSEMBLED); Impure's raised build zeroes the statics there before Create (`cob_attach_zeroed`, [the hook map](../modules/hook-map.md)). MEASURED 2026-12-13: on Escalation, with the engine's bytes, ARMNUKEBOMBER's and ARMFSCAR's first SmokeUnit pass (tick 152) took its water test or not by a leftover static, so different planes opened their wings on GDI and on Vulkan; zeroed, both agree at every tick | `0x4B076E`; read by `PUSH_STATIC` `0x4B13AA` |
 | `+0x14` | piece animation array, `19` dwords per piece, zero-filled | `0x4B0756`, `0x4B0777..0x4B0791` |
 | `+0x18` | "something is animating" — set by MOVE/TURN, cleared by the stepper | `0x4B0F1A`, `0x4B1C21` |
 | `+0x1C` | **eight thread records × `0xA4`** (below) | `0x4B08D4..0x4B08E6` |
@@ -1252,7 +1265,10 @@ zero construction remaining, and `u32 +0x110` had bit 28 set on both. These are
 probe precondition checks, not evidence for a non-zero getter result.
 
 **GET — the jump table is `0x480AC4`, indexed by `id − 1`** (20 dwords; out of range →
-`0x480ABB`, `xor eax,eax`).
+`0x480ABB`, `xor eax,eax`). The entry `0x480770` begins `mov eax,[ecx+0x540]` (6 bytes, the model
+field), and `0x480776` (`mov ecx,[esp+4]`, the id) is where the raised build's and the
+stock-limits build's trampolines resume once the entry is written (the hook map, *The game's
+COB interpreter*) [DISASSEMBLED].
 
 | id | Name | Handler | What it computes |
 |---|---|---|---|
@@ -1302,13 +1318,40 @@ returns.** So:
 
 | Case | ids | Handler | What it writes |
 |---|---|---|---|
-| 0 | `ACTIVATION` | `0x480B49` | `UNITS_SetStateMask 0x48B090(unit, 1, value)` — the same call `Activate`/`Deactivate` take |
+| 0 | `ACTIVATION` | `0x480B49` | `UNITS_SetStateMask 0x48B090(unit, 1, value)` — the same call `Activate`/`Deactivate` take; the case is `0x480B49..0x480B5E`, its call at `0x480B52` returning to `0x480B57` |
 | 1 | `INBUILDSTANCE` | `0x480B62` | `unit+0x10F` bit 0 |
 | 2 | `BUSY` | `0x480B84` | `unit+0x10F` bit 1 |
-| 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)` |
+| 3 | `YARD_OPEN` | `0x480BA8` | `0x47DAC0(unit, value)`, on every call: `0x480B26..0x480BAE` is straight-line, so a call `0x47DAC0`'s refusal `0x47D970` then refuses has still passed SET's entry, where the puppet gate counts it (*THE YARD'S NUMBER*, `tagpu_recfmt.h`) |
 | 4 | `BUGGER_OFF` | `0x480BBE` | `unit+0x10F` bit 3 |
-| 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work |
+| 5 | `ARMORED` | `0x480BE3` | `0x48B090(unit, 2, value)` — which is how TA:ESC's COB "shields" work; the case is `0x480BE3..0x480BF8`, its call at `0x480BEC` returning to `0x480BF1` |
 | 6 | the other **fourteen** | `0x480BF1` | nothing but the dirty bit |
+
+The five other bits are written on every call, with no test before the write: cases 1, 2 and 4
+store `value & 1` into their bit of `+0x10F` (`0x480B62..0x480B7A`, `0x480B84..0x480B9E`,
+`0x480BBE..0x480BD9`), and `0x48B090(mask, on)` sets its mask in `+0x10E` when `on` is not 0 and
+clears it when it is (`0x48B09A..0x48B0D8`), so ACTIVATION and ARMORED read back as `value != 0`
+[DISASSEMBLED]. While a level plays nothing else writes those bits but `0x48B090`'s other callers
+and the create's init (`0x485B52` for `+0x10F`, `0x485B7F` for `+0x10E`): the only other stores to
+`+0x10E` or `+0x10F` in `.text` are YARD_OPEN's `0x47DAF1`, which writes back the byte it read
+with bit 2 alone changed (`0x47DAD5..0x47DAF1`), the saved-game restore's (`0x487080`, at
+`0x4872D9..0x487346`) and a weapon parse's `0x42E788` (`[ebp+0x10E]` beside its `color`, `color2`
+and `soundtrigger` keys), and the dword stores over `+0x10C` at `0x4309B8`, `0x4309C0`,
+`0x47B78C` and `0x492905` go through `main+0x29A0` [DISASSEMBLED, a scan of every store to `+0x10C..+0x10F`, 2026-12-11]. **No stock
+script GETs any of the five** (MEASURED 2026-12-11, every stock script decompiled: 49 SET
+INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION, 5 ARMORED, 4 BUSY, and none reads one back); a mod's
+script may, and a puppet's reads come from the playing's view (`tagpu_replay.c`, *THE SCRIPT'S
+BITS*). A change of `+0x10E` bit 0 makes the setter start Activate or Deactivate through
+`0x4B0940` with run-now clear (the bit-0 branch at `0x48B0F7`, `push 0` at `0x48B0FD`, the call
+at `0x48B106`; the opposite's call at `0x48B12B`), so no script runs inside a SET. The start takes the first record whose
+status is 0, from record 0 (`0x4B08C0`, its walk `0x4B08D2..0x4B08E6`), and sets it running
+(`0x01000000` at `0x4B08F9`); DoScriptsNow `0x4B0D60` gives records 0 to 7 their turn in order
+(`0x4B0D73..0x4B0D82`, then the stepper `0x4B1C00`), and the runner `0x4B0DA0` reads a record's
+status at its turn (`0x4B0DB9..0x4B0E49`). So a start in a later record than the setting thread's
+runs in the same pass, and one in an earlier record runs first in the next [DISASSEMBLED; MEASURED
+2026-12-11, test group `setter-starts`: a reader the setting thread starts after its SET, which
+takes the next record and reads one slice later, found the started script's write every time,
+26 of 26 live]. A puppet makes the recorded change at that SET (`tagpu_replay.c`, *THE SETTER'S
+STARTS*), so its started script takes the same record.
 
 **`set HEALTH to 50` is a measured no-op on retail TA**, and so is every other write to ids
 2, 3, 4 and 7..17. The editor lints it (`set-ignored`) rather than modelling a write that the

@@ -4,7 +4,7 @@
  * truth is the GLSL string in that file; this is its translation, and
  * `make` fails if the two have drifted (tools/spirv-check.sh).
  *
- * transform 318fdbde29cde053
+ * transform 618d8b41b79ba417
  */
 #ifndef TAGPU_SPIRV_TAGPU_CHAIN_COMP_H
 #define TAGPU_SPIRV_TAGPU_CHAIN_COMP_H

@@ -37,8 +37,8 @@
    frames (raw or TA-RLE, sub-frame lists) are decoded into a private atlas.
    ALP sprites take the engine's table against the pixel underneath where the
    device has the ordered pixel interlock (TAGPU_FX_ALP_FN), a 50 % mix in RGB where it
-   cannot; the LHT flash = additive, per-level colour derived
-   from the live table. Armed by tagpu_fx.on; tokens: log, nolines, nomodels,
+   cannot; an explosion's flash takes the engine's light table the same way, and where the
+   device cannot, adds a per-level colour derived from the live table. Armed by tagpu_fx.on; tokens: log, nolines, nomodels,
    nosprites, noexpl, nodebris, passive (gather + log, nothing drawn).
    The particle sfx pass (tagpu_sfx.c, armed by tagpu_sfx.on) rides the same
    buckets and shaders: layers 0..6 are emitted before the projectiles so the
@@ -239,24 +239,36 @@ static unsigned char s_lhtRGB[32 * 3];
 static unsigned s_lhtPal;
 static unsigned char s_lhtSrc[TAGPU_PK_LHT_BYTES];
 
-/* THE ALP BLEND TABLE AS THE VULKAN PASS READS IT (TAGPU_FX_ALPT_W x TAGPU_FX_ALPT_H words,
-   tagpu_fx.h): rows 0..255 the engine's table, row = source index, column = destination
+/* THE BLEND TABLES AS THE VULKAN PASS READS THEM (TAGPU_FX_ALPT_W x TAGPU_FX_ALPT_H words,
+   tagpu_fx.h): rows 0..255 the engine's ALP table, row = source index, column = destination
    index; row 256 the palette sorted as 0x4BA920 sorts it, each entry `R+G+B << 8 | index`,
-   which the fragment stage's nearest-entry search 0x4BA9D0 walks. Rebuilt when the packet's
-   table or the engine palette moves, as the light table is; `s_alpInit` 0 until the first. */
+   which the fragment stage's nearest-entry search 0x4BA9D0 walks; rows TAGPU_FX_ALPT_LHT +
+   0..31 the engine's light table, row = flash level, column = destination index. Built from
+   `s_alpSrc` and `s_alpLht`, the last copy of each table a packet carried (zero until one
+   has), whenever either copy or the engine palette moves; `s_alpInit` 0 until the first.
+   Both tables are kept, never cleared by a packet without one, so the light-table rows are
+   filled exactly when `s_lhtRGB` is (the same packet's table, the same `pal && lht` test):
+   a frame that draws a flash has its light table published (`s_pub.lht`), and so its rows.
+   The image is published only once `s_alpHasAlp` says its ALP rows came from an engine
+   table: an ALP sprite can be emitted without bit 5 (an opaque frame's `subalp` sub-frame,
+   `emit_sprite_r`), and zero rows would paint it with entry 0, so without the table the
+   frame keeps the 50 % path, its flashes their added colour. */
 static uint32_t      s_alpT[TAGPU_FX_ALPT_W * TAGPU_FX_ALPT_H];
 static unsigned char s_alpSrc[TAGPU_PK_ALP_BYTES];
+static unsigned char s_alpLht[TAGPU_PK_LHT_BYTES];
 static unsigned      s_alpPal, s_alpSerial;
-static int           s_alpInit;
+static int           s_alpInit, s_alpHasAlp;
 
 /* 0x4BA920: each entry's R+G+B and its index, exchange-sorted by the sum with a strict `>` --
    not a stable order, so the loop is the engine's as it stands: entries of equal sum keep the
    order this loop leaves them in, and the search's tie rule (the first strict minimum in this
    order) depends on it (effects.md §7.6: the flame's own colours tie). */
-static void alp_build(const unsigned char* alp, const unsigned char* pal)
+static void alp_build(const unsigned char* pal)
 {
     int sum[256], idx[256], i, j;
-    for (i = 0; i < 256 * 256; i++) s_alpT[i] = alp[i];
+    for (i = 0; i < 256 * 256; i++) s_alpT[i] = s_alpSrc[i];
+    for (i = 0; i < (int)TAGPU_PK_LHT_BYTES; i++)
+        s_alpT[TAGPU_FX_ALPT_LHT * 256 + i] = s_alpLht[i];
     for (i = 0; i < 256; i++) { sum[i] = pal[4 * i] + pal[4 * i + 1] + pal[4 * i + 2]; idx[i] = i; }
     for (i = 0; i < 256; i++)
         for (j = i + 1; j < 256; j++)
@@ -293,9 +305,12 @@ static const char* VS =
     "                     clamp(1.0 - aPos.z/uDepthScale, 0.0, 1.0), 1.0);\n"
     "  vUV = aUV; vCM = aCM; vWorld = aWorld; vEnc = aPos.z;\n"
     "}\n";
-/* THE ENGINE'S ALP RULE, FOR THE ORDERED EDITIONS FSO, NFSO AND LFSO (tagpu_vk_fx.c, *The ALP
+/* THE ENGINE'S TABLE RULES, FOR THE ORDERED EDITIONS FSO, NFSO AND LFSO (tagpu_vk_fx.c, *The ALP
    blend*). `0x4B8500` writes `T[src << 8 | dst]`, a palette entry chosen by the source's and the
-   destination's indices (effects.md §3, §7.6). The ordered editions draw in the world's ordered
+   destination's indices (effects.md §3, §7.6), and the flash blit `0x4B8EC0` writes
+   `LHT[level << 8 | dst]` the same way: both are one row of `uAlpT` read at the destination's
+   index (`taTable`), the ALP table's row the source index, the light table's
+   TAGPU_FX_ALPT_LHT + the flash level. The ordered editions draw in the world's ordered
    pass, which has no colour attachment: each fragment reads and writes the world target's pixel
    itself (`uDst`, a storage image) inside the pixel interlock, which runs the critical sections
    of every fragment on one pixel in primitive order -- so a stack of sprites applies the table
@@ -311,8 +326,8 @@ static const char* VS =
    moved by what the table does to its index, `dst + pal[T[src][i]] - pal[i]`: the engine's
    pixel exactly where the destination is a palette colour, and the destination's own detail
    kept where it is not (Classic++). The target is premultiplied; an ALP pixel is opaque, as the
-   engine's is. `taStore` is every other mode's blend as the pipelines' fixed function does it
-   (`ONE, ONE_MINUS_SRC_ALPHA`; a flash, alpha 0, adds), so the edition draws every bucket. */
+   engine's is, and a flash keeps the pixel's alpha. Every other mode blends as the pipelines'
+   fixed function does (`ONE, ONE_MINUS_SRC_ALPHA`), so the edition draws every bucket. */
 #define TAGPU_FX_ALP_EXT \
     "#extension GL_ARB_fragment_shader_interlock : require\n" \
     "#extension GL_EXT_shader_image_load_formatted : require\n" \
@@ -323,7 +338,7 @@ static const char* VS =
     "uniform usampler2D uAlpT;\n" \
     "uniform coherent image2D uDst;\n"
 #define TAGPU_FX_ALP_FN \
-    "vec3 taAlp(vec4 d, uint s){\n" \
+    "vec3 taTable(vec4 d, int row){\n" \
     "  ivec3 c = ivec3(round(clamp(d.rgb, 0.0, 1.0) * 255.0));\n" \
     "  int want = c.r + c.g + c.b;\n" \
     "  int lo = 0, hi = 256;\n" \
@@ -340,20 +355,21 @@ static const char* VS =
     "    if (dd < best) { best = dd; hit = k; }\n" \
     "  }\n" \
     "  int di = int(texelFetch(uAlpT, ivec2(hit >= 0 ? hit : (k & 255), 256), 0).r & 255u);\n" \
-    "  int o = int(texelFetch(uAlpT, ivec2(di, int(s)), 0).r);\n" \
+    "  int o = int(texelFetch(uAlpT, ivec2(di, row), 0).r);\n" \
     "  vec3 po = texelFetch(uPal, ivec2(o, 0), 0).rgb;\n" \
     "  vec3 pd = texelFetch(uPal, ivec2(di, 0), 0).rgb;\n" \
     "  return clamp(d.rgb + (po - pd), 0.0, 1.0);\n" \
     "}\n"
-/* the critical section: `alp` 1 for an ALP texel, else `src` premultiplied over the pixel
-   (`add` 1: a flash's light added). At the top level of main, after every discard. */
-#define TAGPU_FX_ALP_STORE(alp, add, src) \
+/* the critical section: `alp` 1 for an ALP texel (the table's row `sIdx`), `lht` 1 for a flash
+   texel (the light table's row of level `sLv`), else `src` premultiplied over the pixel. At the
+   top level of main, after every discard. */
+#define TAGPU_FX_ALP_STORE(alp, lht, src) \
     "  ivec2 px = ivec2(gl_FragCoord.xy);\n" \
     "  beginInvocationInterlockARB();\n" \
     "  vec4 d = imageLoad(uDst, px);\n" \
     "  vec4 o = " src ";\n" \
-    "  if (" alp ") o = vec4(taAlp(d, sIdx), 1.0);\n" \
-    "  else if (" add ") o = vec4(d.rgb + o.rgb, d.a);\n" \
+    "  if (" alp ") o = vec4(taTable(d, int(sIdx)), 1.0);\n" \
+    "  else if (" lht ") o = vec4(taTable(d, " TAGPU_GLSL_STR(TAGPU_FX_ALPT_LHT) " + sLv), d.a);\n" \
     "  else o = o + d * (1.0 - o.a);\n" \
     "  imageStore(uDst, px, clamp(o, 0.0, 1.0));\n" \
     "  endInvocationInterlockARB();\n"
@@ -426,6 +442,8 @@ static const char* FSO =
     FX_FS_MAIN
     FX_FS_CLOSE
     "  uint sIdx = texture(uIdx, vUV).r;\n"
+    /* the flash level the base atlas's alpha carries (tagpu_fx.h TAGPU_FX_FLASH_ALPHA) */
+    "  int sLv = 255 - int(texture(uBase, vUV).a * 255.0 + 0.5);\n"
     TAGPU_FX_ALP_STORE("mode == 2", "mode == 3", "vec4(rgb * a, a)")
     "}\n";
 /* THE LINES' PROGRAM: lasers and lightning by tagpu_line.h's one rule --
@@ -501,7 +519,7 @@ static const char* LFSO =
     "  if (!taLineKeeps(gl_FragCoord.xy, vLine, uGrid))\n"
     "    discard;\n"
     TAGPU_GLSL_FOG_DISCARD
-    "  uint sIdx = 0u;\n"
+    "  uint sIdx = 0u; int sLv = 0;\n"
     TAGPU_FX_ALP_STORE("false", "false",
         "vec4(texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb, 1.0)")
     "}\n";
@@ -720,7 +738,7 @@ static const char* NVS =
    palette colour, opaque */
 #define FX_NFSO_TAIL \
     "  if (mode >= 2 && texture(uBase, vUV).a < 0.5) discard;\n" \
-    "  uint sIdx = texture(uIdx, vUV).r;\n" \
+    "  uint sIdx = texture(uIdx, vUV).r; int sLv = 0;\n" \
     TAGPU_FX_ALP_STORE("mode >= 2", "false", \
         "vec4(texelFetch(uPal, ivec2(int(vCM.x*255.0+0.5), 0), 0).rgb, 1.0)") \
     "}\n"
@@ -1443,18 +1461,28 @@ static void gather_fx(const TAGPU_FXVIEW* v)
         }
     }
 
-    /* ---- the ALP blend table, when the engine has one (bit 5: without it 0x4B8500 draws
-       nothing, and neither does this pass) ---- */
-    if (alphaOn) {
-        const unsigned char* alp = tagpu_pk_alp(pk);
+    /* ---- the blend tables: the ALP table when the engine draws ALP sprites (bit 5: without it
+       0x4B8500 draws nothing, and neither does this pass), the light table when it draws
+       flashes (bit 7) ---- */
+    if (alphaOn || flashOn) {
+        const unsigned char* alp = alphaOn ? tagpu_pk_alp(pk) : NULL;
+        const unsigned char* lht = flashOn ? tagpu_pk_lht(pk) : NULL;
         const unsigned char* pal = tagpu_pal_engine();
-        if (pal && alp && (!s_alpInit || s_alpPal != tagpu_pal_engine_serial() ||
-                           memcmp(alp, s_alpSrc, sizeof s_alpSrc) != 0)) {
-            alp_build(alp, pal);
-            memcpy(s_alpSrc, alp, sizeof s_alpSrc);
-            s_alpPal = tagpu_pal_engine_serial();
-            s_alpSerial++;
-            s_alpInit = 1;
+        if (pal && (alp || lht)) {
+            int moved = !s_alpInit || s_alpPal != tagpu_pal_engine_serial();
+            if (alp && memcmp(alp, s_alpSrc, sizeof s_alpSrc) != 0) {
+                memcpy(s_alpSrc, alp, sizeof s_alpSrc); moved = 1;
+            }
+            if (alp) s_alpHasAlp = 1;
+            if (lht && memcmp(lht, s_alpLht, sizeof s_alpLht) != 0) {
+                memcpy(s_alpLht, lht, sizeof s_alpLht); moved = 1;
+            }
+            if (moved) {
+                alp_build(pal);
+                s_alpPal = tagpu_pal_engine_serial();
+                s_alpSerial++;
+                s_alpInit = 1;
+            }
         }
     }
 
@@ -1638,7 +1666,7 @@ static void fx_publish(const TAGPU_FXVIEW* v, int total)
        and no table has no colour for its flashes, so tagpu_vk_fx.c refuses it
        rather than guess one. */
     s_pub.lht = s_lhtInit ? s_lhtRGB : NULL;
-    s_pub.alpT = s_alpInit ? s_alpT : NULL;
+    s_pub.alpT = (s_alpInit && s_alpHasAlp) ? s_alpT : NULL;
     s_pub.alpSerial = s_alpSerial;
     s_pub.vpL = v->vpL; s_pub.vpT = v->vpT; s_pub.vw = v->vw; s_pub.vh = v->vh;
     /* WHETHER THE CLIP IS ACTUALLY ON, not whether a rect exists: the native

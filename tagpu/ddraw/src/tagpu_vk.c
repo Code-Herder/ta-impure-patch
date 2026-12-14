@@ -135,6 +135,7 @@
 
 #include "hook.h"
 #include "tagpu_vk.h"
+#include "tagpu_shown.h"
 #include "tagpu_settings.h"
 #include "tagpu_vkcap.h"
 #include "tagpu_window.h"
@@ -948,6 +949,7 @@ static volatile LONG s_choiceIdx = -1;  /* the row's request, into s_name[]; -1 
                                            TAGPU_VK_GPU_AUTO = Auto */
 static volatile LONG s_choiceGen;       /* bumped by a click: the render thread's signal */
 static LONG  s_choiceSeen;              /* the generation the live device was built for */
+static volatile LONG s_fellGen = -1;    /* the generation whose name gave way to Auto, for the session */
 static volatile LONG s_activeIndex = -1;
 
 /* The name the lane should bind: the row's request when there is one, else
@@ -959,6 +961,13 @@ static const char* want_name(void)
     if (i == TAGPU_VK_GPU_AUTO) return "";
     if (i >= 0 && i < s_count) return s_name[i];
     return s_choice;
+}
+
+/* The name to bring the lane up on: the one wanted, unless it is the one that could not draw. */
+static const char* bind_name(void)
+{
+    return InterlockedCompareExchange(&s_choiceGen, 0, 0) ==
+           InterlockedCompareExchange(&s_fellGen, 0, 0) ? "" : want_name();
 }
 
 void tagpu_vk_names_init(void)
@@ -1021,7 +1030,7 @@ const char* tagpu_vk_gpu_name(int i)
 int tagpu_vk_gpu_stored(void)
 {
     int i;
-    const char* w = want_name();
+    const char* w = bind_name();
     if (w[0])
         for (i = 0; i < (int)s_count; i++)
             if (!lstrcmpiA(s_name[i], w)) return i;
@@ -1039,6 +1048,18 @@ void tagpu_vk_gpu_select(int i)
        thread compares it against the one the live device was built for, so a
        click that lands while a rebuild is already in flight is not lost. */
     InterlockedIncrement(&s_choiceGen);
+}
+
+static LONG lane_gen(void);
+
+int tagpu_vk_gpu_fall_back(void)
+{
+    /* a click since the bring-up that failed has not been tried yet, whatever it asked for */
+    if (lane_gen() != s_choiceSeen) return 1;
+    if (!bind_name()[0]) return 0;
+    vklog("the GPU asked for, \"%s\", cannot draw the game - Auto for this session", want_name());
+    InterlockedExchange(&s_fellGen, s_choiceSeen);
+    return 1;
 }
 
 void tagpu_vk_gpu_store(void)
@@ -2058,6 +2079,18 @@ static int vk_depth_image(uint32_t i)
     return 1;
 }
 
+/* WHICH ENGINE FLIP THE WINDOW SHOWS (tagpu_shown.h). `s_frameFlips` is the frame packet's
+   `gui_flips` for the frame being presented (tagpu_vk_frame's argument, 0 for a frame with no
+   packet). `s_imgFlips[i]` is the flip last presented from image i, until an acquire hands that
+   image back; the flip is then pending on the slot that acquired it, `s_slotPend[fi]`, because the
+   presentation engine may read the image until `semAcquire[fi]` signals, and only the fence of the
+   submit that waited on it proves that: the note is made after that fence is waited on, a round of
+   the slots later. 0 is "nothing": the flips count from 1. Render thread only; both tables are
+   cleared with the per-image objects, which only drops notes. */
+static unsigned s_frameFlips;
+static unsigned s_imgFlips[MAXIMG];
+static unsigned s_slotPend[MAXIMG];
+
 /* The per-image sync and command objects. Sized by the swapchain, so they are
    built after it and torn down with it -- and the image views and
    framebuffers a pass draws into are among them. */
@@ -2067,6 +2100,9 @@ static int vk_perimage(void)
     VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     uint32_t i;
+
+    memset(s_imgFlips, 0, sizeof s_imgFlips);
+    memset(s_slotPend, 0, sizeof s_slotPend);
 
     /* SIGNALLED, so the first frame's wait returns at once rather than timing
        out on a fence nothing has ever submitted. */
@@ -2301,7 +2337,7 @@ static int pick_device(VkPhysicalDevice* pds, uint32_t n, uint32_t* qfam_out, ch
     char cname[NAMELEN];
     /* Latched ONCE for the whole scan: a name that changed halfway through
        would pick by one string and report the other. */
-    const char* want = want_name();
+    const char* want = bind_name();
 
     for (i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
@@ -2696,7 +2732,8 @@ fail:
    when there is a target, and the frame's own render pass when there is not.
 
    IT IS ONE FUNCTION BECAUSE THE ORDER IS THE FRAGILE PART. The world's
-   layers go terrain, features, units, effects, ghosts, markers, and two passes
+   layers go terrain, features, units, selection rects, effects, ghosts, range
+   rings, markers, and two passes
    that blend are not commutative -- so an order that drifted between the two arms
    would be a picture that changes when the offscreen target happens to fail.
    Nothing here decides anything; the `draw_*` flags are their own `prepare`s'
@@ -2719,16 +2756,25 @@ static void world_records(VkCommandBuffer cb, uint32_t fi, uint32_t w, uint32_t 
        tagpu_native.c draws them, and two passes that blend are not
        commutative. */
     if (draw_unit) tagpu_vk_unit_record(&s_pass, cb, fi, w, h);
+    /* THE SELECTION RECTS, over the units and with their depth written, so the
+       effects' keys put each effect on the engine's side of them
+       (tagpu_vk_mark.c `s_pipeLineZ`): a flash over a ground unit lightens its
+       rect, as the engine's does. */
+    if (draw_mark) tagpu_vk_mark_record_rects(&s_pass, cb, fi, s_vk.rp, w, h);
     if (draw_fx)   tagpu_vk_fx_record(&s_pass, cb, fi, w, h);
     /* AND THE BUILD GHOSTS AFTER THEM, which is the same rule applied a second
        time: tagpu_native.c draws the units, then the effects, then ghost_pass.
        Recorded inside the body stage above, the ghosts would land on the wrong
        side of an effect they overlap -- `over` is not commutative and the
        difference is up to the ghost's own alpha share.
-       Both calls or neither: the second is what ends the unit pass's frame. */
+       Both calls or neither: the second is what ends the unit pass's frame.
+       The ghosts test the selection rects' written depth: a ghost keyed in
+       front of a rect blends over it, one keyed behind it is refused there. */
     if (draw_unit) tagpu_vk_unit_record_ghosts(&s_pass, cb, fi, w, h);
     /* THE RANGE RINGS over the world and under the markers, BAR's layer: a
-       ring passes under the selection rects and the health bars it surrounds */
+       ring passes under the health bars it surrounds. The selection rects are
+       drawn before the effects, so a ring crosses over a rect where the two
+       meet. */
     if (draw_range) tagpu_vk_range_record(&s_pass, cb, fi, s_vk.rp, w, h);
     if (draw_mark) tagpu_vk_mark_record(&s_pass, cb, fi, s_vk.rp, w, h);
 }
@@ -2793,6 +2839,9 @@ static int vk_present(void)
     }
     /* slot `fi`'s last frame has completed, restorer work and all */
     tagpu_rguard_fenced(fi);
+    /* ...and the image it acquired is done with: what was presented from it before is shown */
+    if (s_slotPend[fi]) tagpu_shown_note(s_slotPend[fi]);
+    s_slotPend[fi] = 0;
 
     /* ---- tagpu_ftime: THIS SLOT'S PREVIOUS PAIR, AND IT COSTS NO WAIT.
        The fence above has just signalled, which is precisely the statement that
@@ -2913,6 +2962,8 @@ static int vk_present(void)
         vklog("the swapchain handed back image %u of %u - down", idx, s_vk.nimg);
         return -2;
     }
+    s_slotPend[fi] = s_imgFlips[idx];
+    s_imgFlips[idx] = 0;
 
     /* THE FENCE ABOVE IS THE CAPTURE'S PROOF TOO. It has just been waited on,
        so the submit that used this slot -- and any copy recorded into it -- has
@@ -3517,6 +3568,7 @@ static int vk_present(void)
     r = vkQueuePresentKHR(s_vk.queue, &pi);
     tagpu_prof_mark(TAGPU_PROF_RENDER, TAGPU_PR_LOOP);
     s_vk.frame++;
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) s_imgFlips[idx] = s_frameFlips;
     /* A pending capture is NOT touched on any exit from here: the buffer is
        owned by the GPU until this slot's fence is waited on again, and every
        path that cannot get there -- a rebuild, a teardown -- goes through
@@ -3617,8 +3669,9 @@ static int vk_resize(int w, int h)
     return 1;
 }
 
-int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter)
+int tagpu_vk_frame(HWND hwnd, int w, int h, int vsync, unsigned frame_counter, unsigned flips)
 {
+    s_frameFlips = flips;
     LONG st;
     DWORD now = GetTickCount();
 

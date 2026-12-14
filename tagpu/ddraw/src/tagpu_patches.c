@@ -348,9 +348,9 @@ SIM_FEATURE(sort_buffer_end, SIM_PUPPET_RUNS, "battle");
    and the count start together each frame and move together only here, so the
    slot written is base + (row*cap + count)*4 < base + rows*cap*4, and every slot
    a reader walks is inside the allocation and was written this frame. It rests on
-   [edi+0x50]/[edi+0x54] being the values the allocation was made with: LoadMap is
-   their only writer, through that one base register, and nothing of ours writes
-   them. The count is a u16 and cannot wrap: the cull 0x48BAE0 files each slot of
+   [edi+0x50]/[edi+0x54] being the values the allocation was made with: their only
+   writers are LoadMap, through that one base register, and tagpu_menu.c's size_switch,
+   which makes the buffers those values size and stores both before any append. The count is a u16 and cannot wrap: the cull 0x48BAE0 files each slot of
    the unit array (stride 0x118) at most once, so a frame's appends to any row are
    at most the unit slots, far below 65536. Registers: eax (row), edi and ebp (unit)
    are stock's inputs; eax, ecx, edx and esi are dead at 0x469826, which reloads
@@ -15214,11 +15214,23 @@ static unsigned char* lim_emit(unsigned char* p, const unsigned char* op, int n,
     return p + n + 4;
 }
 
-SIM_FEATURE(cob_guard, SIM_PUPPET_RUNS, "battle resource-core-upgrade cob-getters");
+SIM_FEATURE(cob_guard, SIM_PUPPET_RUNS, "battle resource-core-upgrade cob-getters yard-lab script-bits");
 
 typedef int (__attribute__((thiscall)) *CobNativeGet)(char*, int, int, int, int, int);
 static CobNativeGet s_cobNativeGet;
 SIM_VAR(s_cobNativeGet, SIM_INSTALL);
+
+/* GET's stock half, 0x480770's own handler, for each of its callers here (cob_get, cg_get, cv_get): on a
+   puppet, YARD_OPEN (id 18, answered at 0x480A83) reads the yard its own script's SET wrote, while
+   the recording has yet to write it (tagpu_replay.c, THE SCRIPT'S YARD), and so do ACTIVATION,
+   ARMORED, INBUILDSTANCE, BUSY and BUGGER_OFF their bits (THE SCRIPT'S BITS); every other answer
+   is the engine's. */
+static int32_t cob_stock_get(char* cob, int key, int a, int b, int c, int d)
+{
+    int32_t v;
+    if (tagpu_puppet_script_get(cob, key, &v)) return v;
+    return s_cobNativeGet(cob, key, a, b, c, d);
+}
 static char* cob_live_unit(char* ta, int id);
 
 typedef struct CobFile {
@@ -16098,7 +16110,7 @@ static int __attribute__((thiscall)) cob_get(char* cob, int key, int a, int b, i
     if (cv_get(cob, key, a, b, c, d, &value)) return value;
     cob_world_fill(cob, &ctx, &w);
     if (tagpu_cob_getter(&w, key, a, &value)) return value;
-    return s_cobNativeGet(cob, key, a, b, c, d);
+    return cob_stock_get(cob, key, a, b, c, d);
 }
 
 static void cob_get_sites(void)
@@ -16228,6 +16240,21 @@ static void __cdecl cob_block_free(char* cob)
     cob_engine_free(raw);
 }
 
+/* 0x485DAC's call, 0x4B0720(script file) on the object (thiscall, `ret 4`): the engine's, then the
+   statics zeroed. 0x4B0720 takes the statics from the realloc 0x4D84A0 (0x4B0769, count at file+0x10)
+   and writes nothing into them -- its `rep stos` (0x4B078A..0x4B0791) is the animation block's -- so a
+   script would start on whatever the heap block held, often a dead unit's statics, and branch on it
+   differently from one session or machine to the next: ARMNUKEBOMBER's and ARMFSCAR's first SmokeUnit
+   pass opened the wings or not by it. Scripts are written for zero. 0x485DAC is 0x4B0720's only caller
+   (DISASSEMBLED), and Create runs after it (0x485DE6); a saved game's statics are copied over these
+   zeros later (cob_load). */
+static void __attribute__((thiscall)) cob_attach_zeroed(char* cob, const unsigned char* file)
+{
+    ((void (__attribute__((thiscall)) *)(char*, const unsigned char*))0x004B0720u)(cob, file);
+    if (file && *(void**)(cob + 0x10))
+        memset(*(void**)(cob + 0x10), 0, *(const uint32_t*)(const void*)(file + 0x10) * 4u);
+}
+
 /* One entry call: the host, its run, the getter world. */
 typedef struct CobCall {
     char*            cob;
@@ -16248,7 +16275,7 @@ typedef void (__attribute__((thiscall)) *CobDone)(void*, int32_t);
 
 static int32_t cg_get(void* c, int32_t id, int32_t a, int32_t b, int32_t cc, int32_t d)
 {
-    return s_cobNativeGet(((CobCall*)c)->cob, id, a, b, cc, d);
+    return cob_stock_get(((CobCall*)c)->cob, id, a, b, cc, d);
 }
 
 static int32_t cg_rand(void* c, int32_t n, int32_t lo)
@@ -16684,7 +16711,7 @@ static int cv_get(char* cob, int key, int a, int b, int c, int d, int32_t* value
         unsigned at = e ? (unsigned)(e - x->log) : 0, bytes = 0;
         unsigned char* before = cv_model_before(x, cob, &bytes);
         x->in_host++;
-        *value = s_cobNativeGet(cob, key, a, b, c, d);
+        *value = cob_stock_get(cob, key, a, b, c, d);
         x->in_host--;
         cv_model_after(x, e ? &x->log[at] : NULL, cob, before, bytes);
         if (e) {
@@ -17336,6 +17363,7 @@ static void cob_game_sites(void)
     static const unsigned char tick[] = {0x53, 0x8B, 0x5C, 0x24, 0x08};
     static const unsigned char construct[] = {0xE8, 0x83, 0xA8, 0x02, 0x00};  /* call 0x4B0610 */
     static const unsigned char release[] = {0xE8, 0xDB, 0xF0, 0x02, 0x00};    /* call 0x4B4F20 */
+    static const unsigned char attach[] = {0xE8, 0x6F, 0xA9, 0x02, 0x00};     /* call 0x4B0720 */
     unsigned char* stub = lim_code(16);
     if (!stub) return;
     stub[0] = 0x56;                                         /* push esi: the unit (0x485D48) */
@@ -17351,6 +17379,8 @@ static void cob_game_sites(void)
         lim_branch(0x00485E40u, sizeof release, release, 0xE8, (unsigned)(size_t)cob_block_free,
                    "COB object free: the block's");
     }
+    lim_branch(0x00485DACu, sizeof attach, attach, 0xE8, (unsigned)(size_t)cob_attach_zeroed,
+               "COB script attach: the statics zeroed");
     lim_branch(0x004B0940u, sizeof by_name, by_name, 0xE9, (unsigned)(size_t)cg_start_name,
                "COB start by name: the game's VM");
     lim_branch(0x004B0B00u, sizeof by_idx, by_idx, 0xE9, (unsigned)(size_t)cg_start_idx,

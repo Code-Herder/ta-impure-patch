@@ -329,7 +329,7 @@ static void copy_record(struct SURF* s, const int* dst, const int* src, int x, i
 static int      s_chromePend = 0;             /* a reset owes the chrome a re-emit */
 static int      s_panelPend = 0;              /* ... and owes the panel blit too   */
 enum { PANEL_ASKS = 8 };
-static int      s_panelAsks = 0;              /* the repaints a lost save-under's debt may still ask for */
+static int      s_panelAsks = 0;              /* the repaints the panel's debt may still ask for */
 static int      s_repaintPend = 0;            /* the engine's redraw is owed (`repaint_arm`); game thread only */
 static int      s_repaintCounted = 0;         /* this pending episode's refusal is counted */
 static int      s_hudPend = 0;                /* ... and owes the resource block   */
@@ -4405,6 +4405,10 @@ static void repaint_arm(void)
     if (colarm != s_colarmShadow) {
         int i;
         s_repaintPend = 1; s_repaintCounted = 0;
+        /* the redraw gives the panel's own surface its colour; the frame's copy of the emblem
+           keeps the indices it was copied with until the copy is made again */
+        s_panelPend = 1;
+        s_panelAsks = PANEL_ASKS;
         /* A SNAPSHOT IS THE ONE SURFACE THE REDRAW DOES NOT REPAINT -- nothing
            draws into the post-game backdrop again (see `snap_take`) -- so its
            repaint is a re-seed. It matters for Classic++'s pictures: the
@@ -4450,10 +4454,11 @@ static void repaint_refused(void)
    from every frame after the first reset. [MEASURED 2026-09-21: the probe at
    (64,285) saw one `copy box=(0,128)-(127,479)` and nothing afterwards.]
 
-   WE DO NOT MARK THE ENGINE'S FLAG. Setting `Active_b` would be a write to engine
-   state that races the engine's own use of it -- it clears the flag itself, two
-   instructions after reading it -- and would buy nothing we cannot get by
-   re-emitting the blit as an op, which writes nothing at all.
+   THE PUBLISHER DOES NOT MARK THE ENGINE'S FLAG: re-emitting the blit as an op
+   writes no engine state at all and gives the emblem back. `tagpu_menu.c` does set
+   `Active_b` on the screens under its panel at the reopen after a size change
+   (`reblit_under`), on the game thread before the compose at `0x46A303` that reads
+   and clears it, as the engine's own `0x4A96A7` does on a pop.
 
    WHY THE SOURCE TWIN IS FILLED, BY ORDERING. The redraw issued immediately above
    repaints the whole panel surface: in game `GUIMEM+0x24` is NULL, so `0x4A911D`
@@ -4471,10 +4476,12 @@ static void repaint_refused(void)
    panel surface's own base -- a checked fact about this window. When it did not,
    the debt is kept and the next redraw gets the chance; nothing is emitted.
 
-   A LOST SAVE-UNDER'S DEBT ASKS FOR THAT NEXT REDRAW, because nothing else may come: the restore
-   that raised it is the last the engine will draw there. `s_panelAsks` bounds it, set once per
-   loss at the raise, so a redraw that never paints the panel's surface costs PANEL_ASKS engine
-   redraws and not one per flip. Past that the debt waits for whatever redraw comes next. */
+   THE DEBT OF A LOST SAVE-UNDER, OF THE CHROME AND OF A COLOUR EDGE ASKS FOR THAT NEXT REDRAW,
+   because nothing else may come: the restore that raised the first is the last the engine will
+   draw there, the chrome's fill (`chrome_emit`) has just covered the emblem, and the colour edge
+   (`repaint_arm`) finds it already copied. `s_panelAsks` bounds it, set once at each raise, so a
+   redraw that never paints the panel's surface costs PANEL_ASKS engine redraws and not one per
+   flip. Past that the debt waits for whatever redraw comes next. */
 static void panel_ask_again(void)
 {
     if (s_panelAsks <= 0) return;
@@ -5163,6 +5170,16 @@ static void chrome_emit(struct SURF* fs)
        the golden source and the lane's magenta without this fill. */
     op_add(OP_FILL, fs, 0, 0, fs->w - 1, fs->h - 1);
     if (s_lastOp) s_lastOp->col = 0;
+    /* AND WHAT IT COVERS IS OWED FROM HERE, not only from the reset: the fill goes over the
+       whole frame, the panel's emblem, its gadgets and the resource block included. A reset in
+       the shell has its repaint there and the fill only once a level is open, and nothing else
+       would redraw the emblem before the player's first selection. Where the reset was in the
+       level this is the same debt and the same one repaint: it runs at this flip's return. */
+    s_panelPend = 1;
+    s_panelAsks = PANEL_ASKS;
+    s_hudPend = 1;
+    s_hudPoked = 0;
+    s_repaintPend = 1; s_repaintCounted = 0;
     for (i = 0; i < 3; i++) {
         void* seq = *(void* const*)(ta + PIECE[i].tbl + side * 4);
         const unsigned char* fr;

@@ -18,7 +18,8 @@ binaries:
   features/  the description's 2D features: their frames in an R8 atlas, the anchors, the definitions
   units/     every unit type the entry names: its model as the engine holds it, in tascene's mesh format, one mesh
              per owner the entry's scenes use (a team face takes that owner's logo frame), the structure shadow's
-             slant casters, the nanoframe's wire edges, and the frames in an R8 atlas
+             slant casters, the nanoframe's wire edges (three points an edge: its ends and its face's facing),
+             and the frames in an R8 atlas
   palette/   PALETTE.PAL and PALETTE.SHD
   sounds/    the WAVs the units' sound categories and the sidebar's buttons play, named by sounds.json
   shaders    gfx/shaders/, tagpu's GLSL extracted from the C sources (the repository's, not the game's)
@@ -98,6 +99,7 @@ the FBI's figures and display name. The cast rule (`side_casting`) is the wiki's
 
 import argparse
 import json
+import math
 import os
 import re
 import struct
@@ -130,9 +132,12 @@ VA = {"units": 0x503920, "objects3d": 0x5036E4, "scripts": 0x503740, "textures":
       "commongui": 0x50925C, "guipal": 0x5031C8,
       # the resource bar's: the folder and extension 0x431A60 loads a side's `font` with (0x431BCF..0x431BF1), and
       # the badge sequence 0x4318C0 looks up in logos.GAF (0x431906) -- DISASSEMBLED
-      "fonts": 0x50338C, "fnt_ext": 0x503394, "logos_seq": 0x504728}
+      "fonts": 0x50338C, "fnt_ext": 0x503394, "logos_seq": 0x504728,
+      # the weapon TDFs' folder: the weapon load 0x42E310 and the pre-scan open each listed file from it (0x42E39B,
+      # 0x42A98B) and list `<it>\\*.tdf`, the pattern at 0x503934 (engine/process.md, the folder table) -- DISASSEMBLED
+      "weapons": 0x50392C}
 # the folders --folders may override: the ones a mod's loader renames in memory, after the exe file was read
-FOLDERS = ("gui", "unitpics", "gamedata", "download")
+FOLDERS = ("gui", "unitpics", "gamedata", "download", "weapons")
 
 
 def fnv1a32(data: bytes) -> str:
@@ -566,8 +571,13 @@ def resolve_unit(eng, name, report):
         return (fbi.get(k, "0") or "0").strip() not in ("", "0")
     mobile = (fbi.get("bmcode", "1") or "1").strip() != "0"
     slant = not mobile and not flag("digger")
-    facts = {"shadow": bool(not flag("noshadow") and (slant or (not flag("canhover") and not flag("floater")))),
-             "slant": slant, "mobile": mobile}
+    # a Digger with ZBuffer has a depth plane, so its silhouette takes path B's digger branch: no
+    # canhover/floater test, no TShadow bit (tagpu_wikiasset.h WIKI3DUNIT `digsil`)
+    digsil = flag("digger") and flag("zbuffer")
+    facts = {"shadow": bool(not flag("noshadow") and (slant or digsil or
+                                                      (not flag("canhover") and not flag("floater")))),
+             "slant": slant, "mobile": mobile, "digsil": digsil, "digger": flag("digger"),
+             "zbuffer": flag("zbuffer")}
     nodes = [p for p, _ in root.walk()]
     pose = posed_order(root, shit[0]) if shit else None
     report.append({"element": "unit", "name": name, "fbi": hit[1], "fbiFrom": hit[2], "model": mhit[1],
@@ -707,11 +717,13 @@ def unit_meshes(eng, models, owners):
                         continue
                     pts = [(px + piece.vertices[ix][0], py + piece.vertices[ix][1], pz + piece.vertices[ix][2])
                            for ix in prim.indices]
-                    # A FACE THAT PAINTS NOTHING: no texture, and a colour index outside 2..254, which the game's
-                    # bake skips in the body and the wire as the engine's rasteriser does (tagpu_render3do.c
-                    # `face_colour`, tagpu_posebake.c); the slant still casts it. A texture name no bank holds
-                    # is bound to FLAT_MISS, a colour, and paints.
-                    paints = bool(prim.texture) or 1 < prim.color < 255
+                    # THE FLAT BIT DECIDES (the face word +0x1C, the file's last primitive word, bit 0), as
+                    # both bakes test it first (tagpu_render3do.c `face_colour`): a flat face fills with its
+                    # colour's low byte and its texture is never read; any other face is textured. A texture
+                    # name no bank holds is bound to FLAT_MISS, flat, whatever the bit. A flat colour 0 paints
+                    # palette 0, black; a face with neither paints nothing in the body, the slant still casts
+                    # it and the wire outlines it. Colour 1, the composite's key, is the unit shader's to test (tagpu_native.c FS).
+                    flatbit = bool(prim.flags[2] & 1)
                     if first:
                         # the structure shadow's casters (0x45A610): every face, cast while its piece is visible
                         # and cached
@@ -719,23 +731,38 @@ def unit_meshes(eng, models, owners):
                             for c in (pts[0], pts[j], pts[j + 1]):
                                 out["slant"].extend(c)
                                 out["slantPiece"].append(k)
-                    if not paints:
-                        continue
-                    if first:
-                        # the nanoframe's wire (0x458FA0): every face as a closed outline
+                    if first and len(pts) <= 32:
+                        # the nanoframe's wire (0x458FA0): every face of up to 32 vertices (the game's bake refuses
+                        # a longer one, tagpu_posebake.c `pb_walk`) as a closed outline, whatever it paints, each
+                        # edge three points -- its two ends and the first end moved along the face's unit vector
+                        # area, which gfx.js poses with them for 0x4C0820's facing test (tagpu_posedraw.c WVS)
+                        ar = [0.0, 0.0, 0.0]
+                        for j in range(1, len(pts) - 1):
+                            a = [pts[j][i] - pts[0][i] for i in range(3)]
+                            b = [pts[j + 1][i] - pts[0][i] for i in range(3)]
+                            ar[0] += a[1] * b[2] - a[2] * b[1]
+                            ar[1] += a[2] * b[0] - a[0] * b[2]
+                            ar[2] += a[0] * b[1] - a[1] * b[0]
+                        al = math.sqrt(ar[0] ** 2 + ar[1] ** 2 + ar[2] ** 2)
+                        un = [c / al for c in ar] if al > 0 else [0.0, 0.0, 0.0]
                         for e in range(len(pts)):
                             out["wire"].extend(pts[e]); out["wire"].extend(pts[(e + 1) % len(pts)])
-                            out["wirePiece"].extend((k, k))
+                            out["wire"].extend(pts[e][i] + un[i] for i in range(3))
+                            out["wirePiece"].extend((k, k, k))
                     rect = None
-                    flat = (prim.color & 0xFF) / 255.0
+                    cidx = prim.color & 0xFF if flatbit else 0
                     if prim.texture:
                         got = bind(eng, prim.texture, owner, binds)
                         if got:
-                            rect = rects[got[0]]
+                            if not flatbit:
+                                rect = rects[got[0]]
                         else:
-                            flat = FLAT_MISS / 255.0
+                            cidx = FLAT_MISS
                             if not hid:
                                 stats["flatMiss"] += 1
+                    if rect is None and cidx == 0 and not flatbit:
+                        continue
+                    flat = cidx / 255.0
                     if not hid:
                         stats["faces"] += 1
                     n = len(pts)
@@ -853,11 +880,11 @@ def weapon_table(eng):
     in the listing's order (0x42E371) goes to the slot its `ID` names (0x42E440, read at 0x42E463 as the engine reads
     a TDF number, `atoi`; absent -1), a later section of the same ID overwriting an earlier one: per slot
     0..WEAPON_SLOTS - 1 None or {"name": the section's name (0x42E490), "soundhit": its value or None}. An ID outside
-    the slots fills none [INFERRED]. The folder is the literal the load lists: the executable's folder names the
-    wiki reads (VA) hold no copy of it. A file the engine's parser refuses holds no section."""
+    the slots fills none [INFERRED]. The folder is the executable's (VA "weapons", 0x50392C), or the setup record's
+    where a mod's loader renames it in memory. A file the engine's parser refuses holds no section."""
     if getattr(eng, "_weapons", None) is None:
         slots = [None] * WEAPON_SLOTS
-        for path, where in eng.vfs.enumerate("weapons", "*.tdf", False):
+        for path, where in eng.vfs.enumerate(eng.dirs["weapons"], "*.tdf", False):
             try:
                 secs = tavfs.tdf_sections(eng.vfs.read_from(path, where))
             except tavfs.TdfError:
@@ -986,8 +1013,8 @@ def write_sounds(eng, out_root, types):
 
 
 def resolve_feature_model(eng, obj, report):
-    """resolve_unit's tuple for a 3D feature's model `obj` (its section's `object=`): no script, no FBI; a feature casts
-    no shadow of its own and is shaded on the neutral row (tagpu_native.c, the husk gather: owner 0, lit 0, shadow 0)."""
+    """resolve_unit's tuple for a 3D feature's model `obj` (its section's `object=`): no script, no FBI; the engine
+    draws one as a structure, lit and with the slant shadow (tagpu_native.c, the husk gather)."""
     mhit = eng.open(eng.dirs["objects3d"], obj, "3DO")
     if mhit is None:
         raise Miss(f"{obj}: no {eng.dirs['objects3d']}\\{obj}.3DO")
@@ -995,7 +1022,8 @@ def resolve_feature_model(eng, obj, report):
         root = ta3do.parse_3do(mhit[0])
     except (struct.error, ValueError, IndexError, RecursionError) as e:
         raise Miss(f"{obj}: {mhit[1]} does not parse: {e}")
-    facts = {"shadow": False, "slant": False, "mobile": False, "feature": True}
+    facts = {"shadow": True, "slant": True, "mobile": False, "digsil": False, "digger": False, "zbuffer": True,
+             "feature": True}
     report.append({"element": "feature model", "name": obj, "model": mhit[1], "modelFrom": mhit[2], "facts": facts})
     return obj.lower(), root, set(), set(), facts
 
@@ -2358,7 +2386,8 @@ def bar_art(eng, art, s, fonts, report):
 # techtree.js, so the pack holds facts and no classification.
 
 TECH_KEYS = ("description", "maxdamage", "category", "tedclass", "weapon1", "weapon2", "weapon3", "init_cloaked",
-             "stealth", "hidedamage")
+             "stealth", "hidedamage", "explodeas", "selfdestructas", "badtargetcategory", "wpri_badtargetcategory",
+             "wsec_badtargetcategory", "wter_badtargetcategory", "nochasecategory", "damagemodifier")
 
 
 def tech_fbi(eng, u):
@@ -2368,21 +2397,50 @@ def tech_fbi(eng, u):
     return {k: ui["keys"][k].strip() for k in TECH_KEYS if k in ui["keys"]}
 
 
+# the aim scripts by weapon slot, as the engine names them (the table at 0x509688): a turret or vlaunch slot starts its
+# one (AutoAim 0x49E31C / 0x49E386) and fires only once it has returned nonzero (0x49D596, 0x49DB7B; the callback 0x481490
+# sets the slot's aimed flag only for a nonzero value). The start looks the name up by an exact byte compare over the
+# script's name table (0x4B0A8E..0x4B0AB4): a missing name is refused and answered 0 (0x4B0B11..0x4B0B1D) -- DISASSEMBLED
+AIM_SCRIPTS = (b"AimPrimary", b"AimSecondary", b"AimTertiary")
+
+
+def cob_names(blob):
+    """The script names of a COB as its name table holds them, byte for byte (the engine's compare keeps case), or None
+    for a blob that is no version-4 COB."""
+    try:
+        h = ta3do.COB_HEADER.unpack_from(blob, 0)
+        version, n, off = h[0], h[1], h[7]           # the version, the script count, the name table's offset
+        if version != 4 or not 0 < n < 4096 or off < 0:
+            return None
+        out = []
+        for o in struct.unpack_from(f"<{n}i", blob, off):
+            if not 0 <= o < len(blob):
+                return None
+            out.append(blob[o:blob.index(b"\0", o)] if b"\0" in blob[o:] else blob[o:])
+        return out
+    except struct.error:
+        return None
+
+
 def tech_weapons(eng, report):
-    """Every `weapons\\*.tdf` section by its name without case: {name lowered: {name, range, damage}}, the first file
-    listed winning a name. `damage` is the [DAMAGE] sub-section's `default`. The folder is the stock name [INFERRED: its
-    string's address in the executable is not mapped, so a mod that renames it is not followed]."""
+    """Every `weapons\\*.tdf` section by its name without case: {name lowered: {name, range, damage, tdf, vs}}, the
+    first file listed winning a name. `damage` is the [DAMAGE] sub-section's `default`, `vs` its other keys (a unit's
+    name lowered: the damage dealt to that unit), `tdf` every key of the section, lowered, its value trimmed.
+    The folder is weapon_table's."""
     out = {}
-    for path, where in eng.vfs.enumerate("weapons", "*.tdf", False):
+    for path, where in eng.vfs.enumerate(eng.dirs["weapons"], "*.tdf", False):
         try:
             secs = tavfs.tdf_sections(eng.vfs.read_from(path, where))
         except (tavfs.TdfError, tavfs.VfsError, ta3do.HpiError, struct.error, OSError) as e:
             report.append({"element": f"weapons {path}", "refused": str(e)})
             continue
         for s in secs:
-            dmg = next((x["keys"].get("default") for x in s["sub"] if x["_name"].lower() == "damage"), None)
+            dsec = next((x["keys"] for x in s["sub"] if x["_name"].lower() == "damage"), {})
+            dmg = next((v for k, v in dsec.items() if k.lower() == "default"), None)
             out.setdefault(s["_name"].lower(), {"name": s["keys"].get("name", s["_name"]).strip(),
-                                               "range": atoi(s["keys"].get("range")), "damage": atoi(dmg)})
+                                               "range": atoi(s["keys"].get("range")), "damage": atoi(dmg),
+                                               "tdf": {k.lower(): v.strip() for k, v in s["keys"].items()},
+                                               "vs": {k.lower(): atoi(v) for k, v in dsec.items() if k.lower() != "default"}})
     return out
 
 
@@ -2450,10 +2508,17 @@ def tech_pack(eng, out, palette, report):
             u = units[t]
             x = tech_fbi(eng, u)
             ws = []
-            for k in ("weapon1", "weapon2", "weapon3"):
+            for i, k in enumerate(("weapon1", "weapon2", "weapon3")):
                 if x.get(k):
                     w = weapons.get(x[k].lower())
-                    ws.append({"id": x[k], **(w or {"name": x[k]})})
+                    ws.append({"id": x[k], "slot": i, **(w or {"name": x[k]})})
+            # which slots' aim scripts the unit's script has (AIM_SCRIPTS); None when it has no script the engine reads
+            cob = eng.open(eng.dirs["scripts"], u["name"], "COB")
+            names = cob_names(cob[0]) if cob else None
+            aims = [a in names for a in AIM_SCRIPTS] if names is not None else None
+            # its death: the ExplodeAs weapon when it dies, SelfDestructAs when told to self-destruct
+            death = {k: {"id": x[k], **(weapons.get(x[k].lower()) or {"name": x[k]})}
+                     for k in ("explodeas", "selfdestructas") if x.get(k)}
             rows[t] = {"name": u["name"], "title": u["title"], "description": x.get("description", ""),
                        "structure": is_structure(u), "mobile": is_mobile(u), "builder": is_builder(u),
                        "canfly": bool(u["canfly"]),
@@ -2463,7 +2528,12 @@ def tech_pack(eng, out, palette, report):
                        "radar": u["radardistance"], "workertime": u["workertime"], "energymake": net_energy(u),
                        "metalmake": u["metalmake"], "extracts": u["extractsmetal"],
                        "storage": [u["metalstorage"], u["energystorage"]], "category": x.get("category", ""),
-                       "weapons": ws, "cloaked": atoi(x.get("init_cloaked")) & 1 == 1,
+                       "weapons": ws, "death": death, "aims": aims,
+                       # the categories each weapon slot avoids, any slot's (BadTargetCategory) then W1..W3's own
+                       "badtarget": [x.get(k, "") for k in ("badtargetcategory", "wpri_badtargetcategory",
+                                                            "wsec_badtargetcategory", "wter_badtargetcategory")],
+                       "nochase": x.get("nochasecategory", ""), "armour": strtod(x.get("damagemodifier")),
+                       "cloaked": atoi(x.get("init_cloaked")) & 1 == 1,
                        "stealth": atoi(x.get("stealth")) & 1 == 1, "hidedamage": atoi(x.get("hidedamage")) & 1 == 1,
                        "fp": [u["fx"], u["fz"]], "pic": None}
             fr = pictures.get(t)

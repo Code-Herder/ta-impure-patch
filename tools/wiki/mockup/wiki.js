@@ -501,7 +501,7 @@ function draw() {
    right, where About opens; the two never show together. ---- */
 const techEntry = () => { const e = entry(); return !!e && e.frame === 'techtree'; };
 const TECH = {};                      // mod -> 'loading', the pack's tree.json, or { error }
-const TT = { key: null, M: null, L: null, cam: null, fitted: true, drag: null, view: null, panel: null, pics: {} };
+const TT = { key: null, M: null, L: null, cam: null, fitted: true, drag: null, view: null, panel: null, pics: {}, more: new Set() };
 const techBase = () => `gfx/side/${S.mod}/techtree/`;
 function techData() {
   const mod = S.mod;
@@ -631,16 +631,17 @@ function techPanel() {
   el.hidden = !u;
   if (TT.panel === key) return;
   TT.panel = key;
+  TT.more.clear();
   if (TT.view) { TT.view.dispose(); TT.view = null; }
   // the panel's own children are the kit's painted part and the scrolling column: only the column is written
   const box = el.querySelector('.scr');
   if (!u) { box.innerHTML = ''; return; }
   const pic = k => M.units[k].pic ? techBase() + M.units[k].pic : 'data:,';
-  const chip = k => { const v = M.units[k];
+  const chip = (k, label) => { const v = M.units[k];
     return `<span class="chip${v.upgrade ? ' up' : v.upgrades.length ? ' has' : ''}${k === S.unit ? ' sel' : ''}" data-unit="${k}" title="${esc(v.title)} — ${esc(v.description)}">`
-      + `<img src="${pic(k)}" alt=""><span>${esc(v.title)}</span></span>`; };
+      + `<img src="${pic(k)}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
   const groups = ks => { const g = {}; for (const k of ks) (g[M.units[k].kind] ||= []).push(k);
-    return WikiTech.KINDS.filter(n => g[n]).map(n => `<h4>${n}</h4><div class="chips">${g[n].map(chip).join('')}</div>`).join(''); };
+    return WikiTech.KINDS.filter(n => g[n]).map(n => `<h4>${n}</h4><div class="chips">${g[n].map(k => chip(k)).join('')}</div>`).join(''); };
   const f = v => v >= 10000 ? `${Math.round(v / 1000)}k` : Math.round(v).toLocaleString('en');
   const rows = [['Metal', f(u.metal)], ['Energy', f(u.energy)], ['Build time', f(u.buildtime)], ['Health', f(u.health)],
     u.speed && ['Speed', u.speed.toFixed(2)], ['Sight', u.sight], u.radar && ['Radar', u.radar],
@@ -662,13 +663,23 @@ function techPanel() {
     ${body !== u ? `<div class="vnote">An upgrade has no body of its own. Shown is the ${esc(body.title)} that builds it.</div>` : ''}
     <div class="view"></div><div class="acts"></div>
     ${sec('Figures', `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>`)}
-    ${u.weapons.length ? sec('Weapons', u.weapons.map(w => `<div class="weap"><span>${esc(w.name)}</span><span>${w.range != null ? `range ${w.range} · damage ${w.damage}` : ''}</span></div>`).join('')) : ''}
-    ${sec('How to get it', `<div class="chips">${WikiTech.pathTo(M, S.unit).map(chip).join('<span class="sep">»</span>')}</div>`)}
-    ${u.parents.length ? sec(`Built by (${u.parents.length})`, `<div class="chips">${u.parents.map(chip).join('')}</div>`) : ''}
-    ${u.upgrades.length ? sec(`Upgrades (${u.upgrades.length})`, `<div class="chips">${u.upgrades.map(chip).join('')}</div>`) : ''}
+    ${WikiWeapons.shown(u) ? `<section class="wps"><h4>Weapons</h4>${weaponsHTML(M, u, chip)}</section>` : ''}
+    ${sec('How to get it', `<div class="chips">${WikiTech.pathTo(M, S.unit).map(k => chip(k)).join('<span class="sep">»</span>')}</div>`)}
+    ${u.parents.length ? sec(`Built by (${u.parents.length})`, `<div class="chips">${u.parents.map(k => chip(k)).join('')}</div>`) : ''}
+    ${u.upgrades.length ? sec(`Upgrades (${u.upgrades.length})`, `<div class="chips">${u.upgrades.map(k => chip(k)).join('')}</div>`) : ''}
     ${u.builds.length ? sec(`Builds (${u.builds.length})`, groups(u.builds)) : ''}`;
   chipCut(box);
+  TT.weapons = () => { const w = box.querySelector('.wps'); w.innerHTML = `<h4>Weapons</h4>${weaponsHTML(M, u, chip)}`; chipCut(w); };
   TT.view = WikiUnitView.mount(el.querySelector('.view'), el.querySelector('.acts'), body, techBase(), `tools/wiki/mockup/${techBase().replace(/\/$/, '')}`);
+}
+/* THE WEAPONS SECTION (weapons.js): a unit of the player's side is the panel's own chip; a unit of another side, which a
+   weapon's damage list may name, a chip that picks nothing. TT.more holds the slots whose details are unfolded, until
+   another unit is shown. */
+function weaponsHTML(M, u, chip) {
+  const U = techData().units || {};
+  const other = (k, label) => { const v = U[k];
+    return `<span class="chip foe" data-foe="${k}" title="${esc(v.title)} — ${esc(v.description || '')}"><img src="${v.pic ? techBase() + v.pic : 'data:,'}" alt=""><span>${esc(label ?? v.title)}</span></span>`; };
+  return WikiWeapons.html(u, TT.more, (k, label) => M.units[k] ? chip(k, label) : other(k, label), k => !!U[k]);
 }
 /* A CHIP'S LABEL CUT TO ITS WIDTH with three periods, as the game cuts it (the HUD faces have no ellipsis character): the
    most characters that fit with them. Again once the faces have loaded and the text styles are set, since a label
@@ -689,6 +700,8 @@ function chipCut(box) {
 document.fonts.addEventListener('loadingdone', () => { const b = $('#unit .scr'); if (b) chipCut(b); });
 $('#unit').addEventListener('click', e => {
   if (e.target.closest('[data-close]')) { buttonSound(); techPick(null, false); return; }
+  const fold = e.target.closest('[data-wfold]');
+  if (fold) { buttonSound(); const i = +fold.dataset.wfold; TT.more.has(i) ? TT.more.delete(i) : TT.more.add(i); TT.weapons(); return; }
   const c = e.target.closest('[data-unit]');
   if (c) { buttonSound(); techPick(c.dataset.unit, true); }
 });
@@ -1050,6 +1063,7 @@ const ROLE = {
   window_title: ['#win .wt'], entry_title: ['#e-title', '#unit .ut'],
   category: ['#tree .cat', '#unit h4'], entry: ['#tree .leaf'], demo: ['#demos li', '#tree [data-demo]', '#t-title'], demo_num: ['#demos li .n'],
   subtitle: ['#e-sub', '#unit .us'], text: ['#text', '#unit .scr'], chip: ['#unit .chip span'], caption: ['#caption'],
+  weapon: ['#unit .wp-h'], figure: ['#unit .wp-big b'], figure_label: ['#unit .wp-big span'],
   control: ['#ctl button', '#t-row button', '#unit button'], badge: ['#badge', '#t-badge'], keycap: ['.kc'], keys: ['#keys'],
 };
 UIKit.layoutVars(frame, LAY);
@@ -1141,7 +1155,7 @@ function settled() {
 // pixels, its size in game pixels, Leave's question's rects, the viewer's cursor and the emblems' boxes, in canvas pixels
 window.WikiPage = { state: S, sim: () => sim, replay: () => rep, frame: () => FR && FR.rec, frameDrawn: () => FR && FR.hud,
   stageId, image: () => IMG, layout: () => simLayout, context: () => simCtx, settled, tech: () => TT.M,
-  techSide: () => { const d = techData(); return d && d.sides ? techSide(d) : 0; } };
+  techSide: () => { const d = techData(); return d && d.sides ? techSide(d) : 0; }, techMore: () => TT.more };
 })().catch(x => {
   // the page's own start failed (layout.json, say): settled() will never be there to ask, so the failure is kept for a
   // scripted check to read instead of waiting on it

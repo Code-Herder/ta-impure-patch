@@ -320,7 +320,9 @@ GLSL_ES_HEADER = ("#version 300 es\n"
                   "precision highp sampler2D;\n"
                   "precision highp usampler2D;\n"        # the fog source (tagpu_glsl.h); the terrain's tile map and keys
                   "precision highp sampler2DShadow;\n"    # the Classic++ shadow map's compare view
-                  "precision highp sampler2DArray;\n")    # the terrain's atlases, a layer a page (tagpu_terr.h)
+                  "precision highp sampler2DArray;\n"     # the terrain's atlases, a layer a page (tagpu_terr.h)
+                  # GLSL ES 3.00 has no `precise`; WebGL contracts nothing it would forbid (tagpu_native.c FS)
+                  "#define precise\n")
 
 
 def _unescape(lit: str) -> str:
@@ -378,7 +380,8 @@ def _macro_body(body: str, params, args, macros=None) -> str:
 
 
 def read_int_macros(src_dir: Path):
-    """Every `#define TAGPU_NAME <integer>` of the tree's headers, as its text.
+    """Every `#define TAGPU_NAME <number>` of the tree's headers -- an integer or a plain decimal like
+    tagpu_glsl.h's TAGPU_GLSL_WIRE_NEAR -- as its text.
 
     A shader string can stringify one of these -- tagpu_feat.c writes
     `FEAT_S(TAGPU_FEAT_MIRROR)`, whose `#x` makes the literal "4" -- and the
@@ -386,7 +389,7 @@ def read_int_macros(src_dir: Path):
     the integer's own spelling, so that is what the expansion writes."""
     ints = {}
     for h in sorted(src_dir.glob("*.h")):
-        for m in re.finditer(r"^#define[ \t]+(TAGPU_\w+)[ \t]+(-?\d+)[ \t]*(?:/[*/].*)?$",
+        for m in re.finditer(r"^#define[ \t]+(TAGPU_\w+)[ \t]+(-?\d+(?:\.\d+)?)[ \t]*(?:/[*/].*)?$",
                              h.read_text(errors="replace"), flags=re.M):
             ints.setdefault(m.group(1), m.group(2))
     return ints
@@ -444,7 +447,8 @@ def expand_glsl(body: str, macros, ints=None) -> str:
 
 
 def extract_shaders(pairs):
-    """[(c_source, {glsl_name: c_symbol})] -> {glsl_name: source}, GLSL ES 300."""
+    """[(c_source, {glsl_name: c_symbol})] -> {glsl_name: source}, GLSL ES 300. A symbol given as
+    (c_symbol, DEFINE) is that shader with DEFINE defined, as tools/spirv-gen.py's VARIANTS build it."""
     macros = read_glsl_macros(SRC_ROOT / "tagpu/ddraw/src/tagpu_glsl.h")
     ints = read_int_macros(SRC_ROOT / "tagpu/ddraw/src")
     out = {}
@@ -454,6 +458,7 @@ def extract_shaders(pairs):
             die(f"no such tagpu source: {path}")
         text = _strip_comments(path.read_text())
         for glsl_name, symbol in wanted.items():
+            symbol, define = symbol if isinstance(symbol, tuple) else (symbol, None)
             m = re.search(r"static const char\*\s+" + re.escape(symbol) + r"\s*=(.*?);\s*\n",
                           text, flags=re.S)
             if not m:
@@ -461,13 +466,16 @@ def extract_shaders(pairs):
             body = expand_glsl(m.group(1), macros, ints)
             if not body.startswith("#version 330 core\n"):
                 die(f"{src}:{symbol} does not start with #version 330 core")
-            out[glsl_name] = GLSL_ES_HEADER + body[len("#version 330 core\n"):]
+            out[glsl_name] = (GLSL_ES_HEADER + (f"#define {define} 1\n" if define else "")
+                              + body[len("#version 330 core\n"):])
     return out
 
 
 SHADER_SET = [("tagpu_terr.c", {"terrain.vert": "VS", "terrain.frag": "FS"}),
               ("tagpu_feat.c", {"sprite.vert": "VS", "sprite.frag": "FS"}),
-              ("tagpu_native.c", {"unit.vert": "VS", "unit.frag": "FS"})]
+              ("tagpu_native.c", {"unit.vert": "VS", "unit.frag": "FS",
+                                  # the nanoframe wire's three stencil draws (tagpu_vk_unit.c build_nano_pipelines)
+                                  "unit.wfrag": ("FS", "TAGPU_HEIGHT_DEPTH")})]
 
 # --------------------------------------------------------------------------- undither
 
@@ -921,7 +929,10 @@ def unit_facts(assets, key, cache):
     shadow unless its FBI says `noshadow`, `canhover` or `floater`; a STRUCTURE
     (`slant`) takes the engine's cached slant projection, gated by `noshadow`
     alone -- that branch tests neither `canhover` nor `floater` -- except a
-    `digger` structure, which the engine sends down the silhouette branch.
+    `digger` structure, which the engine sends down the silhouette branch. A
+    `digger` with `zbuffer` has a depth plane and takes path B's digger branch,
+    which tests neither `canhover` nor `floater` (nor the TShadow option): the
+    shadow Escalation and TA Zero give their hovercraft.
     `BMcode` is TA's own mobile flag and stands in for the engine's runtime
     `0x20000000` structure bit: checked on the fixtures, ARMSOLAR and ARMMEX
     read 0, ARMCOM and ARMPW read 1.
@@ -949,8 +960,9 @@ def unit_facts(assets, key, cache):
     except ValueError:
         cruise = 0
     slant = not mobile and not flag("digger")
+    digsil = flag("digger") and flag("zbuffer")
     fact = {"shadow": bool(not flag("noshadow") and
-                           (slant or (not flag("canhover") and not flag("floater")))),
+                           (slant or digsil or (not flag("canhover") and not flag("floater")))),
             "slant": slant,
             "agl": cruise if flag("canfly") else 0}
     cache[key] = fact
@@ -1113,13 +1125,12 @@ def build_units(scenario, assets, out, restore=None, defs=None):
         obj = feature_object(defs, feat)
         if obj not in meshes or not isinstance(feat.get("pos"), list):
             continue
-        # a 3DO wreck keeps the ENGINE's FShadow feature shadow, which is in the
-        # feature's own frames; the native pass draws it none (shadows-cloak.md
-        # "What our GL renderer must do"), so neither does the lab
+        # the engine draws a 3DO wreck as a structure: the slant shadow
+        # (research/notes/engine/render.md, The 3D wreck draw)
         instances.append({"type": obj, "pos": [int(feat["pos"][0]), int(feat["pos"][1])],
                           "facing": float(feat.get("facing", 0) or 0),
                           "id": feat.get("id"), "feature": feat.get("type"),
-                          "shadow": False, "slant": False, "agl": 0})
+                          "shadow": True, "slant": True, "agl": 0})
     # every frame's own rect (inside its pad) and colour key, so `tascene
     # unitdiff` can find the DLL's dumped twin entries in this atlas
     frame_rects = {key: {"x": x, "y": y, "w": frames[key].width, "h": frames[key].height,

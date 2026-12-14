@@ -3717,10 +3717,8 @@ arithmetic. And the hit tests follow: a **device** click at the magnified positi
 The sprocket is drawn into the top bar and anchored to `g_ddraw.width`, so at `s = 2.25` it
 landed past the last source column the bar band samples and simply was not there. It is now
 placed against the **bar's own** width, `W/s`, and comes out `s` times bigger at the screen's
-right edge; the drop-down below it hangs in the world region, which the composite leaves
-alone, so it is placed in screen pixels with only its top edge following the bar's height.
-Both still hang off one margin measured on screen, so their right edges land on one line at
-every `s`. Each is hit-tested in exactly the space it was placed in, which is the same
+right edge; the panel it opens is in the world region, which the composite leaves
+alone, so it is placed in screen pixels, centred between the bars as they are on the screen. Each is hit-tested in exactly the space it was placed in, which is the same
 division and the same nothing that `tagpu_hud_to_engine` applies.
 
 **The row.** "UI scale" is now `Auto|100%|150%|200%|300%|400%`, live in window *and*

@@ -27,7 +27,6 @@
 /* the bytes of a Model3DONode the readers take (tagpu_model3do.h: its last field is N_CHILD) */
 #define NODE_BYTES (N_CHILD + 4)
 
-_Static_assert(TAGPU_WV_MAXVERT >= 49152, "the stream holds every body range the bake allows (PB_MAXVERT)");
 
 /* THE VIEW'S SHADERS, a build input like tagpu_fps.c's: tools/spirv-gen.py reads them out of this
    translation unit and tagpu_vk_wikiview.c draws with the SPIR-V. unitview.js's program, in the
@@ -122,7 +121,7 @@ static int fit(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const float* g, cons
     float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, q[3], ext = 0;
     const int v0 = bg->first[TAGPU_PB_BODY], n = bg->count[TAGPU_PB_BODY];
     int v, k, any = 0;
-    tagpu_wikiworld_pose_compose(u, bg, NULL, 0, I, s_pose, s_shaded, s_pvis);
+    tagpu_wikiworld_pose_compose(u, bg, NULL, 0, 1, I, s_pose, s_shaded, s_pvis);
     for (v = v0; v < v0 + n; v++) {
         const float* gv = g + (size_t)v * TAGPU_PB_GEOMST;
         const int p = (int)(gv[6] + 0.5f);
@@ -213,7 +212,7 @@ void tagpu_wikiview_frame(const TAGPU_FRAME* f)
        the rest pose */
     npose = w->tv_npose;
     if (!npose || npose != u->pieces || u->nwalk != np || npose > WIKISTAGE_PIECES) npose = 0;
-    tagpu_wikiworld_pose_compose(u, bg, npose ? w->tv_pose : NULL, npose, I, s_pose, s_shaded, s_pvis);
+    tagpu_wikiworld_pose_compose(u, bg, npose ? w->tv_pose : NULL, npose, 1, I, s_pose, s_shaded, s_pvis);
 
     /* THE STREAM: the body's triangles of the pieces the pose shows, less what the bake collapses */
     {

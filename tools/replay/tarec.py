@@ -158,8 +158,8 @@ from pathlib import Path
 import reccache
 from recmp_file import Contributions, Seats, History
 
-REC_FORMAT = 29                           # the drawing board's RECMP_MARK in a network game
-REC_FORMATS = (26, 27, 28, REC_FORMAT)            # what a reader takes (rec_format_supported)
+REC_FORMAT = 31                           # RK_EV_STATE's call number (THE STATE'S NUMBER)
+REC_FORMATS = (26, 27, 28, 29, 30, REC_FORMAT)        # what a reader takes (rec_format_supported)
 REC_MAGIC = b"IMPREC\r\n"
 REC_BLOCK_MAGIC = 0x4B4C4249
 REC_UNIT_IMAGE = 0x148                    # a unit's record, then its mover's (tagpu_recfmt.h)
@@ -1102,7 +1102,8 @@ class World:
             # level's, where THE YARD RULE lets it stand (tagpu_recreader.c, event_take)
             if self.fbracket:
                 raise Unreadable("a yard inside a feature call")
-            if len(b) != 8 or b[4] > 1 or any(b[5:8]):
+            if len(b) != 8 or (b[4] > 1 and (self.header or {}).get("format", REC_FORMAT) < 30) \
+                    or any(b[5:8]):
                 raise Unreadable(f"a yard of {len(b)} bytes, yard {b[4] if len(b) > 4 else '-'}")
             slot = struct.unpack_from("<I", b)[0] - 1
             if not 1 <= slot < self.slots:
@@ -1932,7 +1933,7 @@ class EventCheck:
             elif kind == RK_EV_BUILT:
                 built.add(struct.unpack_from("<I", b, 4)[0] - 1)
             elif kind == RK_EV_YARD:
-                yard[struct.unpack_from("<I", b)[0] - 1] = b[4]
+                yard[struct.unpack_from("<I", b)[0] - 1] = b[4] & 1
         at = f"the step to GameTime {tick}"
         # a slot whose fields stayed and that no create or death names has nothing to explain
         changed = {slot for slot, _ in was.items() ^ now.items()}

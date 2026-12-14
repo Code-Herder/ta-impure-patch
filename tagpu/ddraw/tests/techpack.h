@@ -4,7 +4,10 @@
    tools/wiki/wikilaycheck.c (the unit's panel).
 
    Every unit's record whole -- its flags, figures, weapons (an id no weapons\*.tdf section has
-   reads as the id with no range: `known` 0) -- each title back in code page 1252 and each
+   reads as the id with no section: `weap` -1), its deaths, bad-target categories, armour and aim
+   scripts; each slot's and death's section its own entry of the weapon table, its figures read
+   from the pack's tdf keys as the loader reads them from the file (gfx.py `strtod`), its damage
+   list as the loader orders it -- each title back in code page 1252 and each
    description and weapon name in Latin-1, the code pages the loader reads them in, and each
    picture's size from its PNG under the pack's folder (no pixels: the checks lay out, they do not
    paint). Every side's walk and menus in the file's order, each unit its row index.
@@ -63,9 +66,89 @@ static int techpack_index(const TJV* U, const char* key)
     return -1;
 }
 
+/* gfx.py `strtod` (the loader's fbi_strtod): blanks, then the longest decimal number, read alone */
+static double techpack_strtod(const char* v)
+{
+    char buf[128];
+    size_t a, k = 0;
+    const char* p = v ? v : "";
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p == '+' || *p == '-') k++;
+    a = k;
+    while (p[k] >= '0' && p[k] <= '9') k++;
+    if (k > a) {
+        if (p[k] == '.') k++;
+        while (p[k] >= '0' && p[k] <= '9') k++;
+    } else {
+        if (p[k] != '.' || !(p[k + 1] >= '0' && p[k + 1] <= '9')) return 0.0;
+        k++;
+        while (p[k] >= '0' && p[k] <= '9') k++;
+    }
+    if (p[k] == 'e' || p[k] == 'E') {
+        size_t e = k + 1;
+        if (p[e] == '+' || p[e] == '-') e++;
+        if (p[e] >= '0' && p[e] <= '9') { while (p[e] >= '0' && p[e] <= '9') e++; k = e; }
+    }
+    if (k >= sizeof buf) return 0.0;
+    memcpy(buf, p, k);
+    buf[k] = 0;
+    return strtod(buf, NULL);
+}
+
+/* the pack's weapon `w` (a slot's or a death's, `slot`) into `y`; with a section, its figures as
+   the table's entry `*nweap` and its damage list at vs[*nvs ..) */
+static void techpack_weapon(const TJV* U, const TJV* w, int slot, WIKITECHWEAPON* y, WIKITECHWEAP* weap, int32_t* nweap,
+                            WIKITECHVS* vs, uint32_t* nvs)
+{
+    static const char* const KEY[WIKITECH_TRAITS + 1] = {
+        "interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+        "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow",
+        "targetable", "turret" };
+    static const char* const HAS[4] = { "edgeeffectiveness", "tolerance", "accuracy", "sprayangle" };
+    const TJV *t = tj_get(w, "tdf"), *e;
+    WIKITECHWEAP* x;
+    double* hv[4];
+    int k;
+    snprintf(y->id, sizeof y->id, "%s", tj_str(tj_get(w, "id"), ""));
+    y->slot = (int8_t)slot;
+    y->weap = -1;
+    if (!tj_is(t, TJ_OBJ)) return;
+    x = &weap[*nweap];
+    memset(x, 0, sizeof *x);
+    y->weap = (*nweap)++;
+    techpack_bytes((unsigned char*)x->name, sizeof x->name, tj_str(tj_get(w, "name"), ""), 0);
+    x->range = (int32_t)tj_num(tj_get(w, "range"), 0);
+    x->damage = (int32_t)tj_num(tj_get(w, "damage"), 0);
+#define NUM(key) techpack_strtod(tj_str(tj_get(t, key), NULL))
+    for (k = 0; k <= WIKITECH_TRAITS; k++) if (NUM(KEY[k]) != 0) x->flags |= 1u << k;
+    hv[0] = &x->edge; hv[1] = &x->tolerance; hv[2] = &x->accuracy; hv[3] = &x->spray;
+    for (k = 0; k < 4; k++)
+        if (tj_get(t, HAS[k])) { x->flags |= (uint32_t)WTW_HAS_EDGE << k; *hv[k] = NUM(HAS[k]); }
+    x->burst = NUM("burst"); x->burstrate = NUM("burstrate"); x->reload = NUM("reloadtime");
+    x->aoe = NUM("areaofeffect"); x->velocity = NUM("weaponvelocity"); x->turnrate = NUM("turnrate");
+    x->flight = NUM("flighttime"); x->eshot = NUM("energypershot"); x->mshot = NUM("metalpershot");
+    x->metal = NUM("metal"); x->energy = NUM("energy"); x->coverage = NUM("coverage"); x->fire = NUM("firestarter");
+#undef NUM
+    x->vs = *nvs;
+    for (e = tj_get(w, "vs") ? tj_get(w, "vs")->first : NULL; e; e = e->next) {
+        const int32_t d = (int32_t)tj_num(e, 0);
+        const int ui = techpack_index(U, e->key);
+        uint32_t i, j;
+        if (d == x->damage || ui < 0) continue;
+        for (i = x->nvs; i > 0 && vs[x->vs + i - 1].damage < d; i--) {}
+        for (j = x->nvs; j > i; j--) vs[x->vs + j] = vs[x->vs + j - 1];
+        vs[x->vs + i].unit = (uint16_t)ui;
+        vs[x->vs + i].damage = d;
+        x->nvs++;
+    }
+    *nvs += x->nvs;
+}
+
 static void techpack_free(WIKITECH* t)
 {
     if (!t) return;
+    free((void*)t->weap);
+    free((void*)t->vs);
     free((void*)t->unit);
     free((void*)t->pic);
     free((void*)t->order);
@@ -86,6 +169,10 @@ static WIKITECH* techpack_load(const char* tree, const char* dir, char* err, siz
     WIKITECH* t = NULL;
     WIKITECHUNIT* units = NULL;
     WIKITECHPIC* pics = NULL;
+    WIKITECHWEAP* weap = NULL;
+    WIKITECHVS* vs = NULL;
+    int32_t nweap = 0;
+    uint32_t nvs = 0, capvs = 0;
     uint16_t *order = NULL, *mcount = NULL, *menu = NULL;
     uint32_t* mfirst = NULL;
     uint32_t no = 0, cap = 0, nm = 0, at = 0;
@@ -111,6 +198,12 @@ static WIKITECH* techpack_load(const char* tree, const char* dir, char* err, siz
         snprintf(err, errn, "%.200s: not a tech tree pack", tree);
         goto fail;
     }
+    for (v = U->first; v; v = v->next) {
+        const TJV *w, *d = tj_get(v, "death");
+        for (w = tj_get(v, "weapons") ? tj_get(v, "weapons")->first : NULL; w; w = w->next)
+            capvs += (uint32_t)(tj_get(w, "vs") ? tj_get(w, "vs")->n : 0);
+        for (w = d ? d->first : NULL; w; w = w->next) capvs += (uint32_t)(tj_get(w, "vs") ? tj_get(w, "vs")->n : 0);
+    }
     for (s = SD->first; s; s = s->next) {
         const TJV* m;
         no += (uint32_t)tj_get(s, "order")->n;
@@ -118,6 +211,8 @@ static WIKITECH* techpack_load(const char* tree, const char* dir, char* err, siz
     }
     if (!(t = (WIKITECH*)calloc(1, sizeof *t)) || !(units = (WIKITECHUNIT*)calloc((size_t)U->n + 1, sizeof *units)) ||
         !(pics = (WIKITECHPIC*)calloc((size_t)U->n + 1, sizeof *pics)) || !(order = (uint16_t*)calloc(no + 1, 2)) ||
+        !(weap = (WIKITECHWEAP*)calloc((size_t)U->n * (WIKITECH_WEAPONS + 2) + 1, sizeof *weap)) ||
+        !(vs = (WIKITECHVS*)calloc(capvs + 1, sizeof *vs)) ||
         !(mfirst = (uint32_t*)calloc(no + 1, 4)) || !(mcount = (uint16_t*)calloc(no + 1, 2)) || !(menu = (uint16_t*)calloc(cap + 1, 2))) {
         snprintf(err, errn, "%.200s: no memory", tree);
         goto fail;
@@ -160,13 +255,19 @@ static WIKITECH* techpack_load(const char* tree, const char* dir, char* err, siz
         x->extracts = tj_num(tj_get(v, "extracts"), 0);
         x->mstore = tj_num(tj_at(st, 0), 0);
         x->estore = tj_num(tj_at(st, 1), 0);
-        for (w = ws ? ws->first : NULL; w && x->nweapon < WIKITECH_WEAPONS; w = w->next) {
-            WIKITECHWEAPON* y = &x->weapon[x->nweapon++];
-            snprintf(y->id, sizeof y->id, "%s", tj_str(tj_get(w, "id"), ""));
-            techpack_bytes((unsigned char*)y->name, sizeof y->name, tj_str(tj_get(w, "name"), ""), 0);
-            y->known = tj_is(tj_get(w, "range"), TJ_NUM);
-            y->range = (int32_t)tj_num(tj_get(w, "range"), 0);
-            y->damage = (int32_t)tj_num(tj_get(w, "damage"), 0);
+        for (w = ws ? ws->first : NULL; w && x->nweapon < WIKITECH_WEAPONS; w = w->next, x->nweapon++)
+            techpack_weapon(U, w, (int)tj_num(tj_get(w, "slot"), x->nweapon), &x->weapon[x->nweapon], weap, &nweap, vs, &nvs);
+        {
+            static const char* const DKEY[2] = { "explodeas", "selfdestructas" };
+            const TJV *d = tj_get(v, "death"), *bt = tj_get(v, "badtarget"), *am = tj_get(v, "aims");
+            for (k = 0; k < 2; k++)
+                if (tj_get(d, DKEY[k])) techpack_weapon(U, tj_get(d, DKEY[k]), -1, &x->death[k], weap, &nweap, vs, &nvs);
+            for (k = 0; k < 4; k++) snprintf(x->badtarget[k], WIKITECH_CATS, "%s", tj_str(tj_at(bt, (int)k), ""));
+            x->armour = tj_num(tj_get(v, "armour"), 0);
+            x->aims = -1;
+            if (tj_is(am, TJ_ARR))
+                for (x->aims = 0, k = 0; k < WIKITECH_WEAPONS; k++)
+                    if (tj_is(tj_at(am, (int)k), TJ_TRUE)) x->aims = (int8_t)(x->aims | (1 << k));
         }
         x->pic = -1;
         if (tj_is(tj_get(v, "pic"), TJ_STR)) {
@@ -210,15 +311,20 @@ static WIKITECH* techpack_load(const char* tree, const char* dir, char* err, siz
     t->nunit = nu;
     t->unit = units;
     t->pic = pics;
+    t->nweap = nweap;
+    t->weap = weap;
+    t->nvs = nvs;
+    t->vs = vs;
     tagpu_json_free(doc);
     free(text);
     return t;
 fail:
     if (t) {
         t->unit = units; t->pic = pics; t->order = order; t->mfirst = mfirst; t->mcount = mcount; t->menu = menu;
+        t->weap = weap; t->vs = vs;
         techpack_free(t);
     } else {
-        free(units); free(pics); free(order); free(mfirst); free(mcount); free(menu);
+        free(units); free(pics); free(order); free(mfirst); free(mcount); free(menu); free(weap); free(vs);
     }
     tagpu_json_free(doc);
     free(text);

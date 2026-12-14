@@ -129,9 +129,11 @@ left out until every slot takes them` (the share, owed from then on).
 - **At zoom-in a model is magnified engine pixels**, as the rest of the effects are: the runs are
   the engine's pixels at its resolution, and the zoom scales them. A model drawn at the display's
   resolution is geometry again, which is the measured alternative above.
-- **The flash is still an additive RGB approximation** of the LHT remap, and still draws before
-  every sprite of the frame where the engine draws it after the projectiles (effects §4). Both
-  predate this work; the 10 overlap pixels above are the approximation's.
+- **The flash draws before every sprite of the frame**, where the engine draws it after the
+  projectiles (effects §4). Its colour is the engine's light table against the pixel underneath
+  where the device has the ordered pixel interlock, and an additive RGB approximation of that
+  remap elsewhere (effects §7.5); the 10 overlap pixels above were measured with the
+  approximation.
 - **Past the engine's own capacities the engine's picture is not reproduced.** `0x46BAE0`
   rotates and projects into heap blocks of 200 vertices and gathers a face into one of 20
   points; `0x4211D0` gathers a face into 25 points of its stack and projects into the rest of

@@ -60,7 +60,9 @@ RECORDS = {
     "mayhem": {
         "folders": {"gui": "guiM",              # [00100E23] patch=4D: 0x502823, "guis" -> "guiM"
                     "unitpics": "unitpicM",     # [001045EB] patch=4D: 0x505FEB, "unitpics" -> "unitpicM"
-                    "download": "downloadsM"},  # [Settings] DownloadPath=downloadsM, written to 0x503730
+                    "download": "downloadsM",   # [Settings] DownloadPath=downloadsM, written to 0x503730
+                    "weapons": "WeaponM"},      # [00101F32] patch=4D: 0x503932, "Weapons" -> "WeaponM" (its pattern
+                                                # at 0x503934 the same, [00101F3A])
         # [Settings] Gp3FileName=may%s.GP3 at 0x5028CC, and [00100ED8] patch=68 65 6D turns its "31" into "hem"
         "archive": "mayhem.GP3",
     },
@@ -68,7 +70,9 @@ RECORDS = {
         "folders": {"gui": "guiP",              # [00100E20] patch=67 75 69 50: 0x502820 "guiP"
                     "unitpics": "unitpicsP",    # [001045E4] patch=75 6E 69 74 70 69 63 73 50: 0x505FE4 "unitpicsP"
                     "gamedata": "gamedatP",     # [00101960] patch=67 61 6D 65 64 61 74 50: 0x503360 "gamedatP"
-                    "download": "downloadP"},   # [Settings] DownloadPath=downloadP, written to 0x503730
+                    "download": "downloadP",    # [Settings] DownloadPath=downloadP, written to 0x503730
+                    "weapons": "weaponP"},      # [00101F2C] patch=77 65 61 70 6F 6E 50: 0x50392C "weaponP" (its
+                                                # pattern at 0x503934 the same, [00101F34])
         "archive": "ProTA.gp3",                 # [Settings] Gp3FileName=ProTA.gp3, written to 0x5028CC
     },
 }

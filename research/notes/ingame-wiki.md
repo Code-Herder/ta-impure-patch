@@ -2292,8 +2292,8 @@ draws it.
 ## The tech tree entry
 
 **What it is.** *Tech tree*, the wiki's first entry, shows everything the player's side of the running mod can
-build, from its commander up: each builder and factory a card, under it the units it is the first
-to unlock, a line from each card back to whatever builds it. A unit picked -- a card, an icon on
+build, from its commander up: each builder and factory a card, under it everything it can build,
+a line from each card back to whatever builds it. A unit picked -- a card, an icon on
 one, a chip in a panel -- lights the walk to it from the commander, what it builds and what else
 builds it, and opens its panel. Nothing in it is authored per mod: the tree is the mod's own files,
 read by the rules the sidebar is read by.
@@ -2324,13 +2324,50 @@ download picture, then `<unitpics>\<UnitName>.PCX`), and the PCX alone for a uni
 `scene.json` and `units/`,
 every unit's model and COB script (`write_units`, owner 0) for the panel's view and the COB host;
 `pal.bin`. A weapon's name, range and damage come from the first `weapons\*.tdf` section of its
-name, in the folder `weapons` as a literal: the executable's own name for it, `Weapons` at
-`0x50392C` with its pattern at `0x503934`, is not read, so a mod that renames it is not followed. MEASURED 2026-11-16: stock 132 + 134 units, ProTA 149 + 149, Total Mayhem 237 + 236,
+name. The pack reads the folder the game reads: the executable's own name for it, `Weapons` at
+`0x50392C` (its pattern `Weapons\*.tdf` at `0x503934`), as the setup's exe holds it and as its loader
+patches it (`sidepacks.py` RECORDS): Escalation's exe holds `weaponE` and TA Zero's `ZWeapon`;
+Total Mayhem's loader writes `WeaponM`, ProTA's `weaponP`. MEASURED 2026-12-08, weapons resolved by
+name of those the units name: stock 163 of 163, Total Mayhem 427 of 431, ProTA 181 of 181, TA
+Twilight 354 of 354, Escalation 572 of 576, TA Zero 239 of 239. The game's load reads the same
+name: `tagpu_replays_asset_names` takes it from `0x50392C` into `names.weapons` (the engine opens the
+folder through it at `0x42A98B` and `0x42E39B`), and `tagpu_wikiasset.c` `weapon_each` and
+`tech_weapon_each` enumerate that, so `assetcheck.py --side` pairs every setup's weapons with the
+pack's. The pack's row also carries
+each weapon's every TDF key and its damage against particular units, the slot it sits in, the
+unit's death explosions, its bad-target and no-chase categories, its closed armour, and `aims`:
+whether its script has `AimPrimary`, `AimSecondary`, `AimTertiary` (the Weapons section's inputs). MEASURED 2026-11-16: stock 132 + 134 units, ProTA 149 + 149, Total Mayhem 237 + 236,
 TA Twilight 248 + 257, TA Escalation 274 + 271, TA Zero 66 + 72 + 72, every unit with its model
 and a picture of more than one colour.
 
 **The rules** (`techtree.js` `model`), which the pack does not hold, so the game's port applies the
 same ones:
+
+- **A slot that never fires is a marker, not a weapon** (`weapons.js` `read`, `inert`). A turret or
+  vertical-launch slot fires only once its aim script has returned nonzero, and a unit whose script
+  has no aim script for that slot never fires from it. DISASSEMBLED 2026-12-09:
+  - AutoAim starts `AimPrimary` / `AimSecondary` / `AimTertiary` by slot, from the table at
+    `0x509688`, through `0x4B0A70` (`0x49E31C`).
+  - The turret fire `0x49D580` and the vlaunch fire `0x49DB70` return without firing while the
+    slot's aim result `+8` is 0 (`0x49D596`, `0x49DB7B`).
+  - The callback `0x481490` sets it only for a nonzero value.
+  - A name the script's table lacks (an exact byte compare, `0x4B0A8E..0x4B0AB4`) is refused and
+    answered 0 (`0x4B0B11..0x4B0B1D`).
+  - Impure keeps all of that: its COB host refuses index -1 and calls the completion with 0
+    (`tagpu_cobvm.c` `alloc`, `tagpu_cobvm_start`), and its AutoAim for units of more than three
+    weapons starts slots 0–2 by the same names through `0x4B0A70` (`tagpu_weapons.c`).
+  - In the six setups' exes the aim path (`0x49E1A0..0x49E560`, the two fires' heads, the callback,
+    the start and the lookup, `0x4B19B0` RETURN, the name table) is byte-identical to retail, and
+    no loader patches it. Escalation's fire choice `0x49E010` differs: it tests vlaunch before
+    turret, both aim-gated.
+
+  Mods use such slots to make the game show a radius: an interceptor's coverage circle (Escalation's
+  *Range Ring*, TA Zero's *Minimap Umbrella*), or a dummy weapon on a radar or jammer. MEASURED
+  2026-12-09 over the packs' units: stock 0 marker slots, Total Mayhem 17, ProTA 8 (*Null Weapon*),
+  TA Twilight 9, Escalation 80 (49 Range Rings), TA Zero 34 (all Umbrellas). Every stockpiled
+  interceptor, the anti-nukes, sits in slot 0 with `AimPrimary` and stays a weapon. The rule claims nothing of a slot whose aim script exists (whether it ever returns
+  nonzero is the script's flow), of a line-of-sight or dropped weapon (no aim script runs), of a
+  unit with no script, or of Impure's slots past the third.
 
 - **The walk.** A unit's `first` is the builder the walk reached it from: the first in walk order
   whose menu holds it. What a builder is the first to reach are its `unlocks`. Its `parents` are
@@ -2350,7 +2387,11 @@ same ones:
 - **The tier**: the category's `LEVELn` where the mod writes one, else one more than the builders
   crossed on the walk from the commander, at most 4.
 - **The cards** are the commander and every builder and factory; a card's parent is the nearest
-  card up the `first` chain. **Upgradable** is a unit with upgrades, or whose description says it
+  card up the `first` chain. **A card's icons** (`cardIcons`) are its whole menu, its builds in
+  menu order then its upgrades: every unit it can build, cards and units another builder reached
+  first included, so one card answers what its builder can build: a constructor's card shows the
+  buildings the commander reaches first too. The footer still counts what it is the first to reach (`N new`) and
+  the rest (`also built elsewhere`). **Upgradable** is a unit with upgrades, or whose description says it
   is (Escalation writes "(Upgradable)" on units its labs' upgrades act on); an upgrade never is.
 
 **The layout** (`layout`). A card is 118 units wide, its columns 150 apart, its height a function
@@ -2376,8 +2417,12 @@ pieces and the fragment stage strokes with butt ends and, for an "also built by"
 units on and 2 off from its start, as the canvas's `setLineDash` does, at any zoom; and the dot
 grid is one `HOP_GRID` over the canvas. So the tree's ops are bounded by its cards and edges,
 whatever the zoom or the window: `techcheck`'s budget case, every card at the game's stage size
-and the most zoom (so every line of text is drawn) with every link, is 1 348 ops and 4 976 bytes
-of text at most (Escalation), of the stage's 16 384 ops. A dimmed card
+and the most zoom (so every line of text is drawn) with every link, the commander picked and the
+unit on the most cards picked (each of its icons ringed), is 2 848 ops and 5 182 bytes
+of text at most (TA Twilight, MEASURED 2026-12-08), of the stage's 16 384 ops, and the device's
+copy of it (`tagpu_vk_hud.c` `TREE_MAXINST`, `TREE_MAXBATCH`) at most 7 761 quads of 16 384 and
+268 batches of 1 024 (Escalation), counted by `tagpu_huddraw.c`'s rules -- a ring four quads, a
+text one a code point, any other op one; a fill joins the run before it -- and failed past either. A dimmed card
 (opacity 0.28, the prototype's) has its frame drawn in opaque colours mixed with the stage, so its
 overlapping shapes fade as one layer; an edge under a dimmed card is hidden rather than seen
 through it, and its pictures and text are drawn at the opacity, so a picture over its black
@@ -2409,8 +2454,25 @@ heading stepped every 45 ticks), Fire (`FirePrimary`, `Shot1`), Build (`StartBui
 `StopBuilding`), On / off (the state setter), Take off -- and Reset. An upgrade has no body of its
 own (Escalation's ARMHLT_UPGRADE shows only its empty base once Create has run, MEASURED
 2026-11-16; its abilities have no faces at all), so the panel shows the builder it is built onto and
-says so. Then its figures and weapons, the walk to it, who builds it, its upgrades and what it
-builds, by kind; each a chip that picks its unit and brings its card to the stage's middle. The
+says so. Then its figures and its Weapons, the walk to it, who builds it, its upgrades and what it
+builds, by kind; each a chip that picks its unit and brings its card to the stage's middle.
+
+**The Weapons section** (`weapons.js`) is a card for each slot that fires: its slot (`W1`..`W3`)
+and name; four big figures -- Damage (Stun, in seconds, for a paralyser; Covers, its coverage, for
+an interceptor), DPS (damage × burst ÷ reload, none for an interceptor or a paralyser), Range and
+Reload; its traits, each a key of its own TDF section (*Intercepts missiles*, *Paralyses*, *Manual
+fire*, *Stockpiled*, *Anti-air*, *Vertical launch*, *Homing*, ...; *Fixed aim* when it has no
+turret, *Burst ×N*); what a shot costs; the categories it holds fire on (the FBI's
+`BadTargetCategory` and the slot's own); its details folded under *+ More* (reload, burst, area,
+edge damage, speed, turn rate, flight time, aim tolerance, inaccuracy, spray, the chance to start
+fires); and the damage it deals to particular units, from its `[DAMAGE]` section: a damage four or
+more units share is a row of its own -- the figure, its ratio to the default, how many units, the
+first six chips and how many more -- and the rest one row of chips, each labelled with its damage. A
+unit of another side is a faded chip that picks nothing. Then the unit's markers (below) and its
+explosions: ExplodeAs, SelfDestructAs, and the share of damage it takes closed (DamageModifier).
+Every card is folded again when another unit is picked. The figures are read as the engine reads
+a TDF number (`strtod`); an angle is in the engine's 65536 to a turn [INFERRED for tolerance,
+accuracy and sprayangle]. The
 walk's chips are joined by `»`, and a chip's label too long for it is cut to the most characters
 that fit with three periods (`chipCut`): the HUD faces have neither `›` nor `…` (nor the card's
 clip, which cuts with three periods too).
@@ -2430,11 +2492,10 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   their own (`tagpu_wikitech3d_load`, `tagpu_wikitech3d_get`): each unit's FBI, model, script,
   hides and posed order, and the textures its faces name, as the 3D load reads a stage's unit
   types, `unit[i]` the tree's unit `i`. A model with a piece past the bake's bounds (4 096
-  vertices, 512 faces: `tagpu_posebake.c`, which the game's unit pass applies) is refused whole.
+  vertices, 4 096 faces: `tagpu_posebake.c`, which the game's unit pass applies) is refused whole.
   MEASURED 2026-11-17 by `wikiassettest tech3d`: stock 266 units in 6.2 MB and 152 ms, ProTA 298
   in 7.4 MB, TA Twilight 486 in 12.5 MB, TA Zero 210 in 13.2 MB, Total Mayhem 473 in 14.2 MB,
-  TA Escalation 532 of 536 in 26.7 MB and 542 ms (ARMLIFT, CORLIFT, ARMWALK and ARMZIG refused by
-  the bound); `assetcheck.py --side` pairs the models and scripts with the pack's by name.
+  TA Escalation all 536 in 27.6 MB and 560 ms (MEASURED 2026-12-11); `assetcheck.py --side` pairs the models and scripts with the pack's by name.
 - **The model, the layout, the fit and the hit test** are `tagpu_wikitech.c`, **the drawing**
   `tagpu_wikitechdraw.c`: pure ports of `techtree.js`. Each thread makes its own tree from the
   published block, the game thread (`tagpu_wiki.c`) to hit-test and the render thread
@@ -2459,14 +2520,15 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   `theatre.about_max` units wide (400, the mockup's `max-width`), so a row holds at most 12
   chips at any aspect and the page's hits (`WIKI_MAXHOT`, 448) hold every control a frame can
   show; `wikilaycheck.py --check-only` builds every unit's panel of every setup, at every scroll
-  and on screens from 4:3 to 48:9 and 4K, and measures the most a frame took (MEASURED
-  2026-11-17: 93 hits, 397 ops of 4096, 122 runs of 2048). A press on its padding, which has no
+  and on screens from 4:3 to 48:9 and 4K, every weapon card unfolded, and measures the most a frame
+  took (MEASURED 2026-12-09, 17 754 frames: 95 hits, 508 ops of 4096, 159 runs of 2048, 2128 text
+  bytes of 32 768, 37 opacity groups of 128). A press on its padding, which has no
   control, is not the tree's (`tech_down` takes only the uncovered canvas). The figures are set
   as `toFixed` sets them, from the double's exact value (`js_fixed`), and the amounts as
   `toLocaleString('en')`. The render thread hands the layout its own tree and the
   pick bounded by its walk (`WIKIPAGE.tech`, `tech_sel`), and the layout sets wiki.js
   `techPanel`'s column -- the header, the view's rect and its actions, the figures' grid, the
-  weapons, the walk, the builders, the upgrades and the builds by kind -- scrolling as one panel
+  Weapons section (`unit_weapons`), the walk, the builders, the upgrades and the builds by kind -- scrolling as one panel
   (`scroll:unit`, the fourth `TAGPU_WIKI_NSCROLL`). Its pictures are `HOP_PIC` ops of the tree's
   sheet on the page's list (`ui_pic`); a chip's label is in its own style, `unit_chip` (the body
   text's face at 0.85 of its size, role `chip`). A chip (`unit:<order>`) picks its unit and
@@ -2474,27 +2536,50 @@ the demo controls left out. The plan and what is left: [the plan](ingame-wiki-te
   side the frame drew; the close button (`uclose`) closes it, and it opens at its top again. The
   view's rect (`uview`) is the dark ground the 3D view will draw in, and the actions
   (`act:<label>`) are laid out and inert: both are T4's.
+- **The Weapons section in the game** is `weapons.js` rule for rule (`tagpu_wikilay.c` `wp_read`,
+  `wp_card`, `unit_weapons`), from the tech load's weapons (`WIKITECH.weap`, each a unit's slot or
+  death by its section: the figures, the trait bits `WTW_*` in `TRAITS` order, the damage list
+  `vs`) and the unit's `aims`, `badtarget`, `armour` and `death`. Its texts are three roles of
+  their own beside `text` (art/wiki/layout.json: `weapon`, the card's slot and name; `figure` and
+  `figure_label`, the big figures), and its figures are formatted as `weapons.js` formats them:
+  `toFixed` from the double's exact value, `toLocaleString('en')`'s commas, thousands as `k`, a
+  missing figure U+2212 (the faces have no en dash). A card's *+ More* (`wfold:<slot>`) toggles its
+  bit in the game thread's `s_tmore`, which a new pick clears; the packet carries it
+  (`TAGPU_PK_WIKI.tech_more`) to the page (`WIKIPAGE.tech_more`). A chip of the damage list is the
+  panel's chip (`chip_of`) of any unit of the tree, picking its unit when it is on the side's walk,
+  else faded and inert. A frame holds 128 opacity groups (`HUD_MAXGRP`), so every faded element
+  opens its group only where the panel's clip shows it (`fade_begin`), and the elements of one row
+  that do not overlap -- the flags, a list's names, a row's chips of another side -- share one.
 - **The pictures** are a sheet of their own (`HUD_TEX_TECH`, 2048 × 2048 RGBA8): the side's
-  pictures through the tree's palette, its colour key transparent, shelf-packed tallest first with
+  pictures, then those of the other sides' units its weapons' damage lists name (the Weapons
+  section's faded chips), each set through the tree's palette, its colour key transparent,
+  shelf-packed tallest first, the side's own packed before the others' so a sheet too full for
+  them all leaves out only the others', with
   their edge texels repeated one texel out, so a filtered draw clamps at a picture's edge as
   `drawImage` does. `HOP_PIC` draws one nearest, or filtered (the glyphs' sampler, no mips) when it
   is drawn smaller than itself. The sheet is larger than a frame slot's staging (2 MB), so
   `tagpu_vk_hud.c` sends a new one in bands of whole rows, as many as the staging holds, and hides
   its pictures until the last band is on the device. MEASURED 2026-11-17 over the six setups'
   trees: Escalation's sides use 916 of the 2048 rows (274 and 271 pictures, four bands), Total
-  Mayhem's 656 and 592, TA Twilight's 560, stock's and ProTA's 362, TA Zero's 230; no picture
-  left off.
+  Mayhem's 656 and 592, TA Twilight's 560, stock's and ProTA's 362, TA Zero's 230. With the
+  other sides' units the damage lists name, packed the same way from the packs' picture sizes
+  (2026-12-09): Escalation 1436 and 1830 (CORE's 271 own and 253 others), Total Mayhem 1182 and
+  1118, TA Twilight 1054, ProTA 692, stock 658 and 526, TA Zero 526; no picture left off.
 - **The checks.** `tools/wiki/techcheck.mjs` pairs the drawing and the hit test with
   `techtree.js` call for op over every setup's pack (four cameras and selections a side, every
   card's centre, corner and first icon), measured in the game's faces; `assetcheck.py --side`
   pairs the data with `gfx.py`'s pack and the model and layout with `techtree.js`;
-  `wikilaycheck.py`'s tech tree cases pair the window, six of them with a unit's panel open (a
+  `wikilaycheck.py`'s tech tree cases pair the window, ten of them with a unit's panel open (a
   commander, a factory, an Escalation upgrade and the tower it upgrades, a TA Zero flier, a Total
-  Mayhem ship scrolled to its end): every box, line, picture and control, the panel's tree made
+  Mayhem ship scrolled to its end, an Escalation builder at 21:9, and three Weapons sections: the
+  Annihilator's card unfolded with its Range Ring marker, its explosions and its armour, the EMP
+  launcher's stun and its damage list, the Core Tron's list of units of either side at 4:3): every
+  box, line, picture and control, the panel's tree made
   from the same pack (`tests/techpack.h`); `wiki_regression.py techtree` plays it in the game:
   the open on the tree, fitted, a click that picks, a drag, a notch about the pointer and a click
   on the zoomed tree, the panel a pick opens with a chip, the wheel and its close, Fit, All links
-  and About narrowing the fit; and `tools/wiki/treecheck.py` holds the lane's two shots of the
+  and About narrowing the fit, and the commander's first weapon card unfolded by its More and
+  folded again by the close; and `tools/wiki/treecheck.py` holds the lane's two shots of the
   fitted tree, with and without every link, to the mockup's canvas at the same camera, pixel for
   pixel -- the shader's rounded boxes, curves, dashes and grid against Chrome's paths. MEASURED
   2026-11-17 at 1920 x 1080, stock: 0.76 and 0.80 levels apart on average, 0.4 % of the canvas more
@@ -3563,9 +3648,6 @@ of the function it imitates; the code cites each address where it applies it.
 
 ## Gaps
 
-- **Four of Escalation's units would show no model in the tech tree's view**: ARMLIFT, CORLIFT,
-  ARMWALK and ARMZIG each have a piece past the bake's 512 faces, which the models' load refuses
-  whole, as the game's own unit pass leaves the piece out.
 - **The tech tree's unit has no 3D view in the game.** The tree is read from the running mod and
   drawn, panned, zoomed and picked on, and a pick opens the unit's panel, as the mockup's do; the
   panel's view and its actions are the mockup's alone ([*The tech tree entry*](#the-tech-tree-entry)). In the mockup, the tree of a
@@ -3762,17 +3844,18 @@ of the function it imitates; the code cites each address where it applies it.
   `engineShade`): the model turned by the record's yaw after the loader's half turn, a posed unit
   composed by `pose.js`, back faces culled for the bodies and the shadows, a structure and
   every ghost on the engine's lit rows from its vertex normals (`gfx.py` `vertex_normals`), any
-  other unit on the neutral row, a textured quad mapped and shaded over its own frame, an
-  untextured face with no flat colour (an index outside 2..254) neither drawn nor outlined but
-  still casting its slant, as the game's bake skips it (`tagpu_render3do.c` `face_colour`; the
-  wrecks carry dozens of such faces), and the nanoframe's wire on the line grid thickened to `ss`. `stage3dcheck.py` compares the whole image
+  other unit on the neutral row, a textured quad mapped and shaded over its own frame, a face
+  filled flat when its flat bit is set and textured otherwise, the bakes' own order
+  (`tagpu_render3do.c` `face_colour`), so a flat colour 0 is drawn black, and a face with no
+  texture and no flat bit is not drawn but is outlined and still casts its slant, and a flat face whose index reaches the composite as its key 1 is a hole (a finished
+  structure's `cover` piece), and the nanoframe's wire walked on the game grid, each pixel an `ss` × `ss` block. `stage3dcheck.py` compares the whole image
   with the game's own: see the 3D stage's plan, landing 6h, for what it measured, and the COB
   plan's *L3b's gate* for the image with the poses.
 - **A 3D feature (a wreck, a heap: its section names a model) is drawn through the unit pass**,
   in the game and in `gfx=game` alike: `gfx.py` packs its model as a mesh beside the units and
   lists the stage's `features3d`, and `scene.js` `wrecks` and `tagpu_wikiscene_models` make a
   record for each one the view has not reclaimed, between the units and the ghosts -- at its
-  footprint's centre, unturned, owner 0, on the neutral row, with no shadow, in the features'
+  footprint's centre, unturned, owner 0, lit and slant-shadowed as a structure, in the features'
   depth band `3 + 4·row`, as `SpawnFeatureOnMap 0x423C50` places a map's and the native husk
   gather draws it. A model that does not resolve falls the stage's ground back whole. The
   whitebox draws one as its footprint in the wreck's grey. Reclaim's `field` stage is the one that

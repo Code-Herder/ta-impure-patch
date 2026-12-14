@@ -28,6 +28,7 @@
    refilled on the next build, which happens when the screen or the replay HUD's scale changes
    the sizes. */
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "tagpu_huddraw.h"
 #include "tagpu_hudtext.h"
@@ -86,6 +87,9 @@
             from the cells image: its shade, opaque, darkened 12 % on a grid pixel when vPrm.y
             is 1; or with vPrm.y 2 its fog, grey at 50 % or black at 90 %, or nothing. Times the
             colour's alpha, which hiding the image's instances zeroes.
+     SDF    the colour over a glyph kept as a distance field (the atlas's, its edge at 128 of 255),
+            its outline moved out by vPx.x pixels, vPx.y pixels to the field's whole range: a
+            pixel's share by its distance to that edge.
    The dim filter of a player who is out, `brightness(b) saturate(s)`, is linear in a
    premultiplied colour, so it applies per instance and composes as the browser's does on the
    whole row. Its matrix is the Filter Effects spec's saturate. */
@@ -267,7 +271,8 @@ static const char* FS =
     "      if (L == 1 && any(equal(st, floor(p)))) c.rgb *= 0.88;\n"
     "    }\n"
     "    c *= vCol.a;\n"
-    "  } else if (m == 9) {\n"
+    "  } else if (m == 14) c = vCol * clamp((t.r - 128.0 / 255.0) * vPx.y + vPx.x + 0.5, 0.0, 1.0);\n"
+    "  else if (m == 9) {\n"
     "    vec2 a = vPx.xy, b = vPx.zw, q = vPx.xy + vUV;\n"
     "    float s = sign((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x));\n"
     "    c = vCol * (side(p, a, b, s) * side(p, b, q, s) * side(p, q, a, s));\n"
@@ -298,7 +303,7 @@ static const char* FS =
 #define PADPX  1                /* empty texels round each glyph, so filtering never reaches a neighbour */
 
 typedef struct {
-    uint32_t key[3];            /* face | size64, glyph | quarter; 0 0 0 = empty           */
+    uint32_t key[3];            /* face | size64, glyph | quarter + 1; 0 0 0 = empty */
     int16_t  x, y, w, h;        /* in the atlas                                            */
     int16_t  ox, oy;            /* the bitmap's offset from the pen and the baseline        */
 } GLYPH;
@@ -334,6 +339,14 @@ void tagpu_huddraw_atlas_sent(int y)
     else if (y > s_dirty0) s_dirty0 = y;
 }
 
+/* A GLYPH AS A DISTANCE FIELD, for text of any size and its outline (tagpu_huddraw_readouts):
+   drawn once at SDF_SIZE, SDF_PAD texels round it, SDF_UNIT of the byte's 255 a texel from the
+   edge's 128, so the pad's far side is 0. */
+#define SDF      (-2)           /* glyph()'s `quarter`; its key is none of the quarters' 1 .. 4 */
+#define SDF_SIZE 48.0f
+#define SDF_PAD  8
+#define SDF_UNIT (128.0f / SDF_PAD)
+
 /* The glyph's place in the atlas, rasterised on first use; NULL when it does not fit. */
 static const GLYPH* glyph(const HUDFACE* f, int fi, float size, int g, int quarter)
 {
@@ -341,6 +354,7 @@ static const GLYPH* glyph(const HUDFACE* f, int fi, float size, int g, int quart
     uint32_t h = (k0 * 2654435761u) ^ (k1 * 40503u) ^ (k2 * 97u);
     int n, x0, y0, x1, y1, w, hh;
     float sc = stbtt_ScaleForMappingEmToPixels(&f->info, size), sx = (float)quarter / 4.0f;
+    unsigned char* sdf = NULL;
     GLYPH* s;
     for (n = 0; n < NSLOT; n++) {
         s = &s_slot[(h + (uint32_t)n) & (NSLOT - 1)];
@@ -348,14 +362,23 @@ static const GLYPH* glyph(const HUDFACE* f, int fi, float size, int g, int quart
         if (s->key[0] == k0 && s->key[1] == k1 && s->key[2] == k2) return s;
     }
     if (n == NSLOT || n > NSLOT / 2) { s_full = 1; return NULL; }
-    stbtt_GetGlyphBitmapBoxSubpixel(&f->info, g, sc, sc, sx, 0, &x0, &y0, &x1, &y1);
-    w = x1 - x0;
-    hh = y1 - y0;
+    if (quarter == SDF) {
+        sdf = stbtt_GetGlyphSDF(&f->info, sc, g, SDF_PAD, 128, SDF_UNIT, &w, &hh, &x0, &y0);
+        if (!sdf) w = hh = x0 = y0 = 0;         /* a space                                  */
+    } else {
+        stbtt_GetGlyphBitmapBoxSubpixel(&f->info, g, sc, sc, sx, 0, &x0, &y0, &x1, &y1);
+        w = x1 - x0;
+        hh = y1 - y0;
+    }
     if (s_shelf_x + w + 2 * PADPX > HUD_ATLAS) {
         s_shelf_y += s_shelf_h;
         s_shelf_x = s_shelf_h = 0;
     }
-    if (w + 2 * PADPX > HUD_ATLAS || s_shelf_y + hh + 2 * PADPX > HUD_ATLAS) { s_full = 1; return NULL; }
+    if (w + 2 * PADPX > HUD_ATLAS || s_shelf_y + hh + 2 * PADPX > HUD_ATLAS) {
+        s_full = 1;
+        if (sdf) stbtt_FreeSDF(sdf, NULL);
+        return NULL;
+    }
     s->key[0] = k0; s->key[1] = k1; s->key[2] = k2;
     s->x = (int16_t)(s_shelf_x + PADPX);
     s->y = (int16_t)(s_shelf_y + PADPX);
@@ -363,7 +386,11 @@ static const GLYPH* glyph(const HUDFACE* f, int fi, float size, int g, int quart
     s->h = (int16_t)hh;
     s->ox = (int16_t)x0;
     s->oy = (int16_t)y0;
-    if (w > 0 && hh > 0)
+    if (sdf) {
+        for (n = 0; n < hh; n++)
+            memcpy(s_atlas + (size_t)(s->y + n) * HUD_ATLAS + s->x, sdf + (size_t)n * (size_t)w, (size_t)w);
+        stbtt_FreeSDF(sdf, NULL);
+    } else if (w > 0 && hh > 0)
         stbtt_MakeGlyphBitmapSubpixel(&f->info, s_atlas + (size_t)s->y * HUD_ATLAS + s->x, w, hh, HUD_ATLAS, sc, sc, sx, 0, g);
     s_shelf_x += w + 2 * PADPX;
     if (hh + 2 * PADPX > s_shelf_h) s_shelf_h = hh + 2 * PADPX;
@@ -1118,5 +1145,94 @@ int tagpu_huddraw_build_list(const HUDART* art, const HUDOPLIST* ops, int layer,
     *nb = c.nb;
     *dropped = c.dropped;
     if (watched) *watched = c.watched;
+    return c.n;
+}
+
+/* ---- the build readouts ----------------------------------------------------------------------
+
+   Every quad is placed whole: the readout's own middle is on a pixel (tagpu_buildtime.c), so a
+   still camera's readout is still, and nothing in it is snapped on its own. */
+
+static const HUDOP NOOP = { .clip = { 0, 0, -1, 0 } };
+
+/* THE DIGITS ARE TABULAR. The face's figures are proportional -- Poppins Medium's "1" is 0.350 em
+   wide and its "4" 0.647 -- so a centred time would change its width, and all of its text its
+   place, from one second to the next. Each digit stands in the middle of a cell as wide as the
+   widest, with no kerning to its neighbours; every other glyph keeps its own advance and kerning.
+   `s`'s glyphs in `gi`, their pens in `pen` (or NULL) and their count in `*count`; the width. */
+static float readout_pens(const stbtt_fontinfo* f, float size, const char* s, int* gi, float* pen, int* count)
+{
+    const float sc = stbtt_ScaleForMappingEmToPixels(f, size);
+    float width = 0, cell = 0;
+    int n = 0, d, adv, lsb, digit, was = 1;
+    for (d = '0'; d <= '9'; d++) {
+        stbtt_GetGlyphHMetrics(f, stbtt_FindGlyphIndex(f, d), &adv, &lsb);
+        if (sc * (float)adv > cell) cell = sc * (float)adv;
+    }
+    for (; *s && n < MAXCH; s++, n++, was = digit) {
+        gi[n] = stbtt_FindGlyphIndex(f, (unsigned char)*s);
+        stbtt_GetGlyphHMetrics(f, gi[n], &adv, &lsb);
+        digit = *s >= '0' && *s <= '9';
+        if (!digit && !was) width += sc * (float)stbtt_GetGlyphKernAdvance(f, gi[n - 1], gi[n]);
+        if (pen) pen[n] = digit ? width + (cell - sc * (float)adv) / 2 : width;
+        width += digit ? cell : sc * (float)adv;
+    }
+    *count = n;
+    return width;
+}
+
+/* `s` in distance-field glyphs from pen `x` on baseline `y`, each grown by `grow` pixels */
+static void sdf_text(B* c, int face, const char* s, float size, float x, float y, float grow, uint32_t rgb, float a)
+{
+    const HUDFACE* f = &c->art->face[face];
+    const float m = size / SDF_SIZE;
+    int gi[MAXCH], n, i;
+    float pen[MAXCH];
+    readout_pens(&f->info, size, s, gi, pen, &n);
+    for (i = 0; i < n; i++) {
+        const GLYPH* g = glyph(f, face, SDF_SIZE, gi[i], SDF);
+        HUDINST* q;
+        float x0, y0;
+        if (!g) { c->dropped++; continue; }
+        if (g->w <= 0 || g->h <= 0) continue;
+        x0 = x + pen[i] + (float)g->ox * m;
+        y0 = y + (float)g->oy * m;
+        if (!(q = emit(c, HUD_TEX_ATLAS, HUDM_SDF, x0, y0, x0 + (float)g->w * m, y0 + (float)g->h * m, &NOOP))) return;
+        q->uv[0] = (float)g->x / HUD_ATLAS; q->uv[1] = (float)g->y / HUD_ATLAS;
+        q->uv[2] = (float)(g->x + g->w) / HUD_ATLAS; q->uv[3] = (float)(g->y + g->h) / HUD_ATLAS;
+        q->px[0] = grow;
+        q->px[1] = 255.0f / SDF_UNIT * m;
+        colour(q, rgb, a);
+    }
+}
+
+static float sdf_width(const B* c, int face, const char* s, float size)
+{
+    int gi[MAXCH], n;
+    return readout_pens(&c->art->face[face].info, size, s, gi, NULL, &n);
+}
+
+int tagpu_huddraw_readouts(const HUDART* art, const HUDREADOUT* r, int n, int w, int h,
+                           HUDINST* inst, int cap, HUDBATCH* b, int bcap, int* nb, int* dropped)
+{
+    B c;
+    int i, k, pass;
+    memset(&c, 0, sizeof c);
+    c.art = art; c.W = (float)w; c.H = (float)h;
+    c.inst = inst; c.cap = cap; c.b = b; c.bcap = bcap;
+    for (i = 0; i < n; i++, r++) {
+        const float a = r->alpha;
+        if (r->text[0][0] || r->text[1][0]) {
+            float tw[2], tx;
+            for (k = 0; k < 2; k++) tw[k] = sdf_width(&c, art->time_face, r->text[k], r->size);
+            /* every letter's outline first, so none covers the letter before it */
+            for (pass = 0; pass < 2; pass++)
+                for (k = 0, tx = r->x - (tw[0] + tw[1]) / 2; k < 2; tx += tw[k++])
+                    sdf_text(&c, art->time_face, r->text[k], r->size, tx, r->y + 0.35f * r->size,
+                             pass ? 0 : 0.1f * r->size, pass ? r->rgb[k] : 0x101010, a);
+        }
+    }
+    *nb = c.nb;
+    *dropped = c.dropped;
     return c.n;
 }

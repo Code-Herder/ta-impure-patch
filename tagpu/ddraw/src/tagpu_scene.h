@@ -129,7 +129,6 @@
 #define tagpu_posebake_mat_lost         tagpu_pbw_mat_lost
 #define tagpu_posebake_mat_mirror       tagpu_pbw_mat_mirror
 #define tagpu_posebake_mat_sent         tagpu_pbw_mat_sent
-#define tagpu_posebake_mat_skip         tagpu_pbw_mat_skip
 #define tagpu_posebake_room             tagpu_pbw_room
 #define tagpu_posebake_unit             tagpu_pbw_unit
 #define tagpu_posebake_work             tagpu_pbw_work

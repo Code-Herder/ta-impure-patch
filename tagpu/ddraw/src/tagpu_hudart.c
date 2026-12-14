@@ -79,6 +79,19 @@ static int face_open(HUDFACE* f, char* err, size_t errn)
     return 1;
 }
 
+/* a face of the art by its file, opened on first use: its index, or -1 */
+static int face_of(const char* file, char* err, size_t errn)
+{
+    int j;
+    for (j = 0; j < s_art.nface; j++)
+        if (!strcmp(s_art.face[j].file, file)) return j;
+    if (j >= HUD_MAXFACE) { snprintf(err, errn, "more than %d faces", HUD_MAXFACE); return -1; }
+    snprintf(s_art.face[j].file, sizeof s_art.face[j].file, "%s", file);
+    if (!face_open(&s_art.face[j], err, errn)) return -1;
+    s_art.nface++;
+    return j;
+}
+
 static int faces(char* err, size_t errn)
 {
     const HUDGLOBALS* g = tagpu_hudlay_globals(s_art.lay);
@@ -91,16 +104,10 @@ static int faces(char* err, size_t errn)
             if (*s != ' ') fam[k++] = (char)(*s >= 'A' && *s <= 'Z' ? *s + 32 : *s);
         fam[k] = 0;
         snprintf(file, sizeof file, "fonts/%s-%d.ttf", fam, g->style[i].weight);
-        for (j = 0; j < s_art.nface && strcmp(s_art.face[j].file, file); j++) {}
-        if (j == s_art.nface) {
-            if (s_art.nface >= HUD_MAXFACE) { snprintf(err, errn, "more than %d faces", HUD_MAXFACE); return 0; }
-            snprintf(s_art.face[j].file, sizeof s_art.face[j].file, "%s", file);
-            if (!face_open(&s_art.face[j], err, errn)) return 0;
-            s_art.nface++;
-        }
+        if ((j = face_of(file, err, errn)) < 0) return 0;
         s_art.style_face[i] = j;
     }
-    return 1;
+    return (s_art.time_face = face_of("fonts/poppins-500.ttf", err, errn)) >= 0;
 }
 
 /* the layout's measure: a string's width in a style's face, as tagpu_huddraw.c sets it */

@@ -218,7 +218,11 @@ typedef struct TAGPU_PK_UTYPE {
     uint16_t r_px;           /* the model's radius in world px, the hit guard's
                                 R (tagpu_zoom.c): 0 = no model, 0xFFFF = past
                                 the guard's limit                               */
-    uint16_t pad2;
+    uint16_t top_px;         /* how far the model's top edge stands above the
+                                unit's anchor on screen, in world px at the
+                                heading a structure stands at, 0x8000 (so the
+                                greatest y/2 - z of its vertices, in the
+                                engine's own projection, 0x467A50): 0 = no model */
 } TAGPU_PK_UTYPE;
 
 /* 24 B, piece_n per unit, in the model's own order (parents first).
@@ -246,7 +250,8 @@ typedef struct TAGPU_PK_WRECK {
     int32_t  pos[3];         /* record+0x08 / +0x0C / +0x10, 16.16              */
     uint32_t o3_key;         /* record+0x04, KEY                                */
     uint32_t piece_off;
-    uint16_t bturn[3];
+    uint16_t bturn[3];       /* record+0x20 {bank, heading, pitch}; the
+                                Object3do's copy is stale (tagpu_featown.c)    */
     uint16_t rec;            /* the record index (stride 0x30)                  */
     uint16_t def;            /* the FeatureDef row of the anchor that named it  */
     uint16_t nparts, piece_n;
@@ -255,7 +260,7 @@ typedef struct TAGPU_PK_WRECK {
                                 unit pass decides which wrecks are in its rect by
                                 the tile, and only then culls by the projected
                                 anchor                                           */
-    uint16_t pad;
+    uint16_t ground_h;       /* the ground's height under it, as a unit's        */
 } TAGPU_PK_WRECK;
 
 /* 16 B, one per feature-grid cell in the anchor rect that anchors a feature,
@@ -1156,6 +1161,39 @@ typedef struct TAGPU_PK_HUDSTAT {
    first 65 536 in row order, and TAGPU_PK_TRUNC_MAPFEAT says so. */
 #define TAGPU_PK_MAX_MAPFEAT  TAGPU_PK_MAX_ANCHORS
 
+#define TAGPU_PK_PLAYERS 10     /* the engine's player records */
+
+/* 16 B, at most TAGPU_PK_MAX_JOBS: a reclaim or a resurrection the controlled player's constructors
+   have in hand, and the game ticks until it is done by the engine's own count (tagpu_sweep.c,
+   tagpu_sweep_jobs). A feature's readout stands over the rect its bracket frames (`box_item`): x the
+   rect's middle and z its top edge, world px on the projected plane the marker pass draws on. A
+   unit's stands over the unit, named by its slot. */
+typedef struct TAGPU_PK_JOB {
+    int32_t  x, z;
+    uint32_t ticks;
+    uint16_t slot;              /* the unit reclaimed; 0 for a feature          */
+    uint16_t pad;
+} TAGPU_PK_JOB;
+#define TAGPU_PK_MAX_JOBS 32
+
+/* 8 B, at most TAGPU_PK_MAX_TOLD, in slot order: a remote player's unit under construction, and the
+   fraction of its build remaining as its owner's peer last published it (the recorder's
+   contribution channel, tagpu_rec_mp_built), where the unit record's `nano` is the engine's copy,
+   whole only once a round of the owner's block. A value: the reader does arithmetic on it. */
+typedef struct TAGPU_PK_TOLD {
+    uint16_t slot;
+    uint16_t pad;
+    float    nano;
+} TAGPU_PK_TOLD;
+#define TAGPU_PK_MAX_TOLD 256
+
+/* A player's economy at its last economy pass (player record +0x98/+0x8C stored, +0x9C/+0x90
+   income, +0xA0/+0x94 spending: every request of the second, refused ones included;
+   engine/weapons.md, *The ledger*), [0] metal, [1] energy, per second. */
+typedef struct TAGPU_PK_ECON {
+    float stored[2], in[2], out[2];
+} TAGPU_PK_ECON;
+
 /* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
    frame packet below and the command record after it — starts with these
    three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
@@ -1198,10 +1236,28 @@ typedef struct TAGPU_PACKET {
     uint32_t udef_count;        /* UNITINFOCount: the bound on every model id   */
     uint32_t unit_slots;        /* the unit array's slot count, 10 x MaxUnits+1 */
     uint16_t los_type;          /* bit1 true LOS, bit3 the screen fog grid is current */
-    uint16_t gfx_opt;           /* bit2 Shadow, bit3 TShadow                    */
+    uint16_t gfx_opt;           /* bit2 Shadow, bit3 TShadow, bit4 FShadow,
+                                   bit5 Shading (the unit pass's `lit`)        */
     uint16_t ui_gates;          /* bit2 SelBoxes                                */
     uint16_t load_flags;        /* the loader's flag word (bit0 started, bit1
                                    done, bit2/3 the handshake): for the level log */
+    uint16_t allies;            /* bit p: the local player's own alliance row
+                                   (+0x108) marks player p, p in 0..9           */
+    uint16_t sim_here;          /* bit p: player p's units are exact here every
+                                   tick: a local human's or AI's, and in a replay
+                                   a seat that was one where it was recorded    */
+    uint16_t n_jobs;            /* jobs[0 .. n_jobs)                            */
+    TAGPU_PK_JOB jobs[TAGPU_PK_MAX_JOBS];
+    /* A REMOTE PLAYER WHOSE PEER PUBLISHES ITS UNITS HERE EVERY TICK has its builds in `told`, and
+       its own tick of the newest it published in told_time: the clock those fractions are of. */
+    uint16_t told_owners;       /* bit p: player p's builds are in `told`       */
+    uint16_t n_told;            /* told[0 .. n_told)                            */
+    uint32_t told_time[TAGPU_PK_PLAYERS];
+    TAGPU_PK_TOLD told[TAGPU_PK_MAX_TOLD];
+    /* EACH PLAYER'S ECONOMY AS ITS OWN PEER KEEPS IT, for the build times: a player whose
+       units are exact here (sim_here) from its record, one in told_owners from the
+       channel's image of its record; zeros for any other. [0] metal, [1] energy. Values. */
+    TAGPU_PK_ECON econ[TAGPU_PK_PLAYERS];
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;
@@ -1591,6 +1647,14 @@ typedef struct TAGPU_CMD {
    its INDEX by the matching `n_` and nothing else. */
 static __inline const TAGPU_PK_UNIT* tagpu_pk_units(const TAGPU_PACKET* p)
 { return p->n_units ? (const TAGPU_PK_UNIT*)(const void*)((const unsigned char*)p + p->off_units) : (const TAGPU_PK_UNIT*)0; }
+/* A UNIT IN ITS CARRIER'S HOLD, attached at point 0xFF (a script's `attach-unit
+   to -1`): drawn by nobody. DrawUnit 0x45AC20 leaves a carried unit to its
+   carrier's blit, and every walk of the carrier's cargo chain steps over this
+   bit (0x458A2B, 0x459423, 0x459657, 0x45AD43). The attach and detach 0x48AB70
+   writes the bit with the carrier +0x86 (0x48AC70..0x48ACA7, 0x48ACAF..0x48ACD2),
+   so it names a carried unit. */
+static __inline int tagpu_pk_held(const TAGPU_PK_UNIT* u)
+{ return (u->state & 0x20000u) != 0; }
 static __inline const TAGPU_PK_WRECK* tagpu_pk_wrecks(const TAGPU_PACKET* p)
 { return p->n_wrecks ? (const TAGPU_PK_WRECK*)(const void*)((const unsigned char*)p + p->off_wrecks) : (const TAGPU_PK_WRECK*)0; }
 static __inline const TAGPU_PK_ANCHOR* tagpu_pk_anchors(const TAGPU_PACKET* p)

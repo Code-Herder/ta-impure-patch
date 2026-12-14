@@ -717,6 +717,11 @@ int tagpu_datakeys_ghost_mask(unsigned type, TAGPU_PK_GHOSTMASK* out)
     return 1;
 }
 
+int tagpu_datakeys_create_mask(const char* root, const char* cob, const char* const* walk, int np, uint32_t* bits)
+{
+    return create_mask(root, cob, cob ? cob_size(cob) : 0u, walk, np, bits);
+}
+
 SIM_FEATURE(keys_weapon, SIM_PUPPET_RUNS, "battle c2-weapon-keys");
 
 /* =========================================================================

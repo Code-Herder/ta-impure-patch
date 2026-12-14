@@ -1,0 +1,52 @@
+{
+ "format": "ta-scenario/1",
+ "description": "The demo recorder's `setter-starts` and `stock-setter-starts` test groups (tools/replay/fixtures.json): two COBSTART, the generated unit tools/cob_start_fixture.py installs (ARMSOLAR's model and FBI, its script research/notes/evidence/cobtrace/setter-starts.bos), one of the human seat and one of the AI seat. Every 330 ms each one's Create sets ACTIVATION to 1, then to 0, and after each SET starts a reader that one slice later calls a witness when the Activate or Deactivate that SET started has run; the groups compare those calls exactly, live against puppets. shootall is off and a solar has no weapon, so nothing fights and the AI's unit keeps the level running.",
+ "setup": {
+  "map": "Two Continents",
+  "res": "1024x768",
+  "clear_existing": true,
+  "switches": {
+   "shootall": false,
+   "noshake": true
+  },
+  "players": [
+   {
+    "slot": 0,
+    "controller": "human",
+    "side": "arm",
+    "color": 0
+   },
+   {
+    "slot": 1,
+    "controller": "ai",
+    "side": "core",
+    "color": 1
+   }
+  ]
+ },
+ "units": [
+  {
+   "id": "mine",
+   "type": "COBSTART",
+   "owner": 0,
+   "pos": [
+    2600,
+    1200
+   ],
+   "facing": 0
+  },
+  {
+   "id": "theirs",
+   "type": "COBSTART",
+   "owner": 1,
+   "pos": [
+    4200,
+    2400
+   ],
+   "facing": 0
+  }
+ ],
+ "camera": {
+  "center_on": "mine"
+ }
+}

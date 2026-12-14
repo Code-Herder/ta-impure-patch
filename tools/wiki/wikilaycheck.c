@@ -182,7 +182,7 @@ static int check_tech(const WIKILAY* l, WIKIDATA* d, const UIFACES* f, int npack
     static WIKITECHTREE tree;
     WIKIFRAME fr;
     char err[256], dir[1024], tp[1100];
-    int k, e, side, s, sel, entry = -1, panels = 0, mhot = 0, mop = 0, mtext = 0, mrun = 0;
+    int k, e, side, s, sel, entry = -1, panels = 0, mhot = 0, mop = 0, mtext = 0, mrun = 0, mgrp = 0;
     for (e = 0; e < d->nentry; e++)
         if (d->entry[e].techtree) entry = e;
     if (entry < 0) { printf("wikilaycheck: the tech tree's panels: no tech tree entry\n"); return 1; }
@@ -209,12 +209,15 @@ static int check_tech(const WIKILAY* l, WIKIDATA* d, const UIFACES* f, int npack
                     st.mod = mod_of(name);
                     st.tech = &tree;
                     st.tech_sel = sel;
+                    st.tech_more = 7;   /* every weapon card unfolded: the most a panel draws */
                     for (;;) {
                         int i, hot = 0;
                         st.scroll[WIKI_SCROLL_UNIT] = at;
                         if (!tagpu_wikilay_build(l, d, f, &st, o, &fr, err, sizeof err) || o->overflow) {
-                            printf("wikilaycheck: the tech tree's panels FAILED: %s side %d unit %d at %.0fx%.0f, scroll %.0f: %s\n",
-                                   dir, side, sel, st.W, st.H, at, o->overflow ? "the page overflows its bounds" : err);
+                            printf("wikilaycheck: the tech tree's panels FAILED: %s side %d unit %d at %.0fx%.0f, scroll %.0f: %s "
+                                   "(%d ops of %d, %d runs of %d, %d text bytes of %d, %d groups of %d)\n",
+                                   dir, side, sel, st.W, st.H, at, o->overflow ? "the page overflows its bounds" : err,
+                                   o->n, HUD_MAXOP, o->nrun, HUD_MAXRUN, o->ntext, HUD_TEXTMAX, o->ngrp, HUD_MAXGRP);
                             return 1;
                         }
                         for (i = 0; i < o->n; i++) hot += o->op[i].kind == HOP_HOT;
@@ -222,6 +225,7 @@ static int check_tech(const WIKILAY* l, WIKIDATA* d, const UIFACES* f, int npack
                         if (o->n > mop) mop = o->n;
                         if (o->ntext > mtext) mtext = o->ntext;
                         if (o->nrun > mrun) mrun = o->nrun;
+                        if (o->ngrp > mgrp) mgrp = o->ngrp;
                         panels++;
                         if (fr.scroll_max[WIKI_SCROLL_UNIT] <= at) break;
                         at += (float)fmax(1.0, st.H / (st.H / 720.0) / 2);   /* half the screen's units a step */
@@ -230,8 +234,8 @@ static int check_tech(const WIKILAY* l, WIKIDATA* d, const UIFACES* f, int npack
         techpack_free(t);
     }
     printf("wikilaycheck: the tech tree's panels: %d frames of every unit's panel of %d packs, every scroll, 4:3 to 48:9 and 4K, "
-           "built whole: at most %d hits of %d, %d ops of %d, %d runs of %d, %d text bytes of %d\n",
-           panels, npack, mhot, WIKI_MAXHOT, mop, HUD_MAXOP, mrun, HUD_MAXRUN, mtext, HUD_TEXTMAX);
+           "built whole: at most %d hits of %d, %d ops of %d, %d runs of %d, %d text bytes of %d, %d groups of %d\n",
+           panels, npack, mhot, WIKI_MAXHOT, mop, HUD_MAXOP, mrun, HUD_MAXRUN, mtext, HUD_TEXTMAX, mgrp, HUD_MAXGRP);
     return 0;
 }
 
@@ -590,6 +594,7 @@ int main(int argc, char** argv)
         }
         st->tech = &tree;
         st->tech_sel = (int)tj_num(tj_get(S, "tech_sel"), -1);
+        st->tech_more = (unsigned)tj_num(tj_get(S, "tech_more"), 0);
         /* the view opens with Turn on (unitview.js `cam.spin`) */
         st->tech_act = TAGPU_TV_TURN;
     }

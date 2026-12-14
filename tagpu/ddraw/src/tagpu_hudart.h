@@ -37,6 +37,7 @@ typedef struct {
     int            nface;
     HUDFACE        face[HUD_MAXFACE];
     int            style_face[24];  /* by style index (HUDGLOBALS.style)               */
+    int            time_face;   /* a build readout's (tagpu_huddraw.h HUDREADOUT)      */
 } HUDART;
 
 /* Begin the load, once per process; later calls do nothing. Any thread. */

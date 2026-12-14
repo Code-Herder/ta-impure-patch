@@ -349,8 +349,9 @@ laid by the render thread (*The sensors*).
 
 ## The pass (`tagpu_vk_range.c`)
 
-**Recorded between the world and the markers**, in the world's render pass: after the units and
-their build ghosts, before the selection rects, order markers and health bars. Its `prepare` runs
+**Recorded between the world and the markers**, in the world's render pass: after the units,
+the effects and the build ghosts, before the order markers and health bars. The selection rects
+are drawn before the effects, so a ring crosses over a rect where the two meet. Its `prepare` runs
 after the terrain pass's, since it binds the height grid that pass bound for the slot. No depth
 test.
 

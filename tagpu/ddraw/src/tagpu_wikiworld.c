@@ -487,6 +487,8 @@ static void types_build(const WIKI3D* a, const WIKISTAGEVIEW* v, int entry, cons
         s_types[t].mobile = u->mobile;
         s_types[t].slant = u->slant;
         s_types[t].shadow = u->shadow;
+        s_types[t].digsil = u->digsil;
+        s_types[t].digger = u->digger;
         s_resolved[t >> 5] |= 1u << (t & 31);
     }
     in3d[sizeof in3d - 1] = boxes[sizeof boxes - 1] = 0;
@@ -536,7 +538,7 @@ static unsigned s_gfx;
    in posed_pose's words: hidden (flag bit 0 clear) all zeros and 0, visible and cached 3, visible
    dont-cache 1; shaded by bit 2 once any visible piece carries it. */
 void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const WIKISTAGEPIECE* pose,
-                                  int npose, const float* rot, float* out, unsigned char* shaded,
+                                  int npose, int built, const float* rot, float* out, unsigned char* shaded,
                                   unsigned char* pvis)
 {
     static float acc[TAGPU_PBMAXPIECE][12];   /* render thread only */
@@ -597,7 +599,10 @@ void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, c
         }
         if (fl & 1) memcpy(o, acc[i], 12 * sizeof *o);
         else        memset(o, 0, 12 * sizeof *o);
-        shaded[i] = (unsigned char)(any_shade ? (fl & 4) != 0 : 1);
+        shaded[i] = (unsigned char)(((fl & 3) == 1 && built) ? (u->zbuffer ? TAGPU_PD_SHADE_LIVE
+                                                                            : TAGPU_PD_SHADE_PAINT)
+                                    : !any_shade || (fl & 4)  ? TAGPU_PD_SHADE_ROWS
+                                                              : TAGPU_PD_SHADE_DEFAULT);
         pvis[i] = (unsigned char)(!(fl & 1) ? 0 : (fl & 2) ? 3 : 1);
     }
 }
@@ -636,7 +641,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     TAGPU_PDUNIT q;
     float rot[12];
     int i, k, npose;
-    /* a wreck's run has no unit: no script pose, nothing hidden, never lit (its record says so) */
+    /* a wreck's run has no unit: no script pose, nothing hidden */
     if ((!u && !m->wreck) || r->np <= 0) return 0;
     for (i = 0; i < r->np; i++) {
         memset(&s_pc[i], 0, sizeof s_pc[i]);
@@ -661,7 +666,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     rot[5] = 1.0f;
     rot[8] = -m->sn; rot[10] = m->cs;
     pose = u ? pose_of(v, m, u, r, &npose) : NULL;
-    if (pose) tagpu_wikiworld_pose_compose(u, bg, pose, npose, rot, s_pose, s_shaded, s_pvis);
+    if (pose) tagpu_wikiworld_pose_compose(u, bg, pose, npose, !m->nanoOn, rot, s_pose, s_shaded, s_pvis);
     else for (i = 0; i < bg->nparts; i++) {
         float* o = s_pose + (size_t)i * 12;
         const float* r0 = bg->restOff[0];
@@ -673,13 +678,16 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
             o[k*4+2] = rot[k*4+2];
             o[k*4+3] = rot[k*4+0]*rel[0] + rot[k*4+1]*rel[1] + rot[k*4+2]*rel[2] + r0[k];
         }
-        s_shaded[i] = 1;
+        s_shaded[i] = TAGPU_PD_SHADE_ROWS;
         s_pvis[i] = 3;
         if (u && u->hides > 0 && (u->hidden[i >> 5] >> (i & 31) & 1u)) {
             memset(o, 0, 12 * sizeof *o);
             s_pvis[i] = 0;
         } else if (u && u->uncaches > 0 && (u->uncached[i >> 5] >> (i & 31) & 1u)) {
             s_pvis[i] = 1;
+            /* a ghost is no blit of 0x459200's: no live pieces */
+            if (!m->nanoOn && !m->ghost)
+                s_shaded[i] = (unsigned char)(u->zbuffer ? TAGPU_PD_SHADE_LIVE : TAGPU_PD_SHADE_PAINT);
         }
     }
     memset(&q, 0, sizeof q);
@@ -706,13 +714,17 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     q.castSkip = 1;                           /* there is no cast-shadow map on the stage      */
     /* THE ENGINE'S TWO HARD SHADOWS under its option word, tagpu_native.c's test with Classic's
        `hard`: a structure's slant under Shadow, a mobile unit's silhouette under Shadow and
-       TShadow. The record carries the type's and the nanoframe's refusals already. */
+       TShadow, a ZBuffer Digger's under Shadow alone. The record carries the type's refusal
+       already; a nanoframe casts like a finished unit, its slant holed round its whole model by
+       the unit pass (tagpu_vk_unit.c `build_nano_pipelines`). */
     q.shKind = TAGPU_PDSH_NONE;
     if ((s_gfx & 4u) && m->shadow == WSCENE_SH_SLANT) q.shKind = TAGPU_PDSH_SLANT;
-    else if ((s_gfx & 4u) && (s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) q.shKind = TAGPU_PDSH_SIL;
+    else if ((s_gfx & 4u) && (((s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) ||
+                              m->shadow == WSCENE_SH_DIG)) q.shKind = TAGPU_PDSH_SIL;
     /* the engine's lit rasteriser for a structure under Shading, and for a ghost -- a preview of
-       one -- under the same option (ghost_one); a wreck on the neutral row, tagpu_native.c's husk */
-    q.lit = !m->wreck && (s_gfx & 0x20u) && (m->ghost || !u->mobile);
+       one -- under the same option (ghost_one); and for a wreck, which the engine draws as a
+       structure (tagpu_native.c, the husk gather) */
+    q.lit = (s_gfx & 0x20u) && (m->wreck || m->ghost || !u->mobile);
     tagpu_posedraw_unit(&q);
     return 1;
 }

@@ -160,11 +160,12 @@ A **unit instance** in `scene.json` carries `type`, `pos`, `facing`, `id`, and s
 
 - **`shadow`** — does the engine draw it a shadow at all: `noshadow` clears it for everyone,
   `canhover` / `floater` for a mobile unit only (the structure branch never tests them —
-  `shadows-cloak.md` §3). Defaults to TRUE when the FBI cannot be read or has no `BMcode`
+  `shadows-cloak.md` §3), and not for a mobile `digger`, whose branch tests neither. Defaults to TRUE when the FBI cannot be read or has no `BMcode`
   (every stock unit has one), so a modded structure with a missing field would get a
   silhouette where the engine gives it the slant — the safe default for the common case,
-  wrong for a rare one, and stated rather than hidden. A 3DO **feature** always reads false: a
-  wreck keeps the engine's own `FShadow` frames and the native pass draws it none either.
+  wrong for a rare one, and stated rather than hidden. A 3DO **feature** always reads true, with
+  `slant`: the engine draws a wreck as a structure. The lab does not know the sea there, so a
+  wreck below it casts where the game draws none.
 - **`slant`** (since G14j, 2026-09-07) — a structure: the engine's cached slant projection in
   place of the silhouette. `BMcode` gives mobile-vs-structure and stands in for the engine's
   runtime `0x20000000` structure bit (checked on the fixtures: ARMSOLAR and ARMMEX read 0,
