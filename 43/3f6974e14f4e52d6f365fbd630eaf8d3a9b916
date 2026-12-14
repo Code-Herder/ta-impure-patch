@@ -1,0 +1,19 @@
+landing-review: model=claude-fable-5-2 effort=high range=915159e1e..433f6974e findings=8 acted=8 rejected=0 deferred=0 date=2026-12-14
+
+Read-only review of the memory step (433f6974e: the address space read at
+ENTER, one view of the window a stay) and a second look at 11989fa26. No HIGH,
+no MEDIUM. The kept view's lifetime on every path (pass down under a stay, stay
+ended while the lane is down, refusal, the joining thread), the hand-over
+protocol without the old resets, the packed word, the walk's bounds and the
+screen's buffers were checked and found sound.
+
+LOW 1: the top of the space tells a 4 GB space, not the exe's bit (/3GB).
+LOW 2: the stated reason no reset is needed was not the invariant.
+LOW 3: "while the address space is as ENTER found it" was an ordering, not a fact.
+LOW 4: text of the screen change still said the stay is opened again.
+LOW 5: a view can outlive its stay while the lane stays down; documented.
+LOW 6: thread-split.allow did not describe the allocator's try.
+LOW 7: a tautological check in poipctest's space case.
+LOW 8: the Holds line and the note left out the small buffers and a stream.
+
+Fixes in the commit after 433f6974e.
