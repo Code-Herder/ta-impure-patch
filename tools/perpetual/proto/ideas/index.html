@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perpetual Obliteration rule toggles</title>
+<meta name="claude:search" content="A throwaway prototype for choosing game rules. Four small animated top-down battles (take a site, hold it, supply it, the war) replay themselves while you flip each proposed rule between today's version, the recommended one and an alternative, then copy your picks as text. Dark tactical-map look with blue, teal and red units. Also called the gameplay ideas toggle page or rules sandbox.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* one visual world: a gunmetal command map. Canvas left, decisions right, picks below. */
+  --bg:#14191d; --panel:#1c2329; --panel2:#242e35; --line:#34424c; --text:#e3e9ec; --muted:#93a1aa;
+  --accent:#e2a24f; --you:#6fb3ff; --ally:#45d6b6; --enemy:#ff6a55; --metal:#d3dbff; --energy:#ffe94a; --auto:#8dff9a;
+  --display:"Chakra Petch","Segoe UI",system-ui,sans-serif; --body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--body);font-size:15px;line-height:1.45}
+.wrap{max-width:1320px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:16px}
+header{display:flex;flex-direction:column;gap:8px}
+.eyebrow{font-family:var(--display);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+h1{font-family:var(--display);font-weight:700;font-size:clamp(22px,3.2vw,32px);line-height:1.15;margin:0;text-wrap:balance}
+.lede{color:var(--muted);max-width:68ch;margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12.5px;color:var(--muted);background:var(--panel)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tab{font-family:var(--display);font-weight:600;font-size:15px;background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+.tab b{color:var(--accent);margin-right:6px;font-weight:700}
+.tab[aria-selected="true"]{background:var(--panel2);color:var(--text);border-color:var(--accent)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,.opt input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.main{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(300px,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.main{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.stage{display:flex;flex-direction:column;gap:0;overflow:hidden}
+.sceneline{padding:10px 14px;color:var(--muted);border-bottom:1px solid var(--line);font-size:14px}
+.sceneline strong{color:var(--text);font-family:var(--display);font-weight:600}
+canvas#map{display:block;width:100%;aspect-ratio:16/9;background:#1e2822}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;border-top:1px solid var(--line)}
+.btn{font-family:var(--body);font-size:13.5px;font-weight:500;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 11px;cursor:pointer}
+.btn:hover{border-color:var(--muted)}
+.btn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.spacer{flex:1}
+.clock{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:1px;background:var(--line);border-top:1px solid var(--line)}
+.stat{background:var(--panel);padding:8px 12px;display:flex;flex-direction:column}
+.stat span{font-size:12px;color:var(--muted)}
+.stat b{font-family:var(--display);font-size:20px;font-variant-numeric:tabular-nums;font-weight:600}
+.stat.you b{color:var(--accent)} .stat.auto b{color:var(--auto)}
+.feed{list-style:none;margin:0;padding:8px 12px 10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:3px;min-height:132px}
+.feed li{display:flex;gap:8px;font-size:13.5px;align-items:baseline}
+.feed .who{flex:none;width:96px;white-space:nowrap;font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+.feed .you .who{color:var(--accent)} .feed .auto .who{color:var(--auto)} .feed .enemy .who{color:var(--enemy)}
+.feed li:nth-child(n+3){opacity:.7} .feed li:nth-child(n+5){opacity:.45}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:8px 12px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.side{display:flex;flex-direction:column;gap:10px}
+.presets{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted)}
+fieldset{border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:0;padding:10px 12px 12px;min-width:0}
+legend{font-family:var(--display);font-weight:600;font-size:15px;padding:0 6px}
+.opts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.opt{position:relative;cursor:pointer}
+.opt input{position:absolute;opacity:0;pointer-events:none}
+.opt span{display:flex;flex-direction:column;gap:1px;border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:6px 10px;font-weight:500;font-size:14px}
+.opt small{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.opt small.rec{color:var(--accent)} .opt small.own{color:var(--you)}
+.opt input:checked+span{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:#2b3229}
+.rule{margin:0 0 6px;font-size:14px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0;font-size:13px}
+.facts dt{color:var(--muted);white-space:nowrap}
+.facts dd{margin:0}
+.pips{display:inline-flex;gap:3px;margin-right:6px;vertical-align:1px}
+.pips i{width:8px;height:8px;border-radius:50%;border:1px solid var(--muted)}
+.pips i.on{background:var(--accent);border-color:var(--accent)}
+.note{width:100%;margin-top:8px;background:var(--bg);border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:13px;padding:5px 8px}
+.lower{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.lower section{padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+h2{font-family:var(--display);font-size:16px;font-weight:600;margin:0}
+#picks{width:100%;min-height:230px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
+ul.plain{margin:0;padding-left:18px;font-size:13.5px;display:flex;flex-direction:column;gap:3px}
+ul.plain b{font-weight:600}
+.fine{font-size:12.5px;color:var(--muted);margin:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Throwaway prototype · toy numbers, real rules still to be chosen</div>
+    <h1>Which rules should Perpetual Obliteration grow?</h1>
+    <p class="lede">Four moments of the game, each replaying by itself. Flip a rule and the same battle plays out differently. Watch two counters: the orders you had to give, and what ran by itself.</p>
+    <div class="chips" aria-label="What every option had to respect">
+      <span class="chip">Players against the machine</span><span class="chip">About 10 players online</span><span class="chip">Set up once, then it runs</span><span class="chip">The mobile HQ stays at the centre</span><span class="chip">Plays like Total Annihilation</span>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist" id="tabs"></div>
+
+  <div class="main">
+    <div class="card stage">
+      <div class="sceneline" id="sceneline"></div>
+      <canvas id="map" width="960" height="540" role="img" aria-label="Animated top-down battle for the selected rules"></canvas>
+      <div class="bar">
+        <button class="btn" id="play" aria-pressed="false">Pause</button>
+        <button class="btn" id="again">Restart</button>
+        <span class="clock">Speed</span>
+        <button class="btn spd" data-s="1">1×</button><button class="btn spd" data-s="2">2×</button><button class="btn spd" data-s="4">4×</button>
+        <span class="spacer"></span><span class="clock" id="clock">0:00</span>
+      </div>
+      <div class="stats" id="stats"></div>
+      <ul class="feed" id="feed" aria-live="off"></ul>
+      <div class="legend">
+        <span><i style="background:var(--you)"></i>You</span><span><i style="background:var(--ally)"></i>AI ally</span><span><i style="background:var(--enemy)"></i>Enemy</span>
+        <span><i style="background:var(--metal)"></i>Metal</span><span><i style="background:var(--energy)"></i>Energy</span><span><i style="background:var(--auto)"></i>Build beam, and things done by themselves</span>
+        <span><i style="background:var(--accent)"></i>An order you gave</span>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="presets"><span>Set every rule to</span>
+        <button class="btn" id="pToday">Today's prototype</button><button class="btn" id="pRec">Recommended</button><button class="btn" id="pOwn">Your notes</button>
+      </div>
+      <div id="decisions" class="side"></div>
+    </div>
+  </div>
+
+  <div class="lower">
+    <section class="card">
+      <h2>Your picks</h2>
+      <textarea id="picks" readonly aria-label="Your picks as text"></textarea>
+      <div class="bar" style="border:0;padding:0"><button class="btn" id="copy">Copy my picks</button><span class="fine" id="copied"></span></div>
+      <p class="fine">Paste this back to Claude. Notes you typed under a rule are included.</p>
+    </section>
+    <section class="card">
+      <h2>What keeps it Total Annihilation</h2>
+      <ul class="plain">
+        <li><b>Flows, not prices.</b> Costs drain per second; a shortage slows work.</li>
+        <li><b>One beam, every job.</b> Builders build, assist, repair, reclaim, capture.</li>
+        <li><b>Units walk out of factories.</b> Queues, repeat, a rally point.</li>
+        <li><b>Automation is orders on units.</b> Patrol and Guard do the chores.</li>
+        <li><b>Short sight, long guns.</b> Scout, radar, then out-range the towers.</li>
+        <li><b>Battlefields are ore.</b> Wrecks stay and are worth reclaiming.</li>
+        <li><b>The Commander matters.</b> The decisive jobs are his.</li>
+      </ul>
+    </section>
+    <section class="card">
+      <h2>What would break it</h2>
+      <ul class="plain">
+        <li>Prices paid at once, or anything bought from a menu.</li>
+        <li>Units that appear ready-made, with no frame and no beam.</li>
+        <li>Timers the player waits on, or anything that cannot be shot.</li>
+        <li>Supply with nothing on the map to attack.</li>
+        <li>A hard command leash: today's 430 circle rules out scouts, raids and Patrol loops.</li>
+      </ul>
+      <p class="fine">From the designer who reviewed how the 1997 game plays. The last line is about the prototype as it stands.</p>
+    </section>
+  </div>
+</div>
+
+<script src="sim.js"></script>
+<script>
+'use strict';
+// ---------------------------------------------------------------- the choices on offer
+const SCENES = [
+ { id:'assault', name:'Take a site', line:'Your mobile HQ drives up to an enemy-held resource site and has to take it.', decisions:[
+  { id:'base', q:'What does the enemy base run on?', opts:[
+   { id:'free', label:'Free income', tag:'today', rule:'The base gets metal and energy from nowhere. Its towers heal. There is nothing to cut.', att:1, you:'Only shoot.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'store', label:'Extractors and solar', tag:'rec', rule:'Rim extractors and solar feed a store you can see. Towers pay energy per shot, and a bay refills the garrison from the metal.', att:1, you:'Once per siege, pick which rim buildings to kill and which to keep as your prize.', auto:'The enemy economy, in plain view.', ta:'Flows with storage, energy stall, a factory on repeat.' } ] },
+  { id:'garrison', q:'What does the garrison do?', opts:[
+   { id:'once', label:'Comes out once', tag:'today', rule:'Hitting the base calls its guard pack, one time.', att:1, you:'One fight.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'sorties', label:'Sorties at your HQ', tag:'rec', rule:'Half the garrison gathers in view at the base edge, then runs at your deployed HQ. It repeats while the garrison lasts.', att:1, you:'Give two tanks the Guard order on the HQ, once.', auto:'Your defence.', ta:'Guard. Each sortie killed drains the base store.' },
+   { id:'ai', label:'ImpAI-run base', tag:'own', rule:'The base is played by ImpAI with no cheats: its builders lay out and extend the perimeter, repair and rebuild, and its factory builds units, all from its store. Extra code gives it one goal, defending its core, and a line it never pursues past. Harder areas get long guns and missile batteries; easy areas are capped in technology.', att:2, you:'Come prepared for the area\'s level. Stage outside the line; starve or outbuild the base.', auto:'Nothing on your side. The enemy runs itself.', ta:'A normal TA opponent, with a leash and a technology cap.' },
+   { id:'gun', label:'Long gun', tag:'alt', rule:'A battery shells your deployed HQ for as long as the base radar can see it.', att:2, you:'Choose the deploy spot and raid the radar.', auto:'Nothing.', ta:'Long-range guns, radar targeting.' } ] },
+  { id:'feed', q:'How is your siege kept going?', opts:[
+   { id:'hand', label:'By hand', tag:'today', rule:'You queue every unit, order every attack and pull back every damaged unit yourself.', att:3, you:'Something every few seconds.', auto:'Refuel and repair inside the HQ area.', ta:'Nothing.' },
+   { id:'handground', label:'By hand, on enemy ground', tag:'own', rule:'You run the siege yourself, and inside an enemy-held special region your supply gives no energy. It lasts until the region\'s HQ falls. Ordinary ground, such as around another mobile HQ, is unaffected.', att:3, you:'Queue, attack, and pull dry units back out to refuel.', auto:'Refuel outside the region; repair everywhere in your area.', ta:'Energy stall.' },
+   { id:'loop', label:'The siege loop', tag:'rec', rule:'Bays on repeat with a rally point at the front. Hurt or dry units walk back and return full. Builders on Patrol repair and reclaim wrecks.', att:1, you:'Set it once. Later, fix the bottleneck: move the HQ or the rally point.', auto:'Reinforcement, rotation, repair, salvage.', ta:'Repeat queue, rally point, Patrol, reclaim.' },
+   { id:'ground', label:'Loop plus enemy ground', tag:'alt', rule:'The same loop, but your supply gives no energy inside the base area until its HQ falls.', att:2, you:'Also time the push, or starve the base first.', auto:'The same loop.', ta:'Energy stall.' } ] } ] },
+ { id:'hold', name:'Hold it', line:'The site is yours: a Field HQ, four extractors, three solar. A neighbouring enemy base is still there, and so is a neighbouring site of your own.', decisions:[
+  { id:'presence', q:'Scenario: are you there?', scenario:true, opts:[
+   { id:'away', label:'You drove on', tag:'scn', rule:'With about 10 players, most sites have nobody near them most of the time.' },
+   { id:'here', label:'You stayed', tag:'scn', rule:'Your HQ and four tanks stay beside the site.' } ] },
+  { id:'defend', q:'What shoots at raiders when no player is there?', opts:[
+   { id:'fhq', label:'Field HQ only', tag:'today', rule:'Only the Field HQ\'s own light turrets defend.', att:3, you:'Drive back for every raid.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'towers', label:'Towers on field power', tag:'rec', rule:'Towers pay the field\'s store per shot. When energy runs short they fire only as fast as the solar feeds them.', att:1, you:'Lay out solar, a battery and towers once.', auto:'Firing and power sharing.', ta:'Energy per shot, energy stall.' },
+   { id:'ai', label:'Your layout, site AI garrison', tag:'own', rule:'You decide and lay out every static building. An ImpAI local to the site runs it from there: towers on field power, and a small garrison from the site bay that it sends at whatever comes in and never lets chase past the site edge.', att:1, you:'Lay the site out once.', auto:'Garrison, firing, power.', ta:'A base you build by hand; the skirmish AI on your side.' } ] },
+  { id:'mend', q:'Who mends what a raid broke?', opts:[
+   { id:'nobody', label:'Nobody', tag:'today', rule:'A dead structure stays dead until a player rebuilds it.', att:3, you:'Rebuild by hand.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'patrol', label:'Builders on Patrol', tag:'alt', rule:'Two builders on a drawn loop repair, reclaim wrecks and rebuild each lost structure where it stood, paid by the store.', att:2, you:'Draw the loop once. Bring new builders after a bad raid.', auto:'Mending.', ta:'Builders on Patrol, wrecks, reclaim.' },
+   { id:'bay', label:'Builders plus site bay', tag:'rec', rule:'As above, and the Field HQ has a bay on repeat that replaces lost builders, spending only above half the store.', att:1, you:'Set loop, queue and floor once.', auto:'Mending, and replacing the menders.', ta:'Factory repeat queue, rally point.' },
+   { id:'ai', label:'Site AI rebuilds your layout', tag:'own', rule:'The site\'s AI keeps two builders from the bay. Whatever is destroyed, it rebuilds where you laid it out, paid by the site store. You draw no loop and set no queue.', att:1, you:'Nothing after the layout.', auto:'Mending, rebuilding, replacing the builders.', ta:'Builders, wrecks, reclaim.' } ] },
+  { id:'enemy', q:'What does the enemy do to a held site?', opts:[
+   { id:'nothing', label:'Nothing', tag:'today', rule:'The enemy never attacks a held site.', att:1, you:'Nothing.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'raids', label:'Paid raids, dark site', tag:'rec', rule:'The enemy saves metal from its own extractors, then raids your rim. A beaten site shuts, mends itself and relights. It is never lost.', att:1, you:'Raids cost income, never the site. Killing enemy extractors slows them.', auto:'Enemy economy, raids, recovery.', ta:'Income flows, attrition.' },
+   { id:'siege', label:'Sieges retake', tag:'alt', rule:'As above, and later the enemy sends its own mobile HQ. If it sits beside a shut site long enough, the site is the enemy\'s.', att:3, you:'Bring a relief force before the clock runs out.', auto:'The siege.', ta:'A factory at the front.' },
+   { id:'master', label:'Gangs under a master AI', tag:'own', rule:'Roving gangs raid. A master AI directs them: a gang joins the base\'s raid so both strike at once from two sides, then its own mobile HQ arrives and they go all in. A shut site with that HQ beside it falls, and the HQ raises an enemy Field HQ on it, as a player would.', att:2, you:'A lone site can be lost. Decide who retakes it.', auto:'Enemy economy, coordination, takeover.', ta:'An opponent that expands.' } ] },
+  { id:'neigh', q:'What does a neighbouring site do when this one falls?', opts:[
+   { id:'alone', label:'Nothing', tag:'today', rule:'Each site stands alone.', att:3, you:'Retake it yourself, if you are near.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'relief', label:'Its AI retakes it', tag:'own', rule:'Sites close enough coordinate. The neighbour\'s AI musters its garrison at home, waits for the gangs to move on, marches together, clears the ground and sends a builder to raise the Field HQ again. Your layout comes back with it. Shows only with the master AI: nothing else takes a site.', att:1, you:'Nothing.', auto:'Muster, retake, rebuild.', ta:'An allied AI.' } ] } ] },
+ { id:'supply', name:'Supply it', line:'Two held sites make metal. The city banks it. Your HQ at the front needs it.', decisions:[
+  { id:'carry', q:'What carries metal between site, city and HQ?', opts:[
+   { id:'touch', label:'Touching areas only', tag:'today', rule:'Stores level only where supply areas touch. A full site store spills everything it makes.', att:3, you:'Park an HQ at every site.', auto:'Nothing.', ta:'Allies\' shared resources.' },
+   { id:'line', label:'Post line', tag:'rec', rule:'Builders raise relay posts. Each link carries a capped flow, more at Mk 2. Amber means full, red means cut.', att:1, you:'Build once. Upgrade when amber.', auto:'All transport.', ta:'Continuous flows; any builder assists.' },
+   { id:'trucks', label:'Truck loops', tag:'alt', rule:'A site bay builds trucks on repeat. Each loops site to city and waits until full.', att:2, you:'Draw the path once. Clear it after an ambush.', auto:'Hauling, replacing losses.', ta:'Repeat queue, queued orders.' } ] },
+  { id:'front', q:'What reaches the front?', opts:[
+   { id:'own', label:'HQ\'s own income', tag:'today', rule:'A deployed HQ builds from its own small income.', att:2, you:'Queue by hand, drive home to refill.', auto:'Nothing.', ta:'Factory queue.' },
+   { id:'feed', label:'Line feeds the HQ', tag:'rec', rule:'A deployed HQ plugged into the network draws its flow. Builders guarding the HQ assist its bays.', att:1, you:'Set the queue once. Re-plug when the front moves.', auto:'Production and its supply.', ta:'Repeat queue, rally point, Guard.' } ] },
+  { id:'steer', q:'How do you steer and grow the flow?', opts:[
+   { id:'none', label:'No controls', tag:'today', rule:'Everything splits equally. Nothing can be set.', att:1, you:'Nothing to design.', auto:'Levelling.', ta:'One shared stock.' },
+   { id:'tiers', label:'Tiers and priorities', tag:'rec', rule:'Each consumer has a priority, served in order. The overview marks the bottleneck link amber, and you upgrade it.', att:1, you:'One badge per HQ, changed before a push.', auto:'All splitting.', ta:'Income and drain per second.' } ] },
+  { id:'enemy', q:'What does the enemy do to the network?', opts:[
+   { id:'chance', label:'Chance meetings', tag:'today', rule:'A pack roams near its camp and shoots what it happens to see.', att:1, you:'Nothing, until a surprise.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'raids', label:'Raids, patrol crews', tag:'rec', rule:'The nearest enemy base raids the busiest link. Builders on Patrol along the line repair, rebuild and reclaim.', att:2, you:'One alert per cut. Add a tower where raids recur.', auto:'Mending.', ta:'Patrol, static defence, radar, wrecks.' },
+   { id:'siphon', label:'Capture and siphon', tag:'alt', rule:'Raiders capture a post. While they hold it, your line feeds the enemy base, which buys towers with it.', att:3, you:'Retake it fast.', auto:'Nothing.', ta:'Capture.' },
+   { id:'guard', label:'Raids; towers on the line', tag:'own', rule:'You build and link every post yourself. Roving bands target the line, so you place towers along it that draw on the line\'s energy: cut a link and its towers go dark. A builder stationed at each, on an area repair order, fixes the towers and posts inside its circle.', att:2, you:'Place towers and station builders once per stretch.', auto:'Firing, mending inside each circle.', ta:'Static defence, area repair.' } ] } ] },
+ { id:'war', name:'The war', line:'The whole map: your HQ takes three enemy fields in turn while two held fields sit behind it.', decisions:[
+  { id:'hq', q:'What is the deployed HQ, and how is it yours?', opts:[
+   { id:'fixed', label:'Fixed HQ', tag:'today', rule:'Every HQ is alike. You place every structure around it at every stop.', att:3, you:'Queue and place everything, every time.', auto:'Nothing.', ta:'Factory queue.' },
+   { id:'camp', label:'Camp plan', tag:'rec', rule:'You draw one layout of structures. At each deploy the HQ builds it from the flow and rebuilds losses. Packing reclaims it.', att:1, you:'Draw it once. Return when the stock stalls.', auto:'Building, rebuilding, pack-up.', ta:'Queued frames, build beam, reclaim.' },
+   { id:'modules', label:'Bolt-on modules', tag:'alt', rule:'The Commander builds modules onto the hull: here a third bay and a long gun. They travel with the HQ.', att:1, you:'One choice a session.', auto:'Nothing new.', ta:'The Commander\'s build.' },
+   { id:'campai', label:'Camp plan; ImpAI runs the units', tag:'own', rule:'You draw the camp once on a camp-plan screen. At each deploy the HQ builds it and rebuilds losses. ImpAI runs the HQ\'s mobile units: it forms them up, attacks, and pulls back to refill instead of feeding a lost fight. You still drive, deploy and pack the HQ.', att:1, you:'Draw the plan once. Drive and deploy the HQ.', auto:'Building, rebuilding, every unit order.', ta:'Queued frames and build beam; a skirmish AI on your side.' } ] },
+  { id:'allies', q:'Who does the work ten players cannot?', opts:[
+   { id:'static', label:'Static ally', tag:'today', rule:'The AI ally stands still and shares supply where areas touch.', att:1, you:'One toggle.', auto:'Stores levelling.', ta:'Allied sharing.' },
+   { id:'regiments', label:'Regiments on standing orders', tag:'rec', rule:'Each held field raises its own AI regiment from its store and refills losses. Any player sets its one Patrol loop.', att:1, you:'Redraw a loop when the front moves.', auto:'Patrol, fighting, reinforcement.', ta:'Patrol, Guard, a factory\'s rally.' } ] },
+  { id:'goal', q:'What gives the war a direction and an end?', opts:[
+   { id:'none', label:'No end', tag:'today', rule:'Fields are taken. Nothing follows from it.', att:1, you:'Whatever you like.', auto:'Nothing.', ta:'Nothing.' },
+   { id:'gun', label:'The Gun', tag:'rec', rule:'Far east the enemy builds a long gun, fed by the fields it still holds. Finished, it shells the city. Destroying it wins. The world stops while nobody is online.', att:2, you:'Pick the next field to cut.', auto:'The enemy build.', ta:'Flow economy, a frame you can shoot.' },
+   { id:'road', label:'The road east', tag:'alt', rule:'Fields form a chain. Each one taken draws a reprisal pack half again as large as the last. Capturing the last core ends the war.', att:2, you:'Attack or brace at each field.', auto:'Enemy waves.', ta:'Attack waves, capture.' },
+   { id:'setback', label:'Road east; set back, never beaten', tag:'own', rule:'Fields form a chain, and each one further east is a harder base: more towers, a larger garrison, a long gun at level 3. The enemy does not grow with time. Its next base answers a capture by sending a force at the field behind you. A field that falls goes back to the enemy and a lost HQ rolls out of the home city again: you can be pushed back as far as the city, never beaten. Capturing the last core ends the war.', att:2, you:'Push on, or turn back for a lost field.', auto:'Enemy counter-attacks.', ta:'Attack waves, capture.' } ] } ] },
+];
+const TAGS = { today:'Today', rec:'Recommended', alt:'Alternative', scn:'Scenario', own:'From your note' };
+
+// ---------------------------------------------------------------- state
+const $ = (s) => document.querySelector(s);
+const KEY = 'po-rule-toggles-v1';
+let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+const picks = {}, notes = saved.notes || {};
+for (const sc of SCENES) { picks[sc.id] = {}; for (const d of sc.decisions) { const s = saved.picks && saved.picks[sc.id] && saved.picks[sc.id][d.id]; picks[sc.id][d.id] = d.opts.some(o => o.id === s) ? s : (d.opts.find(o => o.tag === 'rec') || d.opts[0]).id; } }
+function persist() { try { localStorage.setItem(KEY, JSON.stringify({ picks, notes })); } catch (e) {} }
+let sceneId = SCENES.some(s => '#' + s.id === location.hash) ? location.hash.slice(1) : 'assault';
+let w = null, terrain = null, speed = 2, paused = matchMedia('(prefers-reduced-motion: reduce)').matches, seed = 7, acc = 0, last = 0, doneReal = 0, feedN = -1, spillSeen = {};
+const scene = () => SCENES.find(s => s.id === sceneId);
+
+function restart(warm) {
+  w = Sim.make(sceneId, picks[sceneId], seed); terrain = makeTerrain(w); acc = 0; doneReal = 0; feedN = -1; spillSeen = {};
+  for (let i = 0; i < (warm || 0) * 30; i++) Sim.step(w, 1 / 30);
+}
+
+// ---------------------------------------------------------------- panel
+function renderTabs() {
+  $('#tabs').innerHTML = SCENES.map((s, i) => `<button class="tab" role="tab" aria-selected="${s.id === sceneId}" data-id="${s.id}"><b>${i + 1}</b>${s.name}</button>`).join('');
+  $('#sceneline').innerHTML = `<strong>${scene().name}.</strong> ${scene().line}`;
+}
+function pips(n) { return `<span class="pips" aria-hidden="true">${[1, 2, 3].map(i => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>${['', 'Low', 'Medium', 'High'][n]}. `; }
+function renderDecisions() {
+  const sc = scene();
+  $('#decisions').innerHTML = sc.decisions.map(d => {
+    const cur = d.opts.find(o => o.id === picks[sc.id][d.id]), nk = sc.id + '.' + d.id;
+    return `<fieldset><legend>${d.q}</legend><div class="opts">${d.opts.map(o => `<label class="opt"><input type="radio" name="${sc.id}-${d.id}" id="${sc.id}-${d.id}-${o.id}" value="${o.id}" ${o === cur ? 'checked' : ''}><span><small class="${o.tag}">${TAGS[o.tag]}</small>${o.label}</span></label>`).join('')}</div>
+      <p class="rule">${cur.rule}</p>${d.scenario ? '' : `<dl class="facts"><dt>You</dt><dd>${pips(cur.att)}${cur.you}</dd><dt>Runs by itself</dt><dd>${cur.auto}</dd><dt>From TA</dt><dd>${cur.ta}</dd></dl>
+      <input class="note" id="note-${sc.id}-${d.id}" data-k="${nk}" placeholder="Your note on this rule (optional)" value="${(notes[nk] || '').replace(/"/g, '&quot;')}">`}</fieldset>`;
+  }).join('');
+}
+function picksText() {
+  const out = ['Perpetual Obliteration: my picks'];
+  for (const sc of SCENES) { out.push('', sc.name); for (const d of sc.decisions) { if (d.scenario) continue; const o = d.opts.find(o => o.id === picks[sc.id][d.id]); const n = notes[sc.id + '.' + d.id]; out.push(`- ${d.q} -> ${o.label} (${TAGS[o.tag].toLowerCase()})` + (n ? `\n  note: ${n}` : '')); } }
+  return out.join('\n');
+}
+function renderPicks() { $('#picks').value = picksText(); }
+function setScene(id) { sceneId = id; seed = 7; renderTabs(); renderDecisions(); restart(0); if (location.hash !== '#' + id) { try { history.replaceState(null, '', '#' + id); } catch (e) { location.hash = id; } } }
+
+$('#tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) setScene(b.dataset.id); });
+$('#decisions').addEventListener('change', (e) => { if (e.target.type !== 'radio') return; const [sid, did] = e.target.name.split('-'); picks[sid][did] = e.target.value; persist(); renderDecisions(); renderPicks(); restart(0); const again = document.getElementById(e.target.id); if (again) again.focus(); });
+$('#decisions').addEventListener('input', (e) => { if (!e.target.classList.contains('note')) return; notes[e.target.dataset.k] = e.target.value; persist(); renderPicks(); });
+function preset(tag) { for (const sc of SCENES) for (const d of sc.decisions) { if (d.scenario) continue; picks[sc.id][d.id] = (d.opts.find(o => o.tag === tag) || d.opts[0]).id; } persist(); renderDecisions(); renderPicks(); restart(0); }
+$('#pToday').addEventListener('click', () => preset('today')); $('#pRec').addEventListener('click', () => preset('rec'));
+// every rule that has an option made from the owner's notes takes it; the rest keep their pick
+function presetOwn() { for (const sc of SCENES) for (const d of sc.decisions) { const o = d.opts.find(o => o.tag === 'own'); if (o) picks[sc.id][d.id] = o.id; } persist(); renderDecisions(); renderPicks(); restart(0); }
+$('#pOwn').addEventListener('click', presetOwn);
+$('#play').addEventListener('click', () => { paused = !paused; syncBar(); });
+$('#again').addEventListener('click', () => { seed++; restart(0); });
+document.querySelectorAll('.spd').forEach(b => b.addEventListener('click', () => { speed = +b.dataset.s; syncBar(); }));
+function syncBar() { $('#play').textContent = paused ? 'Play' : 'Pause'; $('#play').setAttribute('aria-pressed', paused); document.querySelectorAll('.spd').forEach(b => b.setAttribute('aria-pressed', +b.dataset.s === speed)); }
+$('#copy').addEventListener('click', async () => { const t = picksText(); let ok = false; try { await navigator.clipboard.writeText(t); ok = true; } catch (e) { const ta = $('#picks'); ta.focus(); ta.select(); try { ok = document.execCommand('copy'); } catch (e2) {} } $('#copied').textContent = ok ? 'Copied.' : 'Copy was refused here: the text is selected, press Ctrl+C.'; });
+addEventListener('hashchange', () => { const id = location.hash.slice(1); if (SCENES.some(s => s.id === id) && id !== sceneId) setScene(id); });
+
+// ---------------------------------------------------------------- drawing
+const cv = $('#map'), c = cv.getContext('2d');
+const COL = { 0: '#6fb3ff', 1: '#ff6a55', 2: '#45d6b6' }, DARK = { 0: '#14304d', 1: '#4a1a14', 2: '#0f3d35' };
+const METAL = '#d3dbff', ENERGY = '#ffe94a', LATHE = '#8dff9a', ACCENT = '#e2a24f', INK = '#0f1417';
+function fit() { const r = cv.getBoundingClientRect(), d = Math.min(2, window.devicePixelRatio || 1); const W = Math.max(320, Math.round(r.width * d)), H = Math.round(W * 9 / 16); if (cv.width !== W) { cv.width = W; cv.height = H; } }
+function makeTerrain(w) {
+  const t = document.createElement('canvas'); t.width = 960; t.height = 540; const g = t.getContext('2d'); let s = 12345; const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const grd = g.createLinearGradient(0, 0, 960, 540); grd.addColorStop(0, '#2a372f'); grd.addColorStop(1, '#30342a'); g.fillStyle = grd; g.fillRect(0, 0, 960, 540);
+  for (let i = 0; i < 70; i++) { g.fillStyle = r() < 0.5 ? 'rgba(255,255,230,0.022)' : 'rgba(0,0,0,0.05)'; g.beginPath(); g.ellipse(r() * 960, r() * 540, 30 + r() * 90, 18 + r() * 50, r() * 3, 0, 7); g.fill(); }
+  g.strokeStyle = 'rgba(255,255,255,0.035)'; g.lineWidth = 1; for (let x = 60; x < 960; x += 60) { g.beginPath(); g.moveTo(x + .5, 0); g.lineTo(x + .5, 540); g.stroke(); } for (let y = 60; y < 540; y += 60) { g.beginPath(); g.moveTo(0, y + .5); g.lineTo(960, y + .5); g.stroke(); }
+  for (const e of w.ents) if (e.kind === 'mex') { for (let i = 0; i < 16; i++) { g.fillStyle = 'rgba(211,219,255,' + (0.05 + r() * 0.09) + ')'; g.beginPath(); g.arc(e.x + (r() - .5) * 34, e.y + (r() - .5) * 34, 2 + r() * 4, 0, 7); g.fill(); } }
+  return t;
+}
+function poly(pts) { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); }
+function ngon(n, r, rot) { const p = []; for (let i = 0; i < n; i++) { const a = (rot || 0) + i * 2 * Math.PI / n; p.push([Math.cos(a) * r, Math.sin(a) * r]); } poly(p); }
+function shape(kind, e, col, dark, t) {
+  // drawn around the origin; e may be a ghost (no state)
+  c.lineJoin = 'round';
+  switch (kind) {
+    case 'hq': {
+      c.save(); if (!e.deployed) c.rotate(e.head || 0);
+      if (e.deployed) { c.strokeStyle = col; c.lineWidth = 2; [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy]) => { c.beginPath(); c.moveTo(sx * 14, sy * 10); c.lineTo(sx * 24, sy * 18); c.stroke(); }); }
+      c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 2.2; c.beginPath(); c.roundRect(-19, -13, 38, 26, 5); c.fill(); c.stroke();
+      c.fillStyle = col; c.globalAlpha = .55; c.fillRect(6, -9, 9, 7); c.fillRect(6, 2, 9, 7); c.globalAlpha = 1;
+      c.beginPath(); c.arc(-6, 0, 5.5, 0, 7); c.fillStyle = col; c.fill();
+      if (e.pods) { c.fillStyle = ACCENT; [[-18, -15], [0, -17], [18, -15]].forEach(([x, y]) => { c.beginPath(); c.arc(x, y, 4, 0, 7); c.fill(); }); }
+      c.restore();
+      const a = e.gaim; if (a != null || e.pods) { c.strokeStyle = e.pods ? ACCENT : col; c.lineWidth = e.pods ? 3 : 2; c.beginPath(); c.moveTo(-6, 0); c.lineTo(-6 + Math.cos(a || 0) * (e.pods ? 24 : 13), Math.sin(a || 0) * (e.pods ? 24 : 13)); c.stroke(); }
+      break; }
+    case 'tank': c.save(); c.rotate(e.head || 0); c.fillStyle = col; poly([[8, 0], [-6, -5.5], [-3, 0], [-6, 5.5]]); c.fill(); c.restore(); break;
+    case 'raider': c.save(); c.rotate(e.head || 0); c.fillStyle = col; poly([[8, 0], [0, -5], [-7, 0], [0, 5]]); c.fill(); c.restore(); break;
+    case 'arty': { c.save(); c.rotate(e.head || 0); c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 1.6; c.beginPath(); c.rect(-6, -4.5, 12, 9); c.fill(); c.stroke(); c.restore(); const a = e.aim != null ? e.aim : (e.head || 0); c.strokeStyle = col; c.lineWidth = 2.2; c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a) * 13, Math.sin(a) * 13); c.stroke(); break; }
+    case 'con': c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 1.6; c.beginPath(); c.arc(0, 0, 5.5, 0, 7); c.fill(); c.stroke(); c.strokeStyle = LATHE; c.lineWidth = 1.6; c.beginPath(); c.moveTo(-3, 0); c.lineTo(3, 0); c.moveTo(0, -3); c.lineTo(0, 3); c.stroke(); break;
+    case 'truck': c.save(); c.rotate(e.head || 0); c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 1.5; c.beginPath(); c.rect(-8, -4.5, 16, 9); c.fill(); c.stroke(); c.fillStyle = METAL; c.fillRect(-7, -3.5, 10 * Math.min(1, (e.cargo || 0) / 50), 7); c.fillStyle = col; c.fillRect(5, -3.5, 2.5, 7); c.restore(); break;
+    case 'tower': { c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 1.8; ngon(8, 8.5, Math.PI / 8); c.fill(); c.stroke(); const a = e.aim || 0; c.lineWidth = 2.4; c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a) * 12, Math.sin(a) * 12); c.stroke(); break; }
+    case 'mex': { c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 1.6; c.beginPath(); c.arc(0, 0, 9, 0, 7); c.fill(); c.stroke(); c.strokeStyle = METAL; c.lineWidth = 2; for (let i = 0; i < 3; i++) { const a = (e.spin || 0) + i * 2.094; c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a) * 7, Math.sin(a) * 7); c.stroke(); } break; }
+    case 'solar': { c.strokeStyle = col; c.lineWidth = 1.4; c.fillStyle = e.off ? '#55552a' : '#bfae2e'; for (let i = 0; i < 4; i++) { c.save(); c.rotate(i * Math.PI / 2 + Math.PI / 4); c.beginPath(); c.rect(2, -3.5, 8, 7); c.fill(); c.stroke(); c.restore(); } break; }
+    case 'radar': { c.strokeStyle = col; c.lineWidth = 1.8; c.beginPath(); c.arc(0, 0, 3, 0, 7); c.stroke(); const a = t * 2.2; c.beginPath(); c.arc(0, 0, 9, a, a + 1.9); c.stroke(); c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a + .95) * 9, Math.sin(a + .95) * 9); c.stroke(); break; }
+    case 'battery': { c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 2; c.beginPath(); c.rect(-11, -9, 22, 18); c.fill(); c.stroke(); const a = e.gaim != null ? e.gaim : Math.PI; c.lineWidth = 3.5; c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(a) * 24, Math.sin(a) * 24); c.stroke(); break; }
+    case 'ehq': c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 2.6; ngon(6, 20, 0); c.fill(); c.stroke(); c.lineWidth = 1.4; ngon(6, 10, Math.PI / 6); c.stroke(); break;
+    case 'foundry': c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 2; c.beginPath(); c.rect(-15, -11, 30, 22); c.fill(); c.stroke(); c.lineWidth = 1.2; for (let x = -9; x <= 9; x += 6) { c.beginPath(); c.moveTo(x, -11); c.lineTo(x, 11); c.stroke(); } break;
+    case 'fieldhq': { const k = e.shut ? '#8a949a' : col; c.fillStyle = e.shut ? '#2a3035' : dark; c.strokeStyle = k; c.lineWidth = 2.2; c.beginPath(); c.rect(-13, -13, 26, 26); c.fill(); c.stroke(); c.fillStyle = k; poly([[-3, -8], [8, -3], [-3, 2]]); c.fill(); c.fillRect(-4.5, -9, 1.8, 18); break; }
+    case 'city': c.fillStyle = dark; c.strokeStyle = col; c.lineWidth = 2; c.beginPath(); c.roundRect(-24, -24, 48, 48, 6); c.fill(); c.stroke(); c.fillStyle = col; c.globalAlpha = .6; [[-16, -16, 12, 12], [2, -16, 14, 8], [-16, 2, 8, 14], [-2, -2, 18, 18]].forEach(([x, y, a, b]) => c.fillRect(x, y, a, b)); c.globalAlpha = 1; break;
+    case 'pylon': { const k = e.captured ? COL[1] : col; c.fillStyle = e.captured ? DARK[1] : dark; c.strokeStyle = k; c.lineWidth = 1.6; ngon(4, 7, 0); c.fill(); c.stroke(); c.fillStyle = k; c.beginPath(); c.arc(0, 0, 2, 0, 7); c.fill(); break; }
+    case 'gunframe': { c.strokeStyle = col; c.lineWidth = 2; c.setLineDash([5, 4]); c.beginPath(); c.rect(-26, -17, 52, 34); c.stroke(); c.setLineDash([]); c.fillStyle = col; c.globalAlpha = .55; c.fillRect(-26, 17 - 34 * (e.prog || 0), 52, 34 * (e.prog || 0)); c.globalAlpha = 1; c.lineWidth = 5; c.beginPath(); c.moveTo(-10, 0); c.lineTo(-10 - 44 * Math.max(.25, e.prog || 0), 14 * Math.max(.25, e.prog || 0)); c.stroke(); break; }
+  }
+}
+function text(s, x, y, col, size, align) { c.font = `${size || 11}px "IBM Plex Sans",system-ui,sans-serif`; c.textAlign = align || 'center'; c.lineWidth = 3; c.strokeStyle = 'rgba(15,20,23,.85)'; c.strokeText(s, x, y); c.fillStyle = col || '#c9d3d8'; c.fillText(s, x, y); }
+function bars(st, x, y, opt) {
+  const wd = 46; c.fillStyle = 'rgba(15,20,23,.8)'; c.fillRect(x - wd / 2 - 1, y - 1, wd + 2, opt.energy ? 12 : 6);
+  c.fillStyle = METAL; c.fillRect(x - wd / 2, y, wd * Math.min(1, st.metal / Math.min(st.capM, opt.capM || st.capM)), 4);
+  if (opt.energy) { c.fillStyle = ENERGY; c.fillRect(x - wd / 2, y + 6, wd * Math.min(1, st.energy / st.capE), 4); }
+  if (opt.rate) { const n = st.net; if (Math.abs(n) > .3) text((n > 0 ? '+' : '−') + Math.abs(n).toFixed(1), x + wd / 2 + 4, y + 6, n > 0 ? '#bfe6c4' : '#ffb3a8', 10, 'left'); }
+}
+function draw() {
+  fit(); const k = cv.width / 960; c.setTransform(k, 0, 0, k, 0, 0); c.drawImage(terrain, 0, 0);
+  const t = performance.now() / 1000, v = w.v;
+  // supply areas, then enemy ground cut out of them
+  for (const a of w.areas) { const col = COL[a.e.team]; c.fillStyle = col; c.globalAlpha = .085; c.beginPath(); c.arc(a.x, a.y, a.r, 0, 7); c.fill(); c.globalAlpha = .5; c.strokeStyle = col; c.lineWidth = 1; c.setLineDash([6, 6]); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
+  if (v.leash && v.ehq.alive) { c.strokeStyle = COL[1]; c.globalAlpha = .6; c.lineWidth = 1.2; c.setLineDash([10, 7]); c.beginPath(); c.arc(v.leash.x, v.leash.y, v.leash.r, 0, 7); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; text('The base AI does not pursue past this line', v.leash.x - 60, v.leash.y + v.leash.r - 22, '#ffb3a8', 11); }
+  if (w.zone) { c.fillStyle = 'rgba(40,14,10,.55)'; c.beginPath(); c.arc(w.zone.x, w.zone.y, w.zone.r, 0, 7); c.fill(); c.strokeStyle = COL[1]; c.globalAlpha = .7; c.lineWidth = 1.5; c.setLineDash([3, 5]); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; text('Enemy ground: no energy from your supply here', w.zone.x, w.zone.y - w.zone.r - 6, '#ffb3a8', 11); }
+  // standing orders drawn on the map: patrol loops and truck routes
+  const seen = {};
+  for (const e of w.ents) {
+    if (e.path && e.path.length > 1 && (e.loop || e.role === 'con') && e.team !== 1) { const key = e.path.map(q => Math.round(q.x)).sort().join(); if (seen[key]) continue; seen[key] = 1; c.strokeStyle = e.role === 'con' ? LATHE : COL[e.team]; c.globalAlpha = .4; c.lineWidth = 1.2; c.setLineDash([2, 6]); poly(e.path.map(q => [q.x, q.y])); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
+    if (e.area && e.zone) { c.strokeStyle = LATHE; c.globalAlpha = .3; c.lineWidth = 1; c.setLineDash([2, 5]); c.beginPath(); c.arc(e.zone.x, e.zone.y, e.zone.r, 0, 7); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
+    if (e.kind === 'truck') { const key = 'r' + e.route[0].x + e.route[1].x; if (seen[key]) continue; seen[key] = 1; c.strokeStyle = METAL; c.globalAlpha = .28; c.lineWidth = 1.2; c.setLineDash([8, 7]); c.beginPath(); c.moveTo(e.route[0].x, e.route[0].y); c.lineTo(e.route[1].x, e.route[1].y); c.stroke(); c.setLineDash([]); c.globalAlpha = 1; }
+  }
+  // post lines
+  for (const L of w.links) {
+    const built = L.sites.every(q => q.e), col = L.cut ? COL[1] : L.taken ? COL[1] : L.full ? ACCENT : METAL;
+    c.strokeStyle = col; c.globalAlpha = built ? .75 : .3; c.lineWidth = L.tier > 1 ? 5 : 2.4; if (L.cut || !built) c.setLineDash([4, 6]); c.beginPath(); c.moveTo(L.ax, L.ay); c.lineTo(L.bx, L.by); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
+    if (L.flow > .2) { const len = Math.hypot(L.bx - L.ax, L.by - L.ay), n = Math.round(len / 34), cap = L.taken ? L.sites.findIndex(q => q.e && q.e.captured) + 1 : 0; for (let i = 0; i < n; i++) { let f = ((i / n) + (L.phase || 0) * 34 / len) % 1; if (L.taken && f > cap / (L.sites.length + 1)) continue; c.fillStyle = L.taken ? COL[1] : METAL; c.beginPath(); c.arc(L.ax + (L.bx - L.ax) * f, L.ay + (L.by - L.ay) * f, L.tier > 1 ? 3 : 2.2, 0, 7); c.fill(); } }
+    if (L.taken) { const q = L.sites.find(q => q.e && q.e.captured), d = v.den; c.strokeStyle = COL[1]; c.lineWidth = 2; c.setLineDash([3, 5]); c.lineDashOffset = -t * 30; c.beginPath(); c.moveTo(q.x, q.y); c.lineTo(d.x, d.y); c.stroke(); c.setLineDash([]); c.lineDashOffset = 0; }
+    const mx = (L.ax + L.bx) / 2, my = (L.ay + L.by) / 2 - 9;
+    if (built) text((L.cut ? 'CUT' : L.taken ? 'FEEDING THE ENEMY' : (L.tier > 1 ? 'Mk 2 · ' : '') + L.flow.toFixed(1) + ' of ' + L.rate + (L.full ? ' · FULL' : '')), mx, my, col, 10.5);
+  }
+  // the Gun's feed lines
+  if (v.gun && v.gun.alive) for (const f of v.fields) if (f.hq.alive) { c.strokeStyle = COL[1]; c.globalAlpha = .55; c.lineWidth = 1.5; c.setLineDash([2, 7]); c.lineDashOffset = -t * 26; c.beginPath(); c.moveTo(f.x, f.y); c.lineTo(v.gun.x, v.gun.y); c.stroke(); c.setLineDash([]); c.lineDashOffset = 0; c.globalAlpha = 1; }
+  for (const q of w.wrecks) { c.save(); c.translate(q.x, q.y); c.rotate(q.rot); c.fillStyle = '#3a3f3f'; c.strokeStyle = '#6b716f'; c.lineWidth = 1; poly([[-6, -3], [1, -6], [6, -1], [3, 5], [-5, 4]]); c.fill(); c.stroke(); c.restore(); }
+  for (const g of w.ghosts) { c.save(); c.translate(g.x, g.y); c.scale(1.2, 1.2); c.globalAlpha = .35 + .5 * g.prog; shape(g.kind, { deployed: true }, LATHE, 'rgba(141,255,154,.12)', t); c.restore(); }
+  // range ring of the long gun, while it can see
+  if (v.batt && v.batt.alive && v.radar && v.radar.alive) { c.strokeStyle = COL[1]; c.globalAlpha = .25; c.lineWidth = 1; c.beginPath(); c.arc(v.batt.x, v.batt.y, 640, 0, 7); c.stroke(); c.globalAlpha = 1; }
+  const order = (e) => Sim.U[e.kind].speed && e.kind !== 'hq' ? 1 : 0;
+  for (const e of w.ents.slice().sort((a, b) => order(a) - order(b))) {
+    const col = COL[e.team], dark = DARK[e.team];
+    c.save(); c.translate(e.x, e.y); c.scale(1.2, 1.2); if (e.kind === 'tower' && e.dark) c.globalAlpha = .45; if (e.resup) c.globalAlpha = .7;
+    shape(e.kind, e, col, dark, t); c.globalAlpha = 1;
+    if (e.kind === 'tower' && e.dark) { c.strokeStyle = ENERGY; c.lineWidth = 1.8; c.beginPath(); c.moveTo(-4, -13); c.lineTo(1, -17); c.lineTo(-1, -14); c.lineTo(4, -18); c.stroke(); }
+    if (e.dry) text('dry', 0, -10, ENERGY, 9.5);
+    if (e.hp < e.max - .5 && e.max < 1e6) { const r = e.kind === 'hq' || e.kind === 'ehq' || e.kind === 'fieldhq' ? 20 : 8, hw = r; c.fillStyle = 'rgba(15,20,23,.85)'; c.fillRect(-hw, -r - 7, hw * 2, 3); c.fillStyle = e.hp / e.max > .4 ? '#7fd87f' : '#ffb14a'; c.fillRect(-hw, -r - 7, hw * 2 * Math.max(0, e.hp / e.max), 3); }
+    if (e.building && e.bkind) { c.fillStyle = 'rgba(15,20,23,.85)'; c.fillRect(-16, 18, 32, 3); c.fillStyle = e.stall ? ACCENT : LATHE; c.fillRect(-16, 18, 32 * (e.prog || 0), 3); }
+    c.restore();
+    if (e.beam) { c.strokeStyle = LATHE; c.lineWidth = 1.6; c.globalAlpha = .55 + .35 * Math.sin(t * 30 + e.id); c.beginPath(); c.moveTo(e.x, e.y); c.lineTo(e.beam.x + Math.sin(t * 40) * 2, e.beam.y + Math.cos(t * 37) * 2); c.stroke(); c.globalAlpha = 1; c.fillStyle = LATHE; c.beginPath(); c.arc(e.beam.x, e.beam.y, 2.5 + Math.sin(t * 25) * 1, 0, 7); c.fill(); }
+  }
+  for (const sh of w.shots) {
+    const col = sh.team === 1 ? '#ffc0b3' : sh.team === 2 ? '#b8fff0' : '#cfe6ff';
+    if (sh.splash) { const tot = Math.hypot(sh.tx - sh.x0, sh.ty - sh.y0) || 1, f = 1 - Math.hypot(sh.tx - sh.x, sh.ty - sh.y) / tot, lift = Math.sin(f * Math.PI) * tot * .16; c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.arc(sh.x, sh.y, 2, 0, 7); c.fill(); c.fillStyle = col; c.beginPath(); c.arc(sh.x, sh.y - lift, sh.big ? 4 : 2.6, 0, 7); c.fill(); }
+    else { const tx = sh.t.alive ? sh.t.x : sh.tx, ty = sh.t.alive ? sh.t.y : sh.ty, d = Math.hypot(tx - sh.x, ty - sh.y) || 1; c.strokeStyle = col; c.lineWidth = 1.6; c.beginPath(); c.moveTo(sh.x, sh.y); c.lineTo(sh.x - (tx - sh.x) / d * 9, sh.y - (ty - sh.y) / d * 9); c.stroke(); }
+  }
+  for (const f of w.fx) {
+    if (f.k === 'boom') { const r = (f.big ? 30 : 14) * (f.t / .5); c.globalAlpha = 1 - f.t / .5; c.fillStyle = '#ffd9a0'; c.beginPath(); c.arc(f.x, f.y, r * .6, 0, 7); c.fill(); c.strokeStyle = '#ff9a55'; c.lineWidth = 2; c.beginPath(); c.arc(f.x, f.y, r, 0, 7); c.stroke(); c.globalAlpha = 1; }
+    else if (f.k === 'hit') { c.globalAlpha = 1 - f.t / .5; c.fillStyle = '#fff3c9'; c.beginPath(); c.arc(f.x, f.y, 3, 0, 7); c.fill(); c.globalAlpha = 1; }
+    else if (f.k === 'melt') { c.globalAlpha = 1 - f.t / .5; c.strokeStyle = LATHE; c.lineWidth = 2; c.beginPath(); c.arc(f.x, f.y, 16 * (1 - f.t / .5), 0, 7); c.stroke(); c.globalAlpha = 1; }
+    else if (f.k === 'ping') { const col = f.who === 'you' ? ACCENT : f.who === 'enemy' ? COL[1] : LATHE; c.globalAlpha = 1 - f.t / 1.1; c.strokeStyle = col; c.lineWidth = 2.2; c.beginPath(); c.arc(f.x, f.y, 8 + f.t * 34, 0, 7); c.stroke(); c.globalAlpha = 1; }
+  }
+  // labels and stores
+  const anchor = {}; for (const e of w.ents) if (e.store && ['hq', 'ehq', 'fieldhq', 'city'].includes(e.kind) && !anchor[e.store]) anchor[e.store] = e;
+  for (const e of w.ents) if (e.label) { const r = e.kind === 'city' ? 36 : e.kind === 'gunframe' ? 30 : e.kind === 'hq' || e.kind === 'ehq' ? 32 : 24; text(e.kind === 'gunframe' ? e.label + ' ' + Math.round(e.prog * 100) + ' %' : e.shut ? 'Site shut, mending' : e.label, e.x, e.y + r, e.shut ? '#aeb7bc' : '#c9d3d8', 11); }
+  for (const id in anchor) {
+    const e = anchor[id], st = w.stores[id], r = e.kind === 'city' ? 42 : e.kind === 'hq' || e.kind === 'ehq' ? 38 : 30;
+    if (e.kind === 'city') { text('banked ' + Math.round(st.recv), e.x, e.y + r + 8, METAL, 10.5); continue; }
+    if (id === 'den') { if (sceneId === 'hold' && w.picks.enemy !== 'nothing') { bars(st, e.x, e.y + r, { energy: false }); text('raid fund', e.x, e.y + r + 16, '#ffb3a8', 10); } continue; }
+    if (e.team === 1 && !(sceneId === 'assault' && w.picks.base === 'store')) continue;
+    bars(st, e.x, e.y + r, { energy: true, rate: true });
+    const sp = st.spill - (spillSeen[id] || 0); spillSeen[id] = st.spill; if (e.team !== 1 && sp > 0.001 && Math.sin(t * 8) > -0.3) text('WASTE', e.x, e.y - r + 8, COL[1], 11);
+  }
+  if (sceneId === 'supply' && w.picks.steer === 'tiers' && w.t > 4) { [[v.hq, '1'], [v.city, '2']].forEach(([e, n]) => { c.fillStyle = ACCENT; c.beginPath(); c.arc(e.x + 26, e.y - 26, 9, 0, 7); c.fill(); c.font = '700 11px "Chakra Petch",sans-serif'; c.textAlign = 'center'; c.fillStyle = INK; c.fillText(n, e.x + 26, e.y - 22); }); }
+  if (sceneId === 'hold' && v.clock > 0) { c.strokeStyle = COL[1]; c.lineWidth = 4; c.beginPath(); c.arc(v.fhq.x, v.fhq.y, 34, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, v.clock / 20)); c.stroke(); }
+  if (w.done) {
+    c.fillStyle = 'rgba(15,20,23,.72)'; c.fillRect(0, 210, 960, 120); c.textAlign = 'center';
+    c.font = '700 30px "Chakra Petch",sans-serif'; c.fillStyle = w.result.good ? '#bfe6c4' : '#ffb3a8'; c.fillText(w.result.title, 480, 262);
+    c.font = '14px "IBM Plex Sans",sans-serif'; c.fillStyle = '#c9d3d8'; c.fillText(w.scene.stats(w).map(([a, b]) => a + ': ' + b).join('   ·   '), 480, 292);
+    c.fillStyle = '#93a1aa'; c.fillText(paused ? 'Paused' : 'Playing again in a moment', 480, 314);
+  }
+}
+function ui() {
+  const st = w.scene.stats(w);
+  const h = st.map(([a, b], i) => `<div class="stat ${i === 0 ? 'you' : i === 1 ? 'auto' : ''}"><span>${a}</span><b>${b}</b></div>`).join('');
+  if ($('#stats').dataset.h !== h) { $('#stats').innerHTML = h; $('#stats').dataset.h = h; }
+  if (w.feed.length !== feedN) { feedN = w.feed.length; const WHO = { you: 'You ordered', auto: 'By itself', enemy: 'Enemy' }; $('#feed').innerHTML = w.feed.slice(-6).reverse().map(f => `<li class="${f.who}"><span class="who">${WHO[f.who]}</span><span>${f.text}</span></li>`).join(''); }
+  const s = Math.floor(w.t); $('#clock').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+function frame(ts) {
+  const dt = Math.min(0.05, (ts - last) / 1000 || 0); last = ts;
+  if (!paused) {
+    acc += dt * speed; let n = 0; while (acc >= 1 / 30 && n < 16) { Sim.step(w, 1 / 30); acc -= 1 / 30; n++; }
+    if (w.done) { doneReal += dt; if (doneReal > 5) { seed++; restart(0); } }
+  }
+  draw(); ui(); requestAnimationFrame(frame);
+}
+renderTabs(); renderDecisions(); renderPicks(); syncBar(); restart(sceneId === 'assault' ? 34 : 14);
+addEventListener('resize', () => draw());
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
