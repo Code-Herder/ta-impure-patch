@@ -4024,6 +4024,21 @@ and [fullscreen-handoff](fullscreen-handoff.html).
 **Not covered:** live compositor and Windows presentation behaviour. Short
 blank frames remain; cold or invalidated devices still require initialization.
 
+## Windowed resize under Wine — 2026-12-17
+
+**Exit condition:** no window-manager action on a windowed game — maximize, restore, tiling, a
+resize — makes the fork ask for a size the window manager did not give, so none can restart the
+render thread more than once.
+
+**Met under xfwm4 on a private 3840×2160 display:** 4K windowed, maximized, used to flicker black
+for as long as it stayed maximized (5 render-thread restarts a second); every action now settles
+after one. A size the window manager reports, and a maximized client always, is final and the
+game is fitted into it, scaled down when smaller. The rule and the measurements:
+[windowed-mode](windowed-mode.html#resizing-and-maximizing-the-window-managers-size-is-final).
+
+**Not covered:** the scaled-down picture on a live display, and GNOME's maximize and edge
+tiling (measured under xfwm4 only).
+
 
 ## The mod manager (planned 2026-11-01)
 
