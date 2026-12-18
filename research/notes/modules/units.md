@@ -682,9 +682,6 @@ body's argument above.
 - Only ARMCV, ARMSOLAR and one nanoframe were looked at. Other units, wrecks and Classic++ were
   not compared against GDI; by the argument above they change only where a face is seen from
   behind.
-- Whether the engine's face-0 skip (`0x459AA2`) meets the file's selection primitive or a real face
-  is open (engine map, the same section); `tagpu_posebake.c` keeps face 0 in the body range and
-  leaves it out of the slant and wire ranges when the piece has a selection primitive.
 
 ### 2.99 A textured quad is mapped per pixel (`tagpu_posebake.c` `quad_frame`, `tagpu_native.c` FS `taQuadST`)
 

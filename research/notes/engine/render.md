@@ -406,12 +406,12 @@ drops the back ones.
 
 - From face 1 when `node+0x0C` is not −1, else from face 0 (`0x459AA2..0x459AB4`) — the rule
   `0x45A610`, `0x46BAE0` and `0x458FA0` share — the wire's at `0x459084..0x459099`, a compare of
-  `PrimitiveInfo+0x0C` with −1 [DISASSEMBLED]. Which face the loader leaves at index 0 was not
-  read. In the files, 538 of the 3 014 pieces of the 608 stock models carry a selection
-  primitive and in 302 of them it is not primitive 0; `tagpu_posebake.c`'s body range starts at
-  face 0 and its slant and wire ranges skip it, so if the loader keeps the file's order, the
-  engine skips a real face of the body on those pieces and we draw it. [OPEN — a live read of a node's faces
-  settles it.]
+  `PrimitiveInfo+0x0C` with −1 [DISASSEMBLED]. **Face 0 is then the selection primitive
+  itself, the footprint plate, and nothing draws it**: the loader's `0x4CB370` swaps that face's 32
+  bytes with face 0's and sets `+0x0C` to 0 (`0x4CB37B..0x4CB3B7`, [process](process.html))
+  [DISASSEMBLED]. In the files, 538 of the 3 014 pieces of the 608 stock models carry one and in
+  302 of them it is not primitive 0; all 538 face down, 532 are flat colour 0 and 6 are textured
+  [MEASURED 2026-12-18, the model files]. `tagpu_posebake.c`'s body, slant and wire ranges all skip it.
 - Each face's projected vertices are copied **in index order** (`0x459AD5..0x459B02`, 12 bytes a
   vertex from the piece's projected array at `[esp+0x154]`), so the winding the rasteriser sees is
   the file's.

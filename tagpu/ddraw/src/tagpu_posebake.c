@@ -229,15 +229,15 @@ static int pb_walk(const char* const* nd, int nparts, int range,
         if (nface <= 0 || !ptr_ok(faces)) continue;
         if (nface > TAGPU_PBMAXFACE) { if (st) st->badNode++; continue; }
         if (IsBadReadPtr(faces, (SIZE_T)nface * FACE_STRIDE)) { if (st) st->badNode++; continue; }
-        /* the engine skips face 0 when the node carries a selection primitive
-           in every walk -- the body bake 0x459830 (0x459AA2), the slant
-           0x45A610, the wire 0x458FA0 (0x459084..0x459099) -- but the body
-           range keeps it here. Which face the loader leaves at index 0 is not
-           measured (exe-reverse-engineering.md, "The rasterisers paint only
-           faces that run clockwise on screen"); the body's face 0 is drawn
-           only if it has a material, and the wire outlines every face it is
-           given, so the wire takes the engine's skip. */
-        j0 = (range != TAGPU_PB_BODY && *(const int*)(n + N_SELPRIM) != -1) ? 1 : 0;
+        /* FACE 0 IS THE SELECTION PLATE when the node carries a selection
+           primitive, and nothing draws it: the loader swaps that face to index
+           0 and sets +0x0C to 0 (0x4CB37B..0x4CB3B7), and every engine walk
+           starts from face 1 then -- the body bake 0x459830 (0x459AA2), the
+           slant 0x45A610, the wire 0x458FA0 (0x459084..0x459099). All 538 in
+           the stock models face down and 532 are flat colour 0, black: the
+           units' back-face cull hides one, the build ghost, drawn with no
+           cull, would show it as a dark square (MEASURED 2026-12-18). */
+        j0 = *(const int*)(n + N_SELPRIM) != -1 ? 1 : 0;
         for (j = j0; j < nface; j++) {
             const char* fa = faces + j * FACE_STRIDE;
             int fvc = *(const int*)(fa + F_VCOUNT);
