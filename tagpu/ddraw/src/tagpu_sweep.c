@@ -657,12 +657,13 @@ static void unit_box(TAGPU_PK_SWEEPITEM* e, unsigned kind, unsigned char colour,
     const int anchor = t->cz - floor_half(t->pos[1] >> 16);
     int top = anchor - 8 * t->fz, bottom = anchor + 8 * t->fz;
     if (ut && t->def < n && anchor - (int)ut[t->def].top_px < top) top = anchor - (int)ut[t->def].top_px;
+    if (bottom - top + 2 > TAGPU_PK_SWEEP_BOXMAX) top = bottom + 2 - TAGPU_PK_SWEEP_BOXMAX;   /* keep the footprint's edge */
     memset(e, 0, sizeof *e);
     e->kind = (uint8_t)kind; e->colour = colour;
     e->x = t->cx - 8 * t->fx - 1;
     e->z = top - 1;
     e->w = (int16_t)(16 * t->fx + 2);
-    e->d = (int16_t)(bottom - top + 2 < TAGPU_PK_SWEEP_BOXMAX ? bottom - top + 2 : TAGPU_PK_SWEEP_BOXMAX);
+    e->d = (int16_t)(bottom - top + 2);
 }
 
 /* ---- THE WORK IN HAND: what the controlled player's constructors reclaim or resurrect now ----

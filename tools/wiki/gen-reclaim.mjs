@@ -186,7 +186,7 @@ const entry = {
   subtitle: 'With RECLAIM armed, drag a ring to reclaim everything of one kind in it, shared out between your constructors.',
   text: [
     'Select your constructors and press E, or click RECLAIM: reclaim is armed. A {select} on a rock, a tree or a wreck reclaims it, as in TA.',
-    'A popup beside RECLAIM picks what a ring takes: METAL (rocks and wrecks), ENERGY (trees) or ALL. Press E again to step through them, or click a row. The tag at the cursor shows the kind, and the game keeps your choice for next time.',
+    'A popup beside RECLAIM picks what a ring takes: METAL (rocks and wrecks), ENERGY (trees), M + E (both) or STRUCTURES (your own buildings, and nothing else). Press E again to step through them, or click a row. The tag at the cursor shows the kind, and the game keeps your choice for next time.',
     'Press and drag a ring on the map. Everything of the kind inside it is marked as you drag; features of the other kind are not, and a click on one orders nothing. Release, and the marked features are shared out between your selected constructors, each taking the nearest one left to where it will be.',
     'Without Shift a ring replaces your constructors\' orders, as a click does, but keeps their reclaims of anything in the ring. With Shift it adds to them, and reclaim stays armed until you let go of Shift.',
     'A {cancel} during the drag ends the ring and keeps reclaim armed; a ring with nothing of the kind in it orders nothing and keeps it armed too. A {cancel} outside a drag puts reclaim away.',
