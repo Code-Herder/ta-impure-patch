@@ -716,6 +716,7 @@ static FEATC s_c;
 static unsigned s_cAnchTrunc;   /* frames whose anchor table was truncated */
 static int s_logged;
 static int s_lit;                       /* light= this frame: anchors take the ground's light    */
+static uint8_t s_sea;                   /* the packet's sea level this frame, 0 = no water       */
 
 /* Classic++: the ground's lambert at an anchor -- the lab's lambertAt(col,
    row): central differences of the height over 32 world units at the anchor
@@ -725,14 +726,24 @@ static int s_lit;                       /* light= this frame: anchors take the g
 /* The gradient over the anchor's four neighbours. The publisher clamps each
    at the map edge — (col-1 -> col at column 0, col+1
    -> col at the last column, and the same for rows) — so the six bytes in the
-   anchor ARE the six values HAT() produced. */
+   anchor ARE the six values HAT() produced.
+   UNDER WATER THE LIGHT IS LEVEL GROUND'S, as the terrain's is there (the
+   twin, tagpu_terr.c taLitH and taShore: EDIT BOTH OR NEITHER): the heights are
+   max(height, sea), and the relief comes in over TAGPU_LIGHT_SHORE above it.
+   An anchor is a grid point at its own z: its height needs no shift, and the
+   lesser of the twin's two terms there is the square. */
+static float lit_h(uint8_t h) { return h > s_sea ? (float)h : (float)s_sea; }
 static float ground_lambert(const TAGPU_PK_ANCHOR* a)
 {
-    float dx = (float)((int)a->hr - (int)a->hl) / 32.0f;
-    float dz = (float)((int)a->hd - (int)a->hu) / 32.0f;
-    float inv = 1.0f / sqrtf(dx * dx + 1.0f + dz * dz);
-    float n[3];
-    n[0] = -dx * inv; n[1] = inv; n[2] = -dz * inv;
+    float shore = s_sea ? ((float)a->h - (float)s_sea) / (float)TAGPU_LIGHT_SHORE : 1.0f;
+    float k = shore < 0.0f ? 0.0f : shore > 1.0f ? 1.0f : shore * shore;
+    float dx = (lit_h(a->hr) - lit_h(a->hl)) / 32.0f;
+    float dz = (lit_h(a->hd) - lit_h(a->hu)) / 32.0f;
+    float inv = k / sqrtf(dx * dx + 1.0f + dz * dz);
+    float n[3], len;
+    n[0] = -dx * inv; n[1] = inv + (1.0f - k); n[2] = -dz * inv;
+    len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    n[0] /= len; n[1] /= len; n[2] /= len;
     return tagpu_classicpp_ground(n);
 }
 
@@ -1378,6 +1389,7 @@ int tagpu_feat_gather(const TAGPU_FXVIEW* v)
     s_ownable = tagpu_native_wrecks_armed();
     s_mute = s_passive || !s_ownable;
     s_lit = tagpu_classicpp_lit();
+    s_sea = pk->sea_level;
 
     {   /* LIVE, once per frame: see the header */
         const char* taNow = *(const char* const*)TA_MAINPP;

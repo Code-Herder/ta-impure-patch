@@ -2893,6 +2893,7 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     ub.f[42] = t.mapPxW; ub.f[43] = t.mapPxH;    /* uMapPx       vec2 @168 */
     ub.i[44] = 0;                                /* uLod          int @176, `record`'s */
     ub.i[45] = s_restChain;                      /* uRestChain    int @180 */
+    ub.f[46] = t.sea;                            /* uSea        float @184 */
     memcpy(s_umap + (size_t)slot * s_ustride + s_ublkF, ub.f, UBLK_FS);
 
     s_cells = (uint32_t)t.cols * (uint32_t)t.rows;

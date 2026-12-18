@@ -225,6 +225,7 @@ typedef struct TAGPU_TERRHAND {
        1/res), and the two shading scalars. */
     float shadowMat[16], shadowSun[3], shScale[3], penumbra, shade;
     float hDimW, hDimH;       /* uHDim: 0 while there is no usable grid */
+    float sea;                /* uSea: the map's sea level, 0 = no water */
     float sun[3], amb, norm;
     /* uMapPx: the engine's area on the tile grid (tagpu_edge_area), its 32-px
        cell count times 32 -- where the mirrored cells reflect and the edge tone

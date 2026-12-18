@@ -148,6 +148,11 @@
    draws put the wire and the model that hides it at alike (tagpu_native.c
    FS, TAGPU_HEIGHT_DEPTH), so that the two compare on their heights alone */
 #define TAGPU_GLSL_WIRE_NEAR   0.15
+/* The world units above the sea level over which the ground takes up its relief
+   in the light (tagpu_terr.c taShore, tagpu_feat.c ground_lambert): none at the
+   waterline, all of it this far above. A float literal in both languages. */
+#define TAGPU_LIGHT_SHORE 2.0
+
 /* a macro's value as shader text: TAGPU_GLSL_STR(TAGPU_GLSL_PASS_WIRE) is "2" */
 #define TAGPU_GLSL_STR2(x) #x
 #define TAGPU_GLSL_STR(x) TAGPU_GLSL_STR2(x)

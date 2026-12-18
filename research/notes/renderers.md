@@ -79,7 +79,7 @@ on `feat-forest` at zoom 1 and 0.25, and trees on a slope sit in the slope's lig
 on beside sun off). Metal Heck (r +0.659, the art painted from the engine's own azimuth)
 barely changes: the sun adds a little relief to what the art already carries, no fight. Coast
 to Coast (peak az 195, the art's light from the opposite side) shows nothing wrong on the
-*land* at its steepest viewport — what it shows is the seabed, §2.3. No map has yet read wrong
+*land* at its steepest viewport (its water is §2.3's). No map has yet read wrong
 because of the azimuth; the per-map option stays on the shelf.
 
 ### 2.2 Aircraft: prototyped, and what the viewer showed  [MEASURED 2026-09-04]
@@ -114,21 +114,49 @@ defers to the game can be made in the game, live. `drop` is the one thing that k
 silhouette alive under the switch: an air unit under `drop` is left out of the depth pass and
 gets the stencil silhouette from the per-unit loop instead, exactly as the lab's `drawUnits` does.
 
-### 2.3 Water: the seabed stays shaded and shadowed
-The viewer lights and shadows underwater cells by the seabed, and never reads the sea level
-in its lighting or shadow receivers **[SOURCE `tools/tascene-view.html`]**. **Decided: keep
-it** — it is part of the approved look. Boats go into the same viewer prototype as aircraft,
-so the shadow of a hull on the seabed is seen before it is built.
+### 2.3 Water is level; the seabed is not lit
+**Decided by the owner, 2026-12-18**, after seeing it in play: the ocean takes no relief. The
+light falls on the surface the player sees, so where the ground is under the sea the rule gets
+level ground's normal and is exactly 1.0.
 
-**What it looks like in the game, and the owner has not seen it** **[MEASURED 2026-09-05,
-by eye — OPEN]**: Two Continents' sea is flat, so the decision never showed there. On Coast
-to Coast, whose seabed has relief, the lit water carries large dark patches where the seabed
-slopes away from the sun — the shore's own gradient continued under the surface
-([classicpp-light-coast-to-coast.png](assets/shots/classicpp-light-coast-to-coast.png), sun
-on beside sun off, eye 2176,1152). The water tiles are painted flat, so the lambert is the only
-thing shaping them, and it reads as stains rather than as depth. Whether that is the look or
-whether the seabed should take level ground's 1.0 (the lab knows the sea level as
-`scene.map.sealevel`; where the engine keeps it has not been located) is the owner's call.
+Before that the terrain was lit by the seabed under the water. The water tiles are painted flat,
+so the lambert was the only thing shaping them, and any sloped seabed read as dark stains
+([classicpp-light-water.png](assets/shots/classicpp-light-water.png), Two Continents, the seabed
+lit beside the rule below).
+
+**The rule** (`tagpu_terr.c` `taLitH` and `taShore`; `tagpu_feat.c` `ground_lambert` is its C twin
+for the sprites):
+
+- the normal is taken from `max(height, sea)`, so the seabed's relief never reaches the light, on
+  the land beside the water either;
+- the relief is weighted by `taShore`: 0 at the waterline and under it, all of it
+  `TAGPU_LIGHT_SHORE` (2) world units above it, and no more than the square of the same weight
+  interpolated over the cell's four grid points;
+- the sea level is the packet's `sea_level` (`main+0x1427F`), read every frame (`uSea`); 0 is a map
+  with no water, and the rule is then the plain one.
+
+**Where the waterline is on screen** **[MEASURED 2026-12-18]**: a point at height h is painted h/2
+rows above its own z, so the water painted at row y is the surface of z = y + sea/2, and that is
+where `taShore` reads the height. Over the first 45 stock maps with a sea (not over 256 × 260
+cells), in the band around each shore, the contour read there agrees with the water of the tile
+art on 94.7 % of the pixels, the contour read at y on 88.1 %, and the best single shift of each
+map on 95.1 %. A finer fit over 12 maps puts the remaining offset under 4 px in both axes: there is
+no systematic one. One map's art can still miss its own grid (Anteer Strait's cliffs, 6 px), which
+is what the squared term is for: without it the cliff's shade stood in the water as a hard dark
+rim.
+
+**Checked** **[MEASURED 2026-12-18]**: the terrain pass captured with `light=1` and `light=0`, at zoom 1
+with `shadows=0`. Pixels whose ground is under the sea that the light moves, before and after:
+Coast to Coast 1 319 087 → 0 and 360 186 → 0 (two views), Two Continents 1 550 135 → 0, Anteer
+Strait 1 574 768 → 0, Etorrep Glacier 1 605 139 → 0. Metal Heck, whose ground is all above its sea, moves by
+2 pixels in 2.5 million between the two builds. Of 24 sprites standing under water on Dire Straits,
+23 took the slope's light before; the 2 sample boxes that still move hold a land sprite's pixels.
+
+**What it does not do.** The land's normal is still read at the fragment's own row, not at the
+z it depicts, so a hill's light sits h/2 rows off the hill's art; only the waterline is corrected.
+The browser lab (`tools/tascene-view.html`) still lights the seabed, so a comparison
+against it differs over water. Cast shadows are unchanged: they are received on the seabed's
+height, as before.
 
 **And the water does not move, so a restored atlas may be a still snapshot** **[MEASURED
 2026-09-05]**. This was raised as a hazard: Classic++ samples an RGBA atlas baked once per map
@@ -2162,8 +2190,6 @@ the graph itself is that stable.
   the menu replaces the GL context (`tagpu: GL CONTEXT CHANGED`), so the atlas is rebuilt from
   nothing and the exposure does not arise there; a map change that kept the context would
   carry it.
-- **The seabed under open water** — the lit look of §2.3 on a map with a sloped seabed
-  (Coast to Coast) has not been judged by the owner; the shot is in §2.3.
 - **The whole-frame Classic++ residual against the lab is unexplained in one number.** With
   every sun off on both sides, the game and the lab differ on 130,997 of 630,784 viewport
   pixels (mean 0.22 levels; 94,631 of them by one level, 18,564 by two), where Classic's

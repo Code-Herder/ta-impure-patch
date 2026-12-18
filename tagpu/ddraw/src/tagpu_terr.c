@@ -590,6 +590,7 @@ static const char* FS =
     "uniform int uRestChain;\n"
     "uniform sampler2DArray uChainBase;\n"
     "uniform sampler2DArray uChainRest;\n"
+    "uniform float uSea;\n"           /* the map's sea level, world units; 0 = no water */
     TAGPU_GLSL_LIGHT_FN
     TAGPU_GLSL_EDGE_FN
     /* A BASE TEXEL: the index at uv through the engine's table. The sampler is
@@ -625,9 +626,14 @@ static const char* FS =
     "  p = clamp(p, ivec2(0), ivec2(uHDim) - 1);\n"
     "  return texelFetch(uHeight, p, 0).r * 255.0;\n"
     "}\n"
+    /* THE SURFACE THE LIGHT FALLS ON is the one the player sees: the ground,
+       or the water over it. So the normal is taken from max(height, sea) and
+       the seabed's relief never reaches the light. The C twin is tagpu_feat.c's
+       ground_lambert: EDIT BOTH OR NEITHER. */
+    "float taLitH(ivec2 p){ return max(taH(p), uSea); }\n"
     "vec3 taGridN(ivec2 p){\n"
-    "  float dx = (taH(p + ivec2(1, 0)) - taH(p - ivec2(1, 0))) * (1.0/32.0);\n"
-    "  float dz = (taH(p + ivec2(0, 1)) - taH(p - ivec2(0, 1))) * (1.0/32.0);\n"
+    "  float dx = (taLitH(p + ivec2(1, 0)) - taLitH(p - ivec2(1, 0))) * (1.0/32.0);\n"
+    "  float dz = (taLitH(p + ivec2(0, 1)) - taLitH(p - ivec2(0, 1))) * (1.0/32.0);\n"
     "  return normalize(vec3(-dx, 1.0, -dz));\n"
     "}\n"
     /* the lab's terrain normal AT THIS FRAGMENT: the four grid-point normals
@@ -643,6 +649,33 @@ static const char* FS =
     "  return t.x + t.y <= 1.0\n"
     "    ? n00 + t.x * (n10 - n00) + t.y * (n01 - n00)\n"
     "    : n11 + (1.0 - t.x) * (n01 - n11) + (1.0 - t.y) * (n10 - n11);\n"
+    "}\n"
+    /* HOW MUCH OF THE RELIEF THIS FRAGMENT TAKES, the lesser of two:
+       - its own height over the sea, 0 at the waterline and under it, 1 from
+         TAGPU_LIGHT_SHORE world units up. This is what makes water exactly
+         level ground's 1.0;
+       - the same of the cell's four grid points, interpolated and squared. The
+         grid places the waterline to a cell and no better, and a map's art can
+         miss it by several pixels (Anteer Strait's cliffs, 6 px), so a cliff's
+         relief comes in across a cell: without this term its shade stands in
+         the water as a hard dark rim.
+       A point at height h is painted h/2 rows above its own z, so the water
+       painted at row y is the water surface of z = y + sea/2, and that is where
+       the height is read. MEASURED 2026-12-18 over 45 stock maps
+       with a sea, against the water of the tile art in the band around each
+       shore: the contour read there agrees with the art on 94.7 % of it, the
+       best shift of each map on 95.1 %, and the contour read at y on 88.1 %. */
+    "float taShore(vec2 w){\n"
+    "  if (uSea < 0.5) return 1.0;\n"
+    "  vec2 g = vec2(w.x, w.y + 0.5 * uSea) * (1.0/16.0);\n"
+    "  vec2 f = floor(g), t = g - f;\n"
+    "  ivec2 c = ivec2(f);\n"
+    "  vec4 a = (vec4(taH(c), taH(c + ivec2(1, 0)), taH(c + ivec2(0, 1)), taH(c + ivec2(1, 1))) - uSea)\n"
+    "           * (1.0/" TAGPU_GLSL_STR(TAGPU_LIGHT_SHORE) ");\n"
+    "  vec4 k = clamp(a, 0.0, 1.0);\n"
+    "  float own  = mix(mix(a.x, a.y, t.x), mix(a.z, a.w, t.x), t.y);\n"
+    "  float cell = mix(mix(k.x, k.y, t.x), mix(k.z, k.w, t.x), t.y);\n"
+    "  return min(clamp(own, 0.0, 1.0), cell * cell);\n"
     "}\n"
     /* the world point THIS FRAGMENT depicts -- (x, h, z + h/2), the lab's
        terrain vertex (tascene-view.html buildTerrainLab), h the height at
@@ -721,7 +754,9 @@ static const char* FS =
     "    vec4 t = uRestChain == 1 ? taChain(uChainRest, vCells.zw, vLayers.y, vIn) : vec4(0.0);\n"
     "    c = t.a > 0.5 ? t.rgb : taChain(uChainBase, vCells.xy, vLayers.x, vIn).rgb;\n"
     "  }\n"
-    "  if (uHDim.x > 0.5) c *= taLambert(uLambert == 1 ? taTerrN(vWorld) : vec3(0.0, 1.0, 0.0),\n"
+    "  if (uHDim.x > 0.5) c *= taLambert(uLambert == 1\n"
+    "                                     ? mix(vec3(0.0, 1.0, 0.0), taTerrN(vWorld), taShore(vWorld))\n"
+    "                                     : vec3(0.0, 1.0, 0.0),\n"
     "                                   taW, taWx, taWy);\n"
     TAGPU_GLSL_FOG_GREY_RGB("c")
     "  frag = vec4(c, 1.0);\n"
@@ -1682,6 +1717,7 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
        `tagpu_vk_shadow.h` on TAGPU_SHADOWHAND. */
     s_pub.shadowOn = 0;
     s_pub.hDimW = (float)s_hW; s_pub.hDimH = (float)s_hH;
+    s_pub.sea = (float)v->packet->sea_level;
     s_pub.sun[0] = L->sun[0]; s_pub.sun[1] = L->sun[1]; s_pub.sun[2] = L->sun[2];
     s_pub.amb = L->amb;
     s_pub.norm = 1.0f / L->level;
