@@ -104,7 +104,9 @@ static int selected_has(const uint16_t* sel, int n, int slot)
    stands where it is built (WQ_DEF_ECON.building, no move class), finished or a nanoframe, and not one of the
    selected reclaimers -- the click root orders no unit on itself (0x48CF30 skips the target among the
    selected), and a ring round a nano tower given the order must not take the tower. Its order position is its
-   own position, where the resolver finds the unit's own cells and so, in the engine, no feature. */
+   own position. The resolver looks there for a feature, never a unit (0x4815A0 maps the point to its cell), and
+   a reclaimable one -- a wreck on the structure's cell -- wins over the target; the commit counts that answer a
+   mismatch and orders nothing for the structure. */
 int tasim_sweep_unit_takes(const WORLDQ* q, int slot, const uint16_t* selected, int nselected, SWEEP_TARGET* out)
 {
     WQ_UNIT u;
