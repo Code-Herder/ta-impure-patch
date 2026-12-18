@@ -173,6 +173,39 @@ file — a game launched outside tacli, an instance created before this, or `--n
 the title is untouched, which is why `Instance.window()` keeps the bare title in its
 search list alongside the exact one the launch recorded in `window_title`.
 
+## Resizing and maximizing: the window manager's size is final
+
+Under Wine the window manager sizes the frame: there is no `WM_SIZING` loop to veto a size
+before it happens, only the `WM_SIZE` that reports it. The size it reports is **final**
+(`wndproc.c` `WM_SIZE` → `dd_SetDisplayMode(0, 0, 0, SDM_WINDOW_MANAGER_SIZE)`): the render
+target becomes that client, and `maintas` fits the game into it — larger than the game's
+screen (scaled up), or smaller (scaled down, as borderless fullscreen already does when the
+game's screen is larger than the monitor; the GUI layer's ramp is plain bilinear below
+k = 1, `gui-renderer.md` §15). A **maximized** window's client is final the same way at
+every `dd_SetDisplayMode`, the game's own mode changes included (`IsZoomed`), and
+maximizing leaves `window_rect` as the restored frame, so restoring and `impure.cfg` keep it.
+
+**Why no minimum is enforced on Linux.** cnc-ddraw raised a reported size below the game's
+screen back up to it, and set a one-second timer to raise it again. A window manager that
+does not grant that size — every one, for a maximized window — answers with its own size
+again, and each answer stops and restarts the render thread: **4K windowed on a 4K monitor,
+maximized, flickers black for as long as it stays maximized**, because the maximized client
+loses the title bar and the panel. MEASURED 2026-12-17 on a private 3840×2160 Xvfb under
+xfwm4, a 3840×2160 skirmish: maximized to a 3840×2136 client, 5 render-thread restarts a
+second without end; a restore the WM answered with a 640×480 frame it remembered, the same.
+With the size final, every window-manager action — maximize, restore, vertical-only
+maximize, a resize to 2000×1200, leaving the game for the shell and starting another, each
+maximized and restored — costs exactly one restart, then none.
+
+The floor is TA's 320×240 frame floor (the mouse scale divides by the viewport less one
+pixel): a client below it is not adopted and the game's size is asked for, as for any frame
+the window manager did not size. On Windows nothing changes: `WM_SIZING` enforces the game's
+size as the minimum and the maximize button goes through `util_toggle_maximize`.
+
+**Not verified:** the picture in a scaled-down window on a live display (a capture of the
+private Xvfb reads black at k = 1 as well, so it shows nothing either way), and GNOME's own
+maximize and edge tiling (the measurements above are xfwm4's).
+
 ## Borderless shell-to-game handoff
 
 TA releases and recreates DirectDraw on a logical shell/game mode change. The actual game

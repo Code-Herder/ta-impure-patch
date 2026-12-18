@@ -765,6 +765,36 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
     g_ddraw.render.width = g_config.window_rect.right;
     g_ddraw.render.height = g_config.window_rect.bottom;
 
+    /* tagpu: A SIZE THE WINDOW MANAGER GAVE THE WINDOW IS FINAL -- one it
+       reported (SDM_WINDOW_MANAGER_SIZE, the Wine path of WM_SIZE), and any
+       size while the window is maximized, which the WM holds through the
+       game's own mode changes too. The render target is that client, even
+       below the game's own screen -- 4K in a maximized window on a 4K monitor,
+       whose client loses the title bar and the panel -- and the game is
+       fitted into it like borderless fullscreen's downscale. Answering with
+       any other size has no fixed point when the WM will not grant it: it
+       reports its own size again, every report restarts the render thread,
+       and the window flickers black for as long as that lasts (MEASURED
+       2026-12-17 under xfwm4: 5 restarts a second, maximized, and restored to
+       a size it remembered). Maximized, `window_rect` is not touched: it
+       stays the restored frame, which a restore gets back and impure.cfg
+       keeps.
+       THE FLOOR is TA's 320x240 frame floor (tagpu_settings.c `frame_ok`):
+       the mouse scale divides by the viewport less one pixel, so a degenerate
+       client is not adopted and the game's own size is asked for instead, as
+       for any frame the WM did not size. */
+    RECT wm_client = { 0 };
+    BOOL wm_sized =
+        g_config.windowed && !g_config.fullscreen && g_ddraw.hwnd &&
+        ((dwFlags & SDM_WINDOW_MANAGER_SIZE) || IsZoomed(g_ddraw.hwnd)) &&
+        real_GetClientRect(g_ddraw.hwnd, &wm_client) && wm_client.right >= 320 && wm_client.bottom >= 240;
+
+    if (wm_sized)
+    {
+        g_ddraw.render.width = wm_client.right;
+        g_ddraw.render.height = wm_client.bottom;
+    }
+
     /* temporary fix: center window for games that keep changing their resolution */
     if (g_config.center_window &&
         (g_ddraw.width || g_config.center_window == CENTER_WINDOW_ALWAYS) &&
@@ -845,7 +875,7 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
         g_config.hotkeys.toggle_fullscreen = 0;
     }
 
-    if (!zooming || g_config.fullscreen)
+    if ((!zooming || g_config.fullscreen) && !wm_sized)
     {
         if (g_ddraw.render.width < g_ddraw.width)
         {
@@ -1120,7 +1150,7 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
             real_SetWindowLongA(
                 g_ddraw.hwnd,
                 GWL_STYLE,
-                (real_GetWindowLongA(g_ddraw.hwnd, GWL_STYLE) | WS_OVERLAPPEDWINDOW) & ~(WS_MAXIMIZE));
+                (real_GetWindowLongA(g_ddraw.hwnd, GWL_STYLE) | WS_OVERLAPPEDWINDOW) & ~(wm_sized ? 0 : WS_MAXIMIZE));
 
             DWORD class_sytle = GetClassLongA(g_ddraw.hwnd, GCL_STYLE);
             if (class_sytle & CS_NOCLOSE)
@@ -1183,7 +1213,7 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
                 y += real_GetSystemMetrics(SM_CYMENU);
             }
         }
-        else if (g_config.window_rect.left != -32000 && g_config.window_rect.top != -32000)
+        else if (!wm_sized && g_config.window_rect.left != -32000 && g_config.window_rect.top != -32000)
         {
             /* tagpu: A PLACED WINDOW WITH A CORNER ON NO MONITOR IS MOVED ONTO ONE.
                A placed frame is never re-centred (center_window NEVER,
@@ -1254,7 +1284,7 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
             dst.top, 
             (dst.right - dst.left), 
             (dst.bottom - dst.top), 
-            SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            SWP_SHOWWINDOW | SWP_FRAMECHANGED | (wm_sized ? SWP_NOMOVE | SWP_NOSIZE : 0));
 
 
         if (lock_mouse || (g_config.fullscreen && real_GetForegroundWindow() == g_ddraw.hwnd))

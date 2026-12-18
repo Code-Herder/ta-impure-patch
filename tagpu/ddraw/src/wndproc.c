@@ -274,12 +274,6 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
 
             return 0;
         }
-        case IDT_TIMER_LINUX_FIX_WINDOW_SIZE:
-        {
-            KillTimer(g_ddraw.hwnd, IDT_TIMER_LINUX_FIX_WINDOW_SIZE);
-            util_set_window_rect(0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            return 0;
-        }
         }
         break;
     }
@@ -529,46 +523,30 @@ LRESULT CALLBACK fake_WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam
                 }
                 else if (!in_size_move && g_ddraw.render.thread && !g_config.fullscreen && IsLinux())
                 {
+                    /* tagpu: under Wine the window manager sizes the frame (no
+                       WM_SIZING), and the size it reports is final: the game is
+                       fitted into it, smaller than the game's screen included
+                       (dd_SetDisplayMode, SDM_WINDOW_MANAGER_SIZE). So the size
+                       re-applied here is the one just reported, and the next
+                       report of it changes nothing. */
                     if (width != g_ddraw.render.width || height != g_ddraw.render.height)
                     {
-                        KillTimer(g_ddraw.hwnd, IDT_TIMER_LINUX_FIX_WINDOW_SIZE);
-
                         g_config.window_rect.right = width;
                         g_config.window_rect.bottom = height;
 
-                        dd_SetDisplayMode(0, 0, 0, 0);
-
-                        if (width < g_ddraw.width || height < g_ddraw.height)
-                        {
-                            /* Can't enforce minimum window size in linux because there is no WM_SIZING and 
-                               WM_GETMINMAXINFO is ignored for whatever reasons */
-
-                            SetTimer(g_ddraw.hwnd, IDT_TIMER_LINUX_FIX_WINDOW_SIZE, 1000, (TIMERPROC)NULL);
-                        }
+                        dd_SetDisplayMode(0, 0, 0, SDM_WINDOW_MANAGER_SIZE);
                     }
                 }
             }
             else if (wParam == SIZE_MAXIMIZED)
             {
+                /* tagpu: the same rule for the maximized client, except that
+                   `window_rect` stays the restored frame, which a restore gets
+                   back and impure.cfg keeps. */
                 if (!in_size_move && g_ddraw.render.thread && !g_config.fullscreen && IsLinux())
                 {
                     if (width != g_ddraw.render.width || height != g_ddraw.render.height)
-                    {
-                        KillTimer(g_ddraw.hwnd, IDT_TIMER_LINUX_FIX_WINDOW_SIZE);
-
-                        g_config.window_rect.right = width;
-                        g_config.window_rect.bottom = height;
-
-                        dd_SetDisplayMode(0, 0, 0, 0);
-
-                        if (width < g_ddraw.width || height < g_ddraw.height)
-                        {
-                            /* Can't enforce minimum window size in linux because there is no WM_SIZING and
-                               WM_GETMINMAXINFO is ignored for whatever reasons */
-
-                            SetTimer(g_ddraw.hwnd, IDT_TIMER_LINUX_FIX_WINDOW_SIZE, 1000, (TIMERPROC)NULL);
-                        }
-                    }
+                        dd_SetDisplayMode(0, 0, 0, SDM_WINDOW_MANAGER_SIZE);
                 }
             }
         }
