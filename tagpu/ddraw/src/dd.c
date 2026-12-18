@@ -768,7 +768,8 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
     /* tagpu: A SIZE THE WINDOW MANAGER GAVE THE WINDOW IS FINAL -- one it
        reported (SDM_WINDOW_MANAGER_SIZE, the Wine path of WM_SIZE), and any
        size while the window is maximized, which the WM holds through the
-       game's own mode changes too. The render target is that client, even
+       game's own mode changes too (under Wine: on Windows the fork intercepts
+       every maximize, util_toggle_maximize). The render target is that client, even
        below the game's own screen -- 4K in a maximized window on a 4K monitor,
        whose client loses the title bar and the panel -- and the game is
        fitted into it like borderless fullscreen's downscale. Answering with
@@ -782,11 +783,12 @@ HRESULT dd_SetDisplayMode(DWORD dwWidth, DWORD dwHeight, DWORD dwBPP, DWORD dwFl
        THE FLOOR is TA's 320x240 frame floor (tagpu_settings.c `frame_ok`):
        the mouse scale divides by the viewport less one pixel, so a degenerate
        client is not adopted and the game's own size is asked for instead, as
-       for any frame the WM did not size. */
+       for any frame the WM did not size. A WM that holds a client below the
+       floor AND refuses that request still bounces; none measured does. */
     RECT wm_client = { 0 };
     BOOL wm_sized =
         g_config.windowed && !g_config.fullscreen && g_ddraw.hwnd &&
-        ((dwFlags & SDM_WINDOW_MANAGER_SIZE) || IsZoomed(g_ddraw.hwnd)) &&
+        ((dwFlags & SDM_WINDOW_MANAGER_SIZE) || (IsLinux() && IsZoomed(g_ddraw.hwnd))) &&
         real_GetClientRect(g_ddraw.hwnd, &wm_client) && wm_client.right >= 320 && wm_client.bottom >= 240;
 
     if (wm_sized)

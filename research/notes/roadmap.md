@@ -4036,8 +4036,9 @@ after one. A size the window manager reports, and a maximized client always, is 
 game is fitted into it, scaled down when smaller. The rule and the measurements:
 [windowed-mode](windowed-mode.html#resizing-and-maximizing-the-window-managers-size-is-final).
 
-**Not covered:** the scaled-down picture on a live display, and GNOME's maximize and edge
-tiling (measured under xfwm4 only).
+**Not covered:** the scaled-down picture on a live display, GNOME's maximize and edge
+tiling (measured under xfwm4 only), and a window manager that holds a client below TA's
+320×240 floor while refusing the game's size.
 
 
 ## The mod manager (planned 2026-11-01)

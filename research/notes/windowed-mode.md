@@ -182,8 +182,11 @@ target becomes that client, and `maintas` fits the game into it — larger than 
 screen (scaled up), or smaller (scaled down, as borderless fullscreen already does when the
 game's screen is larger than the monitor; the GUI layer's ramp is plain bilinear below
 k = 1, `gui-renderer.md` §15). A **maximized** window's client is final the same way at
-every `dd_SetDisplayMode`, the game's own mode changes included (`IsZoomed`), and
-maximizing leaves `window_rect` as the restored frame, so restoring and `impure.cfg` keep it.
+every `dd_SetDisplayMode`, the game's own mode changes included (`IsZoomed`, under Wine), and
+maximizing leaves `window_rect` — origin and size, `WM_MOVE` does not write it while maximized —
+as the restored frame, so restoring and `impure.cfg` keep it. The fork's own maximize hotkey
+(`util_toggle_maximize`) restores a window the window manager maximized rather than computing
+a frame over the restored one.
 
 **Why no minimum is enforced on Linux.** cnc-ddraw raised a reported size below the game's
 screen back up to it, and set a one-second timer to raise it again. A window manager that
@@ -199,8 +202,11 @@ maximized and restored — costs exactly one restart, then none.
 
 The floor is TA's 320×240 frame floor (the mouse scale divides by the viewport less one
 pixel): a client below it is not adopted and the game's size is asked for, as for any frame
-the window manager did not size. On Windows nothing changes: `WM_SIZING` enforces the game's
-size as the minimum and the maximize button goes through `util_toggle_maximize`.
+the window manager did not size — so a window manager that holds a client below the floor
+*and* refuses the game's size would still bounce (none measured does). On Windows nothing
+changes, by construction: both `WM_SIZE` branches and the `IsZoomed` rule are Wine-only,
+`WM_SIZING` enforces the game's size as the minimum, and every maximize goes through
+`util_toggle_maximize`.
 
 **Not verified:** the picture in a scaled-down window on a live display (a capture of the
 private Xvfb reads black at k = 1 as well, so it shows nothing either way), and GNOME's own
