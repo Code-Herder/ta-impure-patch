@@ -19,8 +19,8 @@
    The orders a commit queues are drawn by the engine's own queued-order markers, as every other
    order is (tagpu_order.c: the reclaim cursor at each target and the route dots under Shift).
 
-   Which features a ring takes, the reclaimers' split inputs and the commit's removals and
-   appends are tasim_sweep.c's rules, over the engine's WORLDQ (tagpu_worldq.c); the game keeps the
+   Which features -- or, under STRUCTURES, which of the player's structures -- a ring takes, the
+   reclaimers' split inputs and the commit's removals and appends are tasim_sweep.c's rules, over the engine's WORLDQ (tagpu_worldq.c); the game keeps the
    gesture, the popup, the cursor's filter and the click's tail.
 
    Everything here is game-thread UI state: the simulation never reads it, and what a commit
@@ -52,6 +52,7 @@
 #include "tagpu_replays.h"
 #include "tagpu_settings.h"
 #include "tagpu_gaf.h"
+#include "tagpu_icontype.h"
 #include "dd.h"
 #include "render_vk.h"
 
@@ -61,6 +62,8 @@
 #define M_MODE    0x2CC3
 #define M_REGION  0x2CC6      /* bit 1 the pointer is in the viewport                         */
 #define M_GUICOL  0x0DCB      /* the GUI colour byte array                                    */
+#define M_HOVER   0x2CBA      /* u16 the unit under the pointer, its slot (0x499283)           */
+#define COL_STRUCT 198        /* STRUCTURES' orange, (235, 143, 19), outside artbake's VARIES  */
 #define M_TOP     0x531       /* the top screen; its +4 is its ControlsAry                    */
 #define M_FIELD   0x57D       /* i32 the active textfield's index, -1 none                    */
 #define M_SCREENS 0x37EBE     /* u16: 0x865 the options stack, chat, share and the rest       */
@@ -132,7 +135,9 @@ static unsigned s_cCancelled, s_cStale;
 
 _Static_assert(TAGPU_PK_SWEEP_TARGETS == SWEEP_MAX_TARGETS, "the packet's targets are the ring's");
 _Static_assert((int)SWEEP_METAL == (int)SWEEP_KIND_METAL && (int)SWEEP_ENERGY == (int)SWEEP_KIND_ENERGY &&
-               (int)SWEEP_ALL == (int)SWEEP_KIND_ALL, "the kinds are the rule's");
+               (int)SWEEP_ALL == (int)SWEEP_KIND_ALL && (int)SWEEP_STRUCT == (int)SWEEP_KIND_STRUCT &&
+               (int)SWEEP_KINDS == (int)SWEEP_KIND_COUNT, "the kinds are the rule's");
+_Static_assert(SWEEP_KINDS == TAGPU_PK_SWEEP_KINDS, "a popup row a kind");
 /* sweep_view stops at SWEEP_BUILDERS_MAX selected units: a seat's whole block must fit, or a selection past
    it would lose reclaimers silently */
 _Static_assert(TAGPU_LIM_UNITS <= SWEEP_BUILDERS_MAX, "a seat's units fit the rule's builder set");
@@ -144,9 +149,10 @@ static int row_at(int x, int y);
 static void pointer_screen(int* x, int* y);
 static int live(TagpuWorld* w);
 
+/* the kind's name in the log; the popup names ALL "M + E" (tools/sweepart.py) */
 static const char* kind_name(unsigned k)
 {
-    return k == SWEEP_METAL ? "METAL" : k == SWEEP_ENERGY ? "ENERGY" : "ALL";
+    return k == SWEEP_METAL ? "METAL" : k == SWEEP_ENERGY ? "ENERGY" : k == SWEEP_STRUCT ? "STRUCTURES" : "ALL";
 }
 
 /* THE KIND IS KEPT in the settings store, as the placement's spacing is: handed over whole and,
@@ -477,7 +483,7 @@ int tagpu_sweep_char(unsigned ch)
         !(qk = g[G_QUICKKEY]))
         return 0;
     if (ch != ascii_lower(qk) && ch != ascii_upper(qk)) return 0;
-    set_kind((s_kind + 1u) % 3u);
+    set_kind((s_kind + 1u) % SWEEP_KINDS);
     return 1;
 }
 
@@ -636,6 +642,27 @@ static void box_item(TAGPU_PK_SWEEPITEM* e, unsigned kind, unsigned char colour,
         e->w = (int16_t)(16 * f->fx);
         e->d = (int16_t)(16 * f->fz - floor_half(alt) + floor_half(alt + top));
     }
+}
+
+/* WHAT A STRUCTURE'S BRACKET FRAMES, on the same plane: its footprint round its position, from the
+   footprint's far edge or its model's top, whichever stands higher on the screen, to the footprint's
+   near edge, one px outside on each side. The top is the type's TAGPU_PK_UTYPE.top_px, how far the
+   model's top stands above the unit's anchor at the heading a structure stands at (tagpu_packet_pub.c,
+   model_top); a type the table does not hold, or a level it is not built for yet, frames its footprint.
+   The table is this thread's and its rows the level's UNITINFOCount, which bounds the type. */
+static void unit_box(TAGPU_PK_SWEEPITEM* e, unsigned kind, unsigned char colour, const SWEEP_TARGET* t)
+{
+    unsigned n;
+    const TAGPU_PK_UTYPE* ut = tagpu_icontype_table(&n);
+    const int anchor = t->cz - floor_half(t->pos[1] >> 16);
+    int top = anchor - 8 * t->fz, bottom = anchor + 8 * t->fz;
+    if (ut && t->def < n && anchor - (int)ut[t->def].top_px < top) top = anchor - (int)ut[t->def].top_px;
+    memset(e, 0, sizeof *e);
+    e->kind = (uint8_t)kind; e->colour = colour;
+    e->x = t->cx - 8 * t->fx - 1;
+    e->z = top - 1;
+    e->w = (int16_t)(16 * t->fx + 2);
+    e->d = (int16_t)(bottom - top + 2 < TAGPU_PK_SWEEP_BOXMAX ? bottom - top + 2 : TAGPU_PK_SWEEP_BOXMAX);
 }
 
 /* ---- THE WORK IN HAND: what the controlled player's constructors reclaim or resurrect now ----
@@ -865,19 +892,19 @@ static void ring_items(const int c[3], int r, unsigned char colour, TAGPU_PK_SWE
    (bx, by, bw, bh): shown only while the gadget is active and not greyed, and only when the
    button lies on the panel the player sees -- inside the 128-px column, below the top bar and
    above the bottom one at the HUD scale in force (the panel is magnified about the origin, E28,
-   so its rows below H/s - 32 are under the bar or off the screen). The plate, 124 x 72, opens at
-   x 129, its middle row centred on the button, clamped into the world band; the rows are 112 x 18,
+   so its rows below H/s - 32 are under the bar or off the screen). The plate, 124 x 93, opens at
+   x 129, centred on the button, clamped into the world band; its rows, one a kind, are 112 x 18,
    21 apart; the tongue ties the plate to the button's row. Each rect is then magnified about the
    origin as the panel is, x q8 / 256, and rounded once. */
 #define POP_X 129
 #define POP_W 124
-#define POP_H 72
+#define POP_H (6 + 21 * SWEEP_KINDS + 3)   /* tools/sweepart.py's PLATE_H */
 
 typedef struct {
     const unsigned char* g;
     int b[4];                 /* the gadget's absolute rect, x, y, w, h */
     int q8;
-    int pop[4], tongue[4], row[3][4];
+    int pop[4], tongue[4], row[SWEEP_KINDS][4];
 } Popup;
 
 static int scaled(int v, int q8) { return (int)(((int64_t)v * q8 + 128) >> 8); }
@@ -913,7 +940,7 @@ static int popup_rect(const char* ta, Popup* P)
     y0 = y0 < lo ? lo : y0 > hi ? hi : y0;
     r[0] = POP_X; r[1] = y0; r[2] = POP_W; r[3] = POP_H;
     to_screen(r, P->q8, P->pop);
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < SWEEP_KINDS; i++) {
         r[0] = POP_X + 6; r[1] = y0 + 6 + 21 * i; r[2] = 112; r[3] = 18;
         to_screen(r, P->q8, P->row[i]);
     }
@@ -959,7 +986,7 @@ static int row_at(int x, int y)
 {
     int i;
     if (!s_drawn.drawn) return -1;
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < SWEEP_KINDS; i++)
         if (inside(s_drawn.row[i], x, y)) return i;
     return -1;
 }
@@ -999,9 +1026,12 @@ int tagpu_sweep_fill(TAGPU_PK_SWEEP* h, TAGPU_PK_SWEEPITEM* it, unsigned max, un
     h->hot = -1;
     h->style = (uint8_t)tagpu_replays_style_index();
     /* the kind's colour: METAL bar's 224, ENERGY's 208 (the resource bars' palette indices), ALL
-       the GUI green */
-    h->col[0] = s_kind == SWEEP_METAL ? 224 : s_kind == SWEEP_ENERGY ? 208 : gui[0x0A];
-    h->col[1] = gui[0x0A]; h->col[2] = gui[0x0F]; h->col[3] = gui[0x00];
+       the GUI green, STRUCTURES orange; the ring the GUI green but under STRUCTURES, whose ring
+       is orange too, the player's own buildings being what it takes */
+    h->col[0] = s_kind == SWEEP_METAL ? 224 : s_kind == SWEEP_ENERGY ? 208 : s_kind == SWEEP_STRUCT ? COL_STRUCT
+                                                                                                  : gui[0x0A];
+    h->col[1] = s_kind == SWEEP_STRUCT ? COL_STRUCT : gui[0x0A];
+    h->col[2] = gui[0x0F]; h->col[3] = gui[0x00];
     if (armed) {
         Popup P;
         h->flags = TAGPU_PK_SW_ARMED;
@@ -1031,15 +1061,17 @@ int tagpu_sweep_fill(TAGPU_PK_SWEEP* h, TAGPU_PK_SWEEPITEM* it, unsigned max, un
                     TAGPU_PK_SWEEPITEM it1;
                     Feat f;
                     float fm = s_tt[k].metal, fe = s_tt[k].energy;
-                    /* a wreck returns metal (a metal rock counts as one), a tree energy alone;
-                       the sums are display only, and an amount that is not a sane one adds
-                       nothing */
-                    if (fm > 0.0f) h->nwreck++;
+                    /* a wreck returns metal (a metal rock counts as one), a tree energy alone, a
+                       structure what its reclaim credits; the sums are display only, and an
+                       amount that is not a sane one adds nothing */
+                    if (s_tt[k].unit || fm > 0.0f) h->nwreck++;
                     else if (fe > 0.0f) h->ntree++;
                     if (fm > 0.0f && fm < 1e7f) metal += fm;
                     if (fe > 0.0f && fe < 1e7f) energy += fe;
-                    if (!feature_of(&g, s_tt[k].cell, &f)) continue;
-                    box_item(&it1, TAGPU_PK_SWI_BOX, h->col[0], &g, &f, s_tt[k].pos[1] >> 16);
+                    if (s_tt[k].unit) unit_box(&it1, TAGPU_PK_SWI_BOX, h->col[0], &s_tt[k]);
+                    else if (feature_of(&g, s_tt[k].cell, &f))
+                        box_item(&it1, TAGPU_PK_SWI_BOX, h->col[0], &g, &f, s_tt[k].pos[1] >> 16);
+                    else continue;
                     push_item(it, max, n, cut, &it1);
                 }
                 h->metal = metal < 1e9f ? metal : 1e9f;
@@ -1050,7 +1082,16 @@ int tagpu_sweep_fill(TAGPU_PK_SWEEP* h, TAGPU_PK_SWEEPITEM* it, unsigned max, un
             const int* point = (const int*)(w.ta + M_POINT);
             SWEEP_TARGET t;
             Feat f;
-            if (tasim_sweep_feature_takes(&q, point[0] >> 20, point[2] >> 20, s_kind, &t) &&
+            /* under STRUCTURES the unit the engine's hover query answered, when the ring's rule
+               takes it (the unit op answers only the player's own live units) */
+            if (s_kind == SWEEP_STRUCT) {
+                TAGPU_PK_SWEEPITEM it1;
+                const unsigned slot = *(const uint16_t*)(w.ta + M_HOVER);
+                if (slot && tasim_sweep_unit_takes(&q, (int)slot, in.selected, in.nselected, &t)) {
+                    unit_box(&it1, TAGPU_PK_SWI_HOVER, h->col[0], &t);
+                    if (push_item(it, max, n, cut, &it1)) h->flags |= TAGPU_PK_SW_HOVER;
+                }
+            } else if (tasim_sweep_feature_takes(&q, point[0] >> 20, point[2] >> 20, s_kind, &t) &&
                 feature_of(&g, t.cell, &f)) {
                 TAGPU_PK_SWEEPITEM it1;
                 box_item(&it1, TAGPU_PK_SWI_HOVER, h->col[0], &g, &f, t.pos[1] >> 16);
@@ -1100,7 +1141,7 @@ void tagpu_sweep_take(const TAGPU_CMD_SWEEP* c)
     if (!c || !c->pass) memset(&s_drawn, 0, sizeof s_drawn);
     else {
         ok = c->drawn == 1 && rect_sane(c->pop);
-        for (i = 0; i < 3 && ok; i++) ok = rect_sane(c->row[i]);
+        for (i = 0; i < SWEEP_KINDS && ok; i++) ok = rect_sane(c->row[i]);
         if (ok) s_drawn = *c;
         else memset(&s_drawn, 0, sizeof s_drawn);
     }

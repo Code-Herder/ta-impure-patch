@@ -67,9 +67,12 @@ SIM_VAR(s_seat_site, SIM_INSTALL);
 /* The action names 0x438760 is given, the engine's own strings in .rdata, in WQ_ACT_* order: the build
    cursor's (0x419670), the resolver's (0x440187, 0x43F694, 0x44004C), the build menu's queue call for a unit
    with no mover, `BUILDINGBUILD` (0x419B76), GetBuilt's for a factory's finished unit, `PARK` (0x402EF0), and the
-   on and off button's, `ACTIVATE` and `DEACTIVATE` (0x41A804, 0x41A83D; engine/orders.md, *The on and off*). */
+   on and off button's, `ACTIVATE` and `DEACTIVATE` (0x41A804, 0x41A83D; engine/orders.md, *The on and off*), and
+   the reclaim resolver's for a target unit, `RECLAIMUNIT` (0x501B5C, 0x43FA33) and `VTOL_RECLAIMUNIT` (0x501B48,
+   0x43F6B2..0x43F6C6). */
 static const uintptr_t ACT_NAME[WQ_ACTS] = { 0x00502654u, 0x00502640u, 0x005016C4u, 0x00501B68u, 0x005052F0u,
-                                             0x00502684u, 0x00501358u, 0x00502768u, 0x0050275Cu };
+                                             0x00502684u, 0x00501358u, 0x00502768u, 0x0050275Cu, 0x00501B5Cu,
+                                             0x00501B48u };
 
 static WQ_ENGINE* ctx_of(const WORLDQ* q) { return (WQ_ENGINE*)q->self; }
 
@@ -516,7 +519,11 @@ static int wq_unit(const WORLDQ* q, int slot, WQ_UNIT* out)
     out->type = (uint16_t)def_id(c, u);
     out->index = *(const unsigned short*)(u + U_INDEX);
     out->owner = *(const unsigned char*)(u + U_OWNER);
-    out->finished = *(const float*)(u + 0x104) == 0;
+    {
+        const float left = *(const float*)(u + 0x104);   /* the build fraction left */
+        out->finished = left == 0;
+        out->built = left <= 0.0f ? 1.0f : left < 1.0f ? 1.0f - left : 0.0f;
+    }
     memcpy(out->pos, u + U_XFIX, sizeof out->pos);
     out->state = *(const unsigned*)(u + U_FLAGS);
     out->hp = *(const short*)(u + U_HEALTH);

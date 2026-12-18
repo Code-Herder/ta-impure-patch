@@ -652,7 +652,8 @@ static const char* frame_valid(const void* rec)
         const TAGPU_PK_SWEEP* h = tagpu_pk_sweep(p);
         const TAGPU_PK_SWEEPITEM* it = tagpu_pk_sweepitems(p);
         unsigned k, c;
-        if (h->kind > 2 || h->style > 2 || h->hot < -1 || h->hot > 2 || h->flags > 15)
+        if (h->kind >= TAGPU_PK_SWEEP_KINDS || h->style > 2 || h->hot < -1 || h->hot >= TAGPU_PK_SWEEP_KINDS ||
+            h->flags > 15)
             return "sweep header enums";
         for (c = 0; c < 2; c++) {
             const int16_t* r = c ? h->tongue : h->pop;

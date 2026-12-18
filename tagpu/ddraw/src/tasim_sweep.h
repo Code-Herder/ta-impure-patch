@@ -17,15 +17,21 @@
 #define SWEEP_BUILDERS_MAX 1500u     /* the units a seat holds, at most: the raised limit */
 #define SWEEP_FOOT_MAX     16        /* the reach of a feature's footprint below its anchor's cell */
 
-enum { SWEEP_KIND_METAL, SWEEP_KIND_ENERGY, SWEEP_KIND_ALL };   /* tagpu_sweep.h's SWEEP_METAL.. */
+/* METAL, ENERGY and ALL take features and never a unit; STRUCT takes the seat's own structures and never a
+   feature. */
+enum { SWEEP_KIND_METAL, SWEEP_KIND_ENERGY, SWEEP_KIND_ALL, SWEEP_KIND_STRUCT, SWEEP_KIND_COUNT };
 
-/* A feature the ring takes: its anchor cell (az * W + ax) and footprint, its centre (world px), its order
-   position (16.16, at the ground's height), its definition's amounts and its squared distance to the
-   ring's centre. */
+/* A target the ring takes. A feature: its anchor cell (az * W + ax) and footprint, its centre (world px), its
+   order position (16.16, at the ground's height), its definition's amounts. A structure (`unit` its slot, 0 for
+   a feature): cell -1 - slot, which no anchor cell is, so one order serves both; its footprint's first cell and
+   size, its position as its centre and its order position, its type as `def`, and as `metal` what its reclaim
+   credits, its metal cost times the part of it built (WQ_UNIT.built), energy 0. Both with their squared
+   distance to the ring's centre. */
 typedef struct SWEEP_TARGET {
     int32_t  cell, ax, az, fx, fz, cx, cz;
     int32_t  pos[3];
     uint16_t def;
+    uint16_t unit;
     float    metal, energy;
     uint64_t d2;
 } SWEEP_TARGET;
@@ -58,6 +64,8 @@ typedef struct SWEEP_SCRATCH {
     SweepBuilder b[SWEEP_BUILDERS_MAX];
     unsigned     nb;
     uint8_t      act[3];                     /* the reclaim family: RECLAIM, VTOL_RECLAIM, RESURRECT */
+    uint8_t      uact[2];                    /* a unit's: RECLAIMUNIT, VTOL_RECLAIMUNIT; 0 where the world has
+                                                none */
 } SWEEP_SCRATCH;
 
 /* A commit's counts, its log line's. */
@@ -68,7 +76,7 @@ typedef struct SWEEP_RES {
 /* The target a feature is: its anchor cell and footprint, its centre, its order position (the centre at the
    ground's height, 0x485070), its definition and amounts; d2 0. */
 void tasim_sweep_target_of(const WORLDQ* q, const WQ_MAP* m, const WQ_FEAT* f, SWEEP_TARGET* t);
-/* a feature's amounts are of `kind` (SWEEP_KIND_*): the kind's amount above 0, any for ALL */
+/* a feature's amounts are of `kind` (SWEEP_KIND_*): the kind's amount above 0, any for ALL, none for STRUCT */
 int tasim_sweep_kind_ok(float metal, float energy, unsigned kind);
 /* A reclaimer's split inputs before its list: its position (world px), speed (its def's maxvelocity, world px a
    tick) and reach (its builddistance, px), load 0 and room 0. 1, or 0 with `out` zeroed for no unit of the
@@ -81,19 +89,26 @@ double tasim_sweep_ticks(double speed, double reach, int32_t px, int32_t pz, int
                          float energy, float metal);
 /* The selected reclaimers out of `in->selected` into `scr`: the count. */
 unsigned tasim_sweep_reclaimers(const WORLDQ* q, const SWEEP_IN* in, SWEEP_SCRATCH* scr);
-/* The reclaim family's three order bytes into `scr`: 0 when the order table lacks one. */
+/* The reclaim family's three order bytes into `scr`, and a unit's two where the world has them: 0 when the order
+   table lacks one of the three. */
 int tasim_sweep_actions(const WORLDQ* q, SWEEP_SCRATCH* scr);
 /* The order the resolver gives the reclaimer at `slot` for a ring at `pos` (no target unit), when it is of
    the reclaim family; 0 otherwise. After tasim_sweep_actions. */
 int tasim_sweep_order_at(const WORLDQ* q, const SWEEP_SCRATCH* scr, int slot, const int32_t pos[3]);
+/* The order the resolver gives the reclaimer at `slot` for the target unit at `target` and `pos`, when it is a
+   unit's reclaim; 0 otherwise. After tasim_sweep_actions. */
+int tasim_sweep_order_unit(const WORLDQ* q, const SWEEP_SCRATCH* scr, int slot, int target, const int32_t pos[3]);
+/* The seat's structure at `slot` as the ring's rules take it, `selected` (nselected, slots ascending) the
+   selection the reclaimers come from: 1 with it in `out` (its d2 0). */
+int tasim_sweep_unit_takes(const WORLDQ* q, int slot, const uint16_t* selected, int nselected, SWEEP_TARGET* out);
 /* The feature anchored at or covering cell (x, z) when the ring's rules take it for `kind`: 1 with it in
    `out` (its d2 0). */
 int tasim_sweep_feature_takes(const WORLDQ* q, int x, int z, unsigned kind, SWEEP_TARGET* out);
 /* 1 when DrawGameScreen would draw feature f for seat q->seat on its explored ground: tasim_sweep.c, WHAT THE
    FEATURE DRAW SHOWS THE SEAT */
 int tasim_feature_drawn(const WORLDQ* q, const WQ_FEAT* f);
-/* WHICH FEATURES A RING HOLDS, nearest the centre first, at most `cap`, into `out`; `*more` the ones past
-   it. */
+/* WHICH TARGETS A RING HOLDS, its kind's features or structures, nearest the centre first, at most `cap`, into
+   `out`; `*more` the ones past it. */
 unsigned tasim_sweep_targets(const WORLDQ* q, const SWEEP_IN* in, SWEEP_TARGET* out, unsigned cap, unsigned* more);
 /* THE COMMIT, all but the click's tail: 0 and nothing done when there is no reclaimer or the order table
    lacks a reclaim order, else 1 with the counts in `res`. The tail is the caller's, when anything was issued

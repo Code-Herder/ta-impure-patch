@@ -415,7 +415,7 @@ typedef struct TAGPU_PK_PLACE {
    [1, TAGPU_PK_SWEEP_BOXMAX] world px; an item table only beside a header. */
 typedef struct TAGPU_PK_SWEEP {
     uint8_t  flags;           /* TAGPU_PK_SW_*                                  */
-    uint8_t  kind;            /* 0 METAL, 1 ENERGY, 2 ALL                       */
+    uint8_t  kind;            /* 0 METAL, 1 ENERGY, 2 ALL (M + E), 3 STRUCTURES */
     int8_t   hot;             /* the popup row under the pointer, -1 none       */
     uint8_t  style;           /* the art style: 0 retail, 1 escalation, 2 twilight */
     int16_t  pop[4];          /* the popup's rect x0,y0,x1,y1, game-frame screen
@@ -424,7 +424,8 @@ typedef struct TAGPU_PK_SWEEP {
     int32_t  c[3];            /* the ring's centre: world x, altitude, z (px)   */
     int32_t  r;               /* the ring's radius, world px                    */
     uint16_t nwreck, ntree;   /* the readout: targets returning metal, and
-                                 energy only                                    */
+                                 energy only; under STRUCTURES nwreck counts
+                                 the structures, whatever they return           */
     float    metal, energy;   /* the readout's sums                             */
     uint8_t  col[4];          /* palette indices: the kind's colour, the GUI
                                  green, the text, black                         */
@@ -432,9 +433,10 @@ typedef struct TAGPU_PK_SWEEP {
 
 #define TAGPU_PK_SW_RING   1u   /* a drag is past its threshold: the ring stands */
 #define TAGPU_PK_SW_POPUP  2u   /* the kind popup is shown                       */
-#define TAGPU_PK_SW_HOVER  4u   /* a feature of the kind is under the cursor     */
+#define TAGPU_PK_SW_HOVER  4u   /* a target of the kind is under the cursor      */
 #define TAGPU_PK_SW_ARMED  8u   /* RECLAIM is armed                              */
 #define TAGPU_PK_SWEEP_RECT 8192  /* a popup rect's sanity bound, screen px      */
+#define TAGPU_PK_SWEEP_KINDS 4    /* the popup's rows, one a kind                  */
 
 /* 20 B, at most TAGPU_PK_MAX_SWEEP. A point (RINGPT) is world x, altitude,
    z. A box (BOX, HOVER) is the rect a bracket frames, on the projected plane
@@ -450,7 +452,7 @@ typedef struct TAGPU_PK_SWEEPITEM {
 
 #define TAGPU_PK_SWI_RINGPT 0u  /* one point of the ring, in order              */
 #define TAGPU_PK_SWI_BOX    1u  /* a target inside the ring                     */
-#define TAGPU_PK_SWI_HOVER  2u  /* the feature of the kind under the cursor     */
+#define TAGPU_PK_SWI_HOVER  2u  /* the target of the kind under the cursor      */
 /* a box's size bound, world px: a GAF frame's edge is at most 640
    (TAGPU_GAF_DECMAX), and a sub-frame list's union past this is framed by
    its footprint instead */
@@ -1586,7 +1588,7 @@ typedef struct TAGPU_CMD_SWEEP {
     uint8_t  pass;              /* the sharp layer ran for this record          */
     uint8_t  pad[2];
     int16_t  pop[4];            /* x0, y0, x1, y1: [x0, x1) x [y0, y1)          */
-    int16_t  row[3][4];         /* METAL, ENERGY, ALL                           */
+    int16_t  row[TAGPU_PK_SWEEP_KINDS][4];  /* METAL, ENERGY, M + E, STRUCTURES */
 } TAGPU_CMD_SWEEP;
 
 /* THE COMMAND RECORD — render thread to game thread. One record

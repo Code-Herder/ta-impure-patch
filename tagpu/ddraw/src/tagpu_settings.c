@@ -206,9 +206,10 @@ static char s_extra[EXTRA_LEN];
    types stepped above 0, in the order first stepped. Under s_io like the strings above. */
 static TsSpacing s_spacing[TS_SPACING_SAVED];
 static int s_nspacing;
-/* The reclaim sweep's kind, 0..2, and whether the store carries it: only a kind the file named
+/* The reclaim sweep's kind, 0..3, and whether the store carries it: only a kind the file named
    or the player chose is written. Under s_io like the spacing. */
-static const char* const s_rkindName[3] = { "metal", "energy", "all" };
+#define RKINDS 4
+static const char* const s_rkindName[RKINDS] = { "metal", "energy", "all", "structures" };
 static int s_rkind = 2, s_rkindSet;
 /* The range rings' per-type choice, `rangetoggle=`: under s_io like the spacing. */
 static TsRangeToggle s_rtoggle[TS_RTOGGLE_SAVED];
@@ -818,9 +819,9 @@ static void parse_line(char* line)
         return;
     }
     if (!lstrcmpiA(k, "reclaimkind")) {
-        for (i = 0; i < 3 && lstrcmpiA(v, s_rkindName[i]); i++) {}
-        if (i < 3) { s_rkind = i; s_rkindSet = 1; }
-        else slog("reclaimkind=%s is not metal, energy or all: the sweep starts at all", v);
+        for (i = 0; i < RKINDS && lstrcmpiA(v, s_rkindName[i]); i++) {}
+        if (i < RKINDS) { s_rkind = i; s_rkindSet = 1; }
+        else slog("reclaimkind=%s is not metal, energy, all or structures: the sweep starts at all", v);
         return;
     }
     if (!lstrcmpiA(k, "window")) {
@@ -1255,12 +1256,12 @@ int tagpu_settings_reclaim_kind(void)
     EnterCriticalSection(&s_io);
     k = s_rkind;
     LeaveCriticalSection(&s_io);
-    return k >= 0 && k <= 2 ? k : 2;
+    return k >= 0 && k < RKINDS ? k : 2;
 }
 
 int tagpu_settings_put_reclaim_kind(int kind, int wait)
 {
-    if (!s_attached || s_ignored || kind < 0 || kind > 2) return 1;  /* no say, nothing to hand over */
+    if (!s_attached || s_ignored || kind < 0 || kind >= RKINDS) return 1;  /* no say, nothing to hand over */
     if (wait) EnterCriticalSection(&s_io);
     else if (!TryEnterCriticalSection(&s_io)) return 0;
     if (!s_rkindSet || s_rkind != kind) {

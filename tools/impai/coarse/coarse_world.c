@@ -2044,7 +2044,8 @@ static int q_can(const WORLDQ* q, int slot, int mode, int target_slot, const int
 static int q_action(const WORLDQ* q, int act)
 {
     static const int8_t map[WQ_ACTS] = { CA_MOBILEBUILD, CA_VTOL_MOBILEBUILD, CA_RECLAIM, CA_VTOL_RECLAIM,
-                                         CA_RESURRECT, CA_BUILDINGBUILD, CA_PARK, CA_ACTIVATE, CA_DEACTIVATE };
+                                         CA_RESURRECT, CA_BUILDINGBUILD, CA_PARK, CA_ACTIVATE, CA_DEACTIVATE,
+                                         -1, -1 };
     (void)q;
     return act >= 0 && act < WQ_ACTS ? map[act] : -1;
 }

@@ -285,6 +285,7 @@ static int wq_unit(const WORLDQ* q, int slot, WQ_UNIT* out)
     out->type = (uint16_t)(u->type + 1);
     out->owner = (uint8_t)u->owner;
     out->finished = u->built >= 1;
+    out->built = u->built >= 1 ? 1.0f : u->built > 0 ? (float)u->built : 0.0f;
     out->pos[0] = tasim_fix16(u->x);
     out->pos[2] = tasim_fix16(u->z);
     out->state = 0x10000000u | (u->sel ? 0x10u : 0);
@@ -332,7 +333,7 @@ static int wq_can(const WORLDQ* q, int slot, int mode, int target_slot, const in
 static int wq_action(const WORLDQ* q, int act)
 {
     static const int BYTE[WQ_ACTS] = { CORE_ACT_BUILD, CORE_ACT_VTOL_BUILD, CORE_ACT_RECLAIM, CORE_ACT_VTOL_RECLAIM,
-                                       CORE_ACT_RESURRECT, -1, -1, -1, -1 };
+                                       CORE_ACT_RESURRECT, -1, -1, -1, -1, -1, -1 };
     (void)q;
     return act >= 0 && act < WQ_ACTS ? BYTE[act] : -1;
 }

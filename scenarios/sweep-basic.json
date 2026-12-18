@@ -1,6 +1,6 @@
 {
  "format": "ta-scenario/1",
- "description": "The reclaim sweep (tools/sweep_regression.py): ARMCOM and two ARMCK on Two Continents beside six armcs_dead wrecks and eight Tree1 trees (the map's own tree type), interleaved, every one within 250 world units of a builder and at least 55 from the next, so the builders' sight maps them within seconds. Both commanders are listed, so the seats keep their storage under clear_existing. What a ring holds is read from the engine's feature grid, so a native feature near the scene joins the expectation rather than failing it.",
+ "description": "The reclaim sweep (tools/sweep_regression.py): ARMCOM and two ARMCK on Two Continents beside six armcs_dead wrecks and eight Tree1 trees (the map's own tree type), interleaved, every one within 250 world units of a builder and at least 55 from the next, so the builders' sight maps them within seconds; and three ARMSOLAR of the player's, two inside the big ring south of the features and one outside it, for the STRUCTURES kind. Both commanders are listed, so the seats keep their storage under clear_existing. What a ring holds is read from the engine's feature grid, so a native feature near the scene joins the expectation rather than failing it.",
  "seed": 20261026,
  "on_error": "abort",
  "setup": {
@@ -53,6 +53,33 @@
    "pos": [
     1150,
     1330
+   ]
+  },
+  {
+   "id": "sol0",
+   "type": "ARMSOLAR",
+   "owner": 0,
+   "pos": [
+    1320,
+    1560
+   ]
+  },
+  {
+   "id": "sol1",
+   "type": "ARMSOLAR",
+   "owner": 0,
+   "pos": [
+    1200,
+    1590
+   ]
+  },
+  {
+   "id": "sol2",
+   "type": "ARMSOLAR",
+   "owner": 0,
+   "pos": [
+    900,
+    1600
    ]
   },
   {

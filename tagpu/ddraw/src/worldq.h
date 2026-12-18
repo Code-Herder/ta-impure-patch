@@ -121,6 +121,9 @@ typedef struct WQ_UNIT {        /* one of the seat's own live units             
     uint8_t  active;            /* its activation bit, +0x10E bit 0: a structure is charged its energyuse
                                    and paid its makesmetal only while it is set (0x4013C5); 0 where the
                                    world keeps none                                                        */
+    float    built;             /* the part of it built, 1 - the build fraction left (+0x104), held to
+                                   [0, 1] (a NaN reads 0): what a reclaim of it credits of its metal cost
+                                   (engine/sim.md, the kill credit 0x486CDA)                               */
 } WQ_UNIT;
 
 /* A start position of the level, world px, its 0-based index (StartPos N is N - 1), and who the level seated there:
@@ -195,9 +198,13 @@ static inline int wq_cmd_formed(const WQ_CMD* c, unsigned nactions, unsigned nde
 /* WQ_ACT_PARK is the order a factory's finished unit gets when the factory holds no rally (engine/orders.md,
    *Park*): it never ends while it is the unit's only order, so a unit holding it alone holds no task.
    WQ_ACT_ACTIVATE and WQ_ACT_DEACTIVATE are the player's on and off (engine/orders.md, *The on and off*): a node
-   that sets or clears the unit's activation bit when its def is onoffable (WQ_DF_ONOFF) and ends at once. */
+   that sets or clears the unit's activation bit when its def is onoffable (WQ_DF_ONOFF) and ends at once.
+   WQ_ACT_RECLAIMUNIT and WQ_ACT_VTOL_RECLAIMUNIT are what the reclaim resolver (mode 12) gives a reclaimer for a
+   target unit when no reclaimable feature lies at the point (engine/orders.md, *The order resolver's reclaim
+   case*). */
 enum { WQ_ACT_MOBILEBUILD, WQ_ACT_VTOL_MOBILEBUILD, WQ_ACT_RECLAIM, WQ_ACT_VTOL_RECLAIM,
-       WQ_ACT_RESURRECT, WQ_ACT_BUILDINGBUILD, WQ_ACT_PARK, WQ_ACT_ACTIVATE, WQ_ACT_DEACTIVATE, WQ_ACTS };
+       WQ_ACT_RESURRECT, WQ_ACT_BUILDINGBUILD, WQ_ACT_PARK, WQ_ACT_ACTIVATE, WQ_ACT_DEACTIVATE,
+       WQ_ACT_RECLAIMUNIT, WQ_ACT_VTOL_RECLAIMUNIT, WQ_ACTS };
 /* The resolver's modes the rules ask (engine/orders.md, What each resolver mode answers). MOVE with a target
    is not a move: an enemy target answers RECLAIMUNIT for a builder and CAPTURE for a commander (0x43F893..
    0x43F8BC), so a move toward a unit passes no target and the unit's point. ATTACK on an allied or own target

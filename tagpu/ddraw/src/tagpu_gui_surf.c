@@ -2063,15 +2063,15 @@ static void sharp_sweep(const TAGPU_FRAME* f)
     kx = (f->game_width  > 0) ? (float)f->vp_w / (float)f->game_width  : 1.0f;
     ky = (f->game_height > 0) ? (float)f->vp_h / (float)f->game_height : 1.0f;
     if (h->flags & TAGPU_PK_SW_POPUP) {
-        const TAGPU_GAFENT *plate, *tongue, *bar[3], *label[3];
+        const TAGPU_GAFENT *plate, *tongue, *bar[TAGPU_PK_SWEEP_KINDS], *label[TAGPU_PK_SWEEP_KINDS];
         int i, ok;
-        int16_t row[3][4];
+        int16_t row[TAGPU_PK_SWEEP_KINDS][4];
         /* the rows inside the plate as the fill laid them: 6 px in, 21 apart, 112 x 18 (scaled) */
         float s = (float)(h->pop[2] - h->pop[0]) / 124.0f;
         plate  = sweep_ent(sweep_frame(style, "sweep-plate", 0));
         tongue = sweep_ent(sweep_frame(style, "sweep-tongue", 0));
         ok = plate && tongue;
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < TAGPU_PK_SWEEP_KINDS; i++) {
             bar[i]   = sweep_ent(sweep_frame(style, "sweep-bar", i == h->kind ? 1 : 0));
             label[i] = sweep_ent(sweep_frame(style, "sweep-label", 2 * i + (i == h->hot ? 1 : 0)));
             ok = ok && bar[i] && label[i];
@@ -2086,7 +2086,7 @@ static void sharp_sweep(const TAGPU_FRAME* f)
             mir_atlas_seen();
             sweep_quad(plate, h->pop[0] * kx, h->pop[1] * ky, h->pop[2] * kx, h->pop[3] * ky);
             sweep_quad(tongue, h->tongue[0] * kx, h->tongue[1] * ky, h->tongue[2] * kx, h->tongue[3] * ky);
-            for (i = 0; i < 3; i++) {
+            for (i = 0; i < TAGPU_PK_SWEEP_KINDS; i++) {
                 sweep_quad(bar[i], row[i][0] * kx, row[i][1] * ky, row[i][2] * kx, row[i][3] * ky);
                 sweep_quad(label[i], row[i][0] * kx, row[i][1] * ky, row[i][2] * kx, row[i][3] * ky);
             }

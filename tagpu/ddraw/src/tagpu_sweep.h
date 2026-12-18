@@ -2,9 +2,9 @@
 #define TAGPU_SWEEP_H
 /* tagpu_sweep.c -- the reclaim sweep: with RECLAIM armed (cursor mode 12), a left drag on the
    ground draws a ring; its release orders the selected reclaimers to take the features of the
-   chosen kind inside it, shared nearest-first (tagpu_sweepgeo.h); a click below the drag's
-   threshold is stock's click. The cursor shows a feature of the other kind as ground, and a click
-   on it orders nothing. A popup off the RECLAIM gadget's row picks the kind, and its quickkey
+   chosen kind inside it -- or, under STRUCTURES, the player's own structures and no feature --
+   shared nearest-first (tagpu_sweepgeo.h); a click below the drag's threshold is stock's click.
+   The cursor shows a feature of the other kind as ground, and a click on it orders nothing. A popup off the RECLAIM gadget's row picks the kind, and its quickkey
    cycles it, while armed; a right press or Esc ends a drag. What a commit queues is drawn by the engine's
    own queued-order markers. Off on GDI and on a puppet seat; the ring, the
    filter and the popup outside mode 12 too. The kind is kept in the settings store.
@@ -13,8 +13,9 @@
    packet's copied table (PK_SWEEP) and hands back the popup it drew (TAGPU_CMD_SWEEP). */
 #include "tagpu_packet.h"
 
-/* the kind of feature a ring takes; the first is ALL */
-enum { SWEEP_METAL, SWEEP_ENERGY, SWEEP_ALL };
+/* what a ring takes: features of metal, of energy or of either (the popup's M + E), or the player's
+   own structures; the default is ALL */
+enum { SWEEP_METAL, SWEEP_ENERGY, SWEEP_ALL, SWEEP_STRUCT, SWEEP_KINDS };
 
 /* DLL attach, after tagpu_route_init: arms when the router holds all of its sites */
 void tagpu_sweep_init(void);

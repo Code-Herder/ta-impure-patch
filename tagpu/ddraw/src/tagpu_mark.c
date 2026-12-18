@@ -1229,8 +1229,9 @@ static void sw_square(double x, double y, double half, int col)
 static void sw_readout(const TAGPU_FXVIEW* v, const TAGPU_PK_SWEEP* h, double cx, double top,
                        double bottom)
 {
-    static const char* const KIND[3] = { "METAL", "ENERGY", "ALL" };
-    static const char* const NONE[3] = { "NO WRECKS HERE", "NO TREES HERE", "NO FEATURES HERE" };
+    static const char* const KIND[TAGPU_PK_SWEEP_KINDS] = { "METAL", "ENERGY", "M + E", "STRUCTURES" };
+    static const char* const NONE[TAGPU_PK_SWEEP_KINDS] = { "NO WRECKS HERE", "NO TREES HERE", "NO FEATURES HERE",
+                                                            "NO STRUCTURES HERE" };
     char head[16], counts[48], sums[48];
     double lo = v->evpL + 92.0 * s_px, hi = v->evpL + v->evw - 92.0 * s_px;
     double ty = top - 22.0 * s_px, x = cx < lo ? lo : cx > hi ? hi : cx;
@@ -1244,7 +1245,10 @@ static void sw_readout(const TAGPU_FXVIEW* v, const TAGPU_PK_SWEEP* h, double cx
         return;
     }
     counts[0] = sums[0] = 0;
-    if (h->nwreck) _snprintf(counts, sizeof counts, "%u WRECK%s", (unsigned)h->nwreck, h->nwreck > 1 ? "S" : "");
+    if (h->kind == 3)
+        _snprintf(counts, sizeof counts, "%u STRUCTURE%s", (unsigned)h->nwreck, h->nwreck > 1 ? "S" : "");
+    else if (h->nwreck)
+        _snprintf(counts, sizeof counts, "%u WRECK%s", (unsigned)h->nwreck, h->nwreck > 1 ? "S" : "");
     if (h->ntree) {
         size_t at = strlen(counts);
         _snprintf(counts + at, sizeof counts - at, "%s%u TREE%s", at ? "  " : "", (unsigned)h->ntree,
