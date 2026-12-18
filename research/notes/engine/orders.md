@@ -340,9 +340,14 @@ with the mapped bit (`0x43F623..0x43F67B`) and a feature whose def has `+0xFE` b
 (`0x43F67D..0x43F688`), `VTOL_RECLAIM` (`0x501B68`) when the def's `+0x241` bit 11 is set
 (`0x43F68A..0x43F69F` → the name tail `0x4401C7`) or `RECLAIM` (`0x5016C4`, `0x43F6A5` →
 `0x440183`, the name pushed at `0x440187` and resolved by `0x438760` at `0x44018F`); else, with a
-target unit, `VTOL_RECLAIMUNIT` (`0x501B48`, `0x43F6B2..0x43F6C6`) or `RECLAIMUNIT` (`0x501B5C`,
-`0x43FA33`); with none, the answer byte is 0 (`0x43F6AA..0x43F6AC` → `0x4401DC`, the store at
-`0x4401E3`). **So with no target unit mode 12 answers a reclaim-family order or nothing.**
+target unit, `VTOL_RECLAIMUNIT` (`0x501B48`, `0x43F6B2..0x43F6C6`, by the same bit 11) or `RECLAIMUNIT`
+(`0x501B5C`, the `jmp` at `0x43F6CC` to `0x43FA33`); with none, the answer byte is 0
+(`0x43F6AA..0x43F6AC` → `0x4401DC`, the store at `0x4401E3`). **So with no target unit mode 12
+answers a reclaim-family order or nothing**, and with one a reclaimable mapped feature at `pos`
+still wins over it. Before any mode's case, a target unit without the live bit `+0x110` bit 28 is
+refused outright (`test [edi+0x110],0x10000000` at `0x43F0F4`, `je 0x4401DC`) [DISASSEMBLED
+2026-12-17]. The reclaim sweep's STRUCTURES kind asks this case with each structure as the target
+at its own position and keeps only a unit reclaim (`tasim_sweep.c`, `tasim_sweep_order_unit`).
 **The mapped test is the viewed player's, not the issuing unit's owner's**: the grid's dimensions
 come from the unit's owner record (`[unit+0x96]`, `0x43F5AF`), but the explored word is
 `main+0x14273` and its bit index the byte `main+0x2A43` (`0x43F5E2`, `0x43F5F0`) [DISASSEMBLED
