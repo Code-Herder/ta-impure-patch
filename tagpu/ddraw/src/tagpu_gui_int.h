@@ -15,7 +15,9 @@
 enum {
     PK_FRAME = 1,   /* a flip: `surf` is the presented surface; `l,t,r,b` the
                        Config panel's box on the screen while it is open, at
-                       this flip, inclusive, `r < l` none (tagpu_menu_panel_box) */
+                       this flip, inclusive, `r < l` none (tagpu_menu_panel_box);
+                       `ck` 1 when this flip showed the shell's main menu
+                       (tagpu_gui_hook.c, shell_menu_on_top)                     */
     PK_RESET,       /* forget every twin (TAGPU_GUI_WHY_*: re-arm, overflow)  */
     PK_SEED,        /* `surf` w x h: the twin, made empty; nothing follows     */
     PK_FREE,        /* `surf` is gone                                          */

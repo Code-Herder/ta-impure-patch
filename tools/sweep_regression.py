@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Native-input assertions for the reclaim sweep (tagpu_sweep.c): with RECLAIM armed, a left drag
 on the ground draws a ring whose release orders the selected reclaimers to take the features of
-the chosen kind inside it, shared nearest-first; the RECLAIM gadget's quickkey cycles the kind.
+the chosen kind inside it -- or, under STRUCTURES, the player's own structures -- shared
+nearest-first; the RECLAIM gadget's quickkey cycles the kind.
 
     sweep_regression.py <instance> core      cases (a)-(m) below
-    sweep_regression.py <instance> replay    the sweep-basic test group's gestures (two arms)
+    sweep_regression.py <instance> replay    the sweep-basic test group's gestures (three arms)
     sweep_regression.py <instance> preview   a ring held mid-drag: the marker pass's count; then
                                              the zoom lever's 0.5: (c) again, the drag's radius and the
                                              drag threshold
@@ -26,8 +27,8 @@ take `--launch`, which holds the run lock (tools/runlock.py), launches the insta
 launch's hold (tagpu_hold.on) on the scenario and stops it afterwards.
 
 The cases (core), ARMCOM and both ARMCK selected:
-  (a) the RECLAIM gadget arms mode 12; (b) its quickkey cycles METAL, ENERGY, ALL and keeps the
-  mode; (c) a METAL ring without Shift: the union of the lists' reclaim-family nodes is the
+  (a) the RECLAIM gadget arms mode 12; (b) its quickkey cycles METAL, ENERGY, ALL, STRUCTURES and
+  keeps the mode; (c) a METAL ring without Shift: the union of the lists' reclaim-family nodes is the
   expected METAL set, each feature once, and each builder's own targets come in the order
   sweep_split gives for the inputs read back here, then mode 1; (d) ENERGY and (e) ALL, the same;
   (f) a Shift ring after a move and a METAL prefix: every list keeps it all, no feature twice,
@@ -35,10 +36,14 @@ The cases (core), ARMCOM and both ARMCK selected:
   after the same: the prefix's reclaims of the ring's own features stay at the head, the move goes,
   the rest is added, and it disarms; (f3) an ENERGY ring the same: the wrecks go too; (g) a click on a wreck under METAL is
   stock's: every list is that wreck alone, mode 1; (h) on a tree under METAL the cursor is the
-  engine's "nothing", 0x13, and a click orders nothing and keeps the mode; (i) a right press
+  engine's "nothing", 0x13, and a click orders nothing and keeps the mode; (h2) so is a wreck's
+  under STRUCTURES; (i) a right press
   mid-drag orders nothing and keeps the mode, a second one disarms; (j) Esc the same; (k) a ring
   on bare ground orders nothing and keeps the mode; (l) a drag across the view gives the drag's own
-  radius, no screen cap; (m) the level's counters: no self-check mismatch, no list cap.
+  radius, no screen cap; (n) a STRUCTURES ring without Shift: every list is unit reclaims of the
+  player's structures in the ring, each once, in sweep_split's order, then mode 1, and the
+  builders reclaim them while the one outside stands; (m) the level's counters: no self-check
+  mismatch, no list cap.
 
 What each ring holds is computed here from the engine's own grid, by peek, with the rules the DLL
 applies (tagpu_sweep.c, enumerate): anchors whose centre is in the ring, the def's reclaimable
@@ -57,8 +62,8 @@ import subprocess
 import sys
 import time
 
-from resource_regression import ACK_S, CHECK_FAILURES, TACLI, TREE, Check, tacli_api
-import runlock
+from resource_regression import (ACK_S, CHECK_FAILURES, TACLI, TREE, Check, cap_failure, hold_instance,
+                                 tacli_api)
 
 SCENARIO = TREE / "scenarios/sweep-basic.json"
 END_SCENARIO = TREE / "scenarios/replay-end.json"
@@ -76,8 +81,9 @@ def _sweeptest():
 
 GEO = _sweeptest()
 
-KINDS = ("METAL", "ENERGY", "ALL")      # tagpu_sweep.h's enum, in the quickkey's cycle
+KINDS = ("METAL", "ENERGY", "ALL", "STRUCTURES")   # tagpu_sweep.h's enum, in the quickkey's cycle
 FAMILY = {"RECLAIM", "VTOL_RECLAIM", "RESURRECT"}
+UNIT_FAMILY = {"RECLAIMUNIT", "VTOL_RECLAIMUNIT"}
 NOTHING = 0x13                          # the engine's "nothing" cursor (0x49925D, 0x43F098)
 RING_MAX_WU = 4096                      # tagpu_sweep.c: the scan's bound, world px
 LIST_CAP = 1024                         # SWEEP_LIST_CAP
@@ -164,20 +170,23 @@ def drawn_line(line):
     return [] if rest == "none" else [int(x) for x in rest.partition("=")[2].split(",")]
 
 
+POP_H = 6 + 21 * len(KINDS) + 3        # tagpu_sweep.c: a row a kind
+
+
 def popup_geometry(b, q8, H):
     """tagpu_sweep.c's popup_rect for the gadget rect `b` (x, y, w, h), the HUD scale `q8` and the
     engine's screen height `H`: (pop, rows), screen rects x0, y0, x1, y1; None when not shown."""
     if (b[0] < 0 or b[0] + b[2] > 128 or b[1] < 32 or (b[1] + b[3] + 32) * q8 > H * 256):
         return None
-    lo, hi = 34, H * 256 // q8 - 32 - 72 - 2
+    lo, hi = 34, H * 256 // q8 - 32 - POP_H - 2
     if hi < lo:
         return None
-    y0 = min(max(b[1] + b[3] // 2 - 36, lo), hi)
+    y0 = min(max(b[1] + b[3] // 2 - POP_H // 2, lo), hi)
 
     def scr(x, y, w, h):
         f = lambda v: (v * q8 + 128) >> 8
         return [f(x), f(y), f(x + w), f(y + h)]
-    return scr(129, y0, 124, 72), [scr(135, y0 + 6 + 21 * i, 112, 18) for i in range(3)]
+    return scr(129, y0, 124, POP_H), [scr(135, y0 + 6 + 21 * i, 112, 18) for i in range(len(KINDS))]
 
 
 def tacli(*args, timeout=600):
@@ -201,7 +210,7 @@ class Feature:
         self.energy, self.metal, self.recl = energy, metal, recl
 
     def kind_ok(self, kind):
-        return {"METAL": self.metal > 0, "ENERGY": self.energy > 0}.get(kind, True)
+        return {"METAL": self.metal > 0, "ENERGY": self.energy > 0}.get(kind, kind == "ALL")
 
     def __repr__(self):
         return f"<{self.cx},{self.cz} e={self.energy:g} m={self.metal:g}>"
@@ -420,6 +429,48 @@ class Sweep(Check):
     def lists(self):
         return {b: self.targets(b) for b in self.builders}
 
+    def slot_of(self, ptr):
+        assert ptr >= self.base and (ptr - self.base) % 0x118 == 0, f"a target 0x{ptr:x} is no unit"
+        return (ptr - self.base) // 0x118
+
+    def unit_targets(self, name):
+        """`name`'s unit reclaims in list order, as their target units' slots."""
+        return [self.slot_of(o["target"]) for o in self.orders(name)
+                if self.action_name(o["action"]).upper() in UNIT_FAMILY]
+
+    def unit_lists(self):
+        return {b: self.unit_targets(b) for b in self.builders}
+
+    def structures(self, c, r):
+        """What a STRUCTURES ring round `c` of radius `r` takes, by tasim_sweep.c's rule read from the
+        engine: the player's live units (+0x110 bit 28) whose def has no move class (+0x22F 0) and that
+        are not a selected builder, at a position (+0x6A, +0x72 >> 16) inside the ring. {slot: (x, z,
+        hp, maxdamage, metal cost)}: the health +0x108, def +0x1FA and +0x18A, for the split's ticks."""
+        out = {}
+        mine = {self.units[b] for b in self.builders}
+        for u in self.call("roster", "--json")["units"]:
+            slot = u["engine_index"]
+            if u["owner"] != 0 or slot in mine:
+                continue
+            a = self.base + slot * 0x118
+            flags, d = self.values(f"0x{a + 0x110:x}", f"0x{a + 0x92:x}")
+            if not flags & 0x10000000 or self.values(f"0x{d + 0x22f:x}:1")[0]:
+                continue
+            x, _, z = (v >> 16 for v in struct.unpack("<iii", self.bytes(f"0x{a + 0x6a:x}:xc")))
+            if not GEO.inside(c[0], c[1], r, x, z):
+                continue
+            hp = struct.unpack("<h", self.bytes(f"0x{a + 0x108:x}:x2"))[0]
+            maxhp = self.values(f"0x{d + 0x1fa:x}")[0]
+            cost = struct.unpack("<f", self.bytes(f"0x{d + 0x18a:x}:x4"))[0]
+            out[slot] = (x, z, hp, maxhp, cost)
+        return out
+
+    def workertime(self):
+        """The builders' mean workertime, def +0x1FE: the split's for a structure (tasim_sweep.c)."""
+        wt = [self.values(f"0x{self.values(f'0x{self.address(b) + 0x92:x}')[0] + 0x1fe:x}:2")[0]
+              for b in self.builders]
+        return sum(wt) / len(wt)
+
     def clear(self):
         """No order left to any builder: a stop through the order applier, which replaces the
         queue and leaves the selection and the cursor mode alone."""
@@ -493,12 +544,12 @@ class Sweep(Check):
         return got[-1].split("sweep: kind ", 1)[1].strip() if got else "ALL"
 
     def set_kind(self, want):
-        for _ in range(3):
+        for _ in range(len(KINDS)):
             if self.kind() == want:
                 return
             self.tap_quickkey()
             self.once(self.mode() == 12, "the quickkey disarmed reclaim")
-        assert self.kind() == want, f"three quickkeys did not reach {want}: the kind is {self.kind()}"
+        assert self.kind() == want, f"{len(KINDS)} quickkeys did not reach {want}: the kind is {self.kind()}"
 
     # -- aiming
     def aim(self, x, z):
@@ -526,7 +577,7 @@ class Sweep(Check):
 
     # -- the log
     def mark(self):
-        self.log += [ln.rstrip() for ln in self.reader()]
+        self.read()
         return len(self.log)
 
     def lines(self, start, kind):
@@ -610,7 +661,7 @@ def cases_ab(s):
     s.once(s.mode() == 12, "(a) the RECLAIM gadget did not arm mode 12")
     first = s.kind()
     seen = []
-    for _ in range(3):
+    for _ in range(len(KINDS)):
         start = s.mark()
         s.tap_quickkey()
         got = s.lines(start, "kind")
@@ -618,7 +669,7 @@ def cases_ab(s):
         seen.append(got[0]["kind"])
         assert s.mode() == 12, f"(b) the quickkey disarmed reclaim (mode {s.mode()})"
     i = KINDS.index(first)
-    want = [KINDS[(i + k) % 3] for k in (1, 2, 3)]
+    want = [KINDS[(i + k) % len(KINDS)] for k in range(1, len(KINDS) + 1)]
     assert seen == want, f"(b) the quickkey cycled {seen}, want {want}"
 
 
@@ -748,6 +799,58 @@ def case_gh(s, scene):
     s.no_commit(start, what)
     assert s.lists() == got, f"{what}: the lists changed to {s.lists()}"
     assert s.mode() == 12, f"{what}: mode {s.mode()}"
+    what = "(h2) a click on a wreck under STRUCTURES"
+    s.set_kind("STRUCTURES")
+    cursor, start = click_at(s, wreck.cx, wreck.cz)
+    assert cursor == NOTHING, f"{what}: the cursor over the wreck is 0x{cursor:x}, want 0x13"
+    s.no_commit(start, what)
+    assert s.lists() == got and not any(s.unit_lists().values()), f"{what}: the lists changed"
+    assert s.mode() == 12, f"{what}: mode {s.mode()}"
+
+
+def unit_ticks(hp, maxhp, cost, wt):
+    """tasim_sweep.c's unit_ticks: 16 ticks a hit of the unit reclaim's step 0x438650, at least 1."""
+    step = max(math.floor(wt * maxhp * 15.0 / (max(cost, 10.0) * 300.0)), 1)
+    return 16 * (math.ceil(hp / step) if hp > 0 else 1)
+
+
+def case_n(s):
+    """A STRUCTURES ring without Shift from builders with no orders: the union of the lists' unit
+    reclaims is the player's structures in the ring, each once, each builder's in sweep_split's
+    order; mode 1; and the builders reclaim them while the one outside the ring stands."""
+    what = "(n) a STRUCTURES ring"
+    s.clear()
+    s.arm()
+    s.set_kind("STRUCTURES")
+    builders = s.inputs()
+    wt = s.workertime()
+    pc, pe, start = s.drag(*BIG)
+    line = s.commit_line(start, what)
+    c = (pc[0] >> 16, pc[2] >> 16)
+    r = radius(pc, pe, 1.0)
+    assert line["r"] == r and line["kind"] == "STRUCTURES" and line["shift"] == 0, f"{what}: {line}"
+    want = s.structures(c, r)
+    outside = set(s.structures(c, 100000)) - set(want)
+    assert len(want) >= 2 and outside, f"{what}: the scene's solars: {sorted(want)} in, {sorted(outside)} out"
+    got = s.unit_lists()
+    taken = [t for b in s.builders for t in got[b]]
+    assert sorted(taken) == sorted(want), f"{what}: taken {sorted(taken)}, want {sorted(want)}"
+    assert not any(s.lists().values()), f"{what}: a feature was taken: {s.lists()}"
+    order = sorted(want, key=lambda k: ((want[k][0] - c[0]) ** 2 + (want[k][1] - c[1]) ** 2,
+                                        want[k][1], want[k][0], -1 - k))
+    targets = [(want[k][0], want[k][1], unit_ticks(*want[k][2:], wt)) for k in order]
+    pairs, _ = GEO.order_sweep(builders, targets)
+    for i, b in enumerate(s.builders):
+        expect = [order[k] for who, k in pairs if who == i]
+        assert got[b] == expect, f"{what}: {b}'s targets {got[b]}, the split gives {expect}"
+    assert line["found"] == line["issued"] == len(want) and line["mismatch"] == 0 and \
+        line["builders"] == len(s.builders), f"{what}: {line}, {len(want)} structures"
+    assert s.mode() == 1, f"{what}: mode {s.mode()}"
+    alive = lambda: {u["engine_index"] for u in s.call("roster", "--json")["units"] if u["owner"] == 0}
+    s.until(lambda: not (set(want) & alive()) or None, f"{what}: the structures were not reclaimed",
+            ticks=6000, step=120)
+    assert outside <= alive(), f"{what}: a structure outside the ring went: {sorted(outside - alive())}"
+    return sorted(want)
 
 
 def case_ij(s):
@@ -872,15 +975,19 @@ def core(s):
     case_ij(s)
     case_k(s)
     long_drag(s, "(l) a drag across the view", 1.0)
+    taken = case_n(s)
     s.clear()
     f = level_end(s)
-    print(f"sweep-core: (a)-(l) passed; (m) level end {f}")
+    print(f"sweep-core: (a)-(l) and (n) {taken} passed; (m) level end {f}")
 
 
 def replay(s):
-    """The test group's gestures, arming reclaim twice: a METAL ring without Shift, then an
-    ENERGY ring under Shift that appends to it, so the recording carries the orders of both and
-    the builders reclaim through them for the rest of the level."""
+    """The test group's gestures, arming reclaim twice -- stock's arming plays `specialorders` on the
+    recording machine only, and two plays stay within replay-absent.tsv's floor: a METAL ring
+    without Shift, then, with Shift held through both, a STRUCTURES ring that appends the player's
+    solars and an ENERGY ring that appends to all of it -- its split's inputs read the unit
+    reclaims queued before it -- so the recording carries the orders of all three and the builders
+    reclaim through them, the solars included, for the rest of the level."""
     setup(s)
     s.arm()
     s.set_kind("METAL")
@@ -888,15 +995,20 @@ def replay(s):
     first = s.commit_line(start, "the METAL ring")
     assert first["issued"] > 0 and s.mode() == 1, f"the METAL ring: {first}, mode {s.mode()}"
     s.arm()
-    s.set_kind("ENERGY")
-    pc, pe, start = s.drag(*BIG, shift=True)
-    second = s.commit_line(start, "the Shift ENERGY ring")
-    assert second["issued"] > 0, f"the Shift ENERGY ring: {second}"
+    s.press("shift")
+    for kind in ("STRUCTURES", "ENERGY"):
+        s.set_kind(kind)
+        pc, pe, start = s.drag(*BIG)
+        line = s.commit_line(start, f"the Shift {kind} ring")
+        assert line["issued"] > 0 and line["shift"] == 1 and s.mode() == 12, \
+            f"the Shift {kind} ring: {line}, mode {s.mode()}"
     s.lift("shift")
     s.until(lambda: s.mode() == 1, "Shift's release did not disarm")
     assert s.arms <= 2, f"the script armed reclaim {s.arms} times"
     total = {b: len(v) for b, v in s.lists().items()}
-    print(f"sweep-replay: METAL and Shift ENERGY rings committed; reclaim orders {total}")
+    units = {b: len(v) for b, v in s.unit_lists().items()}
+    print(f"sweep-replay: METAL, Shift STRUCTURES and Shift ENERGY rings committed; reclaim orders "
+          f"{total}, unit reclaims {units}")
 
 
 def held_count(s, what, key="sweep"):
@@ -1056,7 +1168,7 @@ def popup_cases(s, zoomfile, ztmp):
         f"(L3a) the popup at {a['popup']}, drawn at {drawn[-1]}, the geometry gives {pop}"
     q8 = a["q8"][0]
     capture(f"the armed popup at q8 {q8}")
-    for zoom, row, kind in ((None, 1, "ENERGY"), ("0.5", 0, "METAL")):
+    for zoom, row, kind in ((None, 1, "ENERGY"), (None, 3, "STRUCTURES"), ("0.5", 0, "METAL")):
         what = f"(L3{'a' if zoom is None else 'b'}) a click on the {kind} row" + \
                (f" at zoom {zoom}" if zoom else "")
         if zoom:
@@ -1077,7 +1189,7 @@ def popup_cases(s, zoomfile, ztmp):
         s.no_commit(start, what)
         assert s.lists() == before and s.mode() == 12, f"{what}: mode {s.mode()}, lists {s.lists()}"
     print(f"sweep-popup: anchored at {a['gadget']} {a['rect']}, drawn at {pop} (q8 {q8}); "
-          f"the ENERGY and, at zoom 0.5, the METAL row picked")
+          f"the ENERGY, the STRUCTURES and, at zoom 0.5, the METAL row picked")
 
 
 def kindsave(s, instance):
@@ -1173,7 +1285,7 @@ def preview(s, gamedir):
 def launched(instance, mode):
     """The instance launched on the scenario with the launch's hold, under the run lock; the
     callable that stops it and takes the hold lever back."""
-    runlock.hold(TREE, f"sweep_regression {mode} on {instance}")
+    hold_instance(f"sweep_regression {mode} on {instance}", instance)
     gamedir = tacli_api().Instance(instance).gamedir
     lever = gamedir / "tagpu_hold.on"
     had = lever.exists()
@@ -1240,6 +1352,12 @@ def main():
     finally:
         if stop:
             stop()
+    # a game this run launched has stopped: a refusal of the GPU memory cap anywhere in it fails
+    # the mode, whatever its checks saw (resource_regression, THE CAP'S REFUSALS)
+    refused = cap_failure(a.instance) if stop else None
+    if refused:
+        print(f"sweep regression FAILED: {refused}", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -1,20 +1,23 @@
 # The restorer
 
-Undithering on by default, the compute restorer and the terrain restore.
+Undithering and its switch, the compute restorer and the terrain restore.
 
 *A module note: it states the module as it is now. A landing that changes the module edits its section here in place; what the landing measured and what its review found go to the commit, its `landing-review:` note and the gate's plan note. Section numbers are those of the retired [GPU status](../gpu-status.md) page, which indexes them.*
 
 Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1f5988624c52048f5b20cd`). `main` = `*(void**)0x511DE8`, the `TAdynmemStruct`.
 
-## Undithering ships on, and the UI is restored too
+## Undithering is the player's choice, and the UI is restored too
 
-Two facts about Classic++ were false in the shipped configuration until this landing: nothing
-undithered, and nothing in the UI could ever have.
+**It is off by default**: the Classic++ preset is `assets=0`, the game's own dithered art, lit and
+shadowed ([renderers](../renderers.html) §2.10b). The *Undithered assets* row turns it on, live,
+and the choice is stored as the Custom style. Until it is on no restore list is armed and the
+restorer is not brought up: no compute pipeline, no launch self-test, no crash filter. Without the
+store (`tagpu_defaults.off`) a bare `tagpu_classicpp.on` still means every part of the switch,
+`assets=1` included.
 
 ### The restorer had a second lever, and it was on no defaults table
 
-`tagpu_classicpp.on` is a play default and logs `classicpp: assets=1 light=1`. What actually fed
-the restorer was a separate file, `tagpu_restorevk.on`, tested in exactly two places
+`tagpu_classicpp.on` is a play default. What actually fed the restorer was a separate file, `tagpu_restorevk.on`, tested in exactly two places
 (`tagpu_gaf_atlas_restore_vk` for the unit/feature/effects atlases, and `tagpu_terr.c`'s arm beat
 for the terrain atlas, which is not a GAF atlas). Nothing armed it, so a player launching the
 game got the raw 8-bit palette art of 1997 with a menu row saying `Undithered assets: On`.
@@ -25,14 +28,16 @@ one row. The lever is gone as a name; the `restorevk:` log prefix stays, being t
 lane tag rather than the lever.
 
 **"Read at attach, latched per pass" was never true of those sites and is not a constraint.**
-Both were already POLLED — the GAF one on each owner's 30-frame arm beat, the terrain one on its
-own — so the latch takes on the first beat at which the answer is yes. The latch is a LIFETIME:
+Both are POLLED — the GAF one by each owner's `consumer_ask` (`tagpu_feat.c`, `tagpu_fx.c`), on
+its 30-frame arm beat and in the gather that builds the atlas, together with the atlas's CPU
+mirror, so a level's first frame already has both; the terrain one on its own — so the latch takes
+on the first ask at which the answer is yes. The latch is a LIFETIME:
 it guards one `malloc` whose address a consumer holds raw for the rest of the frame, which is
 why it must not be re-taken. Turning the knob OFF is answered where it always was, by the
 publishers' `restored` flag and by `tagpu_vk_restore.c`'s `may_draw`, which put `uRestored` back
 to 0 and pause the job in place without freeing anything.
 
-Measured at 1024x768 on `pose-inventory`, Two Continents, play defaults, no arm file:
+Measured at 1024x768 on `pose-inventory`, Two Continents, play defaults with `assets=1`, no arm file:
 
 | | whole frame | grass (330,560)-(430,640) |
 |---|---|---|
@@ -157,7 +162,11 @@ the Vulkan renderer down as before.
 **The consumers** (`tagpu_vk_terr.c`, `_feat.c`, `_fx.c`, `_unit.c`, `_gui.c`). Each one's "the
 restorer refused" latch now holds for one restorer epoch; the render options' retry moves the
 epoch, so a consumer that gave up asks again. Every destination twin carries STORAGE usage,
-which OUT writes through.
+which OUT writes through. FILL reads two source forms: an RGBA8 base, colours already expanded
+and alpha 0 at a key (`srcBase` 1: the feature, effect and unit jobs), or an R8 atlas of palette
+indices through the table the job was made with (`srcBase` 0: the UI's jobs through the
+presented palette, and the terrain's through the engine's, its base atlas being the tile atlas's
+indices — [colour](colour.html) §2.88).
 
 **What it costs** (the same instance and scenario, `feat-forest` on Two Continents, 1024 × 768,
 vsync off, RTX 4070): the terrain in 996 ms of wall time and 389 ms of GPU, against the fragment
@@ -198,17 +207,28 @@ restore request is built, under the teardown fence (`tagpu_terr.c` is `fenced` o
 `thread-split.allow`). `nb_build` copies the map once and bounds every tile id in the copy by the
 atlas's tile count before it makes a key. **Nothing is patched.**
 
-**The hand-over** (`tagpu_terr.h`). The instance record is eight shorts (`TAGPU_TERR_ICOMP`): the
-grid cell, the tile's cell in the base atlas with the mirror flags, and the key's cell. The
-hand-over gains the key frames in atlas order, the centre-out order over them and the atlas's
-size; `nbOn` says this frame's records carry keys. The terrain's vertex shader samples the
-restored colour at the key's cell when `uNbhd` is set, and the base atlas's tile otherwise.
+**The hand-over** (`tagpu_terr.h`). The per-cell key, `s_cellKey`, crosses as `keys`: a u32 a map
+cell on the tile map's grid, under `keySerial`, which moves where `nb_build` installs the keys and
+where the restore drop frees them (a new level or a new tile set, `ensure_atlas`), so the Vulkan lane uploads them once per build into an
+`R32_UINT` image beside the level's tile map (binding 9, read by the vertex stage). They are handed
+over only on the tile map's grid (`keys` NULL otherwise), with the key frames in atlas order, the
+centre-out order over them and the atlas's size; `nbOn` says this frame's hand-over carries them. The
+keys never change between an install and a drop: a job paints the neighbourhood atlas, not the key.
+The terrain's vertex shader fetches a cell's key at the texel it fetches the cell's tile from — a
+cell past the map, the key of the cell it folds to — and samples the restored colour at the key's
+cell (column `key % nbCols`, row `key / nbCols`) when `uNbhd` is set, and the base atlas's tile
+otherwise. While a hand-over carries no keys the image keeps whatever it last held (one zero texel
+if it was never filled) and is not read, since `uNbhd` is then 0: resizing it away and back each
+time the keys come and go would retire an image at every restore drop.
 
 **The feed.** One terrain job, fed each frame (`nb_feed`): the keys of the cells on screen not yet
 queued go in, and while any key on screen is not painted — however it was queued, each key keeps
 its place in the FIFO queue — the job runs at prio 0 with the whole budget; otherwise the rest of
 the map follows centre-out, one batch queued behind the one in flight, at prio 6 with a 2 ms GPU
-cap (`tagpu_rcore_job_budget`). A resize that retires an image the job uses frees the job first:
+cap (`tagpu_rcore_job_budget`). The keys on screen are worked out on the CPU from the hand-over's
+grid, tile map and keys by the vertex stage's own rule (`nb_cell_key`: a cell the shader does not
+draw has no key, a cell past the map takes its fold's), in the grid's order. A resize that retires
+an image the job uses frees the job first:
 the retire ends the image's use only if nothing names it afterwards, which the terrain pass
 guarantees for its own descriptor sets and a live job would not. A new job's first barrier on its
 destination (`dst_ready`) now waits for every earlier user of the image, the transition out of
@@ -218,7 +238,10 @@ screen's 479 keys in 114 ms, the whole map in 19.3–26.3 s, Lava Alley's in 3.2
 
 **Whether it fits** (D10): the atlas against half of what the driver says is free —
 `VK_EXT_memory_budget` through `VK_KHR_get_physical_device_properties2`, which the instance now
-enables when the loader offers it — or a quarter of the largest device-local heap. **A seam fix
+enables when the loader offers it — or a quarter of the largest device-local heap, and under the
+GPU memory cap a harness launch sets (`gpumem=`) at most the cap's headroom, so a capped game
+restores per tile rather than reach the cap ([the Vulkan backend](vulkan-backend.html), *The GPU
+memory cap*). **A seam fix
 rode with it:** the device-extension walk in `tagpu_vk.c` stopped as soon as its two-entry array
 was full, which `VK_KHR_maintenance1` fills, so no extension listed after it was ever seen; the
 bound now guards the append. Where the atlas does not fit, the device refuses it, the keys need an
@@ -227,6 +250,57 @@ atlas, or a refusal of the restorer stands (asked before the atlas is sized, so 
 off allocates none), the terrain restores per tile as in §2.102, on tiny.
 `tagpu_restorefault.on`'s `nbfit` drives the first, `nballoc` the second on the first map after
 the pass comes up.
+
+**The restored chain and its ledger** (`tagpu_vk_terr.c` `chain_maintain`). Below a texel a target
+pixel the terrain reads a 5-level mip chain of the restored atlas, per tile or per key
+([terrain & depth](../terrain-depth.html) §7.1), kept equal cell by cell to what the job has painted.
+After `chain_maintain` the chain is the reduction of level 0 as the previous frame's slice left it:
+this frame's slice runs after every `prepare` (`tagpu_vk.c`), so the chain trails level 0 by one
+slice — an ordering, not a race — and a cell not reduced yet shows its base chain for that frame.
+Three facts make it hold:
+
+- **(a) A new terrain job clears its destination at its first OUT, not when it is made**: every
+  terrain job is made with `repaint` 0, and `dst_ready` clears the image at the job's first OUT,
+  the same record that moves `painted`. On a paged atlas each page's job clears its own layer
+  (`tagpu_vk_restore_job_layers`), so the picture — `have`, and with it the `picture` the ledger
+  is given — stands only once every page's job has painted, and until then no layer is read
+  while it may still be `UNDEFINED`; a paged chain is reduced whole whenever `painted` moves, as
+  per-tile frames always are (c). Until then level 0 is what the previous job left. So on a
+  new job (`s_rjGen`, which every terrain job made moves) with nothing painted, the chain is
+  **kept** while the picture stands — a job made again on an unchanged request, after a failure
+  once the restorer epoch moves, keeps `have` — and **cleared** while it does not; the job's first
+  paint is reduced **whole**, never through the list, because that OUT cleared level 0 first. The
+  rule is `tagpu_chain_rest_step` (`inc/tagpu_chain.h`), which `tools/replay/chain_test.py` drives
+  through a failure, a restart and a new request against a model of level 0. No game reaches the
+  kept case on demand: it needs a terrain job that failed after painting, on an unchanged request,
+  and the epoch moved in the same process, and no fault lever fails a job partway (`probe` fails
+  before the first paint, and a process `lost` or `crash` relaunches frees the job and both chains
+  at `tagpu_vk_terr_down`), so the kept window is checked by that model alone. In game the oracle
+  reads `rest gpu-differ=0` on every line of a per-tile (`nbfit`) run and across the retry the
+  render options' undithering On makes after a `probe` refusal.
+- **(b) The neighbourhood queue is FIFO** (*The feed* above: one size class, and `form_batch`
+  takes the head's class in queue order). So `painted = P` means places `[0, P)` are painted, and
+  the ledger reduces only the keys of the places painted since its last frame — `s_nbAt[place]`,
+  the inverse of the feed's place map, in pushes of 24 cells. A count past what was queued is data
+  that does not hold: it is said once (`terr: the restored chain's ledger cannot follow the queue
+  …`) and the whole chain is reduced.
+- **(c) Per-tile frames are not FIFO** (two size classes, wrapping and not), so that chain is
+  reduced whole whenever `painted` moves, which happens only during its one-shot list.
+
+**If neighbourhood frames ever get a second size class, (b) fails**, and the chain oracle's
+`rest gpu-differ` names it (`tagpu_chaincheck.on`). `painted` is the job's count while the picture
+stands (`s_rgbAtlas.have`) and 0 otherwise; a job given up keeps its last count, so its last
+slice's paints are still reduced. The ledger runs in the pass's `prepare`, never as a callback in
+the restorer's slice: a crash inside `tagpu_vk_restore_step` is blamed on the restorer and turns it
+off for the driver (§2.102). `uRestChain` is 1 only while the chain is laid out, holds this job's
+ledger (`gen == s_rjGen`) and has the restored atlas's grid. The chain — 29.5 % of the atlas it
+follows, about 57 MiB on Two Continents — asks D10's rule before it is made; a refusal (`terr: the
+restored chain does not fit: <why> - the far zoom draws the base chain under Classic++`, latched for
+that size) leaves the base chain below a texel a target pixel and level 0 untouched. The feed's
+done line says what the ledger did for the job: `terr: every neighbourhood painted here - N keys,
+M ms since the job began, chain reduced K keys in D pushes`. The feature pass's twin has a chain
+too, reduced whole whenever the job, its painted count or the atlas's allocation moves, and not
+drawn until it has been reduced for the current job ([features](../features.html) §5).
 
 **The self-test** gains a neighbourhood probe on tiny: nine frames over a 3 × 3 map, checked
 against one reflect-padded restore of the whole map on the CPU (22,696 bytes within 0 levels).

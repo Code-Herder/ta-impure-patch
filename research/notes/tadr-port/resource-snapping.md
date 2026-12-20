@@ -37,89 +37,94 @@ policies without relying on TADR to run.
 
 ## Mod rules and personal preferences
 
-Impure supplies a `profiles/` folder with a general profile for each supported mod, plus an
-unidentified-mod fallback. A mod may also have optional version-specific profiles. At startup,
-create supplied files that are absent and preserve existing files, including edited files.
-Optional version profiles are created only when supplied; discovering a new version does not
-require generating an override.
+A mod's rules are in its catalog entry, `options` in `mods/<id>.json`: whether it allows each option,
+its default, and the reason when it does not. The stock game and an unidentified mod are built into
+`tagpu_profiles.c`. A folder identified as a catalog mod reads the same entry, so a known mod with
+an unfamiliar version retains its mod's rules, and an unidentified mod the off fallback.
 
-Apply a general mod profile first. An exact matching version profile overrides only the values
-it explicitly supplies; omitted values inherit the general profile. With no matching version
-profile, use the general profile. A known mod with an unfamiliar version therefore retains its
-mod policy. An unidentified mod retains the off fallback.
+The player's changes are in `profiles/<mod>.ini`. Mex and geo share one player-controlled radius, from
+zero to the mod's maximum. A missing key means the mod's default. Zero turns manual snapping off.
+A mod's maximum limits the effective radius without overwriting the saved value. A mod that denies
+snapping locks the player control off, and a value edited into the file by hand has no effect
+and is refused with a log line.
 
-Version matching uses the verified identifier exposed by the running mod, with no version
-ranges initially. A reported identifier may describe less than a complete package release:
-Escalation GOLD 10.2.0's executable stores `10.2` in its version field, while the checked Mayhem
-and ProTA loader settings supply `11.3.0` and `4.8`. An exact match to `10.2` does not establish
-which patch release of that series is installed. Document the identifier used for each mod;
-show the detected mod, version and selected profile in settings.
+Quick Build has its own permission and personal on/off toggle, covering both mexes and geothermal
+plants. Denying one resource feature does not automatically deny the other. A mod that denies
+Quick Build locks its player toggle off, and the file keeps the toggle while it does.
 
-Personal settings stay in `impure.cfg`. Mex and geo share one player-controlled radius, from
-zero to the active profile's maximum. Initialize a missing preference from the profile default.
-Zero turns manual snapping off. Remember that preference per
-mod, shared across versions of the mod. A profile restriction limits the effective radius
-without overwriting the saved preference. A profile that denies snapping locks the player
-control off; enabling it requires an edit to the mod profile.
+The profiles carry one play option that is not a resource one: `mega_map_wheel`, which wheel
+engages the mega map ([camera and zoom](../modules/camera-zoom.html) §2.3m). Its default is
+`"wheel"` (the plain wheel is the mega map, TADR's binding) or `"ctrl+wheel"`; Total Mayhem and
+ProTA default to the plain wheel, the other mods, the stock game and an unidentified folder to
+Ctrl+wheel, and every catalog entry allows the player's choice. A mod that does not allow it holds
+the player to its default rather than to off, as for every option: a locked option is held at its
+default, and a resource option a mod denies must have off for its default (`modpack.py check` and
+`tagpu_modcat_rules` refuse another).
 
-Quick Build has its own inherited profile permission and personal on/off toggle, covering both
-mexes and geothermal plants. Denying one resource feature does not automatically deny the other.
-A profile that denies Quick Build locks its player toggle off; editing the profile can permit it.
-Remember the personal toggle per mod, shared across versions, and preserve it while a profile
-denies the feature.
-
-Quick Build searches using the profile's default radius, capped by its maximum. It has no separate
+Quick Build searches using the mod's default radius, capped by its maximum. It has no separate
 personal radius slider initially. A personal manual-snapping radius of zero therefore leaves
 Quick Build available when its own permission and toggle allow it. Holding Alt temporarily
-bypasses both features. Profile permissions, defaults and limits share the reload rules below.
+bypasses both features.
 
-### Profile files
+### The player's file
 
-General filenames are `retail.ini`, `mayhem.ini`, `prota.ini`, `twilight.ini`, `escalation.ini`,
-`tazero.ini` and `unknown.ini`. An optional override is `<mod>@<version-bytes-as-lowercase-hex>.ini`:
-Stock's `v3.1` is `profiles/retail@76332e31.ini`. The settings label shows the detected identity and
-selected file. Encoding prevents an engine-supplied identifier from becoming a path component.
+`profiles/<mod>.ini`, with the names `retail`, `mayhem`, `prota`, `twilight`, `escalation`, `tazero` and
+`unknown`. A file holds only what the player changed:
 
 ```ini
-manual_snapping=1
-quick_build=1
-default_radius=3
-max_radius=3
-quick_build_default=1
+resource_radius=2
+quick_build=0
+mega_map_wheel=ctrl+wheel
 ```
 
-Boolean values accept `0`/`1` or `off`/`on`; radii accept integers 0–8. Comments start with `#` or
-`;`. Unknown keys, duplicate keys, embedded NULs, files over 4096 bytes and a resolved default
-radius greater than the maximum are rejected. Overrides inherit missing keys. General files also
-inherit omitted keys from the embedded defaults. The reader denies concurrent writers while
-reading each file, then publishes the complete validated policy on the game thread.
+Booleans accept `0`/`1` or `off`/`on`; the radius accepts integers 0-8; the wheel `wheel` or
+`ctrl+wheel`. Comments start with `#` or `;`.
+Duplicate keys, a value out of range, embedded NULs and files over 16384 bytes are rejected, and the
+previous values remain. A key this build does not read stays in the file. A click only records its
+value: the render thread writes it to a new file moved over the old one, retrying once a second, and the
+exit writes what is left. A write that would pass 16384 bytes is refused. Restore defaults and an Undo
+back to no choice remove the key.
+
+`tagpu_rules.on` beside the exe replaces a mod's rules, for a test, with the keys `manual_snapping`,
+`quick_build`, `default_radius`, `max_radius`, `quick_build_default`, `mega_map_wheel` (allowed, a
+boolean) and `mega_map_wheel_default` (`wheel`, `ctrl+wheel`, `1` or `0`); a key it does not name
+keeps the mod's rule.
+
+The old layout moves once, at attach. A rule file (one naming a rule key, or any `<mod>@<hex>.ini`) is
+renamed `.migrated` (`.migrated.1` and on if that is taken), and its rules are dropped for the catalog's.
+`resource_radius.<mod>` and `quick_build.<mod>` move from `impure.cfg` to the player's file, and a value equal
+to the mod's default is dropped, because the old menu wrote the default on first sight. A key whose value
+cannot be written stays in `impure.cfg` for the next launch. If `impure.cfg` itself cannot be written, the
+stale key overwrites a newer choice each launch until it can.
+
+`impure.cfg`'s old global `wheel=` moves out once, at attach. `zoom` was the store's default, which
+it wrote whether or not the player chose it, so it leaves with no trace and each mod's default
+stands. `megamap` is written as `mega_map_wheel=wheel` into the file of every mod that allows the
+choice and defaults to Ctrl+wheel, unless that file already holds a choice or does not parse (a
+choice may be in it); the key leaves `impure.cfg` once every such file has it, and stays for the
+next launch otherwise. While it stays, a choice the player removed from a file already written
+(Restore defaults) is written back at each launch until the last file can be.
 
 Identity shares the replay browser's config/archive table and Twilight's menu label. The stock
 policy additionally requires the stock config and archive formats. A custom package retaining
 both stock identifiers cannot be distinguished from stock by this detector. The reported version
 is the engine's printable version field (at most seven characters), or Twilight's label; a
-loader's full package release is not necessarily present there. Exact overrides match that
-reported identifier, not an assumed installer version.
+loader's full package release is not necessarily present there.
 
 ## Automatic reload
 
-Detect profile file changes automatically and apply validated changes in out-of-game menus. A
-change made during a match takes effect after returning to the main menu. Pausing or opening
-in-game options does not release the match's fixed policy.
+Detect changes to the player's file and the test lever automatically and apply validated changes in
+out-of-game menus. A change made during a match takes effect after returning to the main menu.
+Pausing or opening in-game options does not release the match's fixed policy.
 
-Reload the complete selected general/version chain into a candidate policy, resolve inheritance,
-and validate it before replacing the active policy. Publish a complete policy with a defined
-ordering; readers must never observe mixed old/new fields. On failure, keep the current valid
-rules, preserve the edited files and show an actionable error. Retrying a subsequent file change
-uses the same validation path.
+Read the rules and the choices into a candidate and validate it before replacing the active policy.
+Publish a complete policy with a defined ordering; readers must never observe mixed old/new
+fields. On failure, keep the current valid rules, preserve the edited files and show an
+actionable error. Retrying a subsequent file change uses the same validation path.
 
-Startup needs a valid initial policy from the embedded mod defaults. File creation and loading
-must report failures without overwriting an existing unreadable or malformed profile. The menu
-must make a rejected file and the rules actually in effect distinguishable.
-
-Future mod installation can request the same menu-boundary reload. Downloading and activating
-mods is future work: profile reload alone does not establish that the engine can replace loaded
-archives, definitions and scripts in the same process.
+Startup needs a valid initial policy from the catalog. Loading must report failures without
+overwriting an existing unreadable or malformed file. The menu must make a rejected file and the
+rules actually in effect distinguishable.
 
 ## Manual placement behavior
 
@@ -329,9 +334,9 @@ TA metal-map classifier, and its widget does not establish TA's reclaim/build di
 
 ## Implementation and replay ownership
 
-`tagpu_resource.c` chooses sites on the game/input thread. `tagpu_profiles.c` owns file parsing,
-inheritance and effective settings. `tagpu_replays.c` supplies the shared mod identity; the menu
-refreshes the profile label and two separate controls. Polling runs on the engine flip’s game
+`tagpu_resource.c` chooses sites on the game/input thread. `tagpu_profiles.c` owns the rules, the
+player's file and effective settings; `tagpu_modcat.c` reads a mod's rules from the catalog. `tagpu_replays.c` supplies the shared mod identity; the menu
+refreshes the profile label and three separate controls. Polling runs on the engine flip’s game
 thread at 500 ms menu intervals, independently of packet publication or a render consumer, and
 stops for the entire match. Returning to the main menu permits it again.
 
@@ -435,11 +440,11 @@ comparison of a queue before and after a click reads both on the same held tick.
 | `resource-plain`, `resource-uniform`, `resource-mixed` | Background/above-background uniform metal and rich patches; manual geo/Alt, Quick geo cancellation/requeue preserving a preceding Guard | L/P/R/Q |
 | `resource-geo-upgrade` | Stronger private geo variant on metal ground, queued reclaim/build, plain repeat no-op, pair cancellation/requeue, persistent helper Guard | L/P/R/Q |
 | `resource-nearby` | Two adjacent one-cell vents remain distinct; Shift appends both, cancels only the clicked plan, preserves a preceding persistent Guard and requeues | L/P/R/Q |
-| `resource-locked`, `resource-inherit` | General locks, exact-version inheritance/clamping, effective controls and policy frozen despite edits during the match | L/P/R/Q |
+| `resource-locked`, `resource-inherit` | The test lever's locks and clamping, effective controls and policy frozen despite edits during the match | L/P/R/Q |
 | `resource-priority` | Explicit Move, Alt, equal own mex and personal Quick toggle off | L/P/R/Q |
 | `resource-nozoom` (stock limits) | Manual/Alt and Quick Build when zoom and widening are disabled | L/P/R/Q |
 | `resource-refusals` | Reclaim-ineligible constructor, Guard-ineligible helper retaining its queue, eligible primary and helper fallback; the candidate source: RSNGCK, whose menu is ARMCK's and whose `CANBUILD` holds only RSNMOHO (a download entry with no `MENU`), Quick-Builds ARMMEX on the deposit and never RSNMOHO | Native catalogue preflight + L/P/R/Q |
-| `resource-frontend` | Untouched/touched Visuals Undo preserves a raw radius above the current cap; raising the cap recovers it with packets disabled | Frontend preflight + L/P/R/Q mex |
+| `resource-frontend` | A folder of the old layout moves once with the same choices and no per-mod key left in `impure.cfg`; a forbidden hand edit is refused with a log line and a bad value rejected; untouched/touched Visuals Undo preserves a raw radius above the current cap; raising the cap recovers it with packets disabled | Frontend preflight + L/P/R/Q mex |
 
 A queue is read in one consistent piece: each round of `Check.chain` reads the unit's head and
 every node found so far in one peek, which the DLL evaluates in one game-thread call, and the

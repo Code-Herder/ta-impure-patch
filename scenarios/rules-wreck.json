@@ -1,0 +1,136 @@
+{
+ "format": "ta-scenario/1",
+ "description": "The mod's rules, air wrecks fall (research/notes/modules/mod-rules.md), on the stock game's units with the test lever turning the rule on: eight ARMPW on flat ground (Two Continents SW) under the idle AI's CORLLT (a CORSOLAR far off keeps the AI in the game when the tower falls), whose wrecks are made by the corpse helper's land path (0x486434). The rule gives a fall only to the wreck of a unit that can fly, so it gives these none: their records keep a zero velocity and settle, as stock's. Stock content makes no wreck in the air (a crashing aircraft dies on the ground, a transport's cargo leaves none).",
+ "seed": 20261114,
+ "on_error": "abort",
+ "setup": {
+  "map": "Two Continents",
+  "res": "1024x768",
+  "clear_existing": true,
+  "switches": {
+   "shootall": false,
+   "noshake": true
+  },
+  "players": [
+   {
+    "slot": 0,
+    "controller": "human",
+    "side": "arm",
+    "color": 0
+   },
+   {
+    "slot": 1,
+    "controller": "ai",
+    "side": "core",
+    "color": 1
+   }
+  ]
+ },
+ "units": [
+  {
+   "id": "pw0",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    700,
+    7520
+   ]
+  },
+  {
+   "id": "pw1",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    740,
+    7520
+   ]
+  },
+  {
+   "id": "pw2",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    780,
+    7520
+   ]
+  },
+  {
+   "id": "pw3",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    820,
+    7520
+   ]
+  },
+  {
+   "id": "pw4",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    700,
+    7560
+   ]
+  },
+  {
+   "id": "pw5",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    740,
+    7560
+   ]
+  },
+  {
+   "id": "pw6",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    780,
+    7560
+   ]
+  },
+  {
+   "id": "pw7",
+   "type": "ARMPW",
+   "owner": 0,
+   "pos": [
+    820,
+    7560
+   ]
+  },
+  {
+   "id": "llt",
+   "type": "CORLLT",
+   "owner": 1,
+   "pos": [
+    800,
+    7400
+   ]
+  },
+  {
+   "id": "keep",
+   "type": "ARMSOLAR",
+   "owner": 0,
+   "pos": [
+    200,
+    7800
+   ]
+  },
+  {
+   "id": "ai_keepalive",
+   "type": "CORSOLAR",
+   "owner": 1,
+   "pos": [
+    3000,
+    7300
+   ]
+  }
+ ],
+ "camera": {
+  "at": [
+   800,
+   7550
+  ]
+ }
+}

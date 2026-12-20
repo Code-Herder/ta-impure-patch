@@ -6,10 +6,10 @@
 
    THE SHAPE IN ONE LINE. `RENDER.GUI` is a real TA `.GUI` screen in a `.ufo`
    the DLL writes itself, pushed by copying Cavedog's own idiom at `0x495207`,
-   with six live rows and no Apply, non-modal, never pausing. The engine does
+   its rows on four tabs, every one live and no Apply, non-modal, never pausing. The engine does
    the hit-testing, the dispatch, the plate art, the fonts and the save-under;
-   we supply two bytes of gadget state, one frame's pixels, one 28x28 trigger
-   and one small archive.
+   we supply the gadgets' state, the panel's plates, one 28x28 trigger and
+   one small archive.
 
    ARMING. The archive is written at `DLL_PROCESS_ATTACH` unconditionally, with
    a version stamp, so it can never be stale after a DLL upgrade. The screen
@@ -44,6 +44,16 @@ int  tagpu_menu_owns_point(int gx, int gy);
    hit-test on either alone works for exactly half its users. */
 int  tagpu_menu_click(int gx, int gy, int down);
 
+/* 1 while the post-GUI observer is installed: the share tick draws, and an asked give runs, only
+   from it (tagpu_sharetick_draw). */
+int  tagpu_menu_postgui_armed(void);
+
+/* The sprocket this frame left to the wiki's layer to draw, game thread: 0 the engine drew its
+   own, 1 the wiki's layer draws it up, 2 down (held, or the panel open). Set by the post-GUI
+   observer inside DrawGameScreen and read by the same frame's wiki fill, after the draw
+   (tagpu_wiki.c), which carries it to the render thread in TAGPU_PK_WIKI.config. */
+int  tagpu_menu_bar_cog(void);
+
 /* The replay HUD's two questions about the engine's screens (tagpu_hudinput.c), game thread:
    modal -- a menu covers the world, as the engine's own test has it, or Leave's question is
    open; leave_ready -- the observer that opens Leave's question runs (the menu armed). */
@@ -76,6 +86,12 @@ int  tagpu_menu_panel_box(int* l, int* t, int* r, int* b);
    its screen go without a pop, so the engine's own pops after the teardown find the stack and
    main+0x37EA0 as stock has them (tagpu_menu.c). */
 void tagpu_menu_level_end(void);
+
+/* A game frame that is not drawn (tagpu_nodraw.c, NO DRAW), where DrawGameScreen would have been
+   entered: the per-frame tick its observer runs there, first, as the drawn frame runs it before
+   the draw's commands -- so the Config panel opens and closes, and the replay HUD's Leave asks its
+   question, on undrawn frames too. Game thread; only where the observer went in. */
+void tagpu_menu_nodraw_frame(void);
 
 /* The render thread's frame. Does the DEFERRED WRITE: a row click records its
    value in the settings store on the game thread (tagpu_settings.h) and the

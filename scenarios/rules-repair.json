@@ -1,0 +1,116 @@
+{
+ "format": "ta-scenario/1",
+ "description": "The mod's rules, proportional repair (research/notes/tadr-port/mod-rules.md), on the stock game's units with the test lever turning the rule on: two ARMLLT (750 HP) at 10 percent health on flat ground (Two Continents SW), an ARMCOM (WorkerTime 300, t = 10) repairing one and an ARMCK (WorkerTime 80, t = 2) the other. Stock heals each 1 HP a call; under the rule each heals 750 x t / BuildTime a call, its remainder carried, so the Commander out-heals the construction kbot five to one. Two ARMFUS give the player the energy every call asks for, since a cleared start leaves no storage and the rule draws up to six energy a call where stock draws one: a starved repairer waits on the ledger 0x401180 and heals less often.",
+ "seed": 20260925,
+ "on_error": "abort",
+ "setup": {
+  "map": "Two Continents",
+  "res": "1024x768",
+  "clear_existing": true,
+  "switches": {
+   "shootall": false,
+   "noshake": true
+  },
+  "players": [
+   {
+    "slot": 0,
+    "controller": "human",
+    "side": "arm",
+    "color": 0,
+    "metal": 10000,
+    "energy": 10000
+   },
+   {
+    "slot": 1,
+    "controller": "ai",
+    "side": "core",
+    "color": 1
+   }
+  ]
+ },
+ "units": [
+  {
+   "id": "lltA",
+   "type": "ARMLLT",
+   "owner": 0,
+   "pos": [
+    560,
+    7600
+   ],
+   "health": 10
+  },
+  {
+   "id": "lltB",
+   "type": "ARMLLT",
+   "owner": 0,
+   "pos": [
+    800,
+    7760
+   ],
+   "health": 10
+  },
+  {
+   "id": "com",
+   "type": "ARMCOM",
+   "owner": 0,
+   "pos": [
+    560,
+    7680
+   ],
+   "orders": [
+    {
+     "cmd": "repair",
+     "target": "lltA"
+    }
+   ]
+  },
+  {
+   "id": "ck",
+   "type": "ARMCK",
+   "owner": 0,
+   "pos": [
+    800,
+    7840
+   ],
+   "orders": [
+    {
+     "cmd": "repair",
+     "target": "lltB"
+    }
+   ]
+  },
+  {
+   "id": "fusA",
+   "type": "ARMFUS",
+   "owner": 0,
+   "pos": [
+    400,
+    7300
+   ]
+  },
+  {
+   "id": "fusB",
+   "type": "ARMFUS",
+   "owner": 0,
+   "pos": [
+    560,
+    7300
+   ]
+  },
+  {
+   "id": "ai_keepalive",
+   "type": "CORSOLAR",
+   "owner": 1,
+   "pos": [
+    1400,
+    7300
+   ]
+  }
+ ],
+ "camera": {
+  "at": [
+   680,
+   7680
+  ]
+ }
+}

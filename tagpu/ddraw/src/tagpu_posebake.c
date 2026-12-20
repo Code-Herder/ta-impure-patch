@@ -50,7 +50,12 @@
    holds that frame's worth until it ends. */
 #define PB_MAXGEOM  TAGPU_PB_MAXGEOM
 #define PB_MAXMAT   TAGPU_PB_MAXMAT
-#define PB_MAXVERT 49152         /* vertices one model may bake to           */
+/* The vertices one model may bake to, its three ranges together: a sanity bound,
+   and the most the unit pass draws of one stream (tagpu_vk_unit.c). The largest of
+   the compatibility suite's mods bakes to 87 568 (Escalation's CORMS); a stock
+   model to some 2 000. */
+#define PB_MAXVERT 262144
+#define PB_SCRATCH_MIN 16384     /* the scratch's first size, in vertices */
 #define PB_MAXNODEV 4096         /* vertices in one piece: a sanity bound on the template's count */
 
 static int ptr_ok(const void* p) { return (size_t)p > 0x600000u && (size_t)p <= tagpu_user_top(); }
@@ -96,7 +101,6 @@ static void lever_read(void)
 static TAGPU_PBGEOM s_geom[PB_MAXGEOM];
 static int          s_ngeom;                  /* slots ever used: the high-water mark */
 static TAGPU_PBMAT  s_mat[PB_MAXMAT];
-static unsigned char* s_matSkip[PB_MAXMAT];   /* per vertex, for the predictor */
 /* THE LOOKUP IS A HASH, NOT A SCAN: a unit asks for its two entries every
    frame, and a scan of the table is O(units x entries), which the old table
    sizes kept affordable and the frame bound does not. Chains hold slot + 1, so
@@ -125,10 +129,26 @@ static unsigned short s_geomNmat[PB_MAXGEOM];
 static float*       s_geomMirror[PB_MAXGEOM];
 static float*       s_matMirror[PB_MAXMAT];
 static int          s_mirrorWant;             /* the Vulkan lane asked for them */
+/* the WIRE range of a geometry stream, 4 floats a vertex (x, y, z, piece): what the nanoframe
+   wire's records are posed from every frame, kept for the entry's life because the stream
+   itself is not (tagpu_posebake.h, A STREAM IS HELD UNTIL IT IS SENT) */
+static float*       s_geomWire[PB_MAXGEOM];
+/* THE STREAMS OWED: the mirrors the consumer has not said it sent, in bytes and in streams.
+   tagpu_posebake_unit bakes no further stream while the bytes are at TAGPU_PB_OWEMAX or the
+   streams at `s_room`, the buffers the consumer said it can still make
+   (tagpu_posebake_room); until it says, nothing bounds the count. */
+static size_t       s_owed;
+static unsigned     s_owedN;
+static unsigned     s_room = ~0u;
+static void owe_add(size_t nb) { if (!TAGPU_PB_KEEPSTREAMS) { s_owed += nb; s_owedN++; } }
+static void owe_sub(size_t nb) { if (!TAGPU_PB_KEEPSTREAMS) { s_owed -= nb; s_owedN--; } }
+static size_t geom_bytes(const TAGPU_PBGEOM* g) { return (size_t)g->nvert * TAGPU_PB_GEOMST * sizeof(float); }
+static size_t mat_bytes(const TAGPU_PBMAT* m) { return (size_t)m->nvert * TAGPU_PB_MATST * sizeof(float); }
 /* ONE COUNTER FOR BOTH TABLES, so that no geometry serial is ever a material
    serial and a ref handed to the wrong accessor cannot match. It starts at 1:
    0 is "never baked", which is what a zeroed entry reads. */
 static unsigned     s_serial = 1;
+static unsigned     s_nDrop;                  /* entries dropped, both tables: tagpu_posebake_work */
 static int          s_nmat;                   /* slots ever used: the high-water mark */
 /* THE BAKE'S OWN FRAME, advanced by every tagpu_posebake_frame, so "stamped
    this frame" means "asked for since the last latch" however the render
@@ -152,9 +172,31 @@ static unsigned     s_lvlGen, s_atlasGen;
 #ifndef PB_SCRATCH
 #define PB_SCRATCH
 #endif
-PB_SCRATCH float tagpu_pb_scratch_geom[PB_MAXVERT * TAGPU_PB_GEOMST];
-PB_SCRATCH float tagpu_pb_scratch_mat[PB_MAXVERT * TAGPU_PB_MATST];
-PB_SCRATCH unsigned char tagpu_pb_scratch_skip[PB_MAXVERT];
+PB_SCRATCH float* tagpu_pb_scratch_geom;          /* tagpu_pb_scratch_cap x TAGPU_PB_GEOMST */
+PB_SCRATCH float* tagpu_pb_scratch_mat;           /* x TAGPU_PB_MATST */
+PB_SCRATCH int tagpu_pb_scratch_cap;              /* vertices each of the two holds */
+
+/* Room for `nv` vertices in the bake's two streams, what they hold kept: 0 past
+   PB_MAXVERT or with no memory. GROWN TO THE MODEL, so a game pays address space
+   only for the largest model it has drawn. `cap` moves only once both have
+   grown, so it never says more than the smallest holds; doubling from a power of
+   two lands on PB_MAXVERT, another. */
+static int scratch_room(int nv)
+{
+    int cap = tagpu_pb_scratch_cap ? tagpu_pb_scratch_cap : PB_SCRATCH_MIN;
+    void* p;
+    if (nv <= tagpu_pb_scratch_cap) return 1;
+    if (nv > PB_MAXVERT) return 0;
+    while (cap < nv) cap *= 2;
+    p = realloc(tagpu_pb_scratch_geom, (size_t)cap * TAGPU_PB_GEOMST * sizeof(float));
+    if (!p) return 0;
+    tagpu_pb_scratch_geom = (float*)p;
+    p = realloc(tagpu_pb_scratch_mat, (size_t)cap * TAGPU_PB_MATST * sizeof(float));
+    if (!p) return 0;
+    tagpu_pb_scratch_mat = (float*)p;
+    tagpu_pb_scratch_cap = cap;
+    return 1;
+}
 
 /* ---- the one walk ------------------------------------------------------- */
 /* Emitted in range order; within a range, piece order, then face order, then
@@ -181,17 +223,21 @@ static int pb_walk(const char* const* nd, int nparts, int range,
         faces = *(const char* const*)(n + N_FACES);
         rv    = *(const int* const*)(n + N_VERTS);
         /* the emitters' own bounds, so a node they would skip is skipped here */
-        if (nvert <= 0 || nvert > PB_MAXNODEV) continue;
+        if (nvert <= 0) continue;
+        if (nvert > PB_MAXNODEV) { if (st) st->badNode++; continue; }
         if (!ptr_ok(rv) || IsBadReadPtr(rv, (SIZE_T)nvert * 12)) { if (st) st->badNode++; continue; }
-        if (nface <= 0 || nface > 512 || !ptr_ok(faces)) continue;
+        if (nface <= 0 || !ptr_ok(faces)) continue;
+        if (nface > TAGPU_PBMAXFACE) { if (st) st->badNode++; continue; }
         if (IsBadReadPtr(faces, (SIZE_T)nface * FACE_STRIDE)) { if (st) st->badNode++; continue; }
-        /* the engine skips face 0 when the node carries a selection primitive
-           in every walk -- the body bake 0x459830 (0x459AA2), the slant
-           0x45A610, the wire 0x458FA0 -- but only the slant range skips it
-           here. Which face the loader leaves at index 0 is not measured
-           (exe-reverse-engineering.md, "The rasterisers paint only faces that
-           run clockwise on screen"), so the body and wire ranges keep it. */
-        j0 = (range == TAGPU_PB_SLANT && *(const int*)(n + N_SELPRIM) != -1) ? 1 : 0;
+        /* FACE 0 IS THE SELECTION PLATE when the node carries a selection
+           primitive, and nothing draws it: the loader swaps that face to index
+           0 and sets +0x0C to 0 (0x4CB37B..0x4CB3B7), and every engine walk
+           starts from face 1 then -- the body bake 0x459830 (0x459AA2), the
+           slant 0x45A610, the wire 0x458FA0 (0x459084..0x459099). All 538 in
+           the stock models face down and 532 are flat colour 0, black: the
+           units' back-face cull hides one, the build ghost, drawn with no
+           cull, would show it as a dark square (MEASURED 2026-12-18). */
+        j0 = *(const int*)(n + N_SELPRIM) != -1 ? 1 : 0;
         for (j = j0; j < nface; j++) {
             const char* fa = faces + j * FACE_STRIDE;
             int fvc = *(const int*)(fa + F_VCOUNT);
@@ -282,7 +328,7 @@ static void piece_vnormals(const char* n, const int* rv, int nvert)
     }
     /* pb_walk's own bound on the face list, taken again because these are
        re-reads of engine memory: a piece it would not walk sums nothing */
-    if (nface <= 0 || nface > 512 || !ptr_ok(faces) ||
+    if (nface <= 0 || nface > TAGPU_PBMAXFACE || !ptr_ok(faces) ||
         IsBadReadPtr(faces, (SIZE_T)nface * FACE_STRIDE)) return;
     for (j = (*(const int*)(n + N_SELPRIM) != -1) ? 1 : 0; j < nface; j++) {
         const char* fa = faces + j * FACE_STRIDE;
@@ -334,13 +380,13 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
                       const unsigned short* vi, const int* slot, int n)
 {
     PBGEOMCTX* c = (PBGEOMCTX*)vctx;
-    float V[3][3];
+    float V[3][3], area[3] = { 0.0f, 0.0f, 0.0f };
     const float* cn4[4];
     int haveQ = 0;
     int t, r;
     (void)slot;
     if (c->over) return;
-    if (c->nv + n > PB_MAXVERT) { c->over = 1; return; }
+    if (!scratch_room(c->nv + n)) { c->over = 1; return; }
     for (t = 0; t < n; t++)
         for (r = 0; r < 3; r++)
             V[t][r] = (float)rv[vi[t] * 3 + r] / 65536.0f;
@@ -349,8 +395,10 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
        The table is per piece and the walk is piece by piece, so it is rebuilt
        when the piece changes. Every body corner is `shaded`: whether a piece
        shades at all is the piece's own flag, read in the shader off the pose. The
-       slant and the wire are drawn on the neutral row with a level normal,
-       exactly as emit_slant_at and emit_wire write them. */
+       slant is drawn on the neutral row with a level normal, exactly as
+       emit_slant_at writes it; the wire is drawn on the neutral row too, and
+       its normal slots carry its FACE's vector area instead, which WVS turns
+       into 0x4C0820's facing test (tagpu_posedraw.c). */
     if (range == TAGPU_PB_BODY && c->vnPiece != p) {
         piece_vnormals(nd, rv, nvert);
         c->vnPiece = p;
@@ -369,6 +417,27 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
             haveQ = 1;
         }
     }
+    /* THE FACE'S VECTOR AREA, sum of (v_i - v_0) x (v_i+1 - v_0) over its
+       vertices in index order: projected, it is the polygon's own signed
+       area, which is what decides whether 0x4C0820 lights its rows. A face
+       naming a vertex past the piece's count is left at zero, which no
+       edge of it survives. */
+    if (range == TAGPU_PB_WIRE) {
+        const unsigned short* fi = *(const unsigned short* const*)(fa + F_INDICES);
+        int okf = ptr_ok(fi) && fvc >= 3;
+        area[0] = area[1] = area[2] = 0.0f;
+        for (t = 0; okf && t < fvc; t++) okf = fi[t] < nvert;
+        for (t = 1; okf && t + 1 < fvc; t++) {
+            float a[3], b[3];
+            for (r = 0; r < 3; r++) {
+                a[r] = (float)(rv[fi[t] * 3 + r] - rv[fi[0] * 3 + r]) / 65536.0f;
+                b[r] = (float)(rv[fi[t + 1] * 3 + r] - rv[fi[0] * 3 + r]) / 65536.0f;
+            }
+            area[0] += a[1] * b[2] - a[2] * b[1];
+            area[1] += a[2] * b[0] - a[0] * b[2];
+            area[2] += a[0] * b[1] - a[1] * b[0];
+        }
+    }
     for (t = 0; t < n; t++) {
         float* o = tagpu_pb_scratch_geom + (size_t)(c->nv + t) * TAGPU_PB_GEOMST;
         short q[12];
@@ -379,6 +448,9 @@ static void geom_emit(void* vctx, int range, int p, const char* nd,
             o[4] = tagpu_pb_scratch_vn[vi[t]][1];
             o[5] = tagpu_pb_scratch_vn[vi[t]][2];
             o[7] = (float)TAGPU_PBF_SHADED;
+        } else if (range == TAGPU_PB_WIRE) {
+            o[3] = area[0]; o[4] = area[1]; o[5] = area[2];
+            o[7] = 0.0f;
         } else {
             o[3] = 0.0f; o[4] = 1.0f; o[5] = 0.0f;
             o[7] = 0.0f;
@@ -443,7 +515,7 @@ static unsigned geom_bucket(const TAGPU_PBGEOM* g)
 
 static unsigned mat_bucket(const TAGPU_PBMAT* m)
 {
-    return pb_hash((unsigned)(m->geom - s_geom), (unsigned)m->owner);
+    return pb_hash((unsigned)(m->geom - s_geom), (unsigned)m->owner ^ m->akeyHash);
 }
 
 static void chain_unlink(unsigned short* head, unsigned short* next, unsigned b, int k)
@@ -460,11 +532,15 @@ static void mat_drop(int i)
     if (!m->geom) return;
     chain_unlink(s_matHead, s_matNext, mat_bucket(m), i);
     s_geomNmat[m->geom - s_geom]--;
-    if (s_matSkip[i]) { free(s_matSkip[i]); s_matSkip[i] = NULL; }
-    if (s_matMirror[i]) { free(s_matMirror[i]); s_matMirror[i] = NULL; }
+    if (s_matMirror[i]) {
+        owe_sub(mat_bytes(m));
+        free(s_matMirror[i]); s_matMirror[i] = NULL;
+    }
+    free(m->akey);
     memset(m, 0, sizeof *m);
     s_matFree[s_nmatFree++] = (unsigned short)i;
     s_matLive--;
+    s_nDrop++;
 }
 
 /* A material stream is only meaningful against the geometry it was walked
@@ -480,11 +556,17 @@ static void geom_drop(TAGPU_PBGEOM* g)
     chain_unlink(s_geomHead, s_geomNext, geom_bucket(g), k);
     /* the mirror goes with the entry, and the serial in it is what stops a
        hand-over published before this from reading the next model's bytes */
-    if (s_geomMirror[k]) { free(s_geomMirror[k]); s_geomMirror[k] = NULL; }
+    if (s_geomMirror[k]) {
+        owe_sub(geom_bytes(g));
+        free(s_geomMirror[k]); s_geomMirror[k] = NULL;
+    }
+    if (s_geomWire[k]) { free(s_geomWire[k]); s_geomWire[k] = NULL; }
     free(g->restOff);                         /* the topology block */
+    free((void*)g->animFace);                 /* the animated-face block */
     memset(g, 0, sizeof *g);
     s_geomFree[s_ngeomFree++] = (unsigned short)k;
     s_geomLive--;
+    s_nDrop++;
 }
 
 /* THE SLOT A NEW ENTRY TAKES (tagpu_posebake.h says why). At the keep, the
@@ -538,6 +620,45 @@ static void say_full(const char* table)
     blog(b);
 }
 
+/* THE ANIMATED-FACE LIST (TAGPU_PBGEOM.animFace): the body walk's faces with
+   FF_ANIM set and FF_TEAM clear, each once -- the walk hands a face back once a
+   fan triangle, consecutively. These are exactly the faces the binder 0x42A140
+   registers in the engine's list (0x42A22F..0x42A234 skips a team face), so each
+   has an entry there keyed by its address + 0x10. */
+typedef struct {
+    int n, cap, nomem;
+    const char** face;
+    unsigned char* piece;
+} PBANIMCTX;
+
+static void anim_emit(void* vctx, int range, int p, const char* nd,
+                      const int* rv, int nvert, const char* fa, int fvc,
+                      const unsigned short* vi, const int* slot, int n)
+{
+    PBANIMCTX* c = (PBANIMCTX*)vctx;
+    const unsigned fl = *(const unsigned*)(fa + F_FLAGS);
+    (void)range; (void)nd; (void)rv; (void)nvert; (void)fvc; (void)vi; (void)slot; (void)n;
+    if ((fl & (FF_ANIM | FF_TEAM)) != FF_ANIM) return;
+    if (c->n && c->face[c->n - 1] == fa) return;
+    if (c->nomem) return;
+    if (c->n == c->cap) {
+        /* bounded by the walk: one entry a face, and pb_walk takes at most
+           TAGPU_PBMAXFACE faces a piece, so nparts x TAGPU_PBMAXFACE */
+        const int want = c->cap ? c->cap * 2 : 64;
+        const char** nf = (const char**)realloc((void*)c->face, (size_t)want * sizeof *nf);
+        unsigned char* np;
+        if (!nf) { c->nomem = 1; return; }
+        c->face = nf;
+        np = (unsigned char*)realloc(c->piece, (size_t)want);
+        if (!np) { c->nomem = 1; return; }
+        c->piece = np;
+        c->cap = want;
+    }
+    c->face[c->n] = fa;
+    c->piece[c->n] = (unsigned char)p;
+    c->n++;
+}
+
 static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
                                int ghost)
 {
@@ -576,9 +697,33 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
     }
     g->badNode = st.badNode; g->oddFace = st.oddFace;
     bake_topology(g, nd, nparts);
+    {
+        PBANIMCTX a;
+        a.n = 0; a.cap = 0; a.nomem = 0; a.face = NULL; a.piece = NULL;
+        pb_walk(nd, nparts, TAGPU_PB_BODY, anim_emit, &a, NULL);
+        if (a.n && !a.nomem) {
+            unsigned char* blk = (unsigned char*)malloc((size_t)a.n * (sizeof(char*) + 1));
+            /* no block: the model keeps frame 0 on every face, as before the
+               list existed, rather than failing its bake */
+            if (blk) {
+                g->animFace = (const char**)(void*)blk;
+                g->animPiece = blk + (size_t)a.n * sizeof(char*);
+                memcpy(g->animFace, a.face, (size_t)a.n * sizeof(char*));
+                memcpy(g->animPiece, a.piece, (size_t)a.n);
+                g->nanim = a.n;
+            }
+        }
+        if (a.n && !g->nanim) {
+            _snprintf(b, sizeof b, "posebake: root=%p: no memory for its animated-face "
+                      "list; its %d animated faces show frame 0", (const void*)nd[0], a.n);
+            blog(b);
+        }
+        free((void*)a.face); free(a.piece);
+    }
     if (c.over) {
         _snprintf(b, sizeof b,
-                  "posebake: REFUSED root=%p — %d pieces bake past the %d-vertex bound",
+                  "posebake: REFUSED root=%p — %d pieces bake past the %d-vertex bound, "
+                  "or past the memory there is",
                   (const void*)nd[0], nparts, PB_MAXVERT);
         blog(b);
         /* KEEP THE ENTRY, marked. Dropping it would leave `root == NULL`, which
@@ -601,10 +746,27 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
        `tagpu_posebake_geom_mirror`. A refused malloc leaves the slot NULL,
        which the accessor reports as "no mirror" and the Vulkan pass stands
        down on, visibly. */
-    if (s_mirrorWant && c.nv > 0) {
+    /* A MODEL WITH NO BODY IS DRAWN BY NOBODY -- every caller leaves it out -- so it takes no
+       stream: one would be owed for as long as the model is asked for (`s_owed`). */
+    if (s_mirrorWant && c.nv > 0 && g->count[TAGPU_PB_BODY] > 0) {
         size_t nb = (size_t)c.nv * TAGPU_PB_GEOMST * sizeof(float);
+        const int w0 = g->first[TAGPU_PB_WIRE], wn = g->count[TAGPU_PB_WIRE];
         s_geomMirror[slot] = (float*)malloc(nb);
-        if (s_geomMirror[slot]) memcpy(s_geomMirror[slot], tagpu_pb_scratch_geom, nb);
+        if (s_geomMirror[slot]) {
+            memcpy(s_geomMirror[slot], tagpu_pb_scratch_geom, nb);
+            owe_add(nb);
+        }
+        if (wn > 0 && w0 >= 0 && w0 <= c.nv - wn) {
+            float* w = (float*)malloc((size_t)wn * TAGPU_PB_WIREST * sizeof(float));
+            int v;
+            for (v = 0; w && v < wn; v++) {
+                const float* gv = tagpu_pb_scratch_geom + (size_t)(w0 + v) * TAGPU_PB_GEOMST;
+                float* o = w + (size_t)v * TAGPU_PB_WIREST;
+                o[0] = gv[0]; o[1] = gv[1]; o[2] = gv[2]; o[3] = gv[6];
+                o[4] = gv[3]; o[5] = gv[4]; o[6] = gv[5];
+            }
+            s_geomWire[slot] = w;
+        }
     }
     if (s_log) {
         _snprintf(b, sizeof b,
@@ -618,8 +780,8 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
        lever asked for logging: nothing in stock content produces either */
     if (g->badNode || g->orphan) {
         _snprintf(b, sizeof b,
-                  "posebake: root=%p ANOMALY — %d piece(s) whose node or vertex array does not "
-                  "read, %d whose parent link never resolved (left at rest)",
+                  "posebake: root=%p ANOMALY — %d piece(s) left out (an array does not read, "
+                  "or a count is past its bound), %d whose parent link never resolved (left at rest)",
                   (const void*)nd[0], g->badNode, g->orphan);
         blog(b);
     }
@@ -627,7 +789,30 @@ static TAGPU_PBGEOM* geom_bake(const char* const* nd, int nparts, unsigned lvl,
 }
 
 /* ---- the material stream ------------------------------------------------ */
-typedef struct { int nv; int owner; int nskip; int anom; int over; int defer; } PBMATCTX;
+typedef struct { int nv; int owner; int nskip; int anom; int over; int defer;
+                 const TAGPU_PBGEOM* g; const unsigned char* akey;
+                 int anext; } PBMATCTX;   /* anext: where the next list entry is looked for */
+
+/* THE FRAME ONE ANIMATED FACE SHOWS in the stream being baked: its byte of the
+   key, found by the face's place in the geometry's list. A face not in the list
+   -- a team face, a plain texture -- is frame 0, as is every face of the NULL
+   key. The body walk meets the list's faces in the list's order, each once a
+   fan triangle, so the entry is the last one found or the next; the scan
+   over the whole list is only for a face out of that order. */
+static int mat_anim(PBMATCTX* c, const char* fa)
+{
+    const TAGPU_PBGEOM* g = c->g;
+    int j = -1, k;
+    if (!c->akey) return 0;
+    /* anim_emit's test: a face it did not list is not looked for */
+    if ((*(const unsigned*)(fa + F_FLAGS) & (FF_ANIM | FF_TEAM)) != FF_ANIM) return 0;
+    if (c->anext > 0 && g->animFace[c->anext - 1] == fa) j = c->anext - 1;
+    else if (c->anext < g->nanim && g->animFace[c->anext] == fa) j = c->anext;
+    else for (k = 0; k < g->nanim; k++) if (g->animFace[k] == fa) { j = k; break; }
+    if (j < 0) return 0;
+    c->anext = j + 1;
+    return c->akey[j] == TAGPU_PB_ANIM_NONE ? TAGPU_R3D_ANIM_NONE : (int)c->akey[j];
+}
 
 /* A TEXTURED QUAD'S OWN FRAME, which is what lets the fragment stage map it
    per pixel. The engine pins a quad's four corners to the frame's four
@@ -691,22 +876,26 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
     /* the geometry walk bounded itself and the two are supposed to agree, but
        the check that says so runs after this loop — so bound it here as well
        rather than trusting the invariant with the scratch buffer */
-    if (c->over || c->nv + n > PB_MAXVERT) { c->over = 1; return; }
+    if (c->over || !scratch_room(c->nv + n)) { c->over = 1; return; }
     /* The slant and the wire take no material from the face at all: the slant
-       raster 0x4C1000 flat-fills every face it is given, and the wire is drawn
-       in the nanoframe's animated blue, a per-unit uniform. What the WIRE still
-       needs from the material is the emitter's own test — a face the engine
-       paints nothing for gets no outline either — so the lookup runs for it and
-       only its skip flag is kept. */
-    if (range != TAGPU_PB_SLANT) {
-        const char* tg = tagpu_r3d_face_texframe(fa, c->owner);
+       raster 0x4C1000 flat-fills every face it is given, and the wire 0x458FA0
+       outlines every face of a visible piece in the nanoframe's animated blue,
+       a per-unit uniform, whatever the face's material. */
+    if (range == TAGPU_PB_BODY) {
+        const int anim = mat_anim(c, fa);
+        const char* tg = tagpu_r3d_face_texframe(fa, c->owner, anim);
         const int got = tg ? tagpu_r3d_atlas_uv(tg, uv, &ckf) : 0;
         if (got > 0) hasTex = 1;
         /* DEFERRED past the allowance: the bake is refused below, so this face
            is never baked flat for want of a texel that arrives next frame */
         if (got < 0) c->defer = 1;
         if (!hasTex) {
-            int fc = tagpu_r3d_face_colour(fa);
+            /* a live textured face whose anim state names no frame: 0x4B7EE0
+               returns 0 and the rasteriser paints nothing, so it takes no flat
+               colour. A flat face fills whatever its anim state says: the
+               bake tests the flat bit first (tagpu_render3do.c `face_colour`). */
+            const int flat = (*(const unsigned*)(fa + F_FLAGS) & FF_FLAT) != 0;
+            int fc = (anim == TAGPU_R3D_ANIM_NONE && !flat) ? -1 : tagpu_r3d_face_colour(fa);
             /* neither a texture the atlas has nor a flat colour: the engine's
                rasteriser paints nothing for this face and neither do we. It is
                baked and collapsed, so the two buffers stay the same length
@@ -714,10 +903,9 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
             if (fc < 0) {
                 skip = 1;
                 c->nskip += n;
-                /* counted in the body range only: the same face comes back
-                   once per fan triangle and once per wire edge, and an anomaly
-                   is a fact about the FACE */
-                if (range == TAGPU_PB_BODY && slot[0] == 0 && slot[1] == 1) c->anom++;
+                /* counted once a face: it comes back once per fan triangle,
+                   and an anomaly is a fact about the FACE */
+                if (slot[0] == 0 && slot[1] == 1) c->anom++;
             }
             else        colv = (float)fc / 255.0f;
         }
@@ -736,7 +924,10 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
         } else {
             o[0] = -1.0f; o[1] = -1.0f;          /* the flat path              */
             o[2] = (range == TAGPU_PB_BODY) ? colv : 0.0f;
-            o[3] = -1.0f;
+            /* -1 marks a body face's colour as the composite's, which the
+               fragment stage tests against the key; the other ranges cast
+               from geometry, whatever the composite holds */
+            o[3] = (range == TAGPU_PB_BODY) ? -1.0f : 0.0f;
         }
         o[4] = skip ? 1.0f : 0.0f;
         if (quad) {
@@ -749,19 +940,21 @@ static void mat_emit(void* vctx, int range, int p, const char* nd,
             o[5] = 0.0f; o[6] = 0.0f; o[7] = 1.0f; o[8] = 1.0f;
             o[9] = o[10] = o[11] = o[12] = -1.0f;
         }
-        tagpu_pb_scratch_skip[c->nv + t] = (unsigned char)skip;
     }
     c->nv += n;
 }
 
 static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
-                             int owner, unsigned atlasGen, unsigned lvl)
+                             int owner, unsigned atlasGen, unsigned lvl,
+                             const unsigned char* akey, unsigned akeyHash)
 {
     PBMATCTX c;
     TAGPU_PBMAT* m;
+    unsigned char* keep = NULL;
     int r, slot;
     char b[192];
     c.nv = 0; c.owner = owner; c.nskip = 0; c.anom = 0; c.over = 0; c.defer = 0;
+    c.g = g; c.akey = akey; c.anext = 0;
     for (r = 0; r < TAGPU_PB_NRANGE; r++)
         pb_walk(nd, g->nparts, r, mat_emit, &c, NULL);
     /* A FACE WHOSE TEXTURE WAITS FOR THE ALLOWANCE (tagpu_r3d_atlas_uv's -1):
@@ -779,14 +972,34 @@ static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
                   "geometry's %d; the two walks disagree",
                   (const void*)g->root, owner, c.nv, g->nvert);
         blog(b);
+        /* THE GEOMETRY'S STREAM HAS NO RECORD TO RIDE while this stands, and the model is
+           asked for every frame it is in view, so it would be owed for good and count
+           against the bake of every other type. It is given up; a material that does bake
+           later makes a record, the consumer finds no stream and says so, and both are
+           baked again. */
+        {
+            const int gk = (int)(g - s_geom);
+            if (s_geomMirror[gk]) {
+                owe_sub(geom_bytes(g));
+                free(s_geomMirror[gk]); s_geomMirror[gk] = NULL;
+            }
+        }
         return NULL;
     }
+    /* the key is the stream's identity: an entry that cannot keep it is not
+       made, or the lookup would match it as the frame-0 stream */
+    if (akey) {
+        keep = (unsigned char*)malloc((size_t)g->nanim);
+        if (!keep) return NULL;
+        memcpy(keep, akey, (size_t)g->nanim);
+    }
     slot = mat_slot();
-    if (slot < 0) { say_full("material"); return NULL; }
+    if (slot < 0) { free(keep); say_full("material"); return NULL; }
     m = &s_mat[slot];
     memset(m, 0, sizeof *m);
     m->geom = g; m->root = g->root; m->owner = owner; m->atlasGen = atlasGen;
     m->levelGen = lvl;
+    m->akey = keep; m->akeyHash = akey ? akeyHash : 0u;
     {
         const unsigned b = mat_bucket(m);
         s_matNext[slot] = s_matHead[b];
@@ -796,10 +1009,13 @@ static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
     s_matLive++;
     m->nvert = c.nv; m->nskip = c.nskip;
     m->serial = s_serial++;
-    if (s_mirrorWant && c.nv > 0) {
+    if (s_mirrorWant && c.nv > 0 && g->count[TAGPU_PB_BODY] > 0) {
         size_t nb = (size_t)c.nv * TAGPU_PB_MATST * sizeof(float);
         s_matMirror[slot] = (float*)malloc(nb);
-        if (s_matMirror[slot]) memcpy(s_matMirror[slot], tagpu_pb_scratch_mat, nb);
+        if (s_matMirror[slot]) {
+            memcpy(s_matMirror[slot], tagpu_pb_scratch_mat, nb);
+            owe_add(nb);
+        }
     }
     /* WHAT THE VERTEX LAYOUT IS, recorded because the consumer has to
        reproduce it and nothing else in this file states it. Locations 0-3 come
@@ -807,8 +1023,6 @@ static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
        same split the two mirrors have, so either can be re-baked without
        touching the other. tagpu_vk_unit.c builds its own binding from the two
        mirrors. */
-    s_matSkip[slot] = (unsigned char*)malloc((size_t)c.nv ? (size_t)c.nv : 1);
-    if (s_matSkip[slot]) memcpy(s_matSkip[slot], tagpu_pb_scratch_skip, (size_t)c.nv);
     /* A FACE WITH NO MATERIAL IS ORDINARY, and measuring said so: all 67 models
        of the pose inventory have some (the footprint quad the slant raster
        fills and the body raster does not, among others), 2.7% of every baked
@@ -822,6 +1036,55 @@ static TAGPU_PBMAT* mat_bake(const TAGPU_PBGEOM* g, const char* const* nd,
         blog(b);
     }
     return m;
+}
+
+void tagpu_posebake_work(unsigned* baked, unsigned* dropped)
+{
+    *baked = s_serial - 1;
+    *dropped = s_nDrop;
+}
+
+/* WHAT THE TWO CACHES HOLD, in host memory, said when it has moved and no more often than
+   every five seconds: every entry's side blocks, and the streams still owed to the consumer
+   (all of them, where the instance keeps its streams). A scene that is settled bakes nothing
+   and says nothing; one that keeps baking -- more streams asked for over time than a keep
+   holds, each new one evicting one a later frame asks for again -- shows as `baked` growing
+   while the counts stand. */
+static void held_say(void)
+{
+    static DWORD lastMs;
+    static unsigned lastBaked;
+    static size_t lastBytes;
+    const DWORD now = GetTickCount();
+    size_t gb = 0, mb = 0, st = 0;
+    int i, keyed = 0;
+    char b[320];
+
+    if (now - lastMs < 5000u) return;
+    for (i = 0; i < s_ngeom; i++) {
+        const TAGPU_PBGEOM* g = &s_geom[i];
+        if (!g->root) continue;
+        if (s_geomMirror[i]) st += geom_bytes(g);
+        if (s_geomWire[i]) gb += (size_t)g->count[TAGPU_PB_WIRE] * TAGPU_PB_WIREST * sizeof(float);
+        gb += (size_t)g->nparts * (sizeof(float[3]) + sizeof(short) + 1);
+        if (g->animFace) gb += (size_t)g->nanim * (sizeof(char*) + 1);
+    }
+    for (i = 0; i < s_nmat; i++) {
+        const TAGPU_PBMAT* m = &s_mat[i];
+        if (!m->geom) continue;
+        if (s_matMirror[i]) st += mat_bytes(m);
+        mb += (size_t)(m->nvert ? m->nvert : 1);
+        if (m->akey) { mb += (size_t)m->geom->nanim; keyed++; }
+    }
+    if (gb + mb + st == lastBytes && s_serial - 1 == lastBaked) return;
+    lastMs = now; lastBytes = gb + mb + st; lastBaked = s_serial - 1;
+    _snprintf(b, sizeof b, "posebake: holding %d geometry entries, %u KB, and %d material "
+              "streams, %u KB (%d of them one animation frame's), and %u KB of streams %s - "
+              "%u baked and %u dropped since the start", s_geomLive, (unsigned)(gb >> 10),
+              s_matLive, (unsigned)(mb >> 10), keyed, (unsigned)(st >> 10),
+              TAGPU_PB_KEEPSTREAMS ? "kept" : "not yet sent", s_serial - 1, s_nDrop);
+    b[sizeof b - 1] = 0;
+    blog(b);
 }
 
 /* ---- the four invalidations --------------------------------------------- */
@@ -847,6 +1110,19 @@ void tagpu_posebake_frame(unsigned frame_counter, unsigned level_gen)
                   TAGPU_PB_KEEPGEOM, TAGPU_PB_KEEPMAT, (unsigned)TAGPU_PB_FRAMEMAX);
         b[sizeof b - 1] = 0;
         blog(b);
+    }
+    held_say();
+    /* A STREAM OWED FOR AN ENTRY THE FRAME JUST ENDED DID NOT ASK FOR has no consumer left to
+       send it -- the consumer sends what the frame's records name -- and would stand against
+       TAGPU_PB_OWEMAX for good. The entry goes with it, and is baked again if it is asked for
+       again. One the frame did ask for is kept: the consumer was down, or refused the frame,
+       and takes it on the first frame it draws. */
+    if (!TAGPU_PB_KEEPSTREAMS && s_owed) {
+        for (i = 0; i < s_nmat; i++)
+            if (s_mat[i].geom && s_matMirror[i] && s_mat[i].lastFrame != s_frame) mat_drop(i);
+        for (i = 0; i < s_ngeom; i++)
+            if (s_geom[i].root && s_geomMirror[i] && s_geom[i].lastFrame != s_frame)
+                geom_drop(&s_geom[i]);
     }
     s_frame++;
     s_lvlGen = lvl; s_atlasGen = agen;
@@ -935,9 +1211,145 @@ const float* tagpu_posebake_mat_mirror(const TAGPU_PBMAT* m, unsigned serial,
     return s_matMirror[k];
 }
 
+const float* tagpu_posebake_geom_wire(const TAGPU_PBGEOM* g, unsigned serial, int* nvert)
+{
+    int k;
+    if (nvert) *nvert = 0;
+    if (!g || !serial) return NULL;
+    if (!in_table(g, s_geom, sizeof s_geom[0], PB_MAXGEOM)) return NULL;
+    k = (int)(g - s_geom);
+    if (g->serial != serial || !s_geomWire[k]) return NULL;
+    if (nvert) *nvert = g->count[TAGPU_PB_WIRE];
+    return s_geomWire[k];
+}
+
+void tagpu_posebake_geom_sent(const TAGPU_PBGEOM* g, unsigned serial)
+{
+    int k;
+    if (TAGPU_PB_KEEPSTREAMS || !g || !serial) return;
+    if (!in_table(g, s_geom, sizeof s_geom[0], PB_MAXGEOM)) return;
+    k = (int)(g - s_geom);
+    if (g->serial != serial || !s_geomMirror[k]) return;
+    owe_sub(geom_bytes(g));
+    free(s_geomMirror[k]); s_geomMirror[k] = NULL;
+}
+
+void tagpu_posebake_mat_sent(const TAGPU_PBMAT* m, unsigned serial)
+{
+    int k;
+    if (TAGPU_PB_KEEPSTREAMS || !m || !serial) return;
+    if (!in_table(m, s_mat, sizeof s_mat[0], PB_MAXMAT)) return;
+    k = (int)(m - s_mat);
+    if (m->serial != serial || !s_matMirror[k]) return;
+    owe_sub(mat_bytes(m));
+    free(s_matMirror[k]); s_matMirror[k] = NULL;
+}
+
+void tagpu_posebake_geom_lost(const TAGPU_PBGEOM* g, unsigned serial)
+{
+    if (!g || !serial) return;
+    if (!in_table(g, s_geom, sizeof s_geom[0], PB_MAXGEOM)) return;
+    if (g->serial != serial || s_geomMirror[g - s_geom]) return;
+    geom_drop(&s_geom[g - s_geom]);
+}
+
+void tagpu_posebake_mat_lost(const TAGPU_PBMAT* m, unsigned serial)
+{
+    if (!m || !serial) return;
+    if (!in_table(m, s_mat, sizeof s_mat[0], PB_MAXMAT)) return;
+    if (m->serial != serial || s_matMirror[m - s_mat]) return;
+    mat_drop((int)(m - s_mat));
+}
+
+void tagpu_posebake_room(unsigned streams) { s_room = streams; }
+
+void tagpu_posebake_lost_all(void)
+{
+    int i;
+    for (i = 0; i < s_nmat; i++)
+        if (s_mat[i].geom && !s_matMirror[i]) mat_drop(i);
+    for (i = 0; i < s_ngeom; i++)
+        if (s_geom[i].root && !s_geomMirror[i]) geom_drop(&s_geom[i]);
+}
+
 /* ---- the lookup --------------------------------------------------------- */
+/* THE FRAME OF ONE ANIMATED FACE, out of the packet's table: binary search on
+   the face's anim state address, a KEY that is compared and never followed.
+   A face the table does not hold (it did not fit this packet, or the engine's
+   list does not name it) shows frame 0. A frame the bake's byte cannot carry is
+   past every sequence face_texframe accepts (64 frames), so it is NONE. */
+static unsigned char anim_frame(const TAGPU_PBANIM* a, const char* fa)
+{
+    const uint32_t key = (uint32_t)(size_t)(fa + 0x10);
+    unsigned lo = 0, hi = a->n;
+    while (lo < hi) {
+        const unsigned mid = lo + (hi - lo) / 2;
+        if (a->tab[mid].state < key) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= a->n || a->tab[lo].state != key) return 0;
+    return a->tab[lo].frame >= TAGPU_PB_ANIM_NONE ? (unsigned char)TAGPU_PB_ANIM_NONE
+                                                  : (unsigned char)a->tab[lo].frame;
+}
+
+/* Grow the key buffer to `need` bytes; 0 when it would not grow, and the unit
+   is then drawn from its frame-0 stream. */
+static int grow_kb(unsigned char** kb, unsigned* cap, unsigned need)
+{
+    unsigned char* q = (unsigned char*)realloc(*kb, need);
+    if (!q) return 0;
+    *kb = q; *cap = need;
+    return 1;
+}
+
+/* The unit's key into `kb` (g->nanim bytes): a face on a piece the engine drew
+   with mode 0 shows its state's frame, every other face frame 0. Returns 0
+   when every byte is 0 -- the frame-0 stream, keyed NULL -- else 1 with the
+   key's hash. A piece is live when it is visible (P_FLAGS bit0) and the unit's
+   class takes it: every piece, or the dont-cache ones (bit1 clear). */
+static int anim_key(const TAGPU_PBGEOM* g, const TAGPU_PK_PIECE* pc,
+                    const TAGPU_PBANIM* a, unsigned char* kb, unsigned* hash)
+{
+    int j, any = 0;
+    unsigned h = 2166136261u;
+    if (!a || !a->tab || !a->n || !g->nanim ||
+        !(a->flags & (TAGPU_PK_U_ANIMDC | TAGPU_PK_U_ANIMALL))) return 0;
+    for (j = 0; j < g->nanim; j++) {
+        const unsigned fl = pc[g->animPiece[j]].flags;
+        const int live = (fl & 1u) &&
+                         ((a->flags & TAGPU_PK_U_ANIMALL) || !(fl & 2u));
+        kb[j] = live ? anim_frame(a, g->animFace[j]) : 0;
+        if (kb[j]) any = 1;
+        h = (h ^ kb[j]) * 16777619u;
+    }
+    *hash = h;
+    return any;
+}
+
+static TAGPU_PBMAT* mat_find(const TAGPU_PBGEOM* g, const char* root, int owner,
+                             unsigned agen, const unsigned char* akey, unsigned akeyHash)
+{
+    const unsigned hh = akey ? akeyHash : 0u;
+    unsigned k = s_matHead[pb_hash((unsigned)(g - s_geom), (unsigned)owner ^ hh)];
+    for (; k; k = s_matNext[k - 1]) {
+        TAGPU_PBMAT* e = &s_mat[k - 1];
+        if (e->geom == g && e->root == root && e->owner == owner &&
+            e->atlasGen == agen && e->akeyHash == hh &&
+            (akey ? e->akey && !memcmp(e->akey, akey, (size_t)g->nanim) : !e->akey))
+            return e;
+    }
+    return NULL;
+}
+
+/* No further stream while the consumer owes this many bytes: 1 = wait. Never true where the
+   instance keeps its streams, which nothing ever sends. */
+static int owe_full(void)
+{
+    return !TAGPU_PB_KEEPSTREAMS && (s_owed >= (size_t)TAGPU_PB_OWEMAX || s_owedN >= s_room);
+}
+
 int tagpu_posebake_unit(const TAGPU_PK_PIECE* pc, int nparts, int owner,
-                        int ghost,
+                        int ghost, const TAGPU_PBANIM* anim,
                         const TAGPU_PBGEOM** geomOut, const TAGPU_PBMAT** matOut)
 {
     const char* nd[TAGPU_PBMAXPIECE];
@@ -980,22 +1392,30 @@ int tagpu_posebake_unit(const TAGPU_PK_PIECE* pc, int nparts, int owner,
     }
     if (g && g->refused) { g->lastFrame = s_frame; return 0; }
     if (!g) {
-        if (!tagpu_r3d_ready()) return 0;
+        if (!tagpu_r3d_ready() || owe_full()) return 0;
         g = geom_bake(nd, nparts, lvl, ghost);
         if (!g) return 0;
     }
     g->lastFrame = s_frame;
 
     {
-        unsigned k = s_matHead[pb_hash((unsigned)(g - s_geom), (unsigned)owner)];
-        for (; k; k = s_matNext[k - 1]) {
-            TAGPU_PBMAT* e = &s_mat[k - 1];
-            if (e->geom == g && e->root == nd[0] && e->owner == owner &&
-                e->atlasGen == agen) { m = e; break; }
+        /* one byte an animated face; render thread only, like every bake here */
+        static unsigned char* kb;
+        static unsigned kbCap;
+        unsigned kh = 0;
+        const unsigned char* key = NULL;
+        if ((unsigned)g->nanim <= kbCap || grow_kb(&kb, &kbCap, (unsigned)g->nanim))
+            key = anim_key(g, pc, anim, kb, &kh) ? kb : NULL;
+        m = mat_find(g, nd[0], owner, agen, key, kh);
+        if (!m && !owe_full()) m = mat_bake(g, nd, owner, agen, lvl, key, kh);
+        /* A FRAME NOT IN THE ATLAS YET waits for the allowance like any face
+           (mat_bake's deferral), and one past the streams owed waits for the
+           consumer; the unit is drawn meanwhile from the frame-0 stream, which
+           a frame of the same sequence is no worse than */
+        if (!m && key) {
+            m = mat_find(g, nd[0], owner, agen, NULL, 0);
+            if (!m && !owe_full()) m = mat_bake(g, nd, owner, agen, lvl, NULL, 0);
         }
-    }
-    if (!m) {
-        m = mat_bake(g, nd, owner, agen, lvl);
         if (!m) return 0;
     }
     m->lastFrame = s_frame;

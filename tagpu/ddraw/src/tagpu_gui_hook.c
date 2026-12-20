@@ -42,6 +42,7 @@
 #include "tagpu_gui.h"
 #include "tagpu_addr.h"   /* tagpu_user_top: the range filters' upper end */
 #include "tagpu_opt.h"
+#include "tagpu_prof.h"
 #include "tagpu_gui_int.h"
 #include "tagpu_text.h"
 #include "tagpu_detour.h"
@@ -55,6 +56,8 @@
 #include "tagpu_trigger.h"
 #include "tagpu_log.h"
 #include "tagpu_profiles.h"
+#include "tagpu_modsui.h"
+#include "tagpu_modgate.h"
 #include "tagpu_menu.h"
 
 #define TA_MAINPP     0x00511DE8u
@@ -144,6 +147,9 @@ typedef struct SURF {
     unsigned changed, explained, unexplained;   /* running totals            */
     int bl, bt, br, bb;               /* worst unexplained box last flip     */
     int seeded;                       /* a PK_SEED was published for it      */
+    int lost;                         /* a reset emptied a twin that held drawn pixels:
+                                         they may not cross, so a copy out of it has
+                                         nothing to carry */
     int reseed;                       /* a snapshot's seed is owed again: set by
                                          `repaint_arm`, cleared by a seed and by
                                          `snap_free`. Apart from `seeded`, which
@@ -322,6 +328,10 @@ static void copy_record(struct SURF* s, const int* dst, const int* src, int x, i
                                               /* the copy leaf's body, same reason */
 static int      s_chromePend = 0;             /* a reset owes the chrome a re-emit */
 static int      s_panelPend = 0;              /* ... and owes the panel blit too   */
+enum { PANEL_ASKS = 8 };
+static int      s_panelAsks = 0;              /* the repaints the panel's debt may still ask for */
+static int      s_repaintPend = 0;            /* the engine's redraw is owed (`repaint_arm`); game thread only */
+static int      s_repaintCounted = 0;         /* this pending episode's refusal is counted */
 static int      s_hudPend = 0;                /* ... and owes the resource block   */
 static unsigned s_hudPokes = 0, s_hudRefused = 0;
 static int      s_hudPoked = 0;               /* poked for THIS debt, not ever   */
@@ -545,6 +555,7 @@ static SURF* surf_get(unsigned base, int w, int h, int pitch)
                 s_surf[i].w = w; s_surf[i].h = h; s_surf[i].pitch = pitch;
                 s_surf[i].copyValid = 0;
                 s_surf[i].seeded = 0;          /* the twin is the old size: re-make it */
+                s_surf[i].lost = 0;            /* and what it held is not this surface's */
                 s_surf[i].assetSent = 0; s_surf[i].assetTries = 0; s_surf[i].assetTok = 0; s_surf[i].assetTokPrev = 0;
                 free(s_surf[i].copy); free(s_surf[i].mask); free(s_surf[i].acc);
                 s_surf[i].copy = s_surf[i].mask = s_surf[i].acc = NULL;
@@ -1305,11 +1316,13 @@ static void __stdcall wp_head_in(void* ctx)
 static void __stdcall wp_head_out(void* ctx)
 {
     s_world = 0;
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_BARS);
     ((void (__stdcall *)(void*))(size_t)WP_CLIPRESET_VA)(ctx);
 }
 static void __stdcall wp_sweep_in(void* ctx, int n)
 {
     s_world = 1;
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_SWEEP);
     ((void (__stdcall *)(void*, int))(size_t)WP_SFXLAYER_VA)(ctx, n);
 }
 /* `0x435100` takes its one argument in ECX and pops nothing, which is what
@@ -2764,6 +2777,8 @@ static void publish_window(unsigned flipSurf)
            first-sight tables two lines below are re-armed for the same
            reason. */
         for (i = 0; i < s_nsurf; i++) {
+            /* OR-ED: after one reset `seeded` is 0, and a second must not forget the first's loss */
+            s_surf[i].lost |= s_surf[i].seeded && !s_surf[i].isAsset && !s_surf[i].snap;
             s_surf[i].seeded = 0;
             s_surf[i].assetSent = 0; s_surf[i].assetTries = 0; s_surf[i].assetTok = 0; s_surf[i].assetTokPrev = 0;
         }
@@ -2864,8 +2879,7 @@ static void publish_window(unsigned flipSurf)
        deliberately NOT a value
        the world pass publishes — that is a render-thread counter read here a
        frame late, and on every 0->1 acquisition edge (level entry, recovery
-       from a `terr_bail`) the gate would still be down and the frame wrong.
-       `tagpu_owndraw.c` ~:210-225 is the precedent for that exact hazard. */
+       from a `terr_bail`) the gate would still be down and the frame wrong. */
     if (vr >= 0 && fs && s_winGameFlip) {
         TAGPU_PUBOP* c = pub_op(PK_CLEAR, fs->base);
         if (!c) return;
@@ -2895,6 +2909,7 @@ static void publish_window(unsigned flipSurf)
             if (s && seed_due(s) && !pub_seed(s)) return;
             o = pub_op(PK_FRAME, op->base); if (!o) return;
             o->l = op->l; o->t = op->t; o->r = op->r; o->b = op->b;
+            o->ck = op->ck;
             pub_commit();
             continue;
         }
@@ -3456,6 +3471,34 @@ static void publish_window(unsigned flipSurf)
                retires an offer. */
             if (src && src->isAsset && !src->seeded) continue;
             pixWhy = !src ? (op->srcGone ? PIX_COPY_FREED : PIX_COPY_UNTWINNED) : PIX_COPY_UNSEEDED;
+            /* THE ORDERS PANEL'S SAVE-UNDER IS THE COPY THAT MATTERS HERE: a reset while the panel
+               is open empties it, nothing draws into it again, and its restore on a deselect has
+               nothing to carry, so the panel would stay on screen over the empty emblem. The
+               emblem is our own op on our own twin (`panel_emit`), so it crosses where the save-under's
+               composed pixels may not, and it lands in the panel's place. Repainting it for a
+               copy that restored something else costs one op and changes no pixel.
+               `panel_emit` runs only at the end of a repaint, so this asks for the repaint too.
+               THE BOX GOES EMPTY FIRST, which is what a copy out of an empty twin means. An emblem
+               shorter than the panel's rect leaves the rest of the box in the frame's twin
+               otherwise, and every mod's is (MEASURED 2026-11-07 on Total Mayhem, ProTA, Escalation, TA
+               Zero and Twilight: 22-30 % of the strip kept the orders, where retail reads 0.0 %).
+               The repaint redraws the gadgets in it, and the chrome and the resource block are
+               owed as a reset owes them, since nothing else redraws those.
+               ONCE PER LOSS: clearing `lost` is what bounds it, since a source copied on every
+               flip would otherwise ask for a repaint on every flip. */
+            if (src && src->lost && s->base == s_frameBase) {
+                TAGPU_PUBOP* c = pub_op(PK_CLEAR, s->base);
+                if (!c) return;
+                c->l = op->l; c->t = op->t; c->r = op->r; c->b = op->b;
+                pub_commit();
+                src->lost = 0;
+                s_chromePend = 1;
+                s_hudPend = 1;
+                s_hudPoked = 0;
+                s_panelPend = 1;
+                s_panelAsks = PANEL_ASKS;
+                s_repaintPend = 1; s_repaintCounted = 0;
+            }
         }
         /* everything else — and a copy from a source we do not twin — is its
            box's bytes as they stand now: never a retired surface's */
@@ -3509,6 +3552,20 @@ static const char* top_screen_name(void)
     ctrls = *(const char* const*)(top + GM_CTRLS);   /* ControlsAry[0] = the panel */
     if (!ptr_ok(ctrls)) return "(no panel)";
     return ctrls + 0x02;                            /* its name[16] is the screen's */
+}
+
+/* The shell's main menu is the screen on top: the test the engine's own GUICONTROL_IsOnTop
+   0x4AB060 makes, 16 bytes of the top screen's record-0 name, case folded as its _strnicmp
+   0x4FAB50 folds it, against the name the builder loads it by (0x426422). GAME THREAD ONLY: the GUI stack is pushed and popped by this thread's own
+   pump, so at a flip and inside a window message the top screen and its records are whole. */
+static int shell_menu_on_top(void)
+{
+    return !_strnicmp(top_screen_name(), "MAINMENU.GUI", 16);
+}
+
+int tagpu_gui_menu_on_top(void)
+{
+    return on_game_thread() && shell_menu_on_top();
 }
 
 static void census_surface(SURF* s, int isGame, int subtractVp, int vl, int vt, int vr, int vb,
@@ -3737,6 +3794,94 @@ static int movie_frame(SURF* s)
     op_add(OP_MOVIE, s, 0, (int)top, (int)w - 1, (int)(top + h) - 1);
     return 1;
 }
+/* THE ON-DEMAND TRIGGERS, ON THE GAME THREAD AND ON EVERY LANE.
+   The GDI backend makes no `tagpu_` call at all, so hung off a renderer's
+   present not one of them would run there and no `tacli` verb could see
+   the game. Here they run wherever the engine flips, which is every lane.
+
+   `before_flip` CALLS IT ABOVE ITS THREE EARLY RETURNS on purpose: those are
+   about the GUI census having nothing to do, which says nothing about
+   whether someone dropped a `.trigger` file.
+
+   TWO HOSTS, ONE GATE. On an in-play frame of a no-draw test the draw, and
+   so this flip, does not run; tagpu_nodraw.c's tagpu_nodraw_frame calls triggers_tick()
+   at the same frame position instead (tagpu_gui_nodraw_frame). Both hosts
+   share s_trigQpc, so the family still runs at most every TRIG_MS whichever
+   hosts it.
+
+   AND IT IS GATED ON A CLOCK, NOT ON THE FLIP. `s_flips` is not a frame
+   counter -- CENSUS_MS above says the shell flips ~5000 times
+   a second, and the op census measured ~12 000/s on MAINMENU. The family
+   was written against the PRESENT (60/s): its `% 5` throttles and
+   `SCN_ARM_FRAMES 600` are all in that unit. Handing it `s_flips` would
+   raise its file-stat rate about a hundredfold, on the game thread, inside
+   the engine's flip, under Wine -- and turn the scenario applier's
+   ten-second arm watchdog into about a tenth of a second.
+
+   TRIG_MS is the bound, and it is a clock rather than a rate assumption
+   about a renderer: the family sees ~60 frames a second on EVERY lane, so
+   `% 5` is ~83 ms and the arm watchdog is ~9.6 s. One
+   QueryPerformanceCounter per flip is orders of magnitude cheaper than
+   1.27 GetFileAttributes calls per flip.
+
+   IT FAILS CLOSED, DELIBERATELY. If QueryPerformanceFrequency ever refuses,
+   `s_trigFreq` stays 0 and the block never runs -- every trigger verb goes
+   quiet on every lane. before_flip's CENSUS_MS gate fails OPEN in the same
+   case. Closed is the right way round here: open would be the ~12 000 file
+   stats a second this gate exists to remove, on the game thread, inside the
+   engine's flip. QPF cannot fail on Win2000+ or Wine, so neither branch is
+   reachable; the asymmetry is written down because it is deliberate. */
+#define TRIG_MS 16
+static void triggers_tick(void)
+{
+    static LARGE_INTEGER s_trigQpc, s_trigFreq;
+    static unsigned      s_trigFrames = 0;
+    LARGE_INTEGER tnow;
+    if (!s_trigFreq.QuadPart) QueryPerformanceFrequency(&s_trigFreq);
+    QueryPerformanceCounter(&tnow);
+    if (s_trigFreq.QuadPart &&
+        (!s_trigQpc.QuadPart ||
+         (tnow.QuadPart - s_trigQpc.QuadPart) * 1000 >=
+             (LONGLONG)TRIG_MS * s_trigFreq.QuadPart)) {
+        TAGPU_FRAME gf;
+        s_trigQpc = tnow;
+        memset(&gf, 0, sizeof gf);
+        gf.struct_size   = sizeof gf;
+        gf.abi           = TAGPU_ABI;
+        gf.game_width    = g_ddraw.width;
+        gf.game_height   = g_ddraw.height;
+        gf.vp_x          = g_ddraw.render.viewport.x;
+        gf.vp_y          = g_ddraw.render.viewport.y;
+        gf.vp_w          = g_ddraw.render.viewport.width;
+        gf.vp_h          = g_ddraw.render.viewport.height;
+        gf.win_width     = g_ddraw.render.width;
+        gf.win_height    = g_ddraw.render.height;
+        gf.hwnd          = g_ddraw.hwnd;
+        /* copied for completeness; none of the five reads it, and a DC is
+           not meaningful off the thread that made it */
+        gf.hdc           = g_ddraw.render.hdc;
+        gf.frame_counter = s_trigFrames++;
+        gf.bpp           = g_ddraw.bpp;
+        tagpu_triggers_frame(&gf);
+    }
+}
+#undef TRIG_MS
+
+/* A game frame that is not drawn (tagpu_nodraw.c, NO DRAW): what before_flip does on a game flip
+   that such a frame still needs -- the profiles' match latch and the trigger family. Game thread
+   only. Not hosted, and why:
+   - tagpu_profiles_menu_tick returns while the match latch is set (tagpu_profiles.c);
+   - tagpu_modsui_tick and tagpu_modgate_tick serve the mod install's collection and the shell;
+   - surf_drain_freeq: its queue is bounded and ends in a whole-table flush when it overflows, and
+     the next drawn frame drains it;
+   - the UI layer's op census: there is no draw to census. */
+void tagpu_gui_nodraw_frame(void)
+{
+    if (s_gameTid && !on_game_thread()) return;
+    tagpu_profiles_begin_match();
+    triggers_tick();
+}
+
 static volatile int s_inFlip = 0;      /* between the flip's entry and its return */
 static void* s_retStack[32];           /* hijacked returns, LIFO (alloc, flip)    */
 static int   s_retDepth = 0;
@@ -3762,6 +3907,8 @@ static int __cdecl before_flip(void* entry_esp)
        or a live render consumer. A game flip freezes it until the next menu. */
     if (isGame) tagpu_profiles_begin_match();
     tagpu_profiles_menu_tick();
+    tagpu_modsui_tick(isGame);
+    if (!isGame) tagpu_modgate_tick();
     /* FIRST, before the census or the publisher read a single base: retire every
        surface another thread's MEM_Free left for us (surf_drain_freeq) */
     surf_drain_freeq();
@@ -3771,71 +3918,9 @@ static int __cdecl before_flip(void* entry_esp)
         glog(b);
     }
 
-    /* THE ON-DEMAND TRIGGERS, ON THE GAME THREAD AND ON EVERY LANE.
-       The GDI backend makes no `tagpu_` call at all, so hung off a renderer's
-       present not one of them would run there and no `tacli` verb could see
-       the game. Here they run wherever the engine flips, which is every lane.
-
-       IT SITS ABOVE THIS FUNCTION'S THREE EARLY RETURNS on purpose: those are
-       about the GUI census having nothing to do, which says nothing about
-       whether someone dropped a `.trigger` file.
-
-       AND IT IS GATED ON A CLOCK, NOT ON THE FLIP. `s_flips` is not a frame
-       counter -- CENSUS_MS above says the shell flips ~5000 times
-       a second, and the op census measured ~12 000/s on MAINMENU. The family
-       was written against the PRESENT (60/s): its `% 5` throttles and
-       `SCN_ARM_FRAMES 600` are all in that unit. Handing it `s_flips` would
-       raise its file-stat rate about a hundredfold, on the game thread, inside
-       the engine's flip, under Wine -- and turn the scenario applier's
-       ten-second arm watchdog into about a tenth of a second.
-
-       TRIG_MS is the bound, and it is a clock rather than a rate assumption
-       about a renderer: the family sees ~60 frames a second on EVERY lane, so
-       `% 5` is ~83 ms and the arm watchdog is ~9.6 s. One
-       QueryPerformanceCounter per flip is orders of magnitude cheaper than
-       1.27 GetFileAttributes calls per flip.
-
-       IT FAILS CLOSED, DELIBERATELY. If QueryPerformanceFrequency ever refuses,
-       `s_trigFreq` stays 0 and the block never runs -- every trigger verb goes
-       quiet on every lane. The CENSUS_MS gate below fails OPEN in the same
-       case. Closed is the right way round here: open would be the ~12 000 file
-       stats a second this gate exists to remove, on the game thread, inside the
-       engine's flip. QPF cannot fail on Win2000+ or Wine, so neither branch is
-       reachable; the asymmetry is written down because it is deliberate. */
-#define TRIG_MS 16
-    {
-        static LARGE_INTEGER s_trigQpc, s_trigFreq;
-        static unsigned      s_trigFrames = 0;
-        LARGE_INTEGER tnow;   /* not `now`: the census below has its own */
-        if (!s_trigFreq.QuadPart) QueryPerformanceFrequency(&s_trigFreq);
-        QueryPerformanceCounter(&tnow);
-        if (s_trigFreq.QuadPart &&
-            (!s_trigQpc.QuadPart ||
-             (tnow.QuadPart - s_trigQpc.QuadPart) * 1000 >=
-                 (LONGLONG)TRIG_MS * s_trigFreq.QuadPart)) {
-            TAGPU_FRAME gf;
-            s_trigQpc = tnow;
-            memset(&gf, 0, sizeof gf);
-            gf.struct_size   = sizeof gf;
-            gf.abi           = TAGPU_ABI;
-            gf.game_width    = g_ddraw.width;
-            gf.game_height   = g_ddraw.height;
-            gf.vp_x          = g_ddraw.render.viewport.x;
-            gf.vp_y          = g_ddraw.render.viewport.y;
-            gf.vp_w          = g_ddraw.render.viewport.width;
-            gf.vp_h          = g_ddraw.render.viewport.height;
-            gf.win_width     = g_ddraw.render.width;
-            gf.win_height    = g_ddraw.render.height;
-            gf.hwnd          = g_ddraw.hwnd;
-            /* copied for completeness; none of the five reads it, and a DC is
-               not meaningful off the thread that made it */
-            gf.hdc           = g_ddraw.render.hdc;
-            gf.frame_counter = s_trigFrames++;
-            gf.bpp           = g_ddraw.bpp;
-            tagpu_triggers_frame(&gf);
-        }
-    }
-#undef TRIG_MS
+    /* THE ON-DEMAND TRIGGERS (triggers_tick, above this function): above its three early returns,
+       since those are about the GUI census, not about a dropped `.trigger` file */
+    triggers_tick();
 
     /* AND NOTHING BELOW THIS LINE RUNS WITHOUT THE LEAVES. Everything from here
        on is the UI layer's op machinery, and all of it is paired with a leaf
@@ -3899,6 +3984,11 @@ static int __cdecl before_flip(void* entry_esp)
         OP* o = &s_ops[s_nops++];
         memset(o, 0, sizeof *o);
         o->kind = OP_FLIP; o->base = s->base;
+        /* THE MAIN MENU, TAKEN WITH THE FRAME THAT DREW IT, as the panel's box below is: what is
+           drawn over the main menu alone (tagpu_perpetual.c) is drawn over this flip's composite
+           and no other. An in-play flip has the level's screens on top; the intro's movie plays
+           with the main menu still on top, so its flips are named. */
+        o->ck = (unsigned char)(!isGame && !isMovie && shell_menu_on_top());
         /* THE CONFIG PANEL'S BOX, TAKEN WITH THE FRAME THAT DREW IT. The panel opens and closes
            only at DrawGameScreen's entry (tagpu_menu.c, menu_tick), before the frame draws, and the
            retained GUI blit draws it on every frame it is open, so at this flip the box says
@@ -4275,10 +4365,8 @@ typedef char gui_top_spelling_agrees[(OFF_GUIINFO + GI_ACTIVE == OFF_GUI_TOP) ? 
 typedef void (__stdcall *gui_stage_fn)(void* gi, int flags);
 
 static int      s_repaint = 1;        /* off with the `norepaint` token            */
-static int      s_repaintPend = 0;    /* game thread only, from here down         */
 static int      s_repainting = 0;
 static unsigned s_repaints = 0, s_repaintSkips = 0, s_repaintOps = 0;
-static int      s_repaintCounted = 0;  /* this pending episode's refusal is counted */
 static int      s_drawShadow = 0;     /* our own last-seen value of g_gui_draw    */
 static unsigned s_resetShadow = 0;    /* ... and of g_guiq.resets                */
 static unsigned s_colarmShadow = 0;   /* ... and of g_guiq.colarm                */
@@ -4317,6 +4405,10 @@ static void repaint_arm(void)
     if (colarm != s_colarmShadow) {
         int i;
         s_repaintPend = 1; s_repaintCounted = 0;
+        /* the redraw gives the panel's own surface its colour; the frame's copy of the emblem
+           keeps the indices it was copied with until the copy is made again */
+        s_panelPend = 1;
+        s_panelAsks = PANEL_ASKS;
         /* A SNAPSHOT IS THE ONE SURFACE THE REDRAW DOES NOT REPAINT -- nothing
            draws into the post-game backdrop again (see `snap_take`) -- so its
            repaint is a re-seed. It matters for Classic++'s pictures: the
@@ -4362,10 +4454,11 @@ static void repaint_refused(void)
    from every frame after the first reset. [MEASURED 2026-09-21: the probe at
    (64,285) saw one `copy box=(0,128)-(127,479)` and nothing afterwards.]
 
-   WE DO NOT MARK THE ENGINE'S FLAG. Setting `Active_b` would be a write to engine
-   state that races the engine's own use of it -- it clears the flag itself, two
-   instructions after reading it -- and would buy nothing we cannot get by
-   re-emitting the blit as an op, which writes nothing at all.
+   THE PUBLISHER DOES NOT MARK THE ENGINE'S FLAG: re-emitting the blit as an op
+   writes no engine state at all and gives the emblem back. `tagpu_menu.c` does set
+   `Active_b` on the screens under its panel at the reopen after a size change
+   (`reblit_under`), on the game thread before the compose at `0x46A303` that reads
+   and clears it, as the engine's own `0x4A96A7` does on a pop.
 
    WHY THE SOURCE TWIN IS FILLED, BY ORDERING. The redraw issued immediately above
    repaints the whole panel surface: in game `GUIMEM+0x24` is NULL, so `0x4A911D`
@@ -4381,7 +4474,21 @@ static void repaint_refused(void)
    reset, and a reset owes another of these copies: emitting one blind is a loop,
    not a wasted op. So we emit only when the redraw actually put an op on the
    panel surface's own base -- a checked fact about this window. When it did not,
-   the debt is kept and the next redraw gets the chance; nothing is emitted. */
+   the debt is kept and the next redraw gets the chance; nothing is emitted.
+
+   THE DEBT OF A LOST SAVE-UNDER, OF THE CHROME AND OF A COLOUR EDGE ASKS FOR THAT NEXT REDRAW,
+   because nothing else may come: the restore that raised the first is the last the engine will
+   draw there, the chrome's fill (`chrome_emit`) has just covered the emblem, and the colour edge
+   (`repaint_arm`) finds it already copied. `s_panelAsks` bounds it, set once at each raise, so a
+   redraw that never paints the panel's surface costs PANEL_ASKS engine redraws and not one per
+   flip. Past that the debt waits for whatever redraw comes next. */
+static void panel_ask_again(void)
+{
+    if (s_panelAsks <= 0) return;
+    s_panelAsks--;
+    s_repaintPend = 1; s_repaintCounted = 0;
+}
+
 static void panel_emit(const char* ctrls, int n0)
 {
     const int* psurf;
@@ -4395,14 +4502,14 @@ static void panel_emit(const char* ctrls, int n0)
     }
     if (!tagpu_packet_pub_level_open()) return;      /* not yet in play: keep the debt */
     fs = surf_by_base(s_frameBase);
-    if (!fs) return;
+    if (!fs) { panel_ask_again(); return; }
     psurf = (const int*)(size_t)*(const void* const*)(ctrls + P_SURFACE);
     if (!ptr_ok(psurf)) { s_panelPend = 0; s_panelRefused++; return; }
     pbase = (unsigned)psurf[CTX_BASE];
     if (!pbase) { s_panelPend = 0; s_panelRefused++; return; }
     for (i = n0; i < s_nops; i++)
         if (s_ops[i].base == pbase && s_ops[i].kind != OP_FREE) { filled = 1; break; }
-    if (!filled) return;                             /* keep the debt */
+    if (!filled) { panel_ask_again(); return; }      /* keep the debt */
     surf_of_ctx(psurf);                              /* the source is a surface too */
     copy_record(fs, NULL, psurf,
                 *(const short*)(ctrls + P_RECT_X), *(const short*)(ctrls + P_RECT_Y));
@@ -4412,7 +4519,7 @@ static void panel_emit(const char* ctrls, int n0)
        the debt would clear it for a copy that was never recorded, and the
        emblem would stay missing until the next reset. The debt is kept
        instead; the next repaint re-offers it. */
-    if (!s_lastOp) return;
+    if (!s_lastOp) { panel_ask_again(); return; }
     s_panelPend = 0;
     s_panelEmits++;
 }
@@ -5063,6 +5170,16 @@ static void chrome_emit(struct SURF* fs)
        the golden source and the lane's magenta without this fill. */
     op_add(OP_FILL, fs, 0, 0, fs->w - 1, fs->h - 1);
     if (s_lastOp) s_lastOp->col = 0;
+    /* AND WHAT IT COVERS IS OWED FROM HERE, not only from the reset: the fill goes over the
+       whole frame, the panel's emblem, its gadgets and the resource block included. A reset in
+       the shell has its repaint there and the fill only once a level is open, and nothing else
+       would redraw the emblem before the player's first selection. Where the reset was in the
+       level this is the same debt and the same one repaint: it runs at this flip's return. */
+    s_panelPend = 1;
+    s_panelAsks = PANEL_ASKS;
+    s_hudPend = 1;
+    s_hudPoked = 0;
+    s_repaintPend = 1; s_repaintCounted = 0;
     for (i = 0; i < 3; i++) {
         void* seq = *(void* const*)(ta + PIECE[i].tbl + side * 4);
         const unsigned char* fr;
@@ -5122,8 +5239,9 @@ static int read_tokens(void)
 /* TWO INSTALLS, NOT ONE, AND ONLY THE SECOND IS THE UI LAYER'S.
 
    The flip observer is this file's hook, but it is not this file's FEATURE:
-   `before_flip` is the only host of `tagpu_triggers_frame`, which is every
-   `tacli` verb's way into the process and the one the input injection
+   `before_flip` hosts `tagpu_triggers_frame` (an undrawn frame of a no-draw
+   test, which makes no flip, reaches it through tagpu_gui_nodraw_frame), which
+   is every `tacli` verb's way into the process and the one the input injection
    `tacli keys` and `tacli click` go through. Behind `read_tokens()` with
    everything else, `tagpu_gui.on` being absent would take the tooling channel
    down with the UI layer.
@@ -5147,6 +5265,26 @@ static int read_tokens(void)
    EVERY EXIT LOGS, AND THERE ARE FIVE. Only the first two mean the instance
    cannot be driven, and both of those say so in the words `no tacli verb can
    answer` — that phrase is the diagnostic, not the absence of a line. */
+/* The frame profiler's marks around the flip (tagpu_prof.h): our work before it and after it is
+   the UI capture's, the engine's function between them the flip. */
+static int __cdecl before_flip_timed(void* entry_esp)
+{
+    int r;
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_UI_CAPTURE);
+    r = before_flip(entry_esp);
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_FLIP);
+    return r;
+}
+
+static void* __cdecl after_flip_timed(unsigned int* regs)
+{
+    void* ret;
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_UI_CAPTURE);
+    ret = after_flip(regs);
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_HUD);
+    return ret;
+}
+
 void tagpu_gui_init(void)
 {
     char b[256];        /* 221 worst case: 126 literal characters, the longest
@@ -5169,7 +5307,7 @@ void tagpu_gui_init(void)
              "trigger family has no host on this build and no tacli verb can answer");
         return;
     }
-    ok = tagpu_detour_observe(FLIP_VA, FLIP_STOLEN, sizeof FLIP_STOLEN, before_flip, after_flip);
+    ok = tagpu_detour_observe(FLIP_VA, FLIP_STOLEN, sizeof FLIP_STOLEN, before_flip_timed, after_flip_timed);
     if (!ok) {
         glog("gui: NOT armed — the flip observer refused to install; the trigger "
              "family has no host and no tacli verb can answer");

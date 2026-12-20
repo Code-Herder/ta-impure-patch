@@ -41,6 +41,7 @@
 #include <time.h>
 #include <dirent.h>
 #include "../src/tagpu_wikiasset.c"
+#include "../src/tagpu_wikitech.h"
 
 #define STAND_IN_BASE 0x10000000u       /* the arena's address in its 32-bit fields here */
 #define ARENA_CAP     (32u << 20)
@@ -178,7 +179,9 @@ static int input_make(int argc, char** argv, INPUT* I)
         { 0x502820u, "gui", in->names.gui }, { 0x503360u, "gamedata", in->names.gamedata },
         { 0x505FE4u, "unitpics", in->names.unitpics }, { 0x503730u, "download", in->names.download },
         { 0x50925Cu, "commongui", in->names.commongui }, { 0x5031BCu, "palettes", in->names.palettes },
-        { 0x5033A4u, "palette", in->names.palette }, { 0x5031C8u, "guipal", in->names.guipal } };
+        { 0x5033A4u, "palette", in->names.palette }, { 0x5031C8u, "guipal", in->names.guipal },
+        { 0x50338Cu, "fonts", in->names.fonts }, { 0x503394u, "fnt_ext", in->names.fnt_ext },
+        { 0x504728u, "logos_seq", in->names.logos_seq }, { 0x50392Cu, "weapons", in->names.weapons } };
     memset(I, 0, sizeof *I);
     for (i = 4; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--mounts")) mounts = argv[i + 1];
@@ -272,8 +275,8 @@ static int cmd_load(int argc, char** argv)
 
 /* The sidebar's load as the DLL's loader thread runs it -- the sidebar, then the 3D load with it --
    printed as {"side": <its report>, "minimap": {<entry>.<scene>: {w, h, offx, offy, fnv} or null},
-   "units": [<name>...]}: the report tagpu_wikiside.json holds, each stage's minimap picture and
-   the 3D load's unit types. The frames' bound the block promises is checked again here. */
+   "units": [<name>...], "deaths": {<name>: its death's WAV or null}}: the report tagpu_wikiside.json
+   holds, each stage's minimap picture, the 3D load's unit types and each one's death sound. The frames' bound the block promises is checked again here. */
 static int cmd_side(int argc, char** argv)
 {
     static INPUT I;
@@ -308,13 +311,284 @@ static int cmd_side(int argc, char** argv)
     }
     printf("},\"units\":[");
     for (i = 0; w && i < w->nunit; i++) printf("%s\"%s\"", i ? "," : "", w->unit[i].name);
-    printf("]}\n");
+    /* each resolved type's death's WAV as its file names it, null for none or a silent clip */
+    printf("],\"deaths\":{");
+    for (i = 0; w && i < w->nunit; i++) {
+        const WIKI3DUNIT* u = &w->unit[i];
+        const int c = u->ok ? u->death_sound : -1;
+        printf("%s\"%s\":", i ? "," : "", u->name);
+        if (c >= 0 && c < w->sound.nclip && w->sound.clip[c].data) printf("\"%s\"", w->sound.clip[c].name);
+        else printf("null");
+    }
+    printf("}}\n");
     fprintf(stderr, "wikiassettest: the sidebar %s in %.1f ms (%d screens, a %d-row sheet); %d mounts\n",
             side ? "loaded" : "REFUSED", side_ms, side ? side->layout.nscreen : 0, side ? side->sheet_h : 0, I.in.narc);
     tagpu_vfs_close(vfs);
     free((void*)side);
     free(report);
     free(arena);
+    input_free(&I);
+    return 0;
+}
+
+/* ---- the tech tree: `wikiassettest tech`, tagpu_wikitech_load printed in gfx.py `tech_pack`'s
+   tree.json shape ({"sides": [...], "units": {...}}), keys lowered as unit_index keys them; text as
+   its bytes, each byte the code point of the same value (gfx.py reads the files as Latin-1), and a
+   picture as {w, h, tkey, fnv} over its palette indices. tools/wiki/assetcheck.py --side pairs it. */
+
+static void tech_bytes(const unsigned char* b)
+{
+    putchar('"');
+    for (; *b; b++)
+        if (*b == '"' || *b == '\\') printf("\\%c", *b);
+        else if (*b < 0x20 || *b >= 0x7F) printf("\\u%04x", *b);
+        else putchar(*b);
+    putchar('"');
+}
+
+static void tech_key(const char* name)
+{
+    char k[WIKITECH_NAME];
+    lowcpy(k, name, sizeof k);
+    tech_bytes((const unsigned char*)k);
+}
+
+/* `wikiassettest tech3d`: the tech tree, then its models (tagpu_wikitech3d_load) into an arena as
+   large as the in-game one: the report on stdout, and on stderr the time, the arena's bytes and how
+   many of the units resolved */
+#define TECH3D_CAP (96u << 20)
+static int cmd_tech3d(int argc, char** argv)
+{
+    static INPUT I;
+    unsigned char* arena;
+    const WIKITECH* t;
+    const WIKI3D* w;
+    TAGPU_VFS* vfs;
+    char* report = NULL;
+    struct timespec t0;
+    double ms;
+    int i, ok = 0;
+    if (!input_make(argc, argv, &I)) return 2;
+    if (!(arena = (unsigned char*)calloc(1, TECH3D_CAP))) return 2;
+    vfs = tagpu_vfs_open(I.in.cwd, (const char (*)[TAGPU_VFS_PATHMAX])I.in.arc, I.in.narc, I.in.names.language);
+    t = tagpu_wikitech_load(&I.in, vfs, &report);
+    if (!t) { fprintf(stderr, "wikiassettest: no tech tree\n"); return 1; }
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    w = tagpu_wikitech3d_load(&I.in, vfs, t, arena, STAND_IN_BASE, TECH3D_CAP, NULL);
+    ms = ms_since(&t0);
+    if (!w) { fprintf(stderr, "wikiassettest: the models' load published nothing\n"); return 1; }
+    for (i = 0; i < w->nunit; i++) ok += w->unit[i].ok;
+    fputs(w->report, stdout);
+    fprintf(stderr, "wikiassettest: the tech tree's models loaded in %.1f ms - arena %lu bytes; %d of %d units resolved\n",
+            ms, (unsigned long)w->bytes, ok, w->nunit);
+    tagpu_vfs_close(vfs);
+    free((void*)t);
+    free(report);
+    free(arena);
+    input_free(&I);
+    return 0;
+}
+
+/* a slot's or a death's weapon: its id, slot and, when a section has the id, the figures the cards
+   read (assetcheck.py tech_ref computes the same from gfx.py's tdf keys) */
+static void tech_num(const char* k, double v) { printf(",\"%s\":%.17g", k, v); }
+static void tech_weapon(const WIKITECH* t, const WIKITECHWEAPON* y)
+{
+    static const char* const KEY[WIKITECH_TRAITS + 1] = {
+        "interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+        "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow",
+        "targetable", "turret" };
+    const WIKITECHWEAP* x = y->weap >= 0 && y->weap < t->nweap ? &t->weap[y->weap] : NULL;
+    uint32_t q;
+    int k, n = 0;
+    printf("{\"id\":");
+    tech_bytes((const unsigned char*)y->id);
+    printf(",\"slot\":%d,\"name\":", y->slot);
+    tech_bytes((const unsigned char*)(x ? x->name : y->id));
+    if (x) {
+        printf(",\"range\":%d,\"damage\":%d,\"flags\":[", x->range, x->damage);
+        for (k = 0; k <= WIKITECH_TRAITS; k++) if (x->flags & (1u << k)) printf("%s\"%s\"", n++ ? "," : "", KEY[k]);
+        putchar(']');
+        tech_num("burst", x->burst); tech_num("burstrate", x->burstrate); tech_num("reload", x->reload);
+        tech_num("aoe", x->aoe); tech_num("velocity", x->velocity); tech_num("turnrate", x->turnrate);
+        tech_num("flight", x->flight); tech_num("eshot", x->eshot); tech_num("mshot", x->mshot);
+        tech_num("metal", x->metal); tech_num("energy", x->energy); tech_num("coverage", x->coverage);
+        tech_num("fire", x->fire);
+        if (x->flags & WTW_HAS_EDGE) tech_num("edge", x->edge); else printf(",\"edge\":null");
+        if (x->flags & WTW_HAS_TOLERANCE) tech_num("tolerance", x->tolerance); else printf(",\"tolerance\":null");
+        if (x->flags & WTW_HAS_ACCURACY) tech_num("accuracy", x->accuracy); else printf(",\"accuracy\":null");
+        if (x->flags & WTW_HAS_SPRAY) tech_num("spray", x->spray); else printf(",\"spray\":null");
+        printf(",\"vs\":[");
+        for (q = 0; q < x->nvs && x->vs + q < t->nvs; q++) {
+            printf("%s[", q ? "," : "");
+            tech_key(t->unit[t->vs[x->vs + q].unit].name);
+            printf(",%d]", t->vs[x->vs + q].damage);
+        }
+        putchar(']');
+    }
+    putchar('}');
+}
+
+static int cmd_tech(int argc, char** argv)
+{
+    static INPUT I;
+    const WIKITECH* t;
+    TAGPU_VFS* vfs;
+    char* report = NULL;
+    struct timespec t0;
+    double ms;
+    int i, k;
+    uint32_t j, q;
+    if (!input_make(argc, argv, &I)) return 2;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    vfs = tagpu_vfs_open(I.in.cwd, (const char (*)[TAGPU_VFS_PATHMAX])I.in.arc, I.in.narc, I.in.names.language);
+    t = tagpu_wikitech_load(&I.in, vfs, &report);
+    ms = ms_since(&t0);
+    if (!report) { fprintf(stderr, "wikiassettest: the tech tree's load wrote no report\n"); return 1; }
+    if (!t) { printf("{\"report\":%s,\"tech\":null}\n", report); return 0; }
+    printf("{\"report\":%s,\"tech\":{\"sides\":[", t->report);
+    for (k = 0; k < t->nside; k++) {
+        const WIKITECHSIDE* sd = &t->side[k];
+        printf("%s{\"name\":", k ? "," : "");
+        tech_bytes((const unsigned char*)sd->name);
+        printf(",\"prefix\":");
+        tech_bytes((const unsigned char*)sd->prefix);
+        printf(",\"commander\":");
+        tech_key(t->unit[sd->commander].name);
+        printf(",\"order\":[");
+        for (j = 0; j < sd->norder; j++) { if (j) putchar(','); tech_key(t->unit[t->order[sd->first + j]].name); }
+        printf("],\"menus\":{");
+        for (j = 0, i = 0; j < sd->norder; j++) {
+            const uint32_t at = sd->first + j;
+            if (!t->mcount[at]) continue;
+            printf("%s", i++ ? "," : "");
+            tech_key(t->unit[t->order[at]].name);
+            putchar(':');
+            putchar('[');
+            for (q = 0; q < t->mcount[at]; q++) { if (q) putchar(','); tech_key(t->unit[t->menu[t->mfirst[at] + q]].name); }
+            putchar(']');
+        }
+        printf("}}");
+    }
+    printf("],\"units\":{");
+    for (i = 0; i < t->nunit; i++) {
+        const WIKITECHUNIT* u = &t->unit[i];
+        int w, k2;
+        printf("%s", i ? "," : "");
+        tech_key(u->name);
+        printf(":{\"name\":");
+        tech_bytes((const unsigned char*)u->name);
+        printf(",\"title\":");
+        tech_bytes(u->title);
+        printf(",\"description\":");
+        tech_bytes(u->desc);
+        printf(",\"structure\":%d,\"mobile\":%d,\"builder\":%d,\"canfly\":%d,\"water\":%d,\"cloaked\":%d,\"stealth\":%d,"
+               "\"hidedamage\":%d,\"level\":%d,\"fp\":[%d,%d],\"health\":%d,\"sight\":%d,\"radar\":%d,",
+               u->structure, u->mobile, u->builder, u->canfly, u->water, u->cloaked, u->stealth, u->hidedamage, u->level,
+               u->fx, u->fz, u->health, u->sight, u->radar);
+        printf("\"metal\":%.17g,\"energy\":%.17g,\"buildtime\":%.17g,\"speed\":%.17g,\"workertime\":%.17g,"
+               "\"energymake\":%.17g,\"metalmake\":%.17g,\"extracts\":%.17g,\"storage\":[%.17g,%.17g],\"weapons\":[",
+               u->metal, u->energy, u->buildtime, u->speed, u->workertime, u->energymake, u->metalmake, u->extracts,
+               u->mstore, u->estore);
+        for (w = 0; w < u->nweapon; w++) {
+            if (w) putchar(',');
+            tech_weapon(t, &u->weapon[w]);
+        }
+        printf("],\"death\":{");
+        for (w = 0, k2 = 0; w < 2; w++) {
+            if (!u->death[w].id[0]) continue;
+            printf("%s\"%s\":", k2++ ? "," : "", w ? "selfdestructas" : "explodeas");
+            tech_weapon(t, &u->death[w]);
+        }
+        printf("},\"badtarget\":[");
+        for (w = 0; w < 4; w++) { if (w) putchar(','); tech_bytes((const unsigned char*)u->badtarget[w]); }
+        printf("],\"armour\":%.17g,\"aims\":", u->armour);
+        if (u->aims < 0) printf("null");
+        else printf("[%d,%d,%d]", u->aims & 1, (u->aims >> 1) & 1, (u->aims >> 2) & 1);
+        printf(",\"pic\":");
+        if (u->pic >= 0 && u->pic < t->npic) {
+            const WIKITECHPIC* p = &t->pic[u->pic];
+            printf("{\"w\":%d,\"h\":%d,\"tkey\":%d,\"fnv\":\"%08lx\"}", p->w, p->h, p->tkey,
+                   (unsigned long)fnv(FNV0, t->px + p->off, (size_t)(p->w * p->h)));
+        } else printf("null");
+        putchar('}');
+    }
+    printf("}}}\n");
+    fprintf(stderr, "wikiassettest: the tech tree loaded in %.1f ms (%d sides, %d units, %d pictures, %u bytes of pixels)\n",
+            ms, t->nside, t->nunit, t->npic, (unsigned)t->npx);
+    tagpu_vfs_close(vfs);
+    free((void*)t);
+    free(report);
+    input_free(&I);
+    return 0;
+}
+
+/* `wikiassettest techlay`: tagpu_wikitech_tree over every side of the load, printed per side as
+   techtree.js's model and layout name them, keyed by the unit's name lowered: {kind, tier, upgrade,
+   upgradable, first, builds, upgrades, parents, unlocks}, the spine and each card's sp, and each
+   card's [x, y, w, h] with the tree's w and h. tools/wiki/assetcheck.py --side pairs it. */
+static const char* const TECH_KIND[WT_KINDS] = { "Commander", "Factory", "Builder", "Economy", "Defense", "Support",
+                                                 "Land", "Air", "Sea", "Upgrade" };
+
+static void tech_list(const WIKITECHTREE* T, WTLIST l)
+{
+    uint32_t q;
+    putchar('[');
+    for (q = 0; q < l.n; q++) { if (q) putchar(','); tech_key(T->t->unit[T->unit[T->pool[l.at + q]]].name); }
+    putchar(']');
+}
+
+static int cmd_techlay(int argc, char** argv)
+{
+    static INPUT I;
+    const WIKITECH* t;
+    TAGPU_VFS* vfs;
+    char* report = NULL;
+    int s, i;
+    if (!input_make(argc, argv, &I)) return 2;
+    vfs = tagpu_vfs_open(I.in.cwd, (const char (*)[TAGPU_VFS_PATHMAX])I.in.arc, I.in.narc, I.in.names.language);
+    t = tagpu_wikitech_load(&I.in, vfs, &report);
+    if (!t) { fprintf(stderr, "wikiassettest: no tech tree\n"); return 1; }
+    putchar('[');
+    for (s = 0; s < t->nside; s++) {
+        WIKITECHTREE T;
+        if (!tagpu_wikitech_tree(t, s, &T)) { fprintf(stderr, "wikiassettest: side %d made no tree\n", s); return 1; }
+        printf("%s{\"units\":{", s ? "," : "");
+        for (i = 0; i < T.n; i++) {
+            printf("%s", i ? "," : "");
+            tech_key(t->unit[T.unit[i]].name);
+            printf(":{\"kind\":\"%s\",\"tier\":%d,\"upgrade\":%d,\"upgradable\":%d,\"first\":", TECH_KIND[T.kind[i]],
+                   T.tier[i], T.upgrade[i], T.upgradable[i]);
+            if (T.first[i] >= 0) tech_key(t->unit[T.unit[T.first[i]]].name); else printf("null");
+            printf(",\"builds\":"); tech_list(&T, T.builds[i]);
+            printf(",\"upgrades\":"); tech_list(&T, T.upgrades[i]);
+            printf(",\"parents\":"); tech_list(&T, T.parents[i]);
+            printf(",\"unlocks\":"); tech_list(&T, T.unlocks[i]);
+            putchar('}');
+        }
+        printf("},\"spine\":[");
+        for (i = 0; i < T.nspine; i++) { if (i) putchar(','); tech_key(t->unit[T.unit[T.spine[i]]].name); }
+        printf("],\"sp\":{");
+        for (i = 0; i < T.nspine; i++) {
+            const int32_t p = T.sp[T.spine[i]];
+            printf("%s", i ? "," : "");
+            tech_key(t->unit[T.unit[T.spine[i]]].name);
+            putchar(':');
+            if (p >= 0) tech_key(t->unit[T.unit[p]].name); else printf("null");
+        }
+        printf("},\"pos\":{");
+        for (i = 0; i < T.nspine; i++) {
+            printf("%s", i ? "," : "");
+            tech_key(t->unit[T.unit[T.spine[i]]].name);
+            printf(":[%.17g,%.17g,%.17g,%.17g]", T.pos[i][0], T.pos[i][1], T.pos[i][2], T.pos[i][3]);
+        }
+        printf("},\"w\":%.17g,\"h\":%.17g}", T.w, T.h);
+        tagpu_wikitech_free(&T);
+    }
+    printf("]\n");
+    tagpu_vfs_close(vfs);
+    free((void*)t);
+    free(report);
     input_free(&I);
     return 0;
 }
@@ -548,9 +822,10 @@ static int cmd_fuzz_3do(int argc, char** argv)
 
 /* ---- the sidebar's fuzz, over synthetic files only ------------------------------------------------
    An install the test writes itself, every file of it made here from our own numbers (no byte of
-   the game): sidedata, ten FBIs whose casting the rule binds whole, a download TDF, eight .GUI
-   screens (one a 0-byte page stop), five GAFs whose frames are plain, run-length coded and stacked
-   from sub-frames, a PCX and the palette files. Then N rounds, each damaging one file (or none) --
+   the game): sidedata with a side's resource-bar fields, ten FBIs whose casting the rule binds
+   whole, a download TDF, eight .GUI screens (one a 0-byte page stop), six GAFs whose frames are
+   plain, run-length coded and stacked from sub-frames (the side's with PANELTOP and PANELBOT, and
+   logos.GAF's badge sequence), a .FNT, a PCX and the palette files. Then N rounds, each damaging one file (or none) --
    truncated, bytes flipped, the grammar's own characters scattered in, a structural count or offset
    of a GAF set huge, emptied, removed -- and running the whole sidebar load over it; and N rounds of
    the positional reader over damaged and pathological texts, of the PCX reader and of the number
@@ -699,6 +974,23 @@ static BUF make_pcx(int w, int h)
 #define GUI_BTN(sec, name, x, y, w, h, attribs, common) "[" sec "]{[COMMON]{id=1;name=" name ";xpos=" x ";ypos=" y ";width=" w \
     ";height=" h ";attribs=" attribs ";commonattribs=" common ";active=1;}status=0;text=;stages=0;}\r\n"
 
+/* a .FNT of 11 rows, row offset 1, first code 0, holding the glyphs the bars draw, 4 to 6 wide */
+static BUF make_fnt(void)
+{
+    static const char glyphs[] = "0123456789.-K";
+    BUF o = { 0 };
+    int c, i, k;
+    b8(&o, 11); b8(&o, 0); b8(&o, 1); b8(&o, 0);
+    for (c = 0; c < 256; c++) b16(&o, 0);
+    for (i = 0; glyphs[i]; i++) {
+        const int w = 4 + i % 3;
+        wr16(o.b + 4 + 2 * (unsigned char)glyphs[i], (uint16_t)o.n);
+        b8(&o, (unsigned)w);
+        for (k = 0; k < (w * 11 + 7) / 8; k++) b8(&o, (unsigned)(0xA5 ^ (i * 17 + k)) & 0xFF);
+    }
+    return o;
+}
+
 typedef struct { const char* path; BUF body; } SYNFILE;
 static SYNFILE s_files[48];
 static int s_nfiles;
@@ -718,7 +1010,9 @@ static void synth_install(void)
         { "BackTile", 9, 16, 16, 5, 7, FR_PLAIN }, { "ARMPAN", 1, 128, 96, 0, 0, FR_RLE },
         { "IGPATCH", 1, 32, 32, 0, 0, FR_PLAIN } };
     static const SEQSPEC page[] = { { "ARMMEX", 3, 32, 32, 0, 0, FR_RLE } };
-    static const SEQSPEC intgaf[] = { { "PANELSIDE", 1, 128, 200, 2, 3, FR_RLE } };
+    static const SEQSPEC intgaf[] = { { "PANELSIDE", 1, 128, 200, 2, 3, FR_RLE }, { "PANELTOP", 1, 40, 32, 1, 0, FR_RLE },
+                                      { "PANELBOT", 2, 30, 33, 0, 0, FR_PLAIN } };
+    static const SEQSPEC logos[] = { { "32xlogos", 10, 8, 8, 0, 0, FR_PLAIN } };
     static const SEQSPEC fx[] = { { "radlogo", 10, 4, 4, 1, 1, FR_PLAIN }, { "radlogohigh", 1, 6, 6, 2, 2, FR_STACK } };
     static const SEQSPEC gadget[] = { { "ARMSOLAR", 3, 32, 32, 281, 171, FR_PLAIN } };
     BUF pal = { 0 }, shd = { 0 }, alp = { 0 }, gpal = { 0 };
@@ -730,25 +1024,37 @@ static void synth_install(void)
     for (i = 0; i < 65536; i++) b8(&alp, (unsigned)((i >> 8) + (i & 0xFF)) / 2);
     s_nfiles = 0;
     syn("gamedata/sidedata.tdf", make_text(
-        "[GENERAL]{baseheight=480;}\n// the sides\n[SIDE0]{name=ARM;nameprefix=ARM;intgaf=ARMINT;commander= ARMCOM ;}\n"
+        "[GENERAL]{baseheight=480;}\n// the sides\n[SIDE0]{name=ARM;nameprefix=ARM;intgaf=ARMINT;commander= ARMCOM ;"
+        "font=console;energycolor=208;metalcolor= 224;[LOGO]{x1=132;y1=5;x2=152;y2=25;}[ENERGYBAR]{x1=471;y1=12;x2=598;y2=14;}"
+        "[ENERGYNUM]{x1=529;y1=18;x2=529;y2=18;}[ENERGYMAX]{x1=595;y1=1;x2=595;y2=1;}[ENERGY0]{x1=468;y1=1;x2=468;y2=1;}"
+        "[METALBAR]{x1=218;y1=12;x2=345;y2=14;}[METALNUM]{x1=278;y1=18;x2=278;y2=18;}[METALMAX]{x1=341;y1=1;x2=341;y2=1;}"
+        "[METAL0]{x1=215;y1=1;x2=215;y2=1;}[TOTALUNITS]{x1=560;y1=7;x2=583;y2=15;}[TOTALTIME]{x1=605;y1=7;x2=628;y2=15;}"
+        "[ENERGYPRODUCED]{x1=609;y1=5;x2=609;y2=5;}[ENERGYCONSUMED]{x1=609;y1=17;x2=609;y2=17;}"
+        "[METALPRODUCED]{x1=358;y1=5;x2=358;y2=5;}[METALCONSUMED]{x1=358;y1=17;x2=358;y2=17;}[LOGO]{x1=0;}}\n"
         "[SIDE1]{name=CORE;nameprefix=COR;intgaf=CORINT;commander=CORCOM;}\n"));
     /* every cast of the rule: ARMCOM builds the builder ARMCK, the advbuilder ARMACK and the walker
        ARMPW; ARMCK's menu holds the mex, the geo (G inside its yard), the tower ARMWIN, the wall
        and, through the download fill of ARMDL, the solar; ARMACK's the moho. ARMWIN makes energy
        and stands before ARMSOLAR on the menu, so the solar must skip the tower to stay a unit of
        its own. ARMCK's display name is past 31 bytes and holds Windows-1252's euro sign and an
-       undefined byte. */
+       undefined byte. ARMCOM, the side's commander and the walk's root, is the commander cast.
+       ARMCK's wreck is a section of a TDF one folder down, named in another case; ARMMEX names a
+       wreck no TDF holds. */
     syn("units/ARMCOM.fbi", make_text("[UNITINFO]{UnitName=ARMCOM;BMcode=1;MaxVelocity=1.25;Builder=1;WorkerTime=300;"
-        "FootprintX=2;FootprintZ=2;BuildTime=50000;}\n"));
+        "FootprintX=2;FootprintZ=2;BuildTime=50000;BuildCostMetal=29854;BuildCostEnergy=34125;EnergyMake=25;MetalMake=1;}\n"));
     syn("units/ARMCK.fbi", make_text("[UNITINFO]\n{\n\tUnitName=ARMCK;\n\tSide=ARM;\n\tcanstop=1;\n\t/* a comment */\n"
         "\tBMcode=1;MaxVelocity=1.1;Builder=1;WorkerTime=80;FootprintX=2;FootprintZ=2;BuildTime=5597;BuildDistance=40;\n"
+        "\tCorpse= ARMCK_Dead ;MetalStorage=50;EnergyStorage=50;EnergyUse=0.1;\n"
         "\tName=Construction KBot;EnglishName=Construction Kbot \x80 with \x81 a name past the cut;\n}\n"));
     syn("units/ARMACK.fbi", make_text("[UNITINFO]{UnitName=ARMACK;BMcode=1;MaxVelocity=1;Builder=1;WorkerTime=180;"
         "FootprintX=2;FootprintZ=2;BuildTime=9000;}\n"));
     syn("units/ARMPW.fbi", make_text("[UNITINFO]{UnitName=ARMPW;BMcode=1;MaxVelocity=2.5;FootprintX=1;FootprintZ=1;BuildTime=1400;"
         "Weapon1=EMG;MinWaterDepth=-10;}\n"));
     syn("units/ARMMEX.fbi", make_text("[UNITINFO]{UnitName=ARMMEX;Side=ARM;FootprintX=2;FootprintZ=2;ExtractsMetal=.001;"
-        "BuildTime=1800;}\n"));
+        "BuildTime=1800;Corpse=armmex_gone;}\n"));
+    syn("features/corpses/armcorpses.tdf", make_text(
+        "[armck_dead]{world=allworld;footprintx=2;footprintz=2;height=20;blocking=1;reclaimable=1;metal=72;energy=0;"
+        "object=ARMCK_DEAD;}\n[armck_heap]{footprintx=2;footprintz=2;metal=36;}\n"));
     syn("units/ARMMOHO.fbi", make_text("[UNITINFO]{UnitName=ARMMOHO;FootprintX=3;FootprintZ=3;ExtractsMetal=0.003e0;BuildTime=14000;}\n"));
     syn("units/ARMGEO.fbi", make_text("[UNITINFO]{UnitName=ARMGEO;FootprintX=4;FootprintZ=4;YardMap=oooo oGGo oGGo oooo;"
         "EnergyMake=250;EnergyUse=+1;BuildTime=13000;}\n"));
@@ -795,7 +1101,9 @@ static void synth_install(void)
         GUI_BTN("GADGET5", "IGPATCH", "0", "64", "64", "64", "32", "0")));
     syn("anims/commongui.gaf", make_gaf(common, (int)(sizeof common / sizeof *common)));
     syn("anims/ARMCK1.gaf", make_gaf(page, 1));
-    syn("anims/ARMINT.gaf", make_gaf(intgaf, 1));
+    syn("anims/ARMINT.gaf", make_gaf(intgaf, 3));
+    syn("textures/logos.gaf", make_gaf(logos, 1));
+    syn("fonts/console.fnt", make_fnt());
     syn("anims/fx.gaf", make_gaf(fx, 2));
     syn("anims/ARMSOLAR_gadget.gaf", make_gaf(gadget, 1));
     syn("unitpics/ARMWIN.pcx", make_pcx(31, 30));
@@ -895,8 +1203,16 @@ static const char* const SEEDS[] = {
     "[x]\n\n\t {\r\n  key = value with spaces ; }\n",
 };
 
+/* two feature records field for field */
+static int feat_eq(const WIKIFEATDEF* a, const WIKIFEATDEF* b)
+{
+    return !strcmp(a->name, b->name) && a->fx == b->fx && a->fz == b->fz && a->metal == b->metal && a->energy == b->energy &&
+           a->height == b->height && a->blocking == b->blocking && a->reclaimable == b->reclaimable &&
+           !strcmp(a->object, b->object);
+}
+
 /* THE CASTING'S BOUNDS: each casting of the report, read by tagpu_wikidata_casting -- the pack's
-   reader, which holds sim.js's checkCasting -- must be accepted and equal the block's, field for
+   reader, which holds a casting's bounds -- must be accepted and equal the block's, field for
    field. 1 when every side's is. */
 static int casting_agrees(const WIKISIDE* side, const char* rep, char* why, size_t nwhy)
 {
@@ -917,8 +1233,12 @@ static int casting_agrees(const WIKISIDE* side, const char* rep, char* why, size
             ok = a->bound == b->bound && !strcmp(a->type, b->type) && !strcmp(a->title, b->title) && a->fx == b->fx &&
                  a->fz == b->fz && a->build_time == b->build_time && a->worker_time == b->worker_time &&
                  a->build_distance == b->build_distance && a->max_velocity == b->max_velocity && a->extracts == b->extracts &&
-                 a->energy_make == b->energy_make && a->canstop == b->canstop && a->vent == b->vent &&
-                 !memcmp(a->g, b->g, sizeof a->g) && a->builds == b->builds;
+                 a->energy_make == b->energy_make && a->energy_use == b->energy_use &&
+                 a->build_cost_metal == b->build_cost_metal && a->build_cost_energy == b->build_cost_energy &&
+                 a->metal_make == b->metal_make && a->metal_storage == b->metal_storage &&
+                 a->energy_storage == b->energy_storage && a->canstop == b->canstop && a->vent == b->vent &&
+                 !memcmp(a->g, b->g, sizeof a->g) && a->builds == b->builds && a->has_corpse == b->has_corpse &&
+                 (!a->has_corpse || feat_eq(&a->corpse, &b->corpse));
             if (!ok) snprintf(why, nwhy, "side %d's %s read back differs from the block's", k, CAST_NAME[c]);
         }
     }
@@ -942,7 +1262,9 @@ static int cmd_fuzz_side(int argc, char** argv)
     strcpy(in.names.units, "units"); strcpy(in.names.anims, "anims"); strcpy(in.names.gui, "guis");
     strcpy(in.names.gamedata, "gamedata"); strcpy(in.names.unitpics, "unitpics"); strcpy(in.names.download, "download");
     strcpy(in.names.commongui, "commongui"); strcpy(in.names.palettes, "palettes"); strcpy(in.names.palette, "PALETTE");
-    strcpy(in.names.guipal, "guipal");
+    strcpy(in.names.guipal, "guipal"); strcpy(in.names.features, "features");
+    strcpy(in.names.textures, "textures"); strcpy(in.names.logos, "logos"); strcpy(in.names.fonts, "fonts");
+    strcpy(in.names.fnt_ext, "FNT"); strcpy(in.names.logos_seq, "32xlogos");
     in.data = synth_data();
     /* the whole load, round 0 on the undamaged install */
     for (i = 0; i <= cases; i++) {
@@ -992,12 +1314,16 @@ static int cmd_fuzz_side(int argc, char** argv)
                 for (g2 = 0; g2 < side->layout.screen[s2].ngadget; g2++) from[side->screen[s2].pic[g2].from]++;
             }
             printf("fuzz-side: the undamaged install: %d screens, %d panels; pictures: %d labels, %d page, %d commongui, "
-                   "%d fallback, %d download, %d unitpics; panelside %d, %d radlogo, high %d, greyed %d, a %d-row sheet\n",
+                   "%d fallback, %d download, %d unitpics; panelside %d, %d radlogo, high %d, greyed %d, bar %d, %d badge "
+                   "frames, GUI table %d, a %d-row sheet\n",
                    side->layout.nscreen, panels, from[0], from[1], from[2], from[3], from[4], from[5], side->has_panelside[0],
-                   side->nradlogo, side->has_high, side->has_greyed, side->sheet_h);
+                   side->nradlogo, side->has_high, side->has_greyed, side->has_bar[0], side->nlogo, side->has_gui, side->sheet_h);
             for (k = 1; k <= WIKISIDE_FROM_UNITPICS; k++)
                 if (!from[k]) { fprintf(stderr, "wikiassettest: the synthetic install reaches no picture of source %d\n", k); return 1; }
-            if (!side->has_panelside[0] || !side->nradlogo || !side->has_high || !side->has_greyed) {
+            /* the bar: the first LOGO sub-section wins, the font's 13 glyphs read */
+            if (!side->has_panelside[0] || !side->nradlogo || !side->has_high || !side->has_greyed || !side->has_bar[0] ||
+                side->nlogo != 10 || !side->has_gui || side->bar[0].rect[WB_LOGO].x2 != 152 || side->bar[0].mcol != 224 ||
+                side->bar[0].top.w != 40 || side->bar[0].bot.h != 33) {
                 fprintf(stderr, "wikiassettest: the synthetic install misses the column's art\n");
                 return 1;
             }
@@ -1011,6 +1337,12 @@ static int cmd_fuzz_side(int argc, char** argv)
             if (nbound != WIKI_NCAST || strcmp(side->casting[0].cast[0].title, "Construction Kbot \xE2\x82\xAC with ? a na") ||
                 strcmp(side->casting[0].cast[WIKI_CAST_TOWER].type, "ARMWIN") ||
                 strcmp(side->casting[0].cast[WIKI_CAST_SOLAR].type, "ARMSOLAR") ||
+                strcmp(side->casting[0].cast[WIKI_CAST_COMMANDER].type, "ARMCOM") ||
+                side->casting[0].cast[WIKI_CAST_COMMANDER].build_cost_energy != 34125 ||
+                side->casting[0].cast[WIKI_CAST_COMMANDER].has_corpse || side->casting[0].cast[WIKI_CAST_MEX].has_corpse ||
+                !side->casting[0].cast[0].has_corpse || strcmp(side->casting[0].cast[0].corpse.name, "armck_dead") ||
+                strcmp(side->casting[0].cast[0].corpse.object, "armck_dead") || side->casting[0].cast[0].corpse.metal != 72 ||
+                !side->casting[0].cast[0].corpse.blocking || side->casting[0].cast[0].energy_use != 0.1 ||
                 side->casting[0].cast[WIKI_CAST_GEO].g[1] != 6 || side->casting[0].cast[WIKI_CAST_GEO].g[0] ||
                 side->side_of_engine[0] != 0 || side->side_of_engine[1] != -1) {
                 fprintf(stderr, "wikiassettest: the synthetic install's casting is not the rule's\n");
@@ -1105,10 +1437,13 @@ int main(int argc, char** argv)
 {
     if (argc >= 4 && !strcmp(argv[1], "load")) return cmd_load(argc, argv);
     if (argc >= 4 && !strcmp(argv[1], "side")) return cmd_side(argc, argv);
+    if (argc >= 4 && !strcmp(argv[1], "tech")) return cmd_tech(argc, argv);
+    if (argc >= 4 && !strcmp(argv[1], "techlay")) return cmd_techlay(argc, argv);
+    if (argc >= 4 && !strcmp(argv[1], "tech3d")) return cmd_tech3d(argc, argv);
     if (argc == 5 && !strcmp(argv[1], "fuzz-hpi")) return cmd_fuzz_hpi(argc, argv);
     if (argc == 6 && !strcmp(argv[1], "fuzz-3do")) return cmd_fuzz_3do(argc, argv);
     if (argc == 5 && !strcmp(argv[1], "fuzz-side")) return cmd_fuzz_side(argc, argv);
-    fprintf(stderr, "usage: wikiassettest load|side GAMEDIR PAK [--mounts FILE] [--exe EXE] [--language L] [--archive A]\n"
+    fprintf(stderr, "usage: wikiassettest load|side|tech|techlay|tech3d GAMEDIR PAK [--mounts FILE] [--exe EXE] [--language L] [--archive A]\n"
                     "                    [--folders k=v,...]\n"
                     "       wikiassettest fuzz-hpi ARCHIVE N SEED\n"
                     "       wikiassettest fuzz-3do ARCHIVE PATH N SEED\n"

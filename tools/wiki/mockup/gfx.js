@@ -9,12 +9,12 @@
    controls strip says so.
 
    What the image holds, in the world passes' order (tagpu_vk.c `world_records`):
-   - the terrain from the stage description's tiles and the features (deposits, vents), both under the engine's fog
-     grid (scene.js) -- or neither, when the pack's ground did not resolve: the ground falls back whole, and stage.js
+   - the terrain from the stage description's tiles and the features (deposits, vents), both under the fog source
+     (scene.js fogSource) -- or neither, when the pack's ground did not resolve: the ground falls back whole, and stage.js
      draws its whitebox ground under an image that is clear there;
    - every unit with a resolved model, its Classic silhouette or slant shadow first, then the bodies, a nanoframe in
      the engine's staging and then its wire; units take no fog. A unit whose script poses it (the frame's `poses`,
-     sim.js `poses`) draws that pose, composed by pose.js as the game's stage composes it; any other, and every
+     the drop-in's `poses`) draws that pose, composed by pose.js as the game's stage composes it; any other, and every
      ghost, draws the rest pose with Create()'s hides;
    - the ghosts last, alpha 0.40, depth writes off: the placement ghost, the gesture's sites, the queued builds.
    `complete` is false when anything this frame expected was not drawn; stage.js then draws the whitebox whole. */
@@ -67,9 +67,10 @@ window.WikiGfx = (() => {
   async function open(id, rows) {
     const dir = `${BASE}${id}/`, pack = await fetch(dir + 'scene.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
     const sh = n => fetch(dir + pack.shaders + n).then(r => r.text());
-    const [pal, shd, tv, tf, sv, sf, uv, uf] = await Promise.all([bin(dir + pack.palette.file),
+    const [pal, shd, tv, tf, sv, sf, uv, uf, uwf] = await Promise.all([bin(dir + pack.palette.file),
       pack.palette.shd ? bin(dir + pack.palette.shd) : new Uint8Array(32 * 256),
-      sh('terrain.vert'), sh('terrain.frag'), sh('sprite.vert'), sh('sprite.frag'), sh('unit.vert'), sh('unit.frag')]);
+      sh('terrain.vert'), sh('terrain.frag'), sh('sprite.vert'), sh('sprite.frag'), sh('unit.vert'), sh('unit.frag'),
+      sh('unit.wfrag')]);
     const ground = pack.ground.ok && pack.map;
     const T = ground ? await Promise.all([bin(dir + pack.map.atlas.file), bin(dir + pack.map.tilemap.file)]) : null;
     const F = ground && pack.features && pack.features.count
@@ -77,7 +78,7 @@ window.WikiGfx = (() => {
     /* EACH TYPE'S ARRAYS: what the rest pose draws (meshes, slants, wires, normals, quads), and, from a pack that
        carries every piece with its piece table (gfx.py, *The pieces*), the whole arrays a script's pose is drawn from
        (`full`). The rest pose is the whole arrays less Create()'s hides (pose.js `rest`). */
-    const meshes = {}, slants = {}, wires = {}, normals = {}, quads = {}, full = {}, U = pack.units;
+    const meshes = {}, slants = {}, wires = {}, normals = {}, quads = {}, lives = {}, full = {}, U = pack.units;
     const units = U.atlas ? await bin(dir + U.atlas.file) : null;
     for (const [type, m] of Object.entries(U.meshes || {})) {
       const [s, w, nv, pc] = await Promise.all([bin(dir + m.slantFile), bin(dir + m.wireFile), bin(dir + m.normalsFile),
@@ -98,9 +99,10 @@ window.WikiGfx = (() => {
         }
         const r = pc ? WikiPose.rest(all, m.pieces) : all;
         meshes[key] = r.mesh; slants[key] = r.slant; wires[key] = r.wire; normals[key] = r.normals; quads[key] = r.quad;
+        lives[key] = r.live;
       }
     }
-    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, T, F, units, meshes, slants, wires, normals, quads, full }, rows);
+    return new Stage(pack, { pal, shd, tv, tf, sv, sf, uv, uf, uwf, T, F, units, meshes, slants, wires, normals, quads, lives, full }, rows);
   }
 
   /* THE STAGE OF A MAP `rows` TALL: the pack's ground is the description's (tools/wiki/stagemap.py GROUND_ROWS deep),
@@ -115,9 +117,9 @@ window.WikiGfx = (() => {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
     if (!gl) throw new Error('no WebGL2 context');
     const ground = !!d.T;
-    // the shared textures: the palette (unit 1) and the fog grid (unit 2, rewritten each frame)
+    // the shared textures: the palette (unit 1) and the fog source (unit 2, R32UI, rewritten each frame)
     TR.tex2D(gl, 1, gl.RGBA8, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, d.pal);
-    const fogTex = TR.tex2D(gl, 2, gl.RG8, 1, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array([0, 0]));
+    const fogTex = TR.tex2D(gl, 2, gl.R32UI, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array([0]));
     let terr = null, tiles = null, spr = null, sprVBO = null, anchors = [];
     if (ground) {
       TR.tex2D(gl, 0, gl.R8, pack.map.atlas.w, pack.map.atlas.h, gl.RED, gl.UNSIGNED_BYTE, d.T[0]);
@@ -134,13 +136,15 @@ window.WikiGfx = (() => {
         }
       }
     }
-    let cu = null, ua = null, wa = null;
+    let cu = null, cw = null, ua = null, wa = null;
     if (d.units) {
       TR.tex2D(gl, 6, gl.R8, pack.units.atlas.w, pack.units.atlas.h, gl.RED, gl.UNSIGNED_BYTE, d.units);
       // the bodies with the quad stream (a textured quad mapped and shaded over its own frame, as the game's posed
-      // pass does); the wires without it
-      ua = TR.unitArray(gl, true); wa = TR.unitArray(gl, false, true);
+      // pass does); the wires with it too, for each edge's two whole heights in aQAB (tagpu_posedraw.c WVS's vQAB)
+      ua = TR.unitArray(gl, true); wa = TR.unitArray(gl, true, true);
       cu = TR.classicUnits(gl, TR.unitQuadVS(d.uv), d.uf, pack.units, d.units, d.pal, d.shd, pack.palette.shdRows, pack.palette.neutral[0]);
+      // the wire's three stencil draws write the engine's whole-height key (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH)
+      cw = TR.classicUnits(gl, TR.unitQuadVS(d.uv), d.uwf, pack.units, d.units, d.pal, d.shd, pack.palette.shdRows, pack.palette.neutral[0]);
     }
     gl.activeTexture(gl.TEXTURE0);
     // the target: colour and depth+stencil (the silhouettes blend once a pixel through the stencil)
@@ -163,6 +167,7 @@ window.WikiGfx = (() => {
     const meshTop = {};
     const look = { lane: 'parity', shadowSun: [0, 1, 0], shadowlen: null, airshadow: 'len' };
     let out = new Float32Array(1), qout = new Float32Array(1), wout = new Float32Array(1), lout = new Float32Array(1);
+    let wq = new Float32Array(1);
     const [neutral] = pack.palette.neutral;
 
     /* THE MODEL AS THE ENGINE HOLDS IT. A record's yaw turns the model as the engine holds it, X and Z negated by the
@@ -181,22 +186,28 @@ window.WikiGfx = (() => {
       return WikiPose.model(all, table, p, r.yaw[0], r.yaw[1]);
     }
 
-    /* THE NANOFRAME WIRE OF ONE RANGE, as the game draws it (tagpu_vk_unit.c `wire_records`, tagpu_posedraw.c WVS):
-       every face outline posed as emitUnits poses the body, each end at 1/65536 and on the line grid
-       (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBand`, 2 game pixels about
-       the segment) that the fragment stage cuts to 0x4CC7AB's walk thickened to SS; the depth and the height carried
-       along the segment, one notch nearer than the surface it traces (+0.15), on the flat path in the second
-       oscillator's colour. `at` counts vertices; `r` is emitUnits' range, whose yaw is already the held one, or [1, 0]
-       for a posed record's edges, which pose.js has turned; `w` the range's wire edges. */
-    const BAND = 2.0;
+    /* THE NANOFRAME WIRE OF ONE RANGE, as the game draws it (tagpu_vk_unit.c `record_stage`, tagpu_posedraw.c WVS):
+       every outline edge of a face wound clockwise on the screen -- its third point is the first end moved along the
+       face's unit vector area (gfx.py), so the two posed together give the area's posed direction n, and the face is
+       drawn when n . (0, 1, -1/2) > 0 -- posed as emitUnits poses the body, each end at 1/65536 and on the line grid
+       (floor(SS * p), tagpu_line.h), one band of six vertices an edge (tagpu_glsl.h `taBandAt`, taWireBandR = 3 game
+       pixels about the segment) that the fragment stage cuts to 0x4C0820's rows on the game grid, each pixel a whole
+       SS x SS block; the depth and the height carried
+       along the segment, one notch nearer than the surface it traces (TAGPU_GLSL_WIRE_NEAR), on the flat path in the
+       second oscillator's colour. `at` counts vertices; `r` is emitUnits' range, whose yaw is already the held one, or
+       [1, 0] for a posed record's edges, which pose.js has turned; `w` the range's wire edges. */
+    const BAND = 3.0, WIRE_NEAR = 0.15;
     function wire(r, at, w) {
       const [cs, sn] = r.yaw, [hotX, hotY] = r.hot, wx = r.inst.pos[0], wz = r.inst.pos[1];
-      const need = (at + (w.length / 6) * 6) * TR.UVST;
+      const need = (at + (w.length / 9) * 6) * TR.UVST;
       if (wout.length < need) { const g = new Float32Array(need * 2); g.set(wout); wout = g; }
       if (lout.length < need / TR.UVST * 4) { const g = new Float32Array(need / TR.UVST * 8); g.set(lout); lout = g; }
+      if (wq.length < need / TR.UVST * TR.QVST) { const g = new Float32Array(need / TR.UVST * TR.QVST * 2); g.set(wq); wq = g; }
       const fx = v => Math.floor(v * 65536 + 0.5) / 65536;
       let n = 0;
-      for (let i = 0; i + 6 <= w.length; i += 6) {
+      for (let i = 0; i + 9 <= w.length; i += 9) {
+        const ax = w[i + 6] - w[i], ay = w[i + 7] - w[i + 1], az = w[i + 8] - w[i + 2];
+        if (ay - 0.5 * (-ax * sn + az * cs) <= 0) continue;
         const end = [];
         for (let k = 0; k < 2; k++) {
           const x0 = w[i + 3 * k], y0 = w[i + 3 * k + 1], z0 = w[i + 3 * k + 2];
@@ -205,7 +216,7 @@ window.WikiGfx = (() => {
           const g = [Math.floor((hotX + qx) * SS), Math.floor((hotY + qy) * SS)];
           let md = (2 * my - mz) / 256;
           if (md > 1.8) md = 1.8; else if (md < -1.8) md = -1.8;
-          end.push({ c: [(g[0] + 0.5) / SS, (g[1] + 0.5) / SS], enc: r.enc + md + 0.15, y: my, q: [qx, qy] });
+          end.push({ c: [(g[0] + 0.5) / SS, (g[1] + 0.5) / SS], enc: r.enc + md + WIRE_NEAR, y: my, q: [qx, qy] });
         }
         const [A, B] = end, dx = B.c[0] - A.c[0], dy = B.c[1] - A.c[1], len = Math.hypot(dx, dy);
         const u = len > 0 ? [dx / len, dy / len] : [1, 0], nn = [-u[1], u[0]];
@@ -224,23 +235,29 @@ window.WikiGfx = (() => {
           wout[q + 8] = wx + mix(A.q[0], B.q[0]); wout[q + 9] = wz + mix(A.q[1], B.q[1]); wout[q + 10] = mix(A.y, B.y);
           wout[q + 12] = 1;
           lout[l] = A.c[0]; lout[l + 1] = A.c[1]; lout[l + 2] = B.c[0]; lout[l + 3] = B.c[1];
+          /* the quad stream: no quad (aQR.x -1), the shade quad the constants give, the ends' whole heights in aQAB
+             and their exact rows in aQR.y, aQR.z (tagpu_posedraw.c WVS's vQAB, vQR) */
+          const w = (at + n) * TR.QVST;
+          wq.fill(0, w, w + TR.QVST);
+          wq[w + 2] = Math.floor(A.y); wq[w + 3] = Math.floor(B.y);
+          wq[w + 4] = -1; wq[w + 5] = hotY + A.q[1]; wq[w + 6] = hotY + B.q[1]; wq[w + 7] = -1;
           n++;
         }
       }
       return n;
     }
 
-    /* One frame of the view `v` at `tick`, its units posed by `poses` (sim.js `poses`; null: every unit at rest).
+    /* One frame of the view `v` at `tick`, its units posed by `poses` (the drop-in's `poses`; null: every unit at rest).
        Returns { complete, ground, resolved }. */
     function render(v, tick, poses) {
       const sc = WS.build(v, pack, tick);
-      const fog = sc.fog;
+      const fog = WS.fogSource(v.map.fog, +v.map.w || 0, +v.map.h || 0);
       const f = { GW, GH, zoom: 1, zoomC: [0, 0], depth: pack.depth, vp: [0, 0, GW, GH], SS,
-                  fog: fog ? 1 : 0, fogOrg: fog ? fog.org : [0, 0], fogDim: fog ? fog.dim : [1, 1] };
+                  fog: fog ? 1 : 0, fogSize: fog ? fog.size : [0, 0] };
       if (fog) {
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, fogTex);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, fog.dim[0], fog.dim[1], 0, gl.RG, gl.UNSIGNED_BYTE, fog.grid);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, fog.stride, fog.size[1], 0, gl.RED_INTEGER, gl.UNSIGNED_INT, fog.words);
         gl.activeTexture(gl.TEXTURE0);
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -280,17 +297,20 @@ window.WikiGfx = (() => {
       const recs = sc.units.concat(sc.wrecks, sc.ghosts);
       let refused = 0;
       if (cu && recs.length && layer('units')) {
-        /* THE GAME'S SHADE RULE (tagpu_wikiworld.c `unit_one`, tagpu_posedraw.c VS): a structure, and every ghost, on
-           the engine's lit rows from its vertex normals; any other unit, and a 3D feature (tagpu_native.c's husk:
-           lit 0), on the neutral row. The stage takes the Shading option as on, the game's default. A posed record's
+        /* THE GAME'S SHADE RULE (tagpu_wikiworld.c `unit_one`, tagpu_posedraw.c VS): a structure, every ghost and
+           a 3D feature (tagpu_native.c's husk) on the engine's lit rows from its vertex normals; any other unit on
+           the neutral row. The stage takes the Shading option as on, the game's default. A posed record's
            arrays are its own this frame, under a key of its slot's. */
         const meshOf = { ...d.meshes }, slantOf = { ...d.slants }, wireOf = { ...d.wires }, posedKeys = [];
         const inst = recs.map(r => {
-          const lit = !r.feature && (r.ghost || !(pack.units.meshes[r.type] || {}).mobile), pz = r.feature ? null : posedOf(r, poses);
-          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key] } };
+          const ty = pack.units.meshes[r.type] || {}, lit = r.feature || r.ghost || !ty.mobile, pz = r.feature ? null : posedOf(r, poses);
+          /* a finished unit's dont-cache pieces drawn live (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE, _PAINT); a ghost is
+             no blit of 0x459200's and has none */
+          const live = r.ghost ? null : pz ? pz.live : d.lives[r.key], zbuf = !!ty.zbuffer;
+          if (!pz) return { ...r, type: r.key, agl: 0, yaw: held(r.yaw), engineShade: { lit, normals: d.normals[r.key], quad: d.quads[r.key], live, zbuf } };
           const key = `${r.key}@${r.slot}`;
           meshOf[key] = pz.mesh; slantOf[key] = pz.slant; wireOf[key] = pz.wire; posedKeys.push(key);
-          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad } };
+          return { ...r, type: key, agl: 0, yaw: [1, 0], engineShade: { lit, normals: pz.normals, quad: pz.quad, live, zbuf } };
         });
         let need = 0;
         for (const i of inst) need += ((meshOf[i.type] || []).length / TR.UNIT_STRIDE + (slantOf[i.type] || []).length / 3) * TR.UVST;
@@ -308,46 +328,100 @@ window.WikiGfx = (() => {
         gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         gl.bindVertexArray(ua.vao);
         cu.use(f);
-        const P = cu.U;
         /* BACK FACES CULLED for the shadows and the bodies, as the game's body pipeline culls them (tagpu_vk_unit.c,
            BACK FACES CULLED): the engine's rasterisers paint only a face whose vertices run clockwise on its y-down
            screen, and a model closes a surface with two faces wound apart and textured apart, so a turned piece
            shows the face that now runs clockwise. The vertices here are the engine's screen coordinates and the
            target keeps its y with them (the blit flips it), so the engine's clockwise is GL's counter-clockwise, its
-           front face. The wire and the ghosts are not culled, as the game's are not. */
+           front face. The ghosts and the wire's bands are not culled, as the game's are not; the wire drops the edges
+           of a face wound against the screen itself (`wire`). */
         gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
         // the shadows first, as the engine emits them inside each unit's own draw; then the bodies
         cu.silhouettes(look.unitRanges, r => !r.inst.ghost);
         gl.depthMask(true);
+        /* A NANOFRAME'S BODY ONLY WHERE NOTHING ERASED ABOVE THE BAND COVERS IT, through stencil bit 8
+           (tagpu_vk_unit.c `build_nano_pipelines`): its erased-above fragments (uPass 5) set the bit, depth
+           untested, keyed texels included, the body is drawn where it is clear, and the same fragments clear it. */
         for (const r of look.unitRanges) {
           if (r.inst.ghost || !r.count) continue;
           const nn = r.inst.nano;
-          gl.uniform1i(P.uNanoOn, nn ? 1 : 0);
-          if (nn) { gl.uniform1f(P.uNanoT, nn.t); gl.uniform3f(P.uNanoC, nn.c[0], nn.c[1], nn.c[2]); }
+          cu.unit.set(nn ? { uNanoOn: 1, uNanoT: nn.t, uNanoC: nn.c } : { uNanoOn: 0 });
+          if (!nn) { gl.drawArrays(gl.TRIANGLES, r.first, r.count); continue; }
+          gl.enable(gl.STENCIL_TEST);
+          gl.colorMask(false, false, false, false); gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
+          gl.stencilMask(0x08); gl.stencilFunc(gl.ALWAYS, 0x08, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+          gl.uniform1i(cu.U.uPass, 5);
           gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+          gl.uniform1i(cu.U.uPass, 0);
+          gl.colorMask(true, true, true, true); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+          gl.stencilMask(0); gl.stencilFunc(gl.EQUAL, 0, 0x08);
+          gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+          gl.colorMask(false, false, false, false); gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
+          gl.stencilMask(0x08); gl.stencilFunc(gl.ALWAYS, 0, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+          gl.uniform1i(cu.U.uPass, 5);
+          gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+          gl.uniform1i(cu.U.uPass, 0);
+          gl.colorMask(true, true, true, true); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+          gl.stencilMask(0xFF); gl.disable(gl.STENCIL_TEST);
         }
-        gl.uniform1i(P.uNanoOn, 0);
+        cu.unit.set({ uNanoOn: 0 });
         gl.disable(gl.CULL_FACE);
         // each nanoframe's wire, after every body
         let wn = 0;
         const wr = [];
-        for (const r of look.unitRanges) if (!r.inst.ghost && r.inst.nano) { const k = wire(r, wn, wireOf[r.inst.type]); wr.push([wn, k]); wn += k; }
+        for (const r of look.unitRanges) if (!r.inst.ghost && r.inst.nano) { const k = wire(r, wn, wireOf[r.inst.type]); wr.push([wn, k, r]); wn += k; }
         if (wn) {
           gl.bindVertexArray(wa.vao);
           gl.bindBuffer(gl.ARRAY_BUFFER, wa.vbo);
           gl.bufferData(gl.ARRAY_BUFFER, wout.subarray(0, wn * TR.UVST), gl.DYNAMIC_DRAW);
           gl.bindBuffer(gl.ARRAY_BUFFER, wa.lvbo);
           gl.bufferData(gl.ARRAY_BUFFER, lout.subarray(0, wn * 4), gl.DYNAMIC_DRAW);
+          gl.bindBuffer(gl.ARRAY_BUFFER, wa.qvbo);
+          gl.bufferData(gl.ARRAY_BUFFER, wq.subarray(0, wn * TR.QVST), gl.DYNAMIC_DRAW);
+          cw.use(f);
           // the line grid: the target's own pixels, SS to a game pixel, the thickness SS (tagpu_line.h `tagpu_line_grid`)
-          gl.uniform4i(gl.getUniformLocation(cu.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
-          for (const [a, k] of wr) gl.drawArrays(gl.TRIANGLES, a, k);
+          gl.uniform4i(gl.getUniformLocation(cw.prog, 'uGrid'), (GW * SS) | (SS << 16), GH * SS, FW, FH);
+          // the hiding model's reach, two game pixels in the target's (tagpu_vk_unit.c `record_stage`, RS_WIRE)
+          gl.uniform1f(gl.getUniformLocation(cw.prog, 'uHideR'), 2 * SS);
+          /* EACH UNIT'S WIRE MARKED, HIDDEN BY ITS OWN WHOLE MODEL, THEN DRAWN, before the next unit's, through stencil
+             bit 4 (tagpu_vk_unit.c `build_nano_pipelines`), all three on WFS, which writes the key from the engine's
+             whole heights: the mark writes the wire's, the body range drawn as uPass 3 -- each face lowered by its
+             slope across the row over uHideR, so it cannot hide its own edges -- clears the bit where it stands a whole
+             height above, and the wire is drawn where the bit survives, LEQUAL against the depth its mark left, taking
+             the bit down. The vertices carry their keys whole (emitUnits), so the block's uEnc and uAnchor.y are the
+             unit's here for the fragment stage alone: the key it writes is uEnc + md, md taken from the row less the
+             anchor's, as the game's block gives it. */
+          gl.enable(gl.STENCIL_TEST);
+          for (const [a, k, r] of wr) {
+            cw.unit.set({ uEnc: r.enc, uAnchor: [r.hot[0], r.hot[1], 0, 0], uMdBias: 0 });
+            gl.uniform1i(cw.U.uPass, 2);
+            gl.colorMask(false, false, false, false);
+            gl.depthMask(true); gl.depthFunc(gl.LESS);
+            gl.stencilMask(0x04); gl.stencilFunc(gl.ALWAYS, 0x04, 0xFF); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+            gl.drawArrays(gl.TRIANGLES, a, k);
+            gl.bindVertexArray(ua.vao);
+            gl.depthMask(false);
+            gl.enable(gl.CULL_FACE);
+            gl.uniform1i(cw.U.uPass, 3);
+            gl.stencilFunc(gl.EQUAL, 0x04, 0x04); gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+            gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+            gl.uniform1i(cw.U.uPass, 2);
+            gl.disable(gl.CULL_FACE);
+            gl.bindVertexArray(wa.vao);
+            gl.colorMask(true, true, true, true);
+            gl.depthFunc(gl.LEQUAL);
+            gl.drawArrays(gl.TRIANGLES, a, k);
+          }
+          gl.depthFunc(gl.LESS); gl.depthMask(true);
+          gl.stencilMask(0xFF); gl.disable(gl.STENCIL_TEST);
+          cu.use(f);
           gl.bindVertexArray(ua.vao);
         }
         // the ghost stage: translucent, depth writes off, so ghosts blend with each other
         gl.depthMask(false);
-        gl.uniform1f(P.uAlpha, WS.GHOST_ALPHA);
+        cu.unit.set({ uAlpha: WS.GHOST_ALPHA });
         for (const r of look.unitRanges) if (r.inst.ghost && r.count) gl.drawArrays(gl.TRIANGLES, r.first, r.count);
-        gl.uniform1f(P.uAlpha, 1);
+        cu.unit.set({ uAlpha: 1 });
         gl.depthMask(true);
         gl.bindVertexArray(null);
         gl.disable(gl.BLEND);
@@ -367,7 +441,7 @@ window.WikiGfx = (() => {
   /* The image of stage `entry` (`<entry>.<scene>`, the index's key) showing view `v` at `tick`: { canvas, complete,
      ground, resolved }, or null while the game graphics are off or the stage's pack is loading. A pack that fails to
      load leaves the stage whitebox. `dir` is the pack's folder under gfx/: the stage's own by default, or a mod's
-     (side/<mod>/stage/<entry>.<scene>, gfx.py --stages), which holds that mod's units for the casting the view is bound to. `poses` is sim.js `poses()` for the
+     (side/<mod>/stage/<entry>.<scene>, gfx.py --stages), which holds that mod's units for the casting the view is bound to. `poses` is the drop-in's `poses()` for the
      view, null to draw every unit at rest. */
   const shown = {};                     // stage -> the folder its last frame was drawn from
   function frame(entry, v, tick, dir = entry, poses = null) {
@@ -385,12 +459,20 @@ window.WikiGfx = (() => {
       return { canvas: st.canvas, ...r };
     } catch (x) { console.error('wiki gfx:', x); stages[key] = { error: x }; return null; }
   }
-  // what a scripted check reads: whether an entry's stage has settled -- drawn in 3D, or failed and so whitebox -- or,
-  // with the graphics off or gfx/ absent, that nothing is coming
-  const ready = entry => { const st = stages[shown[entry]]; return mode !== 'game' || state === 'missing' ||
-    (state === 'ready' && !!st && !(st instanceof Promise)); };
+  /* what a scripted check reads: whether an entry's stage has settled -- 'ready' once it is drawn in 3D, or failed and
+     so whitebox, or with the graphics off or gfx/ absent, when nothing is coming; 'pending' while a fetch it waits on
+     is in flight, and before any frame has asked for the stage (frame() is what asks); else why it never will be.
+     Every fetch here resolves or fails; that a frame asks is the page's to hold, and wiki.js settled() says why a page
+     draws none */
+  const settled = entry => {
+    if (mode !== 'game' || state === 'missing') return 'ready';
+    if (state !== 'ready') return 'pending';
+    if (!index || !index.entries || !index.entries[entry]) return `no stage ${entry} in ${BASE}index.json`;
+    const st = stages[shown[entry]];
+    return !st || st instanceof Promise ? 'pending' : 'ready';
+  };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', control); else control();
   if (mode === 'game') load();
-  return { frame, url, on, ready, state: () => state, SS };
+  return { frame, url, on, settled, state: () => state, SS };
 })();

@@ -4,8 +4,8 @@
 
    A demo's cursor glides with a move every two ticks, so its inputs are generated here rather than written by hand;
    change a demo here and regenerate. The unit figures are the stock game's, read once from the retail unit files
-   (each row's `from`); nothing of the game is copied. `canstop`, `canreclamate` and `activatewhenbuilt` are written only for the
-   types whose FBI sets them: the engine reads a missing key as 0 (sim.js canStop), and so does the sim.
+   (each row's `from`); nothing of the game is copied. `canstop`, `canreclamate`, `armed` and `activatewhenbuilt` are written
+   only for the types whose FBI sets them: the engine reads a missing key as 0, and so does the sim.
 
    Each unit names its `cast`, its place in the demos: where a side's casting applies, the sim plays that side's type
    for the cast, with its figures, and the authored type plays everywhere else. Text names units by cast tokens
@@ -16,12 +16,12 @@
    drag); `lmb` stays for a press that is the left button in both types and none of the actions, placing an armed
    building. research/notes/ingame-wiki.md, *The data format*.
 
-   No demo writes `sidebar`, so each takes sim.js's default, the owner's decision 2
+   No demo writes `sidebar`, so each takes the simulation's default, the owner's decision 2
    in research/notes/ingame-wiki.md: the sidebar is shown when the scene gives the player a mobile builder.
    ARMCK and ARMACK stand in both of this entry's scenes, so every demo here shows it. */
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-const { TRIP } = createRequire(import.meta.url)('./mockup/sim.js');
+const { TRIP } = createRequire(import.meta.url)('./mockup/simhost.js');
 const ROOT = new URL('../../', import.meta.url).pathname;
 const C = c => c * 16 + 8;                  // a cell's centre in world units
 const at = (cx, cz) => [C(cx), C(cz)];
@@ -39,7 +39,7 @@ const units = {
   ARMGEO: { cast: 'geo', footprint: [4, 4], energyMake: 250, vent: true, buildTime: 13078, activatewhenbuilt: 1,
     name: 'Geothermal Powerplant',
     from: 'ARMGEO.fbi (YardMap all G: one cell on a geothermal feature)' },
-  ARMPW: { cast: 'walker', footprint: [2, 2], buildTime: 1452, maxVelocity: 1.8, canstop: 1, name: 'Peewee', from: 'ARMPW.fbi' },
+  ARMPW: { cast: 'walker', footprint: [2, 2], buildTime: 1452, maxVelocity: 1.8, canstop: 1, armed: 1, name: 'Peewee', from: 'ARMPW.fbi' },
 };
 
 /* THE GREEN SCENE, every demo's but one: a 40 x 30-cell map, 480 rows, as tall as stock TA's sidebar beside it (the
@@ -107,14 +107,14 @@ function TL(start) {
     down(k) { inputs.push({ at: t, down: k }); return T; },
     up(k) { inputs.push({ at: t, up: k }); return T; },
     click(k) { T.down(k); t += 3; return T.up(k); },
-    /* a build input with the sidebar shown plays out as sim.js's trip: the glide to the button, through the pagers
+    /* a build input with the sidebar shown plays out as the simulation's trip: the glide to the button, through the pagers
        when they are needed, the press, the arm at t + TRIP_UP and the glide back to where the cursor stood. Nothing
-       but a caption may stand in its TRIP ticks (sim.js checkTrips), so the timeline moves past them; the trip ends
+       but a caption may stand in its TRIP ticks (tagpu_wikidata_trips), so the timeline moves past them; the trip ends
        with the cursor where it started, so `cur` still holds. Without the sidebar the build arms at once and the
        timeline is the same. A caption meant for the trip is given before the build, on its tick. */
     build(b) { inputs.push({ at: t, build: b }); t += TRIP; return T; },
     say(s) { inputs.push({ at: t, caption: s }); return T; },
-    /* the demo's clock stops until the state holds, at most `max` ticks (sim.js UNTILS): 'idle', no unit of the
+    /* the demo's clock stops until the state holds, at most `max` ticks (WIKI_UNTIL_*): 'idle', no unit of the
        player's holds a build or a reclaim order; 'arrived', none holds a move order. The wait takes a tick of its
        own, after the last input's, which no other input shares */
     until(max, state = 'idle') { t += 1; inputs.push({ at: t, until: state, max }); t += 1; return T; },
@@ -189,7 +189,8 @@ demo('cancel', 'Cancel a queued one', { selected: ['ck'] }, T => T
    it is still walking then. */
 demo('helpers', 'Helpers assist', { selected: ['pw'], cursor: [300, 210] }, T => T
   .say('The {walker} is sent off on a walk.').wait(10).to([596, 468], 15).click('order').wait(5)
-  .down('select').to([150, 140], 35).up('select').say('Box-select it with both constructors.').wait(15)
+  .to([280, 140], 25).down('shift').down('select').to([384, 204], 30).up('select').up('shift')
+  .say('Hold Shift and box both constructors: Shift adds everything in the box to it.').wait(15)
   .to([248, 284], 35).say('The {advbuilder} can build the {moho}; the {builder} cannot.').wait(25)
   .click('order').say('{Order}: the {advbuilder} builds, the {builder} guards it and helps, the {walker} keeps walking.'));
 

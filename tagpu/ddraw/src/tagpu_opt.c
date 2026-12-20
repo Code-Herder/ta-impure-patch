@@ -14,10 +14,7 @@
 #define MASTER_OFF "tagpu_defaults.off"
 
 /* `needs`: the pass this one is only useful with, so that its default follows that
-   pass -- the pairing tacli's launch makes when it auto-arms the `*own` half
-   (owndraw's skips make room for passes of ours, the native pass above all, and
-   without them it has nothing to stand aside for), and vpwide with zoom (the
-   ta-drive skill, "the wide viewport"). */
+   pass -- vpwide with zoom (the ta-drive skill, "the wide viewport"). */
 /* `store`: the settings store's say on this pass (tagpu_settings.h) -- 1 on,
    0 off, -1 no say -- for a pass that is a menu row. It ranks below the pass's
    own .on/.off files and above the table's default. */
@@ -42,32 +39,36 @@ static int store_mirror(void)
     return v != 0;
 }
 
+/* The Formation move row: on or off. */
+static int store_formation(void)
+{
+    int v;
+    if (!tagpu_settings_get(TS_FORMATION, &v)) return -1;
+    return v != 0;
+}
+
+/* The Smart select row: on or off. */
+static int store_smartsel(void)
+{
+    int v;
+    if (!tagpu_settings_get(TS_SMARTSEL, &v)) return -1;
+    return v != 0;
+}
+
 /* The table: the ta-drive skill's default arm set and Classic++. Order is the order
    the log line lists them in. Nothing that changes the simulation is here: the extra
    weapons are always on, in the fail-closed table (tagpu_weapons.h). */
-/* THREE OF THE `*own` LEVERS ARE NOT PLAY DEFAULTS, AND THE REASON IS THE
-   REFERENCE FRAME. `tagpu_featown`, `tagpu_fxown` and `tagpu_owndraw` stop the
-   ENGINE drawing something, so that ours can stand in its place.
+/* THE ENGINE'S UNITS, FEATURES AND EFFECTS ARE NOT LEVERS. A Vulkan launch
+   removes the engine's unit draw (tagpu_owndraw.c), its feature leaf
+   (tagpu_featown.c) and its effects passes and particle layers
+   (tagpu_fxown.c) at attach: the engine's frame reaches no pixel of the
+   screen, so they covered nothing and cost the CPU a rasterisation nobody
+   sees. The golden source `tagpu_surf_capture` takes, a diagnostic capture
+   with no consumer in the tree, holds none of them. The reference picture with
+   every engine draw in it is GDI's, the oracle, under `tagpu_gdi.on`.
 
-   The engine's frame reaches no pixel of the screen, so there is nothing for
-   them to cover. What those three suppressions do is damage the reference.
-   `tagpu_surf_capture` takes the engine's composed frame as the golden source,
-   and with them armed that capture holds a viewport with no trees, no effects,
-   no husks and no build-state effects -- it is not the picture the 1997 software
-   rasteriser draws, it is the picture it draws with its passes removed, which
-   is worth nothing to compare against. Measured with them armed: `FEATOWN skip=1`,
-   `OWND target=all skipped=0 passed=5311`.
-
-   WHAT THEY COST is the CPU the engine spends rasterising a frame nobody sees,
-   which is real and is the whole of what those three buy. They are kept and
-   work -- arm `tagpu_featown.on` and the engine's features stop -- so the
-   trade is available to anyone who wants the frame time back and does not
-   need the reference. It is not the default, because a golden source with
-   holes in it is the more expensive mistake.
-
-   `tagpu_terrown` IS A PLAY DEFAULT AND IS NOT ONE OF THEM: it is an
-   OPTIMISATION, kept on by default because it is free and because nothing has
-   yet re-homed the wide fog tick that rides its second detour. The UI layer
+   `tagpu_terrown` IS STILL A LEVER, A PLAY DEFAULT: it is an
+   OPTIMISATION, kept on by default because it is free. The UI layer
    does not need it to find the viewport: `tagpu_gui_hook.c` marks the world
    phase, erases at the top of every in-play publish window and cuts the
    chrome fill round the viewport (gpu-status.md 2.81, the `*own` levers
@@ -79,11 +80,10 @@ static int store_mirror(void)
    WHAT IT STILL COSTS, said plainly: the golden source loses its terrain --
    `tacli shot` shows a key-filled viewport, `TERROWN skip=1 filled=1`.
    `tagpu_terrown.off` is the way back for a reference-quality capture, the
-   same shape as `mark.on=passive`, and IT COSTS THE PICTURE NOTHING. What it
-   does still cost is the zoomed-out fog: `tagpu_fogwide`'s
-   tick runs inside this module's fog-overlay detour and only while the skip is
-   set, so with `terrown` off the wide grid stops. Re-homing it is the rest of
-   the `terrown` removal. */
+   same shape as `mark.on=passive`, and IT COSTS THE PICTURE NOTHING: with
+   `terrown` off the fog source is ticked from the packet publisher's `after`
+   instead of this module's fog-overlay detour (tagpu_packet_pub.c
+   `wide_tick`). */
 static const Def s_defs[] = {
     { "tagpu_native.on",    "all wrecks", 0, 0 },          /* every unit natively, 3D husks too   */
     { "tagpu_terr.on",      "", 0, 0 },                     /* terrain and the fog overlay         */
@@ -92,9 +92,9 @@ static const Def s_defs[] = {
     { "tagpu_sfx.on",       "", 0, 0 },                     /* the particle layers                 */
     { "tagpu_mark.on",      "", 0, 0 },                     /* bars, cursor, band box, digits      */
     { "tagpu_order.on",     "", 0, 0 },                     /* the shift-held order overlay        */
-    /* MARKOWN IS A PRODUCER, WHICH IS WHY IT IS THE ONE `*own` LEVER STILL
-       HERE. The others are off this table because a suppressed engine pass
-       holes the reference frame; without `markown` the presented frame has no
+    /* MARKOWN IS A PRODUCER, WHICH IS WHY IT IS A LEVER ON THIS TABLE. The
+       engine's units, features and effects are removed on a Vulkan launch
+       (above) and are levers no more; without `markown` the presented frame has no
        health bars, group digits, build cursor, drag band box, build ghost,
        order markers, ShowRanges labels and NO text at all. The gates are only
        half of it: `mark_orders` is the sole caller of
@@ -117,6 +117,13 @@ static const Def s_defs[] = {
     { "tagpu_zoom.on",      "", 0, 0 },                     /* the wheel, the camera's range       */
     { "tagpu_vpwide.on",    "", "tagpu_zoom.on", 0 },       /* clicks land at zoom < 1             */
     { "tagpu_mirror.on",    "", 0, 0, store_mirror },       /* the world reflected past the map edge */
+    /* FORMATION MOVE IS INPUT, not simulation: it chooses where each selected
+       unit is sent and issues those orders through the engine's own order
+       roots, as a click does (tagpu_formation.c). */
+    { "tagpu_formation.on", "", 0, 0, store_formation },    /* a drag lays the selection out along the line */
+    /* SMART SELECT IS INPUT too: it decides which of the player's units a box selects, the
+       viewer's own state, never recorded as simulation (tagpu_smartsel.c). */
+    { "tagpu_smartsel.on",  "", 0, 0, store_smartsel },     /* a box takes the army before builders and buildings */
     /* `tagpu_gui.on` IS A DRAW. The layer it arms has no composite -- the
        twins and the device-resolution sharp layer are ours, and `LAY_FS`
        declares no sampler for TA's own frame -- so it is the UI and belongs on
@@ -131,7 +138,7 @@ static const Def s_defs[] = {
        `gui.off` therefore still gives a fully drivable instance with no UI,
        which is the A/B. */
     { "tagpu_gui.on",       "", 0, 0 },                     /* the UI: panel, bars, minimap, cursor, shell */
-    { "tagpu_classicpp.on", "", 0, 0, store_classicpp },    /* restored true colour, lit, shadowed */
+    { "tagpu_classicpp.on", "", 0, 0, store_classicpp },    /* full colour, lit, shadowed */
     /* THE RECORDER IS A PLAY DEFAULT: every skirmish and multiplayer game is recorded into
        replays\, which is what the Replays browser, a takeover and a live rewind work from, and
        a new recording prunes the old ones (tagpu_recfile.h, THE PRUNE). It records the game; it

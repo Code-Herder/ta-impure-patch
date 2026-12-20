@@ -9,7 +9,7 @@
    (tagpu_wikistate_scene) and the published 3D arena (tagpu_wiki3d_get), the stage's ground as the
    game draws a map -- the terrain hand-over (the description's tiles in tagpu_terr.c's atlas
    layout, one cell a 32-px tile), the feature hand-over (the deposits' and vents' frames in an
-   atlas of its own, their quads in tagpu_feat.c's form) and the engine's fog grid -- and the world
+   atlas of its own, their quads in tagpu_feat.c's form) and the fog source -- and the world
    target's geometry: the map at zoom 1, one world unit a game pixel, at the Supersampling
    setting's `ss`, composited into the image's rect (tagpu_wikistage_image), the fit the stage's
    ops are built with. The cells, quads and fog are tagpu_wikiscene.c's, which is paired with the
@@ -78,11 +78,19 @@
 /* the file a `tagpu_wiki.shot` capture is written to: the wiki's target, before the Gamma curve */
 #define WIKIWORLD_SHOT "tagpu_wiki3d_shot.ppm"
 
+#include "tagpu_fogsrc.h"
+#include "tagpu_wikiasset.h"            /* WIKI3DUNIT */
+
 struct TAGPU_FRAME;
 
 /* Once a frame, from tagpu_overlay_draw after tagpu_wikistate_present: this frame's hand-overs, or
    none (no stage drawn, the arena not loaded, the ground fallen back, the lever off). */
 void tagpu_wikiworld_frame(const struct TAGPU_FRAME* f);
+
+/* The stage's fog source this frame (inc/tagpu_fogsrc.h), for the seam to prepare the wiki's fog
+   image from (tagpu_vkw_fog_prepare), or NULL when no cell of the view is fogged. This module's,
+   valid until its next frame. */
+const TAGPU_FOGSRC* tagpu_wikiworld_fogsrc(void);
 
 /* what frame `frame`'s image needs, for the seam */
 typedef struct {
@@ -109,5 +117,25 @@ void tagpu_wikiworld_drawn(unsigned frame, int image, double ms);
    `_armed` says it was recorded. */
 int  tagpu_wikiworld_shot_due(unsigned frame);
 void tagpu_wikiworld_shot_armed(unsigned frame, unsigned w, unsigned h);
+
+/* THE WIKI'S UNITS' FRAME, which the stage and the tech tree's unit view (tagpu_wikiview.h) both
+   draw from: the wiki atlas's level and recycle, the bake's and the posed program's frame, the
+   atlas's allowance frame and the shade calibration, in tagpu_native.c's order -- run ONCE per
+   render frame whoever asks first, and answered from that run after. 1 when the atlas is up and a
+   bake may follow this frame, 0 when not. Render thread, after this frame's packet is in. */
+int  tagpu_wikiworld_units_begin(const struct TAGPU_FRAME* f);
+
+/* One posed unit's piece matrices onto the facing `rot` (a 4x3, rows), in the stage's walk order:
+   `pose` its script's posed model (`npose` primitives, matched against the unit's `posed_of`), or
+   npose 0 for the rest pose with what Create() hides hidden. `built` is a finished unit's, whose
+   dont-cache pieces the engine draws live and unlit (tagpu_posedraw.h TAGPU_PD_SHADE_LIVE). Each piece's 12 floats into `out`,
+   its shade flag into `shaded` and its visibility word into `pvis` -- 0 hidden (an all-zero
+   matrix), 1 drawn dont-cache, 3 drawn and cached. `u` and `bg` are the type's resolved unit and
+   its bake (tagpu_wikiasset.h WIKI3DUNIT, tagpu_posebake.h TAGPU_PBGEOM), each array bg->nparts
+   long. Render thread only: it composes in a static. */
+struct TAGPU_PBGEOM;
+void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const struct TAGPU_PBGEOM* bg,
+                                  const WIKISTAGEPIECE* pose, int npose, int built, const float* rot,
+                                  float* out, unsigned char* shaded, unsigned char* pvis);
 
 #endif

@@ -11,8 +11,9 @@
    y1, enc, mode, sub, feat, wax, waz]...], "body": [...]}}; then plays every demo of every entry in
    PAK (tools/hudpak.py --set wiki) to its end, and at tick 0, every 30th tick and the last copies
    the view as the record carries it (tagpu_wikistage_copy) and writes {"e", "d", "t", "fog": null
-   or {"cols", "rows", "org": [x, z], "grid": [...]}} with the grid's entries as their two bytes,
-   b0 then b1.
+   or {"cols", "rows", "org": [x, z], "grid": [...]}}: the fog source tagpu_wikiscene_fog makes,
+   expanded by tagpu_fog_entry -- what the stage's passes sample -- over its w x h entries from
+   origin (16, 16), each entry as two bytes, the black mask then the grey.
    Exit 0 when everything loaded and ran; the comparison is scenecheck.mjs's. */
 #define STB_TRUETYPE_IMPLEMENTATION   /* tagpu_wikistage.c links tagpu_hudtext.c, which needs it once */
 #include <stdio.h>
@@ -129,10 +130,12 @@ static int types(FILE* f)
         if (s_nent >= MAXENTRY || n < 0 || n > WIKI_MAX_DEFS || nw < 0 || nw > WIKISCENE_WRECKS) return -1;
         memcpy(s_tent[s_nent], name, sizeof name);
         for (k = 0; k < n; k++) {
-            int mo, sl, sh;
-            if (fscanf(f, "%63s %d %d %d", s_tname[s_nent][k], &mo, &sl, &sh) != 4) return -1;
+            int mo, sl, sh, ds, dg;
+            if (fscanf(f, "%63s %d %d %d %d %d", s_tname[s_nent][k], &mo, &sl, &sh, &ds, &dg) != 6) return -1;
             s_types[s_nent][k].ok = 1; s_types[s_nent][k].mobile = (uint8_t)mo;
             s_types[s_nent][k].slant = (uint8_t)sl; s_types[s_nent][k].shadow = (uint8_t)sh;
+            s_types[s_nent][k].digsil = (uint8_t)ds;
+            s_types[s_nent][k].digger = (uint8_t)dg;
         }
         for (k = 0; k < nw; k++) {
             int cx, cz, fx, fz;
@@ -206,23 +209,29 @@ int main(int argc, char** argv)
         for (j = 0; j < d->entry[i].ndemo; j++) {
             const WIKIENTRY* e = &d->entry[i];
             WIKISIM s;
-            if (!tagpu_wikisim_init(&s, e, &e->demo[j], 1, NULL, NULL, err, sizeof err)) {
+            /* a game entry's demo plays its game, the simulation its stage shows (tagpu_wikireplay.h) */
+            const int play = e->frame == WIKI_FRAME_GAME ? WIKI_PLAY_GAME : WIKI_PLAY_DEMO;
+            if (!tagpu_wikisim_init(&s, e, &e->demo[j], play, NULL, NULL, err, sizeof err)) {
                 fprintf(stderr, "wikiscenetest: %s/%s: %s\n", e->id, e->demo[j].id, err);
                 return 2;
             }
             for (;;) {
-                if (s.tick % 30 == 0 || s.done) {
+                if (s.sim.tick % 30 == 0 || s.done) {
                     int k;
                     tagpu_wikistage_copy(&v, tagpu_wikisim_view(&s), e, s.lay ? WIKISTAGE_LAYOUT_FIXTURE : WIKISTAGE_LAYOUT_NONE);
-                    v.tick = s.tick;
+                    v.tick = s.sim.tick;
                     tagpu_wikiscene_fog(v.fog, v.w, v.h, &fog);
-                    printf("{\"e\":\"%s\",\"d\":\"%s\",\"t\":%d,\"fog\":", e->id, e->demo[j].id, s.tick);
+                    printf("{\"e\":\"%s\",\"d\":\"%s\",\"t\":%d,\"fog\":", e->id, e->demo[j].id, s.sim.tick);
                     if (!fog.on) fputs("null", stdout);
                     else {
-                        printf("{\"cols\":%d,\"rows\":%d,\"org\":[%.9g,%.9g],\"grid\":[", fog.cols, fog.rows,
-                               fog.orgx, fog.orgz);
-                        for (k = 0; k < fog.cols * fog.rows; k++)
-                            printf("%s%u,%u", k ? "," : "", fog.grid[k] & 0xFFu, fog.grid[k] >> 8);
+                        TAGPU_FOGSRC src;
+                        src.words = fog.words; src.w = fog.w; src.h = fog.h;
+                        src.stride = fog.stride; src.serial = 0;
+                        printf("{\"cols\":%d,\"rows\":%d,\"org\":[16,16],\"grid\":[", fog.w, fog.h);
+                        for (k = 0; k < fog.w * fog.h; k++) {
+                            unsigned m = tagpu_fog_entry(&src, k % fog.w, k / fog.w);
+                            printf("%s%u,%u", k ? "," : "", m & 0xFu, (m >> 4) & 0xFu);
+                        }
                         fputs("]}", stdout);
                     }
                     /* the types the demo's stage resolved: its scene's pack, `<entry>.<scene>` */

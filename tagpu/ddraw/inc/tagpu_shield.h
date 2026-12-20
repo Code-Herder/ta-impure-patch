@@ -47,6 +47,9 @@ enum {
     TAGPU_M_MDOWN, TAGPU_M_MUP,
     TAGPU_M_MOVEREL,                 /* x,y are a delta on the injected cursor */
     TAGPU_M_WHEELUP, TAGPU_M_WHEELDN,/* one wheel notch — the zoom control     */
+    TAGPU_M_LDBL,                    /* WM_LBUTTONDBLCLK: the second press of a
+                                        double-click, as Windows sends it to a
+                                        CS_DBLCLKS class such as TA's        */
 };
 
 /* pass as the position to leave the injected cursor where it is */

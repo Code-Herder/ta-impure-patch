@@ -12,7 +12,7 @@
    THE HAND-OVER SOURCES ANSWER FROM THE PRODUCER (tagpu_wikiworld.h): the terrain, the features,
    the target; the units' hand-over is the wiki's posed program's own, which this file feeds
    through the instances' entry points. EVERY OTHER ANSWER IS "NOTHING", and each is one the instance already takes from the
-   game's own module on a frame with nothing to give: no fog grid for the posed program, no shadow
+   game's own module on a frame with nothing to give: no shadow
    map and no scaffold (a null view, which the passes replace with their own 1x1 dummy; an
    UNDEFINED shadow format, on which the passes give the dummy their own depth format and keep a
    NEAREST compare sampler they never sample); no effects models; Classic++ off and the restorer
@@ -38,7 +38,9 @@
 #include "tagpu_vk.h"
 #include "tagpu_packet.h"
 #include "tagpu_vk_world.h"
+#include "tagpu_vk_fog.h"
 #include "tagpu_vk_terr.h"
+#include "tagpu_vk_chain.h"
 #include "tagpu_vk_feat.h"
 #include "tagpu_vk_unit.h"
 #include "tagpu_posebake.h"
@@ -61,13 +63,13 @@
 
 /* ---- the producer ------------------------------------------------------------------------- */
 
-/* tagpu_terr.c's atlas layout, which the terrain pass's vertex stage is written for (`CELL_PITCH`
-   34, `CELL_BORDER` 1, 64 tiles a row): each tile in a cell with a replicated one-texel border */
+/* tagpu_terr.c's atlas layout, which the terrain pass's vertex stage is written for (tagpu_terr.h,
+   tagpu_terr_atlas_layout): each tile in a cell with a replicated one-texel border, as many a row as
+   the device allows and at most 256, in pages of as many rows as the device allows */
 #define TILE_PX     32
 #define CELL_BORDER 1
 #define CELL_PITCH  (TILE_PX + 2 * CELL_BORDER)
-#define ATLAS_COLS  64
-#define ATLAS_W     (ATLAS_COLS * CELL_PITCH)
+typedef char wikiworld_pitch_is_the_shared_one[CELL_PITCH == TAGPU_TERR_CELL_PITCH ? 1 : -1];
 #define DEPTH_SCALE 512.0f              /* the mockup's pack `depth.scale` (tools/wiki/gfx.py)     */
 #define TERR_ENC    0.10f               /* tagpu_terr.c TERR_ENC: under every other band           */
 #define FATLAS_DIM  512                 /* the features' frames: a deposit and a vent are ~64 px   */
@@ -155,10 +157,16 @@ static const unsigned char* s_sframe[WIKISCENE_FEATS][2][WIKISCENE_SUBS];  /* [f
 static WSCENEWRECK        s_wreck[WIKISCENE_WRECKS];
 static const WIKI3DFEAT*  s_wfeat[WIKISCENE_WRECKS];
 static int                s_nwreck;
-static unsigned char*     s_tatlas;     /* ATLAS_W x s_tatlasH palette indices                    */
-static int                s_tatlasH;
+static unsigned char*     s_tatlas;     /* s_tatlasW x s_tatlasH palette indices                  */
+static int                s_tatlasW, s_tatlasH, s_tatlasPageH;
 static unsigned           s_tatlasSerial;
-static short              s_cells[WIKISCENE_TILES * TAGPU_TERR_ICOMP];
+static unsigned           s_twantSerial;  /* the Vulkan pass's ask (tagpu_terr_atlas_want) */
+static int                s_twantRow = -1;
+/* THE STAGE'S TILE MAP, the terrain draw's: every 32-px cell's tile index (the scene's cells,
+   WSCENECELL), `s_tmW` x `s_tmH`, and the serial the Vulkan lane re-uploads it on */
+static unsigned short     s_tmap[WIKISCENE_TILES];
+static int                s_tmW, s_tmH;
+static unsigned           s_tmSerial;
 static TAGPU_GAFENT       s_fents[FATLAS_MAX];
 static TAGPU_GAFATLAS     s_fatlas;
 static float*             s_fv[2];      /* shadows, bodies: 6 vertices a quad, FVST floats each    */
@@ -225,19 +233,18 @@ static int verts(int b, const WSCENEQUAD* q, int n)
         const TAGPU_GAFENT* e;
         const unsigned char* g;
         float* o = s_fv[b] + (size_t)i * 6 * FVST;
-        float x0 = q[i].x0 - nu, x1 = q[i].x1 - nu, y0 = q[i].y0 - nu, y1 = q[i].y1 - nu, c;
+        float x0 = q[i].x0 - nu, x1 = q[i].x1 - nu, y0 = q[i].y0 - nu, y1 = q[i].y1 - nu;
         int k;
         const float cx[6] = { x0, x1, x0, x1, x1, x0 }, cy[6] = { y0, y0, y1, y0, y1, y1 };
         if (q[i].feat < 0 || q[i].feat >= WIKISCENE_FEATS || q[i].sub >= WIKISCENE_SUBS) return 0;
         g = s_sframe[q[i].feat][b == 0][q[i].sub];
         if (!g || !(e = tagpu_gaf_atlas_get(&s_fatlas, g))) return 0;
-        c = (float)e->ck / 255.0f;
         for (k = 0; k < 6; k++) {
             const int right = cx[k] == x1, low = cy[k] == y1;
             float* v = o + k * FVST;
             v[0] = cx[k]; v[1] = cy[k]; v[2] = q[i].enc;
             v[3] = right ? e->u1 : e->u0; v[4] = low ? e->v1 : e->v0;
-            v[5] = c; v[6] = (float)q[i].mode;
+            v[5] = 0.0f; v[6] = (float)q[i].mode;   /* `ent` 0: no chain cells here */
             v[7] = cx[k]; v[8] = cy[k]; v[9] = 1.0f;
         }
     }
@@ -248,7 +255,7 @@ static int verts(int b, const WSCENEQUAD* q, int n)
 static const char* ground_build(const WIKI3DSTAGE* st, int map_rows)
 {
     WSCENEGROUND g;
-    int i, rows, h, n2d = 0, maxdim = tagpu_vk_max_image_dim();
+    int i, cols, pageRows, pages, w, rows, h, n2d = 0, maxdim = tagpu_vk_max_image_dim();
     unsigned char* atlas;
     memset(s_sframe, 0, sizeof s_sframe);
     s_nwreck = 0;
@@ -284,37 +291,44 @@ static const char* ground_build(const WIKI3DSTAGE* st, int map_rows)
     g.nfeat = n2d;
     g.feat = s_sfeat;
     if (!tagpu_wikiscene_ground(&g, &s_scene)) return "the ground is past a bound of the scene";
-    if (s_scene.ncell * TAGPU_TERR_ICOMP > (int)(sizeof s_cells / sizeof s_cells[0])) return "too many cells";
+    /* the scene's cells are every cell of the map's tile grid, row by row (tagpu_wikiscene_ground) */
+    if (s_scene.ncell != (st->w / 2) * (map_rows / 2) || s_scene.ncell > WIKISCENE_TILES)
+        return "the ground's cells are not its tile grid";
 
     /* THE TERRAIN ATLAS, tagpu_terr.c `ensure_atlas`'s layout over the description's tile set */
-    rows = (st->ntile + ATLAS_COLS - 1) / ATLAS_COLS;
+    if (!tagpu_terr_atlas_layout(st->ntile, maxdim, &cols, &pageRows, &pages))
+        return "the tile atlas is larger than the device's images";
+    w = cols * CELL_PITCH;
+    rows = (st->ntile + cols - 1) / cols;
     h = rows * CELL_PITCH;
-    if (maxdim <= 0 || h > maxdim) return "the tile set is taller than the device's images";
-    if (!(atlas = (unsigned char*)calloc((size_t)ATLAS_W * h, 1))) return "no memory for the terrain atlas";
+    if (!(atlas = (unsigned char*)calloc((size_t)w * h, 1))) return "no memory for the terrain atlas";
     for (i = 0; i < st->ntile; i++) {
         const unsigned char* src = st->tiles + (size_t)i * TILE_PX * TILE_PX;
-        unsigned char* cell = atlas + (size_t)(i / ATLAS_COLS) * CELL_PITCH * ATLAS_W + (size_t)(i % ATLAS_COLS) * CELL_PITCH;
-        unsigned char* dst = cell + (size_t)CELL_BORDER * ATLAS_W + CELL_BORDER;
+        unsigned char* cell = atlas + (size_t)(i / cols) * CELL_PITCH * w + (size_t)(i % cols) * CELL_PITCH;
+        unsigned char* dst = cell + (size_t)CELL_BORDER * w + CELL_BORDER;
         int r;
         for (r = 0; r < TILE_PX; r++) {
-            unsigned char* row = dst + (size_t)r * ATLAS_W;
+            unsigned char* row = dst + (size_t)r * w;
             memcpy(row, src + (size_t)r * TILE_PX, TILE_PX);
             row[-1] = row[0];
             row[TILE_PX] = row[TILE_PX - 1];
         }
         memcpy(cell, dst - CELL_BORDER, CELL_PITCH);
-        memcpy(cell + (size_t)(CELL_PITCH - 1) * ATLAS_W, dst + (size_t)(TILE_PX - 1) * ATLAS_W - CELL_BORDER, CELL_PITCH);
+        memcpy(cell + (size_t)(CELL_PITCH - 1) * w, dst + (size_t)(TILE_PX - 1) * w - CELL_BORDER, CELL_PITCH);
     }
     free(s_tatlas);
     s_tatlas = atlas;
-    s_tatlasH = h;
+    s_tatlasW = w; s_tatlasH = h; s_tatlasPageH = pageRows * CELL_PITCH;
     s_tatlasSerial++;
+    s_tmW = st->w / 2;
+    s_tmH = map_rows / 2;
     for (i = 0; i < s_scene.ncell; i++) {
-        short* o = s_cells + (size_t)i * TAGPU_TERR_ICOMP;
-        o[0] = s_scene.cell[i].col; o[1] = s_scene.cell[i].row;
-        o[2] = (short)(s_scene.cell[i].tile % ATLAS_COLS); o[3] = (short)(s_scene.cell[i].tile / ATLAS_COLS);
-        o[4] = o[5] = o[6] = o[7] = 0;
+        const WSCENECELL* c = &s_scene.cell[i];
+        if (c->col < 0 || c->col >= s_tmW || c->row < 0 || c->row >= s_tmH)
+            return "a ground cell is outside its tile grid";
+        s_tmap[(size_t)c->row * s_tmW + c->col] = c->tile;
     }
+    s_tmSerial++;
 
     /* THE FEATURE ATLAS: every frame of the ground painted now, on this thread, and the stage's
        quads' vertices built from their entries. The atlas has no allowance (`budget` 0): it holds
@@ -359,13 +373,32 @@ static int             s_terrHave, s_featHave, s_tgtHave;
 static TAGPU_TERRHAND  s_terr;
 static TAGPU_FEATHAND  s_feat;
 static TAGPU_WORLDTGT  s_tgt;
-static WSCENEFOG       s_fog;
-/* the log's numbers */
-static unsigned        s_saidAt, s_nFrames, s_nImage;
-static double          s_msProd, s_msSeam, s_msMax;
+/* THE STAGE'S FOG SOURCE (tagpu_wikiworld_fogsrc): `s_fog` the bits the seam's fog image holds,
+   kept while the next frame's (`s_fogNew`) are the same so the serial moves only when they change,
+   and `s_fogHave` this frame's answer */
+static WSCENEFOG       s_fog, s_fogNew;
+static TAGPU_FOGSRC    s_fogSrc;
+static unsigned        s_fogSerial;
+static int             s_fogHave;
 static uint32_t        s_shotWant, s_shotDone;
 static char            s_shotWhat[96];
-static unsigned        s_nRec, s_nRefused, s_nUnitFrames;
+
+/* THE LOG'S NUMBERS, each over a window of the stage's drawn frames: the periodic line's, 300 frames
+   of the frame counter, and the count's (THE COUNT, below). The producer leaves its frame's part in
+   s_fr*, which tagpu_wikiworld_drawn adds to both windows when that frame is drawn. */
+typedef struct {
+    unsigned frames, image, rec, unitFrames, refused;
+    double   prod, seam, max;
+} WINSTAT;
+static WINSTAT         s_per, s_cnt;
+static unsigned        s_saidAt;
+static unsigned        s_frRec, s_frUnit, s_frRefused;
+static double          s_frProd;
+/* THE STAGE'S WORK, each count only ever growing: the grounds built (ground_build) and the type
+   records built (types_build); the bake's entries baked and dropped are its own
+   (tagpu_posebake_work). A stage that is up does none of it frame to frame. */
+enum { WORK_GROUND, WORK_TYPES, WORK_BAKED, WORK_DROPPED, WORK_N };
+static unsigned        s_nGround, s_nTypes;
 
 /* ---- the units -------------------------------------------------------------------------------- */
 
@@ -454,11 +487,14 @@ static void types_build(const WIKI3D* a, const WIKISTAGEVIEW* v, int entry, cons
         s_types[t].mobile = u->mobile;
         s_types[t].slant = u->slant;
         s_types[t].shadow = u->shadow;
+        s_types[t].digsil = u->digsil;
+        s_types[t].digger = u->digger;
         s_resolved[t >> 5] |= 1u << (t & 31);
     }
     in3d[sizeof in3d - 1] = boxes[sizeof boxes - 1] = 0;
     tagpu_logf("wiki3d: %s: the types in 3D:%s; the boxes:%s", id, in3d[0] ? in3d : " none",
                boxes[0] ? boxes : " none");
+    s_nTypes++;
     s_tA = a;
     s_tEntry = entry;
     s_tLever = s_leverSerial;
@@ -501,9 +537,9 @@ static unsigned s_gfx;
    hold, keeps the rest pose turned onto the facing. Each piece's matrix, shade and visibility word
    in posed_pose's words: hidden (flag bit 0 clear) all zeros and 0, visible and cached 3, visible
    dont-cache 1; shaded by bit 2 once any visible piece carries it. */
-static void pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const WIKISTAGEPIECE* pose,
-                         int npose, const float* rot, float* out, unsigned char* shaded,
-                         unsigned char* pvis)
+void tagpu_wikiworld_pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const WIKISTAGEPIECE* pose,
+                                  int npose, int built, const float* rot, float* out, unsigned char* shaded,
+                                  unsigned char* pvis)
 {
     static float acc[TAGPU_PBMAXPIECE][12];   /* render thread only */
     static unsigned char done[TAGPU_PBMAXPIECE];
@@ -563,7 +599,10 @@ static void pose_compose(const WIKI3DUNIT* u, const TAGPU_PBGEOM* bg, const WIKI
         }
         if (fl & 1) memcpy(o, acc[i], 12 * sizeof *o);
         else        memset(o, 0, 12 * sizeof *o);
-        shaded[i] = (unsigned char)(any_shade ? (fl & 4) != 0 : 1);
+        shaded[i] = (unsigned char)(((fl & 3) == 1 && built) ? (u->zbuffer ? TAGPU_PD_SHADE_LIVE
+                                                                            : TAGPU_PD_SHADE_PAINT)
+                                    : !any_shade || (fl & 4)  ? TAGPU_PD_SHADE_ROWS
+                                                              : TAGPU_PD_SHADE_DEFAULT);
         pvis[i] = (unsigned char)(!(fl & 1) ? 0 : (fl & 2) ? 3 : 1);
     }
 }
@@ -602,7 +641,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     TAGPU_PDUNIT q;
     float rot[12];
     int i, k, npose;
-    /* a wreck's run has no unit: no script pose, nothing hidden, never lit (its record says so) */
+    /* a wreck's run has no unit: no script pose, nothing hidden */
     if ((!u && !m->wreck) || r->np <= 0) return 0;
     for (i = 0; i < r->np; i++) {
         memset(&s_pc[i], 0, sizeof s_pc[i]);
@@ -613,7 +652,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
        run: every run this bake is handed is the readers' walk of a model, so the units and the
        ghosts of a type share one geometry entry. The owner keys the material: its team faces'
        logo frame. */
-    if (!tagpu_posebake_unit(s_pc, r->np, m->owner, 1, &bg, &bm) || bg->nparts != r->np ||
+    if (!tagpu_posebake_unit(s_pc, r->np, m->owner, 1, NULL, &bg, &bm) || bg->nparts != r->np ||
         bg->count[TAGPU_PB_BODY] <= 0)
         return 0;
     /* THE REST POSE TURNED ONTO THE FACING: ghost_one's arithmetic with the record's yaw (cs, sn)
@@ -627,7 +666,7 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     rot[5] = 1.0f;
     rot[8] = -m->sn; rot[10] = m->cs;
     pose = u ? pose_of(v, m, u, r, &npose) : NULL;
-    if (pose) pose_compose(u, bg, pose, npose, rot, s_pose, s_shaded, s_pvis);
+    if (pose) tagpu_wikiworld_pose_compose(u, bg, pose, npose, !m->nanoOn, rot, s_pose, s_shaded, s_pvis);
     else for (i = 0; i < bg->nparts; i++) {
         float* o = s_pose + (size_t)i * 12;
         const float* r0 = bg->restOff[0];
@@ -639,13 +678,16 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
             o[k*4+2] = rot[k*4+2];
             o[k*4+3] = rot[k*4+0]*rel[0] + rot[k*4+1]*rel[1] + rot[k*4+2]*rel[2] + r0[k];
         }
-        s_shaded[i] = 1;
+        s_shaded[i] = TAGPU_PD_SHADE_ROWS;
         s_pvis[i] = 3;
         if (u && u->hides > 0 && (u->hidden[i >> 5] >> (i & 31) & 1u)) {
             memset(o, 0, 12 * sizeof *o);
             s_pvis[i] = 0;
         } else if (u && u->uncaches > 0 && (u->uncached[i >> 5] >> (i & 31) & 1u)) {
             s_pvis[i] = 1;
+            /* a ghost is no blit of 0x459200's: no live pieces */
+            if (!m->nanoOn && !m->ghost)
+                s_shaded[i] = (unsigned char)(u->zbuffer ? TAGPU_PD_SHADE_LIVE : TAGPU_PD_SHADE_PAINT);
         }
     }
     memset(&q, 0, sizeof q);
@@ -672,33 +714,53 @@ static int unit_one(const WSCENEMODEL* m, const TYPERUN* r, const WIKISTAGEVIEW*
     q.castSkip = 1;                           /* there is no cast-shadow map on the stage      */
     /* THE ENGINE'S TWO HARD SHADOWS under its option word, tagpu_native.c's test with Classic's
        `hard`: a structure's slant under Shadow, a mobile unit's silhouette under Shadow and
-       TShadow. The record carries the type's and the nanoframe's refusals already. */
+       TShadow, a ZBuffer Digger's under Shadow alone. The record carries the type's refusal
+       already; a nanoframe casts like a finished unit, its slant holed round its whole model by
+       the unit pass (tagpu_vk_unit.c `build_nano_pipelines`). */
     q.shKind = TAGPU_PDSH_NONE;
     if ((s_gfx & 4u) && m->shadow == WSCENE_SH_SLANT) q.shKind = TAGPU_PDSH_SLANT;
-    else if ((s_gfx & 4u) && (s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) q.shKind = TAGPU_PDSH_SIL;
+    else if ((s_gfx & 4u) && (((s_gfx & 8u) && m->shadow == WSCENE_SH_SIL) ||
+                              m->shadow == WSCENE_SH_DIG)) q.shKind = TAGPU_PDSH_SIL;
     /* the engine's lit rasteriser for a structure under Shading, and for a ghost -- a preview of
-       one -- under the same option (ghost_one); a wreck on the neutral row, tagpu_native.c's husk */
-    q.lit = !m->wreck && (s_gfx & 0x20u) && (m->ghost || !u->mobile);
+       one -- under the same option (ghost_one); and for a wreck, which the engine draws as a
+       structure (tagpu_native.c, the husk gather) */
+    q.lit = (s_gfx & 0x20u) && (m->wreck || m->ghost || !u->mobile);
     tagpu_posedraw_unit(&q);
     return 1;
 }
 
-/* THE UNITS' FRAME, every call in tagpu_native.c's order: the atlas's level and recycle before
-   the bake latches its generation, the bake's and the posed program's frame, the atlas's
-   allowance frame and the shade calibration, then the two windows -- the units', the ghosts'.
-   Returns 1 when every record was handed over, 0 when the bake refused one (its texels not yet
-   painted): the seam then does not draw this frame's hand-over (tagpu_wikiworld_wants). */
-static int units_frame(const TAGPU_FRAME* f, const WIKISTAGEVIEW* v, int nrec, int nunit, int gw, int gh, int ss)
+/* THE UNITS' FRAME'S START, in tagpu_native.c's order: the atlas's level and recycle before the
+   bake latches its generation, the bake's and the posed program's frame, then the atlas's
+   allowance frame and the shade calibration (tagpu_wikiworld.h). */
+static unsigned s_ubFrame;
+static int s_ubHave, s_ubOk;
+int tagpu_wikiworld_units_begin(const TAGPU_FRAME* f)
 {
-    TAGPU_PDVIEW pv;
-    int i, refused = 0;
+    /* ONCE A FRAME BY CONSTRUCTION: the bake's frame advances its own counter and the atlas's ages
+       what waits on the frame before (tagpu_gaf_atlas_frame), so a second call in one frame would
+       expire deferred paints; the stage and the tech tree's unit view both begin here */
+    if (s_ubHave && s_ubFrame == f->frame_counter) return s_ubOk;
+    s_ubHave = 1;
+    s_ubFrame = f->frame_counter;
     tagpu_r3d_atlas_level(WIKI_LEVEL_GEN);
     tagpu_r3d_atlas_recycle();
     tagpu_posebake_frame(f->frame_counter, WIKI_LEVEL_GEN);
     tagpu_posedraw_frame(f->frame_counter);
-    if (!tagpu_r3d_ensure()) return 0;
+    s_ubOk = tagpu_r3d_ensure();
+    if (!s_ubOk) return 0;
     tagpu_r3d_atlas_frame();
     tagpu_r3d_shade_want(f->packet ? tagpu_pk_shd(f->packet) : NULL);
+    return 1;
+}
+
+/* THE UNITS' FRAME: its start, then the two windows -- the units', the ghosts'. Returns 1 when
+   every record was handed over, 0 when the bake refused one (its texels not yet painted): the seam
+   then does not draw this frame's hand-over (tagpu_wikiworld_wants). */
+static int units_frame(const TAGPU_FRAME* f, const WIKISTAGEVIEW* v, int nrec, int nunit, int gw, int gh, int ss)
+{
+    TAGPU_PDVIEW pv;
+    int i, refused = 0;
+    if (!tagpu_wikiworld_units_begin(f)) return 0;
     if (!nrec) return 1;
     if (!tagpu_posedraw_ready()) return 0;
     memset(&pv, 0, sizeof pv);
@@ -725,15 +787,84 @@ static int units_frame(const TAGPU_FRAME* f, const WIKISTAGEVIEW* v, int nrec, i
         for (i = nunit; i < nrec; i++) refused += !unit_one(&s_rec[i], &s_run[s_rec[i].type], v);
         tagpu_posedraw_end();
     }
-    s_nRefused += refused != 0;
+    s_frRefused = refused != 0;
     return refused == 0;
 }
 
-static void fog_fields(float* org, float* cols, float* rows)
+static void win_add(WINSTAT* w, int image, double ms)
 {
-    org[0] = s_fog.orgx; org[1] = s_fog.orgz;
-    *cols = (float)s_fog.cols;
-    *rows = (float)s_fog.rows;
+    w->frames++;
+    w->image += image != 0;
+    w->rec += s_frRec;
+    w->unitFrames += s_frUnit;
+    w->refused += s_frRefused;
+    w->prod += s_frProd;
+    w->seam += ms;
+    if (ms > w->max) w->max = ms;
+}
+
+static void work_now(unsigned* k)
+{
+    k[WORK_GROUND] = s_nGround;
+    k[WORK_TYPES] = s_nTypes;
+    tagpu_posebake_work(&k[WORK_BAKED], &k[WORK_DROPPED]);
+}
+
+/* THE COUNT, tagpu_wiki3d.count: the stage's next N drawn frames counted on their own and said in
+   one line, the test harness's measure of the stage in place of the periodic line's 300.
+
+   THE WINDOW OPENS ON THE FIRST DRAWN FRAME AFTER THE ASK THAT IS NOT BUSY: no ground, type record,
+   bake or drop since the drawn frame before it, and no record the bake refused. So what the window
+   says is the stage at rest, whatever an earlier change (a lever, a shot, an entry) left in flight,
+   and a stage that works on every frame never opens one: the ask then goes unanswered, which is the
+   failure. Inside the window the work is counted, not filtered: an up stage does none of it.
+
+   The ask is read on the lever's beat, right after the lever, so a count asked once the lever's line
+   is out counts frames under that lever. Render thread only, as everything here; the milliseconds
+   are said, never the window's condition. */
+#define COUNT_ASK  "tagpu_wiki3d.count"
+#define COUNT_MAX  3000u
+static unsigned s_cntAsk, s_cntN, s_cntFrom;
+static int      s_cntState;                     /* 0 none, 1 asked: waiting for a frame at rest, 2 counting */
+static unsigned s_cntBase[WORK_N], s_workSeen[WORK_N];
+
+static void count_ask(unsigned frame)
+{
+    char buf[32];
+    unsigned n = 0;
+    if (frame != s_leverAt) return;             /* the lever's beat: lever() read it this frame */
+    if (tagpu_opt_read(COUNT_ASK, buf, sizeof buf) <= 0) return;
+    DeleteFileA(COUNT_ASK);
+    if (sscanf(buf, "%u", &n) != 1 || n < 1 || n > COUNT_MAX) {
+        tagpu_logf("wiki3d: count: `%s` is not a frame count from 1 to %u - nothing asked", buf, COUNT_MAX);
+        return;
+    }
+    s_cntAsk++;
+    s_cntN = n;
+    s_cntState = 1;
+    tagpu_logf("wiki3d: count %u asked: %u frame(s) of the stage, from the first at rest", s_cntAsk, n);
+}
+
+static void count_frame(unsigned frame, int image, double ms, int busy, const unsigned* k)
+{
+    if (s_cntState == 1 && !busy) {
+        s_cntState = 2;
+        s_cntFrom = frame;
+        memset(&s_cnt, 0, sizeof s_cnt);
+        memcpy(s_cntBase, k, sizeof s_cntBase);
+    }
+    if (s_cntState != 2) return;
+    win_add(&s_cnt, image, ms);
+    if (s_cnt.frames < s_cntN) return;
+    tagpu_logf("wiki3d: count %u: %u of %u frame(s) drew the image, frames %u..%u; the work: %u ground(s), %u type "
+               "record set(s), %u bake(s), %u drop(s), %u frame(s) with a record the bake refused; %.1f model record(s) "
+               "a frame; render thread: the producer %.3f ms and the passes %.3f ms a frame on average, the passes "
+               "at most %.3f ms", s_cntAsk, s_cnt.image, s_cnt.frames, s_cntFrom, frame,
+               k[WORK_GROUND] - s_cntBase[WORK_GROUND], k[WORK_TYPES] - s_cntBase[WORK_TYPES],
+               k[WORK_BAKED] - s_cntBase[WORK_BAKED], k[WORK_DROPPED] - s_cntBase[WORK_DROPPED], s_cnt.refused,
+               s_cnt.unitFrames ? (double)s_cnt.rec / s_cnt.unitFrames : 0.0,
+               s_cnt.prod / s_cnt.frames, s_cnt.seam / s_cnt.frames, s_cnt.max);
+    s_cntState = 0;
 }
 
 void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
@@ -743,16 +874,18 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
     const WIKIART* art;
     HUDRECT stage;
     LARGE_INTEGER t0;
-    float u, org[2];
-    int ox, oy, entry, demo, x0, y0, x1, y1, ss;
+    float u;
+    int ox, oy, entry, demo, r[4], clip[4], ss;
     uint32_t shot;
     const WIKI3DSTAGE* st = NULL;
     int gw, gh, nrec, nunit, nShadow = 0, nBody = 0;
     const float *shadow = NULL, *body = NULL;
 
-    s_have = s_terrHave = s_featHave = s_tgtHave = 0;
+    s_have = s_terrHave = s_featHave = s_tgtHave = s_fogHave = 0;
+    s_frRec = s_frUnit = s_frRefused = 0;
     QueryPerformanceCounter(&t0);
     lever(f->frame_counter);
+    count_ask(f->frame_counter);
     if (s_leverOff) return;
     if (!tagpu_wikistate_scene(f->frame_counter, &v, &entry, &demo, &shot, &stage, &u, &ox, &oy)) return;
     if (!(a = tagpu_wiki3d_get()) || !(art = tagpu_wikiart_get()) || !art->data) return;
@@ -767,7 +900,9 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
     /* a device with no image size yet (bring-up, a re-pick) builds nothing and latches nothing:
        the stage is built on the first frame that has one, and again when the map's rows change */
     if (st && (st != s_stage || v->h != s_stageRows) && tagpu_vk_max_image_dim() > 0) {
-        const char* why = ground_build(st, v->h);
+        const char* why;
+        s_nGround++;
+        why = ground_build(st, v->h);
         if (!why) why = wrecks_build(a);
         s_stage = st;
         s_stageRows = v->h;
@@ -777,7 +912,7 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
         else
             tagpu_logf("wiki3d: stage %s.%s: the ground in 3D - %d tiles, %d cells, %d feature quad(s) and %d "
                        "shadow(s), a %dx%d terrain atlas, %d feature frame(s)", st->entry, st->scene, st->ntile,
-                       s_scene.ncell, s_scene.nbody, s_scene.nshadow, ATLAS_W, s_tatlasH, s_fatlas.n);
+                       s_scene.ncell, s_scene.nbody, s_scene.nshadow, s_tatlasW, s_tatlasH, s_fatlas.n);
     }
     s_ground = st && st == s_stage && v->h == s_stageRows && s_groundOk;
 
@@ -808,37 +943,59 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
     s_wantFeat = s_ground && nShadow + nBody > 0;
     s_wantUnit = nrec > 0;
     s_unitWhole = units_frame(f, v, nrec, nunit, gw, gh, ss) && !s_noUnits;
-    s_nRec += (unsigned)nrec;
-    s_nUnitFrames++;
+    s_frRec = (unsigned)nrec;
+    s_frUnit = 1;
     if (s_ground) {
-        tagpu_wikiscene_fog(v->fog, v->w, v->h, &s_fog);
+        tagpu_wikiscene_fog(v->fog, v->w, v->h, &s_fogNew);
+        if (s_fogNew.on) {
+            if (!s_fog.on || s_fogNew.w != s_fog.w || s_fogNew.h != s_fog.h ||
+                memcmp(s_fogNew.words, s_fog.words,
+                       (size_t)s_fogNew.stride * (size_t)s_fogNew.h * sizeof s_fog.words[0])) {
+                s_fog = s_fogNew;
+                s_fogSerial++;
+            }
+            s_fogSrc.words = s_fog.words;
+            s_fogSrc.w = s_fog.w; s_fogSrc.h = s_fog.h; s_fogSrc.stride = s_fog.stride;
+            s_fogSrc.serial = s_fogSerial;
+            s_fogHave = tagpu_fog_src_ok(&s_fogSrc);
+        }
         tagpu_gaf_atlas_frame(&s_fatlas);
     }
 
     /* THE TERRAIN, every cell of the map at zoom 1: tagpu_terr.c `terr_publish`'s fields at the
-       stage's camera -- grid cell (0, 0) is the map's, its corner the target's, no restore, no
-       relief, no shadow map, the engine's fog grid when a cell is fogged */
+       stage's camera -- the grid is the whole tile map and grid cell (0, 0) is its first, its
+       corner the target's, the area the map's, no mirror, no keys, no restore, no relief, no
+       shadow map, fog when a cell is fogged (the source, tagpu_wikiworld_fogsrc) */
     if (s_wantTerr && !s_noMap) {
         memset(&s_terr, 0, sizeof s_terr);
-        s_terr.cells = s_cells; s_terr.ncell = s_scene.ncell;
+        s_terr.cols = s_tmW; s_terr.rows = s_tmH;
+        s_terr.areaW = s_tmW; s_terr.areaH = s_tmH;
+        s_terr.atlasN = s_stage ? s_stage->ntile : 0;
+        s_terr.tileMap = s_tmap; s_terr.mapW = s_tmW; s_terr.mapH = s_tmH;
+        s_terr.mapSerial = s_tmSerial;
         s_terr.gw = (float)s_scene.gw; s_terr.gh = (float)s_scene.gh;
         s_terr.zoom = 1.0f;
         s_terr.zoomCx = (float)s_scene.gw * 0.5f; s_terr.zoomCy = (float)s_scene.gh * 0.5f;
         s_terr.depthScale = DEPTH_SCALE;
         s_terr.enc = TERR_ENC;
-        s_terr.texelW = 1.0f / (float)ATLAS_W; s_terr.texelH = 1.0f / (float)s_tatlasH;
-        s_terr.fog = s_fog.on;
-        fog_fields(org, &s_terr.fogCols, &s_terr.fogRows);
-        s_terr.fogOrgX = org[0]; s_terr.fogOrgY = org[1];
+        s_terr.texelW = 1.0f / (float)s_tatlasW; s_terr.texelH = 1.0f / (float)s_tatlasPageH;
+        s_terr.fog = s_fogHave;
         s_terr.norm = 1.0f;
         s_terr.mapPxW = (float)((v->w / 2) * 32); s_terr.mapPxH = (float)((v->h / 2) * 32);
-        s_terr.atlas = s_tatlas; s_terr.atlasW = ATLAS_W; s_terr.atlasH = s_tatlasH;
-        s_terr.atlasSerial = s_tatlasSerial;
-        s_terr.pal = tagpu_pal_engine(); s_terr.palSerial = tagpu_pal_engine_serial();
-        if (s_fog.on) {
-            s_terr.fogGrid = s_fog.grid;
-            s_terr.fogGridCols = s_fog.cols; s_terr.fogGridRows = s_fog.rows;
+        s_terr.atlasW = s_tatlasW; s_terr.atlasH = s_tatlasH;
+        s_terr.atlasPageH = s_tatlasPageH;
+        s_terr.atlasSerial = s_tatlas ? s_tatlasSerial : 0;
+        /* THE BAND ASKED FOR, out of the stage's whole atlas, which is ours and
+           a stage's size; the band is the game's (tagpu_terr.h `band`) only so
+           that one consumer serves both producers */
+        if (s_tatlas && s_twantRow >= 0 && s_twantSerial == s_tatlasSerial &&
+            s_twantRow < s_tatlasH / CELL_PITCH) {
+            const int left = s_tatlasH / CELL_PITCH - s_twantRow;
+            s_terr.band = s_tatlas + (size_t)s_twantRow * CELL_PITCH * s_tatlasW;
+            s_terr.bandRow = s_twantRow;
+            s_terr.bandRows = left < TAGPU_TERR_BAND_ROWS ? left : TAGPU_TERR_BAND_ROWS;
         }
+        s_terr.pal = tagpu_pal_engine(); s_terr.palSerial = tagpu_pal_engine_serial();
         s_terr.vpL = 0; s_terr.vpT = 0; s_terr.vw = s_scene.gw; s_terr.vh = s_scene.gh;
         s_terr.scissorOn = 1;
         s_terr.ss = ss;
@@ -854,16 +1011,10 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
         s_feat.zoom = 1.0f;
         s_feat.zoomCx = (float)s_scene.gw * 0.5f; s_feat.zoomCy = (float)s_scene.gh * 0.5f;
         s_feat.depthScale = DEPTH_SCALE;
-        s_feat.fog = s_fog.on;
-        fog_fields(org, &s_feat.fogCols, &s_feat.fogRows);
-        s_feat.fogOrgX = org[0]; s_feat.fogOrgY = org[1];
+        s_feat.fog = s_fogHave;
         s_feat.mapPxW = (float)((v->w / 2) * 32); s_feat.mapPxH = (float)((v->h / 2) * 32);
         s_feat.nudgeW = TAGPU_EDGE_NUDGE_PX;
         tagpu_wikiworld_feat_atlas_hand(&s_feat);
-        if (s_fog.on) {
-            s_feat.fogGrid = s_fog.grid;
-            s_feat.fogGridCols = s_fog.cols; s_feat.fogGridRows = s_fog.rows;
-        }
         s_feat.vpL = 0; s_feat.vpT = 0; s_feat.vw = s_scene.gw; s_feat.vh = s_scene.gh;
         s_feat.scissorOn = 1;
         s_feat.ss = ss;
@@ -871,13 +1022,18 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
         s_featHave = s_feat.atlas && s_feat.pal;
     }
     /* THE TARGET: the map at the Supersampling setting's ss, composited into the image's rect --
-       the fit the stage's ops are built with (tagpu_wikistage_image), on the attachment */
-    tagpu_wikistage_image(v->w, v->h, v->has_side ? v->side.h : 0, stage, u, &x0, &y0, &x1, &y1);
+       the fit the stage's ops are built with (tagpu_wikistage_image), on the attachment. A frame
+       clips it to its viewport, the rect the stage's world ops clip to: a players frame's map is
+       larger than its viewport and stands at the eye; any other frame's lies inside it */
+    tagpu_wikistage_image(v, stage, u, r, clip);
     s_tgt.gw = gw; s_tgt.gh = gh;
     s_tgt.ss = ss;
     s_tgt.devres = 0;
-    s_tgt.vx = ox + x0; s_tgt.vy = oy + y0;
-    s_tgt.vw = x1 - x0; s_tgt.vh = y1 - y0;
+    s_tgt.vx = ox + r[0]; s_tgt.vy = oy + r[1];
+    s_tgt.vw = r[2] - r[0]; s_tgt.vh = r[3] - r[1];
+    s_tgt.clip = v->frame;
+    s_tgt.cx = ox + clip[0]; s_tgt.cy = oy + clip[1];
+    s_tgt.cw = clip[2] - clip[0]; s_tgt.ch = clip[3] - clip[1];
     s_tgt.frame = f->frame_counter;
     s_tgtHave = s_tgt.vw > 0 && s_tgt.vh > 0;
 
@@ -888,7 +1044,7 @@ void tagpu_wikiworld_frame(const TAGPU_FRAME* f)
     }
     s_frame = f->frame_counter;
     s_have = s_tgtHave;
-    s_msProd += ms_since(t0);
+    s_frProd = ms_since(t0);
 }
 
 int tagpu_wikiworld_wants(unsigned frame, WIKIWORLDWANT* w)
@@ -905,22 +1061,26 @@ int tagpu_wikiworld_wants(unsigned frame, WIKIWORLDWANT* w)
 
 void tagpu_wikiworld_drawn(unsigned frame, int image, double ms)
 {
+    unsigned k[WORK_N];
+    int busy;
     if (!s_have || s_frame != frame) return;
-    s_nFrames++;
-    s_nImage += image != 0;
-    s_msSeam += ms;
-    if (ms > s_msMax) s_msMax = ms;
+    /* a frame is busy when the stage did work since the last drawn frame -- in this frame's producer,
+       or in one whose frame was not drawn -- or the bake refused one of its records */
+    work_now(k);
+    busy = memcmp(k, s_workSeen, sizeof k) != 0 || s_frRefused;
+    memcpy(s_workSeen, k, sizeof k);
+    win_add(&s_per, image, ms);
+    count_frame(frame, image, ms, busy, k);
     if (frame - s_saidAt >= 300) {
+        const WINSTAT* w = &s_per;
         tagpu_logf("wiki3d: frame %u: %s; %u of %u frame(s) drew the image; %.1f model record(s) a frame, "
                    "%u frame(s) with one the bake refused; render thread: the producer %.3f ms and the "
                    "passes %.3f ms a frame on average, the passes at most %.3f ms",
                    frame, image ? "the image" : "the whitebox (a pass the image needs did not prepare)",
-                   s_nImage, s_nFrames, s_nUnitFrames ? (double)s_nRec / s_nUnitFrames : 0.0, s_nRefused,
-                   s_msProd / s_nFrames, s_msSeam / s_nFrames, s_msMax);
+                   w->image, w->frames, w->unitFrames ? (double)w->rec / w->unitFrames : 0.0, w->refused,
+                   w->prod / w->frames, w->seam / w->frames, w->max);
         s_saidAt = frame;
-        s_nFrames = s_nImage = 0;
-        s_nRec = s_nRefused = s_nUnitFrames = 0;
-        s_msProd = s_msSeam = s_msMax = 0;
+        memset(&s_per, 0, sizeof s_per);
     }
 }
 
@@ -942,6 +1102,12 @@ void tagpu_wikiworld_shot_armed(unsigned frame, unsigned w, unsigned h)
 
 /* EACH ONCE, AND ONLY ON ITS OWN FRAME: the rule tagpu_terr_handover states, and the reason is the
    same -- the pointers name this module's buffers as of the frame that published them */
+void tagpu_wikiworld_terr_atlas_want(unsigned serial, int row)
+{
+    s_twantSerial = serial;
+    s_twantRow = row;
+}
+
 int tagpu_wikiworld_terr_handover(TAGPU_TERRHAND* out, unsigned now)
 {
     if (!s_terrHave || !out) return 0;
@@ -993,14 +1159,11 @@ int tagpu_wikiworld_worldtgt(TAGPU_WORLDTGT* out)
     return 1;
 }
 
-/* the fog grid the posed program would ask for (tagpu_posedraw.c): units take no fog on the stage
-   (the plan's section 7), and the stage draws none */
-const unsigned short* tagpu_wikiworld_foggrid(int* cols, int* rows, int* cells)
+/* the stage's fog source this frame (tagpu_wikiworld.h): units take no fog on the stage (the plan's
+   section 7), the ground and its features do */
+const TAGPU_FOGSRC* tagpu_wikiworld_fogsrc(void)
 {
-    if (cols)  *cols = 0;
-    if (rows)  *rows = 0;
-    if (cells) *cells = 0;
-    return NULL;
+    return (s_have && s_fogHave) ? &s_fogSrc : NULL;
 }
 
 /* the target's scissor is on: the stage's passes clip to the whole map, as the game's do to its
@@ -1071,6 +1234,13 @@ int tagpu_wikiworld_ab_arm(const char* tag)
 
 int tagpu_wikiworld_grow_stress(void)
 {
+    return 0;
+}
+
+/* the mip chains' oracle checks the game's world only */
+int tagpu_wikiworld_chaincheck_armed(unsigned frame)
+{
+    (void)frame;
     return 0;
 }
 
@@ -1182,4 +1352,14 @@ int tagpu_wikiworld_restore_job_dst_live(const TAGPU_VKRJOB* j)
 void tagpu_wikiworld_restore_job_free(const TAGPU_VKPASS* d, TAGPU_VKRJOB* j)
 {
     (void)d; (void)j;
+}
+
+void tagpu_wikiworld_restore_job_layers(TAGPU_VKRJOB* j, int srcLayer, int dstLayer)
+{
+    (void)j; (void)srcLayer; (void)dstLayer;
+}
+
+double tagpu_wikiworld_restore_budget_ms(void)
+{
+    return 0.0;
 }

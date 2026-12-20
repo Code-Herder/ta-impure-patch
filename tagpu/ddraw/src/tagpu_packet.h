@@ -36,13 +36,14 @@
    bytes, and the view (the addressable rect, the palette and gamma, the
    command acknowledgement); the four world tables — units, pieces, wrecks and
    feature anchors — with the header fields they need (the GUI colours, the
-   mouse and the build cursor, the engine's shade table); the four effect
-   tables — projectiles, explosions, flying debris and the ten particle
-   layers' sub-particles — with the LHT ramp, the ALP/LHT capability bits and
-   the whole 256-byte GUI colour LUT they need; the two fog grids; the UI
+   mouse and the build cursor, the engine's shade table); the three effect
+   tables — projectiles, explosions and flying debris — and the particles'
+   emitter events, with the LHT ramp, the ALP/LHT capability bits and
+   the whole 256-byte GUI colour LUT they need; the fog of war's source bits; the UI
    layer's render half; and a playback's overlays, its recorded cursors and
    clicks with each recorded player's colour; the sites a multi-building
-   placement previews; and the reclaim sweep's ring. Every table has its `off`/`n` here. The acquire is
+   placement previews; the reclaim sweep's ring; and the dots a held formation
+   move would order. Every table has its `off`/`n` here. The acquire is
    tick-aware, so the two packets the consumer holds always span two distinct
    sim ticks. The effect tables' gather is CACHED PER SIM TICK in the
    publisher: the engine's two effect passes read their arrays and write
@@ -50,6 +51,8 @@
 #include <stdint.h>
 #include "tagpu_limits.h"   /* the effect pools' sizes: the tables hold every record */
 #include "tagpu_wikipk.h"   /* the in-game wiki's record and its part of the command record */
+#include "tagpu_fogsrc.h"   /* the fog source's format and TAGPU_FOG_MAXDIM */
+#include "tagpu_pevt.h"     /* the nano spray's emitter event, the packet's record of it */
 
 /* One glyph of the marker font, as a self-contained one-glyph FONT OBJECT the
    engine's own blitter 0x4CCF60 accepts: [rows][0][yoff][code][u16 6][w][bits]
@@ -139,7 +142,11 @@ typedef struct TAGPU_PK_UNIT {
                                 player's chosen colour and is NOT the owner id;
                                 TAGPU_PK_LOGO_NONE when the read did not
                                 validate                                        */
-    uint8_t  pad0;
+    uint8_t  bsel;           /* SMART SELECT'S PREVIEW while a box is dragged:
+                                TAGPU_PK_BSEL_IN / _OUT, the selected bit the
+                                release would leave; TAGPU_PK_BSEL_NONE outside
+                                a preview, when the unit's own bit 4 is shown
+                                (tagpu_smartsel.h)                              */
     uint16_t rsel;           /* THE REPLAY'S SELECTION OVERLAY: bit p set = the
                                 recorded player p's selection holds this unit,
                                 p in 0..9 (tagpu_replay.c, THE OVERLAYS); 0
@@ -150,14 +157,73 @@ typedef struct TAGPU_PK_UNIT {
                                 field's own width; a longer name is truncated    */
 } TAGPU_PK_UNIT;
 
+#define TAGPU_PK_BSEL_NONE    0u     /* PK_UNIT.bsel: no preview, the state's bit 4 */
+#define TAGPU_PK_BSEL_OUT     1u     /* the release would leave the unit unselected  */
+#define TAGPU_PK_BSEL_IN      2u     /* the release would leave it selected          */
 #define TAGPU_PK_LOGO_NONE    0xFFu  /* PK_UNIT.logo / PACKET.local_logo: no colour read */
 #define TAGPU_PK_U_DEPTHPLANE 0x01u  /* the composite has a depth plane (path B) */
 #define TAGPU_PK_U_NATIVE     0x02u  /* tagpu_native_owns_unit() said yes, on the
                                         GAME thread, with the def in hand        */
-#define TAGPU_PK_U_INRECT     0x04u  /* inside the fog reach: pieces carried when
-                                        the model has any and the arena has room */
+#define TAGPU_PK_U_INRECT     0x04u  /* inside the tables' reach: pieces carried
+                                        when the model has any and the arena has
+                                        room                                     */
 #define TAGPU_PK_U_GROUND     0x08u  /* ground_h is a real cell: the unit's anchor
                                         tile was inside the map                   */
+#define TAGPU_PK_U_UNSEEN     0x10u  /* the engine's draw list leaves this unit out:
+                                        not the viewed player's, and
+                                        UnitInPlayerLOS 0x465AC0 refuses it
+                                        (tagpu_packet_pub_unit_seen)              */
+/* WHICH PIECES SHOW AN ANIMATED FACE'S CURRENT FRAME. A face whose texture is a
+   sequence of more than one frame and not a team colour (FF_ANIM set, FF_TEAM
+   clear) draws `0x4B7EE0(&face+0x10)`, the anim state's current frame, when the
+   piece is drawn with mode 0, and frame 0 (`0x4B7F30(face+0x18, 0)`) otherwise
+   (0x459B08..0x459B86, 0x458635..0x458656). The draw the engine took for the
+   unit this frame decides the mode; the publisher reads it after that draw
+   (tagpu_packet_pub.c, `anim_class`). At most one of the two is set; neither =
+   every piece frame 0. */
+#define TAGPU_PK_U_ANIMDC     0x20u  /* the dont-cache pieces (P_FLAGS bit1 clear) */
+#define TAGPU_PK_U_ANIMALL    0x40u  /* every piece                               */
+
+/* 8 B, one per entry of the engine's animated-face list (main+0x148EB, count
+   main+0x148E7): the anim state the binder 0x42A140 registers for each face
+   that takes a sequence of more than one frame and no team colour (0x42A21D..
+   0x42A282: `face+0x10`), which 0x415B30 advances one step a game-loop pass
+   through 0x4B8B90. Sorted by `state`, strictly increasing (the acquire checks
+   it), so the bake finds a face's frame by binary search. `state` is a KEY
+   compared against a template face's address + 0x10 and never dereferenced;
+   `frame` is the state's u16 frame, already bounded on the game thread below the
+   sequence's own count, or TAGPU_PK_ANIM_NONE when the state names no sequence
+   or a frame past it (the engine then paints nothing for the face). */
+typedef struct TAGPU_PK_ANIM {
+    uint32_t state;
+    uint16_t frame;
+    uint16_t pad;
+} TAGPU_PK_ANIM;
+#define TAGPU_PK_ANIM_NONE    0xFFFFu
+#define TAGPU_PK_MAX_ANIM     16384u
+
+/* 8 B, one per UnitDef row, indexed by PK_UNIT.type_row: what the strategic icons
+   need to know of a unit's TYPE (tagpu_icontype.h). Built once a level on the
+   game thread and carried whole in every in-play packet. The consumer bounds
+   `type_row < utype_n`; `utype_n == 0` -- no table this level, or it did not
+   fit this packet (TAGPU_PK_TRUNC_UTYPE) -- means no icons this frame, and
+   every unit is drawn as its model. `cls` is DATA to the consumer, which
+   treats a value at or past TAGPU_ICLS_N as no icon. */
+typedef struct TAGPU_PK_UTYPE {
+    uint8_t  cls;            /* TAGPU_ICLS_* (inc/tagpu_icon_rule.h)            */
+    uint8_t  layer;          /* the draw order: 0 structures, 1 ground, 2 air,
+                                3 commanders (BAR's drawOrder)                  */
+    uint8_t  icon;           /* a mod icon set's entry; TAGPU_ICON_NOSET = none */
+    uint8_t  pad;
+    uint16_t r_px;           /* the model's radius in world px, the hit guard's
+                                R (tagpu_zoom.c): 0 = no model, 0xFFFF = past
+                                the guard's limit                               */
+    uint16_t top_px;         /* how far the model's top edge stands above the
+                                unit's anchor on screen, in world px at the
+                                heading a structure stands at, 0x8000 (so the
+                                greatest y/2 - z of its vertices, in the
+                                engine's own projection, 0x467A50): 0 = no model */
+} TAGPU_PK_UTYPE;
 
 /* 24 B, piece_n per unit, in the model's own order (parents first).
    `node` IS DEREFERENCED, and that is deliberate: it is the per-TYPE
@@ -184,7 +250,8 @@ typedef struct TAGPU_PK_WRECK {
     int32_t  pos[3];         /* record+0x08 / +0x0C / +0x10, 16.16              */
     uint32_t o3_key;         /* record+0x04, KEY                                */
     uint32_t piece_off;
-    uint16_t bturn[3];
+    uint16_t bturn[3];       /* record+0x20 {bank, heading, pitch}; the
+                                Object3do's copy is stale (tagpu_featown.c)    */
     uint16_t rec;            /* the record index (stride 0x30)                  */
     uint16_t def;            /* the FeatureDef row of the anchor that named it  */
     uint16_t nparts, piece_n;
@@ -193,7 +260,7 @@ typedef struct TAGPU_PK_WRECK {
                                 unit pass decides which wrecks are in its rect by
                                 the tile, and only then culls by the projected
                                 anchor                                           */
-    uint16_t pad;
+    uint16_t ground_h;       /* the ground's height under it, as a unit's        */
 } TAGPU_PK_WRECK;
 
 /* 16 B, one per feature-grid cell in the anchor rect that anchors a feature,
@@ -348,7 +415,7 @@ typedef struct TAGPU_PK_PLACE {
    [1, TAGPU_PK_SWEEP_BOXMAX] world px; an item table only beside a header. */
 typedef struct TAGPU_PK_SWEEP {
     uint8_t  flags;           /* TAGPU_PK_SW_*                                  */
-    uint8_t  kind;            /* 0 METAL, 1 ENERGY, 2 ALL                       */
+    uint8_t  kind;            /* 0 METAL, 1 ENERGY, 2 ALL (M + E), 3 STRUCTURES */
     int8_t   hot;             /* the popup row under the pointer, -1 none       */
     uint8_t  style;           /* the art style: 0 retail, 1 escalation, 2 twilight */
     int16_t  pop[4];          /* the popup's rect x0,y0,x1,y1, game-frame screen
@@ -357,7 +424,8 @@ typedef struct TAGPU_PK_SWEEP {
     int32_t  c[3];            /* the ring's centre: world x, altitude, z (px)   */
     int32_t  r;               /* the ring's radius, world px                    */
     uint16_t nwreck, ntree;   /* the readout: targets returning metal, and
-                                 energy only                                    */
+                                 energy only; under STRUCTURES nwreck counts
+                                 the structures, whatever they return           */
     float    metal, energy;   /* the readout's sums                             */
     uint8_t  col[4];          /* palette indices: the kind's colour, the GUI
                                  green, the text, black                         */
@@ -365,9 +433,10 @@ typedef struct TAGPU_PK_SWEEP {
 
 #define TAGPU_PK_SW_RING   1u   /* a drag is past its threshold: the ring stands */
 #define TAGPU_PK_SW_POPUP  2u   /* the kind popup is shown                       */
-#define TAGPU_PK_SW_HOVER  4u   /* a feature of the kind is under the cursor     */
+#define TAGPU_PK_SW_HOVER  4u   /* a target of the kind is under the cursor      */
 #define TAGPU_PK_SW_ARMED  8u   /* RECLAIM is armed                              */
 #define TAGPU_PK_SWEEP_RECT 8192  /* a popup rect's sanity bound, screen px      */
+#define TAGPU_PK_SWEEP_KINDS 4    /* the popup's rows, one a kind                  */
 
 /* 20 B, at most TAGPU_PK_MAX_SWEEP. A point (RINGPT) is world x, altitude,
    z. A box (BOX, HOVER) is the rect a bracket frames, on the projected plane
@@ -383,7 +452,7 @@ typedef struct TAGPU_PK_SWEEPITEM {
 
 #define TAGPU_PK_SWI_RINGPT 0u  /* one point of the ring, in order              */
 #define TAGPU_PK_SWI_BOX    1u  /* a target inside the ring                     */
-#define TAGPU_PK_SWI_HOVER  2u  /* the feature of the kind under the cursor     */
+#define TAGPU_PK_SWI_HOVER  2u  /* the target of the kind under the cursor      */
 /* a box's size bound, world px: a GAF frame's edge is at most 640
    (TAGPU_GAF_DECMAX), and a sub-frame list's union past this is framed by
    its footprint instead */
@@ -398,17 +467,220 @@ typedef struct TAGPU_PK_SWEEPITEM {
 #define TAGPU_PK_SWEEP_TARGETS 1024u  /* the targets bracketed, at most          */
 #define TAGPU_PK_MAX_SWEEP  (TAGPU_PK_SWEEP_RINGPTS + TAGPU_PK_SWEEP_TARGETS + 1u)
 
-/* ---- THE EFFECTS AND THE PARTICLE LAYERS --------------------------------
-   The engine's four per-frame effect arrays, copied by the thread that owns
-   them. All four are SIM STATE — the tick moves a projectile, advances an
-   explosion's anim frame and walks every particle's update leaf, and the two
+/* 12 B, one per slot of a held formation move, at most TAGPU_PK_MAX_FORM: the
+   dots the gesture would order this frame (tagpu_formation.c, on the game
+   thread, copied BY VALUE). The layout is tagpu_formation.h's TagpuFormDot,
+   which the publisher asserts field by field. World px; the acquire bounds
+   every coordinate to +-TAGPU_PK_PLACE_COORD, so a consumer projects them as
+   given. */
+typedef struct TAGPU_PK_FORMDOT {
+    int32_t  x, alt, z;
+} TAGPU_PK_FORMDOT;
+
+#define TAGPU_PK_MAX_FORM   1500u
+
+/* ---- IMPAI'S DEBUG OVERLAY (tagpu_impai.c, THE OVERLAY; game thread, BY VALUE) ----
+   What one ImpAI seat knows, drawn by the marker pass while the test lever tagpu_impaiov.on names the
+   seat: one header, and the items -- the chosen map layer's nonzero cells, then the seat's rows in slot
+   order (its own units, its contacts, its ghosts), then its metal patches. Built on the game thread from
+   ImpAI's declared state and content alone, with the ground's height at each item, so a puppet shows
+   what the live game showed. The acquire bounds the header's seat below 10 and its layer to its enum,
+   every item's kind to its enum, its seat below 10, its point within +-TAGPU_PK_PLACE_COORD, a CELL's
+   shade to 1..15 and its side to 1..TAGPU_PK_IMPAI_SIDE; items only beside a header. */
+typedef struct TAGPU_PK_IMPAIHDR {
+    uint8_t  seat;            /* the seat shown                                 */
+    uint8_t  layer;           /* TAGPU_PK_IL_*: what the cells are              */
+    uint16_t pad;
+    uint32_t radar_age;       /* GameTime less the seat's last published radar
+                                 pass; 0xFFFFFFFF before its first              */
+    uint32_t known_gen;       /* the seat's knowledge generation               */
+} TAGPU_PK_IMPAIHDR;
+
+/* 16 B, at most TAGPU_PK_MAX_IMPAI */
+typedef struct TAGPU_PK_IMPAI {
+    uint8_t  kind;            /* TAGPU_PK_IM_*                                  */
+    uint8_t  seat;
+    uint8_t  level;           /* a CELL's shade 1..15, | TAGPU_PK_IM_NEG for a
+                                 value below 0; a CONTACT's classes (impai.h's
+                                 IMPAI_* bits)                                  */
+    uint8_t  size;            /* a CELL's side in 32-px blocks; a CLUSTER's
+                                 radius in 16-px map cells                      */
+    int32_t  x, h, z;         /* world px: a CELL's corner, a point's centre;
+                                 h the ground's height there                    */
+} TAGPU_PK_IMPAI;
+
+enum { TAGPU_PK_IM_CELL, TAGPU_PK_IM_CONTACT, TAGPU_PK_IM_GHOST, TAGPU_PK_IM_CLUSTER, TAGPU_PK_IM_OWN,
+       TAGPU_PK_IM_LAST = TAGPU_PK_IM_OWN };
+enum { TAGPU_PK_IL_GROUND, TAGPU_PK_IL_AIR, TAGPU_PK_IL_WATER, TAGPU_PK_IL_INFLUENCE, TAGPU_PK_IL_PRESENCE,
+       TAGPU_PK_IL_REACH, TAGPU_PK_IL_LAST = TAGPU_PK_IL_REACH };
+#define TAGPU_PK_IM_NEG      0x80u
+#define TAGPU_PK_IMPAI_SIDE  64u      /* a CELL's side bound, 32-px blocks      */
+#define TAGPU_PK_MAX_IMPAI   16384u
+
+/* ---- THE WEAPON RANGE RINGS (tagpu_rangeown.c, game thread, BY VALUE) ----
+   What tagpu_range.c draws (tagpu_range.h): one header and one record per
+   ring. The game thread decides WHICH rings show and of what class -- the
+   selection, the unit under the cursor, the builders while a build command
+   is active, the defenses by side and class, the defense being placed, and
+   the player's per-type toggles -- and resolves every weapon field to a
+   number here, so the render thread reads no engine memory. The render
+   thread decides how each one LOOKS (BAR's colours, widths and fades) and
+   the reach compute pass (tagpu_range_comp.h) its shape over the terrain.
+
+   The acquire bounds every coordinate to +-TAGPU_PK_PLACE_COORD, the range
+   to [1, TAGPU_PK_RING_RMAX], `v` to (0, TAGPU_PK_RING_VMAX], `minbarrel`
+   to [-pi, pi], gravity to (0, 1] world px a tick squared and every enum to
+   its last value, and refuses records without their header. */
+typedef struct TAGPU_PK_RANGE {
+    uint8_t  flags;          /* TAGPU_PK_RG_*                                  */
+    uint8_t  viewer;         /* the viewed player: a change restarts the
+                                sensors' grow and shrink (tagpu_range.c),
+                                compared, never an index                       */
+    uint16_t nsel;           /* the selected units whose rings show (BAR's
+                                inner-ring dimming counts them)                */
+    uint16_t nbuild;         /* the builders whose build rings show            */
+    uint16_t pad2;
+    int32_t  mouse[3];       /* world x, altitude, z under the cursor, when
+                                TAGPU_PK_RG_MOUSE                              */
+    float    grav;           /* the engine's gravity, world px a tick squared  */
+} TAGPU_PK_RANGE;
+
+#define TAGPU_PK_RG_MOUSE   0x01u   /* `mouse` holds a point on the map        */
+#define TAGPU_PK_RG_SVIEW   0x02u   /* the sensor view is on (`sensorview`): the
+                                       sensor records not NEW are drawn as the
+                                       coverage, and not only as the preview's */
+
+/* 32 B, at most TAGPU_PK_MAX_RING. */
+typedef struct TAGPU_PK_RING {
+    uint16_t uidx;           /* the ring's unit in this packet's PK_UNIT table,
+                                for the interpolated position; 0xFFFF = none
+                                (a placement), and then `pos` is the centre    */
+    uint16_t slot;           /* that unit's slot, which the render thread
+                                matches against PK_UNIT.slot                   */
+    int32_t  pos[3];         /* world x, altitude, z: the shooter's place      */
+    float    v;              /* weapon+0x68, world px a tick                   */
+    float    minbarrel;      /* weapon+0xC8, radians                           */
+    uint16_t range;          /* world px: weapon+0xDC, +0xE0 for a nuke
+                                ring, UnitDef+0x212 for a build ring, the
+                                coverage radius for a sensor ring              */
+    uint8_t  cls;            /* TAGPU_PK_RC_*                                  */
+    uint8_t  layer;          /* TAGPU_PK_RL_*                                  */
+    uint8_t  style;          /* TAGPU_PK_RS_*                                  */
+    uint8_t  flags;          /* TAGPU_PK_RF_*                                  */
+    uint16_t pad;
+} TAGPU_PK_RING;
+
+/* the classes, BAR's: an attack ring's for the two attack layers, a defense
+   ring's for the two defense layers, a sensor's for the sensor layer (the
+   coverage the radar pass 0x467440 tests: def +0x204 radar, +0x206 sonar,
+   +0x20A radar jam, +0x20C sonar jam) */
+enum {
+    TAGPU_PK_RC_GROUND = 0, TAGPU_PK_RC_NANO, TAGPU_PK_RC_AA, TAGPU_PK_RC_CANNON,
+    TAGPU_PK_RC_LRPC, TAGPU_PK_RC_AIR, TAGPU_PK_RC_NUKE,
+    TAGPU_PK_RC_RADAR, TAGPU_PK_RC_SONAR, TAGPU_PK_RC_RADARJAM, TAGPU_PK_RC_SONARJAM,
+    TAGPU_PK_RC_LAST = TAGPU_PK_RC_SONARJAM
+};
+/* the layers, in their draw order: the sensors under the defense
+   widget's, the defense widget's under the attack widget's, allies before
+   enemies */
+enum {
+    TAGPU_PK_RL_SENSOR = 0, TAGPU_PK_RL_DEF_ALLY, TAGPU_PK_RL_DEF_ENEMY, TAGPU_PK_RL_ATK_ALLY,
+    TAGPU_PK_RL_ATK_ENEMY, TAGPU_PK_RL_LAST = TAGPU_PK_RL_ATK_ENEMY
+};
+/* the sub-styles that replace a class's colour */
+enum {
+    TAGPU_PK_RS_NONE = 0, TAGPU_PK_RS_EMP, TAGPU_PK_RS_DGUN, TAGPU_PK_RS_WATER,
+    TAGPU_PK_RS_LAST = TAGPU_PK_RS_WATER
+};
+#define TAGPU_PK_RF_BALLISTIC 0x01u  /* the solver bounds the reach         */
+#define TAGPU_PK_RF_NEW       0x02u  /* a sensor ring of the building being
+                                        placed; every other sensor ring is
+                                        the existing coverage of the viewed
+                                        player and its allies              */
+#define TAGPU_PK_RF_OFF       0x04u  /* a radar or sonar sensor ring whose unit
+                                        is alive and switched off: drawn
+                                        shrinking to nothing, as BAR's
+                                        widgets show a radar going off      */
+
+#define TAGPU_PK_MAX_RING    4096u
+#define TAGPU_PK_RING_RMAX   32767   /* world px                             */
+#define TAGPU_PK_RING_VMAX   4096.0f /* world px a tick                      */
+
+/* ---- THE DRAWING BOARD (tagpu_board.c, game thread, BY VALUE) ----------
+   The players' lines and markers, and this player's pen: at most one header
+   while a level is in play, the segments and the markers. Text is the engine
+   font's glyphs alone, 0x20..0x7E, NUL-terminated at `len`. The acquire
+   bounds every coordinate to +-TAGPU_PK_PLACE_COORD, every `len` to
+   TAGPU_PK_BD_TEXT with the text's bytes in the glyph range up to it and a
+   NUL at it, and the flags to their bits, so the marker pass reads them as
+   given; a colour is a palette index, which every byte is. */
+#define TAGPU_PK_BD_TEXT     60u      /* a marker's text, bytes                */
+
+typedef struct TAGPU_PK_BOARD {
+    uint8_t  flags;           /* TAGPU_PK_BD_*                                  */
+    uint8_t  colour;          /* this player's palette index                    */
+    uint8_t  len;             /* the text box's length, 0..TAGPU_PK_BD_TEXT     */
+    uint8_t  black;           /* the GUI's black, every outline's               */
+    int32_t  pen[3];          /* the pointer's world point: x, altitude, z      */
+    int32_t  box[3];          /* the text box's anchor, the same space          */
+    int32_t  erase;           /* the eraser's radius, world px                  */
+    char     text[TAGPU_PK_BD_TEXT + 4]; /* the text box's                      */
+} TAGPU_PK_BOARD;
+
+#define TAGPU_PK_BD_HELD   1u   /* the draw key is held                        */
+#define TAGPU_PK_BD_PEN    2u   /* `pen` is on the world view                   */
+#define TAGPU_PK_BD_BOX    4u   /* the text box is open at `box`                */
+#define TAGPU_PK_BD_ERASE  8u   /* the eraser is held: its circle shows at `pen` */
+
+/* 28 B, one line segment, at most TAGPU_PK_MAX_BDSEG */
+typedef struct TAGPU_PK_BDSEG {
+    int32_t  a[3], b[3];      /* its ends: x, altitude, z, world px             */
+    uint8_t  colour;          /* its owner's palette index                      */
+    uint8_t  pad[3];
+} TAGPU_PK_BDSEG;
+
+/* 80 B, one marker, at most TAGPU_PK_MAX_BDMARK */
+typedef struct TAGPU_PK_BDMARK {
+    int32_t  x, h, z;         /* where it stands, world px; an EDGE arrow's
+                                 anchor, h 0                                    */
+    uint8_t  colour;          /* its owner's palette index                      */
+    uint8_t  flags;           /* TAGPU_PK_BDM_*                                 */
+    uint8_t  len;             /* its text's length, 0..TAGPU_PK_BD_TEXT         */
+    uint8_t  ping;            /* a marker's minimap ping, 0 none, else what is
+                                 left of it in 1..TAGPU_PK_BD_PING              */
+    char     text[TAGPU_PK_BD_TEXT + 1];
+    uint8_t  dir;             /* EDGE: where the arrow points, 256ths of a turn
+                                 from +x toward +z                              */
+    uint8_t  pad[2];
+} TAGPU_PK_BDMARK;
+
+#define TAGPU_PK_BDM_EDIT   1u  /* the text box edits it: the box is its label  */
+#define TAGPU_PK_BDM_CURSOR 2u  /* not a marker: an ally's pointer, its text the
+                                   ally's name (tagpu_rec_mp_cursors); never with
+                                   EDIT                                          */
+#define TAGPU_PK_BDM_EDGE   4u  /* not a marker: the arrow at the view's edge
+                                   toward a new marker off the view, at its
+                                   anchor, pointing `dir`; alone                 */
+#define TAGPU_PK_BD_PING    250u
+
+#define TAGPU_PK_MAX_BDSEG  4096u
+#define TAGPU_PK_BD_CURSORS 10u /* a pointer a seat, after every marker          */
+#define TAGPU_PK_BD_RECENT  16u /* new markers kept for edge arrows and pings: at
+                                   most this many records carry either           */
+#define TAGPU_PK_MAX_BDMARK (256u + TAGPU_PK_BD_CURSORS + TAGPU_PK_BD_RECENT)
+
+/* ---- THE EFFECTS AND THE PARTICLE EVENTS --------------------------------
+   The engine's three per-frame effect arrays, copied by the thread that owns
+   them, and the particles' emitter events (tagpu_patches.c). All are SIM
+   STATE — the tick moves a projectile and advances an explosion's anim
+   frame, and the two
    engine draw passes (0x49BE60 projectiles, 0x420B00 explosions) read and
    write nothing — so the gather is taken ONCE PER TICK and every packet of
    that tick carries the same table, exactly as the anchor scan is.
 
    EVERY ENGINE POINTER IS RESOLVED HERE, ON THE GAME THREAD. A sprite's GAF
    frame is looked up through its sequence and its frame number at copy time
-   (the sequence is the one the particle names, live while the thread that
+   (the sequence is the one the effect names, live while the thread that
    wrote it is the thread reading it); a weapon's colour number goes through
    the GUI colour LUT here. An effect's 3DO MODEL crosses as data, not as an
    address: the publisher poses it with the engine's own rotation and copies
@@ -565,92 +837,58 @@ typedef struct TAGPU_PK_FXMODEL {
 #define TAGPU_PK_TABLE_MAX  0x100000u
 /* THE ADDRESS SPACE OF ONE FRAME SLOT (tagpu_packet.c says what it is sized
    for); no fill can land more bytes than this, so it bounds the effects
-   models' five tables together as well */
-#define TAGPU_PK_RESERVE    (20u << 20)
+   models' five tables together as well. Its front holds the fog source at its
+   worst case, a 2048 x 2048-cell map's 1 MiB; Seven Islands uses 100 KB of it. */
+#define TAGPU_PK_RESERVE    (21u << 20)
 /* every model the records can name: a projectile's body and its flame, a
    debris piece, an explosion's body */
 #define TAGPU_PK_MAX_FXMODEL (2u * (unsigned)TAGPU_LIM_PROJ + (unsigned)TAGPU_LIM_PSYS + \
                               (unsigned)TAGPU_LIM_EXPL)
 
-/* 16 B, one per drawable SUB-PARTICLE, in layer order (the layer IS the draw
-   depth: the engine calls 0x471F90(ctx, n) for n = 0..9 at ten fixed points
-   of its frame). The projection is done here because it is all the consumer
-   needs: `x` is hi(world x) and `zp` is hi(world y) - hi(altitude)/2, the
-   space both the screen transform and the fog grid are in. */
-typedef struct TAGPU_PK_PART {
-    int32_t  x, zp;
-    uint32_t frame;          /* the resolved GAF frame; 0 = a 2x2 dot in
-                                `col`, which is what the wake and nanolathe
-                                classes draw (DrawBar 0x4BF6F0)               */
-    uint8_t  layer;          /* 0..9                                          */
-    uint8_t  kind;           /* TAGPU_PK_PK_* below: which lever mutes it and
-                                whether the engine's LOS gate applies         */
-    uint8_t  col;            /* the dot's palette index (frame == 0)          */
-    uint8_t  pad;
-} TAGPU_PK_PART;
-
-/* the particle classes, by vtable, as tagpu_sfx.c's own enum had them */
-#define TAGPU_PK_PK_SMOKE1  0u   /* grey smoke, NOT LOS-gated by the engine   */
-#define TAGPU_PK_PK_SMOKE2  1u   /* dark smoke                                */
-#define TAGPU_PK_PK_FIRE    2u
-#define TAGPU_PK_PK_FLARE   3u
-#define TAGPU_PK_PK_WAKE    4u   /* wake / bubbles: a dot                     */
-#define TAGPU_PK_PK_NANO    5u   /* nanolathe spray: a dot                    */
-#define TAGPU_PK_NPARTKIND  6u
-
 #define TAGPU_PK_FXWANT_FX   0x1u    /* projectiles, explosions, debris        */
-#define TAGPU_PK_FXWANT_SFX  0x2u    /* the ten particle layers                */
+#define TAGPU_PK_FXWANT_SFX  0x2u    /* the particle events                    */
 
+/* the engine's particle layers, the draw depth an event names */
 #define TAGPU_PK_NLAYER     10u
 
 /* the engine's own array sizes, so a table holds every record the engine can */
 #define TAGPU_PK_MAX_PROJ    ((unsigned)TAGPU_LIM_PROJ)
 #define TAGPU_PK_MAX_EXPL    ((unsigned)TAGPU_LIM_EXPL)
 #define TAGPU_PK_MAX_DEBRIS  ((unsigned)TAGPU_LIM_PSYS)
-/* The particle table's ceiling. The engine allows 10 layers of TAGPU_LIM_SFX + 1
-   objects and every object carries a sub-particle vector it grows as it burns,
-   so no engine count bounds this one: it is OUR cap, with a truncation bit and
-   a counter, and the heartbeat's `part=last/max` says how close a fight came.
-   Sized from the raised limits' tier-1 battle (4 x 1500 units): 14 510
-   sub-particles in one frame at the opening volley, and this holds one and a
-   half times that. 24 576 entries is 384 KB per slot. */
-#define TAGPU_PK_MAX_PART    24576u
+/* The events a packet carries, in view: two layers' caps of them. The publisher's list holds
+   six (tagpu_patches.c, PEVT_CAP), but a packet takes only the events whose particles can reach
+   the view, and keeps the newest with TAGPU_PK_TRUNC_PEVT past this. */
+#define TAGPU_PK_MAX_PEVT    (2u * ((unsigned)TAGPU_LIM_SFX + 1u))
 
 /* The engine's LHT "lighten" table, TAProgram+0xC8: 32 rows of 256 bytes, the
    explosion flash's colour ramp. Copied whole, like the shade table. */
 #define TAGPU_PK_LHT_ROWS    32u
 #define TAGPU_PK_LHT_BYTES   (TAGPU_PK_LHT_ROWS * 256u)
 
-/* ---- THE FOG GRIDS ------------------------------------------------------
-   Two lattices of 32-px cells, each cell two bytes of 4-bit corner masks — low
-   byte the unexplored corners, high byte the out-of-LOS ones, laid out exactly
-   as an RG8 texture so the bytes upload with no conversion.
+/* The engine's ALP blend table, TAProgram+0xC0: 256 rows of 256, `0x4B8500`'s
+   dst = T[src << 8 | dst] for the translucent sprites. Copied whole. */
+#define TAGPU_PK_ALP_BYTES   65536u
 
-   THE ENGINE'S OWN, `*(main+0x1421F)`, spans the 1x viewport and about two
-   cells more. It is built once per map by LoadMap and only REWRITTEN by the
-   builder 0x4843C0, which the terrain owner calls from the engine's own fog
-   site — so a render-thread read of the buffer, or of the descriptor beside
-   it, races the game thread rewriting them (`tagpu_fog_at`'s guard answers a
-   hard fault off a base of -9 whose root cause was never found). Both cross
-   as ONE record whose
-   bounds the acquire checks: `fog_len` must be exactly `fog_cols * fog_rows *
-   2` and must lie inside the packet, so the largest index a consumer can form
-   is inside the bytes it was given, by construction rather than by a probe.
+/* ---- THE FOG SOURCE -----------------------------------------------------
+   The fog of war as the bits the engine's builder 0x4843C0 tests per map cell,
+   for the WHOLE map: two bits a 32-px LOS cell, sixteen cells a word, `stride =
+   (w + 15) / 16` words a row (inc/tagpu_fogsrc.h, THE FORMAT). Packed on the game
+   thread inside the draw by tagpu_fogwide.c and copied in after it, so there is
+   one buffer, no lock and nothing to retire; every reader expands it as the
+   builder would (tagpu_fogsrc.h, THE EXPANSION).
 
-   THE WIDE ONE is tagpu_fogwide's replication of the same builder over a
-   window the whole zoom range fits in — the same lattice, the same rule, more
-   cells — used by a frame drawn at zoom < 1, where the engine's stops partway
-   across the screen. The grid is built on the game thread inside the draw and
-   copied into the packet after it, so there is one buffer, no lock, and
-   nothing to retire.
-
-   THE ORIGIN IS THE PUBLISHER'S. `fog_org` is the world point of cell (0,0) —
-   `32*col0 + 16` — derived from the eye the grid was actually built at (the
-   engine grid's build record, tagpu_packet_pub.c `fog_rec_after`). The
-   render thread's PREDICTED eye — the packet's eye plus a cursor-anchor step
-   the game thread has not applied yet — would put the lattice off its own
-   bytes whenever something is unacknowledged. (The pass also takes the wide
-   grid whenever anything is unacknowledged.) */
+   THE BOUND IS THE ACQUIRE'S. `1 <= w, h <= TAGPU_FOG_MAXDIM`, `stride == (w +
+   15) / 16`, the offset 4-aligned and `off + stride * h * 4` inside the record
+   (tagpu_packet.c): every word `tagpu_fog_cell` can read, `stride * h` of them,
+   is inside the bytes the consumer was handed. `fogsrc_serial` moves whenever the
+   bits do, so a consumer that keeps a copy re-copies only then. */
+/* THE TABLES' REACH. The world rect the publisher built the anchor table and
+   the models' cull over, `[reach_lo, reach_hi]` per axis (x, then projected y):
+   the window tagpu_zoom_pub_window publishes about the packet's eye -- the
+   gather slab at `reach_level` grown by the lead. The render thread draws at
+   no level below `reach_level` (tagpu_zoom.c, "the reach ladder"), and its
+   reach bound holds the eye it draws from until its gather slab lies inside
+   the rect, so no frame gathers past what the packet carries. */
 /* ---- THE UI LAYER'S RENDER HALF -----------------------------------------
    The four engine reads tagpu_gui_surf.c's render half needs, every
    present: the cursor's sprite record through the graphics globals, the
@@ -687,10 +925,6 @@ typedef struct TAGPU_PK_PART {
                                       is a GAF frame, so TAGPU_GAF_DECMAX (640)
                                       is its own decoder's ceiling as well      */
 
-#define TAGPU_PK_FOG_DIMCAP 4096   /* a sanity ceiling on a dimension; the real
-                                      bound is `len == cols*rows*2` inside the
-                                      record, checked once at acquire          */
-
 /* truncation bits, one per table (TAGPU_PK_TRUNC_FONT/STRESS are above) */
 #define TAGPU_PK_TRUNC_UNITS   0x4u
 #define TAGPU_PK_TRUNC_PIECES  0x8u
@@ -700,10 +934,10 @@ typedef struct TAGPU_PK_PART {
 #define TAGPU_PK_TRUNC_PROJ    0x80u
 #define TAGPU_PK_TRUNC_EXPL    0x100u
 #define TAGPU_PK_TRUNC_DEBRIS  0x200u
-#define TAGPU_PK_TRUNC_PART    0x400u
+#define TAGPU_PK_TRUNC_ALP     0x400u
 #define TAGPU_PK_TRUNC_LHT     0x800u
-#define TAGPU_PK_TRUNC_FOG     0x1000u
-#define TAGPU_PK_TRUNC_FOGW    0x2000u
+#define TAGPU_PK_TRUNC_FOGSRC  0x1000u
+#define TAGPU_PK_TRUNC_PEVT    0x2000u    /* the particle events, or the wind rows they reach: the oldest left out */
 #define TAGPU_PK_TRUNC_PLACE   0x4000u    /* the placement's sites did not fit:
                                              they still replace the square   */
 #define TAGPU_PK_TRUNC_MM      0x8000u
@@ -717,10 +951,27 @@ typedef struct TAGPU_PK_PART {
 #define TAGPU_PK_TRUNC_OVERLAY 0x200000u  /* the replay's overlay items did not
                                              fit this packet                */
 
+#define TAGPU_PK_TRUNC_ANIM    (1u << 22) /* the animated-face table did not
+                                             fit, or the engine's list was past
+                                             its cap: every animated face shows
+                                             frame 0 this frame              */
 #define TAGPU_PK_TRUNC_HUD     0x800000u  /* the replay HUD's record          */
 #define TAGPU_PK_TRUNC_WIKI    0x1000000u /* the in-game wiki's record        */
 #define TAGPU_PK_TRUNC_SWEEP   0x2000000u /* the sweep's items did not fit this
                                              packet, or were more than its cap */
+#define TAGPU_PK_TRUNC_UTYPE   0x4000000u /* the unit-type table did not fit:
+                                             no icons this frame              */
+#define TAGPU_PK_TRUNC_FORM    0x8000000u /* the formation's dots did not fit
+                                             this packet, or were more than its
+                                             cap                             */
+#define TAGPU_PK_TRUNC_RING    0x10000000u /* the range rings did not fit this
+                                              packet, or were more than its
+                                              cap                            */
+#define TAGPU_PK_TRUNC_IMPAI   0x20000000u /* ImpAI's overlay items did not
+                                              fit this packet, or were more
+                                              than its cap                   */
+#define TAGPU_PK_TRUNC_BOARD   0x40000000u /* the drawing board's tables did not
+                                              fit this packet                */
 
 /* ---- THE REPLAY HUD (tagpu_hudstate.c) ----------------------------------
    What the replay HUD draws, in a level that plays a recording: the clock,
@@ -777,9 +1028,12 @@ typedef struct TAGPU_PK_HUDFORK {
                                    the chain that plays; its Delete armed        */
     uint8_t  pad[2];
 } TAGPU_PK_HUDFORK;
-/* What the HUD shows: the replay's controls, or a live recorded skirmish's
-   rewind (tagpu_hudstate_mode) */
-enum { TAGPU_PK_HUD_REPLAY = 1, TAGPU_PK_HUD_LIVE = 2 };
+/* What the HUD shows: the replay's controls, a live recorded skirmish's
+   rewind, or a network game's allies (tagpu_hudstate_mode). ALLIES carries
+   `now`, `scale`, `held`, `toast`, the give panel and the allies as `seat`,
+   each `seat` its player record's index and `lost` the ally out of the game
+   (tagpu_share_allies), and the allies' rates; nothing else */
+enum { TAGPU_PK_HUD_REPLAY = 1, TAGPU_PK_HUD_LIVE = 2, TAGPU_PK_HUD_ALLIES = 3 };
 typedef struct TAGPU_PK_HUD {
     uint32_t now;               /* GameTime, which runs on past the recording    */
     uint32_t first, last;       /* the chain that plays: its root's first
@@ -824,8 +1078,9 @@ typedef struct TAGPU_PK_HUD {
     uint8_t  fork_max;          /* REC_FORK_LIMIT                                */
     TAGPU_PK_HUDFORK fork[TAGPU_PK_HUD_FORKS];
     /* THE LIVE REWIND (tagpu_hudstate.c, tagpu_hudinput.c) */
-    uint8_t  mode;              /* TAGPU_PK_HUD_*: a replay plays, or a live
-                                   recorded skirmish                             */
+    uint8_t  mode;              /* TAGPU_PK_HUD_*: a replay plays, a live
+                                   recorded skirmish, or a network game with
+                                   allies                                        */
     uint8_t  rw_state;          /* TAGPU_REPLAY_RWS_*                            */
     uint8_t  rw_arm;            /* Play from here: 0, 1 snapping back to rw_R,
                                    2 armed                                       */
@@ -835,7 +1090,27 @@ typedef struct TAGPU_PK_HUD {
     uint32_t rw_R;              /* where Play from here starts                   */
     uint32_t rw_evict;          /* the fork Play from here would delete;
                                    UINT32_MAX none                               */
+    /* THE ALLIES' GIVE PANEL (tagpu_hudinput.c), ALLIES mode */
+    int8_t   give;              /* the record index of the ally it is open on;
+                                   -1 closed                                     */
+    uint8_t  rewind;            /* ALLIES: the live rewind's button is offered     */
+    uint8_t  pad5[2];
+    float    give_amt[2];       /* metal, energy asked                           */
+    float    give_max[2];       /* what the player can give: the sliders' ends   */
+    /* THE ALLIES' RATES, ALLIES mode: bit i set when seat[i]'s stored values,
+       storages and rates are the contribution channel's; their share levels,
+       metal and energy, -1 when none is drawn: not sharing, no channel, or a
+       level outside 0..storage (tagpu_share_allies) */
+    uint16_t ally_rates;
+    /* THE ALLIES' BOARD CONTROLS, ALLIES mode (tagpu_board_ally): bit i set when
+       seat[i] is muted on this player's board, when its last marker is still on
+       the board; its activity, TAGPU_PK_BDACT_* (any other value is none) */
+    uint16_t ally_mute;
+    float    ally_share[TAGPU_PK_HUD_SEATS][2];
+    uint16_t ally_last;
+    uint8_t  ally_act[TAGPU_PK_HUD_SEATS];
 } TAGPU_PK_HUD;
+enum { TAGPU_PK_BDACT_NONE, TAGPU_PK_BDACT_DRAW, TAGPU_PK_BDACT_ERASE };
 
 /* The stats window's samples, while it is open: the chosen measure's, one row
    per seat in TAGPU_PK_HUD `seat` order, sample k at GameTime base + k * period
@@ -888,6 +1163,39 @@ typedef struct TAGPU_PK_HUDSTAT {
    first 65 536 in row order, and TAGPU_PK_TRUNC_MAPFEAT says so. */
 #define TAGPU_PK_MAX_MAPFEAT  TAGPU_PK_MAX_ANCHORS
 
+#define TAGPU_PK_PLAYERS 10     /* the engine's player records */
+
+/* 16 B, at most TAGPU_PK_MAX_JOBS: a reclaim or a resurrection the controlled player's constructors
+   have in hand, and the game ticks until it is done by the engine's own count (tagpu_sweep.c,
+   tagpu_sweep_jobs). A feature's readout stands over the rect its bracket frames (`box_item`): x the
+   rect's middle and z its top edge, world px on the projected plane the marker pass draws on. A
+   unit's stands over the unit, named by its slot. */
+typedef struct TAGPU_PK_JOB {
+    int32_t  x, z;
+    uint32_t ticks;
+    uint16_t slot;              /* the unit reclaimed; 0 for a feature          */
+    uint16_t pad;
+} TAGPU_PK_JOB;
+#define TAGPU_PK_MAX_JOBS 32
+
+/* 8 B, at most TAGPU_PK_MAX_TOLD, in slot order: a remote player's unit under construction, and the
+   fraction of its build remaining as its owner's peer last published it (the recorder's
+   contribution channel, tagpu_rec_mp_built), where the unit record's `nano` is the engine's copy,
+   whole only once a round of the owner's block. A value: the reader does arithmetic on it. */
+typedef struct TAGPU_PK_TOLD {
+    uint16_t slot;
+    uint16_t pad;
+    float    nano;
+} TAGPU_PK_TOLD;
+#define TAGPU_PK_MAX_TOLD 256
+
+/* A player's economy at its last economy pass (player record +0x98/+0x8C stored, +0x9C/+0x90
+   income, +0xA0/+0x94 spending: every request of the second, refused ones included;
+   engine/weapons.md, *The ledger*), [0] metal, [1] energy, per second. */
+typedef struct TAGPU_PK_ECON {
+    float stored[2], in[2], out[2];
+} TAGPU_PK_ECON;
+
 /* THE PRIMITIVE'S PREFIX AND SUFFIX. Every record the exchange carries — the
    frame packet below and the command record after it — starts with these
    three dwords and ends with `crc, tail_seq`; tagpu_packet.c stores the head
@@ -930,10 +1238,28 @@ typedef struct TAGPU_PACKET {
     uint32_t udef_count;        /* UNITINFOCount: the bound on every model id   */
     uint32_t unit_slots;        /* the unit array's slot count, 10 x MaxUnits+1 */
     uint16_t los_type;          /* bit1 true LOS, bit3 the screen fog grid is current */
-    uint16_t gfx_opt;           /* bit2 Shadow, bit3 TShadow                    */
+    uint16_t gfx_opt;           /* bit2 Shadow, bit3 TShadow, bit4 FShadow,
+                                   bit5 Shading (the unit pass's `lit`)        */
     uint16_t ui_gates;          /* bit2 SelBoxes                                */
     uint16_t load_flags;        /* the loader's flag word (bit0 started, bit1
                                    done, bit2/3 the handshake): for the level log */
+    uint16_t allies;            /* bit p: the local player's own alliance row
+                                   (+0x108) marks player p, p in 0..9           */
+    uint16_t sim_here;          /* bit p: player p's units are exact here every
+                                   tick: a local human's or AI's, and in a replay
+                                   a seat that was one where it was recorded    */
+    uint16_t n_jobs;            /* jobs[0 .. n_jobs)                            */
+    TAGPU_PK_JOB jobs[TAGPU_PK_MAX_JOBS];
+    /* A REMOTE PLAYER WHOSE PEER PUBLISHES ITS UNITS HERE EVERY TICK has its builds in `told`, and
+       its own tick of the newest it published in told_time: the clock those fractions are of. */
+    uint16_t told_owners;       /* bit p: player p's builds are in `told`       */
+    uint16_t n_told;            /* told[0 .. n_told)                            */
+    uint32_t told_time[TAGPU_PK_PLAYERS];
+    TAGPU_PK_TOLD told[TAGPU_PK_MAX_TOLD];
+    /* EACH PLAYER'S ECONOMY AS ITS OWN PEER KEEPS IT, for the build times: a player whose
+       units are exact here (sim_here) from its record, one in told_owners from the
+       channel's image of its record; zeros for any other. [0] metal, [1] energy. Values. */
+    TAGPU_PK_ECON econ[TAGPU_PK_PLAYERS];
     uint8_t  local_player;      /* the id the marker block compares owners to   */
     uint8_t  watched;           /* the order-marker driver's player             */
     uint8_t  sea_level;
@@ -962,6 +1288,9 @@ typedef struct TAGPU_PACKET {
                                    render thread pins the wheel to it while
                                    the epoch is in force (tagpu_zoom.c, "the
                                    follow lever")                             */
+    uint32_t follow_last;       /* the Follow or Jump whose reach cap is in
+                                   force, ended or not ("the reach
+                                   ladder"); 0 = no cap in force               */
     uint32_t pal_ok;            /* 1 = pal[] and gamma below were copied        */
     float    gamma;             /* the engine's gamma factor, bounded 0.05..8.0 */
     uint8_t  pal[1024];         /* the engine's own palette table, 256 x RGBA,
@@ -989,6 +1318,10 @@ typedef struct TAGPU_PACKET {
                                          asks for a sub-rect of it               */
     uint32_t unit_dup;                /* live units sharing a stable id in THIS
                                          packet: the collision oracle, and a gate */
+    uint32_t utype_off, utype_n;      /* PK_UTYPE, one per UnitDef row; 0 = no
+                                         icons this frame                        */
+    uint32_t anim_off, anim_n;        /* PK_ANIM, sorted by state; 0 = every
+                                         animated face shows frame 0             */
     /* THE PER-MAP ARRAY BASES ARE NOT HERE, AND THAT IS DELIBERATE. FeatureDef
        `main+0x1426F`, the wreck records `+0x1420B` and `MODEL_PTRS` `+0x14377`
        are POINTERS the level teardown frees AND THEN NULLS — `0x4221F8` then
@@ -1027,6 +1360,13 @@ typedef struct TAGPU_PACKET {
     uint8_t  game_opt;                /* 0x37F06 low byte: bit0 damagebars,
                                          bit2 Shadow, bit3 TShadow, bit4 FShadow  */
     uint8_t  resource_queued;         /* TAGPU_RESOURCE_QUEUED / TAGPU_RESOURCE_CANCEL */
+    uint8_t  site_moves;              /* the build cursor's site was accepted over units
+                                         the builder's arrival moves off it
+                                         (tagpu_scatter.h): the square is yellow      */
+    uint16_t hovered_id;              /* 0x2CBA: the unit under the pointer, its
+                                         +0xA8 as the hover query answered it; 0 =
+                                         none. The radar dot it names is drawn
+                                         with radlogohigh, as the minimap's is   */
     uint32_t shd_off, shd_len;        /* the engine's 32x256 shade table
                                          (PALETTE.SHD at graphics+0xC4), copied
                                          whole: the Gouraud LUT the unit pass
@@ -1069,6 +1409,26 @@ typedef struct TAGPU_PACKET {
                                          TAGPU_PK_MAX_SWEEP; none without the
                                          header                                  */
 
+    /* ---- the formation move (tagpu_formation.c) ---- */
+    uint32_t n_form, off_form;        /* PK_FORMDOT, at most TAGPU_PK_MAX_FORM;
+                                         0 when no formation gesture shows dots */
+
+    /* ---- the weapon range rings (tagpu_rangeown.c) ---- */
+    uint32_t n_range, off_range;      /* PK_RANGE: 1 while a ring shows, else 0 */
+    uint32_t n_ring, off_ring;        /* PK_RING, at most TAGPU_PK_MAX_RING;
+                                         none without the header               */
+
+    /* ---- ImpAI's debug overlay (tagpu_impai.c) ---- */
+    uint32_t n_impaihdr, off_impaihdr; /* PK_IMPAIHDR: 1 while the overlay
+                                         shows, else 0                          */
+    uint32_t n_impai, off_impai;      /* PK_IMPAI, at most TAGPU_PK_MAX_IMPAI;
+                                         none without the header               */
+    /* ---- the drawing board (tagpu_board.c) ---- */
+    uint32_t n_board, off_board;      /* PK_BOARD: 1 in a level in play, else 0 */
+    uint32_t n_bdseg, off_bdseg;      /* PK_BDSEG, at most TAGPU_PK_MAX_BDSEG    */
+    uint32_t n_bdmark, off_bdmark;    /* PK_BDMARK, at most TAGPU_PK_MAX_BDMARK;
+                                         neither table without the header      */
+
     /* ---- the effects and the particle layers ---- */
     uint32_t n_proj,   off_proj;      /* PK_PROJ,   the live projectiles        */
     uint32_t n_expl,   off_expl;      /* PK_EXPL,   the live explosions         */
@@ -1081,27 +1441,33 @@ typedef struct TAGPU_PACKET {
     uint32_t n_fxface,  off_fxface;   /* PK_FXFACE                              */
     uint32_t n_fxidx,   off_fxidx;    /* u16 vertex indices                     */
     uint32_t n_fxvert,  off_fxvert;   /* PK_FXVERT                              */
-    uint32_t n_part,   off_part;      /* PK_PART,   every drawable sub-particle,
-                                         IN LAYER ORDER                          */
-    uint32_t part_n[TAGPU_PK_NLAYER]; /* how many of them are in each layer, so
-                                         a consumer walks 0..6, then the two
-                                         effect passes, then 7..9 as the engine
-                                         does — the counts sum to n_part        */
-    uint32_t part_obj[TAGPU_PK_NLAYER];   /* the OBJECTS each layer held, a
-                                         diagnostic: the sub-particle table can
-                                         be truncated, this count never is       */
+    /* THE PARTICLES' EMITTER EVENTS (inc/tagpu_pevt.h): on a Vulkan launch that draws the
+       particles from events (`pevt_on`), the live ones whose particles can reach this packet's
+       reach, in emission order, the newest when the slot holds fewer than met it
+       (TAGPU_PK_TRUNC_PEVT). The particles are drawn at `tick`, the GameTime whose walk the
+       engine's objects would have had last. `pevt_frame` row s * TAGPU_PEVT_NFRAME + i is frame i of sequence s (the
+       flare sequence fire and the flare draw from, "smoke 1", "smoke 2": tagpu_pevt.h), resolved
+       here for the first `pevt_nframe[s]` of its frames, opaque handles like `shadow_frame`.
+       `pwind` the wind's prefix sums from tick `pwind_base` on that the smoke events reach back
+       to, 4 words a row (TAGPU_PEVT_WIND). */
+    uint32_t n_pevt,   off_pevt;      /* TAGPU_PEVT                              */
+    uint32_t pevt_on;                 /* 1: those classes are drawn from events  */
+    uint32_t pevt_nframe[TAGPU_PEVT_NSEQ];   /* each <= TAGPU_PEVT_NFRAME        */
+    uint32_t pevt_frame[TAGPU_PEVT_NSEQ * TAGPU_PEVT_NFRAME];
+    uint32_t n_pwind,  off_pwind;     /* int32[4] rows, <= TAGPU_PEVT_WIND       */
+    uint32_t pwind_base;
     uint32_t fx_caps;                 /* TAProgram+0xF0: bit5 the ALP alpha
                                          table is enabled, bit7 the LHT one      */
     uint32_t fx_want;                 /* what the gather actually ran with: bit0
                                          the three effect tables, bit1 the
-                                         particle one. A consumer must not claim
+                                         particle events. A consumer must not claim
                                          the engine's draw until this says the
                                          publisher was filling for it — the
                                          request crosses on the render thread's
                                          clock and the fill on the game
                                          thread's, so the first armed frames see
                                          empty tables                            */
-    uint32_t fx_gen;                  /* bumped whenever any of the four tables
+    uint32_t fx_gen;                  /* bumped whenever any of the three tables
                                          was re-gathered (once per sim tick):
                                          the consumer's own "is this the same
                                          gather" test, and the heartbeat's       */
@@ -1111,16 +1477,26 @@ typedef struct TAGPU_PACKET {
     uint32_t lht_off, lht_len;        /* the engine's 32x256 LHT lighten table
                                          (TAProgram+0xC8), the explosion flash's
                                          colour ramp                             */
+    uint32_t alp_off, alp_len;        /* the engine's 256x256 ALP blend table
+                                         (TAProgram+0xC0), the translucent
+                                         sprites' rule                           */
 
-    /* ---- the two fog grids ---- */
-    int32_t  fog_cols, fog_rows;      /* the ENGINE's screen grid; 0 = none this
-                                         frame (the descriptor did not hold up) */
-    int32_t  fog_org[2];              /* world x, projected z of its cell (0,0) */
-    uint32_t fog_off, fog_len;        /* fog_cols * fog_rows * 2 bytes          */
-    int32_t  fogw_cols, fogw_rows;    /* the WIDE grid; 0 = the module is off,
-                                         not building, or has published nothing */
-    int32_t  fogw_org[2];
-    uint32_t fogw_off, fogw_len;
+    /* ---- the fog source ---- */
+    int32_t  fogsrc_w, fogsrc_h;      /* cells; 0 = none this frame: the module is
+                                         off, has packed nothing, or the copy did
+                                         not fit                                 */
+    int32_t  fogsrc_stride;           /* words a row, (fogsrc_w + 15) / 16       */
+    uint32_t fogsrc_off;              /* stride * h words from here              */
+    uint32_t fogsrc_serial;           /* moves whenever the bits do              */
+    /* ---- the tables' reach ---- */
+    int32_t  reach_lo[2], reach_hi[2];/* world x, projected y: the rect the anchor
+                                         table and the models' cull cover        */
+    float    reach_level;             /* the level the rect was taken at: the
+                                         command's reach rung, clamped to the
+                                         game thread's floor                     */
+    float    zoom_floor;              /* the game thread's floor at this draw: the
+                                         render thread's floor for the frames it
+                                         draws from this packet                  */
 
     /* ---- the UI layer's render half ---- */
     uint32_t cur_rec;                 /* graphics+0x1B2, the sprite record — a
@@ -1212,7 +1588,7 @@ typedef struct TAGPU_CMD_SWEEP {
     uint8_t  pass;              /* the sharp layer ran for this record          */
     uint8_t  pad[2];
     int16_t  pop[4];            /* x0, y0, x1, y1: [x0, x1) x [y0, y1)          */
-    int16_t  row[3][4];         /* METAL, ENERGY, ALL                           */
+    int16_t  row[TAGPU_PK_SWEEP_KINDS][4];  /* METAL, ENERGY, M + E, STRUCTURES */
 } TAGPU_CMD_SWEEP;
 
 /* THE COMMAND RECORD — render thread to game thread. One record
@@ -1234,6 +1610,11 @@ typedef struct TAGPU_CMD {
                                    world px, since the epoch began — the game
                                    thread applies `cum - applied` and clamps   */
     float    zoom;              /* the zoom level in force this frame          */
+    uint32_t cut_gen;           /* the mega map's cuts so far (tagpu_zoom_cut_gate) */
+    float    reach_zoom;        /* the lowest level this view may draw before
+                                   its next record is applied, as a rung of the
+                                   reach ladder (tagpu_zoom_rung): the game
+                                   thread takes the tables' reach at it       */
     uint32_t live;              /* a zoomed world is on screen: the level above
                                    is what the picture is drawn at; 0 = the
                                    game thread applies 1.0 (the engine's own
@@ -1249,6 +1630,12 @@ typedef struct TAGPU_CMD {
                                    wheel, and the apply stops writing         */
     uint32_t follow_seen;       /* the latest follow epoch the render thread
                                    drew at its level: a Jump ends there       */
+    uint32_t follow_free;       /* this frame is not following, and its packet's
+                                   follow_last is this: the Follow's reach cap
+                                   ends ("the reach ladder"); 0 when following */
+    uint32_t icons;             /* this frame drew the strategic icons
+                                   (tagpu_icon_on): the game thread answers a
+                                   pick by an icon only while it is 1, a level */
     TAGPU_CMD_HUD hud;          /* the replay HUD's controls, a level         */
     TAGPU_CMD_SWEEP sweep;      /* the reclaim popup as drawn, a level        */
     TAGPU_CMD_WIKI wiki;        /* the in-game wiki's controls, a level       */
@@ -1262,12 +1649,26 @@ typedef struct TAGPU_CMD {
    its INDEX by the matching `n_` and nothing else. */
 static __inline const TAGPU_PK_UNIT* tagpu_pk_units(const TAGPU_PACKET* p)
 { return p->n_units ? (const TAGPU_PK_UNIT*)(const void*)((const unsigned char*)p + p->off_units) : (const TAGPU_PK_UNIT*)0; }
+/* A UNIT IN ITS CARRIER'S HOLD, attached at point 0xFF (a script's `attach-unit
+   to -1`): drawn by nobody. DrawUnit 0x45AC20 leaves a carried unit to its
+   carrier's blit, and every walk of the carrier's cargo chain steps over this
+   bit (0x458A2B, 0x459423, 0x459657, 0x45AD43). The attach and detach 0x48AB70
+   writes the bit with the carrier +0x86 (0x48AC70..0x48ACA7, 0x48ACAF..0x48ACD2),
+   so it names a carried unit. */
+static __inline int tagpu_pk_held(const TAGPU_PK_UNIT* u)
+{ return (u->state & 0x20000u) != 0; }
 static __inline const TAGPU_PK_WRECK* tagpu_pk_wrecks(const TAGPU_PACKET* p)
 { return p->n_wrecks ? (const TAGPU_PK_WRECK*)(const void*)((const unsigned char*)p + p->off_wrecks) : (const TAGPU_PK_WRECK*)0; }
 static __inline const TAGPU_PK_ANCHOR* tagpu_pk_anchors(const TAGPU_PACKET* p)
 { return p->n_anchors ? (const TAGPU_PK_ANCHOR*)(const void*)((const unsigned char*)p + p->off_anchors) : (const TAGPU_PK_ANCHOR*)0; }
+/* the unit-type table, `utype_n` entries indexed by PK_UNIT.type_row, or NULL */
+static __inline const TAGPU_PK_UTYPE* tagpu_pk_utypes(const TAGPU_PACKET* p)
+{ return p->utype_n ? (const TAGPU_PK_UTYPE*)(const void*)((const unsigned char*)p + p->utype_off) : (const TAGPU_PK_UTYPE*)0; }
+/* the animated-face table, `anim_n` entries sorted by state, or NULL */
+static __inline const TAGPU_PK_ANIM* tagpu_pk_anims(const TAGPU_PACKET* p)
+{ return p->anim_n ? (const TAGPU_PK_ANIM*)(const void*)((const unsigned char*)p + p->anim_off) : (const TAGPU_PK_ANIM*)0; }
 /* One unit's or wreck's piece run, or NULL when the entry carries none: it sat
-   outside the fog reach (TAGPU_PK_U_INRECT clear), its model has no pieces or
+   outside the tables' reach (TAGPU_PK_U_INRECT clear), its model has no pieces or
    more than TAGPU_PK_MAXPIECE, or the arena was full. `piece_off` was
    checked to lie inside the pieces area with room for `piece_n` entries. */
 static __inline const TAGPU_PK_PIECE* tagpu_pk_pieces(const TAGPU_PACKET* p, unsigned off, unsigned n)
@@ -1278,14 +1679,14 @@ static __inline const unsigned char* tagpu_pk_shd(const TAGPU_PACKET* p)
 /* The LHT lighten table, same shape, or NULL. */
 static __inline const unsigned char* tagpu_pk_lht(const TAGPU_PACKET* p)
 { return p->lht_len == TAGPU_PK_LHT_BYTES ? (const unsigned char*)p + p->lht_off : (const unsigned char*)0; }
-/* ---- the fog grids. Each is NULL, or `cols * rows` u16 corner
-   masks — the acquire proved the length is exactly that and that it lies
-   inside the record, so `grid[cy * cols + cx]` for cx < cols, cy < rows is
-   inside the bytes by construction. ---- */
-static __inline const unsigned short* tagpu_pk_fog(const TAGPU_PACKET* p)
-{ return p->fog_len ? (const unsigned short*)(const void*)((const unsigned char*)p + p->fog_off) : (const unsigned short*)0; }
-static __inline const unsigned short* tagpu_pk_fogw(const TAGPU_PACKET* p)
-{ return p->fogw_len ? (const unsigned short*)(const void*)((const unsigned char*)p + p->fogw_off) : (const unsigned short*)0; }
+/* The ALP blend table, row-major by source index, or NULL. */
+static __inline const unsigned char* tagpu_pk_alp(const TAGPU_PACKET* p)
+{ return p->alp_len == TAGPU_PK_ALP_BYTES ? (const unsigned char*)p + p->alp_off : (const unsigned char*)0; }
+/* ---- the fog source: NULL, or `fogsrc_stride * fogsrc_h` words -- the acquire
+   proved they lie inside the record and that the stride is the width's, so every
+   word tagpu_fog_cell reads for a cell of the map is inside the bytes. ---- */
+static __inline const uint32_t* tagpu_pk_fogsrc(const TAGPU_PACKET* p)
+{ return p->fogsrc_w ? (const uint32_t*)(const void*)((const unsigned char*)p + p->fogsrc_off) : (const uint32_t*)0; }
 /* ---- the UI layer's render half ---- */
 /* the three minimap surfaces interleaved, mm_w * mm_h RGB triples, or NULL */
 static __inline const unsigned char* tagpu_pk_minimap(const TAGPU_PACKET* p)
@@ -1312,8 +1713,10 @@ static __inline const uint16_t* tagpu_pk_fxidx(const TAGPU_PACKET* p)
 { return p->n_fxidx ? (const uint16_t*)(const void*)((const unsigned char*)p + p->off_fxidx) : (const uint16_t*)0; }
 static __inline const TAGPU_PK_FXVERT* tagpu_pk_fxvert(const TAGPU_PACKET* p)
 { return p->n_fxvert ? (const TAGPU_PK_FXVERT*)(const void*)((const unsigned char*)p + p->off_fxvert) : (const TAGPU_PK_FXVERT*)0; }
-static __inline const TAGPU_PK_PART* tagpu_pk_part(const TAGPU_PACKET* p)
-{ return p->n_part ? (const TAGPU_PK_PART*)(const void*)((const unsigned char*)p + p->off_part) : (const TAGPU_PK_PART*)0; }
+static __inline const TAGPU_PEVT* tagpu_pk_pevt(const TAGPU_PACKET* p)
+{ return p->n_pevt ? (const TAGPU_PEVT*)(const void*)((const unsigned char*)p + p->off_pevt) : (const TAGPU_PEVT*)0; }
+static __inline const int32_t* tagpu_pk_pwind(const TAGPU_PACKET* p)
+{ return p->n_pwind ? (const int32_t*)(const void*)((const unsigned char*)p + p->off_pwind) : (const int32_t*)0; }
 /* the queued builds the order pass is showing site rects for, or NULL */
 static __inline const TAGPU_PK_BUILD* tagpu_pk_builds(const TAGPU_PACKET* p)
 { return p->n_builds ? (const TAGPU_PK_BUILD*)(const void*)((const unsigned char*)p + p->off_builds) : (const TAGPU_PK_BUILD*)0; }
@@ -1336,6 +1739,26 @@ static __inline const TAGPU_PK_SWEEP* tagpu_pk_sweep(const TAGPU_PACKET* p)
 { return p->n_sweep ? (const TAGPU_PK_SWEEP*)(const void*)((const unsigned char*)p + p->off_sweep) : (const TAGPU_PK_SWEEP*)0; }
 static __inline const TAGPU_PK_SWEEPITEM* tagpu_pk_sweepitems(const TAGPU_PACKET* p)
 { return p->n_sweepitem ? (const TAGPU_PK_SWEEPITEM*)(const void*)((const unsigned char*)p + p->off_sweepitem) : (const TAGPU_PK_SWEEPITEM*)0; }
+/* the formation move's dots, or NULL */
+static __inline const TAGPU_PK_FORMDOT* tagpu_pk_form(const TAGPU_PACKET* p)
+{ return p->n_form ? (const TAGPU_PK_FORMDOT*)(const void*)((const unsigned char*)p + p->off_form) : (const TAGPU_PK_FORMDOT*)0; }
+/* the range rings' header and records, or NULL */
+static __inline const TAGPU_PK_RANGE* tagpu_pk_range(const TAGPU_PACKET* p)
+{ return p->n_range ? (const TAGPU_PK_RANGE*)(const void*)((const unsigned char*)p + p->off_range) : (const TAGPU_PK_RANGE*)0; }
+static __inline const TAGPU_PK_RING* tagpu_pk_rings(const TAGPU_PACKET* p)
+{ return p->n_ring ? (const TAGPU_PK_RING*)(const void*)((const unsigned char*)p + p->off_ring) : (const TAGPU_PK_RING*)0; }
+/* ImpAI's overlay header and items, or NULL */
+static __inline const TAGPU_PK_IMPAIHDR* tagpu_pk_impaihdr(const TAGPU_PACKET* p)
+{ return p->n_impaihdr ? (const TAGPU_PK_IMPAIHDR*)(const void*)((const unsigned char*)p + p->off_impaihdr) : (const TAGPU_PK_IMPAIHDR*)0; }
+static __inline const TAGPU_PK_IMPAI* tagpu_pk_impai(const TAGPU_PACKET* p)
+{ return p->n_impai ? (const TAGPU_PK_IMPAI*)(const void*)((const unsigned char*)p + p->off_impai) : (const TAGPU_PK_IMPAI*)0; }
+/* the drawing board's header, segments and markers, or NULL */
+static __inline const TAGPU_PK_BOARD* tagpu_pk_board(const TAGPU_PACKET* p)
+{ return p->n_board ? (const TAGPU_PK_BOARD*)(const void*)((const unsigned char*)p + p->off_board) : (const TAGPU_PK_BOARD*)0; }
+static __inline const TAGPU_PK_BDSEG* tagpu_pk_bdsegs(const TAGPU_PACKET* p)
+{ return p->n_bdseg ? (const TAGPU_PK_BDSEG*)(const void*)((const unsigned char*)p + p->off_bdseg) : (const TAGPU_PK_BDSEG*)0; }
+static __inline const TAGPU_PK_BDMARK* tagpu_pk_bdmarks(const TAGPU_PACKET* p)
+{ return p->n_bdmark ? (const TAGPU_PK_BDMARK*)(const void*)((const unsigned char*)p + p->off_bdmark) : (const TAGPU_PK_BDMARK*)0; }
 /* the map's own features, or NULL: see TAGPU_PK_MAPFEAT for when it rides */
 static __inline const TAGPU_PK_MAPFEAT* tagpu_pk_mapfeat(const TAGPU_PACKET* p)
 { return p->n_mapfeat ? (const TAGPU_PK_MAPFEAT*)(const void*)((const unsigned char*)p + p->off_mapfeat) : (const TAGPU_PK_MAPFEAT*)0; }
@@ -1351,6 +1774,9 @@ static __inline const TAGPU_PK_WIKI* tagpu_pk_wiki(const TAGPU_PACKET* p)
 /* its stage, or NULL: carried only by a record of the whole length (TAGPU_PK_WIKI_HEAD) */
 static __inline const WIKISTAGEVIEW* tagpu_pk_wiki_stage(const TAGPU_PACKET* p)
 { return p->wiki_len == sizeof(TAGPU_PK_WIKI) ? &tagpu_pk_wiki(p)->stage : (const WIKISTAGEVIEW*)0; }
+/* its frame record, or NULL: carried exactly with the stage (TAGPU_PK_WIKI) */
+static __inline const WIKIFRAMEREC* tagpu_pk_wiki_frame(const TAGPU_PACKET* p)
+{ return p->wiki_len == sizeof(TAGPU_PK_WIKI) ? &tagpu_pk_wiki(p)->frame : (const WIKIFRAMEREC*)0; }
 
 /* ---- lifetime ---- */
 /* DLL attach, before either thread exists — never lazily: reserves the slots
@@ -1406,6 +1832,11 @@ void tagpu_packet_frame_end(unsigned frame_counter);
    is off (nothing is then applied on the game thread either: the engine keeps
    its own camera range, rect and scroll rate). */
 int  tagpu_cmd_post(const TAGPU_CMD* c);
+
+/* The cmd_seq of the last record tagpu_cmd_post posted, which a packet's
+   cmd_ack_seq names once the game thread has applied it. Render thread: the
+   poster's own state. */
+unsigned tagpu_cmd_posted_seq(void);
 
 /* The per-frame counters the heartbeat needs from the publisher's side, so
    that one log line carries both halves. Registered once by the publisher. */

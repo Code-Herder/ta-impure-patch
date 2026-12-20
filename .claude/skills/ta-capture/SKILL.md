@@ -36,9 +36,11 @@ which is preferable to poking the trigger by hand.
 
 Two facts that shape every capture:
 
-- **NATIVE UNITS ARE INVISIBLE IN SURFACE SHOTS** (the engine draws nothing for them) —
-  judge our renderer from window grabs, and engine state (menus, UI, placement boxes) from
-  surface shots.
+- **UNITS ARE INVISIBLE IN SURFACE SHOTS ON VULKAN** — every unit, husk and unit shadow: a
+  Vulkan launch removes the engine's unit draw (DrawUnit's composite call `0x45AE73`), so the
+  engine frame holds none. Judge units from window grabs, and engine state (menus, UI,
+  placement boxes) from surface shots. The engine's own units are drawn only under
+  `tagpu_gdi.on`.
 - **Copy the run's log out before it ages out**: `tools/talog.py run <gamedir> > $OUT/run.log`.
   `log/` keeps the last ten parts of each stream and deletes older ones, so numeric evidence
   such as a sub-pixel filmstrip is gone a few launches later.
@@ -203,9 +205,9 @@ the delta (`~1400 px/s`, clamp 0.15–3 s) → park → re-read. Break when with
 3. Metric per frame — count "structure" pixels (grey/bright: `r>90 and b>90
    and |r−b|<60` on every 3rd pixel), then flag frames <70% of the average;
    assemble suspect±1 frames into a strip with Pillow and eyeball them.
-4. A unit vanishing = a frame the Vulkan unit pass stood down on (the engine's
-   own copy does not reach the Vulkan frame, so nothing covers it —
-   `tagpu_owndraw_classify`'s note); pieces missing = partial render; a pose that is **wrong for one frame and right on both
+4. A unit vanishing = a frame the Vulkan unit pass stood down on (the engine
+   paints no unit on a Vulkan launch, so nothing covers it — `tagpu_owndraw.c`);
+   pieces missing = partial render; a pose that is **wrong for one frame and right on both
    neighbours** is the render thread reading the engine's posed vertex buffer
    while the game thread rewrites it (gpu-status §2.9) — not aliasing, and not
    cosmetic: at rest orientation it is ~1400 changed pixels at 2× zoom.
@@ -219,15 +221,13 @@ the delta (`~1400 px/s`, clamp 0.15–3 s) → park → re-read. Break when with
    the strip before believing the number, and prefer an in-DLL oracle over a
    pixel threshold whenever the bug has one.
 
-6. **Gate C is shipped, not reconstructed each time.** The pose race's own
-   regression — the fixture, the pressure rig, the capture and the detector —
-   is `scenarios/walk-gatec.json` + `tools/gatec.sh` + `tools/gatec_detect.py`,
-   run once per arm state on one instance. It exists because the G13 runs were
-   driven by hand and their leg geometry was never recorded, so the `> 500`
-   band could not be reproduced when G16 re-ran the protocol (the replacement
-   fixture reaches 520 px on the guarded path that ships). **The transferable
-   bar is `> 1000` → 0**; the lower bands are the walk itself and belong to the
-   fixture. `research/notes/gpu-posing.md` §4 step 7.
+6. **A pose-race capture starts from the shipped fixture and detector.** The
+   walk is `scenarios/walk-gatec.json` (its leg geometry recorded, unlike the
+   hand-driven G13 runs whose `> 500` band could not be reproduced) and the
+   detector is `tools/gatec_detect.py`, over a lossless 60 fps capture of the
+   world band. The fixture's own walk reaches about 520 px, so **the
+   transferable bar is `> 1000` → 0**; the lower bands are the walk itself.
+   `research/notes/gpu-posing.md` §4 step 7.
 
 7. **NEVER key a detector on a hard-coded RGB.** `Gamma` is one shared mutable
    registry inode across every instance (memory: the G17a landing), so another

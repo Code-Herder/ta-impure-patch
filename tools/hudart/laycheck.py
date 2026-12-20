@@ -104,6 +104,20 @@ CASES = [
     ("1080-100-live-rw-toast", "res=1920x1080&game=off&hud=100&mode=live&rw&toast=Click%20again%20to%20play%20from%200%3A30", None, ""),
     ("4k-150-live-rw-toast", "res=3840x2160&game=150&hud=150&mode=live&rw&toast=Click%20again%20to%20play%20from%200%3A30%2C%20replacing%20F2", None, ""),
     ("1440-75-live-toast", "res=2560x1440&game=200&hud=75&mode=live&toast=Rewind%20refused", None, ""),
+    # the live strip at 4:3 and HUD 150, where its track's groove is under two end caps and half a tile
+    ("1024x768-150-live-rw", "res=1024x768&game=off&hud=150&mode=live&rw", None, ""),
+    # a network game's allies: three, the second stalled with its lamp lit; nine at HUD 150 on a 16:10 screen, which
+    # wraps them to a second row, the lamp dark; nine at 1080 and HUD 75, one row
+    ("1080-100-allies", "res=1920x1080&game=off&hud=100&mode=allies&na=3&wall=0", None, ""),
+    ("2560x1600-150-allies-wrap", "res=2560x1600&game=150&hud=150&mode=allies&na=9&wall=0.6", None, ""),
+    ("1080-75-allies-nine", "res=1920x1080&game=200&hud=75&mode=allies&na=9&wall=0.2", None, ""),
+    # the give panel: open on the second of four allies with Send held, the fourth out of the game; on the last chip
+    # of a wrapped row with nothing asked, Send disabled, held to the screen's right
+    ("1080-100-allies-give-held", "res=1920x1080&game=off&hud=100&mode=allies&na=4&wall=0&give=1&gm=350&ge=1500&aout=3", None, "give_send"),
+    ("2560x1600-150-allies-give-right", "res=2560x1600&game=150&hud=150&mode=allies&na=9&wall=0.6&give=6", None, ""),
+    # a game without the contribution channel: the storage strips alone, the lamp on the 2 % test alone
+    ("1440-100-allies-stock", "res=2560x1440&game=off&hud=100&mode=allies&na=5&wall=0&rates=0", None, ""),
+    ("1080-150-allies-rewind", "res=1920x1080&game=off&hud=150&mode=allies&na=2&wall=0&arw=1", None, "rewind"),
 ]
 # a chart point is a float in the game and a double in the mockup, and both write it to a tenth: one
 # within 1e-5 of a tenth's half can round either way, so a point may differ by that tenth
@@ -326,6 +340,19 @@ def pair(cs, ds, key):
     return pairs, onlyc, left
 
 
+def flat_runs_out(line, shown, tol):
+    """The DLL's chart line `line` at the points the mockup's `shown` keeps, when every other point lies on the flat run
+    between two of them; else `line` whole, whose length then disagrees"""
+    out, i = [], 0
+    for q in line:
+        if i < len(shown) and abs(q[0] - shown[i][0]) <= tol:
+            out.append(q)
+            i += 1
+        elif not (0 < i < len(shown) and abs(q[1] - shown[i - 1][1]) <= tol and abs(q[1] - shown[i][1]) <= tol):
+            return line
+    return out if i == len(shown) else line
+
+
 def main():
     keep = None
     if len(sys.argv) == 3 and sys.argv[1] == "--keep":
@@ -333,7 +360,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="laycheck"))
     exe = tmp / "laycheck"
     cc = subprocess.run(["gcc", "-O1", "-std=c99", "-Wall", f"-I{SRC}", f"-I{SRC.parent / 'inc'}",
-                         str(ROOT / "tools/hudart/laycheck.c"), str(SRC / "tagpu_json.c"),
+                         str(ROOT / "tools/hudart/laycheck.c"), str(ROOT / "tools/hudart/hudstatejson.c"), str(SRC / "tagpu_json.c"),
                          str(SRC / "tagpu_hudlay.c"), str(SRC / "tagpu_hudtext.c"), "-lm", "-o", str(exe)],
                         capture_output=True, text=True)
     if cc.returncode:
@@ -487,6 +514,9 @@ def main():
                         print(f"        {keys[k](c)!r}: DLL {[round(v, 3) for v in c['r']]} mockup {[round(v, 3) for v in d['r']]}")
             # the chart's lines, group by group in paint order: colour, halo, every point, the cross
             cg, dg = ops["chart"]["groups"], dom["chart"]["groups"]
+            # hud.js leaves a flat run's inner samples out of its polyline; the DLL's line keeps them, on the same line
+            for c, d in zip(cg, dg):
+                c["pts"] = flat_runs_out(c["pts"], d["pts"], TOL_POINT + TOL)
             if cg or dg:
                 worst, att = 0, 0
                 if len(cg) != len(dg):

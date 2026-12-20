@@ -63,6 +63,21 @@ starting a game ([tacli-design](../tacli-design.html), *A launch ends the prefix
 first*). MEASURED 2026-10-09: with another process holding the semaphore, `wine TotalA.exe`
 exits with code 255, the −1 above.
 
+### WinMain's exit with code 0 before a window — `0x49E977..0x49E98C`, `0x4B5BDA..0x4B5CA2` [DISASSEMBLED + MEASURED 2026-11-12]
+
+WinMain returns 0 at `0x49E980` when the graphics init `0x4B5980` (called at `0x49E977`) answers
+0. The init answers 0 from one place, `0x4B5C44..0x4B5CA2`, reached when `RegisterClassA`
+(`0x4B5BDA`, IAT `0x4FC338`) or `CreateWindowExA` (`0x4B5C0F`, IAT `0x4FC334`) fails, or when the
+DirectDraw setup `0x4B5510` (called at `0x4B5C3B`; its `DirectDrawCreate` thunk call at
+`0x4B55FB`) does: it frees through `0x4B4FF0`, shows `MessageBoxA` (`0x4B5C89`) with
+`"Error:  Environment Initialization Failed!\nCheck your DirectX setup"` (`0x509E68`), destroys
+the window (`0x4B5C93`) and returns 0. Before `0x4B5510`, a created window is shown and updated
+(`0x4B5C21`, `0x4B5C2B`). So a run whose DLL log has no `takeover:` line (the DLL logs it at
+DirectDrawCreate) failed at the class or the window. MEASURED under Wine: a launch whose X
+connection the server dropped printed `nodrv_CreateWindow ... no driver could be loaded`, its box
+could not open either, and the process exited with code 0 within a second
+([tacli-design](../tacli-design.html), *Exit code 0 is the display, not the semaphore*).
+
 ### The engine's mouse thread `0x4C2990`, and TotalA's other threads during play [DISASSEMBLED + MEASURED 2026-10-01]
 
 Found while the demo recorder's dumps were checked: 2 of 16 stock-fixture dumps summed bytes that
@@ -157,6 +172,37 @@ counters** (DISASSEMBLED inventory; MEASURED by the two sums, in which nothing e
 DirectPlay and DirectSound threads write [INFERRED: nothing of TotalA's, which hands them no buffer of
 its images].
 
+### The x87 control word, and the CRT's `_ctrlfp` `0x4EC4C0` [DISASSEMBLED 2026-11-21; MEASURED 2026-11-21]
+
+**The word play runs under is the CRT's, set once.** The CRT's start calls `0x4EA5B0`
+(`0x4E432F`), which is `_controlfp(0x10000, 0x30000)` (`_PC_53`, `_MCW_PC`; the public `_controlfp`
+is `0x4E8CE0`), then `fnclex` (`0x4E4334`). The engine's own code holds no `fldcw`, `fnstcw` or
+`fninit` (the one match below `0x4E0000`, `0x40425C`, is a jump table read as code); its other
+`_controlfp` calls change only the invalid and zero-divide masks (`0x18`): three around what looks
+like a DirectSound buffer's creation (`0x4CF3F3`, `0x4CF401`, `0x4CF423`) [INFERRED], and the
+`-fpufussy` switch's two (`0x4DF1B1` unmasks them when the byte `0x5292BC` is set, `0x4DF1BC` masks
+them). `_ftol` `0x4E43A0` switches to truncation only around its `fistp`. MEASURED: `0x027F` at
+Impure's attach, and on the game thread at every call of the rotator in the 13.5k battle up to its last summary: of the first
+268 435 456 (2^28) calls, 163 405 054 of angle 0 and the other 105 030 402 all under the word the table was built under.
+
+**`0x4EC4C0` is the CRT's internal `_ctrlfp(new, mask)`**: `fstcw`, merge, `fldcw`, return the old
+word. Its 23 call sites are all in the CRT: `floor` `0x4E5050` (`0x173F`, round down, read from
+`0x50DED0`; `0x4E5061`, `0x4E50B7`, `0x4E5116`), `_hypothlp` `0x4FB480` (`0x133F`; `0x4FB491`,
+`0x4FB545`, `0x4FB695`, `0x4FB766`, [cob](cob.md), `0x4FB440`), `_logb` `0x4F5B60`, `_nextafter`
+`0x4F5C80` and `ldexp` `0x4F9420` (each `0x133F`; nothing calls, jumps to or stores a pointer to the
+first two, and `ldexp`'s one caller is `_scalb` `0x4F5B40`, which nothing reaches), and the error paths that restore a saved word: `_handle_qnan1` (`0x4EB853`),
+`_handle_qnan2` (`0x4EB8C3`), `_except1` (`0x4EB98A`), `_except2` (`0x4EBA77`), `_umatherr`
+(`0x4EC15B`, `0x4EC190`) and `_87except` `0x4F59C0` (`0x4F5A56`). The names are MSVC's [INFERRED
+from the code's shape].
+
+**Nothing in the engine reads a sticky exception flag for a value.** Of the exe's 314 status-word
+reads, 282 test condition codes (`test ah`/`sahf`); the rest test the stack top (`and eax,0x3800`,
+`0x4F521D..0x4F53D9`), C0 (`0x4F558A`, `0x4F5842`), `fprem`'s condition codes (`and eax,0x4300`,
+`0x4F561B`, `0x4F58D3`), the precision flag at the `_CI*` exits (`0x4ECA4B`, `0x4ECAA4`), which
+chooses the report path and not the result, and `_statfp` `0x4EC490`, read only by the CRT's
+exception record (`0x4EBB8B`); `_statusfp` `0x4E8C60` has no caller. This is what lets a replacement
+that skips an instruction (an `fsincos`, the report path) leave other flags than the engine's.
+
 ### The in-play publish point, the loader thread and the load flags `main+0x38D75` [VERIFIED by disassembly 2026-09-12; the order MEASURED the same day]
 
 [This project — `objdump -d -M intel` of the pristine build for every reference to
@@ -197,6 +243,13 @@ the scenario applier's stub runs on paused frames too, and applies there: MEASUR
 `resource-mex` launched under a test launch's hold applied its 8 units on frames held at
 GameTime 1, which stayed 1. Its watchdog's message names the menus and the mission-end screen
 only.
+
+**What follows the draw call `0x4969CD`** [DISASSEMBLED 2026-11-13], which NO DRAW's skippable stub
+there rests on (`tagpu_nodraw.c`, THE SITES): the two arguments are `push ebx; push ebx` at
+`0x4969CB`, and after the call nothing reads EAX, ECX, EDX or a flag before writing it: `0x4969D2`
+reloads EAX (`mov eax,[0x511DE8]`), `0x4969DD` calls `0x4B6560`, an import thunk that reads no
+register, `0x4969E4` and `0x4969E7` write EDX and ECX, and the `sub` at `0x4969E9` sets the flags.
+So a stdcall function of two arguments that keeps EBX, ESI, EDI and EBP may stand in for the draw.
 
 **THE SHELL HAS NO DRAWGAMESCREEN CALL, SO IT HAS NO RETURN ADDRESS TO GATE ON — and the flip
 cannot stand in for one [VERIFIED 2026-09-13].** `tagpu_gui_hook` already observes `0x4C63A0`
@@ -253,12 +306,11 @@ anchor's delta is a cumulative sum, so an overwritten record loses nothing), and
 
 | field | written by the apply | how |
 |---|---|---|
-| `main+0x1431F`/`+0x14323` (eye) and `+0x14327`/`+0x1432B` (scroll target) | the cursor anchor's delta (`cum − applied`, consumed once), the scenario camera handed over by `tagpu_zoom_place_eye`, the replay's Follow or Jump handed over by `tagpu_zoom_follow` from the replay's frame visit before the draw call `0x4969CD` (since 4c-2, 2026-10-06), the `tagpu_eye.txt` hold, and the camera range's walk-home after a zoom-out | always the pair together, then `clamp_pair` into the range at the commanded level (`zoom_eye_range`). A Follow ends when the target at the apply's entry is not where its last write left it: every player camera move writes the target and nothing else between two applies does (`0x41C3C0` clamps only the eye; the stepper writes the target only from a followed unit, object or remembered position, released on the epoch's first write). Where no apply runs (GDI) `tagpu_zoom_follow` writes the pair itself, at the frame visit, with the same comparison |
+| `main+0x1431F`/`+0x14323` (eye) and `+0x14327`/`+0x1432B` (scroll target) | the cursor anchor's delta (`cum − applied`, consumed once), the scenario camera handed over by `tagpu_zoom_place_eye`, the drawing board's jumps handed over by `tagpu_zoom_jump_eye` (the same, with the unit follow released where the apply writes the eye), the replay's Follow or Jump handed over by `tagpu_zoom_follow` from the replay's frame visit before the draw call `0x4969CD` (since 4c-2, 2026-10-06), the `tagpu_eye.txt` hold, and the camera range's walk-home after a zoom-out | always the pair together, then `clamp_pair` into the range at the commanded level (`zoom_eye_range`). A Follow ends when the target at the apply's entry is not where its last write left it: every player camera move writes the target and nothing else between two applies does (`0x41C3C0` clamps only the eye; the stepper writes the target only from a followed unit, object or remembered position, released on the epoch's first write). Where no apply runs (GDI) `tagpu_zoom_follow` writes the pair itself, at the frame visit, with the same comparison |
 | `main+0x1434B`, `+0x142F7`, `+0x142F3` (the follow) | zeroed on the draw that applies a NON-ZERO delta from a gesture that wants the camera, and on the first write of a replay Follow or Jump epoch | the three stores of `0x41C390`, same order, same thread |
 | `main+0x142CB` (the minimap view rect) | recomputed through `0x466B70` after any eye the apply moved | the engine's own wrapper, scaled by 1/z as the two redirected sites inside `0x41C3C0` are |
 | `main+0x142F1` bit 1 (DrawMinimap's dirty flag) | **set** after any eye the apply moved | the `orb $2` every engine eye writer makes before its `0x41C3C0` call (`0x41C598`, `0x41D04D`, …); safe here because it is the game thread, the one `0x466B16` clears it on |
 | `main+0x14281` bit 3 (the screen fog grid is current) | **cleared** after any eye the apply moved | the same clear `0x41CB6B` makes; safe here because it is the game thread (the row on this bit in the camera module) |
-| `main+0x1434D` (`ScrollSpeed`) | every in-play draw: `base / z`, or the base when nothing is zoomed | the base re-read whenever the byte is not the one last written |
 | `main+0x37E27..0x37E33` (the viewport rect L, T, R, B) | widened to the transform's range at zoom < 1, restored otherwise | `tagpu_vpwide_apply`; W/H at `+0x37E37`/`+0x37E3B` are never written, and a mismatch against the screen-derived size is COUNTED (`vpwh=`, 0 on the landing) instead of repaired, since `0x497F40`'s own stores and ours are on one thread now |
 
 And what the `after` READS for the packet that landing 2 added: the viewport rect as it stands
@@ -266,8 +318,7 @@ And what the `after` READS for the packet that landing 2 added: the viewport rec
 copied) and the gamma factor `[0x51FBD0]+0x614` (bounded to 0.05..8.0), plus the apply's own
 record of what it applied (`cmd_ack_seq`, the cumulative delta), which is how the render thread
 reconciles the eye it predicted. At the level teardown the apply's state is handed back on the
-game thread as well — the range flag cleared, `ScrollSpeed` restored to the base, the rect
-restored — before the shell draws.
+game thread as well — the range flag cleared, the rect restored — before the shell draws.
 
 **The observer chain on `0x468CF0`.** `tagpu_menu.c` observes the site first (`before` only, the
 tick of its trigger poll; it never hijacks the return) and `tagpu_packet_pub.c` chains after it
@@ -290,8 +341,8 @@ disassembly confirms it:
 | `0x497F40` | the game-screen enter callback (the one `0x49821D` writes the viewport rect from, §vpwide). Its first test is bit 0 of `main+0x38D75` (`mov cl,[eax+0x38d75]; test cl,1` at `0x497F4B`/`0x497F54`): set → `0x498340`, the POLL path; clear → the first-entry path |
 | `0x4982C3`..`0x4982CA` | `push ebp; push ebp; push 0x497C70; call 0x4B6B20` — the thread is created here. `0x4B6B20(start, stack, arg)` is a three-argument wrapper (`ret 0xC`) over the CRT's `0x4E77D0`: a `0x74`-byte thread block, **`CreateThread`** (IAT `0x4FC1A8`) with flags `4` = suspended, then **`ResumeThread`** (IAT `0x4FC240`) — the `_beginthread` shape |
 | `0x49832A` | the game thread sets **bit 0** (`or ecx,1`) right after creating the thread, calls `0x45B640`, and falls into `0x498342`: **bit 1** tested (`shr dl,1; test dl,1`), clear → `je 0x4984DD`, the loading-screen path; set → the in-play handler is installed |
-| `0x497C70` | the thread's entry: an SEH frame (`push -1; push 0x4FDA48; push 0x4E6718`) around `call 0x497180(arg)` at `0x497CA1`. Stolen bytes `55 8B EC 6A FF` are position-independent, which is what lets an observer sit on it |
-| `0x497180` | the loader body: one function, `0x497180..0x497C6C`, one `ret`. First act `QueryPerformanceCounter` (IAT `0x4FC0BC`, it times itself); calls **`LoadGameData_Main 0x4917D0`** at `0x497581` — the routine the *per-map arrays* section left as "entry not traced": its one caller is this thread, and everything that section lists as allocated by the load (layers, projectiles, `LoadMap`, the unit array, the minimap) is allocated **on the loader thread** |
+| `0x497C70` | the thread's entry: an SEH frame (`push -1; push 0x4FDA48; push 0x4E6718`) around `call 0x497180(arg)` at `0x497CA1`. Stolen bytes `55 8B EC 6A FF` are position-independent, which is what lets an observer sit on it. Its address occurs once in the image, as the operand of the `push` at `0x4982C5` [byte search, 2026-11-13] |
+| `0x497180` | the loader body: one function, `0x497180..0x497C6C`, one `ret`. First act `QueryPerformanceCounter` (IAT `0x4FC0BC`, it times itself); calls **`LoadGameData_Main 0x4917D0`** at `0x497581` — the routine the *per-map arrays* section left as "entry not traced": its one caller is this thread, and everything that section lists as allocated by the load (layers, projectiles, `LoadMap`, the unit array, the minimap) is allocated **on the loader thread**. **Every game mode reaches `0x497581`** [DISASSEMBLED 2026-11-13]: the mode tests at `0x4971D8`, `0x4971DF` and `0x4971E6` branch to `0x49745C`, `0x4973C1` and `0x4974E3` or fall through to `0x4971EC`; those blocks meet at `0x4974E3` (`jmp` at `0x4973BC` and `0x497457`, `je` at `0x4972E2`, and `0x49745C..0x4974DE` falls into it), every branch between `0x4974E3` and `0x497581` lands inside that range or on `0x497581`, and no `ret` comes before it. `0x497180`'s only caller is `0x497CA1`, and neither it nor `0x4917D0` occurs in the image as a dword. That is the argument that the effect pools' level reset (`0x420620`, [weapons](weapons.md), *The level load empties the pools*) runs on every level load |
 | `0x4975C7` / `0x4975DE..0x4975F1` | the loader sets **bit 2** (`or edx,4`) and then waits for **bit 3** in a loop: `push 0x32; call SleepBatch100ms 0x4B6B50` per iteration *[name from `tools/ta_symbols.txt`]* |
 | `0x498539..0x498580` | the game thread's half of that handshake, inside `0x497F40`'s poll path: bit 2 set and `0x4568C0` non-zero → clear bit 2 (`and ecx,0xFFFB` at `0x49855D`), set bit 3 (`or edx,8` at `0x498576`), `call HAPINET_guaranteepackets 0x4C9790`. The in-game frame callback `0x496790` clears bit 2 the same way at `0x496868` (`0x496846..0x49686E`) |
 | `0x497C57..0x497C62` | the loader body's LAST act: **bit 1** set (`or ecx,2` at `0x497C5F`, the store at `0x497C62`), then `ret` at `0x497C6C` |
@@ -472,7 +523,9 @@ A failing `GetStatus` returns at once (`0x4CF5F8`).
   `honk`, or `sing` when (GameTime / 30) & 7 is nonzero, while `0x51E698` is set (`0x47FE25..0x47FE4D`;
   the `+Sing` command's handler `0x4172E0` toggles it, its record at `0x501E64`). UseWindowsSound
   plays it through `0x49F6C0` (`PlaySoundA`, IAT `0x4FC3D4`, `0x47FE75..0x47FE83`); otherwise
-  fxvol 0, Sound Mode 0 or NoDirectSound skips the play (`0x47FEA8..0x47FEC2`) and
+  fxvol 0, Sound Mode 0 or NoDirectSound skips the play (`0x47FEA8..0x47FEC2`: fxvol `main+0x37F0C`
+  at `0x47FEB0`, Sound Mode `main+0x37F19 & 7` at `0x47FEB9`, `0x51E690` at `0x47FEC2`, each a jump to
+  the write below) and
   `0x4D0640(file, −585, 0)` plays it (`0x47FED0`, `0x47FED6`), which is `0x4D02A0(file, 1, −585, 0)`:
   the file opened through the archive layer and played by name each time, **no point passed**.
   **Every one of those branches then writes the kind's next time**, GameTime + 30 × interval
@@ -509,11 +562,16 @@ select, ok and `0x48B090`'s):
   `0x48C997`.
 - ok, kind 5: one push, `0x438899` in `0x438880`, which speaks once an order (it clears the
   order's `+0x42` bit `0x2000` first, `0x438883..0x43888B`). Thirty handlers call it at their
-  start, Move_Ground (`0x40322D`), ReclaimUnit (`0x4047C1`) and Follow_Ground (`0x40670C`,
-  `0x406800`) among them; MobileBuild (`0x403A20..0x403F6F`) never does, so a build order says no
-  ok [DISASSEMBLED: the 30 calls of `0x438880` listed, none in that range].
+  start, Move_Ground (`0x40322D`), VTOL_Move (`0x40FA20`, at `0x40FA6B`), ReclaimUnit (`0x4047C1`)
+  and Follow_Ground (`0x40670C`, `0x406800`) among them; MobileBuild (`0x403A20..0x403F6F`) never does, so a build order says no
+  ok [DISASSEMBLED: the 30 calls of `0x438880` listed, none in that range]. The bit is `0x43ADC0`'s: it sets
+  `+0x42 |= 0x2000` only when its `shift` is 0 (`0x43AEE7`), and the push refuses a kind already
+  queued (`0x47FB0A`), so a group given one move without Shift answers with one ok and a Shift
+  append with none. An order the DLL makes through `0x43ADC0` with stock's shift therefore sounds
+  as stock's click does, with no sound call of its own (the formation move).
 - arrived, kind 6: Move_Ground (`0x4031D0`) says it in state 1 only on its goal event `0x20`
-  (`0x4031EB..0x403206`, result 5); without it (a give-up, `0x40`) the order ends silent with
+  (`0x4031EB..0x403206`: the events argument tested against `0x20` at `0x4031EB`, then
+  `0x47F780(unit, 6, 0)` at `0x4031FB`, result 5; DISASSEMBLED 2026-11-11); without it (a give-up, `0x40`) the order ends silent with
   result 9 (`0x403209`). State 0 says ok (`0x40322D`) and starts the move (`0x438930(order+0x22,
   order+0x36 + 4)`, `0x403232..0x40323F`), whose goal `0x44CF60` keeps the goal's footprint cell,
   `(P − (fx << 19) + 0x80000) >> 20` on the 16.16 position for each axis (`0x44CF7F..0x44CFA7`,
@@ -538,12 +596,14 @@ select, ok and `0x48B090`'s):
   `0x403B63`) is measured: `floor(|unit − site centre|)` (the 16.16 distance's high word,
   `0x403B6C..0x403BA9`) less `trunc(8 · hypot(unit fx, fz))` (`0x4FC910` = 8.0, `0x403BD6`) plus
   `trunc(−8 · hypot(site fx, fz))` (`0x4FC918` = −8.0, `0x403C1A`); past the builder's
-  BuildDistance (def `+0x212`, `0x403C32`) it notices "I can't reach the construction site"
+  BuildDistance (def `+0x212`, read at `0x403C32`; the signed compare `cmp ebx,edx` at `0x403C39`,
+  `jle 0x403C59`; DISASSEMBLED 2026-11-11) it notices "I can't reach the construction site"
   (`0x501580`, `0x403C45`) and ends the order; within it, the site test follows (`0x403C59`).
 - build, kind 9 "Starting construction" (`0x5012F8`): BuildingBuild `0x402937`, MobileBuild
   `0x403DA0`, `0x4140D4`.
 - unitcomplete, kind 8: BuildingBuild `0x402B10` (the table's "Nanolathe Complete"), MobileBuild
-  `0x403F39` and HelpBuild `0x40422F` ("Building complete", `0x501530`), `0x41430C`.
+  `0x403F39` and HelpBuild `0x40422F` ("Building complete", `0x501530`), `0x41430C`. HelpBuild then
+  returns 5, done (`0x40423C..0x404248`; DISASSEMBLED 2026-11-14), so a help ends with its frame.
 - working, kind 11: `0x404571`, ReclaimUnit `0x4048BE`, `0x404C6E`, `0x404FF1`, `0x414942`,
   `0x414D20`; none in BuildingBuild or MobileBuild.
 - repair, kind 10: `0x402491`, `0x4056FE`, `0x4057A1`, `0x415219`, `0x415298`.
@@ -578,6 +638,11 @@ before the exe's entry point and therefore before this — an archive the DLL wr
 is on disk in time by the loader's rules, not by luck. Measured: written at attach, globbed
 and read in the same launch.
 
+**The current directory** [DISASSEMBLED 2026-11-06]: `InitTAHPIAry` first calls `0x49F540` (`0x41D4DB`), which takes the exe's own path
+(`GetModuleFileNameA`), cuts the file name (`0x4BB120`) and sets it with `SetCurrentDirectoryA` (slot `0x4FC0A0`), so every mount pass runs in
+the exe's folder whatever the process started in. It is the engine's only caller of that import; the other uses (`0x49F7BE`, a jump thunk, and `0x4E7AFF`,
+`0x4E7D3B`) are outside this function and not traced.
+
 **What actually opens one is `OpenHAPIFile 0x4BDD70`** — and the name is the engine's own, not
 ours: the allocation tag it passes is the string `"OPENHAPIFILE structure"` at `0x50A5A8`.
 `stdcall`, `ret 8`. It calls `0x4E4990(name, "rb")` (`0x505F10`) and returns 0 outright if that
@@ -594,14 +659,19 @@ place `0x4E49B0` finds it in the template `"Copyright 0000 Cavedog Entertainment
 the copy is `0x4E4760`, `0x4BDE72..0x4BDE98`), and compares the two inline
 (`0x4BDEA0..0x4BDED4`) [DISASSEMBLED 2026-10-26; the retail archives carry 1997 to 2000]. `tagpu_ufo.c` writes that trailer for exactly this reason.
 
+**The directory in memory** [DISASSEMBLED 2026-11-06]. The open reads the file's header and directory into one block, `0x4D83B0(0x50A598, size)` with the size from the header's offset 8 (`0x4BDEF4..0x4BDEFE`), keeps it at handle `+0x08` (`0x4BDF06`), and reads the file's start into it (`0x4BDF1E`), so block `+0x08` still holds that size. It decrypts from `+0x14` (`0x4BDF5A..0x4BDF83`), turns block `+0x10` from an offset into the root's pointer (`0x4BDF85..0x4BDF8D`), and then turns every offset below it into a pointer: the root's loop at `0x4BDF96..0x4BDFDB`, each subdirectory by the recursive `0x4BE010`. A directory is `{ i32 count; ENTRY* first }`, and an entry is 9 packed bytes, `{ char* name; void* child; u8 flag }`, flag bit 0 a directory. Lookup `0x4BB4E0` and the listing `0x4BC640` take `count` from the directory at each call, and no reference to an entry outlives a lookup's caller; the prune `0x4BE180` skips an archive whose `FILE*` is open (`0x4BE1A3`), and frees and drops one that is NULL and will not reopen, which a later mount would read afresh; an archive mounted with flag 1 keeps its `FILE*` open, so it is never rebuilt. So taking an entry out of its directory, by moving the later ones down and lowering `count`, is safe between a mount and the next engine call, and [mods](../modules/mods.html) does that for a mutator's files and hides, on flag-1 archives alone.
+
 **The mount list** [DISASSEMBLED 2026-10-02, for the recorder's `RT_ARCHIVE`]:
 - **Where it is.** The graphics globals `*(0x51FBD0)` (`0x4B6220` returns it) hold the list at
   `+0x618`, a `HANDLE**`, and its i32 count at `+0x61C`.
-- **The mounter `0x4BE0B0(name, flag)`** (stdcall, `ret 8`):
-  - It resolves the name with `GetFullPathNameA` (`0x4BE0D7`) and skips one already mounted,
-    compared case-insensitively (`0x4BE0FB`).
+- **The mounter `0x4BE0B0(name, flag)`** (stdcall, `ret 8`, entered by `sub esp, 0x104`, the six bytes
+    [mods](../modules/mods.html) detours; no mod's table touches them):
+  - It resolves the name with `GetFullPathNameA` (`0x4BE0D7`), into 0x100 bytes (`push 0x100` at
+    `0x4BE0D1`, the result ignored), and skips one already mounted, compared case-insensitively (`0x4BE0FB`). A return of 0, for
+    that or a file that does not open, does not count toward `*.HPI`'s ten (`0x41D5D5`). The open `0x4BDD70` keeps the
+    path at the handle's `+0x14` in 0x104 bytes (`0x4BDDC1`), and the prune re-opens from it (`0x4BE1B5`).
   - Otherwise it opens the archive (`0x4BE11B`), reallocates the list to `count + 1` entries on
-    every mount (`0x4BE140..0x4BE159`) and appends it.
+    every mount (`0x4BE140..0x4BE159`) and appends it (`0x4BE162`); it has no branch on the flag, which goes to the open.
 - **The prune `0x4BE180`** re-opens each entry whose `FILE*` is NULL, and removes one that fails,
   shifting the rest down without reallocating.
 - **Writers.** `0x4BE270`, an unmount by handle, has no caller and no stored pointer. The list is
@@ -649,8 +719,9 @@ names). Established by the landing's scouts' disassembly, with the points marked
 landing; MEASURED by the native load's equality with an independent Python resolution on retail
 (`tools/wiki/assetcheck.py`).
 
-**Opening a path, `0x4BB2E0(path, mode)`.** The loose file first (`0x4E4990`, the CRT open,
-relative to the current directory), then the first archive of the mount list whose directory
+**Opening a path, `0x4BB2E0(path, mode)`.** The loose file first (`call 0x4E4990` at `0x4BB32D`, cdecl
+`(path, mode)`, the CRT open, relative to the current directory: its only loose attempt, DISASSEMBLED
+2026-11-05), then the first archive of the mount list whose directory
 holds the path as a file (an entry whose flag byte `+8` has bit 0, the directory bit, clear: `test
 byte [edi+8],1` at `0x4BB378`). The archive lookup `0x4BB4E0` splits the path at `\` (`push 0x5C`
 before the `strchr` call at `0x4BB4EA`) and scans each
@@ -664,7 +735,8 @@ tries `"<dir>-<language>\<name>"` (`0x503378`) first and keeps it if `0x4BB5B0` 
 appended. `0x435430`, the map builder, does the same (`0x4354E3`).
 
 **Enumerations list each path once, from the first source that has it.**
-- `0x4BC4B0`/`0x4BC640` walk the loose files (`_findfirst`/`_findnext`) and then the archives in
+- `0x4BC4B0`/`0x4BC640` walk the loose files (`_findfirst`/`_findnext`; the first is `call 0x4E7DD0` at
+  `0x4BC5D3`, cdecl `(spec, data)`, -1 for none, DISASSEMBLED 2026-11-05) and then the archives in
   mount order, each directory's entries **forwards** (in `0x4BC640`, `0x4BC6FF..0x4BC754`: the
   index `+0x209` is incremented and compared with the directory's count, `jl` back at `0x4BC754`), skipping an entry that fails the wildcard
   match `0x4BC370` (`*` and `?`, both sides upper-cased by `0x4E71C0`) or whose flag byte has
@@ -714,7 +786,10 @@ fatal through `0x4B6290`); the script `scripts\<UnitName>.COB` (`0x42D8E5`), nev
   holding the name (`0x4B8D40`, `_stricmp`, the first sequence of that name); else `logos.GAF`,
   setting FF_TEAM only for exactly 10 frames (`0x42A1F2`); else writes `+0x00 = 0xD1` and FF_FLAT
   and stops (`0x42A204..0x42A20F`: the store of `0xD1` is `0x42A207`, FF_FLAT bit 0 is OR-ed into `+0x1C`). A sequence of more than one frame gets the anim state `0x4B8B30` writes (u16 `+0x10`
-  = 0, u16 `+0x12` = `[seq+0x2C]`, byte `+0x14` = `[seq+2]`, `+0x18` = the sequence) and FF_ANIM;
+  = 0, u16 `+0x12` = `[seq+0x2C]`, byte `+0x14` = `[seq+2]`, `+0x18` = the sequence) and FF_ANIM,
+  and a face without FF_TEAM has that state's address appended to the animated-face list `main+0x148EB`
+  (`0x42A232..0x42A282`), which `0x415B30` steps from the game loop ([render](render.html), *Which
+  pieces animate*);
   otherwise `+0x10` = `[seq+0x28]` and FF_ANIM cleared. A face with no texture name is not touched.
   A sequence of 0 frames reads past its table (the loader takes such a sequence as a miss).
 
@@ -723,7 +798,9 @@ fatal through `0x4B6290`); the script `scripts\<UnitName>.COB` (`0x42D8E5`), nev
 the bank count to **count − 1** (`0x42A480`), skips `logos.GAF` (`0x503704`, `_stricmp` at
 `0x42A4CD`) and loads every other entry through the builder and `0x4B8C60`. With no `logos.GAF` in
 the folder the last GAF loaded is never searched. `logos.GAF` is a second bank, `textures\logos`
-(`0x504734`) loaded once at init by `0x4318C0` (`0x491486`). MEASURED: 10 bank GAFs on retail.
+(`0x504734`) loaded once at init by `0x4318C0` (`0x491486`). MEASURED: 10 bank GAFs on retail. The bank holds the files in
+listing order (`0x42A4AD`, `0x42A504`) and the binder searches it from index 0 (`0x42A1A8..0x42A1C9`), `0x4B8D40` returning a
+file's first sequence of that name, so of two GAFs holding one name the first listed wins [DISASSEMBLED 2026-11-06].
 
 **The GAF in memory, `0x4B8C60`**: the file rebased in place, nothing decoded. The sequence count
 is the **signed** i16 at `+4`; each sequence's frame entries (`+0x28`, stride 8) have only their
@@ -740,10 +817,49 @@ model `objects3d\<object>.3DO` through `0x42A2C0`.
 **The folder names a mod renames in place** (`.data`, every reference passes them as a path or
 pattern [INFERRED: none writes them]): `units` `0x503920`, `textures` `0x503720`, `logos`
 `0x504734`, `logos.GAF` `0x503704`, `objects3d` `0x5036E4`, `scripts` `0x503740`, `anims`
-`0x502E30`, `features` `0x502C7C`. Escalation renames `units` to `unitsE`; TA Zero `units`,
+`0x502E30`, `features` `0x502C7C`, the weapons `0x50392C` and their pattern `0x503934` (DISASSEMBLED: the
+pattern pushed at `0x42A8EC` and `0x42E350`, the name at `0x42A98B` and `0x42E39B`, the two weapon loads), `ai` `0x504B10`
+(MEASURED 2026-11-06 by listing every string each mod's table changes: `weaponE`, `WeaponM`, `weaponP`, `ZWeapon`, and
+`aE` and `zi`; no v1 mod renames `features`). Escalation renames `units` to `unitsE`; TA Zero `units`,
 `textures`, `logos` and `logos.GAF` to `ZUnits`, `Textures`, `logoz`, `logoz.GAF` (MEASURED on
 the compatibility fixtures' executables). The `language` value `0x51FB50` (above, the path
 builder) is set once by WinMain's init.
+
+**Where the loader pushes each name** [DISASSEMBLED 2026-11-17, each site `68 <VA>` read from
+`pristine/TotalA.exe.pristine`]. The wiki's install loader reads every one of these strings out of the
+running mod's image through the sites below and refuses an image whose site does not hold its push
+(`tools/wiki/tavfs.py`, `PROFILE_STRINGS`; `tools/tasim/tasim_load.c` follows the same reads). A path is
+built by `0x4290F0(buf, folder, name, ext)` unless the row says otherwise.
+
+| name | VA, text | pushed at | the read |
+|---|---|---|---|
+| the archive patterns | `0x5028CC` `rev%s.GP3`, `0x5028C4` `*.CCX`, `0x5028BC` `*.UFO`, `0x5028B4` `*.HPI` | `0x41D4EC`, `0x41D540`, `0x41D57A`, `0x41D5B4` | InitTAHPIAry `0x41D4C0`; the first formatted by `0x4E42B0` at `0x41D4F2` with `31` (`0x5028D8`, pushed at `0x41D4E0`) |
+| `units` | `0x503920` `units` | `0x42AA25`, `0x42AB68`, `0x42ABDC`, `0x42D6F1` | the pre-scan `0x42A8D0`'s listing path (built at `0x42AA2B`, listed by `0x4BCA30` at `0x42AA4F`), its per-file open (`0x42AB3E..0x42AB6E`), its `.OVR` open (`0x42ABE2`), and the level's re-read in `0x42D2E0` (`0x42D6E9..0x42D722`) |
+| `*` | `0x50372C` | `0x42AA1C`, `0x42DD03` | the unit listing above; the download listing (`0x42DCFE..0x42DD34`) |
+| `FBI` | `0x503928` | `0x42AA17`, `0x42AB3E`, `0x42D6CF` | the three unit sites above |
+| the weapons folder | `0x50392C` `Weapons` | `0x42A98B`, `0x42E39B` | each listed weapon file's open: the pre-scan's (`0x42A980..0x42A99B`) and the level's weapon load `0x42E310`'s (`0x42E391..0x42E3A1`) |
+| the weapon listing | `0x503934` `Weapons\*.tdf` | `0x42A8EC`, `0x42E350` | the pattern `0x4BCA30` lists in the same two |
+| `TDF` | `0x50341C` | `0x42A980`, `0x42E391`, `0x42D2F3`, `0x42D937`, `0x429EA3`, `0x42DCFE`, `0x42DDA3` | the two weapon opens, moveinfo, sidedata at the level's load and at the menu's, the download listing and its opens |
+| `gamedata` | `0x503360` | `0x42D301`, `0x42D945`, `0x429EB1` | moveinfo's folder and sidedata's |
+| `moveinfo` | `0x503F48` | `0x42D2F8` | the move classes, built at `0x42D307` (`0x42D2F3..0x42D307`) |
+| `sidedata` | `0x503410` | `0x42D93C`, `0x429EA8` | the sides, built at `0x42D94B` (`0x42D937..0x42D94B`) and at `0x429EB7` (`0x429EA3..0x429EB7`) |
+| `download` | `0x503730` | `0x42DD0E`, `0x42DDB0` | the listing's path (built at `0x42DD24`) and each listed file's open (`0x42DDA3..0x42DDB6`) |
+| `guis` | `0x502820` | `0x42D82A`, `0x41AD2C` | the page probe `0x42D824..0x42D83F` (built at `0x42D830`, sized by `0x4BBC40` at `0x42D83A`) and the page loader `0x41AD17..0x41AD5F` (built at `0x41AD4B`, sized at `0x41AD58`; a size of 0 falls through to the side's `%sDL` page, `0x502818` pushed at `0x41AD8E`) |
+| `GUI` | `0x502828` | `0x42D824`, `0x41AD17` | the same two |
+| `features`, `*.tdf` | `0x502C7C`, `0x502C88` | `0x422324`, `0x42231F` | `0x4BCB50(features, *.tdf, -1, 1)`, its arguments set at `0x422310..0x422335` and the call at `0x422339` (`0x422310..0x422331` in the loaders' comments) |
+| `scripts`, `COB` | `0x503740`, `0x503EC8` | `0x42D8DF`, `0x42D8D5` | a type's script from its UnitName (def `+0x20`, `lea` at `0x42D8D2`), built at `0x42D8E5` and loaded by `0x4B2450` at `0x42D8EF` |
+| `objects3d`, `3DO` | `0x5036E4`, `0x5036F0` | `0x42D753`, `0x42D74D` | a type's model, built at `0x42D759` and loaded by `0x4CB560` at `0x42D766` |
+| the Copyright reference, the year template | `0x5038CC`, `0x50390C` | `0x42AABF`, `0x42AAB7` | the pre-scan's `strstr` of the template in the reference; then `mov eax,[0x50390C]` at `0x42B102` and `mov esi,0x5038CC` at `0x42B107` for the compare ([keys](keys.html), the pre-scan) |
+| the Copyright default | `0x5037BC` | `0x42B0E6` | the default `0x4C48C0` copies at `0x42B0FD`, `0x80` bytes, for an FBI without `Copyright` (`0x5037B0`) |
+
+**The level's re-read of a type** (`0x42D6E9..0x42D722`): the path is built at `0x42D709` from the def's
+UnitName, sized by `0x4BBC40` at `0x42D713`, and only a size above 0 reaches the FBI reader `0x42BF40` at
+`0x42D722` (`je` past it at `0x42D71A`), so a type whose own file is empty or missing keeps what the pre-scan
+wrote [INFERRED from the skip]. Two
+types of one UnitName (Total Mayhem's `tronmakenuke.fbi` names `EMPMAKENUKE`) are both re-read from the one
+file of that name (MEASURED 2026-11-13, `tools/tasim/defcheck.py`). **One byte of a name**: the Total Mayhem
+list the profile's test models patches `0x503932` and `0x50393A` (file offsets `0x101F32`, `0x101F3A`), the
+last byte of `Weapons` in each of the two weapon strings, to `M` -- `WeaponM` in both.
 
 **Not established**: run-time patches of these strings by a DLL (TADR's, the loaders); whether a
 mod adds a file layer of its own. The loader reads what the engine mounted at the wiki's first
@@ -931,7 +1047,21 @@ a register once and call through it; the register is given with the load.
    both count as success) or `RegSetValueExA(type, data, *size)`, and closes all three. The
    callers pass the section `Total Annihilation` (`0x5032E8`), except the six values of each
    skirmish player, whose section is `Total Annihilation\Skirmish` (`0x503300`): six callers of
-   the dword read from `0x430C40` on and six of the dword write from `0x43161B` on. Its
+   the dword read from `0x430C40` on and six of the dword write from `0x43161B` on. The two
+   pushes that name the key are `68 D0 9E 50 00` at `0x4B68B1` (`Software`) and `68 B8 9E 50 00`
+   at `0x4B68E8` (the root), its rights chosen at `0x4B688E..0x4B68A5` and its three creates at
+   `0x4B68CB`, `0x4B68EE` and `0x4B690D`. **The root is a string, not the code**: every exe of the
+   compatibility setups carries the stock pushes, and each names its root in the string at
+   `0x509EB8` -- `Cavedog Entertainment` in retail, Total Mayhem's and ProTA's exes (md5-identical
+   to retail) and Twilight's, `TA Esc` in Escalation's, `TA Zero` in TA Zero's (read 2026-11-13 from
+   `pristine/TotalA.exe.pristine` and the seven fixture exes) -- while the Patch Loaders of Total
+   Mayhem and ProTA write `TotalM` and `ProTA` over it in their `DllMain` (MEASURED 2026-11-13: the
+   string read back in a running game, `tools/tasim/engrun.py` `engine_reads`, and the store's alias
+   line). Because a read creates every level, a root the registry refuses to create reads no setting
+   at all: the start-up's `gamespeed` falls back to 10 ([sim](sim.html), *The scheduler, the clock and the test pacing*) and the
+   skirmish's map and seats are the defaults. In a test launch Impure's store serves
+   `HKCU\Software\<the root at 0x509EB8>` as its own key ([settings](../modules/settings.html),
+   *TA's key wherever the exe names it*). Its
    wrappers:
 
    | wrapper | what | callers |
@@ -945,7 +1075,13 @@ a register once and call through it; the register is given with the load.
    **Escalation GOLD 10.2.0 variant [DISASSEMBLED 2026-09-28]:** the same accessor's
    `0x4B68B1` still pushes `Software` at `0x509ED0`, but `0x4B68E8` pushes `TA Esc` at
    `0x509EB8`. The skirmish caller `0x430C3B` still supplies `0x503300`, so the effective
-   key is `HKCU\Software\TA Esc\Total Annihilation\Skirmish`, independent of TADR.
+   key is `HKCU\Software\TA Esc\Total Annihilation\Skirmish`, independent of TADR. A mod chosen
+   by `mod=` reads under its own exe's root too: the mod loader lays the exe's image over the
+   process's (`tagpu_modload.c`, `put_image`), before the startup's registry load [INFERRED from the
+   measurement that follows]. MEASURED
+   2026-11-12 (`tacompat.py wine --impai-survey`): Escalation's `managed-escalation` row, whose
+   `TotalA.exe` on disk names `Cavedog Entertainment`, played the skirmish saved under
+   `Software\TA Esc` and saved its settings back there at the level load.
    `0x50DDF4` also contains the combined root string. The option accessor `0x49F5A0`
    formats the executable directory with `0x5098A0` at `0x49F5CE`; in this executable
    that format is `%s\taesc.ini`, not retail's `%s\totala.ini`. Its
@@ -953,6 +1089,19 @@ a register once and call through it; the register is given with the load.
    (`0x509894`). A test which edits retail's settings is therefore not configuring ESC.
    The highest-ID fixture observed the consequence: retail-key/ini edits left the match
    at 1000 units per player with player nine absent. See [the COB gate](../tadr-port/cob.md).
+
+   **The options file's name is the string at `0x5098A3`** [DISASSEMBLED 2026-11-03]: the tail
+   of the format `0x5098A0` (`%s\totala.ini` in retail), whose one reference in `.text` is that
+   `push 0x5098A0` at `0x49F5CE`; no instruction names `0x5098A3` itself. In retail it is
+   `totala.ini`, followed by three NULs, so the name has 12 characters and a NUL of room before
+   the next string at `0x5098B0`. The Community Patch Loader's `ConfigFileName` writes it at start
+   ([deep-patch-loader.md](../deep-patch-loader.md)), and TADR names its own ini from it and the
+   exe's directory (`TAIniStr`, `HardCodeFunctions.cpp:799`); the names measured on the setups
+   are `taesc.ini` (Escalation GOLD 10.2.0), `tazero.ini` (TA Zero alpha 5), `ta.ini` (Twilight,
+   gammata's) and `totala.ini` in the ProTA and Mayhem exes, which their loader rewrites to
+   `ProTA.ini` and `mayhem.ini`. The strategic icons read it in the running process, within 33
+   bytes, to find a mod's TADR icon set ([strategic icons](../modules/icons.html), *Mod icon
+   sets*).
 
    The dword wrappers carry the options: the loader `0x42F9A0` and the saver
    `REGISTRY_SaveSettings 0x430F00` ("The Visuals options the store owns" above). `0x42F980` and
@@ -968,7 +1117,9 @@ a register once and call through it; the register is given with the load.
    and `0x4E132A` [screens not identified]; the logged runs never reached it.
 5. **A registry-key object, `0x4E2BE0(this, read, subkey, section)`**, `ret 0xC`. It opens
    (`RegOpenKeyA`, for reading) or creates (`RegCreateKeyA`, for writing)
-   `HKCU\Software\Cavedog Entertainment` (`0x50DDF4`), then `section` (the string at
+   `HKCU\Software\Cavedog Entertainment` (`0x50DDF4`, pushed at `0x4E2C0D` and `0x4E2C60`; Escalation's
+   exe holds `Software\TA Esc` there and TA Zero's `Software\TA Zero`, each its own `0x509EB8` root,
+   and Total Mayhem's loader writes its root at `0x50DDFD` [DISASSEMBLED 2026-11-13 in the loader]), then `section` (the string at
    `*0x529E80` when NULL), then `subkey`. Its four constructions name the engine library's own
    keys [INFERRED from the names]: `CavedogLibrary` (`0x50D74C`) with `PerformanceSettings`
    (`0x50DD84`) at `0x4E1B26` and with a computed subkey at `0x4E053A`, and `Cavedog library`
@@ -1033,7 +1184,8 @@ wrote 32).
   nothing else of the registry. It reads `musicvol` (`0x100011AE`, `0x100011D4`) and `cdmode`
   (`0x10001259`, `0x1000127F`) from `HKCU\SOFTWARE\Cavedog Entertainment\Total Annihilation\`
   with `KEY_READ`, and imports no `RegCloseKey`, so it never closes them [DISASSEMBLED, image
-  base `0x10000000`]. The store hooks its two imports as well.
+  base `0x10000000`]. The store hooks its two imports as it does those of every DLL loaded from the folder
+  ([settings](../modules/settings.md)).
 - **`online.dll` and what it loads and starts.** `TotalA.exe` loads `online.dll` itself: a
   path built into `0x512DD0` from `online.dll` (`0x4FD4D0`, at `0x45B30B`), then `LoadLibraryA`
   at `0x45B33F` (the same at `0x45B557` and `0x45B747`). `online.dll` imports no registry
@@ -1053,9 +1205,10 @@ wrote 32).
 - **Our DLL**: the fork's `debug.c` reads `HKLM` version values, in `make DEBUG=1` builds only;
   `utils.c` reads a Voobly key only when `age.dll` is loaded; `indeo.c` writes four `vidc.iv*`
   values under `HKCU\…\Drivers32` at attach and deletes them at detach, which test mode skips
-  (the game plays Smacker and loads no Video for Windows codec). `tagpu_zoom.c` saves
-  `scrollspeed` through `SaveSetting 0x4B6A50`, so it reaches the registry through TA's own
-  imports.
+  (the game plays Smacker and loads no Video for Windows codec). Nothing of ours writes
+  `scrollspeed`: the engine's own save `0x430F00` does, through `SaveSetting 0x4B6A50` and so
+  through TA's own imports, and the byte it saves is never written by the DLL ([input](input.html),
+  *Fields this module owns*).
 - **Not examined**: the system DLLs that may touch the registry for the game (DirectPlay,
   DirectSound); what `ShellExecuteA` starts, from `0x4DA5B0` or from `online.dll`; what the
   extension DLLs read, what `online.dll`'s child processes do, and `mptaext.dll` itself; and
@@ -1063,3 +1216,19 @@ wrote 32).
   `IMAGEHLP.DLL`, `psapi.dll`). None of it is hooked, so none of it is covered by the test
   mode's guarantee ([tacli design](../tacli-design.html) §"The registry: a file in the test
   folder").
+
+## The sites a Patch Loader's named keys write — mapped by us [DISASSEMBLED 2026-11-05]
+
+The fixed sites of a loader list's `[Settings]` keys, from its `patches_apply_presets`, with what
+each holds in the stock exe. `modpack.py loaderdump` measured every byte of three lists landing in
+the process ([the Patch Loader](../deep-patch-loader.html)); the sites not listed here have entries of
+their own on this page and on the units and UI pages.
+
+| VA | key | what it holds in stock |
+|---|---|---|
+| `0x50DDFD` | `RegistryPath` | `Cavedog Entertainment`, the tail of `Software\Cavedog Entertainment`; `0x509EB8` is the second copy |
+| `0x49E9C0` | `MultiplayerVersionMajor` | the immediate of `mov byte [edx+1], 3` |
+| `0x49E9C9` | `MultiplayerVersionMinor` | the immediate of `mov byte [eax+2], 1` |
+| `0x43E786` | `CursorReclaim` | the low two bytes of the displacement of `je 0x43F098` at `0x43E784`; zeroed, the branch falls through |
+| `0x496776`, `0x496779` | `EnableF10Debug` | two bytes of a byte table of `0x22..0x27` values [INFERRED: a key's dispatch index] |
+| `0x4FCC7F` | `IncreaseATMToFillResources` | the top byte of the float `-1000.0` (`0xC47A0000`) |

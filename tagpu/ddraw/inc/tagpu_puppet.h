@@ -21,11 +21,15 @@
    loader has one exit (0x497C6C), or the process ends at its crash handler (0x497CAB). */
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define PUPPET_PLAYERS 10   /* the records a level seats (REC_PLAYERS)                        */
 
 /* 1 while this level plays a recording */
 int tagpu_puppet_on(void);
+/* 1 while this level plays a multiplayer segment, where every seat's units are their owner's own
+   state as the recording peer applied it, a seat that was remote there among them */
+int tagpu_puppet_owner_timed(void);
 /* 1 when `player` is below 10 and a puppet seat of this level */
 int tagpu_puppet_seat(unsigned player);
 /* getter 75 for a puppet seat's unit: the answer of the machine that recorded the segment being
@@ -70,6 +74,10 @@ int tagpu_puppet_contest_in(void);
    gates and the state gate; a level plays a recording only when every gate is in. */
 void tagpu_puppet_init(void);
 int tagpu_puppet_gates_in(void);
+/* GET(`key`) on `cob`: 1 with the value the playing's script reads when its unit is a puppet whose
+   step holds a view of that value -- YARD_OPEN's (tagpu_replay.c, THE SCRIPT'S YARD) or one of the
+   five bits of THE SCRIPT'S BITS -- else 0 and the engine answers. Game thread. */
+int tagpu_puppet_script_get(const char* cob, int key, int32_t* value);
 /* The replay's own create and reply, bracketed on the game thread: the unit gates let through
    what they nest (tagpu_puppet.c, *The replay's own calls*). */
 void tagpu_puppet_open(int open);

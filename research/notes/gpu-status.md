@@ -114,7 +114,7 @@
 | 2.71 | The terrain pass loses its GL, and a whole route comes unpinned — landing 11-5c | [log-vulkan-only-3](modules/log-vulkan-only-3.md#271-the-terrain-pass-loses-its-gl-and-a-whole-route-comes-unpinned-landing-11-5c) |
 | 2.72 | The posed program loses its GL, and its readiness answer stops flattering the engine — landing 11-5d | [log-vulkan-only-3](modules/log-vulkan-only-3.md#272-the-posed-program-loses-its-gl-and-its-readiness-answer-stops-flattering-the-engine-landing-11-5d) |
 |  | 4. What the work taught us | [status-snapshot](modules/status-snapshot.md#4-what-the-work-taught-us) |
-|  | Undithering ships on, and the UI is restored too | [restorer](modules/restorer.md#undithering-ships-on-and-the-ui-is-restored-too) |
+|  | Undithering is the player's choice, and the UI is restored too | [restorer](modules/restorer.md#undithering-is-the-players-choice-and-the-ui-is-restored-too) |
 |  | The restorer had a second lever, and it was on no defaults table | [restorer](modules/restorer.md#the-restorer-had-a-second-lever-and-it-was-on-no-defaults-table) |
 |  | The UI atlas was the one GAF atlas that armed no list | [restorer](modules/restorer.md#the-ui-atlas-was-the-one-gaf-atlas-that-armed-no-list) |
 |  | Where to go next | [status-snapshot](modules/status-snapshot.md#where-to-go-next) |

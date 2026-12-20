@@ -6,39 +6,38 @@
    wiki's draws its hand-over from and what it may call.
 
    IT IS NOT A SECOND IMPLEMENTATION OF THE PASS. Everything arrives through
-   `tagpu_terr_handover` (tagpu_terr.h): the instances are the array the
-   gather filled, the uniforms are the numbers the gather computed, the texels
-   are tagpu_terr.c's CPU mirrors of the tile atlas and the height grid -- the
-   atlas's palette indices expanded here into the RGBA8 base atlas the shader
-   samples -- and the shader is tagpu_terr.c's GLSL through tools/spirv-gen.py.
+   `tagpu_terr_handover` (tagpu_terr.h): the grid and the uniforms are the
+   numbers the gather computed, the texels are tagpu_terr.c's: the tile atlas
+   a band at a time, and the height grid, the level's tile map and the
+   neighbourhood keys whole -- the atlas's palette indices, which the shader
+   expands through the palette -- and the shader is tagpu_terr.c's GLSL through
+   tools/spirv-gen.py.
 
    ---- THE DESIGN, ITEM BY ITEM ----
 
-   1. INSTANCING. One unit quad six vertices long and one INSTANCE per visible
-      cell: a SECOND VkVertexInputBindingDescription at
-      VK_VERTEX_INPUT_RATE_INSTANCE, and vkCmdDraw's `instanceCount`.
+   1. INSTANCING WITH NO INSTANCE BUFFER. One unit quad six vertices long and
+      one INSTANCE per cell of the gather's grid, vkCmdDraw's `instanceCount`
+      = cols x rows, `firstInstance` 0 so `gl_InstanceIndex` is the cell's
+      index. Nothing per cell crosses the seam: the vertex stage derives each
+      cell's tile, mirror and key from two MAP-SCOPED images, the level's tile
+      map (R16_UINT, binding 8) and the neighbourhood keys (R32_UINT, binding
+      9), which it texelFetches. So what crosses the seam a frame is the
+      grid's numbers, whatever the zoom.
 
-      The one trap in it is the FORMAT. The cell record is four unnormalised
-      shorts read by a `vec4` attribute, so the conversion has to be "the
-      integer, as a float". The Vulkan format that does that
-      is R16G16B16A16_SSCALED; _SINT would require the shader's attribute to be
-      an `ivec4` and would read as garbage against a `vec4`. SSCALED is not a
-      format a driver must support as a vertex buffer, so `build_pipelines`
-      ASKS for it and the pass stays down if the answer is no, naming the
-      fallback (widening the record to floats on the CPU) rather than guessing.
-
-   2. THE TEXELS, AND WHY THIS PASS NEEDS NO MIRROR MECHANISM. Terrain's two
-      big textures are built WHOLE, once per map, so the mirror is simply the
-      build buffer kept rather than freed (tagpu_terr.c `s_mirrorWant`) --
-      unlike §2.29's GAF atlas, which is painted incrementally and needs a
-      mirror that is correct from the instant it exists.
+   2. THE TEXELS. The height grid, the tile map and the keys are built WHOLE,
+      once per map or level, and their mirror is the build buffer kept rather
+      than freed (tagpu_terr.c `s_mirrorWant`). The tile atlas is never whole
+      in RAM: this pass fills its image a band of atlas rows a frame, asking
+      the producer for each (tagpu_terr.h `band`, `tagpu_terr_atlas_want`), and
+      samples it only once the last band has landed.
 
    3. SHARED IMAGES, AND SO A LIFETIME QUESTION §2.28 NAMED AND §2.29 DID
       NOT HAVE TO ANSWER. The base atlas is ~24 MB and the height grid up to a few;
       per-slot they would be eight copies of each, in a 32-bit address space
       whose largest free block is the number this phase spends its budget
-      measuring. So both are ONE image, uploaded when the mirror's serial says
-      the bytes moved, behind the write-after-read barrier §2.29 established.
+      measuring. So each of them -- and the tile map and the keys -- is ONE
+      image, uploaded when the mirror's serial says the bytes moved, behind
+      the write-after-read barrier §2.29 established.
 
       Unlike §2.29's atlas, THEIR DIMENSIONS GENUINELY CHANGE -- an in-process
       map change gives the tile set a different count and the height grid a
@@ -125,16 +124,25 @@
 #include <string.h>
 
 #include "tagpu_vk_terr.h"
+#include "tagpu_vk.h"                    /* tagpu_vk_max_image_dim */
 #include "tagpu_terr.h"
 #include "tagpu_vk_shadow.h"
+#include "tagpu_vk_fog.h"               /* the slot's fog image, binding 43 */
 #include "tagpu_vk_restore.h"
 #include "tagpu_restore_guard.h"        /* tagpu_rguard_fault */
 #include "tagpu_vk_stage.h"
 #include "tagpu_pal.h"                  /* tagpu_pal_expand */
+#include "tagpu_vk_chain.h"             /* the mip chains' reducer */
+#include "tagpu_chain.h"                /* their format, level rule and C reference */
 #include "spirv/tagpu_terr.spv.h"
+#include "tagpu_restore_core.h"         /* TAGPU_R_MAXJOBS */
 
-#define UBLK_VS  80                        /* std140, the generated header's   */
+/* a job a page on top of the other consumers' and the probes' (tagpu_restore_core.h) */
+typedef char terr_pages_have_restore_slots[TAGPU_R_MAXJOBS >= 9 + TAGPU_TERR_MAX_PAGES - 1 ? 1 : -1];
+
+#define UBLK_VS  112                       /* std140, the generated header's   */
 #define UBLK_FS  192
+#define UOFF_LOD 176                       /* uLod's offset in the FS block, written at `record` */
 
 /* ---- the entry points ----------------------------------------------------
    Resolved from the seam's `gdpa`/`gipa`, never linked, and this pass's own:
@@ -159,7 +167,8 @@
     X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) X(vkCmdBindDescriptorSets) \
     X(vkCmdDraw) X(vkCmdSetViewport) X(vkCmdSetScissor) \
     X(vkCmdCopyBufferToImage) \
-    X(vkCmdPipelineBarrier) X(vkCmdClearDepthStencilImage)
+    X(vkCmdPipelineBarrier) X(vkCmdClearDepthStencilImage) \
+    X(vkCmdFillBuffer) X(vkCmdCopyImageToBuffer)
 
 #define DECL(n) static PFN_##n n;
 IFNS(DECL)
@@ -170,7 +179,6 @@ enum { ST_UNBUILT = 0, ST_READY = 1, ST_REFUSED = 2 };
 
 static int s_state;
 static int s_downOwed;                     /* a teardown the seam still owes us */
-static int s_downPaying;                   /* ...and the seam is paying it NOW  */
 static int s_drawThis;                     /* `prepare` left a draw for `record` */
 static int s_abFrame;
 static int s_saidRestored;                 /* the latched-restorer line, said once */
@@ -216,13 +224,31 @@ typedef struct {
     VkImage        img;
     VkDeviceMemory mem;
     VkImageView    view;
-    int            w, h;
-    unsigned       serial;                 /* the mirror serial it holds       */
+    int            w, h;                   /* a layer's                        */
+    /* A LAYERED IMAGE (the atlases, a layer a page: tagpu_terr.h): `view` is a
+       2D_ARRAY view of every layer, what the shader's sampler2DArray reads, and
+       `lview[p]` a 2D view of layer p alone, what the restorer and the reducer
+       are handed. `layers` 1 and `array` 0 is a plain 2D image and `view` its
+       2D view. */
+    int            layers, array;
+    VkImageView    lview[TAGPU_TERR_MAX_PAGES];
+    unsigned       serial;                 /* the producer's serial it holds   */
     int            have;                   /* a copy has been recorded into it */
+    /* THE BASE ATLAS'S FILL, a band at a time (tagpu_terr.h `band`): the atlas
+       serial being filled and the next atlas row it needs. `have` is 0 from
+       the first band of a fill until its last, so nothing that samples the
+       image -- the draw, the restorer, the reducer -- reads a half-filled one. */
+    unsigned       filling;
+    int            next;
+    /* the layers a copy has left in SHADER_READ_ONLY_OPTIMAL, a bit each: a
+       copy into one of them keeps its contents and waits for the reads still
+       in flight; a layer never written comes in UNDEFINED */
+    unsigned       laid;
 
     VkImage        oldImg;
     VkDeviceMemory oldMem;
     VkImageView    oldView;
+    VkImageView    oldLview[TAGPU_TERR_MAX_PAGES];
     uint32_t       pending;                /* slots yet to stop naming oldView */
 } SHARED;
 /* WHAT AN IMAGE HERE IS FOR. Everything this pass makes is uploaded and then
@@ -238,16 +264,41 @@ typedef struct {
 #define IMG_SAMPLED   (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
 #define IMG_RESTORED  (IMG_SAMPLED | VK_IMAGE_USAGE_STORAGE_BIT)
 static SHARED s_height;                    /* the height grid, R8             */
-/* THE BASE ATLAS, RGBA8 at the tile atlas's size: every texel its index's
-   colour through the hand-over's palette -- the engine's table --
-   (tagpu_pal_expand, nothing keyed: a tile has no hole). It is what the
-   terrain is drawn from, the restored atlas over it where that has been
-   painted, and it is the restorer's source. Binding 46. `serial` is the
-   tile atlas's serial it was expanded from and `s_basePal` the palette's, and
-   a move of either re-sends the whole image -- the tile atlas is rebuilt whole
-   or not at all, so there is no smaller rect to send. */
+/* THE LEVEL'S TILE MAP, R16_UINT at the map's size, and THE NEIGHBOURHOOD
+   KEYS, R32_UINT on the same grid while the hand-over carries keys -- and
+   whatever it last held while it carries none, which the shader never reads
+   (it fetches a key only under uNbhd, which `prepare` sets only with this
+   hand-over's keys in the image).
+   The vertex stage texelFetches both, bindings 8 and 9; each `serial` is the
+   hand-over's `mapSerial` / `keySerial` it holds. */
+static SHARED s_tmap;
+static SHARED s_keys;
+/* THE BASE ATLAS, R8 at the tile atlas's size: the tile atlas's palette
+   indices as they are, a quarter of the memory an expanded RGBA8 copy takes
+   (75 MB rather than 301 MB for 6P Wild Hunt's 65,029 tiles). The shader and
+   both readers below look each texel up in the engine's table, so its colour
+   is that entry exactly. It is what the terrain is drawn from, the restored
+   atlas over it where that has been painted, the restorer's source (its R8
+   form, `srcBase` 0) and the base chain's (the chain's table form 2).
+   Binding 46. `serial` is the tile atlas's serial it was filled for, and a
+   move of it fills the whole image again, a band a frame from row 0 -- a new
+   serial is a new layout, so no row of the old one stands. */
 static SHARED   s_base;
-static unsigned s_basePal;
+/* THE HAND-OVER'S PAGES (tagpu_terr.h): `s_pageRows` rows of 34-texel cells a
+   page, `s_atlasRows` rows in all, so `s_pages` layers; page p holds rows
+   [p * s_pageRows, min((p + 1) * s_pageRows, s_atlasRows)). Set by `prepare`
+   from the hand-over it bounded, before any image is sized from them. */
+static int      s_pages = 1, s_pageRows = 1, s_atlasRows = 1;
+/* the fill in progress, for its one log line: the frame it began and its bands */
+static unsigned s_baseFillFrame;
+static int      s_baseFillBands;
+
+/* the rows page `p` of a chain of `c->rows` rows a page really holds, out of
+   `total`: a whole page but the last, and never below 0 */
+#define PAGE_ROWS(rowsPerPage, p, total) \
+    ((total) - (p) * (rowsPerPage) < (rowsPerPage) \
+         ? ((total) - (p) * (rowsPerPage) > 0 ? (total) - (p) * (rowsPerPage) : 0) \
+         : (rowsPerPage))
 /* CLASSIC++'s RESTORED TILE ATLAS, RGBA8. A
    third shared image with the same retire discipline as the other two; binding
    41 names it instead of the placeholder `shared_bind` describes. It is
@@ -266,14 +317,20 @@ static SHARED s_rgbAtlas;
    means the atlas stopped being the one the job's rectangles describe, so the
    job goes and a new one is built. `s_rjPal` is the engine palette serial it
    was built with, and a move of it is a new job too: the job keeps the
-   palette it was made with, and the base atlas it reads is re-sent in the new
-   colours. `s_rjNb` is the layout it was built in (`s_nbMode`, below): the
+   palette it was made with and reads the base atlas's indices through it.
+   `s_rjNb` is the layout it was built in (`s_nbMode`, below): the
    choice can move under a standing request when the restorer epoch does, and
    an atlas of either layout can have the other's size, so the layout is
    compared as the serial is rather than left to a resize. `s_rjTried` stops a
    device that refused from being asked once a frame for the rest of the
    session. */
-static TAGPU_VKRJOB* s_rjob;
+/* ONE JOB A PAGE of the per-tile atlas (`s_rjN` of them, page p's at
+   `s_rjobs[p]`, each painting its own layer from the base atlas's same layer
+   through 2D views of exactly those layers, tagpu_vk_restore_job_layers), and
+   one job for the neighbourhood atlas, `s_rjobs[0]`. The set is made, fed and
+   given up together: painted is their sum, idle is all of them, failed is any. */
+static TAGPU_VKRJOB* s_rjobs[TAGPU_TERR_MAX_PAGES];
+static int           s_rjN;
 static unsigned      s_rjSerial, s_rjPal;
 static int           s_rjNb;
 static int           s_rjTried;
@@ -291,9 +348,53 @@ static int           s_rjPainted;          /* job_painted at the last report  */
 static int           s_nbMode, s_nbChosen;
 static unsigned      s_nbFor, s_nbEpoch;
 
+/* ---- THE MIP CHAINS (inc/tagpu_chain.h) ------------------------------------------------------
+   Below a texel a target pixel the fragment stage reads a tile's prefiltered levels instead of
+   one NEAREST texel of level 0, so a sub-pixel pan no longer changes which texel a pixel shows.
+   Two chains, each a SHARED image with the same retire as the atlases (item 3 of the header) and
+   one storage view per level besides its sampled view `sh.view` over all five: `s_chainB` of the
+   base atlas, `s_chainR` of the restored one. A chain has its atlas's grid of 34-texel cells,
+   16 texels a cell at image level 0: `cols` x `rows`. `laid` says the image has left UNDEFINED
+   (it is GENERAL from then on, tagpu_vk_chain.c); `sh.have` that a reduction or a clear has been
+   recorded into it since it was made. `srcSerial`/`srcPal` are the base atlas's serial and
+   palette the base chain was reduced from; `gen` is the restore job generation (`s_rjGen`) the
+   restored chain's ledger follows. `noCols`/`noRows`/`noLayers` is a size the device or the memory rule
+   refused, which is not asked for again until the atlas's size moves or the device goes. */
+#define CHAIN_USAGE (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | \
+                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+#define CELL_PITCH  TAGPU_TERR_CELL_PITCH  /* tagpu_terr.h, which both atlases are laid on */
+#define CELL_BORDER 1
+typedef struct {
+    SHARED      sh;
+    /* level L of page p, a storage view of that one level and layer; `sh.view` is the 2D_ARRAY
+       view of every level and every page that the shader samples */
+    VkImageView lvl[TAGPU_TERR_MAX_PAGES][TAGPU_CHAIN_LEVELS];
+    VkImageView oldLvl[TAGPU_TERR_MAX_PAGES][TAGPU_CHAIN_LEVELS];
+    int         cols, rows, noCols, noRows, noLayers;   /* a page's grid of cells; the refusal's pages */
+    int         laid;
+    unsigned    srcSerial, srcPal, gen;
+} CHAIN;
+static CHAIN     s_chainB, s_chainR;
+static int       s_chainsOn;               /* tagpu_vk_chain_up said yes at build */
+static VkSampler s_sampChain;
+/* THE BASE CHAIN IS CURRENT, set at `prepare` and read at `record`: what `uLod` is gated on, and
+   what binding 47 names. `s_restChain` is uRestChain, and what binding 48 names. */
+static int       s_lodOk, s_restChain;
+static float     s_hZoom;                  /* the uZoom of the frame `prepare` left to draw */
+/* THE LEDGER (`chain_maintain`): the frames of the current job the restored chain covers, and
+   for the neighbourhood job's done line, the keys reduced one by one and the pushes they took */
+static int       s_rcDone, s_rcKeys, s_rcPushes;
+static int       s_rcWhole;                /* the generation's first paint is still to reduce */
+static int       s_rcSaidLate;             /* "painted is past what was queued", said once a job */
+static unsigned  s_chkFrame;               /* the oracle's last check, in render-thread frames */
+#define CHK_BYTES   (16 * TAGPU_CHAIN_TEXELS * 4)   /* 16 cells, every level: 21 824 bytes */
 
-/* what `record` was left to draw */
-static int s_ncell;
+
+/* what `record` was left to draw: the grid's cells, one instance each */
+static uint32_t s_cells;
+/* a copy into the tile map or the keys has not yet been made visible to the
+   vertex stage (`prepare`, after the uploads) */
+static int s_vsOwed;
 static int s_scX, s_scY, s_scW, s_scH;     /* the scissor, in Vulkan framebuffer px */
 /* The scissor's INPUTS, kept as numbers rather than as a copy of the hand-over.
    TAGPU_TERRHAND is full of pointers into the producer's frame memory, and a
@@ -305,20 +406,17 @@ static int   s_hVpL, s_hVpT, s_hVw, s_hVh, s_hScissorOn;
 /* ---- one of these per frame slot, and every field of it is ours for the
    duration of the `prepare`/`record` pair we are handed that slot on. ---- */
 typedef struct {
-    VkBuffer        ibuf;                  /* the frame's cell instances       */
-    VkDeviceMemory  imem;
-    unsigned char*  imap;
-    VkDeviceSize    icap;
-
     TAGPU_VKSTAGE   stage;                 /* the map-scoped uploads, when due  */
 
-    VkImage         pal, fog;              /* the two small per-slot images    */
-    VkDeviceMemory  palMem, fogMem;
-    VkImageView     palView, fogView;
-    VkBuffer        smallStage;
+    VkImage         pal;                   /* the palette, per slot            */
+    VkDeviceMemory  palMem;
+    VkImageView     palView;
+    VkBuffer        smallStage;            /* its staging                      */
     VkDeviceMemory  smallMem;
     unsigned char*  smallMap;
-    int             fogW, fogH;            /* what the fog image is sized for  */
+    unsigned        fogGen;                /* the fog image binding 43 names
+                                              (tagpu_vk_fog_view's generation);
+                                              0 = none written                 */
 
     VkDescriptorSet dset;
     int             built;                 /* the fixed-size half is made      */
@@ -327,41 +425,55 @@ typedef struct {
        about two functions a hundred lines apart. `shared_bind` writes them,
        `record` refuses to draw unless they are still the live views, and
        `slot_free` clears them. See the retire's second rule. */
-    VkImageView     boundBase, boundHeight, boundShadow;
+    VkImageView     boundBase, boundHeight, boundShadow, boundMap, boundKeys;
+    VkImageView     boundChainB, boundChainR;
+
+    /* THE REDUCER'S SETS, base and restored, one a page, from this pass's pool: written in this
+       slot's `prepare` right before every use (`chain_set`), never on another slot's */
+    VkDescriptorSet csB[TAGPU_TERR_MAX_PAGES], csR[TAGPU_TERR_MAX_PAGES];
+    /* THE REDUCER'S BUFFER, CNT_BYTES, mapped: binding 6's four counters at 0 -- the oracle's,
+       and otherwise the valid descriptor a writing dispatch never touches -- and at CNT_PALOFF
+       the engine's table as 256 words, binding 7 of the base chain's set (table form 2) */
+    VkBuffer        cnt;
+    VkDeviceMemory  cntMem;
+    unsigned char*  cntMap;
+    /* THE ORACLE'S COPY of 16 base cells, every level, and what it was taken against; it exists
+       only while tagpu_chaincheck.on does. `chkOwed`: a check was recorded on this slot and is
+       read at its next `prepare`, after the fence. */
+    VkBuffer        chk;
+    VkDeviceMemory  chkMem;
+    unsigned char*  chkMap;
+    int             chkOwed, chkRest, chkCols, chkCells, chkRestCells, chkNb;
+    unsigned        chkSerial, chkPal, chkGen;
+    int             chkPainted;
 } SLOT;
 static SLOT s_slot[TAGPU_VK_SLOTS];
 
 /* THE BOUNDS ARE RE-CHECKED HERE, because a bound that lives in the file that
    produced the number is a bound only while both files are read together
    (the scaffold's rule). Every one of these sizes an allocation or a memcpy.
-   The atlas is 64 cells on a 34-texel pitch, so its width is 2176 and its
-   height grows with the tile count; the height grid is the map in 16-px cells,
-   which tagpu_terr.c already refuses past 4096; the fog grid is the wide-fog
-   builder's and is a few tens of cells. */
+   The tile atlas is the layout tagpu_terr.h names: a whole number of 34-texel
+   columns, at most 256 of them, and of rows; each side within the device's own
+   2D image limit; and as many cells as the tiles it says it holds, so that the
+   column count the shader reads back (atlasW / 34) places every tile the
+   tile map can name inside the image. The neighbourhood atlas is
+   bounded by ATLAS_MAXDIM; the height grid is the map in 16-px cells, which
+   tagpu_terr.c already refuses past 4096. */
 #define ATLAS_MAXDIM 16384
 #define HEIGHT_MAXDIM 4096
-#define FOG_MAXDIM    1024
-/* THE CELL COUNT IS ONE OF THEM. It sizes both the
-   instance buffer (`ncell * ICOMP * sizeof(short)`) and vkCmdDraw's
-   instanceCount, so it belongs under this paragraph's own rule as much as the
-   three above do. tagpu_terr.c clamps its gather to INST_MAX_CELLS, which is
-   this number -- stated here as well, so that neither file has to be read to
-   trust the other. IT MUST NOT BE TIGHTER
-   THAN THE PRODUCER'S: a pass that refused a cell count the gather legitimately
-   published would drop the terrain from the whole viewport. */
-#define CELL_MAX      (3 * 1024 * 1024)
-/* ONE STAGING BUFFER CARRIES BOTH SMALL UPLOADS: the palette (256 x 1 RGBA),
-   then the fog grid (cols x rows RG8, a few KB and a different size whenever
-   the view walks far enough for the grid to be re-laid). One allocation, two
-   vkCmdCopyBufferToImage regions at two offsets -- and it is rebuilt with the
-   fog image, by the same call, so the buffer and the image it feeds can never
-   disagree about the size. */
+/* THE TILE MAP'S SIDE, in 32-px cells: `mapW16 <= 4096` in 16-px cells, and
+   tagpu_terr.c's restore order bounds it the same way. The grid's side is
+   TAGPU_TERR_MAX_SIDE (tagpu_terr.h): it sizes vkCmdDraw's instanceCount,
+   and it is what keeps every column and row the vertex stage derives exact
+   in float. */
+#define TILEMAP_MAXDIM 2048
+/* THE PALETTE'S STAGING (256 x 1 RGBA), made with the slot's fixed half. The
+   fog image is the slot's in tagpu_vk_fog.c, shared with every world pass. */
 #define SMALL_PALOFF 0                     /* 256 x RGBA8                      */
 #define SMALL_FIXED  (256 * 4)             /* what the fixed upload takes      */
-#define SMALL_FOGOFF SMALL_FIXED           /* the grid, cols x rows RG8        */
-/* Both are a multiple of 4 and of their own texel block size, which is what
-   vkCmdCopyBufferToImage requires of a bufferOffset. The two big uploads share
-   one buffer on the same rule -- the height grid at 0 and the base atlas at the
+/* The two big uploads share one buffer, each at an offset that is a multiple
+   of 4 and of its texel block size, which is what vkCmdCopyBufferToImage
+   requires of a bufferOffset -- the height grid at 0 and the base atlas at the
    grid's size rounded up to 4. */
 #define ALIGN4(n) (((n) + 3u) & ~(VkDeviceSize)3u)
 
@@ -425,9 +537,13 @@ static int mk_buffer(const TAGPU_VKPASS* d, VkDeviceSize size, VkBufferUsageFlag
    render target, and a colour attachment has to say so at create
    time. It is passed rather than added to every image here because the flag is
    not free -- a driver may pick a different tiling for an image that can be
-   rendered to -- and three of these four are never rendered to. */
+   rendered to -- and the rest are never rendered to. `levels` is 1 for every image but the
+   mip chains, whose view `view` then spans all of them. */
+/* `layers` array layers; `array` makes `view` a 2D_ARRAY view of every layer
+   (what a sampler2DArray reads), and otherwise it is a 2D view of layer 0 */
 static int mk_image(const TAGPU_VKPASS* d, int w, int h, VkFormat fmt,
-                    VkImageAspectFlags aspect, VkImageUsageFlags usage,
+                    VkImageAspectFlags aspect, VkImageUsageFlags usage, int levels,
+                    int layers, int array,
                     VkImage* img, VkDeviceMemory* mem, VkImageView* view)
 {
     VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
@@ -441,8 +557,8 @@ static int mk_image(const TAGPU_VKPASS* d, int w, int h, VkFormat fmt,
     ici.extent.width = (uint32_t)w;
     ici.extent.height = (uint32_t)h;
     ici.extent.depth = 1;
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
+    ici.mipLevels = (uint32_t)levels;
+    ici.arrayLayers = (uint32_t)layers;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = usage;
@@ -458,11 +574,11 @@ static int mk_image(const TAGPU_VKPASS* d, int w, int h, VkFormat fmt,
     if (vkBindImageMemory(d->dev, *img, *mem, 0) != VK_SUCCESS) return 0;
 
     ivi.image = *img;
-    ivi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    ivi.viewType = array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     ivi.format = fmt;
     ivi.subresourceRange.aspectMask = aspect;
-    ivi.subresourceRange.levelCount = 1;
-    ivi.subresourceRange.layerCount = 1;
+    ivi.subresourceRange.levelCount = (uint32_t)levels;
+    ivi.subresourceRange.layerCount = array ? (uint32_t)layers : 1u;
     if (vkCreateImageView(d->dev, &ivi, NULL, view) != VK_SUCCESS) return 0;
     return 1;
 }
@@ -473,6 +589,32 @@ static void kill_image(const TAGPU_VKPASS* d, VkImage* img, VkDeviceMemory* mem,
     if (*view) { vkDestroyImageView(d->dev, *view, NULL); *view = VK_NULL_HANDLE; }
     if (*img)  { vkDestroyImage(d->dev, *img, NULL);      *img  = VK_NULL_HANDLE; }
     if (*mem)  { vkFreeMemory(d->dev, *mem, NULL);        *mem  = VK_NULL_HANDLE; }
+}
+
+static void kill_lviews(const TAGPU_VKPASS* d, VkImageView* v)
+{
+    int p;
+    for (p = 0; p < TAGPU_TERR_MAX_PAGES; p++)
+        if (v[p]) { vkDestroyImageView(d->dev, v[p], NULL); v[p] = VK_NULL_HANDLE; }
+}
+
+/* a 2D view of each of an array image's `layers`, `levels` levels from level 0 */
+static int mk_lviews(const TAGPU_VKPASS* d, VkImage img, VkFormat fmt, int levels, int layers,
+                     VkImageView* v)
+{
+    int p;
+    for (p = 0; p < layers; p++) {
+        VkImageViewCreateInfo ivi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        ivi.image = img;
+        ivi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        ivi.format = fmt;
+        ivi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        ivi.subresourceRange.levelCount = (uint32_t)levels;
+        ivi.subresourceRange.baseArrayLayer = (uint32_t)p;
+        ivi.subresourceRange.layerCount = 1;
+        if (vkCreateImageView(d->dev, &ivi, NULL, &v[p]) != VK_SUCCESS) return 0;
+    }
+    return 1;
 }
 
 static VkShaderModule mk_module(const TAGPU_VKPASS* d, const uint32_t* w, size_t words)
@@ -533,13 +675,19 @@ static void copy_rect(VkCommandBuffer cb, VkBuffer src, VkDeviceSize srcOff,
 
 /* ---- the slot ----------------------------------------------------------- */
 
+/* The oracle's copy buffer goes with the lever, and with the slot. An owed check goes with it:
+   its numbers were never read, and the next check is 120 frames away. */
+static void chk_free(const TAGPU_VKPASS* d, SLOT* s)
+{
+    if (s->chkMap) { vkUnmapMemory(d->dev, s->chkMem); s->chkMap = NULL; }
+    if (s->chk) { vkDestroyBuffer(d->dev, s->chk, NULL); s->chk = VK_NULL_HANDLE; }
+    if (s->chkMem) { vkFreeMemory(d->dev, s->chkMem, NULL); s->chkMem = VK_NULL_HANDLE; }
+    s->chkOwed = 0;
+}
+
 static void slot_free(const TAGPU_VKPASS* d, SLOT* s)
 {
     VkDevice dev = d->dev;
-    if (s->imap) { vkUnmapMemory(dev, s->imem); s->imap = NULL; }
-    if (s->ibuf) { vkDestroyBuffer(dev, s->ibuf, NULL); s->ibuf = VK_NULL_HANDLE; }
-    if (s->imem) { vkFreeMemory(dev, s->imem, NULL); s->imem = VK_NULL_HANDLE; }
-    s->icap = 0;
     tagpu_vk_stage_drop(d, &s->stage);
     /* THE UNMAP IS GUARDED BY THE MAP POINTER, NOT BY THE ALLOCATION: a
        vkMapMemory that failed leaves the allocation standing and unmapping it
@@ -548,25 +696,52 @@ static void slot_free(const TAGPU_VKPASS* d, SLOT* s)
     if (s->smallStage) { vkDestroyBuffer(dev, s->smallStage, NULL); s->smallStage = VK_NULL_HANDLE; }
     if (s->smallMem) { vkFreeMemory(dev, s->smallMem, NULL); s->smallMem = VK_NULL_HANDLE; }
     kill_image(d, &s->pal, &s->palMem, &s->palView);
-    kill_image(d, &s->fog, &s->fogMem, &s->fogView);
-    s->fogW = s->fogH = 0;
+    /* the counters and the oracle's copy: the reducer's sets name the counters, and are written
+       again before their next use (`chain_set`) */
+    if (s->cntMap) { vkUnmapMemory(dev, s->cntMem); s->cntMap = NULL; }
+    if (s->cnt) { vkDestroyBuffer(dev, s->cnt, NULL); s->cnt = VK_NULL_HANDLE; }
+    if (s->cntMem) { vkFreeMemory(dev, s->cntMem, NULL); s->cntMem = VK_NULL_HANDLE; }
+    chk_free(d, s);
     /* the set this slot holds names nothing live any more, and `record` tests
        exactly that before it draws */
     s->boundBase = s->boundHeight = s->boundShadow = VK_NULL_HANDLE;
+    s->boundMap = s->boundKeys = VK_NULL_HANDLE;
+    s->boundChainB = s->boundChainR = VK_NULL_HANDLE;
+    s->fogGen = 0;
     s->built = 0;
 }
 
-/* The fixed-size half of a slot: the palette image, and the descriptor write
-   that never changes again. The shared images' bindings are NOT here -- they
-   are rewritten on every prepare (see `shared_bind`). */
+/* THE REDUCER'S BUFFER (SLOT.cnt). The palette sits at 256 because a storage buffer's offset
+   must be a multiple of minStorageBufferOffsetAlignment, which the specification caps at 256. */
+#define CNT_PALOFF 256
+#define CNT_BYTES  (CNT_PALOFF + 256 * 4)
+
+/* The fixed-size half of a slot: the palette image and its staging, and the
+   descriptor write that never changes again. The shared images' bindings are
+   NOT here -- they are rewritten on every prepare (see `shared_bind`), and the
+   fog image's whenever its generation moves (`fog_bind`). */
 static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
 {
     VkDescriptorImageInfo ii;
     VkWriteDescriptorSet wr;
 
     if (s->built) return 1;
-    if (!mk_image(d, 256, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLED,
+    if (!mk_image(d, 256, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLED, 1, 1, 0,
                   &s->pal, &s->palMem, &s->palView)) return 0;
+    if (!mk_buffer(d, (VkDeviceSize)SMALL_FIXED, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &s->smallStage, &s->smallMem, &s->smallMap)) return 0;
+    /* THE REDUCER'S COUNTERS AND PALETTE. A refusal leaves `cnt` NULL and the slot draws at
+       level 0 (`chain_maintain` returns on it): a chain that cannot stand never refuses a frame. */
+    if (s_chainsOn &&
+        !mk_buffer(d, CNT_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &s->cnt, &s->cntMem, &s->cntMap)) {
+        if (s->cntMap) { vkUnmapMemory(d->dev, s->cntMem); s->cntMap = NULL; }
+        if (s->cnt) { vkDestroyBuffer(d->dev, s->cnt, NULL); s->cnt = VK_NULL_HANDLE; }
+        if (s->cntMem) { vkFreeMemory(d->dev, s->cntMem, NULL); s->cntMem = VK_NULL_HANDLE; }
+        plog(d, "terr: no reducer buffer for a frame slot - that slot draws at level 0");
+    }
 
     memset(&ii, 0, sizeof ii); memset(&wr, 0, sizeof wr);
     ii.sampler = s_samp; ii.imageView = s->palView;
@@ -579,82 +754,64 @@ static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
     return 1;
 }
 
-/* This slot's fog-grid image at `w` x `h`, rebuilt when the dimensions move --
-   which they do whenever the view walks far enough for the grid to be re-laid.
-   Free because the slot is ours: see §2.28's one-line invariant. */
-static int slot_fog(const TAGPU_VKPASS* d, SLOT* s, int w, int h)
+/* Binding 43, the slot's fog image (tagpu_vk_fog.h), rewritten when the image
+   it names is not the one the slot holds now -- legal here because this is
+   the slot's own `prepare`, after the seam's wait on its fence and after
+   tagpu_vk_fog_prepare for the same slot. Through `s_samp`, NEAREST: the image
+   is R32_UINT and the shader only texelFetches it. 0 when there is no image. */
+static int fog_bind(const TAGPU_VKPASS* d, SLOT* s, uint32_t slot)
 {
     VkDescriptorImageInfo ii;
     VkWriteDescriptorSet wr;
-    if (s->fogW == w && s->fogH == h && s->fog && s->smallStage) return 1;
-    kill_image(d, &s->fog, &s->fogMem, &s->fogView);
-    s->fogW = s->fogH = 0;
-    if (!mk_image(d, w, h, VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLED,
-                  &s->fog, &s->fogMem, &s->fogView)) return 0;
-    /* the staging buffer goes with it: the fog grid's bytes are its tail, so
-       its size follows the grid's and the two are made in one place */
-    if (s->smallMap) { vkUnmapMemory(d->dev, s->smallMem); s->smallMap = NULL; }
-    if (s->smallStage) { vkDestroyBuffer(d->dev, s->smallStage, NULL); s->smallStage = VK_NULL_HANDLE; }
-    if (s->smallMem) { vkFreeMemory(d->dev, s->smallMem, NULL); s->smallMem = VK_NULL_HANDLE; }
-    if (!mk_buffer(d, (VkDeviceSize)SMALL_FIXED + (VkDeviceSize)w * h * 2,
-                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                   &s->smallStage, &s->smallMem, &s->smallMap)) return 0;
+    unsigned gen;
+    VkImageView v = tagpu_vk_fog_view((int)slot, &gen);
+    if (!v) return 0;
+    if (s->fogGen == gen) return 1;
     memset(&ii, 0, sizeof ii); memset(&wr, 0, sizeof wr);
-    ii.sampler = s_samp; ii.imageView = s->fogView;
+    ii.sampler = s_samp; ii.imageView = v;
     ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     wr.dstSet = s->dset; wr.dstBinding = 43; wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
     vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
-    s->fogW = w; s->fogH = h;
-    return 1;
-}
-
-/* Room for `bytes` of cell instances in this slot, grown by doubling and never
-   shrunk while the pass is drawing. */
-static int slot_inst(const TAGPU_VKPASS* d, SLOT* s, VkDeviceSize bytes)
-{
-    VkDeviceSize want = 65536;
-    if (s->icap >= bytes && s->ibuf) return 1;
-    while (want < bytes) want *= 2;
-    if (s->imap) { vkUnmapMemory(d->dev, s->imem); s->imap = NULL; }
-    if (s->ibuf) { vkDestroyBuffer(d->dev, s->ibuf, NULL); s->ibuf = VK_NULL_HANDLE; }
-    if (s->imem) { vkFreeMemory(d->dev, s->imem, NULL); s->imem = VK_NULL_HANDLE; }
-    s->icap = 0;
-    if (!mk_buffer(d, want, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                   &s->ibuf, &s->imem, &s->imap)) return 0;
-    s->icap = want;
+    s->fogGen = gen;
     return 1;
 }
 
 /* ---- the shared images -------------------------------------------------- */
 
-/* Retire what is there and put a new image of `w` x `h` in its place. Returns
-   0 when a retire is still outstanding (the caller draws nothing this frame and
-   tries again) or when the device refused the image. See item 3 of the header. */
-static int shared_resize(const TAGPU_VKPASS* d, SHARED* sh, int w, int h,
+/* Retire what is there and put a new image of `w` x `h` in its place --
+   `layers` layers of it with a 2D_ARRAY `view` and a 2D view a layer when
+   `array`, else a plain 2D image. Returns 0 when a retire is still outstanding
+   (the caller draws nothing this frame and tries again) or when the device
+   refused the image. See item 3 of the header. */
+static int shared_resize(const TAGPU_VKPASS* d, SHARED* sh, int w, int h, int layers, int array,
                          VkFormat fmt, VkImageUsageFlags usage)
 {
-    if (sh->img && sh->w == w && sh->h == h) return 1;
+    if (layers < 1 || layers > TAGPU_TERR_MAX_PAGES || (!array && layers != 1)) return 0;
+    if (sh->img && sh->w == w && sh->h == h && sh->layers == layers && sh->array == array) return 1;
     if (sh->oldImg) return 0;              /* one retire at a time, by design  */
     if (sh->img) {
         sh->oldImg = sh->img; sh->oldMem = sh->mem; sh->oldView = sh->view;
+        memcpy(sh->oldLview, sh->lview, sizeof sh->lview);
+        memset(sh->lview, 0, sizeof sh->lview);
         sh->img = VK_NULL_HANDLE; sh->mem = VK_NULL_HANDLE; sh->view = VK_NULL_HANDLE;
         sh->pending = d->slots >= 32 ? 0xFFFFFFFFu : ((1u << d->slots) - 1u);
     }
-    sh->w = sh->h = 0; sh->serial = 0; sh->have = 0;
-    if (!mk_image(d, w, h, fmt, VK_IMAGE_ASPECT_COLOR_BIT, usage,
-                  &sh->img, &sh->mem, &sh->view)) {
+    sh->w = sh->h = 0; sh->layers = 0; sh->array = 0; sh->serial = 0; sh->have = 0;
+    sh->filling = 0; sh->next = 0; sh->laid = 0;
+    if (!mk_image(d, w, h, fmt, VK_IMAGE_ASPECT_COLOR_BIT, usage, 1, layers, array,
+                  &sh->img, &sh->mem, &sh->view) ||
+        (array && !mk_lviews(d, sh->img, fmt, 1, layers, sh->lview))) {
         /* mk_image can fail after vkCreateImage succeeded, so the half-made
            object is given back here: the caller's "is there an image at all"
            test is what tells a device refusal from a retire still clearing, and
            a partial one would read as the second for ever. */
+        kill_lviews(d, sh->lview);
         kill_image(d, &sh->img, &sh->mem, &sh->view);
         return 0;
     }
-    sh->w = w; sh->h = h;
+    sh->w = w; sh->h = h; sh->layers = layers; sh->array = array;
     return 1;
 }
 
@@ -676,6 +833,7 @@ static void shared_slot_done(const TAGPU_VKPASS* d, SHARED* sh, uint32_t slot)
     if (!sh->oldImg) return;
     sh->pending &= ~(1u << slot);
     if (sh->pending == 0) {
+        kill_lviews(d, sh->oldLview);
         kill_image(d, &sh->oldImg, &sh->oldMem, &sh->oldView);
     }
 }
@@ -687,12 +845,14 @@ static int build_samplers(const TAGPU_VKPASS* d)
     VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     VkFormatProperties fp;
     int i;
-    /* the four formats this pass samples, asked for rather than assumed: the
-       height grid's, the fog grid's, the palette's and the base atlas's, and
-       the shadow dummy's */
-    static const VkFormat need[4] = { VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM,
-                                      VK_FORMAT_R8G8B8A8_UNORM, SHADOW_DUMMY_FMT };
-    for (i = 0; i < 4; i++) {
+    /* the formats this pass samples, asked for rather than assumed: the
+       height grid's, the palette's and the base atlas's, the tile map's and
+       the keys', and the shadow dummy's (the fog image's is tagpu_vk_fog.c's
+       to ask) */
+    static const VkFormat need[5] = { VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                                      VK_FORMAT_R16_UINT, VK_FORMAT_R32_UINT,
+                                      SHADOW_DUMMY_FMT };
+    for (i = 0; i < 5; i++) {
         vkGetPhysicalDeviceFormatProperties(d->pd, need[i], &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
             plog(d, "terr: this device cannot sample format %d - the pass stays down",
@@ -701,9 +861,11 @@ static int build_samplers(const TAGPU_VKPASS* d)
         }
     }
     /* NEAREST AND CLAMP_TO_EDGE. The base atlas is the only one the shader
-       reaches through this sampler at all -- the palette, the fog grid and the
-       height grid are all texelFetch -- and NEAREST is the engine's own tile
-       blit: every screen pixel one tile texel, never a blend of two. */
+       reaches through this sampler at all -- the palette, the fog source, the
+       height grid, the tile map and the keys are all texelFetch -- and NEAREST
+       is the engine's own tile blit: every screen pixel one tile texel, never
+       a blend of two. NEAREST is also what an integer format may be sampled
+       with at all. */
     sci.magFilter = VK_FILTER_NEAREST;
     sci.minFilter = VK_FILTER_NEAREST;
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -713,6 +875,12 @@ static int build_samplers(const TAGPU_VKPASS* d)
     sci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     sci.maxLod = 0.0f;
     if (vkCreateSampler(d->dev, &sci, NULL, &s_samp) != VK_SUCCESS) return 0;
+    /* THE CHAINS' SAMPLER, bindings 47 and 48. The fragment stage only texelFetches them, which
+       ignores the sampler; the levels are named because the lab's GL ES needs a mipmapped
+       minification filter to fetch at a level above 0, and the two should say the same thing. */
+    sci.maxLod = (float)(TAGPU_CHAIN_LEVELS - 1);
+    if (vkCreateSampler(d->dev, &sci, NULL, &s_sampChain) != VK_SUCCESS) return 0;
+    sci.maxLod = 0.0f;
     /* THE COMPARE SAMPLER: compare LESS_OR_EQUAL, with MIN and MAG **LINEAR**
        -- taShadowAt's 16-tap PCF is bilinear, and that filtering is half of what
        makes the penumbra smooth -- so this one is LINEAR too.
@@ -761,12 +929,12 @@ static int build_samplers(const TAGPU_VKPASS* d)
 
 static int build_pipeline(const TAGPU_VKPASS* d)
 {
-    VkDescriptorSetLayoutBinding b[11];
+    VkDescriptorSetLayoutBinding b[13];
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkPipelineShaderStageCreateInfo st[2];
-    VkVertexInputBindingDescription vb[2];
-    VkVertexInputAttributeDescription va[3];
+    VkVertexInputBindingDescription vb;
+    VkVertexInputAttributeDescription va;
     VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -778,40 +946,35 @@ static int build_pipeline(const TAGPU_VKPASS* d)
     VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     VkGraphicsPipelineCreateInfo gp = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
-    VkFormatProperties fp;
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
     VkResult r;
     int i, ok = 0;
 
-    /* THE INSTANCE FORMAT IS ASKED FOR (item 1 of the file header). */
-    vkGetPhysicalDeviceFormatProperties(d->pd, VK_FORMAT_R16G16B16A16_SSCALED, &fp);
-    if (!(fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT)) {
-        plog(d, "terr: this device does not take R16G16B16A16_SSCALED as a vertex "
-                "format - the Vulkan edition of the terrain pass stays down. "
-                "The fix, if a device is ever found here, "
-                "is to widen the cell record to four floats on the CPU: every "
-                "field is a small integer and is exact in float.");
-        return 0;
-    }
-
     /* THE BINDINGS ARE THE GENERATOR'S, NOT THIS FILE'S: tools/spirv-gen.py
        allocates them BY STAGE, so set 0 binding 0 is the vertex stage's uniform
-       block, 32 the fragment stage's, and 40.. its samplers in declaration
-       order -- uPal, uAtlasRGB, uHeight, uFogGrid, uShadowCmp, uShadowRaw,
-       uBase. The std140 offsets are printed in the generated header and
+       block, 8.. its samplers in declaration order -- uTileMap, uKeys -- 32
+       the fragment stage's block, and 40.. its samplers -- uPal, uAtlasRGB,
+       uHeight, uFogSrc, uShadowCmp, uShadowRaw, uBase, uChainBase,
+       uChainRest. The std140 offsets are printed in the generated header and
        are the contract for what goes into those buffers. */
     memset(b, 0, sizeof b);
     b[0].binding = 0;  b[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     b[0].descriptorCount = 1; b[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     b[1].binding = 32; b[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     b[1].descriptorCount = 1; b[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (i = 2; i < 9; i++) {
+    for (i = 2; i < 11; i++) {
         b[i].binding = (uint32_t)(40 + (i - 2));
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
-    dli.bindingCount = 9; dli.pBindings = b;
+    for (i = 11; i < 13; i++) {
+        b[i].binding = (uint32_t)(8 + (i - 11));
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    }
+    dli.bindingCount = 13; dli.pBindings = b;
     if (vkCreateDescriptorSetLayout(d->dev, &dli, NULL, &s_dsl) != VK_SUCCESS) return 0;
 
     pli.setLayoutCount = 1; pli.pSetLayouts = &s_dsl;
@@ -829,23 +992,16 @@ static int build_pipeline(const TAGPU_VKPASS* d)
     st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs; st[1].pName = "main";
 
-    /* TWO BINDINGS (item 1). Binding 0 is the unit quad at VERTEX rate -- six
-       corners, uploaded once -- and binding 1 is this frame's cell records at
-       INSTANCE rate, two attributes of four shorts each (tagpu_terr.h). */
-    memset(vb, 0, sizeof vb);
-    vb[0].binding = 0; vb[0].stride = 2 * sizeof(float);
-    vb[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    vb[1].binding = 1; vb[1].stride = TAGPU_TERR_ICOMP * sizeof(short);
-    vb[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
-    memset(va, 0, sizeof va);
-    va[0].location = 0; va[0].binding = 0; va[0].format = VK_FORMAT_R32G32_SFLOAT;
-    va[0].offset = 0;
-    va[1].location = 1; va[1].binding = 1;
-    va[1].format = VK_FORMAT_R16G16B16A16_SSCALED; va[1].offset = 0;
-    va[2].location = 2; va[2].binding = 1;
-    va[2].format = VK_FORMAT_R16G16B16A16_SSCALED; va[2].offset = 4 * sizeof(short);
-    vi.vertexBindingDescriptionCount = 2; vi.pVertexBindingDescriptions = vb;
-    vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = va;
+    /* ONE BINDING (item 1): the unit quad at VERTEX rate -- six corners,
+       uploaded once. The cell is the instance index, not an attribute. */
+    memset(&vb, 0, sizeof vb);
+    vb.binding = 0; vb.stride = 2 * sizeof(float);
+    vb.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    memset(&va, 0, sizeof va);
+    va.location = 0; va.binding = 0; va.format = VK_FORMAT_R32G32_SFLOAT;
+    va.offset = 0;
+    vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &vb;
+    vi.vertexAttributeDescriptionCount = 1; vi.pVertexAttributeDescriptions = &va;
 
     /* A LIST: TAGPU_TERR_QUAD is six corners
        in the engine's own vertex order, with the shared edge on (1,0)-(0,1). */
@@ -903,31 +1059,42 @@ out:
 
 static int build_descriptors(const TAGPU_VKPASS* d)
 {
-    VkDescriptorPoolSize ps[2];
+    VkDescriptorPoolSize ps[4];
     VkDescriptorPoolCreateInfo dpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    VkDescriptorSetLayout lay[TAGPU_VK_SLOTS];
-    VkDescriptorSet sets[TAGPU_VK_SLOTS];
+    VkDescriptorSetLayout lay[(1 + 2 * TAGPU_TERR_MAX_PAGES) * TAGPU_VK_SLOTS];
+    VkDescriptorSet sets[(1 + 2 * TAGPU_TERR_MAX_PAGES) * TAGPU_VK_SLOTS];
     VkDescriptorSetAllocateInfo dai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    uint32_t i;
+    uint32_t i, p, chains = s_chainsOn ? 1u : 0u, rsets = 2 * TAGPU_TERR_MAX_PAGES * chains;
 
+    /* per slot: the graphics set (two blocks, eleven samplers), and with the chains up the
+       reducer's two sets a page (one sampler, five storage images and two storage buffers each) */
     memset(ps, 0, sizeof ps);
     ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         ps[0].descriptorCount = d->slots * 2;
-    ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[1].descriptorCount = d->slots * 7;
-    dpi.maxSets = d->slots;
-    dpi.poolSizeCount = 2; dpi.pPoolSizes = ps;
+    ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    ps[1].descriptorCount = d->slots * (11 + rsets);
+    ps[2].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          ps[2].descriptorCount = d->slots * 5 * rsets;
+    ps[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         ps[3].descriptorCount = d->slots * 2 * rsets;
+    dpi.maxSets = d->slots * (1 + rsets);
+    dpi.poolSizeCount = chains ? 4 : 2; dpi.pPoolSizes = ps;
     if (vkCreateDescriptorPool(d->dev, &dpi, NULL, &s_dpool) != VK_SUCCESS) return 0;
 
     for (i = 0; i < d->slots; i++) lay[i] = s_dsl;
+    for (i = d->slots; i < d->slots * (1 + rsets); i++) lay[i] = tagpu_vk_chain_dsl();
     dai.descriptorPool = s_dpool;
-    dai.descriptorSetCount = d->slots;
+    dai.descriptorSetCount = d->slots * (1 + rsets);
     dai.pSetLayouts = lay;
     if (vkAllocateDescriptorSets(d->dev, &dai, sets) != VK_SUCCESS) return 0;
+    for (i = 0; chains && i < d->slots; i++)
+        for (p = 0; p < TAGPU_TERR_MAX_PAGES; p++) {
+            s_slot[i].csB[p] = sets[d->slots + rsets * i + 2 * p];
+            s_slot[i].csR[p] = sets[d->slots + rsets * i + 2 * p + 1];
+        }
 
     /* The two uniform blocks are written now and never again -- they name a
        fixed range of a buffer whose CONTENTS change per frame. The samplers are
        written when there is an image to name: 40 by `slot_build`, 43 by
-       `slot_fog`, 44 and 45 by `shadow_build`, and 41/42/46 (and 44/45 again)
-       on every prepare by `shared_bind`. */
+       `fog_bind`, 44 and 45 by `shadow_build`, and 8/9/41/42/46/47/48 (and
+       44/45 again) on every prepare by `shared_bind`. */
     for (i = 0; i < d->slots; i++) {
         VkDescriptorBufferInfo bi[2];
         VkWriteDescriptorSet w[2];
@@ -949,7 +1116,7 @@ static int build_descriptors(const TAGPU_VKPASS* d)
 static int shadow_build(const TAGPU_VKPASS* d)
 {
     uint32_t i;
-    if (!mk_image(d, 1, 1, SHADOW_DUMMY_FMT, VK_IMAGE_ASPECT_DEPTH_BIT, IMG_SAMPLED,
+    if (!mk_image(d, 1, 1, SHADOW_DUMMY_FMT, VK_IMAGE_ASPECT_DEPTH_BIT, IMG_SAMPLED, 1, 1, 0,
                   &s_shImg, &s_shMem, &s_shView)) return 0;
     for (i = 0; i < d->slots; i++) {
         VkDescriptorImageInfo ii[2];
@@ -997,15 +1164,15 @@ static void shadow_ready(VkCommandBuffer cb)
     s_shReady = 1;
 }
 
-/* Point this slot's 41, 42 and 46 -- and the shadow pair, 44 and 45 -- at the
-   shared images as they stand now.
+/* Point this slot's 8, 9, 41, 42, 46, 47 and 48 -- and the shadow pair, 44 and 45 --
+   at the shared images as they stand now.
    ON EVERY PREPARE, and that is the point: it is the one instant the seam's
    fence proves this set is not in use, so a shared image that had to be
    replaced is picked up here rather than by a write that reaches every slot. */
 static void shared_bind(const TAGPU_VKPASS* d, uint32_t slot)
 {
-    VkDescriptorImageInfo ii[5];
-    VkWriteDescriptorSet wr[5];
+    VkDescriptorImageInfo ii[9];
+    VkWriteDescriptorSet wr[9];
     memset(ii, 0, sizeof ii); memset(wr, 0, sizeof wr);
     /* 46 is uBase, NEAREST: the tile texel as the engine blits it */
     ii[0].sampler = s_samp; ii[0].imageView = s_base.view;
@@ -1031,17 +1198,18 @@ static void shared_bind(const TAGPU_VKPASS* d, uint32_t slot)
        `imageLayout = SHADER_READ_ONLY_OPTIMAL` is a descriptor-layout mismatch
        on a statically-used binding, which the validation layers report and
        which the spec leaves undefined if the shader's `uRestored == 1 ? … : …`
-       is compiled as a select rather than a branch. `have` is set from
-       `painted > 0`, which cannot happen before that clear, so testing it is
-       exactly "this image has left UNDEFINED".
+       is compiled as a select rather than a branch. `have` is set once every
+       page's job has painted (`rjobs_all_painted`; one job on a map of one
+       page), and a job paints only after its clear of its own layer, so
+       testing it is exactly "every layer of this image has left UNDEFINED".
        It is also the pair that computes `uRestored` below, which is what makes
        the flag and this descriptor agree by construction rather than by a
        refusal placed somewhere else. */
     if (s_rgbAtlas.view && s_rgbAtlas.have) ii[1].imageView = s_rgbAtlas.view;
-    /* 42 is uHeight; with no grid it names the base atlas's view, which the
+    /* 42 is uHeight; with no grid it names the base atlas's layer-0 view, which the
        shader never samples -- its `uHDim.x > 0.5` test is what gates it */
     ii[2].sampler = s_samp;
-    ii[2].imageView = s_height.view ? s_height.view : s_base.view;
+    ii[2].imageView = s_height.view ? s_height.view : s_base.lview[0];
     ii[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     wr[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     wr[0].dstSet = s_slot[slot].dset; wr[0].dstBinding = 46; wr[0].descriptorCount = 1;
@@ -1067,9 +1235,39 @@ static void shared_bind(const TAGPU_VKPASS* d, uint32_t slot)
         wr[4] = wr[0]; wr[4].dstBinding = 45; wr[4].pImageInfo = &ii[4];
         s_slot[slot].boundShadow = sv;
     }
-    vkUpdateDescriptorSets(d->dev, 5, wr, 0, NULL);
+    /* 8 and 9 are the vertex stage's uTileMap and uKeys, texelFetched, so the
+       sampler is only the descriptor's; `prepare` reaches this only with both
+       images made, which `record` re-checks against these views */
+    ii[5].sampler = s_samp; ii[5].imageView = s_tmap.view;
+    ii[5].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ii[6].sampler = s_samp; ii[6].imageView = s_keys.view;
+    ii[6].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    wr[5] = wr[0]; wr[5].dstBinding = 8; wr[5].pImageInfo = &ii[5];
+    wr[6] = wr[0]; wr[6].dstBinding = 9; wr[6].pImageInfo = &ii[6];
+    /* 47 AND 48 ARE THE CHAINS, uChainBase and uChainRest, GENERAL for life
+       (tagpu_vk_chain.c). Each names its chain exactly when the flag that
+       lets the shader fetch from it is set -- `s_lodOk` (uLod > 0 at all) and
+       `s_restChain` (uRestChain), both computed in this `prepare` before this
+       call, from the same facts -- and otherwise the base atlas's view in its
+       own layout: a valid descriptor that nothing samples. Both flags require
+       the chain `laid`, so a chain is never named while it is still UNDEFINED:
+       a statically-used binding in the wrong layout is the mismatch binding 41's
+       comment describes. */
+    ii[7].sampler = s_sampChain;
+    ii[7].imageView = s_lodOk ? s_chainB.sh.view : s_base.view;
+    ii[7].imageLayout = s_lodOk ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ii[8].sampler = s_sampChain;
+    ii[8].imageView = s_restChain ? s_chainR.sh.view : s_base.view;
+    ii[8].imageLayout = s_restChain ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    wr[7] = wr[0]; wr[7].dstBinding = 47; wr[7].pImageInfo = &ii[7];
+    wr[8] = wr[0]; wr[8].dstBinding = 48; wr[8].pImageInfo = &ii[8];
+    vkUpdateDescriptorSets(d->dev, 9, wr, 0, NULL);
     s_slot[slot].boundBase   = ii[0].imageView;
     s_slot[slot].boundHeight = ii[2].imageView;
+    s_slot[slot].boundMap    = ii[5].imageView;
+    s_slot[slot].boundKeys   = ii[6].imageView;
+    s_slot[slot].boundChainB = ii[7].imageView;
+    s_slot[slot].boundChainR = ii[8].imageView;
 }
 
 static int build(const TAGPU_VKPASS* d)
@@ -1116,6 +1314,9 @@ static int build(const TAGPU_VKPASS* d)
     memcpy(qmap, quad, sizeof quad);
     if (!build_samplers(d)) return 0;
     if (!build_pipeline(d)) return 0;
+    /* THE REDUCER IS ASKED HERE, ONCE PER BUILD: its answer sizes the pool. A device that will
+       not reduce draws every zoom from the atlases' level 0, the picture without chains. */
+    s_chainsOn = tagpu_vk_chain_up(d);
     if (!build_descriptors(d)) return 0;
     if (!shadow_build(d)) return 0;
 
@@ -1165,13 +1366,75 @@ static void terr_scissor(uint32_t w, uint32_t h)
     s_scX = x0; s_scY = y0; s_scW = ww; s_scH = hh;
 }
 
+static void rjobs_free(const TAGPU_VKPASS* d)
+{
+    int p;
+    for (p = 0; p < TAGPU_TERR_MAX_PAGES; p++)
+        if (s_rjobs[p]) { tagpu_vk_restore_job_free(d, s_rjobs[p]); s_rjobs[p] = NULL; }
+    s_rjN = 0;
+}
+
+static int rjobs_painted(void)
+{
+    int p, n = 0;
+    for (p = 0; p < s_rjN; p++) if (s_rjobs[p]) n += tagpu_vk_restore_job_painted(s_rjobs[p]);
+    return n;
+}
+
+/* EVERY PAGE HAS PAINTED: each job's first paint follows its clear of its own
+   layer (the restorer's `dst_ready`), so this is "every layer of the image has
+   left UNDEFINED" -- the condition for naming the whole array in a sampled
+   layout, which `have` is (see binding 41 in `shared_bind`) */
+static int rjobs_all_painted(void)
+{
+    int p;
+    if (s_rjN < 1) return 0;
+    for (p = 0; p < s_rjN; p++)
+        if (!s_rjobs[p] || tagpu_vk_restore_job_painted(s_rjobs[p]) < 1) return 0;
+    return 1;
+}
+
+static int rjobs_idle(void)
+{
+    int p;
+    for (p = 0; p < s_rjN; p++) if (s_rjobs[p] && !tagpu_vk_restore_job_idle(s_rjobs[p])) return 0;
+    return 1;
+}
+
+/* THE PAGES TAKE TURNS. Jobs of one priority are served in slot order
+   (tagpu_restore_core.c `pick_job`), so uncapped the first page's whole queue
+   would drain before the second's began, and the picture -- which needs every
+   page's first paint (`rjobs_all_painted`) -- would wait for the last page.
+   Each page with frames queued is capped at an equal share of the slice, so
+   every page paints in every slice, each centre-out as its list is ordered;
+   the last page left runs uncapped. Called every frame the set stands, so the
+   share follows the pages as they drain. */
+static void rjobs_share(void)
+{
+    int p, n = 0;
+    double cap;
+    if (s_rjN < 2) return;
+    for (p = 0; p < s_rjN; p++)
+        if (s_rjobs[p] && tagpu_vk_restore_job_queued(s_rjobs[p]) > 0) n++;
+    cap = n > 1 ? tagpu_vk_restore_budget_ms() / n : 0.0;
+    for (p = 0; p < s_rjN; p++)
+        if (s_rjobs[p]) tagpu_vk_restore_job_budget(s_rjobs[p], 0, cap);
+}
+
+static int rjobs_failed(void)
+{
+    int p;
+    for (p = 0; p < s_rjN; p++) if (s_rjobs[p] && tagpu_vk_restore_job_failed(s_rjobs[p])) return 1;
+    return 0;
+}
+
 /* A REFUSED PASS GIVES ITS RESTORE JOB BACK AT ONCE -- tagpu_vk_feat.c's
    `refuse_job`, which has the argument: a banded upload the device failed
    partway leaves `s_base` half written in a transfer layout, and the job's
    FILL would sample it. */
 static void refuse_job(const TAGPU_VKPASS* d)
 {
-    if (s_rjob) { tagpu_vk_restore_job_free(d, s_rjob); s_rjob = NULL; }
+    rjobs_free(d);
     s_rjSerial = 0; s_rjPainted = 0;
     s_rgbAtlas.have = 0;
 }
@@ -1192,9 +1455,23 @@ static int nb_choose(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
        `restore_want` would pay this same frame). */
     if (s_rjTried && s_rjEpoch == tagpu_vk_restore_epoch()) return 0;
     if (!tagpu_vk_restore_up(d)) return 0;
-    if (t->nbW < 1 || t->nbH < 1 || t->nbW > ATLAS_MAXDIM || t->nbH > ATLAS_MAXDIM) {
-        plog(d, "terr: a %dx%d neighbourhood atlas is outside what this pass carries - "
-                "the terrain restores per tile", t->nbW, t->nbH);
+    /* ONE IMAGE, NOT PAGES: a neighbourhood's frame reads any tile of the base atlas, so the
+       mode needs the base atlas on one page too. A paged map has more tiles than the device's
+       square holds, and its neighbourhood atlas -- as many cells, in a square -- would not fit
+       either; such a map restores per tile, page by page. */
+    if (s_pages != 1 || t->nbW < 1 || t->nbH < 1 || t->nbW > ATLAS_MAXDIM || t->nbH > ATLAS_MAXDIM ||
+        t->nbW > tagpu_vk_max_image_dim() || t->nbH > tagpu_vk_max_image_dim()) {
+        plog(d, "terr: a %dx%d neighbourhood atlas over %d page(s) is outside what this pass "
+                "carries - the terrain restores per tile", t->nbW, t->nbH, s_pages);
+        return 0;
+    }
+    /* `nbfit` refuses this atlas alone, so the per-tile layout it drives keeps
+       its restored chain, which asks tagpu_vk_restore_fits for itself */
+    if (tagpu_rguard_fault("nbfit")) {
+        _snprintf(why, sizeof why, "tagpu_restorefault.on's nbfit says no");
+        why[sizeof why - 1] = 0;
+        plog(d, "terr: the %dx%d neighbourhood atlas (%d keys) does not fit: %s - "
+                "the terrain restores per tile", t->nbW, t->nbH, t->nbN, why);
         return 0;
     }
     if (!tagpu_vk_restore_fits(d, (unsigned long long)t->nbW * (unsigned long long)t->nbH * 4ull,
@@ -1210,8 +1487,8 @@ static int nb_choose(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
 
 /* ---- THE NEIGHBOURHOOD FEED (D8) ------------------------------------------
    The neighbourhood job is FED rather than handed its list. Each frame the
-   keys of the cells in this frame's records -- the cells on screen -- that are
-   not queued yet go in; while any key on screen is not painted, the job runs
+   keys of the cells this frame draws -- the cells on screen -- that are not
+   queued yet go in; while any key on screen is not painted, the job runs
    at prio 0 with the whole budget. Otherwise the rest of the map follows
    centre-out (`nbOrder`), topped up to one batch waiting behind the one in
    flight, after every other job and at NB_TRICKLE_MS a frame -- the cap can
@@ -1231,6 +1508,9 @@ static int nb_choose(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
 #define NB_TRICKLE_MS    2.0
 static unsigned        s_rjGen, s_nbGen;
 static int*            s_nbPos;             /* per key: its place, -1 unqueued */
+static int*            s_nbAt;              /* per place: its key, the inverse of
+                                               s_nbPos over [0, s_nbAdded) -- the
+                                               restored chain's ledger reads it */
 static int             s_nbQN;              /* its length, the request's keys  */
 static int             s_nbCursor;          /* the next place in `nbOrder`     */
 static int             s_nbAdded;           /* keys queued, in queue order     */
@@ -1240,13 +1520,30 @@ static TAGPU_RNBFRAME* s_nbTmp;
 static int             s_nbTmpCap;
 static DWORD           s_nbT0;
 static int             s_nbSaidDone;
+/* THE DONE LINE IS SAID AFTER THE CHAIN'S LEDGER of the same `prepare` (`chain_maintain`), so it
+   can say what the ledger reduced for it: `s_nbDoneOwed` holds it from `nb_feed` until then, with
+   the milliseconds it measured */
+static int             s_nbDoneOwed;
+static unsigned long   s_nbDoneMs;
+/* THE LAST SCREEN SCAN'S INPUTS: the map cells it covered and everything a
+   cell's key is read from. A scan whose inputs equal these finds nothing to
+   do -- every key of those cells went in last time, and `s_nbLastSeen` is
+   already at least one past each of their places -- so it is skipped. */
+static struct {
+    int ok, x0, x1, y0, y1, mapW, atlasN;
+    const unsigned short* tileMap;
+    const unsigned* keys;
+    unsigned mapSerial, keySerial;
+} s_nbScan;
 
 static void nb_feed_free(void)
 {
     free(s_nbPos); s_nbPos = NULL; s_nbQN = 0;
+    free(s_nbAt); s_nbAt = NULL;
     free(s_nbTmp); s_nbTmp = NULL; s_nbTmpCap = 0;
     s_nbCursor = s_nbAdded = s_nbLastSeen = 0;
-    s_nbSaidDone = 0;
+    s_nbSaidDone = 0; s_nbDoneOwed = 0;
+    s_nbScan.ok = 0;
 }
 
 static int nb_room(int n)
@@ -1268,10 +1565,47 @@ static int nb_room(int n)
 static int nb_push(int n, int onScreen)
 {
     if (n == 0) return 1;
-    if (tagpu_vk_restore_job_add_nbhd(s_rjob, s_nbTmp, n) != n) return 0;
+    if (tagpu_vk_restore_job_add_nbhd(s_rjobs[0], s_nbTmp, n) != n) return 0;
     s_nbAdded += n;
     if (onScreen) s_nbLastSeen = s_nbAdded;
     return 1;
+}
+
+/* THE MAP CELLS ONE AXIS OF THE GRID DRAWS: [*lo, *hi], the image of grid
+   cells [0, n) from `first`, or 0 when it draws none. The vertex stage's rule
+   (tagpu_terr.c, above the VS) on the CPU: a cell past the area (`area`
+   cells) is not drawn while the mirror is off, and takes the cell
+   tagpu_edge_reflect folds it to while it is on. The image is an interval:
+   without the mirror it is [first, first + n) clipped to the area, and the
+   fold of consecutive integers moves by 0 or 1 a step (a triangle wave on
+   [0, area)), so the image of a run is the run between its least and its
+   greatest value. Every value is inside the hand-over's tile map: `prepare`
+   has refused an area outside it, and the fold answers in [0, area). */
+static int nb_axis(int first, int n, int area, int mirror, int* lo, int* hi)
+{
+    int i, flip;
+    if (!mirror) {
+        *lo = first > 0 ? first : 0;
+        *hi = first + n - 1 < area - 1 ? first + n - 1 : area - 1;
+        return *lo <= *hi;
+    }
+    *lo = area; *hi = -1;
+    for (i = 0; i < n; i++) {
+        int m = first + i;
+        if (m < 0 || m >= area) m = tagpu_edge_reflect(m, area, &flip);
+        if (m < *lo) *lo = m;
+        if (m > *hi) *hi = m;
+    }
+    return *lo <= *hi;
+}
+
+/* THE KEY OF MAP CELL (mx, my), inside the tile map, or -1 when the cell
+   draws nothing: a tile past the atlas is not drawn. */
+static int nb_cell_key(const TAGPU_TERRHAND* t, int mx, int my)
+{
+    size_t at = (size_t)my * (size_t)t->mapW + (size_t)mx;
+    if ((int)t->tileMap[at] >= t->atlasN) return -1;
+    return t->keys[at] < 0x80000000u ? (int)t->keys[at] : -1;
 }
 
 /* This frame's feed of the live neighbourhood job; 0 when it could not be fed
@@ -1279,50 +1613,70 @@ static int nb_push(int n, int onScreen)
    the request's own key count before it is used. */
 static int nb_feed(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
 {
-    int i, n, pending, painted;
+    int i, n, mx, my, x0, x1, y0, y1, pending, painted;
     if (s_nbGen != s_rjGen || s_nbQN != t->nbN) {
         nb_feed_free();
-        if (t->nbN < 1 || !(s_nbPos = (int*)malloc((size_t)t->nbN * sizeof *s_nbPos))) return 0;
+        if (t->nbN < 1 || !(s_nbPos = (int*)malloc((size_t)t->nbN * sizeof *s_nbPos)) ||
+            !(s_nbAt = (int*)malloc((size_t)t->nbN * sizeof *s_nbAt))) return 0;
         for (i = 0; i < t->nbN; i++) s_nbPos[i] = -1;
         s_nbQN = t->nbN; s_nbGen = s_rjGen; s_nbT0 = GetTickCount();
     }
-    painted = tagpu_vk_restore_job_painted(s_rjob);
-    /* THE CELLS ON SCREEN: a record's key cell is its frame's index
-       (tagpu_terr.h, `nbFrames`). An unqueued key goes in; a queued one not
-       painted yet raises the mark to its place. */
-    if (painted < s_nbQN && t->nbOn) {
-        for (i = 0, n = 0; i < t->ncell; i++) {
-            const short* r = t->cells + (size_t)i * TAGPU_TERR_ICOMP;
-            int k = r[5] * t->nbCols + r[4];
-            if (r[4] < 0 || r[4] >= t->nbCols || k < 0 || k >= s_nbQN) continue;
-            if (s_nbPos[k] >= 0) {
-                if (s_nbPos[k] >= painted && s_nbPos[k] >= s_nbLastSeen) s_nbLastSeen = s_nbPos[k] + 1;
-                continue;
+    painted = tagpu_vk_restore_job_painted(s_rjobs[0]);
+    /* THE CELLS ON SCREEN: a cell's key is its frame's index (tagpu_terr.h,
+       `nbFrames`). An unqueued key goes in; a queued one not painted yet
+       raises the mark to its place. A grid cell's map cell is the pair of its
+       two axes' folds, so the map cells the grid draws are the product of the
+       two axes' images (nb_axis), and walking that product, in map order,
+       visits exactly the keys a walk of every grid cell does, each once --
+       at the floor the grid's reflected border strips add none -- and
+       nothing when the inputs are the last scan's (s_nbScan). */
+    if (painted < s_nbQN && t->nbOn && t->keys &&
+        nb_axis(t->tile0X, t->cols, t->areaW, t->mirror, &x0, &x1) &&
+        nb_axis(t->tile0Y, t->rows, t->areaH, t->mirror, &y0, &y1) &&
+        !(s_nbScan.ok && s_nbScan.x0 == x0 && s_nbScan.x1 == x1 && s_nbScan.y0 == y0 &&
+          s_nbScan.y1 == y1 && s_nbScan.mapW == t->mapW && s_nbScan.atlasN == t->atlasN &&
+          s_nbScan.tileMap == t->tileMap && s_nbScan.keys == t->keys &&
+          s_nbScan.mapSerial == t->mapSerial && s_nbScan.keySerial == t->keySerial)) {
+        n = 0;
+        for (my = y0; my <= y1; my++)
+            for (mx = x0; mx <= x1; mx++) {
+                int k = nb_cell_key(t, mx, my);
+                if (k < 0 || k >= s_nbQN) continue;
+                if (s_nbPos[k] >= 0) {
+                    if (s_nbPos[k] >= painted && s_nbPos[k] >= s_nbLastSeen) s_nbLastSeen = s_nbPos[k] + 1;
+                    continue;
+                }
+                if (!nb_room(n + 1)) return 0;
+                s_nbPos[k] = s_nbAdded + n;
+                s_nbAt[s_nbAdded + n] = k;
+                s_nbTmp[n++] = t->nbFrames[k];
             }
-            if (!nb_room(n + 1)) return 0;
-            s_nbPos[k] = s_nbAdded + n;
-            s_nbTmp[n++] = t->nbFrames[k];
-        }
         if (!nb_push(n, 1)) return 0;
+        s_nbScan.ok = 1;
+        s_nbScan.x0 = x0; s_nbScan.x1 = x1; s_nbScan.y0 = y0; s_nbScan.y1 = y1;
+        s_nbScan.mapW = t->mapW; s_nbScan.atlasN = t->atlasN;
+        s_nbScan.tileMap = t->tileMap; s_nbScan.keys = t->keys;
+        s_nbScan.mapSerial = t->mapSerial; s_nbScan.keySerial = t->keySerial;
     }
     pending = painted < s_nbLastSeen;
     /* THE REST OF THE MAP, topped up to a batch waiting */
-    if (!pending && s_nbCursor < s_nbQN && tagpu_vk_restore_job_queued(s_rjob) < NB_TRICKLE) {
+    if (!pending && s_nbCursor < s_nbQN && tagpu_vk_restore_job_queued(s_rjobs[0]) < NB_TRICKLE) {
         if (!nb_room(NB_TRICKLE)) return 0;
         for (n = 0; s_nbCursor < s_nbQN && n < NB_TRICKLE; ) {
             int k = t->nbOrder[s_nbCursor++];
             if (k < 0 || k >= s_nbQN || s_nbPos[k] >= 0) continue;
             s_nbPos[k] = s_nbAdded + n;
+            s_nbAt[s_nbAdded + n] = k;
             s_nbTmp[n++] = t->nbFrames[k];
         }
         if (!nb_push(n, 0)) return 0;
     }
-    tagpu_vk_restore_job_budget(s_rjob, pending ? 0 : NB_TRICKLE_PRIO, pending ? 0.0 : NB_TRICKLE_MS);
-    tagpu_vk_restore_job_feeding(s_rjob, s_nbAdded < s_nbQN);
-    if (!s_nbSaidDone && s_nbAdded == s_nbQN && tagpu_vk_restore_job_idle(s_rjob)) {
+    tagpu_vk_restore_job_budget(s_rjobs[0], pending ? 0 : NB_TRICKLE_PRIO, pending ? 0.0 : NB_TRICKLE_MS);
+    tagpu_vk_restore_job_feeding(s_rjobs[0], s_nbAdded < s_nbQN);
+    if (!s_nbSaidDone && s_nbAdded == s_nbQN && tagpu_vk_restore_job_idle(s_rjobs[0])) {
         s_nbSaidDone = 1;
-        plog(d, "terr: every neighbourhood painted here - %d keys, %lu ms since the job began",
-             s_nbQN, (unsigned long)(GetTickCount() - s_nbT0));
+        s_nbDoneOwed = 1;
+        s_nbDoneMs = (unsigned long)(GetTickCount() - s_nbT0);
     }
     return 1;
 }
@@ -1339,11 +1693,12 @@ static int nb_feed(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
    keeps its images until after `job_free`), whatever the frames in between do;
    `restore_want` makes a new job on the new image. Exactly `shared_resize`'s
    retire condition. */
-static void rjob_release_for(const TAGPU_VKPASS* d, const SHARED* sh, int w, int h)
+static void rjob_release_for(const TAGPU_VKPASS* d, const SHARED* sh, int w, int h, int layers)
 {
-    if (!s_rjob || !sh->img || sh->oldImg || (sh->w == w && sh->h == h)) return;
-    tagpu_vk_restore_job_free(d, s_rjob);
-    s_rjob = NULL; s_rjSerial = 0; s_rjPainted = 0;
+    if (!s_rjN || !sh->img || sh->oldImg || (sh->w == w && sh->h == h && sh->layers == layers))
+        return;
+    rjobs_free(d);
+    s_rjSerial = 0; s_rjPainted = 0;
     s_rgbAtlas.have = 0;
 }
 
@@ -1360,43 +1715,80 @@ static void rjob_release_for(const TAGPU_VKPASS* d, const SHARED* sh, int w, int
    atlas stopped being the one the frame list describes -- a new map or a
    dropped list -- and in both cases the rectangles or the destination are
    different. */
+/* THE PER-TILE LIST, split by page: each frame to the job of the page its
+   cell is on, in the producer's order within the page, with its source and
+   destination rows made the page's own. 1 when every frame queued. A frame
+   whose cell is past the atlas's pages, or whose two origins are on different
+   pages, is refused here -- it would address a layer it does not own. */
+static TAGPU_RGLSL_FRAME* s_pgTmp;
+static int                s_pgCap;
+
+static int feed_pages(const TAGPU_TERRHAND* t)
+{
+    const int pageH = s_base.h;
+    int pg, i;
+    if (pageH < CELL_PITCH) return 0;
+    if (t->restoreN > s_pgCap) {
+        TAGPU_RGLSL_FRAME* g = (TAGPU_RGLSL_FRAME*)realloc(s_pgTmp, (size_t)t->restoreN * sizeof *g);
+        if (!g) return 0;
+        s_pgTmp = g; s_pgCap = t->restoreN;
+    }
+    for (pg = 0; pg < s_rjN; pg++) {
+        int n = 0;
+        for (i = 0; i < t->restoreN; i++) {
+            const TAGPU_RGLSL_FRAME* f = &t->restoreFrames[i];
+            int fp = f->ay / pageH;
+            if (f->ay < 0 || f->dy < 0 || fp >= s_rjN || f->dy / pageH != fp) return 0;
+            if (fp != pg) continue;
+            s_pgTmp[n] = *f;
+            s_pgTmp[n].ay -= fp * pageH;
+            s_pgTmp[n].dy -= fp * pageH;
+            n++;
+        }
+        if (n > 0 && tagpu_vk_restore_job_add(s_rjobs[pg], s_pgTmp, n) != n) return 0;
+    }
+    return 1;
+}
+
 static void restore_want(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
 {
     if (!t->restoreFrames || t->restoreN < 1) {
         /* The request went away: a drop (the atlas is not this map's) or the
            lever was never on. Either way the job describes nothing now. */
-        if (s_rjob) {
-            tagpu_vk_restore_job_free(d, s_rjob);
-            s_rjob = NULL;
+        if (s_rjN) {
+            rjobs_free(d);
             s_rgbAtlas.have = 0;           /* what it holds is the old map's   */
         }
         return;
     }
-    if (s_rjob && s_rjSerial == t->restoreSerial && s_rjPal == t->palSerial &&
+    if (s_rjN && s_rjSerial == t->restoreSerial && s_rjPal == t->palSerial &&
         s_rjNb == s_nbMode) {
         /* Live. `painted` is the only thing that changes the pass's own view of
-           the atlas: one painted frame is what makes it a picture, and it is
-           what `uRestored` and binding 41 are both computed from, below. */
+           the atlas: a painted frame on every page is what makes it a picture
+           (one frame on a map of one page), and it is what `uRestored` and
+           binding 41 are both computed from, below. */
         int painted;
-        /* fed only on a frame whose records carry keys, and never once the job
+        /* fed only on a frame whose hand-over carries keys, and never once the job
            failed: the failure is said below, as the failure it is */
-        if (s_nbMode && t->nbOn && !tagpu_vk_restore_job_failed(s_rjob) && !nb_feed(d, t)) {
+        if (s_nbMode && t->nbOn && !rjobs_failed() && !nb_feed(d, t)) {
             plog(d, "terr: the neighbourhood job could not be fed; what it painted "
                     "stands until the request changes, and nothing more is queued");
-            tagpu_vk_restore_job_free(d, s_rjob);
-            s_rjob = NULL;
+            /* the count of what stands, for the restored chain's ledger: the job's last word */
+            s_rjPainted = rjobs_painted();
+            rjobs_free(d);
             s_rjTried = 1;
             return;
         }
-        painted = tagpu_vk_restore_job_painted(s_rjob);
-        if (painted > 0) s_rgbAtlas.have = 1;
+        rjobs_share();
+        painted = rjobs_painted();
+        if (rjobs_all_painted()) s_rgbAtlas.have = 1;
         if (painted != s_rjPainted) {
             s_rjPainted = painted;
-            if (!s_nbMode && tagpu_vk_restore_job_idle(s_rjob))
-                plog(d, "terr: restored atlas painted here - %d frames, no mirror "
-                        "and no read-back", painted);
+            if (!s_nbMode && rjobs_idle())
+                plog(d, "terr: restored atlas painted here - %d frames over %d page(s), no mirror "
+                        "and no read-back", painted, s_rjN);
         }
-        if (tagpu_vk_restore_job_failed(s_rjob)) {
+        if (rjobs_failed()) {
             /* WHAT IT PAINTED STANDS UNTIL THE REQUEST CHANGES, and not past
                that: `s_rjSerial` keeps this request's serial, and the line
                below that drops `have` fires only when the serial moves, on a
@@ -1405,13 +1797,12 @@ static void restore_want(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
             plog(d, "terr: the restore of the tile atlas failed on this lane; "
                     "what it painted stands until the request changes, and "
                     "nothing more is queued");
-            tagpu_vk_restore_job_free(d, s_rjob);
-            s_rjob = NULL;
+            rjobs_free(d);
             s_rjTried = 1;                 /* it will fail the same way again  */
         }
         return;
     }
-    if (s_rjob) { tagpu_vk_restore_job_free(d, s_rjob); s_rjob = NULL; }
+    rjobs_free(d);
     /* PAST THIS POINT NO JOB IS PAINTING THIS REQUEST. When the serial has
        moved, `have` drops here and every path below starts from it: what the
        image holds was painted for the PREVIOUS request, over the previous map's
@@ -1436,7 +1827,11 @@ static void restore_want(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
        and a FILL over an image with no contents would paint undefined texels
        over the world. Neither is an error -- the next frame asks again. */
     if (!s_rgbAtlas.img || !s_rgbAtlas.view || !s_base.view || !s_base.have) return;
-    /* a neighbourhood job starts on a frame whose records carry its keys */
+    /* THE PER-TILE ATLAS IS THE BASE ATLAS'S PAGES, layer for layer; the neighbourhood atlas is
+       one image, over a base atlas of one page (`nb_choose`) */
+    if (s_nbMode ? (s_rgbAtlas.layers != 1 || s_base.layers != 1)
+                 : (s_rgbAtlas.layers != s_base.layers || s_rgbAtlas.h != s_base.h)) return;
+    /* a neighbourhood job starts on a frame whose hand-over carries its keys */
     if (s_nbMode && !t->nbOn) return;
     /* THE CONSUMER IS WHAT ASKS THE DEVICE, and that is deliberate: `up`
        loads the model off disk, so a session that never publishes a request
@@ -1445,36 +1840,497 @@ static void restore_want(const TAGPU_VKPASS* d, const TAGPU_TERRHAND* t)
     if (!tagpu_vk_restore_up(d)) { s_rjTried = 1; return; }
     /* A FED JOB IS NOT A ONE-SHOT: its queue drains between feeds, and the
        feed says when it is finished */
-    s_rjob = tagpu_vk_restore_job_new(d, "terr", 0, !s_nbMode, TAGPU_RM_TINY, 0,
-                                      s_base.img, s_base.view, s_base.w, s_base.h, 1,
-                                      t->pal,
-                                      s_rgbAtlas.img, s_rgbAtlas.view,
-                                      s_rgbAtlas.w, s_rgbAtlas.h);
-    if (!s_rjob) {
-        s_rjTried = 1;                     /* the reason is already in the log */
-        return;
+    {
+        int pg, ok = 1;
+        s_rjN = s_nbMode ? 1 : s_base.layers;
+        for (pg = 0; pg < s_rjN && ok; pg++) {
+            char tag[16];
+            if (s_rjN == 1) _snprintf(tag, sizeof tag, "terr");
+            else _snprintf(tag, sizeof tag, "terr%d", pg);
+            tag[sizeof tag - 1] = 0;
+            s_rjobs[pg] = tagpu_vk_restore_job_new(d, tag, 0, !s_nbMode, TAGPU_RM_TINY, 0,
+                                                   s_base.img, s_base.lview[pg], s_base.w, s_base.h, 0,
+                                                   t->pal,
+                                                   s_rgbAtlas.img, s_rgbAtlas.lview[pg],
+                                                   s_rgbAtlas.w, s_rgbAtlas.h);
+            if (!s_rjobs[pg]) ok = 0;
+            else tagpu_vk_restore_job_layers(s_rjobs[pg], pg, pg);
+        }
+        if (!ok) {
+            rjobs_free(d);
+            s_rjTried = 1;                 /* the reason is already in the log */
+            return;
+        }
     }
     s_rjGen++;
     /* THE LIST IN THE LAYOUT THE IMAGE WAS SIZED FOR: `s_nbMode` chose the
        image's size in this frame's `prepare`, and a later change of it is a
-       new job (`s_rjNb`, above), so the frames and the image agree */
-    if (!(s_nbMode ? nb_feed(d, t)
-                   : tagpu_vk_restore_job_add(s_rjob, t->restoreFrames, t->restoreN))) {
+       new job (`s_rjNb`, above), so the frames and the image agree. Per tile,
+       each frame goes to the job of the page its cell is on, its two origins
+       moved into that page -- a tile's frame reads and writes its own cell
+       alone, so no frame crosses a page */
+    if (!(s_nbMode ? nb_feed(d, t) : feed_pages(t))) {
         plog(d, "terr: %d restore frames would not queue - nothing restored here",
              s_nbMode ? t->nbN : t->restoreN);
-        tagpu_vk_restore_job_free(d, s_rjob);
-        s_rjob = NULL;
+        rjobs_free(d);
         s_rjTried = 1;
         return;
     }
+    rjobs_share();
     s_rjSerial = t->restoreSerial;
     s_rjPal = t->palSerial;
     s_rjNb = s_nbMode;
     s_rjPainted = 0;
-    plog(d, "terr: restoring the tile atlas HERE - %d %s over %dx%d, "
+    plog(d, "terr: restoring the tile atlas HERE - %d %s over %dx%d x%d, "
             "serial %u", s_nbMode ? t->nbN : t->restoreN,
-         s_nbMode ? "neighbourhoods" : "tiles", s_rgbAtlas.w, s_rgbAtlas.h,
+         s_nbMode ? "neighbourhoods" : "tiles", s_rgbAtlas.w, s_rgbAtlas.h, s_rjN,
          t->restoreSerial);
+}
+
+/* ---- THE MIP CHAINS, maintained ---------------------------------------------------------- */
+
+static void chain_kill_views(const TAGPU_VKPASS* d, VkImageView v[][TAGPU_CHAIN_LEVELS])
+{
+    int i, p;
+    for (p = 0; p < TAGPU_TERR_MAX_PAGES; p++)
+        for (i = 0; i < TAGPU_CHAIN_LEVELS; i++)
+            if (v[p][i]) { vkDestroyImageView(d->dev, v[p][i], NULL); v[p][i] = VK_NULL_HANDLE; }
+}
+
+static void chain_kill(const TAGPU_VKPASS* d, CHAIN* c)
+{
+    chain_kill_views(d, c->lvl);
+    chain_kill_views(d, c->oldLvl);
+    kill_image(d, &c->sh.img, &c->sh.mem, &c->sh.view);
+    kill_image(d, &c->sh.oldImg, &c->sh.oldMem, &c->sh.oldView);
+    memset(c, 0, sizeof *c);
+}
+
+/* `shared_resize` for a chain of `cols` x `rows` cells a page and `layers` pages, and its level
+   views retire with it: the same one-retire-at-a-time rule and the same `pending` mask, cleared
+   by `chain_slot_done` at the top of each slot's `prepare`. 0 when a retire is still clearing or
+   the device refused the image (and then `sh.img` is NULL); either way the frame draws on, at
+   level 0 for this chain. */
+static int chain_resize(const TAGPU_VKPASS* d, CHAIN* c, int cols, int rows, int layers)
+{
+    SHARED* sh = &c->sh;
+    int i, p;
+    if (layers < 1 || layers > TAGPU_TERR_MAX_PAGES) return 0;
+    if (sh->img && c->cols == cols && c->rows == rows && sh->layers == layers) return 1;
+    if (sh->oldImg) return 0;
+    if (sh->img) {
+        sh->oldImg = sh->img; sh->oldMem = sh->mem; sh->oldView = sh->view;
+        memcpy(c->oldLvl, c->lvl, sizeof c->lvl);
+        memset(c->lvl, 0, sizeof c->lvl);
+        sh->img = VK_NULL_HANDLE; sh->mem = VK_NULL_HANDLE; sh->view = VK_NULL_HANDLE;
+        sh->pending = d->slots >= 32 ? 0xFFFFFFFFu : ((1u << d->slots) - 1u);
+    }
+    sh->w = sh->h = 0; sh->layers = 0; sh->have = 0;
+    c->cols = c->rows = 0; c->laid = 0; c->srcSerial = c->srcPal = c->gen = 0;
+    if (!mk_image(d, cols * TAGPU_CHAIN_CELL, rows * TAGPU_CHAIN_CELL, VK_FORMAT_R8G8B8A8_UNORM,
+                  VK_IMAGE_ASPECT_COLOR_BIT, CHAIN_USAGE, TAGPU_CHAIN_LEVELS, layers, 1,
+                  &sh->img, &sh->mem, &sh->view))
+        goto fail;
+    for (p = 0; p < layers; p++)
+        for (i = 0; i < TAGPU_CHAIN_LEVELS; i++) {
+            VkImageViewCreateInfo ivi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            ivi.image = sh->img;
+            ivi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivi.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ivi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            ivi.subresourceRange.baseMipLevel = (uint32_t)i;
+            ivi.subresourceRange.levelCount = 1;
+            ivi.subresourceRange.baseArrayLayer = (uint32_t)p;
+            ivi.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(d->dev, &ivi, NULL, &c->lvl[p][i]) != VK_SUCCESS) goto fail;
+        }
+    c->cols = cols; c->rows = rows;
+    sh->w = cols * TAGPU_CHAIN_CELL; sh->h = rows * TAGPU_CHAIN_CELL; sh->layers = layers;
+    sh->array = 1;
+    return 1;
+fail:
+    chain_kill_views(d, c->lvl);
+    kill_image(d, &sh->img, &sh->mem, &sh->view);
+    return 0;
+}
+
+/* `shared_slot_done` for a chain, and the argument is the same: see it. */
+static void chain_slot_done(const TAGPU_VKPASS* d, CHAIN* c, uint32_t slot)
+{
+    if (!c->sh.oldImg) return;
+    c->sh.pending &= ~(1u << slot);
+    if (c->sh.pending == 0) {
+        chain_kill_views(d, c->oldLvl);
+        kill_image(d, &c->sh.oldImg, &c->sh.oldMem, &c->sh.oldView);
+    }
+}
+
+/* Size `c` for the atlas of `layers` pages of `w` x `h` on CELL_PITCH, unless that size was
+   refused. `fits` asks the memory rule first (D10, the restored chain's), and a refusal of either
+   kind is said once per size. 1 when the chain stands at the atlas's grid. */
+static int chain_for(const TAGPU_VKPASS* d, CHAIN* c, int w, int h, int layers, int fits,
+                     const char* what)
+{
+    int cols = w / CELL_PITCH, rows = h / CELL_PITCH;
+    char why[160];
+    if (cols < 1 || rows < 1 || cols * CELL_PITCH != w || rows * CELL_PITCH != h) return 0;
+    if (c->sh.img && c->cols == cols && c->rows == rows && c->sh.layers == layers) return 1;
+    if (c->noCols == cols && c->noRows == rows && c->noLayers == layers) return 0;
+    if (c->sh.oldImg) return 0;                /* a retire is clearing: the next frame */
+    if (fits && !tagpu_vk_restore_fits(d, (unsigned long long)cols * (unsigned long long)rows *
+                                          (unsigned long long)layers * TAGPU_CHAIN_TEXELS * 4ull,
+                                       why, sizeof why)) {
+        c->noCols = cols; c->noRows = rows; c->noLayers = layers;
+        plog(d, "terr: the restored chain does not fit: %s - the far zoom draws the base chain "
+                "under Classic++", why);
+        return 0;
+    }
+    if (!chain_resize(d, c, cols, rows, layers)) {
+        if (c->sh.oldImg) return 0;
+        c->noCols = cols; c->noRows = rows; c->noLayers = layers;
+        plog(d, "terr: the device refused the %s chain of %dx%d cells - the far zoom draws %s",
+             what, cols, rows, fits ? "the base chain under Classic++" : "level 0");
+        return 0;
+    }
+    return 1;
+}
+
+/* THE REDUCER'S SET, written in this slot's `prepare` before its first use in this command
+   buffer and not again in it: a set may not be updated once a command buffer being recorded has
+   bound it. `src` is the atlas's level 0, sampled in SHADER_READ_ONLY_OPTIMAL, its layout between
+   uploads and between the restorer's slices. Binding 7 is the palette words at CNT_PALOFF when
+   `pal` (the base chain, whose source is indices: table form 2), and otherwise the counters: the
+   plain grid form never reads it, and the set needs a valid buffer there. */
+static void chain_set(const TAGPU_VKPASS* d, const SLOT* s, VkDescriptorSet set, VkImageView src,
+                      const CHAIN* c, int page, int pal)
+{
+    VkDescriptorBufferInfo bp;
+    VkDescriptorImageInfo ii[1 + TAGPU_CHAIN_LEVELS];
+    VkDescriptorBufferInfo bi;
+    VkWriteDescriptorSet wr[3 + TAGPU_CHAIN_LEVELS];
+    int i;
+    memset(ii, 0, sizeof ii); memset(&bi, 0, sizeof bi); memset(wr, 0, sizeof wr);
+    ii[0].sampler = s_samp; ii[0].imageView = src;
+    ii[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    wr[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr[0].dstSet = set; wr[0].dstBinding = 0; wr[0].descriptorCount = 1;
+    wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[0].pImageInfo = &ii[0];
+    for (i = 0; i < TAGPU_CHAIN_LEVELS; i++) {
+        ii[1 + i].imageView = c->lvl[page][i];
+        ii[1 + i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        wr[1 + i] = wr[0];
+        wr[1 + i].dstBinding = (uint32_t)(1 + i);
+        wr[1 + i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        wr[1 + i].pImageInfo = &ii[1 + i];
+    }
+    bi.buffer = s->cnt; bi.offset = 0; bi.range = 16;
+    wr[6] = wr[0];
+    wr[6].dstBinding = 6;
+    wr[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    wr[6].pImageInfo = NULL; wr[6].pBufferInfo = &bi;
+    bp.buffer = s->cnt; bp.offset = pal ? CNT_PALOFF : 0; bp.range = pal ? 256 * 4 : 16;
+    wr[7] = wr[6];
+    wr[7].dstBinding = 7;
+    wr[7].pBufferInfo = &bp;
+    vkUpdateDescriptorSets(d->dev, 3 + TAGPU_CHAIN_LEVELS, wr, 0, NULL);
+}
+
+/* the neighbourhood ledger's cells, x | y << 16, grown as a slice needs and kept */
+static uint32_t* s_rcCells;
+static int       s_rcCap;
+
+/* THE ORACLE'S HALF AT THE NEXT `prepare` of the slot that recorded a check: its fence has
+   signalled, so the counters and the copy are the device's finished words. The copy is compared
+   with tagpu_chain_ref over the same cells, from the hand-over's atlas expanded through its
+   palette as the reducer's table form 2 reads it -- only while the atlas and the palette are
+   still the ones the chain was reduced from. */
+/* the GPU side packs 16 cells (below and at the record); the producer copies
+   TAGPU_TERR_SAMPLES tiles for them, at the same c_j */
+typedef char chain_samples_are_16[TAGPU_TERR_SAMPLES == 16 ? 1 : -1];
+
+static void chain_check_read(const TAGPU_VKPASS* d, SLOT* s, const TAGPU_TERRHAND* t)
+{
+    const uint32_t* n = (const uint32_t*)s->cntMap;
+    char cpu[24], rest[96];
+    if (!s->chkOwed) return;
+    s->chkOwed = 0;
+    if (!n || !s->chkMap) return;
+    if (t->samples && t->sampleCells == s->chkCells && t->pal &&
+        t->atlasSerial == s->chkSerial && t->palSerial == s->chkPal) {
+        unsigned char tile[32 * 32 * 4], ref[TAGPU_CHAIN_TEXELS * 4];
+        int j, i, bad = 0;
+        for (j = 0; j < 16; j++) {
+            int c = (int)((long long)j * s->chkCells / 16);
+            int cx = c % s->chkCols, cy = c / s->chkCols;
+            const unsigned char* got = s->chkMap + (size_t)j * TAGPU_CHAIN_TEXELS * 4;
+            if ((cx + 1) * CELL_PITCH > t->atlasW || (cy + 1) * CELL_PITCH > t->atlasH) { bad = -1; break; }
+            tagpu_pal_expand(tile, t->samples + (size_t)j * 1024, NULL, 32, 0, 0, 32, 32, t->pal, NULL);
+            tagpu_chain_ref(tile, 32 * 4, 0, 0, 32, 32, ref);
+            for (i = 0; i < TAGPU_CHAIN_TEXELS; i++)
+                if (memcmp(ref + i * 4, got + i * 4, 4)) bad++;
+        }
+        if (bad < 0) _snprintf(cpu, sizeof cpu, "outside");
+        else _snprintf(cpu, sizeof cpu, "%d", bad);
+    } else {
+        _snprintf(cpu, sizeof cpu, "skipped");
+    }
+    cpu[sizeof cpu - 1] = 0;
+    if (s->chkRest)
+        _snprintf(rest, sizeof rest, "rest gpu-differ=%u/%u job=%u painted=%d mode=%s",
+                  n[2], n[3], s->chkGen, s->chkPainted, s->chkNb ? "nbhd" : "tile");
+    else
+        _snprintf(rest, sizeof rest, "rest none");
+    rest[sizeof rest - 1] = 0;
+    plog(d, "terr: chain check: base cells=16 cpu-differ=%s gpu-differ=%u/%u | %s",
+         cpu, n[0], n[1], rest);
+}
+
+/* THE LEDGER'S INVARIANT. After `chain_maintain` the restored chain is reduce(level 0) for every
+   cell, where level 0 is as the previous frame's restore slice left it -- the slice of THIS frame
+   runs after every `prepare` (tagpu_vk.c), so the chain trails level 0 by one slice: an ordering,
+   not a race, and exact for the paints it covers; a cell not reduced yet shows its base chain for
+   that frame. Three facts make it hold:
+
+     (a) A NEW TERRAIN JOB CLEARS ITS DESTINATION AT ITS FIRST OUT, not when it is made: every
+         terrain job is made with `repaint` 0 (`restore_want`'s tagpu_vk_restore_job_new), and
+         the restorer's `dst_ready` clears at the first OUT, which is also what moves `painted`.
+         So until `painted` moves, level 0 is what the previous job left: a job made again on an
+         unchanged request -- after a failure, once the restorer epoch moves -- keeps `have`, and
+         the chain is KEPT, not cleared; and the generation's first paint is reduced WHOLE, never
+         through the list, because that OUT cleared level 0 first. The rule is
+         tagpu_chain_rest_step (inc/tagpu_chain.h), which tools/replay/chain_test.c drives through
+         a restart.
+     (b) THE NEIGHBOURHOOD QUEUE IS FIFO: every neighbourhood frame is one size class, and
+         `form_batch` takes the head's class in queue order (tagpu_restore_core.c;
+         compute-restorer.md "Not painted is exact"). So painted = P means places [0, P) are
+         painted, and each place's key is `s_nbAt[place]`.
+         IF NEIGHBOURHOOD FRAMES EVER GET A SECOND SIZE CLASS, (b) FAILS; the oracle's
+         `rest gpu-differ` names it.
+     (c) PER-TILE FRAMES ARE NOT FIFO -- two size classes, wrapping and not -- so that chain is
+         reduced whole whenever `painted` moves: bounded by the atlas's cells (at most 256 x 256),
+         and only for the one-shot list (226-258 ms on the reference setup, MEASURED,
+         compute-restorer.md).
+
+   `painted` is the job's count while the picture stands (`s_rgbAtlas.have`, which also says the
+   atlas has left UNDEFINED and may be sampled) and 0 otherwise; a job given up keeps its last
+   count in `s_rjPainted`, so the paints of its last slice are still reduced. The generation key is
+   `s_rjGen`, moved by every terrain job made, and uRestChain requires `gen == s_rjGen`.
+
+   IT RUNS HERE, IN THE PASS'S `prepare`, AND NOT AS A CALLBACK IN THE RESTORER'S SLICE: a crash
+   inside tagpu_vk_restore_step is blamed on the restorer and turns it off for the driver
+   (compute-restorer.md D14), and the chain's code must not run there.
+
+   Called once per `prepare`, after `restore_want` (so the job and its count are this frame's) and
+   before `shared_bind`, which names what this decides. */
+static void chain_maintain(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
+                           const TAGPU_TERRHAND* t)
+{
+    SLOT* s = &s_slot[slot];
+    VkImage fresh[2];
+    int nFresh = 0, baseOk, restOk, doB = 0, clrR = 0, keepR = 0, wholeR = 0, nList = 0, newGen = 0;
+    int painted = 0, check = 0, checkR = 0, P = 0, i, p, totB, totR;
+    s_lodOk = 0;
+    if (!s_chainsOn || !s->cnt || !s->csB[0] || !s->csR[0]) return;
+
+    /* 1. THE SIZES, the atlases' grids. A chain that cannot stand forces its consumer to
+          level 0 (or to the base chain) and never refuses a frame. */
+    baseOk = s_base.img && s_base.view &&
+             chain_for(d, &s_chainB, s_base.w, s_base.h, s_base.layers, 0, "base");
+    restOk = s_rgbAtlas.img && s_rgbAtlas.view &&
+             chain_for(d, &s_chainR, s_rgbAtlas.w, s_rgbAtlas.h, s_rgbAtlas.layers, 1, "restored");
+    /* THE ROWS EACH CHAIN REALLY HAS: a paged atlas's are the tile atlas's, and one page's are
+       its image's -- the neighbourhood atlas, or a map on one page */
+    totB = s_base.layers > 1 ? s_atlasRows : s_chainB.rows;
+    totR = s_rgbAtlas.layers > 1 ? s_atlasRows : s_chainR.rows;
+
+    /* 2. THE BASE CHAIN: once per map and per palette move -- its texels are colours, the
+          base atlas's are indices -- after the banded upload, which is complete before its call
+          returned (tagpu_vk_stage.h) */
+    if (baseOk && s_base.have &&
+        (!s_chainB.sh.have || s_chainB.srcSerial != s_base.serial || s_chainB.srcPal != t->palSerial))
+        doB = 1;
+
+    /* 3. THE RESTORED CHAIN, the ledger above: the action is tagpu_chain_rest_step's, and it
+          updates the chain's state as the action is recorded below. A list the queue cannot
+          back becomes a whole reduction, which leaves the same state. */
+    if (restOk) {
+        const int from = s_rcDone;
+        int act;
+        painted = s_rgbAtlas.have ? s_rjPainted : 0;
+        newGen = !s_chainR.sh.have || s_chainR.gen != s_rjGen;
+        act = tagpu_chain_rest_step(&s_chainR.sh.have, &s_chainR.gen, &s_rcDone, &s_rcWhole,
+                                    s_rjGen, s_rgbAtlas.have, s_rjPainted, s_nbMode);
+        clrR = act == TAGPU_RC_CLEAR;
+        keepR = act == TAGPU_RC_KEEP;
+        wholeR = act == TAGPU_RC_WHOLE;
+        /* the ledger's list is the neighbourhood atlas's, one image: a paged chain is reduced
+           whole, which leaves the same state */
+        if (act == TAGPU_RC_LIST && s_rgbAtlas.layers != 1) { act = TAGPU_RC_WHOLE; wholeR = 1; }
+        if (act == TAGPU_RC_LIST) {
+            if (s_nbGen != s_rjGen || !s_nbAt || painted > s_nbAdded) {
+                /* the count is data that does not hold against the queue it counts */
+                if (!s_rcSaidLate) {
+                    s_rcSaidLate = 1;
+                    plog(d, "terr: the restored chain's ledger cannot follow the queue (painted %d, "
+                            "queued %d) - it reduces the whole chain", painted, s_nbAdded);
+                }
+                wholeR = 1;
+            } else {
+                int cells = s_chainR.cols * s_chainR.rows;
+                P = painted;
+                if (P - from > s_rcCap) {
+                    int cap = s_rcCap ? s_rcCap : 256;
+                    uint32_t* g;
+                    while (cap < P - from) cap *= 2;
+                    g = (uint32_t*)realloc(s_rcCells, (size_t)cap * sizeof *g);
+                    if (g) { s_rcCells = g; s_rcCap = cap; }
+                }
+                if (P - from > s_rcCap) {
+                    wholeR = 1;
+                } else {
+                    for (i = from; i < P; i++) {
+                        int k = s_nbAt[i];
+                        /* a key is bounded by the chain's own cells before it names one */
+                        if (k < 0 || k >= cells) { wholeR = 1; break; }
+                        s_rcCells[nList++] = (uint32_t)(k % s_chainR.cols) |
+                                             (uint32_t)(k / s_chainR.cols) << 16;
+                    }
+                    if (wholeR) nList = 0;
+                }
+            }
+        }
+    }
+
+    /* 4. THE ORACLE (tagpu_chaincheck.on), every 120 frames, on a slot whose last check was read,
+          and only of a chain that is current once the work above is recorded (`s_lodOk`, below).
+          Decided here because the sets are written once, before their first use. */
+    if (!tagpu_vk_chaincheck_armed(d->frame)) {
+        chk_free(d, s);
+    } else if (!s->chkOwed && d->frame - s_chkFrame >= 120 && baseOk && s_base.have) {
+        if (!s->chk && !mk_buffer(d, CHK_BYTES, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                  &s->chk, &s->chkMem, &s->chkMap))
+            chk_free(d, s);
+        else
+            check = 1;
+        /* the restored chain whenever the atlas is a picture -- the kept window of a restart
+           included, where it mirrors the previous job's level 0 */
+        checkR = check && restOk && s_rgbAtlas.have;
+    }
+
+    /* the table the base chain reads its indices through, the engine's entry with alpha 255 as
+       tagpu_pal_expand gives it: written here, where the slot's fence says its last reader is
+       done */
+    if (doB || check) {
+        uint32_t* w = (uint32_t*)(s->cntMap + CNT_PALOFF);
+        for (i = 0; i < 256; i++)
+            w[i] = (uint32_t)t->pal[4 * i] | (uint32_t)t->pal[4 * i + 1] << 8 |
+                   (uint32_t)t->pal[4 * i + 2] << 16 | 0xFF000000u;
+        for (p = 0; p < s_chainB.sh.layers; p++)
+            chain_set(d, s, s->csB[p], s_base.lview[p], &s_chainB, p, 1);
+    }
+    if (wholeR || nList || checkR)
+        for (p = 0; p < s_chainR.sh.layers; p++)
+            chain_set(d, s, s->csR[p], s_rgbAtlas.lview[p], &s_chainR, p, 0);
+    if (doB || clrR || wholeR || nList) {
+        TAGPU_CHAINJOB j;
+        if (doB && !s_chainB.laid) { fresh[nFresh++] = s_chainB.sh.img; s_chainB.laid = 1; }
+        if (!s_chainR.laid && (clrR || wholeR || nList)) { fresh[nFresh++] = s_chainR.sh.img; s_chainR.laid = 1; }
+        tagpu_vk_chain_begin(cb, fresh, nFresh);
+        memset(&j, 0, sizeof j);
+        j.pitch = CELL_PITCH; j.border = CELL_BORDER;
+        if (doB) {
+            int all = 0;
+            j.first = 0; j.cols = s_chainB.cols; j.table = 2;
+            for (p = 0; p < s_chainB.sh.layers; p++) {
+                j.count = s_chainB.cols * PAGE_ROWS(s_chainB.rows, p, totB);
+                if (j.count > 0) tagpu_vk_chain_record(cb, s->csB[p], &j);
+                all += j.count;
+            }
+            j.table = 0;
+            s_chainB.sh.have = 1;
+            s_chainB.srcSerial = s_base.serial; s_chainB.srcPal = t->palSerial;
+            plog(d, "terr: chain base %dx%d x%d (5 levels) reduced, %d cells, atlas serial %u",
+                 s_chainB.sh.w, s_chainB.sh.h, s_chainB.sh.layers, all, s_base.serial);
+        }
+        if (clrR) {
+            tagpu_vk_chain_clear(cb, s_chainR.sh.img);
+        } else if (wholeR) {
+            j.first = 0; j.cols = s_chainR.cols; j.cells = NULL;
+            for (p = 0; p < s_chainR.sh.layers; p++) {
+                j.count = s_chainR.cols * PAGE_ROWS(s_chainR.rows, p, totR);
+                if (j.count > 0) tagpu_vk_chain_record(cb, s->csR[p], &j);
+            }
+        } else if (nList) {
+            j.first = 0; j.count = nList; j.cols = s_chainR.cols; j.cells = s_rcCells;
+            tagpu_vk_chain_record(cb, s->csR[0], &j);
+            s_rcKeys += nList;
+            s_rcPushes += (nList + 23) / 24;
+        }
+        tagpu_vk_chain_end(cb);
+    }
+    if (newGen && (clrR || keepR || wholeR)) {
+        plog(d, "terr: chain rest %dx%d x%d %s %d cells, job %u", s_chainR.sh.w, s_chainR.sh.h,
+             s_chainR.sh.layers,
+             clrR ? "cleared" : keepR ? "kept (level 0 stands until the job's first paint)"
+                  : "reduced whole", s_chainR.cols * totR, s_rjGen);
+        s_rcKeys = 0; s_rcPushes = 0; s_rcSaidLate = 0;
+    }
+
+    s_lodOk = baseOk && s_chainB.laid && s_chainB.sh.have &&
+              s_chainB.srcSerial == s_base.serial && s_chainB.srcPal == t->palSerial;
+
+    if (check && s_lodOk) {
+        VkBufferImageCopy rg[16 * TAGPU_CHAIN_LEVELS];
+        TAGPU_CHAINJOB j;
+        int n = 0, cells = s_chainB.cols * totB, L;
+        int restNow = checkR && s_chainR.laid && s_chainR.sh.have && s_chainR.gen == s_rjGen;
+        vkCmdFillBuffer(cb, s->cnt, 0, 16, 0);
+        tagpu_vk_chain_check_begin(cb);
+        memset(&j, 0, sizeof j);
+        j.pitch = CELL_PITCH; j.border = CELL_BORDER;
+        j.first = 0; j.cols = s_chainB.cols; j.check = 1; j.table = 2;
+        for (p = 0; p < s_chainB.sh.layers; p++) {
+            j.count = s_chainB.cols * PAGE_ROWS(s_chainB.rows, p, totB);
+            if (j.count > 0) tagpu_vk_chain_record(cb, s->csB[p], &j);
+        }
+        if (restNow) {
+            j.cols = s_chainR.cols; j.check = 2; j.table = 0;
+            for (p = 0; p < s_chainR.sh.layers; p++) {
+                j.count = s_chainR.cols * PAGE_ROWS(s_chainR.rows, p, totR);
+                if (j.count > 0) tagpu_vk_chain_record(cb, s->csR[p], &j);
+            }
+        }
+        /* 16 cells c_j = j * cells / 16 of the whole atlas, every level, packed as tagpu_chain_ref
+           lays one out; cell row cy is row cy % rows of page cy / rows */
+        memset(rg, 0, sizeof rg);
+        for (i = 0; i < 16; i++) {
+            int c = (int)((long long)i * cells / 16), cx = c % s_chainB.cols, cy = c / s_chainB.cols;
+            VkDeviceSize at = (VkDeviceSize)i * TAGPU_CHAIN_TEXELS * 4;
+            for (L = 0; L < TAGPU_CHAIN_LEVELS; L++) {
+                int side = TAGPU_CHAIN_CELL >> L;
+                rg[n].bufferOffset = at;
+                rg[n].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                rg[n].imageSubresource.mipLevel = (uint32_t)L;
+                rg[n].imageSubresource.baseArrayLayer = (uint32_t)(cy / s_chainB.rows);
+                rg[n].imageSubresource.layerCount = 1;
+                rg[n].imageOffset.x = cx * side; rg[n].imageOffset.y = (cy % s_chainB.rows) * side;
+                rg[n].imageExtent.width = (uint32_t)side; rg[n].imageExtent.height = (uint32_t)side;
+                rg[n].imageExtent.depth = 1;
+                at += (VkDeviceSize)side * side * 4;
+                n++;
+            }
+        }
+        vkCmdCopyImageToBuffer(cb, s_chainB.sh.img, VK_IMAGE_LAYOUT_GENERAL, s->chk, (uint32_t)n, rg);
+        tagpu_vk_chain_check_end(cb);
+        s->chkOwed = 1;
+        s->chkRest = restNow;
+        s->chkCols = s_chainB.cols; s->chkCells = cells;
+        s->chkSerial = s_chainB.srcSerial; s->chkPal = s_chainB.srcPal;
+        s->chkGen = s_rjGen; s->chkPainted = s_rcDone; s->chkNb = s_nbMode;
+        s_chkFrame = d->frame;
+    }
 }
 
 int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
@@ -1482,14 +2338,14 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     TAGPU_TERRHAND t;
     SLOT* s;
     int restored;                       /* what the SHADER is told, see below */
-    VkDeviceSize ibytes, heightBytes, baseBytes;
-    int doBase, rc;
+    VkDeviceSize heightBytes, baseBytes, mapBytes, keyBytes;
+    int doBase, doMap, doKeys, keysIn, rc;
     /* A UNION, NOT A CAST. Both blocks mix `int` and `float` members and
        writing an int through a float array is the aliasing rule broken at -O2,
        which is not a place to find out that the fog branch took a garbage
        uFog. */
     union { float f[UBLK_FS / 4]; int i[UBLK_FS / 4]; } ub;
-    int fogW = 1, fogH = 1, hW = 1, hH = 1;
+    int fogW = 0, fogH = 0, hW = 1, hH = 1;
     int doHeight;
 
     if (s_state == ST_REFUSED) return 0;
@@ -1505,10 +2361,14 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
         shared_slot_done(d, &s_height, slot);
         shared_slot_done(d, &s_rgbAtlas, slot);
         shared_slot_done(d, &s_base, slot);
+        shared_slot_done(d, &s_tmap, slot);
+        shared_slot_done(d, &s_keys, slot);
+        chain_slot_done(d, &s_chainB, slot);
+        chain_slot_done(d, &s_chainR, slot);
     }
 
     /* NOTHING IS BUILT UNTIL THERE IS SOMETHING TO DRAW, AND NOTHING PER-SLOT
-       IS KEPT ONCE THERE IS NOT -- §2.28's rule. The two SHARED images stay:
+       IS KEPT ONCE THERE IS NOT -- §2.28's rule. The SHARED images stay:
        they belong to every slot at once, so one slot going idle says nothing
        about them, and they come back only with the map. Giving slot `slot` back
        needs no new argument and no timer, because it is the same instant, and
@@ -1519,7 +2379,7 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     }
 
     if (s_state == ST_UNBUILT) {
-        if (!build(d)) { tagpu_vk_terr_down(d); s_state = ST_REFUSED; return 0; }
+        if (!build(d)) { tagpu_vk_terr_down(d); s_state = ST_REFUSED; s_downOwed = 1; return 0; }
         s_state = ST_READY;
     }
     shadow_ready(cb);
@@ -1566,30 +2426,60 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     /* THE BOUNDS, RE-CHECKED. Every one of these sizes an allocation or a
        memcpy, and a bound that lives in the file that produced the number is a
        bound only while both files are read together. */
-    if (!t.atlas) {
-        /* SAID ONCE. The mirrors are asked for on tagpu_terr.c's 30-frame
-           poll and cannot be had before the tile set is loaded, so the first frames
-           of a session legitimately arrive without one. */
+    if (!t.atlasSerial) {
+        /* SAID ONCE. The hand-over is published on tagpu_terr.c's 30-frame
+           poll and the atlas cannot be laid out before the tile set is loaded,
+           so the first frames of a session legitimately arrive without one. */
         if (!s_saidNoMirror) {
             s_saidNoMirror = 1;
-            plog(d, "terr: the tile atlas has no CPU mirror yet - nothing "
-                    "drawn until it does (the twin asks for one on its 30-frame "
-                    "poll, and the first one costs a rebuild of the atlas)");
+            plog(d, "terr: no tile atlas laid out yet - nothing drawn until there is");
         }
         return 0;
     }
     s_saidNoMirror = 0;
     if (!t.pal) return 0;
-    if (t.ncell < 1 || !t.cells) return 0;
-    if (t.ncell > CELL_MAX) {
-        plog(d, "terr: %d cells is outside what this pass carries - nothing drawn", t.ncell);
+    /* THE GRID SIZES THE DRAW, and its side is what keeps every column and row
+       the vertex stage derives exact in float (tagpu_terr.c, above the VS) */
+    if (t.cols < 1 || t.rows < 1 || t.cols > TAGPU_TERR_MAX_SIDE || t.rows > TAGPU_TERR_MAX_SIDE) {
+        plog(d, "terr: a %dx%d grid is outside what this pass carries - nothing drawn",
+             t.cols, t.rows);
         return 0;
     }
-    if (t.atlasW < 1 || t.atlasH < 1 ||
-        t.atlasW > ATLAS_MAXDIM || t.atlasH > ATLAS_MAXDIM) {
-        plog(d, "terr: a %dx%d tile atlas is outside what this pass carries - nothing drawn",
-             t.atlasW, t.atlasH);
+    /* THE TILE MAP SIZES AN IMAGE AND AN UPLOAD, and THE AREA IS WHAT KEEPS
+       EVERY texelFetch INSIDE IT: a cell is fetched where it lies inside the
+       area or where tagpu_edge_reflect folds it, in [0, area) -- so an area
+       inside the tile map is the bound, and no other is needed */
+    if (!t.tileMap || t.mapW < 1 || t.mapH < 1 || t.mapW > TILEMAP_MAXDIM || t.mapH > TILEMAP_MAXDIM) {
+        plog(d, "terr: a %dx%d tile map is outside what this pass carries - nothing drawn",
+             t.mapW, t.mapH);
         return 0;
+    }
+    if (t.areaW < 1 || t.areaH < 1 || t.areaW > t.mapW || t.areaH > t.mapH) {
+        plog(d, "terr: an area of %dx%d cells is outside the %dx%d tile map - nothing drawn",
+             t.areaW, t.areaH, t.mapW, t.mapH);
+        return 0;
+    }
+    if (t.atlasW < CELL_PITCH || t.atlasW > TAGPU_TERR_ATLAS_W || t.atlasW % CELL_PITCH != 0 ||
+        t.atlasPageH < CELL_PITCH || t.atlasPageH > TAGPU_TERR_ATLAS_W ||
+        t.atlasPageH % CELL_PITCH != 0 ||
+        t.atlasW > tagpu_vk_max_image_dim() || t.atlasPageH > tagpu_vk_max_image_dim() ||
+        t.atlasH < CELL_PITCH || t.atlasH % CELL_PITCH != 0 ||
+        t.atlasH > TAGPU_TERR_MAX_PAGES * t.atlasPageH ||
+        t.atlasN < 0 || t.atlasN > (t.atlasW / CELL_PITCH) * (t.atlasH / CELL_PITCH)) {
+        plog(d, "terr: a %dx%d tile atlas in pages of %d is outside what this pass carries - "
+                "nothing drawn", t.atlasW, t.atlasH, t.atlasPageH);
+        return 0;
+    }
+    s_pageRows = t.atlasPageH / CELL_PITCH;
+    s_atlasRows = t.atlasH / CELL_PITCH;
+    s_pages = (s_atlasRows + s_pageRows - 1) / s_pageRows;   /* 1..MAX_PAGES, above */
+    /* A BAND IS ROWS OF THE ATLAS ABOVE, at most the band buffer's: what the
+       copy below reads is bandRows * 34 rows of atlasW, inside both */
+    if (t.band && (t.bandRows < 1 || t.bandRows > TAGPU_TERR_BAND_ROWS || t.bandRow < 0 ||
+                   t.bandRow > s_atlasRows - t.bandRows)) {
+        plog(d, "terr: a band of %d rows from row %d is outside the %d-row atlas - not taken",
+             t.bandRows, t.bandRow, s_atlasRows);
+        t.band = NULL;
     }
     if (t.height) {
         if (t.hW < 1 || t.hH < 1 || t.hW > HEIGHT_MAXDIM || t.hH > HEIGHT_MAXDIM) {
@@ -1599,15 +2489,13 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
         }
         hW = t.hW; hH = t.hH;
     }
-    if (t.fogGrid) {
-        if (t.fogGridCols < 1 || t.fogGridRows < 1 ||
-            t.fogGridCols > FOG_MAXDIM || t.fogGridRows > FOG_MAXDIM) {
-            plog(d, "terr: a %dx%d fog grid is outside what this pass carries - nothing drawn",
-                 t.fogGridCols, t.fogGridRows);
-            return 0;
-        }
-        fogW = t.fogGridCols; fogH = t.fogGridRows;
-    }
+    /* FOG ON WITH NO SOURCE IS NOT A FRAME THIS PASS MAY DRAW: unfogged ground
+       where the engine's frame is fogged would be a silent difference, so the
+       frame stands down -- the answer this file gives for the restored atlas
+       and the shadow map. The size is the slot's own image's, so uFogSize and
+       the image the shader fetches from are one source (tagpu_vk_fog.c). */
+    tagpu_vk_fog_size((int)slot, &fogW, &fogH);
+    if ((t.fog & 1) && (fogW < 1 || fogH < 1)) return 0;
 
     s = &s_slot[slot];
     /* THIS SLOT IS OURS -- the seam waited on fence[slot] at the top of this
@@ -1618,15 +2506,33 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     /* THE SHARED IMAGES FIRST, because a resize that cannot be applied yet
        (one retire at a time) means this frame draws nothing at all rather than
        sampling the previous map's texels. */
-    rjob_release_for(d, &s_base, t.atlasW, t.atlasH);
-    if (!shared_resize(d, &s_base, t.atlasW, t.atlasH, VK_FORMAT_R8G8B8A8_UNORM, IMG_SAMPLED)) {
+    rjob_release_for(d, &s_base, t.atlasW, t.atlasPageH, s_pages);
+    if (!shared_resize(d, &s_base, t.atlasW, t.atlasPageH, s_pages, 1, VK_FORMAT_R8_UNORM,
+                       IMG_SAMPLED)) {
         if (!s_base.img) goto refuse;
         return 0;                          /* a retire is still clearing       */
     }
     /* WITH NO HEIGHT GRID THE IMAGE IS ONE TEXEL AND uHDim IS 0: the shader's `uHDim.x > 0.5` test is what keeps it
        unsampled, and a 1x1 image keeps the descriptor valid meanwhile. */
-    if (!shared_resize(d, &s_height, hW, hH, VK_FORMAT_R8_UNORM, IMG_SAMPLED)) {
+    if (!shared_resize(d, &s_height, hW, hH, 1, 0, VK_FORMAT_R8_UNORM, IMG_SAMPLED)) {
         if (!s_height.img) goto refuse;
+        return 0;
+    }
+    /* THE TILE MAP AND THE KEYS, the level's. The keys image is the tile
+       map's size while the hand-over carries keys. While it carries none,
+       nothing reads the image (uNbhd is 0, below), so it is left as it is --
+       an earlier map's keys, or one texel when there was never an image --
+       and is not resized away and back each time the keys come and go: every
+       resize is a retire, and a second one pending blanks the terrain. */
+    keysIn = t.keys != NULL;
+    if (!shared_resize(d, &s_tmap, t.mapW, t.mapH, 1, 0, VK_FORMAT_R16_UINT, IMG_SAMPLED)) {
+        if (!s_tmap.img) goto refuse;
+        return 0;
+    }
+    if ((keysIn || !s_keys.img) &&
+        !shared_resize(d, &s_keys, keysIn ? t.mapW : 1, keysIn ? t.mapH : 1, 1, 0,
+                       VK_FORMAT_R32_UINT, IMG_SAMPLED)) {
+        if (!s_keys.img) goto refuse;
         return 0;
     }
     /* THE RESTORED ATLAS IS THE THIRD SHARED IMAGE, and it is sized HERE: after
@@ -1650,18 +2556,21 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
         s_nbMode = nb_choose(d, &t);
         s_nbChosen = 1; s_nbFor = t.restoreSerial; s_nbEpoch = tagpu_vk_restore_epoch();
     }
-    /* A FRAME WHOSE RECORDS CARRY NO KEYS DOES NOT SIZE THE NEIGHBOURHOOD
+    /* A FRAME WHOSE HAND-OVER CARRIES NO KEYS DOES NOT SIZE THE NEIGHBOURHOOD
        ATLAS: it has no size to give (`nbW` 0), and it draws its base atlas
        (`restored` below) while the atlas and its job stand. */
     if (t.restoreFrames && !(s_nbMode && !t.nbOn)) {
-        const int rw = s_nbMode ? t.nbW : t.atlasW, rh = s_nbMode ? t.nbH : t.atlasH;
-        rjob_release_for(d, &s_rgbAtlas, rw, rh);
+        /* THE PER-TILE ATLAS IS THE TILE ATLAS'S PAGES; the neighbourhood atlas is one image,
+           which `nb_choose` only takes on a map of one page */
+        const int rw = s_nbMode ? t.nbW : t.atlasW, rh = s_nbMode ? t.nbH : t.atlasPageH;
+        const int rl = s_nbMode ? 1 : s_pages;
+        rjob_release_for(d, &s_rgbAtlas, rw, rh, rl);
         /* tagpu_restorefault.on's `nballoc` stands in for the device refusing
            the neighbourhood atlas, where no image is there yet -- on the first
            map after the lane comes up: the state a refusal leaves once
            `shared_resize` has retired the old one */
         if ((s_nbMode && !s_rgbAtlas.img && tagpu_rguard_fault("nballoc")) ||
-            !shared_resize(d, &s_rgbAtlas, rw, rh, VK_FORMAT_R8G8B8A8_UNORM, IMG_RESTORED)) {
+            !shared_resize(d, &s_rgbAtlas, rw, rh, rl, 1, VK_FORMAT_R8G8B8A8_UNORM, IMG_RESTORED)) {
             if (s_rgbAtlas.img) return 0;
             /* A REFUSED ALLOCATION FALLS BACK (D10): the per-tile atlas, sized
                on a later frame once the retire of the image this one replaced
@@ -1674,39 +2583,71 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
         }
     }
     if (!slot_build(d, s)) goto refuse;
-    if (!slot_fog(d, s, fogW, fogH)) goto refuse;
+    if (!fog_bind(d, s, slot)) goto refuse;
 
-    ibytes = (VkDeviceSize)t.ncell * TAGPU_TERR_ICOMP * sizeof(short);
-    if (!slot_inst(d, s, ibytes)) goto refuse;
-    memcpy(s->imap, t.cells, (size_t)ibytes);
-
-    /* THE TWO MAP-SCOPED UPLOADS SHARE THE SLOT'S BOUNDED STAGING
+    /* THE MAP-SCOPED UPLOADS SHARE THE SLOT'S BOUNDED STAGING
        (tagpu_vk_stage.h), allocated on the frame one of them is due and GIVEN
-       BACK at this slot's next prepare on which neither is -- the same fence,
+       BACK at this slot's next prepare on which none is -- the same fence,
        one turn of the slots later -- so a settled map holds none of it. The
-       base atlas is a whole map's tiles, far past the cap on a large map, so it
-       goes out in bands, complete before this frame draws.
+       base atlas comes a band of atlas rows a frame, each past the cap on a wide
+       atlas, so each goes through the staging's banded path.
        A FRAME WITH NO STAGING IS SKIPPED, NOT REFUSED: the serials are not
        advanced, and the next frame sends what this one could not. */
     doHeight = t.height ? (!s_height.have || s_height.serial != t.heightSerial)
                         : !s_height.have;
-    doBase = !s_base.have || s_base.serial != t.atlasSerial || s_basePal != t.palSerial;
-    if (doHeight || doBase) {
+    /* THE BASE ATLAS COMES A BAND A FRAME (tagpu_terr.h `band`). A fill
+       starts when the image does not hold this atlas and is not already being
+       filled with it: an image `shared_resize` made or this pass's `down`
+       zeroed has no fill, so a lost image is filled again from row 0 with
+       nothing to detect but that. `have` drops for the whole fill. */
+    if (!(s_base.have && s_base.serial == t.atlasSerial) && s_base.filling != t.atlasSerial) {
+        /* A RESTORE JOB STILL RUNNING samples the image the bands are about
+           to overwrite, and `tagpu_vk_restore_step` steps it every frame
+           whatever this returns: it goes back here, as `rjob_release_for`
+           sends one back for a resized image, and the next request after
+           the fill starts a new one on the whole atlas. */
+        if (s_rjN) {
+            rjobs_free(d);
+            s_rjSerial = 0; s_rjPainted = 0;
+            s_rgbAtlas.have = 0;
+        }
+        s_base.filling = t.atlasSerial;
+        s_base.next = 0;
+        s_base.have = 0; s_base.serial = 0;
+        s_baseFillFrame = d->frame;
+        s_baseFillBands = 0;
+    }
+    doBase = !s_base.have && s_base.filling == t.atlasSerial && t.band &&
+             t.bandRow == s_base.next;
+    /* THE ASK FOR THE NEXT FRAME'S BAND, made here so that a frame which
+       returns before its upload still leaves one standing, and made again
+       below once this frame's band has moved `next` */
+    tagpu_terr_atlas_want(t.atlasSerial, s_base.have ? -1 : s_base.next);
+    doMap = !s_tmap.have || s_tmap.serial != t.mapSerial;
+    doKeys = keysIn ? (!s_keys.have || s_keys.serial != t.keySerial) : !s_keys.have;
+    if (doHeight || doBase || doMap || doKeys) {
+        VkDeviceSize row = (VkDeviceSize)t.atlasW;
+        if ((VkDeviceSize)t.mapW * 4 > row) row = (VkDeviceSize)t.mapW * 4;
         heightBytes = doHeight ? (VkDeviceSize)hW * hH : 0;
-        baseBytes = doBase ? (VkDeviceSize)t.atlasW * t.atlasH * 4 : 0;
-        if (!tagpu_vk_stage_begin(d, &s->stage, ALIGN4(heightBytes) + baseBytes,
-                                  (VkDeviceSize)t.atlasW * 4))
+        baseBytes = doBase ? (VkDeviceSize)t.atlasW * t.bandRows * CELL_PITCH : 0;
+        mapBytes = doMap ? (VkDeviceSize)t.mapW * t.mapH * 2 : 0;
+        keyBytes = doKeys ? (keysIn ? (VkDeviceSize)t.mapW * t.mapH * 4 : 4) : 0;
+        if (!tagpu_vk_stage_begin(d, &s->stage, ALIGN4(heightBytes) + ALIGN4(baseBytes) +
+                                  ALIGN4(mapBytes) + keyBytes, row))
             return 0;
-        /* BOTH ARE WAITS (tagpu_vk_stage.h), so each says why it is here: a
-           level's new atlas or grid, the pass's first upload, a palette move --
-           none of them a frame of play */
-        plog(d, "terr: %s%s%s, %u KB, through the banded path - %s",
-             doBase ? "the base atlas" : "", doBase && doHeight ? " and " : "",
-             doHeight ? "the height grid" : "",
-             (unsigned)((ALIGN4(heightBytes) + baseBytes) >> 10),
-             !s_base.have || !s_height.have ? "the first upload since the images were made"
-             : doBase && s_basePal != t.palSerial ? "the engine's table moved"
-             : "a new level's atlas or height grid");
+        /* ALL ARE WAITS (tagpu_vk_stage.h), so each says why it is here: a
+           level's new atlas, grid, tile map or keys, or the pass's first
+           upload -- none of them a frame of play */
+        if (doHeight || doMap || doKeys || (doBase && s_base.next == 0))
+            plog(d, "terr: %s%s%s%s, %u KB, through the banded path - %s",
+                 doBase ? "the base atlas's first band " : "", doHeight ? "the height grid " : "",
+                 doMap ? "the tile map " : "", doKeys ? "the keys " : "",
+                 (unsigned)((ALIGN4(heightBytes) + ALIGN4(baseBytes) + ALIGN4(mapBytes) + keyBytes) >> 10),
+                 !s_height.have || !s_tmap.have || !s_keys.have
+                     ? "the first upload since the images were made"
+                 : doHeight || doMap || doKeys
+                     ? "a new level's atlas, height grid, tile map or keys"
+                 : "the base atlas from row 0: a new level's, or its image was made again");
         if (doHeight) {
             /* no grid: one zero texel, which the shader never reads */
             static const unsigned char zero = 0;
@@ -1721,40 +2662,129 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
             s_height.serial = t.height ? t.heightSerial : 0;
         }
         if (doBase) {
-            rc = tagpu_vk_stage_expand(d, cb, &s->stage, s_base.img, s_base.have,
-                                       t.atlas, NULL, t.atlasW, 0, 0, t.atlasW, t.atlasH,
-                                       t.pal, NULL);
+            /* THE BAND INTO ITS PAGES: atlas row r is row r % pageRows of
+               layer r / pageRows, so a band crossing a page boundary is two
+               copies. A frame that could not send the whole band leaves `next`
+               where it was, and the band is asked for and sent again. */
+            int r = t.bandRow, left = t.bandRows;
+            while (left > 0) {
+                const int pg = r / s_pageRows, inPage = r % s_pageRows;
+                const int k = left < s_pageRows - inPage ? left : s_pageRows - inPage;
+                rc = tagpu_vk_stage_copy_rows(d, cb, &s->stage, s_base.img, pg,
+                                              (int)((s_base.laid >> pg) & 1u),
+                                              t.band + (size_t)(r - t.bandRow) * CELL_PITCH * t.atlasW,
+                                              t.atlasW, inPage * CELL_PITCH, t.atlasW,
+                                              k * CELL_PITCH, 1);
+                if (rc < 0) goto refuse;
+                if (rc == 0) return 0;
+                s_base.laid |= 1u << pg;
+                r += k; left -= k;
+            }
+            s_base.next = r;
+            s_baseFillBands++;
+            if (s_base.next >= s_atlasRows) {
+                s_base.have = 1;
+                s_base.serial = t.atlasSerial;
+                plog(d, "terr: the base atlas filled - %d rows in %d band(s) over %u frame(s)",
+                     s_atlasRows, s_baseFillBands, d->frame - s_baseFillFrame + 1);
+            }
+            tagpu_terr_atlas_want(t.atlasSerial, s_base.have ? -1 : s_base.next);
+        }
+        /* THE TWO THE VERTEX STAGE READS. Each copy is ordered after every
+           earlier frame's reads of the same image by the stage's own barrier:
+           its source scope is the FRAGMENT and COMPUTE stages, and a source
+           stage mask takes in every logically earlier stage, the vertex stage
+           among them, which is all a write-after-read needs. What the stage's barrier does
+           not give is the other direction -- it makes the copy and its layout
+           transition visible to the FRAGMENT stage only -- so `s_vsOwed` owes
+           the vertex stage its own, recorded below on the frame that draws. */
+        if (doMap) {
+            rc = tagpu_vk_stage_copy(d, cb, &s->stage, s_tmap.img, s_tmap.have,
+                                     (const unsigned char*)t.tileMap, t.mapW * 2, t.mapW, t.mapH, 2);
             if (rc < 0) goto refuse;
             if (rc == 0) return 0;
-            s_base.have = 1;
-            s_base.serial = t.atlasSerial;
-            s_basePal = t.palSerial;
+            s_tmap.have = 1;
+            s_tmap.serial = t.mapSerial;
+            s_vsOwed = 1;
+        }
+        if (doKeys) {
+            /* no keys, and an image never filled: one zero texel at its
+               origin, which the shader never reads -- what the copy is for is
+               the layout, SHADER_READ_ONLY_OPTIMAL as binding 9 names it,
+               which the barriers around it give the whole image */
+            static const unsigned zero = 0;
+            rc = keysIn
+                ? tagpu_vk_stage_copy(d, cb, &s->stage, s_keys.img, s_keys.have,
+                                      (const unsigned char*)t.keys, t.mapW * 4, t.mapW, t.mapH, 4)
+                : tagpu_vk_stage_copy(d, cb, &s->stage, s_keys.img, s_keys.have,
+                                      (const unsigned char*)&zero, 4, 1, 1, 4);
+            if (rc < 0) goto refuse;
+            if (rc == 0) return 0;
+            s_keys.have = 1;
+            s_keys.serial = keysIn ? t.keySerial : 0;
+            s_vsOwed = 1;
         }
     } else {
         tagpu_vk_stage_drop(d, &s->stage);
     }
+    /* THE VERTEX STAGE'S VISIBILITY, recorded in the frame that draws and
+       after every copy into the tile map or the keys -- in this command
+       buffer, or in a banded submit, which reached the queue before it. A
+       pipeline barrier's first scope is everything earlier in submission
+       order on the queue and its second everything later, so this one makes
+       each of those copies visible to every vertex stage that follows, this
+       frame's and every later frame's, on any slot. Owed until recorded:
+       a copy made on a frame that then returned without drawing is covered
+       by the next frame that draws.
+       ITS SOURCE STAGES ARE TRANSFER AND FRAGMENT. The copy's own barrier
+       (tagpu_vk_stage.c, barrier_out) carries the layout transition to
+       SHADER_READ_ONLY_OPTIMAL, and a transition is ordered only before that
+       barrier's second scope, the FRAGMENT stage. TRANSFER alone orders the
+       vertex stage after the copy but not after the transition; FRAGMENT in
+       this first scope chains through barrier_out's second, so the vertex
+       stage's texelFetch also follows the transition. */
+    if (s_vsOwed) {
+        VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        s_vsOwed = 0;
+    }
+
+    /* A FILL STILL IN PROGRESS DRAWS NOTHING: rows not yet sent are another
+       map's or nothing, and the frames it takes are few (at most 35 bands, one a
+       frame: tagpu_terr.h `TAGPU_TERR_BAND_ROWS`). */
+    if (!s_base.have || s_base.serial != t.atlasSerial) return 0;
 
     /* AND THE REQUEST, if the producer published one --
        after the uploads for the reason stated at `restore_want`, and before
        the `restored` computation below, which is what its `have` feeds. */
     restore_want(d, &t);
 
-    /* THE SET IS WRITTEN AFTER `restore_want` AND BEFORE `restored` IS USED,
-       because `s_rgbAtlas.have` is what both of them read and `restore_want` is
-       what moves it. Bound earlier, the frame on which the first cell is painted
-       would say `uRestored` and `uNbhd` -- the neighbourhood layout's cell
-       coordinates -- while binding 41 still named the base atlas, and the shader
-       would read the tile atlas at keys' cells: one frame of the wrong tiles. */
-    shared_bind(d, slot);
+    /* THE MIP CHAINS, after the request (the ledger follows this frame's job and count) and
+       before the set names them: the oracle's last check first, then this frame's work */
+    chain_check_read(d, s, &t);
+    chain_maintain(d, cb, slot, &t);
+    if (s_nbDoneOwed) {
+        s_nbDoneOwed = 0;
+        if (s_chainR.gen == s_rjGen && s_chainR.sh.have)
+            plog(d, "terr: every neighbourhood painted here - %d keys, %lu ms since the job began, "
+                    "chain reduced %d keys in %d pushes", s_nbQN, s_nbDoneMs, s_rcKeys, s_rcPushes);
+        else
+            plog(d, "terr: every neighbourhood painted here - %d keys, %lu ms since the job began",
+                 s_nbQN, s_nbDoneMs);
+    }
 
     /* WHETHER THE SHADER SAMPLES THE RESTORED ATLAS IS THIS LANE'S OWN FACT,
        NOT THE PRODUCER'S REQUEST. `t.restored` says a restore request STANDS
        for this atlas; `s_rgbAtlas.have` says THIS LANE HAS PAINTED AT LEAST ONE
-       CELL of it, and `s_rgbAtlas.view` is what binding 41 names. Until both
-       hold, the base atlas is the picture -- which is the documented
+       CELL of it on every page, and `s_rgbAtlas.view` is what binding 41 names.
+       Until both hold, the base atlas is the picture -- which is the documented
        Classic++ fallback and, during a restore, is exactly the centre-out
        reveal: the fragment shader's alpha test picks restored or base PER
-       CELL, so the cells show as they land.
+       CELL, so the cells show as they land (on a paged map from the frame every
+       page has its first paint, the pages painting together: `rjobs_share`).
 
        IT MUST NOT STAND THE WHOLE PASS DOWN. Every way the restorer can
        decline -- `tagpu_vk_restore_up` refusing a format or failing to load
@@ -1767,10 +2797,18 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
        atlas on this lane, "the shipped fallback, not a fault"; drawing the base
        atlas is what keeps that promise. */
     restored = t.restored && s_rgbAtlas.view && s_rgbAtlas.have;
-    /* AND THE RECORDS MUST NAME CELLS IN THE IMAGE'S LAYOUT: a neighbourhood
-       atlas is sampled at the key's cell, which a frame whose records carry no
-       keys cannot give -- that frame draws its base atlas instead */
-    if (s_nbMode && !t.nbOn) restored = 0;
+    /* AND THE VERTEX STAGE MUST HAVE THE KEYS TO NAME CELLS IN THE IMAGE'S
+       LAYOUT: a neighbourhood atlas is sampled at the key's cell, which a frame
+       whose hand-over carries no keys cannot give -- that frame draws its base
+       atlas instead. The keys image holds this hand-over's keys here: the
+       upload above either sent them or returned. */
+    if (s_nbMode && (!t.nbOn || !keysIn)) restored = 0;
+    /* uRestChain: the restored atlas is sampled at all, and its chain is laid out, holds this
+       job's ledger (`chain_maintain`) and has its atlas's grid. A restored chain that could not
+       stand leaves it 0, and the far zoom draws the base chain under Classic++. */
+    s_restChain = restored && s_chainR.sh.view && s_chainR.laid && s_chainR.sh.have &&
+                  s_chainR.gen == s_rjGen &&
+                  s_chainR.cols * CELL_PITCH == s_rgbAtlas.w && s_chainR.rows * CELL_PITCH == s_rgbAtlas.h;
     /* SAID ONCE, AND ONLY FOR THE CASE WAITING CANNOT FIX: a request stands and
        this lane has latched a refusal, so the terrain draws the base atlas for
        the rest of the session. The ordinary not-yet-painted frames say nothing --
@@ -1781,34 +2819,25 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
                 "the restorer - the terrain draws the base atlas for this session");
     }
 
-    /* THE TWO SMALL IMAGES, per slot, so the one-line invariant covers them:
-       UNDEFINED in, because the whole of each is re-sent every frame and there
-       are therefore no contents to preserve and no layout to carry. */
+    /* THE SET IS WRITTEN AFTER `restore_want`, because `s_rgbAtlas.have` is
+       what binding 41's choice and `restored` both read and `restore_want` is
+       what moves it. Bound earlier, the frame on which the first cell is painted
+       would say `uRestored` and `uNbhd` -- the neighbourhood layout's cell
+       coordinates -- while binding 41 still named the base atlas, and the shader
+       would read the tile atlas at keys' cells: one frame of the wrong tiles.
+       And after `chain_maintain` and `s_restChain`, which decide 47 and 48. */
+    shared_bind(d, slot);
+
+    /* THE PALETTE, per slot, so the one-line invariant covers it: UNDEFINED
+       in, because the whole of it is re-sent every frame and there are
+       therefore no contents to preserve and no layout to carry. */
     memcpy(s->smallMap + SMALL_PALOFF, t.pal, 256 * 4);
-    /* The grid is one `unsigned short` a cell and the image is RG8: the same
-       two bytes in the same order, so the buffer goes up as it is. With no
-       grid this frame
-       the image is one zero cell, which the shader never reads -- taFog is
-       called only on the `uFog & 1` branch. */
-    if (t.fogGrid) memcpy(s->smallMap + SMALL_FOGOFF, t.fogGrid,
-                          (size_t)fogW * fogH * 2);
-    else           memset(s->smallMap + SMALL_FOGOFF, 0, 2);
     img_barrier(cb, s->pal, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    img_barrier(cb, s->fog, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     copy_rect(cb, s->smallStage, SMALL_PALOFF, s->pal, 256, 1);
-    copy_rect(cb, s->smallStage, SMALL_FOGOFF, s->fog, fogW, fogH);
     img_barrier(cb, s->pal, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    img_barrier(cb, s->fog, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1823,43 +2852,52 @@ int tagpu_vk_terr_prepare(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     ub.f[6]  = t.depthScale;                     /* uDepthScale float @24 */
     ub.f[7]  = t.enc;                            /* uEnc        float @28 */
     ub.f[8]  = t.origX;  ub.f[9]  = t.origY;     /* uOrigin      vec2 @32 */
-    ub.f[10] = t.tile0X; ub.f[11] = t.tile0Y;    /* uTile0       vec2 @40 */
+    ub.i[10] = t.tile0X; ub.i[11] = t.tile0Y;    /* uTile0      ivec2 @40 */
     ub.f[12] = t.texelW; ub.f[13] = t.texelH;    /* uTexel       vec2 @48 */
     ub.i[14] = restored && s_nbMode;             /* uNbhd         int @56 */
     ub.f[16] = t.nbTexelW; ub.f[17] = t.nbTexelH; /* uTexelN     vec2 @64 */
+    ub.i[18] = t.cols;                           /* uCols         int @72 */
+    ub.i[20] = t.areaW;  ub.i[21] = t.areaH;     /* uArea       ivec2 @80 */
+    ub.i[22] = t.mirror ? 1 : 0;                 /* uMirror       int @88 */
+    ub.i[23] = t.atlasN > 0 ? t.atlasN : 0;      /* uAtlasN       int @92 */
+    ub.i[24] = t.nbCols > 0 ? t.nbCols : 1;      /* uNbCols       int @96 */
+    ub.i[25] = t.atlasW / CELL_PITCH;            /* uAtlasCols    int @100, >= 1 above */
+    ub.i[26] = s_pageRows;                       /* uPageRows     int @104, >= 1 above */
     memcpy(s_umap + (size_t)slot * s_ustride, ub.f, UBLK_VS);
 
     memset(&ub, 0, sizeof ub);
     ub.i[0]  = restored;                         /* uRestored     int @0   */
     ub.f[2]  = t.hDimW;  ub.f[3]  = t.hDimH;     /* uHDim        vec2 @8   */
-    ub.f[4]  = t.fogOrgX; ub.f[5] = t.fogOrgY;   /* uFogOrg      vec2 @16  */
-    ub.f[6]  = t.fogCols; ub.f[7] = t.fogRows;   /* uFogDim      vec2 @24  */
-    ub.i[8]  = t.fog;                            /* uFog          int @32  */
-    ub.i[9]  = t.lambert;                        /* uLambert      int @36  */
-    ub.f[12] = t.sun[0]; ub.f[13] = t.sun[1];
-    ub.f[14] = t.sun[2];                         /* uSun         vec3 @48  */
-    ub.f[15] = t.amb;                            /* uAmb        float @60  */
-    ub.f[16] = t.norm;                           /* uNorm       float @64  */
-    ub.i[17] = t.shadowOn;                       /* uShadowOn     int @68  */
+    ub.i[4]  = fogW;     ub.i[5]  = fogH;        /* uFogSize    ivec2 @16  */
+    ub.i[6]  = t.fog;                            /* uFog          int @24  */
+    ub.i[7]  = t.lambert;                        /* uLambert      int @28  */
+    ub.f[8]  = t.sun[0]; ub.f[9]  = t.sun[1];
+    ub.f[10] = t.sun[2];                         /* uSun         vec3 @32  */
+    ub.f[11] = t.amb;                            /* uAmb        float @44  */
+    ub.f[12] = t.norm;                           /* uNorm       float @48  */
+    ub.i[13] = t.shadowOn;                       /* uShadowOn     int @52  */
     /* THE REST OF THE CAST-SHADOW BLOCK, and only when the map is on. With it
        off they stay ZERO, in a block nothing reads. The offsets are the
        generated header's. */
     if (t.shadowOn) {
-        ub.f[20] = t.shadowSun[0];               /* uShadowSun   vec3 @80  */
-        ub.f[21] = t.shadowSun[1];
-        ub.f[22] = t.shadowSun[2];
-        memcpy(&ub.f[24], t.shadowMat, 16 * sizeof(float));  /* mat4 @96   */
-        ub.f[40] = t.shScale[0];                 /* uShScale     vec3 @160 */
-        ub.f[41] = t.shScale[1];
-        ub.f[42] = t.shScale[2];
-        ub.f[43] = t.penumbra;                   /* uPenumbra   float @172 */
-        ub.f[44] = t.shade;                      /* uShade      float @176 */
+        ub.f[16] = t.shadowSun[0];               /* uShadowSun   vec3 @64  */
+        ub.f[17] = t.shadowSun[1];
+        ub.f[18] = t.shadowSun[2];
+        memcpy(&ub.f[20], t.shadowMat, 16 * sizeof(float));  /* mat4 @80   */
+        ub.f[36] = t.shScale[0];                 /* uShScale     vec3 @144 */
+        ub.f[37] = t.shScale[1];
+        ub.f[38] = t.shScale[2];
+        ub.f[39] = t.penumbra;                   /* uPenumbra   float @156 */
+        ub.f[40] = t.shade;                      /* uShade      float @160 */
     }
-    ub.f[46] = t.mapPxW; ub.f[47] = t.mapPxH;    /* uMapPx       vec2 @184 */
+    ub.f[42] = t.mapPxW; ub.f[43] = t.mapPxH;    /* uMapPx       vec2 @168 */
+    ub.i[44] = 0;                                /* uLod          int @176, `record`'s */
+    ub.i[45] = s_restChain;                      /* uRestChain    int @180 */
+    ub.f[46] = t.sea;                            /* uSea        float @184 */
     memcpy(s_umap + (size_t)slot * s_ustride + s_ublkF, ub.f, UBLK_FS);
 
-    s_ncell = t.ncell;
-    s_hGw = t.gw; s_hGh = t.gh;
+    s_cells = (uint32_t)t.cols * (uint32_t)t.rows;
+    s_hGw = t.gw; s_hGh = t.gh; s_hZoom = t.zoom;
     s_hVpL = t.vpL; s_hVpT = t.vpT; s_hVw = t.vw; s_hVh = t.vh;
     s_hScissorOn = t.scissorOn;
 
@@ -1882,13 +2920,12 @@ refuse:
        Destroying any of it from here is a use-after-free on the FIRST
        refusal, not a rare one.
 
-       So the pass stops drawing at once and OWES a teardown. The seam pays it
-       at the top of a later frame, behind the vkDeviceWaitIdle that makes "no
-       submit names these objects" a fact rather than a hope -- the same proof
-       vk_down and vk_resize already use. The memory is still given back, which
+       So the pass stops drawing at once and OWES a teardown. The seam brings the
+       lane down at the top of a later frame, and vk_down's vkDeviceWaitIdle makes "no
+       submit names these objects" a fact rather than a hope. The memory is still given back, which
        is what this path existed to do; it is given back where that is legal. */
     plog(d, "terr: slot %u would not take this frame's resources - the pass stops "
-            "drawing and the seam tears it down", (unsigned)slot);
+            "drawing and owes a teardown", (unsigned)slot);
     refuse_job(d);
     s_state = ST_REFUSED;
     s_downOwed = 1;
@@ -1900,8 +2937,7 @@ void tagpu_vk_terr_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
 {
     VkViewport vp;
     VkRect2D sc;
-    VkBuffer bufs[2];
-    VkDeviceSize offs[2] = { 0, 0 };
+    VkDeviceSize off = 0;
 
     if (s_state != ST_READY || !s_drawThis) return;
     s_drawThis = 0;
@@ -1923,11 +2959,24 @@ void tagpu_vk_terr_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
        of freed memory into a dropped frame. */
     if (slot >= TAGPU_VK_SLOTS ||
         s_slot[slot].boundBase != s_base.view ||
-        s_slot[slot].boundHeight != (s_height.view ? s_height.view : s_base.view))
+        s_slot[slot].boundHeight != (s_height.view ? s_height.view : s_base.lview[0]) ||
+        s_slot[slot].boundMap != s_tmap.view || s_slot[slot].boundKeys != s_keys.view ||
+        s_slot[slot].boundChainB != (s_lodOk ? s_chainB.sh.view : s_base.view) ||
+        s_slot[slot].boundChainR != (s_restChain ? s_chainR.sh.view : s_base.view))
         return;
     {
         VkImageView sv = tagpu_vk_shadow_view(d->frame, slot);
         if (s_slot[slot].boundShadow != (sv ? sv : s_shView)) return;
+    }
+
+    /* THE LEVEL, HERE AND NOWHERE EARLIER: the extent the pass records into is this function's
+       argument, and the level is the footprint on it (tagpu_chain_level, which has the proof
+       that 1x and above are level 0). Gated on the base chain being current, the fact binding 47
+       was written from. The block is this slot's own, host-coherent, and read only by this slot's
+       submit, which comes after this call. */
+    {
+        int L = s_lodOk ? tagpu_chain_level(s_hZoom, s_hGw, s_hGh, w, h) : 0;
+        memcpy(s_umap + (size_t)slot * s_ustride + s_ublkF + UOFF_LOD, &L, sizeof L);
     }
 
     /* NO Y FLIP, AND THE DEPTH RANGE, AND THEY ARE TWO SEPARATE QUESTIONS.
@@ -1956,10 +3005,21 @@ void tagpu_vk_terr_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_plo, 0, 1,
                             &s_slot[slot].dset, 0, NULL);
-    bufs[0] = s_qbuf;                  /* the quad, per vertex     */
-    bufs[1] = s_slot[slot].ibuf;       /* the cells, per instance  */
-    vkCmdBindVertexBuffers(cb, 0, 2, bufs, offs);
-    vkCmdDraw(cb, TAGPU_TERR_QUADV, (uint32_t)s_ncell, 0, 0);
+    vkCmdBindVertexBuffers(cb, 0, 1, &s_qbuf, &off);   /* the quad, per vertex */
+    /* one instance a cell of the grid, from instance 0: the vertex stage
+       reads gl_InstanceIndex as the cell's index, so `firstInstance` is 0 */
+    vkCmdDraw(cb, TAGPU_TERR_QUADV, s_cells, 0, 0);
+}
+
+VkImageView tagpu_vk_terr_height(uint32_t slot, int* w, int* h, unsigned* serial)
+{
+    if (slot >= TAGPU_VK_SLOTS || !s_height.view || !s_height.have ||
+        s_height.w < 2 || s_height.h < 2 ||   /* 1x1 is the no-grid stand-in */
+        s_slot[slot].boundHeight != s_height.view) return VK_NULL_HANDLE;
+    if (w) *w = s_height.w;
+    if (h) *h = s_height.h;
+    if (serial) *serial = s_height.serial;
+    return s_height.view;
 }
 
 int tagpu_vk_terr_ab_frame(void)
@@ -1973,37 +3033,19 @@ void tagpu_vk_terr_down(const TAGPU_VKPASS* d)
 {
     VkDevice dev = d->dev;
     uint32_t i;
-    /* WHETHER THIS TEARDOWN IS THE ONE THE PASS ASKED FOR. Only the seam's
-       `_down_paid` sets it, and only after its vkDeviceWaitIdle -- so a
-       `vk_down` or a `vk_resize` that happens to run while a debt is
-       outstanding tears the pass down WITHOUT consuming it, and leaves it
-       ST_UNBUILT so it can come back on the next device. Reading `s_downOwed`
-       here instead would let one transient refusal plus a window drag latch
-       the pass at ST_REFUSED for the life of the process.
-
-       THE DEBT ITSELF IS DISCHARGED BY EVERY TEARDOWN, paid or not, and that is
-       a separate fact from the verdict: once this function has run there is
-       nothing left to free, so an un-cleared flag would have the seam drain the
-       device and call `_down_paid` on an already-dead pass the next time it
-       looked -- which would latch ST_REFUSED by the back door and lose exactly
-       what the two lines above win. */
-    int owed = s_downPaying;
     s_downOwed = 0;
-    /* NOTHING TO FREE, BUT THE VERDICT STILL STANDS. `owed` says the device
-       refused this pass its resources, and that is a fact about the pass and
-       not about whether the entry points resolved -- so it is latched here
-       too, exactly as below. */
-    if (!dev || !vkDestroyBuffer) { s_state = owed ? ST_REFUSED : ST_UNBUILT; return; }
+    if (!dev || !vkDestroyBuffer) { s_state = ST_UNBUILT; return; }
 
     for (i = 0; i < TAGPU_VK_SLOTS; i++) {
         slot_free(d, &s_slot[i]);
         s_slot[i].dset = VK_NULL_HANDLE;   /* goes back with the pool below */
+        memset(s_slot[i].csB, 0, sizeof s_slot[i].csB); memset(s_slot[i].csR, 0, sizeof s_slot[i].csR);
     }
     /* THE RESTORE JOB GOES BACK BEFORE THE IMAGE IT NAMES. The job holds a
        framebuffer over `s_rgbAtlas.view`, and a view still named by a live
        framebuffer may not be destroyed. The seam's vkDeviceWaitIdle is above
        both, so neither is still in a queue. */
-    if (s_rjob) { tagpu_vk_restore_job_free(d, s_rjob); s_rjob = NULL; }
+    rjobs_free(d);
     s_rjSerial = 0; s_rjPainted = 0;
     /* ...AND THE VERDICT DOES NOT SURVIVE THE DEVICE. `s_rjTried` is a fact
        about a device that refused, so a new one gets asked again -- the same
@@ -2013,16 +3055,33 @@ void tagpu_vk_terr_down(const TAGPU_VKPASS* d)
     s_saidRestored = 0;                 /* ...and so does the line it printed */
     s_nbChosen = 0; s_nbMode = 0;       /* ...and the layout a new device picks */
     nb_feed_free();
+    /* THE CHAINS, with their sampler and the ledger: a new device starts them from nothing, and
+       their sets went with the pool below */
+    chain_kill(d, &s_chainB);
+    chain_kill(d, &s_chainR);
+    if (s_sampChain) { vkDestroySampler(dev, s_sampChain, NULL); s_sampChain = VK_NULL_HANDLE; }
+    free(s_rcCells); s_rcCells = NULL; s_rcCap = 0;
+    s_rcDone = s_rcKeys = s_rcPushes = s_rcSaidLate = s_rcWhole = 0;
+    s_lodOk = s_restChain = 0;
+    s_chainsOn = 0;
+    s_chkFrame = 0;
+    kill_lviews(d, s_rgbAtlas.lview); kill_lviews(d, s_rgbAtlas.oldLview);
     kill_image(d, &s_rgbAtlas.img, &s_rgbAtlas.mem, &s_rgbAtlas.view);
     kill_image(d, &s_rgbAtlas.oldImg, &s_rgbAtlas.oldMem, &s_rgbAtlas.oldView);
     memset(&s_rgbAtlas, 0, sizeof s_rgbAtlas);
+    kill_lviews(d, s_base.lview); kill_lviews(d, s_base.oldLview);
     kill_image(d, &s_base.img, &s_base.mem, &s_base.view);
     kill_image(d, &s_base.oldImg, &s_base.oldMem, &s_base.oldView);
     memset(&s_base, 0, sizeof s_base);
-    s_basePal = 0;
     kill_image(d, &s_height.img, &s_height.mem, &s_height.view);
     kill_image(d, &s_height.oldImg, &s_height.oldMem, &s_height.oldView);
     memset(&s_height, 0, sizeof s_height);
+    kill_image(d, &s_tmap.img, &s_tmap.mem, &s_tmap.view);
+    kill_image(d, &s_tmap.oldImg, &s_tmap.oldMem, &s_tmap.oldView);
+    memset(&s_tmap, 0, sizeof s_tmap);
+    kill_image(d, &s_keys.img, &s_keys.mem, &s_keys.view);
+    kill_image(d, &s_keys.oldImg, &s_keys.oldMem, &s_keys.oldView);
+    memset(&s_keys, 0, sizeof s_keys);
     kill_image(d, &s_shImg, &s_shMem, &s_shView);
     s_shReady = 0;
     if (s_pipe)  { vkDestroyPipeline(dev, s_pipe, NULL); s_pipe = VK_NULL_HANDLE; }
@@ -2038,32 +3097,56 @@ void tagpu_vk_terr_down(const TAGPU_VKPASS* d)
     if (s_umem)  { vkFreeMemory(dev, s_umem, NULL); s_umem = VK_NULL_HANDLE; }
     s_drawThis = 0;
     s_abFrame = 0;
-    s_ncell = 0;
-    /* ST_UNBUILT and not ST_REFUSED: a pass brought down by a mode change or a
-       cleared lever must be able to come back. THE ONE EXCEPTION IS THE
-       TEARDOWN THIS PASS ASKED FOR: there the device refusing resources IS the
-       reason, `prepare` has already latched ST_REFUSED, and clearing it here
-       would have the pass rebuild and fail again on the very next frame. */
-    s_state = owed ? ST_REFUSED : ST_UNBUILT;
+    s_cells = 0;
+    s_vsOwed = 0;
+    /* ST_UNBUILT, always: this runs behind the device's drain, and a pass refused its
+       resources comes back with the lane that replaces this one (tagpu_vk.c, the seam). */
+    s_state = ST_UNBUILT;
 }
 
-/* 1 while this pass has stopped drawing and is waiting for the seam to drain
-   the device and tear it down -- see `prepare`'s refusal path. */
+/* EVERYTHING BUT THE BASE ATLAS, for a swapchain rebuild the seam has waited the device idle
+   for. The base atlas is a device image of the map's, with no part sized by the swapchain or
+   the slot count; re-sending it would cost a fill of up to 35 frames of no terrain on every
+   resize, a drag's every frame. It is kept whole: the image, its views and its fill
+   (`have`, `serial`, `filling`, `next`, `laid`), so a fill in progress goes on from its row.
+   Nothing names it any more once `down` has run -- every descriptor set that did went back
+   with the pool, the restore jobs and the chains with their own `down` -- and nothing reads it
+   in the meantime, by the drain. A retired image still pending (`oldImg`) is destroyed with
+   the rest: the drain is what its pending mask was waiting for.
+   ONLY A PASS IN GOOD STANDING KEEPS IT. A pass that refused -- a banded copy whose wait failed
+   after a band was submitted leaves a layer in TRANSFER_DST while its `laid` bit says it is
+   sampled -- owes the whole teardown (`s_downOwed`, ST_REFUSED), and a resize that comes before
+   the seam pays it pays it in full. */
+void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d)
+{
+    SHARED keep;
+    if (s_downOwed || s_state == ST_REFUSED) { tagpu_vk_terr_down(d); return; }
+    keep = s_base;
+    memset(s_base.lview, 0, sizeof s_base.lview);
+    s_base.img = VK_NULL_HANDLE; s_base.mem = VK_NULL_HANDLE; s_base.view = VK_NULL_HANDLE;
+    tagpu_vk_terr_down(d);
+    if (!keep.img) return;
+    s_base = keep;
+    s_base.oldImg = VK_NULL_HANDLE; s_base.oldMem = VK_NULL_HANDLE; s_base.oldView = VK_NULL_HANDLE;
+    memset(s_base.oldLview, 0, sizeof s_base.oldLview);
+    s_base.pending = 0;
+}
+
+#ifdef TAGPU_SCENE_WIKI
+/* THE WIKI STAGE'S REFUSAL COSTS ITS OWN IMAGE. `wiki_image` is whole-or-nothing, so a page with
+   no stage still shows the rest, and the game's picture is not this copy's to take down. The seam
+   drains the device and calls this; a `vk_down` or `vk_resize` lets the pass try again. */
+void tagpu_vk_terr_down_refused(const TAGPU_VKPASS* d)
+{
+    tagpu_vk_terr_down(d);
+    s_state = ST_REFUSED;
+}
+#endif
+
+/* 1 while this pass has stopped drawing and is waiting for the seam -- see
+   `prepare`'s refusal path and the header. */
 int tagpu_vk_terr_down_owed(void)
 {
     return s_downOwed;
 }
 
-/* THE SEAM'S OWN ENTRY POINT, called only after its vkDeviceWaitIdle. It is
-   what makes `_down`'s ST_REFUSED latch apply to the owed teardown and to
-   nothing else: `vk_down` and `vk_resize` go through plain `_down`, which
-   discharges the debt (there is nothing left to free) but returns the pass
-   ST_UNBUILT, so a pass refused once can try again on the device that replaces
-   this one. Here the verdict stands, because here the device's refusal is
-   still the reason. */
-void tagpu_vk_terr_down_paid(const TAGPU_VKPASS* d)
-{
-    s_downPaying = 1;
-    tagpu_vk_terr_down(d);          /* clears s_downOwed itself */
-    s_downPaying = 0;
-}

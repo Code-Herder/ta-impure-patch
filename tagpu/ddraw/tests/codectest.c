@@ -104,6 +104,8 @@
 #ifdef _WIN32
 #include "tagpu_recreader.h"
 #include "tagpu_log.h"
+#include "tagpu_replay_layout.h"
+#include "tagpu_replay_globals.h"
 #endif
 
 #define BLOCK_MAX (64u << 20)
@@ -2590,7 +2592,7 @@ static void ev_events(RecBytes* b, const uint32_t units[][NDW], int variant)
     put32(e, 2); put32(e + 4, 4);
     rec_put(b, RK_EV_BUILT, e, 8);
     memset(e, 0, 8);
-    put32(e, 4); e[4] = 5; e[5] = variant == EV_PAD;
+    put32(e, 4); e[4] = 5; e[5] = 3; e[6] = variant == EV_PAD;    /* +5: THE STATE'S NUMBER */
     rec_put(b, RK_EV_STATE, e, 8);
     memset(e, 0, 16);
     put32(e, 0x100); put32(e + 4, 0x200); put32(e + 8, 0x300); e[12] = 44;
@@ -3825,6 +3827,9 @@ static void rd_rec(RecBytes* b, unsigned kind, const void* body, unsigned len)
 
 static void rd_u32(RecBytes* b, unsigned kind, uint32_t v) { rd_rec(b, kind, &v, 4); }
 
+/* The RT_LAYOUT and RT_GLOBALS rd_segment's next headers carry; none while NULL */
+static const char* rd_lists[2];
+
 #define RD_GRID 4                                            /* a 4 x 4 grid: 8 bytes explored */
 #define RD_SLOT_IMAGE(k) (rd_image[(k) % 64])
 
@@ -3869,6 +3874,8 @@ static void rd_segment(RecBytes* f, RecStream* st, int writer, RecBytes* x, unsi
     rd_rec(&h, RT_FEATURES, feat, sizeof feat);
     v = 1;          rd_rec(&h, RT_PROJECTILES, &v, 4);
     if (id) rd_rec(&h, RT_TIMELINE, tl, sizeof tl);
+    if (rd_lists[0]) rd_rec(&h, RT_LAYOUT, rd_lists[0], (unsigned)strlen(rd_lists[0]));
+    if (rd_lists[1]) rd_rec(&h, RT_GLOBALS, rd_lists[1], (unsigned)strlen(rd_lists[1]));
     mem_block(f, RB_HEADER, RBF_STORED, t0, t0, (uint32_t)h.n, h.p, h.n);
     for (i = 0; i <= n; i++, t += 2) {
         r.n = 0;
@@ -4146,13 +4153,67 @@ static int outcomes_rechain(const RecCodecParams* p)
     return ok;
 }
 
+/* The lists' hashes as the reader reads them (tagpu_recreader.c, list_id): a root recorded with
+   v0.5.1's whole-file hashes reads as this build's, so a fork recorded with this build's is one
+   shape with it; a fork whose positive list has another hash is refused by name. One of the
+   acceptance's sites, which each generator's ACCEPTANCE names (tools/replay-globals-gen.py). */
+static int outcomes_lists(const RecCodecParams* p)
+{
+    char dir[MAX_PATH], path[MAX_PATH], why[256], other[sizeof TAGPU_REPLAY_GLOBALS_SHA256];
+    RecBytes f, x;
+    RecStream st;
+    RecReader* r;
+    int ok = 1;
+    memset(&f, 0, sizeof f);
+    memset(&x, 0, sizeof x);
+    memcpy(other, TAGPU_REPLAY_GLOBALS_SHA256, sizeof other);
+    other[0] = other[0] == '1' ? '2' : '1';
+    if (!GetTempPathA(sizeof dir, dir)) return expect("lists: a temporary folder", 0, 1);
+    snprintf(path, sizeof path, "%scodectest-lists.imprec", dir);
+    if (!reccodec_stream_begin(&st, p)) return expect("lists: the codec's stream", 0, 1);
+    rb_put(&f, REC_MAGIC, 8);
+    rd_lists[0] = TAGPU_REPLAY_LAYOUT_LEGACY_SHA256;
+    rd_lists[1] = TAGPU_REPLAY_GLOBALS_LEGACY_SHA256;
+    rd_segment(&f, &st, 1, &x, 0, 0, 1, 21, 0);
+    st.chain = 0;
+    rd_lists[0] = TAGPU_REPLAY_LAYOUT_SHA256;
+    rd_lists[1] = TAGPU_REPLAY_GLOBALS_SHA256;
+    rd_segment(&f, &st, 1, &x, 1, 25, 25, 3, 40);
+    st.chain = 0;
+    rd_lists[1] = other;
+    rd_segment(&f, &st, 1, &x, 2, 31, 31, 3, 50);
+    rd_lists[0] = rd_lists[1] = NULL;
+    ok &= expect("lists: the file is written", rd_write(path, &f), 1);
+
+    r = recr_open(path, why, sizeof why);
+    ok &= expect("lists: v0.5.1's exclusion file reads as this build's",
+                 r && !strcmp(recr_header(r)->layout, TAGPU_REPLAY_LAYOUT_SHA256), 1);
+    ok &= expect("  and its positive list", r && !strcmp(recr_header(r)->globals,
+                                                          TAGPU_REPLAY_GLOBALS_SHA256), 1);
+    ok &= expect("  a fork recorded with this build's lists is one shape with it",
+                 r ? recr_timeline(r, 1, why, sizeof why) : -9, 1);
+    recr_close(r);
+
+    r = recr_open(path, why, sizeof why);
+    ok &= expect("lists: a fork with another positive list is refused",
+                 r ? recr_timeline(r, 2, why, sizeof why) : -9, 0);
+    ok &= expect("  by name", r && strstr(why, "positive list") != NULL, 1);
+    recr_close(r);
+
+    DeleteFileA(path);
+    reccodec_stream_end(&st);
+    rb_free(&f);
+    rb_free(&x);
+    return ok;
+}
+
 /* THE YARD RULE (tagpu_recfmt.h) through the DLL's reader: a file whose first iteration holds
    slot 1 (unit ID 2) alive and then `nev` events, each {kind, unit ID, yard} (a feature call and
    its end are the feature tick's), and a second
-   iteration with none. 1 when the reader reads both iterations to the end block, -1 when it
-   refuses the file (*why its reason). */
-static int yard_file(const char* path, const unsigned (*ev)[3], unsigned nev, char* why,
-                     unsigned cap)
+   iteration with none, in a file of `format`. 1 when the reader reads both iterations to the end
+   block, -1 when it refuses the file (*why its reason). */
+static int yard_file(const char* path, unsigned format, const unsigned (*ev)[3], unsigned nev,
+                     char* why, unsigned cap)
 {
     RecBytes f, h, r;
     uint32_t feat[5] = { RD_GRID, RD_GRID, 1, 0, 0 }, v, t0 = 1;
@@ -4164,7 +4225,7 @@ static int yard_file(const char* path, const unsigned (*ev)[3], unsigned nev, ch
     memset(&h, 0, sizeof h);
     memset(&r, 0, sizeof r);
     rb_put(&f, REC_MAGIC, 8);
-    v = REC_FORMAT; rd_rec(&h, RT_FORMAT, &v, 4);
+    v = format;     rd_rec(&h, RT_FORMAT, &v, 4);
     v = 2;          rd_rec(&h, RT_MODE, &v, 4);
     v = t0;         rd_rec(&h, RT_START, &v, 4);
     v = 4;          rd_rec(&h, RT_SLOTS, &v, 4);
@@ -4225,29 +4286,35 @@ static int outcomes_yard_rule(void)
         { RK_EV_FEATURE, 0, 0 }, { RK_EV_YARD, 2, 1 }, { RK_EV_FEATURE_END, 0, 0 } };
     static const unsigned after_feature[][3] = {
         { RK_EV_FEATURE, 0, 0 }, { RK_EV_FEATURE_END, 0, 0 }, { RK_EV_YARD, 2, 1 } };
+    static const unsigned numbered[][3] = {       /* THE YARD'S NUMBER: calls 1 and 3, open */
+        { RK_EV_YARD, 2, 1 | 1u << 1 }, { RK_EV_YARD, 2, 1 | 3u << 1 } };
     char dir[MAX_PATH], path[MAX_PATH + 32], why[256];
     int ok = 1;
     if (!GetTempPathA(sizeof dir, dir)) return expect("yard rule: a temporary folder", 0, 1);
     snprintf(path, sizeof path, "%scodectest-yard.imprec", dir);
     why[0] = 0;
     ok &= expect("yard rule: a yard its create opens, before the create",
-                 yard_file(path, in_create, 4, why, sizeof why), 1);
+                 yard_file(path, REC_FORMAT, in_create, 4, why, sizeof why), 1);
     ok &= expect("yard rule: a live unit's yard, in and out of another's death",
-                 yard_file(path, live, 4, why, sizeof why), 1);
+                 yard_file(path, REC_FORMAT, live, 4, why, sizeof why), 1);
     ok &= expect("yard rule: refused, a yard not live with no create after it",
-                 yard_file(path, no_create, 1, why, sizeof why) == -1 &&
+                 yard_file(path, REC_FORMAT, no_create, 1, why, sizeof why) == -1 &&
                  strstr(why, "THE YARD RULE") != NULL, 1);
     ok &= expect("yard rule: refused, a yard inside its own unit's death",
-                 yard_file(path, own_death, 3, why, sizeof why), -1);
+                 yard_file(path, REC_FORMAT, own_death, 3, why, sizeof why), -1);
     ok &= expect("yard rule: refused, a dead unit's yard out of a bracket",
-                 yard_file(path, dead, 3, why, sizeof why) == -1 &&
+                 yard_file(path, REC_FORMAT, dead, 3, why, sizeof why) == -1 &&
                  strstr(why, "THE YARD RULE") != NULL, 1);
     ok &= expect("yard rule: refused, a death before the create a yard waits for",
-                 yard_file(path, held_dies, 4, why, sizeof why), -1);
+                 yard_file(path, REC_FORMAT, held_dies, 4, why, sizeof why), -1);
     ok &= expect("yard rule: a live unit's yard after the feature tick",
-                 yard_file(path, after_feature, 3, why, sizeof why), 1);
+                 yard_file(path, REC_FORMAT, after_feature, 3, why, sizeof why), 1);
     ok &= expect("yard rule: refused, a live unit's yard inside a feature call",
-                 yard_file(path, in_feature, 3, why, sizeof why), -1);
+                 yard_file(path, REC_FORMAT, in_feature, 3, why, sizeof why), -1);
+    ok &= expect("yard rule: numbered yards in a file of format 30",
+                 yard_file(path, 30, numbered, 2, why, sizeof why), 1);
+    ok &= expect("yard rule: refused, a numbered yard in a file of format 29",
+                 yard_file(path, 29, numbered, 2, why, sizeof why), -1);
     return ok;
 }
 #endif
@@ -6148,6 +6215,7 @@ static int cmd_outcomes(void)
 #ifdef _WIN32
     ok &= outcomes_reader(&p);
     ok &= outcomes_rechain(&p);
+    ok &= outcomes_lists(&p);
     ok &= outcomes_yard_rule();
 #endif
     ok &= outcomes_sprays();

@@ -18,9 +18,7 @@
 #include "screenshot.h"  /* ss_take_screenshot: `tacli shot`, now on the flip */
 #include "tagpu_tracer.h"
 #include "tagpu_suppress.h"
-#include "tagpu_owndraw.h"
 #include "tagpu_fxown.h"
-#include "tagpu_featown.h"
 #include "tagpu_terrown.h"
 #include "tagpu_gui.h"
 #include "tagpu_markown.h"
@@ -39,6 +37,7 @@
 #include "tagpu_fps.h"
 #include "tagpu_hudstate.h"
 #include "tagpu_wikiworld.h"
+#include "tagpu_wikiview.h"
 #include "tagpu_wikistate.h"
 #include "tagpu_log.h"
 
@@ -89,15 +88,12 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
     tagpu_tracer_flush(f->frame_counter);
     /* suppressor flush: no-op unless suppression was armed. */
     tagpu_suppress_flush(f->frame_counter);
-    /* own-the-draw flush: no-op unless armed. */
-    tagpu_owndraw_flush(f->frame_counter);
-    /* effects own-the-draw flush: no-op unless armed at launch. */
+    /* the effect tables' standing request: decays here, as the builds table's below. */
     tagpu_fxown_flush(f->frame_counter);
     /* the build ghost's standing request for the packet's builds table: decays
        here, not in its setter, so a render thread that stops polling stops
        charging the publisher for a walk nothing will read. */
     tagpu_native_flush_want(f->frame_counter);
-    tagpu_featown_flush(f->frame_counter);
     tagpu_terrown_flush(f->frame_counter);
     tagpu_markown_flush(f->frame_counter);
     tagpu_gui_flush(f->frame_counter);
@@ -106,7 +102,7 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
        would leave it bending clicks against the last viewport it saw — menu
        clicks included (tagpu_zoom.h). */
     if (GetFileAttributesA("tagpu_overlay.off")!=INVALID_FILE_ATTRIBUTES)
-        { tagpu_zoom_frame_end(); return; }
+        { tagpu_wikistate_absent(); tagpu_zoom_frame_end(); return; }
     if (!s_said) say_ready();
     /* tagpu_reclaim: a level teardown is freeing the MODEL TEMPLATES and the
        per-map arrays the fenced passes still index; sit the rest of this frame
@@ -114,7 +110,7 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
        keeps a unit read safe — it is the fence for the assets, which the
        packet does not carry. The pass bracket's end is the caller's, in
        render_vk.c. */
-    if (tagpu_reclaim_teardown_active()) { tagpu_zoom_frame_end(); return; }
+    if (tagpu_reclaim_teardown_active()) { tagpu_wikistate_absent(); tagpu_zoom_frame_end(); return; }
 
     /* THE FOUR PASSES BELOW DRAW NOTHING THEMSELVES. `tagpu_scaffold_frame`,
        `tagpu_native_frame`, `tagpu_gui_present` and `tagpu_fps_present` are
@@ -207,7 +203,10 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
 
     /* The in-game wiki's button and window for this frame, from the packet's record, after the
        HUD's: the button takes the rewind button's slot when this frame's live HUD draws none.
-       tagpu_vk_hud.c draws it as a third layer, over everything but the cursor. */
+       tagpu_vk_hud.c draws it as a third layer, over everything but the cursor. The tech tree's
+       unit view takes this frame's pose first: the page draws the note it decides
+       (tagpu_wikiview.h). */
+    tagpu_wikiview_frame(f);
     tagpu_wikistate_present(f);
     /* ...and its stage's 3D ground for the same frame, from what that just laid out: the wiki's
        instances of the world passes take it in tagpu_vk_frame later in this iteration
@@ -230,7 +229,11 @@ void tagpu_overlay_draw(const TAGPU_FRAME* f)
 }
 
 /* THE TRIGGER FAMILY'S ONE ENTRY POINT — contract in tagpu_trigger.h.
-   Called from the game thread, once per engine flip, on every renderer.
+   Called from the game thread, once per engine flip, on every renderer, by
+   tagpu_gui_hook.c's triggers_tick. It has a second host under the same 16 ms
+   gate: on an undrawn frame of a no-draw test, which makes no flip,
+   tagpu_nodraw.c's tagpu_nodraw_frame calls triggers_tick at the frame visit 0x4969CD
+   (tagpu_gui_nodraw_frame).
    Each of these throttles itself (most on `frame_counter % 5`) and does
    nothing at all until its `.trigger` file appears, so the steady-state cost
    is a handful of GetFileAttributes calls per five flips. */

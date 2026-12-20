@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include "hook.h"
 #include "tagpu_log.h"
@@ -83,6 +84,7 @@ static int              s_saveLogged;
 
 static volatile LONG s_nOpen, s_nCreated, s_nRead, s_nMiss, s_nWrite, s_nSaved, s_nSaveFail;
 static volatile LONG s_nRealOpen, s_nRealRead, s_nRealClose, s_nRefused;
+static volatile LONG s_nLookups;  /* registry functions the folder's code looked up, answered by a hook */
 
 /* ------------------------------------------------------------------ keys and values */
 
@@ -132,9 +134,127 @@ static int rs_class(const char* p)
     return RS_REAL;
 }
 
-/* The full path of `sub` under `base` in `out`, with empty components dropped: 1; 0 when
-   `base` is a handle this module does not know (neither a predefined key nor a store
-   handle); -1 when the path does not fit. */
+/* TA'S KEY WHEREVER THE RUNNING EXE NAMES IT. The engine's settings accessor 0x4B6880 opens every
+   level of its key with RegCreateKeyExA (IAT 0x4FC014): HKCU, then `Software` (0x509ED0, pushed at
+   0x4B68B1), then the root (0x509EB8, pushed at 0x4B68E8), then the subkey -- create, even to read
+   (rights 0x20019 to read, 0x20006 to write; 0x4B689F..0x4B690D, DISASSEMBLED). A store answers a
+   create only under RS_ROOT, so an exe or a loader that moves the root -- Escalation's exe names
+   `TA Esc`, TA Zero's `TA Zero`, and the Patch Loaders of Total Mayhem and ProTA write `TotalM` and
+   `ProTA` over 0x509EB8 in their DllMain -- had its create refused and read no setting at all: not the
+   map, not the seats, not gamespeed (MEASURED 2026-11-13, mayhem-11.3.0 in a test launch: `create
+   HKCU\Software\TotalM: REFUSED (create, rights 0x20019)` and a map tacli did not name).
+
+   So in test mode a path HKCU\Software\<R>[\...] is served as RS_ROOT[\...], R being the root the
+   running exe's accessor names, read at every compose:
+   - BOUND. The main module must sit at 0x400000 with a PE header, its e_lfanew and its whole section
+     table within the header page, and SizeOfImage at least RS_EXE_IMAGE_MIN. Each range read -- the 5
+     bytes at each of the accessor's pushes and the root's RS_EXE_ROOT_ROOM bytes -- must lie inside one
+     section's [VirtualAddress, VirtualAddress + VirtualSize) that has IMAGE_SCN_MEM_READ, which the
+     loader maps readable for the image's life (rs_exe_readable). Both pushes must be the stock bytes, so
+     the code reads its root from 0x509EB8 and nothing else. R is copied out of those bytes: a NUL within
+     them, R not empty, no `\`. Anything else names no root, and a moved root stays refused as before.
+   - LIFETIME. The main image is mapped for the life of the process; nothing is cached.
+   - ORDERING. A loader that writes 0x509EB8 in its DllMain is seen by every compose after its write. A
+     compose that races the write copies a mixture, which is data: a name that is not the exe's root is
+     refused as before, or served as the store's -- an address is never taken from it.
+   Real mode installs no hook, so this is never reached there. RS_ROOT itself needs no alias. The second
+   reader of the root, 0x4E2BE0's RegCreateKeyA/RegOpenKeyA of 0x50DDF4 (`Software\Cavedog
+   Entertainment`, where Escalation and TA Zero carry their root too and Mayhem's loader pokes 0x50DDFD,
+   DISASSEMBLED), is served the same while its root is 0x509EB8's. */
+#define RS_EXE_BASE       0x400000u
+#define RS_EXE_ROOT_VA    0x509EB8u
+#define RS_EXE_ROOT_ROOM  0x18u           /* up to `Software` at 0x509ED0 */
+#define RS_EXE_IMAGE_MIN  0x10A000u       /* RS_EXE_ROOT_VA + RS_EXE_ROOT_ROOM - RS_EXE_BASE, page-rounded */
+#define RS_SOFTWARE       "HKCU\\Software\\"
+#define RS_SOFTWARE_LEN   (sizeof(RS_SOFTWARE) - 1)
+
+static const struct { DWORD va; BYTE code[5]; } s_rootPushes[2] = {
+    { 0x4B68B1u, { 0x68, 0xD0, 0x9E, 0x50, 0x00 } },     /* push 0x509ED0, `Software` */
+    { 0x4B68E8u, { 0x68, 0xB8, 0x9E, 0x50, 0x00 } },     /* push 0x509EB8, the root   */
+};
+static int s_aliasLogged;
+
+/* 1 when the `n` bytes at `va` lie inside one section of the main image that is mapped readable: the
+   section's [VirtualAddress, VirtualAddress + VirtualSize) with IMAGE_SCN_MEM_READ. `nt` is the header
+   rs_exe_root checked, and the section table must end within the header page with it. MEASURED
+   2026-11-13 on pristine/TotalA.exe.pristine and the seven fixture exes of the compatibility setups:
+   the pushes lie in .text (0x1000 + 0xFA92A, 0x60000020) and the root in .data (0x101000 + 0x2A65C,
+   0xC0000040), and every table ends at 0x270. */
+static int rs_exe_readable(const BYTE* base, const IMAGE_NT_HEADERS32* nt, DWORD va, DWORD n)
+{
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    const DWORD rva = va - RS_EXE_BASE;
+    const size_t end = (size_t)((const BYTE*)(sec + nt->FileHeader.NumberOfSections) - base);
+    WORD k;
+
+    if (end > 0x1000u) return 0;
+    for (k = 0; k < nt->FileHeader.NumberOfSections; k++)
+        if ((sec[k].Characteristics & IMAGE_SCN_MEM_READ) && rva >= sec[k].VirtualAddress &&
+            rva - sec[k].VirtualAddress <= sec[k].Misc.VirtualSize &&
+            n <= sec[k].Misc.VirtualSize - (rva - sec[k].VirtualAddress))
+            return 1;
+    return 0;
+}
+
+/* 1 and R in `out` when the running exe is the engine at 0x400000 whose accessor names its root at
+   0x509EB8 (the bound above), else 0. */
+static int rs_exe_root(char* out, size_t cap)
+{
+    const BYTE* base = (const BYTE*)GetModuleHandleW(NULL);
+    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+    const IMAGE_NT_HEADERS32* nt;
+    const volatile char* root;
+    size_t n;
+    int i;
+
+    if ((ULONG_PTR)base != RS_EXE_BASE || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    if (dos->e_lfanew < (LONG)sizeof *dos || (DWORD)dos->e_lfanew > 0x1000u - sizeof *nt) return 0;
+    nt = (const IMAGE_NT_HEADERS32*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage < RS_EXE_IMAGE_MIN) return 0;
+    if (!rs_exe_readable(base, nt, RS_EXE_ROOT_VA, RS_EXE_ROOT_ROOM)) return 0;
+    for (i = 0; i < 2; i++)
+        if (!rs_exe_readable(base, nt, s_rootPushes[i].va, 5) ||
+            memcmp(base + (s_rootPushes[i].va - RS_EXE_BASE), s_rootPushes[i].code, 5)) return 0;
+    /* each byte read once, into `out`, and the copy is what is checked: a loader's write racing this
+       read cannot put a byte into the copy that the checks did not see */
+    root = (const volatile char*)(base + (RS_EXE_ROOT_VA - RS_EXE_BASE));
+    for (n = 0; n < RS_EXE_ROOT_ROOM && n < cap; n++) {
+        out[n] = root[n];
+        if (!out[n]) break;
+        if (out[n] == '\\') return 0;
+    }
+    if (!n || n == RS_EXE_ROOT_ROOM || n == cap) return 0;
+    return 1;
+}
+
+/* `path` with HKCU\Software\<the exe's root> served as RS_ROOT (TA'S KEY WHEREVER THE RUNNING EXE NAMES
+   IT): 1, or -1 when the served path does not fit `cap`. */
+static int rs_alias(char* path, size_t cap)
+{
+    char root[RS_EXE_ROOT_ROOM];
+    size_t rn, tail;
+
+    if (_strnicmp(path, RS_SOFTWARE, RS_SOFTWARE_LEN) || !rs_exe_root(root, sizeof root)) return 1;
+    rn = strlen(root);
+    if (!_stricmp(root, RS_ROOT + RS_SOFTWARE_LEN)) return 1;
+    if (_strnicmp(path + RS_SOFTWARE_LEN, root, rn) ||
+        (path[RS_SOFTWARE_LEN + rn] && path[RS_SOFTWARE_LEN + rn] != '\\'))
+        return 1;
+    tail = strlen(path + RS_SOFTWARE_LEN + rn);
+    if (RS_ROOT_LEN + tail >= cap) return -1;
+    memmove(path + RS_ROOT_LEN, path + RS_SOFTWARE_LEN + rn, tail + 1);
+    memcpy(path, RS_ROOT, RS_ROOT_LEN);
+    if (!s_aliasLogged) {
+        s_aliasLogged = 1;
+        tagpu_logf("registry: TA's key is HKCU\\Software\\%s (named at 0x509EB8 by the accessor 0x4B6880): "
+                   "served as the store's " RS_ROOT, root);
+    }
+    return 1;
+}
+
+/* The full path of `sub` under `base` in `out`, with empty components dropped, and TA's key
+   served wherever the exe names it (rs_alias): 1; 0 when `base` is a handle this module does not
+   know (neither a predefined key nor a store handle); -1 when the path does not fit. */
 static int rs_compose(HKEY base, const char* sub, char* out, size_t cap)
 {
     const char* b;
@@ -158,7 +278,7 @@ static int rs_compose(HKEY base, const char* sub, char* out, size_t cap)
         out[n] = 0;
         sub = e;
     }
-    return 1;
+    return rs_alias(out, cap);
 }
 
 static int rs_find(const char* path)
@@ -324,10 +444,11 @@ static void rs_counters(char* out, size_t cap)
     _snprintf(out, cap, "the store served %ld opens (%ld keys created), %ld reads (%ld absent) and "
               "%ld writes, and the file was written %ld times (%ld failed); the real registry was "
               "asked for %ld read-only opens, %ld reads and %ld closes, and for no write (no hook "
-              "calls a registry function that writes); %ld writes were refused",
+              "calls a registry function that writes); %ld writes were refused; %ld registry functions "
+              "looked up were answered",
               (long)s_nOpen, (long)s_nCreated, (long)s_nRead, (long)s_nMiss, (long)s_nWrite,
               (long)s_nSaved, (long)s_nSaveFail, (long)s_nRealOpen, (long)s_nRealRead,
-              (long)s_nRealClose, (long)s_nRefused);
+              (long)s_nRealClose, (long)s_nRefused, (long)s_nLookups);
     out[cap - 1] = 0;
 }
 
@@ -878,6 +999,75 @@ static LONG WINAPI rs_RegSetValueExA(HKEY h, LPCSTR name, DWORD reserved, DWORD 
     return r;
 }
 
+/* 1 when `c` is a key one level below `path` (of length n). */
+static int rs_is_child(const char* c, const char* path, size_t n)
+{
+    return !_strnicmp(c, path, n) && c[n] == '\\' && !strchr(c + n + 1, '\\');
+}
+
+/* The index-th subkey's name. A store key's are the store's own keys one level below it, sorted
+   by name without case as Windows lists them; a prefix key's (HKCU, HKCU\Software) and any other key's are the
+   real key's, read-only, as their values are. */
+static LONG WINAPI rs_RegEnumKeyA(HKEY h, DWORD index, LPSTR name, DWORD cch)
+{
+    char path[RS_PATH_MAX], hivename[8];
+    const char* rest;
+    size_t n;
+    DWORD seen = 0;
+    HKEY k;
+    LONG r;
+    int i;
+
+    EnterCriticalSection(&s_lock);
+    i = rs_index(h);
+    if (i < 0) {
+        LeaveCriticalSection(&s_lock);
+        InterlockedIncrement(&s_nRealRead);
+        return RegEnumKeyA(h, index, name, cch);
+    }
+    strcpy(path, s_keys[i].path);
+    if (s_keys[i].stored) {
+        n = strlen(path);
+        InterlockedIncrement(&s_nRead);
+        if (!name) { LeaveCriticalSection(&s_lock); return ERROR_INVALID_PARAMETER; }
+        /* In the order Windows lists subkeys, by name without case: the index-th is the child
+           exactly `index` others sort below. */
+        for (i = 0; i < s_nkeys; i++) {
+            const char* c = s_keys[i].path;
+            size_t len;
+            int j;
+            if (!rs_is_child(c, path, n)) continue;
+            for (seen = 0, j = 0; j < s_nkeys; j++)
+                if (j != i && rs_is_child(s_keys[j].path, path, n) &&
+                    _stricmp(s_keys[j].path + n + 1, c + n + 1) < 0)
+                    seen++;
+            if (seen != index) continue;
+            len = strlen(c + n + 1);
+            if (cch <= len) r = ERROR_MORE_DATA;
+            else { memcpy(name, c + n + 1, len + 1); r = ERROR_SUCCESS; }
+            LeaveCriticalSection(&s_lock);
+            return r;
+        }
+        LeaveCriticalSection(&s_lock);
+        return ERROR_NO_MORE_ITEMS;
+    }
+    rs_seen("enumerate", path, "", "through a prefix key, passed to the real registry");
+    LeaveCriticalSection(&s_lock);
+    rest = strchr(path, '\\');
+    n = rest ? (size_t)(rest - path) : strlen(path);
+    if (n >= sizeof hivename) return ERROR_FILE_NOT_FOUND;
+    memcpy(hivename, path, n);
+    hivename[n] = 0;
+    InterlockedIncrement(&s_nRealOpen);
+    r = RegOpenKeyExA(rs_hive(hivename), rest ? rest + 1 : NULL, 0, KEY_ENUMERATE_SUB_KEYS, &k);
+    if (r != ERROR_SUCCESS) return r;
+    InterlockedIncrement(&s_nRealRead);
+    r = RegEnumKeyA(k, index, name, cch);
+    InterlockedIncrement(&s_nRealClose);
+    RegCloseKey(k);
+    return r;
+}
+
 static LONG WINAPI rs_RegFlushKey(HKEY h)
 {
     EnterCriticalSection(&s_lock);
@@ -900,6 +1090,8 @@ static LONG WINAPI rs_RegCloseKey(HKEY h)
 
 /* ------------------------------------------------------------------ attach and exit */
 
+static void __attribute__((noreturn)) rs_refuse_run(const char* by, const char* what);
+
 static const struct { const char* name; PROC fn; } s_hooks[] = {
     { "RegOpenKeyExA",    (PROC)rs_RegOpenKeyExA },
     { "RegOpenKeyA",      (PROC)rs_RegOpenKeyA },
@@ -907,13 +1099,109 @@ static const struct { const char* name; PROC fn; } s_hooks[] = {
     { "RegCreateKeyExA",  (PROC)rs_RegCreateKeyExA },
     { "RegQueryValueExA", (PROC)rs_RegQueryValueExA },
     { "RegQueryValueA",   (PROC)rs_RegQueryValueA },
+    { "RegEnumKeyA",      (PROC)rs_RegEnumKeyA },
     { "RegSetValueExA",   (PROC)rs_RegSetValueExA },
     { "RegFlushKey",      (PROC)rs_RegFlushKey },
     { "RegCloseKey",      (PROC)rs_RegCloseKey },
 };
 #define RS_NHOOKS ((int)(sizeof s_hooks / sizeof s_hooks[0]))
 
+static FARPROC WINAPI rs_GetProcAddress(HMODULE m, LPCSTR name);
+
+/* 1 for a slot the store wrote: a registry hook or its GetProcAddress answer. */
 static int rs_is_hook(ULONG_PTR fn)
+{
+    int j;
+    for (j = 0; j < RS_NHOOKS; j++)
+        if ((ULONG_PTR)s_hooks[j].fn == fn) return 1;
+    return fn == (ULONG_PTR)rs_GetProcAddress;
+}
+
+/* EVERY REGISTRY FUNCTION A SYSTEM DLL HANDS OUT, by the address GetProcAddress gives for it, and
+   the hook that answers it (-1 for one the store does not answer): ADVAPI32's, and kernel32's and
+   KernelBase's, which export the same names (on Wine at addresses of their own, thunks into
+   KernelBase; on Windows 10 forwarders that resolve to KernelBase's, so one entry). And the real
+   GetProcAddress, kernel32's and KernelBase's, which a lookup of GetProcAddress itself returns.
+   Built in the attach, before any hook is installed, and never changed: any thread may read it. A
+   registry function is an export named Reg* but not Register* (RegisterEventSourceA and its kind
+   are not the registry). */
+enum { RS_MAX_REGS = 1024 };
+static struct { ULONG_PTR fn; const char* name; int hook; } s_regs[RS_MAX_REGS];
+static int s_nregs;
+static ULONG_PTR s_gpa[2];
+
+static int rs_is_registry_name(const char* nm)
+{
+    return !strncmp(nm, "Reg", 3) && strncmp(nm, "Register", 8);
+}
+
+/* The table's entry for an address, or -1. */
+static int rs_registry_entry(ULONG_PTR fn)
+{
+    int i;
+    for (i = 0; i < s_nregs; i++)
+        if (s_regs[i].fn == fn) return i;
+    return -1;
+}
+
+static int rs_is_real_gpa(ULONG_PTR fn)
+{
+    return fn && (fn == s_gpa[0] || fn == s_gpa[1]);
+}
+
+static void rs_registry_exports(const char* dll, int needed, const char* by)
+{
+    const BYTE* base = (const BYTE*)GetModuleHandleA(dll);
+    const IMAGE_NT_HEADERS* nt;
+    const IMAGE_EXPORT_DIRECTORY* ex;
+    const DWORD* names;
+    DWORD i, rva;
+    char what[160];
+    if (!base) {
+        if (!needed) return;
+        _snprintf(what, sizeof what, "%s is not loaded, so its registry functions cannot be known", dll);
+        what[sizeof what - 1] = 0;
+        rs_refuse_run(by, what);
+    }
+    nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+    if (!rva) return;
+    ex = (const IMAGE_EXPORT_DIRECTORY*)(base + rva);
+    names = (const DWORD*)(base + ex->AddressOfNames);
+    for (i = 0; i < ex->NumberOfNames; i++) {
+        const char* nm = (const char*)(base + names[i]);
+        ULONG_PTR fn;
+        int j;
+        if (!rs_is_registry_name(nm)) continue;
+        fn = (ULONG_PTR)GetProcAddress((HMODULE)base, nm);
+        if (!fn || rs_registry_entry(fn) >= 0) continue;
+        if (s_nregs == RS_MAX_REGS) {
+            _snprintf(what, sizeof what, "the system DLLs export more than %d registry functions, the "
+                      "store's table", RS_MAX_REGS);
+            what[sizeof what - 1] = 0;
+            rs_refuse_run(by, what);
+        }
+        s_regs[s_nregs].fn = fn;
+        s_regs[s_nregs].name = nm;
+        s_regs[s_nregs].hook = -1;
+        for (j = 0; j < RS_NHOOKS; j++)
+            if (!strcmp(nm, s_hooks[j].name)) s_regs[s_nregs].hook = j;
+        s_nregs++;
+    }
+}
+
+static void rs_registry_table(const char* by)
+{
+    HMODULE k32 = GetModuleHandleA("kernel32.dll"), kb = GetModuleHandleA("KernelBase.dll");
+    rs_registry_exports("ADVAPI32.dll", 1, by);
+    rs_registry_exports("kernel32.dll", 1, by);
+    rs_registry_exports("KernelBase.dll", 0, by);
+    s_gpa[0] = k32 ? (ULONG_PTR)GetProcAddress(k32, "GetProcAddress") : 0;
+    s_gpa[1] = kb ? (ULONG_PTR)GetProcAddress(kb, "GetProcAddress") : 0;
+    if (!s_gpa[0]) rs_refuse_run(by, "kernel32's GetProcAddress could not be found");
+}
+
+static int rs_is_registry_hook(ULONG_PTR fn)
 {
     int j;
     for (j = 0; j < RS_NHOOKS; j++)
@@ -921,41 +1209,340 @@ static int rs_is_hook(ULONG_PTR fn)
     return 0;
 }
 
-/* A module's ADVAPI32 imports whose names begin with "Reg", and how many of their import
-   table slots now hold one of our hooks -- read from the module's own import directory. */
-static void rs_count(HMODULE m, int* regs, int* ours)
+/* What one import slot should hold, from its name when its table has one (whatever the slot holds:
+   a shim's or another hook's wrapper is replaced as the fork replaces it) and from its value
+   otherwise: a registry function's hook, the store's GetProcAddress, or 0 to leave it. *reg says
+   whether it is a registry import, *hook whether the store answers it. */
+static ULONG_PTR rs_slot_target(const char* name, ULONG_PTR v, int* reg)
+{
+    int i, j;
+    *reg = 0;
+    if (name) {
+        if (!strcmp(name, "GetProcAddress")) return (ULONG_PTR)rs_GetProcAddress;
+        if (!rs_is_registry_name(name)) return 0;
+        *reg = 1;
+        for (j = 0; j < RS_NHOOKS; j++)
+            if (!strcmp(name, s_hooks[j].name)) return (ULONG_PTR)s_hooks[j].fn;
+        return 0;
+    }
+    if (rs_is_registry_hook(v)) { *reg = 1; return v; }
+    if (rs_is_real_gpa(v)) return (ULONG_PTR)rs_GetProcAddress;
+    if ((i = rs_registry_entry(v)) < 0) return 0;
+    *reg = 1;
+    return s_regs[i].hook >= 0 ? (ULONG_PTR)s_hooks[s_regs[i].hook].fn : 0;
+}
+
+/* The slot's name, or NULL for a table with no names, an import by ordinal, or a descriptor of a DLL
+   that does not export the system's registry functions and GetProcAddress, whose names say nothing. */
+static const char* rs_slot_name(BYTE* base, const IMAGE_IMPORT_DESCRIPTOR* d, const IMAGE_THUNK_DATA* o)
+{
+    const char* dll = d->Name ? (const char*)(base + d->Name) : "";
+    if (!o || (o->u1.Ordinal & IMAGE_ORDINAL_FLAG)) return NULL;
+    if (_stricmp(dll, "ADVAPI32.dll") && _stricmp(dll, "ADVAPI32") && _stricmp(dll, "kernel32.dll") &&
+        _stricmp(dll, "kernel32") && _stricmp(dll, "KernelBase.dll") && _strnicmp(dll, "api-ms-win-", 11))
+        return NULL;
+    return (const char*)((const IMAGE_IMPORT_BY_NAME*)(base + o->u1.AddressOfData))->Name;
+}
+
+/* Every import slot of `m`, under whatever DLL name: by name where a system DLL's table has names,
+   by value everywhere else. A slot is read as bound (rs_imports_bound). */
+static void rs_hook(HMODULE m)
+{
+    BYTE* base = (BYTE*)m;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    IMAGE_IMPORT_DESCRIPTOR* d;
+    if (!rva) return;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR*)(base + rva); d->FirstThunk; d++) {
+        IMAGE_THUNK_DATA* t = (IMAGE_THUNK_DATA*)(base + d->FirstThunk);
+        const IMAGE_THUNK_DATA* o = d->OriginalFirstThunk ? (const IMAGE_THUNK_DATA*)(base + d->OriginalFirstThunk) : NULL;
+        for (; t->u1.Function; t++, o = o ? o + 1 : NULL) {
+            int reg;
+            ULONG_PTR to = rs_slot_target(rs_slot_name(base, d, o), (ULONG_PTR)t->u1.Function, &reg);
+            DWORD op;
+            if (!to || to == (ULONG_PTR)t->u1.Function) continue;
+            if (VirtualProtect(&t->u1.Function, sizeof t->u1.Function, PAGE_READWRITE, &op)) {
+                t->u1.Function = (DWORD)to;
+                VirtualProtect(&t->u1.Function, sizeof t->u1.Function, op, &op);
+            }
+        }
+    }
+}
+
+/* After rs_hook: a module's registry imports and how many hold one of our hooks, and in `gpa` its
+   GetProcAddress imports that do not hold the store's -- each a registry function the store does
+   not answer, or a slot it could not write. */
+static void rs_count(HMODULE m, int* regs, int* ours, int* gpa)
 {
     BYTE* base = (BYTE*)m;
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
     DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
     IMAGE_IMPORT_DESCRIPTOR* d;
 
-    *regs = *ours = 0;
+    *regs = *ours = *gpa = 0;
     if (!rva) return;
     for (d = (IMAGE_IMPORT_DESCRIPTOR*)(base + rva); d->FirstThunk; d++) {
-        IMAGE_THUNK_DATA* t, *o;
-        if (!d->Name || !d->OriginalFirstThunk || _stricmp((char*)(base + d->Name), "ADVAPI32.dll")) continue;
-        t = (IMAGE_THUNK_DATA*)(base + d->FirstThunk);
-        o = (IMAGE_THUNK_DATA*)(base + d->OriginalFirstThunk);
-        for (; o->u1.AddressOfData; t++, o++) {
-            const char* nm;
-            if (o->u1.Ordinal & IMAGE_ORDINAL_FLAG) {
-                (*regs)++;                  /* by ordinal: cannot be told apart, so counted */
-                continue;
-            }
-            nm = (const char*)((IMAGE_IMPORT_BY_NAME*)(base + o->u1.AddressOfData))->Name;
-            if (strncmp(nm, "Reg", 3)) continue;
-            (*regs)++;
-            if (rs_is_hook((ULONG_PTR)t->u1.Function)) (*ours)++;
+        const IMAGE_THUNK_DATA* t = (const IMAGE_THUNK_DATA*)(base + d->FirstThunk);
+        const IMAGE_THUNK_DATA* o = d->OriginalFirstThunk ? (const IMAGE_THUNK_DATA*)(base + d->OriginalFirstThunk) : NULL;
+        for (; t->u1.Function; t++, o = o ? o + 1 : NULL) {
+            ULONG_PTR v = (ULONG_PTR)t->u1.Function;
+            const char* nm = rs_slot_name(base, d, o);
+            int reg;
+            ULONG_PTR want = rs_slot_target(nm, v, &reg);
+            if (reg) { (*regs)++; if (want && v == want) (*ours)++; }
+            else if (want == (ULONG_PTR)rs_GetProcAddress && v != want) (*gpa)++;
         }
     }
 }
 
-static void rs_hook(HMODULE m)
+int tagpu_regstore_is_hook(unsigned long fn) { return rs_is_hook((ULONG_PTR)fn); }
+
+/* THE LOADER'S OWN LISTS, 32-bit layout as Windows and Wine both keep it (MEASURED on both by the
+   compat suite's test-mode rows): PEB+0x0C is the loader data, whose +0x0C heads the load order and
+   +0x1C the initialisation order; an entry's links sit at +0x00 and +0x10, its base at +0x18. We
+   read them inside our own attach, under the loader lock, which [INFERRED for Windows, as in
+   tagpu_takeover.c] keeps them still; a list that ends in nothing or runs past RS_LDR_WALK ends the run. */
+enum { RS_LDR_WALK = 4096 };
+typedef struct RS_LDR_ENTRY {
+    LIST_ENTRY load;
+    LIST_ENTRY memory;
+    LIST_ENTRY init;
+    void*      base;
+} RS_LDR_ENTRY;
+
+static LIST_ENTRY* rs_ldr_list(unsigned at)
 {
-    int j;
-    for (j = 0; j < RS_NHOOKS; j++)
-        hook_patch_iat(m, FALSE, "ADVAPI32.dll", (char*)s_hooks[j].name, s_hooks[j].fn);
+    const BYTE* peb;
+    __asm__("movl %%fs:0x30, %0" : "=r"(peb));
+    return (LIST_ENTRY*)(*(BYTE* const*)(peb + 0x0C) + at);
+}
+
+/* The folder the exe sits in, ending at the slash, and its length: 0 when it cannot be read. */
+static WCHAR s_exeDir[MAX_PATH * 2];
+static size_t s_exeDirLen;
+
+/* 1 when `m` was loaded from the game's folder or below it. */
+static int rs_in_game_folder(HMODULE m)
+{
+    WCHAR path[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(m, path, sizeof path / sizeof path[0]);
+    if (!n || n >= sizeof path / sizeof path[0] || n <= s_exeDirLen) return 0;
+    return !_wcsnicmp(path, s_exeDir, s_exeDirLen);
+}
+
+static char s_refuseBy[400];    /* who entered test mode: every refusal's line starts with it */
+
+/* 0 while a module's import slots still hold what its file holds, an RVA to a name or an ordinal: the
+   loader has not bound them, and what hooks them now it would overwrite. A bound slot is an address in
+   another module, far above any module's SizeOfImage. */
+static int rs_imports_bound(HMODULE m)
+{
+    BYTE* base = (BYTE*)m;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    IMAGE_IMPORT_DESCRIPTOR* d;
+    if (!rva) return 1;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR*)(base + rva); d->FirstThunk; d++) {
+        const IMAGE_THUNK_DATA* t = (const IMAGE_THUNK_DATA*)(base + d->FirstThunk);
+        const IMAGE_THUNK_DATA* o = d->OriginalFirstThunk ? (const IMAGE_THUNK_DATA*)(base + d->OriginalFirstThunk) : NULL;
+        for (; t->u1.Function; t++, o = o ? o + 1 : NULL) {
+            DWORD v = t->u1.Function;
+            /* An ordinal is the flag over 16 bits; a bound address above 2 GB (a large-address-aware
+               process) has the flag and more. */
+            if (v < nt->OptionalHeader.SizeOfImage || ((v & IMAGE_ORDINAL_FLAG) && !(v & 0x7FFF0000u)) ||
+                (o && o->u1.Function && v == o->u1.Function))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* Hooks one module of the game's folder and returns its registry imports, 0 for a module not of the
+   folder or the one that answers. A registry import the store cannot answer ends the run. */
+static int rs_answer_module(HMODULE m, int* answered, const char* name)
+{
+    HMODULE self = NULL;
+    int regs = 0, ours = 0, gpa = 0;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR)(void*)rs_in_game_folder, &self);
+    if (m == self || m == GetModuleHandleW(NULL) || !rs_in_game_folder(m)) return 0;
+    rs_hook(m);
+    rs_count(m, &regs, &ours, &gpa);
+    if (ours != regs) {
+        char what[300];
+        _snprintf(what, sizeof what, "%d of %s's %d registry imports are not answered by the store",
+                  regs - ours, name, regs);
+        what[sizeof what - 1] = 0;
+        rs_refuse_run(s_refuseBy, what);
+    }
+    if (gpa) {
+        char what[300];
+        _snprintf(what, sizeof what, "%s's GetProcAddress import is not answered by the store", name);
+        what[sizeof what - 1] = 0;
+        rs_refuse_run(s_refuseBy, what);
+    }
+    *answered = ours;
+    return regs;
+}
+
+/* A module's file name without its folder, narrowed for the log. */
+static void rs_module_name(HMODULE m, char* out, size_t cap)
+{
+    WCHAR path[MAX_PATH * 2];
+    const WCHAR* leaf;
+    DWORD n = GetModuleFileNameW(m, path, sizeof path / sizeof path[0]);
+    if (!n || n >= sizeof path / sizeof path[0]) { _snprintf(out, cap, "?"); out[cap - 1] = 0; return; }
+    leaf = wcsrchr(path, L'\\');
+    _snprintf(out, cap, "%ls", leaf ? leaf + 1 : path);
+    out[cap - 1] = 0;
+}
+
+/* WHAT A LOOKUP OF A REGISTRY FUNCTION RETURNS, by who looked it up. `caller` is the return address
+   of the GetProcAddress call. Code of the game's folder -- or code in no module at all, which a
+   packer's stub may unpack itself into -- gets the hook, as its imports do, and a registry function
+   the store does not answer ends the run, as such an import does. Code of a module outside the
+   folder (the real DirectPlay, winmm) gets ADVAPI32's own, as its imports do. Decided by the
+   address it returns, not the name asked for, so an ordinal or another DLL's name for the same
+   function is answered the same. */
+void* tagpu_regstore_proc(void* proc, const void* caller)
+{
+    HMODULE from = NULL, self = NULL;
+    int i, gpa;
+    if (!s_active || !proc) return proc;
+    i = rs_registry_entry((ULONG_PTR)proc);
+    gpa = rs_is_real_gpa((ULONG_PTR)proc);
+    if (i < 0 && !gpa) return proc;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR)(void*)rs_in_game_folder, &self);
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)caller, &from) &&
+        (from == self || (from != GetModuleHandleW(NULL) && !rs_in_game_folder(from))))
+        return proc;
+    if (gpa) return (void*)rs_GetProcAddress;  /* its lookups stay the store's */
+    {
+        char name[120], what[300];
+        if (from) rs_module_name(from, name, sizeof name);
+        else _snprintf(name, sizeof name, "code at %p in no module", caller);
+        name[sizeof name - 1] = 0;
+        if (s_regs[i].hook < 0) {
+            _snprintf(what, sizeof what, "%s looked up %s, a registry function the store does not answer",
+                      name, s_regs[i].name);
+            what[sizeof what - 1] = 0;
+            rs_refuse_run(s_refuseBy, what);
+        }
+        if (InterlockedIncrement(&s_nLookups) <= 32)
+            tagpu_logf("registry: test mode, %s looked up %s: answered by the store", name, s_regs[i].name);
+    }
+    return (void*)s_hooks[s_regs[i].hook].fn;
+}
+
+static FARPROC WINAPI rs_GetProcAddress(HMODULE m, LPCSTR name)
+{
+    return (FARPROC)tagpu_regstore_proc((void*)GetProcAddress(m, name), __builtin_return_address(0));
+}
+
+typedef struct RS_DLL_NOTICE {
+    ULONG Flags;
+    const void* FullDllName;
+    const void* BaseDllName;
+    void* DllBase;
+    ULONG SizeOfImage;
+} RS_DLL_NOTICE;
+
+/* THE LOADER CALLS THIS FOR EVERY MODULE IT LOADS, once its imports are bound and before its entry
+   point runs: an export forwarder's target, what `online.dll` searches for, anything `LoadLibrary`
+   brings in. So a DLL of the game's folder reaches the registry only through the store whichever
+   road brought it, and no name or import table has to say it would come. "Bound" is checked each time,
+   because hooks written before the binding would be overwritten without a word. */
+static VOID CALLBACK rs_on_dll_load(ULONG reason, const RS_DLL_NOTICE* notice, PVOID ctx)
+{
+    enum { RS_LDR_LOADED = 1 };
+    char name[120];
+    int regs, ours = 0;
+    (void)ctx;
+    if (reason != RS_LDR_LOADED) return;
+    rs_module_name((HMODULE)notice->DllBase, name, sizeof name);
+    if (s_exeDirLen && rs_in_game_folder((HMODULE)notice->DllBase) && !rs_imports_bound((HMODULE)notice->DllBase)) {
+        char what[200];
+        _snprintf(what, sizeof what, "the loader told of %s before binding its imports", name);
+        what[sizeof what - 1] = 0;
+        rs_refuse_run(s_refuseBy, what);
+    }
+    regs = rs_answer_module((HMODULE)notice->DllBase, &ours, name);
+    if (regs) tagpu_logf("registry: test mode, %s loaded: %d of %d registry imports answered", name, ours, regs);
+}
+
+/* EVERY DLL OF THE GAME'S FOLDER ANSWERS TO THE STORE, BY WHERE IT WAS LOADED FROM AND NOT BY A NAME
+   OR BY WHO ASKED FOR IT. A mod renames the exe's imports (Escalation's `TAESC`, `EMUSI` and `EPLAYX`,
+   TA Zero's `ZDRAW`, `ZMUSI` and `ZPLAYX`, TADR's `TDRAW`, `TMUSI` and `TPLAYX`), and the Patch Loader's
+   `dplayx.dll`, with Total Mayhem's and ProTA's, reaches `tplayx.dll` through export forwarders alone,
+   so no import table names it. What is mapped now is answered from the loader's list, what comes
+   later from its notification, and a process with no notification is refused.
+   A library outside the folder is left alone: the real DirectPlay and winmm keep the real registry.
+   Our own module is not hooked: it is what answers. `out` gets the log's `, name n of m` list and
+   `early` the folder DLLs whose entry points ran before ours, which met the real registry. */
+static void rs_hook_folder(HMODULE exe, char* out, size_t cap, char* early, size_t earlycap)
+{
+    typedef LONG (NTAPI* Register)(ULONG, void*, void*, void**);
+    static void* s_cookie;
+    LIST_ENTRY* head, *e;
+    WCHAR* slash;
+    size_t used = 0, eused = 0;
+    int walked = 0;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"), pin = NULL;
+    Register reg = ntdll ? (Register)(void*)GetProcAddress(ntdll, "LdrRegisterDllNotification") : NULL;
+    DWORD n = GetModuleFileNameW(exe, s_exeDir, sizeof s_exeDir / sizeof s_exeDir[0]);
+
+    out[0] = early[0] = 0;
+    if (!n || n >= sizeof s_exeDir / sizeof s_exeDir[0] || !(slash = wcsrchr(s_exeDir, L'\\')))
+        rs_refuse_run(s_refuseBy, "the exe's own path could not be read");
+    slash[1] = 0;
+    s_exeDirLen = (size_t)(slash - s_exeDir) + 1;
+
+    head = rs_ldr_list(0x0C);
+    for (e = head->Flink; e != head; e = e->Flink) {
+        HMODULE m;
+        char name[120];
+        int regs, ours = 0;
+        if (!e || ++walked > RS_LDR_WALK) rs_refuse_run(s_refuseBy, "the loader's module list has no end");
+        m = (HMODULE)((RS_LDR_ENTRY*)e)->base;
+        rs_module_name(m, name, sizeof name);
+        regs = rs_answer_module(m, &ours, name);
+        if (regs && used < cap) {
+            int w = _snprintf(out + used, cap - used, ", %s %d of %d", name, ours, regs);
+            if (w < 0 || (size_t)w >= cap - used) { out[cap - 1] = 0; used = cap; }
+            else used += (size_t)w;
+        }
+    }
+
+    /* The initialisation order holds what has started, ending at us. */
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR)(void*)rs_in_game_folder, &pin);
+    head = rs_ldr_list(0x1C);
+    walked = 0;
+    for (e = head->Flink; e != head; e = e->Flink) {
+        HMODULE m;
+        if (!e || ++walked > RS_LDR_WALK) rs_refuse_run(s_refuseBy, "the loader's initialisation list has no end");
+        m = (HMODULE)((RS_LDR_ENTRY*)((BYTE*)e - offsetof(RS_LDR_ENTRY, init)))->base;
+        if (m == pin) break;
+        if (m != exe && rs_in_game_folder(m) && eused < earlycap) {
+            char name[120];
+            int w;
+            rs_module_name(m, name, sizeof name);
+            w = _snprintf(early + eused, earlycap - eused, "%s%s", eused ? ", " : "", name);
+            if (w < 0 || (size_t)w >= earlycap - eused) { early[earlycap - 1] = 0; eused = earlycap; }
+            else eused += (size_t)w;
+        }
+    }
+
+    /* The callback lives in this module, so this module may never leave. */
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            (LPCWSTR)(void*)rs_in_game_folder, &pin) ||
+        !reg || reg(0, (void*)rs_on_dll_load, NULL, &s_cookie) < 0)
+        rs_refuse_run(s_refuseBy, "the loader will not say what it loads later");
 }
 
 /* Whether the command line carries RS_TOKEN as a whole argument. The program name is
@@ -1048,8 +1635,9 @@ void tagpu_regstore_init(void)
     char what[400];
     DWORD at, aterr;
     size_t dir;
-    HMODULE w32;
-    int nvalues, regs, ours, wregs = 0, wours = 0;
+    static char hooks[400];  /* the log's `, name n of m` list */
+    static char early[200];  /* the folder's DLLs whose entry points ran before ours */
+    int nvalues, regs, ours, gpa;
 
     if (!s_by) {
         tagpu_logf("registry: real (no " RS_TOKEN_A " token, and %s)", s_why);
@@ -1114,8 +1702,9 @@ void tagpu_regstore_init(void)
         rs_refuse_run(by, "tacli-state\\registry.txt did not load whole (the line above says why)");
     s_dirty = 0;
 
+    rs_registry_table(by);
     rs_hook(GetModuleHandleW(NULL));
-    rs_count(GetModuleHandleW(NULL), &regs, &ours);
+    rs_count(GetModuleHandleW(NULL), &regs, &ours, &gpa);
     if (!regs || ours != regs) {
         if (!regs)
             _snprintf(what, sizeof what, "%s imports no registry function for the store to "
@@ -1126,22 +1715,18 @@ void tagpu_regstore_init(void)
         what[sizeof what - 1] = 0;
         rs_refuse_run(by, what);
     }
-    /* win32.dll is a static import of TotalA.exe, so the loader has mapped it before any
-       DllMain runs; one that is not there now would load later with its imports unhooked. */
-    if ((w32 = GetModuleHandleW(L"win32.dll")) == NULL)
-        rs_refuse_run(by, "win32.dll, a static import of TotalA.exe, is not loaded at attach");
-    rs_hook(w32);
-    rs_count(w32, &wregs, &wours);
-    if (wours != wregs) {
-        _snprintf(what, sizeof what, "%d of win32.dll's %d registry imports are not answered "
-                  "by the store", wregs - wours, wregs);
+    if (gpa) {
+        _snprintf(what, sizeof what, "%s's GetProcAddress import is not answered by the store", s_exe);
         what[sizeof what - 1] = 0;
         rs_refuse_run(by, what);
     }
+    _snprintf(s_refuseBy, sizeof s_refuseBy, "%s", by);
+    s_refuseBy[sizeof s_refuseBy - 1] = 0;
+    rs_hook_folder(GetModuleHandleW(NULL), hooks, sizeof hooks, early, sizeof early);
     tagpu_logf("registry: TEST MODE, entered by %s -- its registry is "
                "tacli-state\\registry.txt: %d keys, %d values loaded; hooks: %s %d of %d "
-               "registry imports, win32.dll %d of %d",
-               by, s_nkeys, nvalues, s_exe, ours, regs, wours, wregs);
+               "registry imports%s; started before us: %s",
+               by, s_nkeys, nvalues, s_exe, ours, regs, hooks, early[0] ? early : "nothing of the folder");
 }
 
 int tagpu_regstore_active(void)

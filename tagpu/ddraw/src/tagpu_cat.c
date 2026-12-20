@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <stdio.h>
+#include "tagpu_recorder.h"
 #include "tagpu_cat.h"
 #include "tagpu_log.h"
 #include "tagpu_packet_pub.h"
@@ -19,6 +20,8 @@
 #define OFF_UCOUNT   0x1438F      /* unsigned UNITINFOCount        */
 #define OFF_UDEFS    0x1439B      /* UnitDefStruct*                */
 #define UD_STRIDE    0x249
+#define UD_KEY       0x13E      /* the FBI's checksum, from the menu-time load on: engine/network.md, *The key* */
+#define UD_CRC_ALL   0x142      /* the network handshake's value, 0 until a lobby fills it: same page */
 #define UD_DISPLAY   0x00         /* char Name[0x20]        "Peewee"        */
 #define UD_NAME      0x20         /* char UnitName[0x20]    "ARMPW"         */
 #define UD_DESC      0x40         /* char UnitDescription[0x40]            */
@@ -27,6 +30,14 @@
 #define UD_FOOTY     0x14C
 #define UD_CANBUILD  0x156        /* the build list, non-NULL for a type that builds
                                      (tagpu_order.c, the claimed build sites) */
+#define UD_COSTE     0x186        /* float buildcostenergy                 */
+#define UD_COSTM     0x18A        /* float buildcostmetal                  */
+#define UD_BUILDTIME 0x1EA        /* dword buildtime                       */
+#define UD_MAXDAMAGE 0x1FA        /* dword maxdamage                       */
+#define UD_WORKER    0x1FE        /* word workertime                       */
+#define UD_BMCODE    0x22F        /* byte bmcode, 0 = a building
+                                     (the FBI parser 0x42BF40's stores;
+                                     engine/keys.md, DISASSEMBLED)        */
 #define UD_BITS2     0x245        /* u32 of FBI boolean bits                  */
 #define UD_COMMANDER 0x40000u     /* `commander`: 0x42CB7D reads it, shl 0x12, 0x42CBAB stores
                                      it (DISASSEMBLED 2026-09-28)                  */
@@ -34,6 +45,7 @@
 #define OFF_FCOUNT   0x14253      /* int NumFeatureDefs            */
 #define OFF_FDEFS    0x1426F      /* FeatureDefStruct*             */
 #define FD_STRIDE    0x100
+#define FD_DEAD      0xF4       /* the def FeatureDead names: engine/map.md */
 #define FD_NAME      0x00         /* char Name[0x20]                       */
 #define FD_DESC      0x80         /* char Description[20]                  */
 #define FD_FOOTX     0x94         /* short, in map squares                 */
@@ -323,13 +335,29 @@ static void write_units(const TAGPU_FRAME* f)
         jfield_str(out, "display", rec + UD_DISPLAY, 0x20);
         jfield_str(out, "desc", rec + UD_DESC, 0x40);
         jfield_str(out, "side", rec + UD_SIDE, 8);
-        fprintf(out, ",\"footprint\":[%d,%d],\"builder\":%s}",
+        fprintf(out, ",\"footprint\":[%d,%d],\"builder\":%s,\"key\":\"0x%08X\",\"crc_all\":\"0x%08X\"",
                 *(short*)(rec + UD_FOOTX), *(short*)(rec + UD_FOOTY),
-                *(void* const*)(rec + UD_CANBUILD) ? "true" : "false");
+                *(void* const*)(rec + UD_CANBUILD) ? "true" : "false",
+                *(const unsigned*)(rec + UD_KEY), *(const unsigned*)(rec + UD_CRC_ALL));
+        /* the values the engine loaded, which the calibration runner reads rather than the FBI
+           files: %.9g prints a float exactly */
+        fprintf(out, ",\"cost\":[%.9g,%.9g],\"maxdamage\":%u,\"buildtime\":%u,"
+                     "\"workertime\":%u,\"bmcode\":%u}",
+                (double)*(const float*)(rec + UD_COSTM), (double)*(const float*)(rec + UD_COSTE),
+                *(const unsigned*)(rec + UD_MAXDAMAGE), *(const unsigned*)(rec + UD_BUILDTIME),
+                *(const unsigned short*)(rec + UD_WORKER), *(const unsigned char*)(rec + UD_BMCODE));
         emitted++;
     }
 
     fprintf(out, "],\"count\":%u", emitted);
+    if (tagpu_packet_pub_level_open()) {
+        /* The recording's own fingerprints of what a level loaded, position by position: which file won a duplicate ID. Only in
+           play: the loader thread reallocates the feature defs during a load (engine/map.md). */
+        unsigned nw, hw, w, h, nf, hf;
+        tagpu_rec_weapons_print(&nw, &hw);
+        tagpu_rec_features_print(ta, &w, &h, &nf, &hf);
+        fprintf(out, ",\"weapons\":[%u,\"0x%08X\"],\"feature_defs\":[%u,\"0x%08X\"]", nw, hw, nf, hf);
+    }
     write_commanders(out, ta, defs, count);
     finish(out, UNITS_TMP, UNITS_OUT);
 }
@@ -383,6 +411,7 @@ static void write_features(const TAGPU_FRAME* f)
                 *(short*)(rec + FD_FOOTX), *(short*)(rec + FD_FOOTZ));
         fprintf(out, ",\"metal\":%g,\"energy\":%g",
                 *(float*)(rec + FD_METAL), *(float*)(rec + FD_ENERGY));
+        fprintf(out, ",\"dead\":%u", *(const unsigned short*)(rec + FD_DEAD));
         fprintf(out, ",\"mask\":%u}", *(unsigned short*)(rec + FD_MASK));
         emitted++;
     }

@@ -1,0 +1,68 @@
+// COBSTART's script: a script whose own SET ACTIVATION starts Activate or Deactivate, and which reads
+// what that script did one slice later. tools/cob_start_fixture.py compiles it into a generated
+// unit, COBSTART, which is ARMSOLAR's model and FBI under a new name, in an archive written into a
+// test instance's game folder only (the replay test groups setter-starts and stock-setter-starts).
+//
+// The setter starts Activate or Deactivate (0x48B090 -> 0x4B0940, run-now clear) in the lowest free
+// record of the unit's COB, and the probe then starts a reader, which takes the next. DoScriptsNow
+// gives records 0 to 7 their turn in order, so on the recording machine the started script runs
+// before the reader's turn one slice later, in that slice or in the probe's own, whatever record
+// the probe holds, and the reader sees `on` as the started script left it. Eight stock structures
+// make the same start from HitByWeapon (set ACTIVATION to 0, then to 1). On a puppet whose state
+// event is played after the slice the reader takes the record the started script took live, the
+// started script a later one when the event is played, and the reader's turn comes first: it reads
+// `on` from before, its witness is not called, and the harness's exact COB counts name it
+// (tagpu_replay.c, THE SETTER'S STARTS).
+
+piece base, dish1, dish2, dish3, dish4;
+
+static-var on;
+
+SawOn()
+{
+}
+
+SawOff()
+{
+}
+
+Activate()
+{
+	on = 1;
+}
+
+Deactivate()
+{
+	on = 0;
+}
+
+ReadOn()
+{
+	sleep 1;
+	if( on )
+	{
+		call-script SawOn();
+	}
+}
+
+ReadOff()
+{
+	sleep 1;
+	if( on == 0 )
+	{
+		call-script SawOff();
+	}
+}
+
+Create()
+{
+	while( 1 )
+	{
+		set ACTIVATION to 1;
+		start-script ReadOn();
+		sleep 330;
+		set ACTIVATION to 0;
+		start-script ReadOff();
+		sleep 330;
+	}
+}

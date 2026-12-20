@@ -19,6 +19,7 @@
 #include "tagpu_reccodec.h"
 #include "tagpu_reclossy.h"
 #include "tagpu_recfile.h"
+#include "tagpu_recrules.h"
 #include "tagpu_recmp_file.h"
 #include "tagpu_recmp_units.h"
 #include "tagpu_recmp_named.h"
@@ -31,14 +32,13 @@
 #define RECR_NAME       (0x1E + 1)  /* a seat's name: the record's 0x1E bytes, NUL included  */
 #define RECR_BLOCK_MAX  (64u << 20) /* the most bytes a block may pack or unpack to, and a
                                        sectioned block decode to                              */
-#define RECR_TIMELINES  64          /* the segments a file may hold: a file with more is refused
-                                       by name                                                   */
 #define RECR_BOUNDARY   2           /* recr_tick: the chain goes on in its next segment         */
 
 /* a seat at the start: an RT_PLAYER entry */
 typedef struct RecSeat {
     unsigned char index, controller, side, logo;
     unsigned char ally[11];                 /* the alliance row, record +0x108          */
+    unsigned char ai;                       /* 1 when ImpAI played the seat (byte 15)   */
     unsigned char has_info;                 /* 0 when the record had no PlayerInfo       */
     unsigned char info[REC_INFO_BYTES];
     char          name[RECR_NAME];          /* record +0x2B                              */
@@ -62,8 +62,11 @@ typedef struct RecHeader {
     unsigned     has_options, lostype, cmdrdeath, difficulty, fixed_starts;
     unsigned     nplayers, controlled, viewed;
     unsigned     proj_cap;                  /* RT_PROJECTILES: the projectile pool's records  */
-    char         build[RECR_TEXT], map[RECR_TEXT], settings_map[RECR_TEXT], layout[RECR_TEXT + 8];
-    char         globals[RECR_TEXT + 8];    /* RT_GLOBALS: replay-globals.tsv's SHA-256       */
+    unsigned     sight_cap;                 /* RT_SIGHTCAP: the temporary sight records' cap;
+                                               20, the engine's, when the header has none    */
+    char         build[RECR_TEXT], map[RECR_TEXT], settings_map[RECR_TEXT];
+    /* RT_LAYOUT and RT_GLOBALS: the lists' hashes, v0.5.1's read as this build's (list_id) */
+    char         layout[RECR_TEXT + 8], globals[RECR_TEXT + 8];
     unsigned     has_settings_map;
     unsigned     has_wallclock;             /* RT_WALLCLOCK: the start as a FILETIME, UTC, and
                                                the local time's offset from UTC in minutes    */
@@ -335,6 +338,9 @@ unsigned recr_chain_ids(const RecReader* r, unsigned* ids, unsigned cap);
 /* 1 when the segment the world was last read from carries a multiplayer roster: a multiplayer
    file's own segment, never a takeover's timeline, which a skirmish level records */
 int recr_segment_mp(const RecReader* r);
+/* the format of the chain's segment being read (the first header's until the segments are found):
+   a fork's segment carries the format of the build that recorded it, which need not be the root's */
+unsigned recr_segment_format(const RecReader* r);
 /* 1 when that segment holds its cells (recr_holds_cells): every skirmish segment a writer of
    this format makes (REC_SKIRMISH_HOLDS), a multiplayer file's takeover timeline among them */
 int recr_segment_cells(const RecReader* r);
@@ -423,6 +429,7 @@ typedef struct RecInfo {
     unsigned      modprint;                 /* RT_MODPRINT: compare with tagpu_rec_mod_print()  */
     int           has_modprint;
     unsigned      archives;                 /* the archives mounted, RT_MODPRINT's count         */
+    char          mutators[200];            /* RT_MUTATORS, "" a recording made with none          */
     unsigned      narchives;                /* RT_ARCHIVE entries (at most REC_ARCHIVES)          */
     struct { char name[RECR_TEXT]; unsigned size; unsigned long long mtime; } archive[REC_ARCHIVES];
     int           ended;                    /* an end block was read                             */

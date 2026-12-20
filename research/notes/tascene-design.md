@@ -74,7 +74,7 @@ verified; the field table lives there (§6). What matters for the lab:
 |---|---|---|
 | `PTRmapdata` | `u16` per **32-px** cell, row-major, stride `Width/2` | one quad per cell, indexing the tile atlas — the flat lane |
 | `PTRmapattr` | 4 B per **16-px** cell, row-major, stride `Width` | **byte 0 = height 0–255** (relief, and the `−h/2` anchor); **bytes 1–2 = `u16` feature index**, `0xFFFF` = none |
-| `PTRtilegfx` | `tiles` × 1024 B | the 32×32 8-bpp tiles → one `GL_R8` atlas, 64 per row, exactly as `tagpu_terr.c` builds it — **including its `CELL_PITCH` guard border**, see "The seam that came back" |
+| `PTRtilegfx` | `tiles` × 1024 B | the 32×32 8-bpp tiles → one R8 atlas, 64 per row, on `tagpu_terr.c`'s cells — **its 34-texel `CELL_PITCH` and guard border**, see "The seam that came back". The DLL's atlas lays the same cells 256 a row (`tagpu_terr.h`), so the two differ only in where a tile sits, which `restorediff` reads per tile |
 | `PTRtileanim` | `tileanims` × 132 B (`i32` + name) | **the feature name table** the `mapattr` index resolves against — `Tree1`, `RockMetal2`, `DryRuin10` |
 | `PTRminimap` | `i32 w`, `i32 h`, then `w·h` 8-bpp | the map picture (`TED_GENERATED_PIC`) |
 | `sealevel` | byte | the waterline |
@@ -160,11 +160,12 @@ A **unit instance** in `scene.json` carries `type`, `pos`, `facing`, `id`, and s
 
 - **`shadow`** — does the engine draw it a shadow at all: `noshadow` clears it for everyone,
   `canhover` / `floater` for a mobile unit only (the structure branch never tests them —
-  `shadows-cloak.md` §3). Defaults to TRUE when the FBI cannot be read or has no `BMcode`
+  `shadows-cloak.md` §3), and not for a mobile `digger`, whose branch tests neither. Defaults to TRUE when the FBI cannot be read or has no `BMcode`
   (every stock unit has one), so a modded structure with a missing field would get a
   silhouette where the engine gives it the slant — the safe default for the common case,
-  wrong for a rare one, and stated rather than hidden. A 3DO **feature** always reads false: a
-  wreck keeps the engine's own `FShadow` frames and the native pass draws it none either.
+  wrong for a rare one, and stated rather than hidden. A 3DO **feature** always reads true, with
+  `slant`: the engine draws a wreck as a structure. The lab does not know the sea there, so a
+  wreck below it casts where the game draws none.
 - **`slant`** (since G14j, 2026-09-07) — a structure: the engine's cached slant projection in
   place of the silhouette. `BMcode` gives mobile-vs-structure and stands in for the engine's
   runtime `0x20000000` structure bit (checked on the fixtures: ARMSOLAR and ARMMEX read 0,
@@ -227,7 +228,7 @@ the visible cell count, off-map cells, features and unit triangles.
 | `serve <pack>` | the lab on loopback. `--port` (default: an ephemeral one) |
 | `shot <pack> -o <png>` | one deterministic headless frame. `--opts '<query>'` passes the viewer parameters below; `--timeout`, `--budget` (Chrome's `--virtual-time-budget`, ms); `--json` |
 | `artlight` | **is the map art already painted lit?** `--map <name>` or `--all`; `--steep` (default 0.25 ≈ 14°), `--elevation` (default 53.1, the engine's own), `--json` for the whole azimuth curve. Needs no pack and no game — it reads the TNT. See "Does the art already contain the hill" below |
-| `restorediff <pack> <dump.rgba>` | the terrain twin the DLL dumps under `tagpu_restoredump.on` (`tagpu_restore_terr_vk.rgba`, the terrain pass's 2176-wide atlas of 34-pitch cells, the pack's `terrain/atlas.rgba.bin` layout) diffed against the pack with the Q2 bar ([renderers](renderers.html) §4c). Exit 1 on failure |
+| `restorediff <pack> <dump.rgba>` | the terrain twin the DLL dumps under `tagpu_restoredump.on` (`tagpu_restore_terr_vk.rgba`, the terrain pass's per-tile atlas: 34-pitch cells, as many a row as the device allowed, which the `# atlas W H` line of the `.idx` beside the dump names) diffed against the pack's `terrain/atlas.rgba.bin` (its own `cols`, 64) tile by tile, each read where its own atlas puts it, with the Q2 bar; a dump with no `.idx`, or whose size is not the tile count's in the DLL's layout — another map, a neighbourhood atlas, or one page of a map the DLL pages (a device under 8704 with more tiles than its square: each page's job dumps its own `tagpu_restore_terr<p>_vk.rgba`, which this does not join) — is refused by name ([renderers](renderers.html) §4c). Exit 1 on failure |
 | `uidiff <prefix>` | G15e's Q2 diff for the **UI** atlas's restored twin ([GL UI renderer](gui-renderer.html) §14). There is no UI pack and no sequence-name registry, so the reference is the dump's own cells: each entry's index plane is cut from the `.r8` and restored offline through the same cached wrapper `build --undither` uses, which makes the coverage total. Applies the same two-band bar as `featdiff`. Reads the presented palette from `<prefix>.pal` when `uiwalk --restore` left one there (`--palette` overrides, `palette.pal` is the fallback) — **assuming `palette.pal` is wrong on any instance whose Gamma is not 12**. Restores each cell with the **tileability flag the dump carries** rather than re-deriving one, and counts the entries whose flag the live palette would not produce. `--min-edge` (default 12) is the atlas's own restore floor: those entries were never queued, and are reported, not diffed. `--sheet` writes the worst frames as indexed \| ours \| offline \| difference ×8 |
 | `featdiff <pack> <prefix>` | the in-game proof for a GAF atlas's restored twin, written for dumps with an R8 source: the world passes now dump their RGBA base atlas as `.base` and no `.r8`, so `featdiff` and `unitdiff` find nothing to read there, and `tools/restore-dumpcheck.py` (below) is their check. The dump format it was written for: `tagpu_restoredump.on` makes the DLL write `tagpu_restore_feat.{r8,rgba,idx}` (and `_fx`) once the queue drains — the source atlas, the twin and a line per entry `x y w h key wrap` — and this finds each entry's frame in the pack (same size, identical indices) and applies the two-band bar, plus alpha 0 on the key and the 1-texel border a copy of the edge. `--radius` (default 12, the model's depth). Entries the pack does not carry (effects: the pack has no weapon or build sprites) are counted, not diffed; exit 1 on failure or when nothing matched |
 | `ab <scenario.json>` | drive both sides and diff. `--name` the instance (default `tascene`), `--no-launch` to use one already running, `--eye X,Y` to pin the camera, `--los`/`--mapping` for the SKIRMISH fog toggles (defaults `0`/`1` = no fog), `--settle` seconds to wait for a roster with units and a real eye, `--opts`, `--launch-timeout`, `--json` |
@@ -574,15 +575,23 @@ about a millisecond between them.
   already contain the hill" below.** It does, the amount is per-map, and each map's artist
   chose a different sun. The gap is now a number rather than a worry.
 - ~~**The Classic lane draws no terrain on current `main`**~~ **Closed 2026-09-23.**
-  `tagpu_terr.c`'s vertex shader, which the pack extracts, is instanced — `aCorner` per vertex
-  (`TAGPU_TERR_QUAD`, the engine's six-corner order), `aCell` per instance (four unnormalised
-  shorts: the cell's grid column and row, its tile's atlas column and row), `uOrigin`/`uTile0`/
-  `uTexel` — and the viewer's `buildTerrain` fed the old six-float vertex, so no cell landed
-  (65.8 % of the viewport black). It now feeds exactly that: one instance per visible cell and
-  the three uniforms the game sets. Checked against the lane's own twin: `pass=terrain` in
-  Classic against Classic++ unlit and indexed (`undither=0&amb=1&shadows=0&sun=off`) is **0
-  differing pixels** at 1×, 0.5× and 2× — two independent paths over one atlas. Not re-measured
-  against the game (`tascene ab`).
+  `tagpu_terr.c`'s vertex shader, which the pack extracts, is instanced with no instance buffer —
+  `aCorner` per vertex (`TAGPU_TERR_QUAD`, the engine's six-corner order), one instance per cell
+  of the swept grid, which the shader turns into its map cell (`uTile0` plus `(i % uCols,
+  i / uCols)`) and reads that cell's tile out of the tile map, an R16UI texture (`uTileMap`);
+  `uArea`, `uMirror` and `uAtlasN` say which cells draw nothing — and the viewer once fed the old
+  six-float vertex, so no cell landed (65.8 % of the viewport black). `tools/tascene-render.js`
+  `classicTerrain` now feeds exactly what the game does: the tile map on texture unit 7 (sent when
+  the array changes), a one-texel R32UI on unit 8 for the neighbourhood keys (the lab has no
+  restored atlas, so `uNbhd` is 0 and it is never read), the mirror off, and `cols × rows`
+  instances. Checked against the lane's own twin on the per-instance-record feed the tile map
+  replaced: `pass=terrain` in Classic against Classic++ unlit and indexed
+  (`undither=0&amb=1&shadows=0&sun=off`) was **0 differing pixels** at 1×, 0.5× and 2× — two
+  independent paths over one atlas. On the tile-map feed, `tools/wiki/scenecheck.mjs` pairs the
+  cells the gather hands the GPU at each wiki stage's camera — read back out of the grid and the
+  texture it uploaded, each drawn as the vertex stage derives it — with `tagpu_wikiscene.c`'s; the
+  twin comparison has not been repeated on it, and neither feed has been measured against the
+  game (`tascene ab`).
 - **Minimap letterboxing convention** (how a non-square map maps into the stored picture) was
   not determined — the corner pixel is map content, not padding, on all three maps sampled.
 - **Hires `.glb` parsing** leans on three.js's `GLTFLoader` in parse-only mode (read the

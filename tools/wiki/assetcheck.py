@@ -39,12 +39,16 @@ against an independent Python resolution of the same install.
 6. **The sidebar, per compat setup** (`--side`, or with the rest; `--mods` to choose): each setup's game folder laid
    out as tools/wiki/sidepacks.py lays it out (the retail install, then the setup's files over it), its folder names
    and first archive from sidepacks.py's record where the mod's loader renames them in memory, and the DLL's
-   `wikiassettest side` against `gfx.py --side-only` with the same names: the layout (every side with its own types),
+   `wikiassettest side` against `gfx.py --side-only --stages` with the same names: the layout (every side with its own types),
    every screen's file and panel, every button's picture source (step, file, archive, sequence) and its frames'
-   pixels and hotspots, each side's PANELSIDE, the dots, the minimap's colours, tables and bases, the greyed tint
-   and each side's casting -- every cast's type, title, footprint, figures, canstop, G cells and build list; the
+   pixels and hotspots, each side's PANELSIDE, the dots, the minimap's colours, tables and bases, the greyed tint,
+   each side's resource bar (PANELTOP's and PANELBOT's frames and keys, the fifteen rects, the two colours, and its
+   font's path, archive, size and bytes' FNV), the badge's frames and the GUI colour table,
+   and each side's casting -- every cast's type, title, footprint, figures, canstop, G cells, build list and wreck; the
    rule's `report` prose is gfx.py's alone -- must be equal, and the sheet byte for byte; and the 3D load's unit types,
-   in its order, must be gfx.py's `stage_types` of every entry over the pack's casting. Both halves read the
+   in its order, must be gfx.py's `stage_types` of every entry over the pack's casting, and each one's death sound
+   -- its ExplodeAs weapon's soundhit WAV, null for a type the stage packs did not resolve or a WAV refused -- must
+   be gfx.py's `death_wav`. Both halves read the
    display names under --language (english by default). The setups' fixtures must be present
    (tools/compat/tacompat.py fetch).
 
@@ -74,7 +78,8 @@ ta3do = tavfs.ta3do
 tascene = tavfs.tascene
 
 SRCS = ["tests/wikiassettest.c", "src/tagpu_hpi.c", "src/tagpu_vfs.c", "src/tagpu_tdf.c", "src/tagpu_json.c",
-        "src/tagpu_pak.c", "src/tagpu_wikidata.c", "src/tagpu_cobscan.c", "src/tagpu_guifile.c", "src/tagpu_wav.c"]
+        "src/tagpu_pak.c", "src/tagpu_wikidata.c", "src/tagpu_cobscan.c", "src/tagpu_guifile.c", "src/tagpu_wav.c",
+        "src/tagpu_wikitech.c"]
 NAME_VAS = {"units": 0x503920, "textures": 0x503720, "logos": 0x504734, "logos_gaf": 0x503704,
             "objects3d": 0x5036E4, "scripts": 0x503740, "anims": 0x502E30, "features": 0x502C7C}
 FEATURE_BITS = ["animating", "animtrans", "shadtrans", "flamable", "geothermal", "blocking", "reclaimable",
@@ -487,7 +492,7 @@ def reference(gamedir, exe, language, mounts=None, casting=None):
     pending_models = []                     # (dict to fill, path, where, model, why) once bound
 
     # a stage per scene, entry by entry in the scenes' order, as the native load makes them
-    scenes = [(eid, name) for eid in entries for name in json.loads((REPO / f"art/wiki/entries/{eid}.json").read_text())["scenes"]]
+    scenes = [(eid, name) for eid in entries for name in json.loads((REPO / f"art/wiki/entries/{eid}.json").read_text()).get("scenes") or {}]
     for eid, name in scenes:
         desc = json.loads((REPO / f"art/wiki/stage/{eid}.{name}.json").read_text())
         st = {"entry": eid, "scene": name, "cells": desc["cells"], "sources": [], "tiles": [], "features": []}
@@ -595,10 +600,14 @@ def reference(gamedir, exe, language, mounts=None, casting=None):
                 u["unitname"], u["object"] = un or None, low(obj) or None
                 mobile = atoi(sec.get("bmcode"), 1) != 0
                 slant = not mobile and atoi(sec.get("digger"), 0) == 0
+                digsil = atoi(sec.get("digger"), 0) != 0 and atoi(sec.get("zbuffer"), 0) != 0
                 u["soundcategory"] = sec.get("soundcategory")
                 u["facts"] = {"mobile": mobile, "slant": slant,
                               "shadow": atoi(sec.get("noshadow"), 0) == 0 and
-                              (slant or (atoi(sec.get("canhover"), 0) == 0 and atoi(sec.get("floater"), 0) == 0))}
+                              (slant or digsil or
+                               (atoi(sec.get("canhover"), 0) == 0 and atoi(sec.get("floater"), 0) == 0)),
+                              "digsil": digsil, "digger": atoi(sec.get("digger"), 0) != 0,
+                              "zbuffer": atoi(sec.get("zbuffer"), 0) != 0}
                 if ascii_lower(un) == ascii_lower(t):
                     mp, mwhere, m, why = load_model(names["objects3d"], obj)
                     u["model"] = {}
@@ -867,6 +876,18 @@ def pack_side(out, mod):
     for eid, b in art["minimap"]["bases"].items():
         bases[eid] = {"w": b["w"], "h": b["h"], "offx": b["offx"], "offy": b["offy"], "fnv": fnv_hex((d / b["file"]).read_bytes())}
     layout = {k: v for k, v in pack["layout"].items() if k != "note"}
+
+    def framed(fk):
+        return {"frame": frame(fk["f"]), "key": fk["key"]}
+
+    def bar(k, b):
+        if b is None:
+            return None
+        src = rep.get(f"bar {pack['layout']['sides'][k]['name']}", {})
+        blob = (d / b["font"]).read_bytes()
+        return {"top": framed(b["top"]), "bot": framed(b["bot"]), "rects": b["rects"], "ecol": b["ecol"], "mcol": b["mcol"],
+                "font": {"path": low_(src.get("font")), "where": low_(src.get("font_where")), "bytes": len(blob),
+                         "fnv": fnv_hex(blob)}}
     return {"refused": None, "layout": layout, "folders": {k: pack["folders"][k] for k in SIDE_FOLDERS},
             "sheet": {"w": sw, "h": art["sheet"]["h"], "fnv": fnv_hex(sheet)}, "pal": fnv_hex((d / art["palette"]).read_bytes()),
             "panelside": [None if ps is None else {"frame": frame(ps["f"]), "key": ps["key"]} for ps in art["panelside"]],
@@ -878,7 +899,10 @@ def pack_side(out, mod):
                         "alp": low_((mm.get("alp") or {}).get("path"))},
             "greyed": fnv_hex((d / art["greyed"]).read_bytes()) if art.get("greyed") else None,
             "casting": [casting_of(c) for c in pack["casting"]],
-            "bases": bases}
+            "bases": bases,
+            "bar": [bar(k, b) for k, b in enumerate(art.get("bar") or [])],
+            "logos": [framed(f) for f in art["logos"]] if art.get("logos") else None,
+            "gui": art.get("gui")}
 
 
 def casting_of(c):
@@ -910,7 +934,83 @@ def native_side(doc):
             "minimap": {"unexplored": mm["unexplored"], "box": mm["box"], "gui": mm["gui"], "seen": mm["seen"],
                         "alp": mm["alp"]["path"]},
             "greyed": art["greyed"], "casting": [casting_of(c) for c in s["casting"]],
-            "bases": {k: v for k, v in doc["minimap"].items() if v is not None}}
+            "bases": {k: v for k, v in doc["minimap"].items() if v is not None},
+            "bar": art["bar"], "logos": art["logos"], "gui": art["gui"]}
+
+
+# weapons.js TRAITS' keys in its order, then the turret (tagpu_wikiasset.h WTW_)
+WTW_KEYS = ("interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+            "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow",
+            "targetable", "turret")
+
+
+def tech_weapon_ref(w, slot, units):
+    """A slot's or a death's weapon of gfx.py's pack in `wikiassettest tech`'s shape: weapons.js `read`'s inputs from
+    its tdf keys (each number gfx.py's strtod, which is weapons.js `num`), its damage list as `read` sorts it, the
+    units the pack lacks left out"""
+    import gfx as gfxpy  # noqa: E402  (beside this file)
+    out = {"id": w["id"], "slot": slot, "name": w["name"]}
+    if "tdf" not in w:
+        return out
+    t, num = w["tdf"], lambda k: gfxpy.strtod(w["tdf"].get(k))
+    out.update({"range": w["range"], "damage": w["damage"], "flags": [k for k in WTW_KEYS if num(k) != 0],
+                **{f: num(k) for f, k in (("burst", "burst"), ("burstrate", "burstrate"), ("reload", "reloadtime"),
+                                          ("aoe", "areaofeffect"), ("velocity", "weaponvelocity"),
+                                          ("turnrate", "turnrate"), ("flight", "flighttime"), ("eshot", "energypershot"),
+                                          ("mshot", "metalpershot"), ("metal", "metal"), ("energy", "energy"),
+                                          ("coverage", "coverage"), ("fire", "firestarter"))},
+                **{f: num(k) if k in t else None for f, k in (("edge", "edgeeffectiveness"), ("tolerance", "tolerance"),
+                                                             ("accuracy", "accuracy"), ("spray", "sprayangle"))},
+                "vs": sorted(([k, d] for k, d in w["vs"].items() if d != w["damage"] and k in units),
+                             key=lambda e: -e[1])})
+    return out
+
+
+def tech_ref(tech_dir):
+    """gfx.py `tech_pack`'s tree.json and pictures in `wikiassettest tech`'s shape: the title by display_name's rule
+    left as the file's text, every flag an integer, the category's first LEVELn as `level`, a picture's palette
+    indices hashed."""
+    from PIL import Image  # noqa: E402  (the venv's)
+    doc = json.loads((tech_dir / "tree.json").read_text())
+    units = {}
+    for k, u in doc["units"].items():
+        m = re.search(r"LEVEL(\d)", u["category"], re.I)
+        pic = None
+        if u["pic"]:
+            im = Image.open(tech_dir / u["pic"])
+            t = im.info.get("transparency")
+            pic = {"w": im.width, "h": im.height, "tkey": t if isinstance(t, int) else -1,
+                   "fnv": f"{fnv(0x811C9DC5, im.tobytes()):08x}"}
+        units[k] = {"name": u["name"], "title": u["title"], "description": u["description"],
+                    **{f: int(u[f]) for f in ("structure", "mobile", "builder", "canfly", "water", "cloaked", "stealth",
+                                              "hidedamage")},
+                    "level": int(m.group(1)) if m else -1, "fp": u["fp"], "health": u["health"], "sight": u["sight"],
+                    "radar": u["radar"], **{f: float(u[f]) for f in ("metal", "energy", "buildtime", "speed",
+                                                                     "workertime", "energymake", "metalmake",
+                                                                     "extracts")},
+                    "storage": [float(x) for x in u["storage"]],
+                    "weapons": [tech_weapon_ref(w, w["slot"], doc["units"]) for w in u["weapons"]],
+                    "death": {d: tech_weapon_ref(w, -1, doc["units"]) for d, w in u["death"].items()},
+                    "badtarget": u["badtarget"], "armour": u["armour"],
+                    "aims": [int(a) for a in u["aims"]] if u["aims"] is not None else None,
+                    "pic": pic}
+    return {"sides": [{k: sd[k] for k in ("name", "prefix", "commander", "order", "menus")} for sd in doc["sides"]],
+            "units": units}
+
+
+def tech_native(doc):
+    """`wikiassettest tech`'s tree with each title read by display_name's rule: the bytes as Windows-1252, a byte
+    with no character '?', an empty one the UnitName; every figure a float"""
+    import gfx as gfxpy  # noqa: E402  (beside this file)
+    t = doc["tech"]
+    for u in t["units"].values():
+        raw = u["title"].encode("latin-1")
+        u["title"] = "".join("?" if bytes([b]) in gfxpy.CP1252_UNMAPPED else bytes([b]).decode("cp1252")
+                             for b in raw) or u["name"]
+        for f in ("metal", "energy", "buildtime", "speed", "workertime", "energymake", "metalmake", "extracts"):
+            u[f] = float(u[f])
+        u["storage"] = [float(x) for x in u["storage"]]
+    return t
 
 
 def against_sidepacks(mods, retail, pak, language="english"):
@@ -935,8 +1035,8 @@ def against_sidepacks(mods, retail, pak, language="english"):
             names = []
             if rec:
                 names = ["--folders", ",".join(f"{k}={v}" for k, v in rec["folders"].items()), "--archive", rec["archive"]]
-            g = subprocess.run([sys.executable, str(HERE / "gfx.py"), "--side-only", "--mod", mod, "--gamedir", str(tree),
-                                "--exe", str(exe), "--out", str(out), "--language", language, *names],
+            g = subprocess.run([sys.executable, str(HERE / "gfx.py"), "--side-only", "--stages", "--mod", mod, "--gamedir",
+                                str(tree), "--exe", str(exe), "--out", str(out), "--language", language, *names],
                                capture_output=True, text=True)
             if g.returncode:
                 lines.append(f"assetcheck: sidebar {mod}: gfx.py made no pack ({g.returncode}): {(g.stdout + g.stderr).strip()[-500:]}")
@@ -949,11 +1049,94 @@ def against_sidepacks(mods, retail, pak, language="english"):
                 ok = False
                 continue
             doc = json.loads(r.stdout)
+            # THE TECH TREE (tagpu_wikitech_load against gfx.py tech_pack): every side's walk and menus, every unit's
+            # figures and its picture's palette indices
+            rt = subprocess.run([str(EXE), "tech", str(tree), str(pak), "--exe", str(exe), "--language", language, *names],
+                                capture_output=True, text=True)
+            tech_dir = out / "side" / mod / "techtree"
+            if rt.returncode or not (tech_dir / "tree.json").exists():
+                lines.append(f"assetcheck: tech tree {mod}: wikiassettest tech FAILED ({rt.returncode}) or gfx.py wrote no "
+                             f"tree: {rt.stderr.strip()[-2000:]}")
+                ok = False
+                continue
+            tdoc = json.loads(rt.stdout)
+            if tdoc["tech"] is None:
+                lines.append(f"assetcheck: tech tree {mod}: the native load made none: {tdoc['report'].get('refused')}")
+                ok = False
+                continue
+            tnat, tref = tech_native(tdoc), tech_ref(tech_dir)
+            tbad = diff(tnat, tref, exact=True)
+            if tbad:
+                ok = False
+                lines.append(f"assetcheck: tech tree {mod}: the native load and gfx.py's tree DIFFER in {len(tbad)} place(s):")
+                lines += [f"  {b}" for b in tbad[:40]]
+            else:
+                lines.append(f"assetcheck: tech tree {mod}: native == gfx.py: {len(tnat['sides'])} sides, "
+                             f"{len(tnat['units'])} units, {sum(1 for u in tnat['units'].values() if u['pic'])} pictures "
+                             f"byte for byte; {rt.stderr.strip().split(': ', 1)[-1]}")
+            # THE TREE'S MODEL AND LAYOUT (tagpu_wikitech.c against techtree.js) over the same tree
+            rl = subprocess.run([str(EXE), "techlay", str(tree), str(pak), "--exe", str(exe), "--language", language,
+                                 *names], capture_output=True, text=True)
+            jl = subprocess.run(["node", str(HERE / "techlay.mjs"), str(tech_dir / "tree.json")], capture_output=True,
+                                text=True)
+            if rl.returncode or jl.returncode:
+                lines.append(f"assetcheck: tech layout {mod}: FAILED: {(rl.stderr + jl.stderr).strip()[-2000:]}")
+                ok = False
+                continue
+            lbad = diff(json.loads(rl.stdout), json.loads(jl.stdout), exact=True)
+            if lbad:
+                ok = False
+                lines.append(f"assetcheck: tech layout {mod}: tagpu_wikitech.c and techtree.js DIFFER in {len(lbad)} place(s):")
+                lines += [f"  {b}" for b in lbad[:40]]
+            else:
+                lay_doc = json.loads(rl.stdout)
+                lines.append(f"assetcheck: tech layout {mod}: tagpu_wikitech.c == techtree.js: "
+                             + "; ".join(f"{len(sd['spine'])} cards, {sd['w']:g} x {sd['h']:g} units" for sd in lay_doc))
+            # THE TREE'S MODELS (tagpu_wikitech3d_load against gfx.py write_units): a model resolved for every unit the
+            # pack has a mesh of, and a script for every unit it has a COB of
+            r3 = subprocess.run([str(EXE), "tech3d", str(tree), str(pak), "--exe", str(exe), "--language", language,
+                                 *names], capture_output=True, text=True)
+            if r3.returncode:
+                lines.append(f"assetcheck: tech models {mod}: wikiassettest tech3d FAILED ({r3.returncode}): "
+                             f"{r3.stderr.strip()[-2000:]}")
+                ok = False
+                continue
+            t3 = json.loads(r3.stdout)
+            got_m = {u["name"].lower() for u in t3["units"] if u["model"] and u["model"].get("ok")}
+            got_s = {u["name"].lower() for u in t3["units"] if u["script"]}
+            # a model with a piece past the bake's bounds (4 096 vertices, 4 096 faces: tagpu_posebake.c, which the game's
+            # unit pass applies too) is refused whole by the load; gfx.py has no such bound
+            bound = {u["name"].lower() for u in t3["units"] if u["model"] and not u["model"].get("ok")
+                     and "past 4096 and 4096" in (u["model"].get("why") or "")}
+            want_m = {f.name.split(".")[0] for f in (tech_dir / "units").glob("*.0.bin")} - bound
+            want_s = {f.stem for f in (tech_dir / "units").glob("*.cob")}
+            if got_m != want_m or got_s != want_s:
+                ok = False
+                lines.append(f"assetcheck: tech models {mod}: the native load and gfx.py's units DIFFER: models only native "
+                             f"{sorted(got_m - want_m)[:12]}, only gfx.py {sorted(want_m - got_m)[:12]}; scripts only native "
+                             f"{sorted(got_s - want_s)[:12]}, only gfx.py {sorted(want_s - got_s)[:12]}")
+            else:
+                lines.append(f"assetcheck: tech models {mod}: native == gfx.py: {len(got_m)} models, {len(got_s)} scripts"
+                             f"{', refused past the bake bounds: ' + ', '.join(sorted(bound)) if bound else ''}; "
+                             f"{r3.stderr.strip().splitlines()[-1].split(': ', 1)[-1]}")
             ref = pack_side(out, mod)
             native = native_side(doc)
             # the 3D load's unit types, which a demo bound to any side's casting draws its models from
             native["units3d"] = doc["units"]
             ref["units3d"] = stage_names(json.loads((out / "side" / mod / "side.json").read_text())["casting"])
+            # each one's death sound by the two rules (tagpu_wikiasset.c death_load, gfx.py death_wav): its WAV's name
+            # for a type the stage packs resolved whose WAV the PCM rule takes, else null
+            native["deaths"] = {t: w and w.lower() for t, w in doc["deaths"].items()}
+            types = json.loads((out / "side" / mod / "stage" / "sounds.json").read_text())["types"]
+            eng = gfxpy.Engine(tree, exe, rec["folders"] if rec else None, rec["archive"] if rec else None, language)
+
+            def death(t):
+                if not (types.get(t) or {}).get("death"):
+                    return None
+                fbi = eng.open(eng.dirs["units"], t, "FBI")
+                w = gfxpy.death_wav(eng, gfxpy.fbi_fields(fbi[0].decode("latin-1", "replace"))) if fbi else None
+                return w and w.lower()
+            ref["deaths"] = {t: death(t) for t in ref["units3d"]}
         bad = diff(native, ref, exact=True)
         if bad:
             ok = False
@@ -972,9 +1155,12 @@ def against_sidepacks(mods, retail, pak, language="english"):
                           for sd in lay["sides"])
         lines.append(f"assetcheck: sidebar {mod}: native == gfx.py: {len(lay['screens'])} screens, types {types}, "
                      f"{len(native['casting'])} castings ({sum(1 for c in native['casting'] for k in c['casts'].values() if k)} "
-                     f"casts bound), {len(native['units3d'])} 3D unit types, {npic} pictures "
+                     f"casts bound), {len(native['units3d'])} 3D unit types "
+                     f"({sum(1 for w in native['deaths'].values() if w)} with a death sound), {npic} pictures "
                      f"({', '.join(f'{k} {v}' for k, v in sorted(srcs.items()))}), a {native['sheet']['h']}-row sheet byte "
-                     f"for byte, {len(native['bases'])} minimap bases; {r.stderr.strip().splitlines()[-1].split(': ', 1)[-1]}")
+                     f"for byte, {len(native['bases'])} minimap bases, {sum(1 for b in native['bar'] if b)} of "
+                     f"{len(native['bar'])} sides' bars, {len(native['logos'] or [])} badge frames"
+                     f"{', the GUI table' if native['gui'] else ''}; {r.stderr.strip().splitlines()[-1].split(': ', 1)[-1]}")
     return ok, lines
 
 
@@ -1057,7 +1243,8 @@ def main():
 def cast_rule_case():
     """gfx.py's cast rule (`side_casting`) over fuzz-side's synthetic units, menus as its install gives them: the
     tower ARMWIN makes energy and stands before ARMSOLAR on the builder's menu, so the solar must skip it for a unit
-    of its own. fuzz-side checks the C rule on the same install. True when every cast is the expected unit."""
+    of its own; the commander is the walk's root. fuzz-side checks the C rule on the same install. True when every
+    cast is the expected unit."""
     import gfx  # noqa: E402
     base = dict(bmcode=0, maxvelocity=0, fx=2, fz=2, builder=0, workertime=0, canfly=0, minwaterdepth=None,
                 extractsmetal=0, g=[], energymake=0, energyuse=0, weapon1=False, fort=False)
@@ -1073,7 +1260,7 @@ def cast_rule_case():
              "armack": ["armmoho"]}
     picks, _why = gfx.side_casting(units, "ARMCOM", lambda t: menus.get(t, []))
     want = {"builder": "armck", "advbuilder": "armack", "mex": "armmex", "moho": "armmoho", "geo": "armgeo",
-            "walker": "armpw", "tower": "armwin", "wall": "armdrag", "solar": "armsolar"}
+            "walker": "armpw", "tower": "armwin", "wall": "armdrag", "solar": "armsolar", "commander": "armcom"}
     if picks != want:
         print(f"assetcheck: gfx.py's cast rule over the synthetic units FAILED: {picks}")
         return False

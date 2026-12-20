@@ -1,426 +1,96 @@
-/* wikitest.c -- the C half of the wiki's parity check, for tools/wiki/simparity.mjs: the real
-   tagpu_wikidata.c and tagpu_wikisim.c, compiled natively (or for Windows, run under Wine), write
-   what they see as JSON lines, and simparity.mjs compares them with sim.js's, field by field.
+/* wikitest.c -- the wiki's simulation host and the C half of the replay layer's parity check, for
+   tools/wiki/simparity.mjs and the mockup (tools/wiki/mockup/simhost.js): the real tagpu_wikidata.c,
+   tagpu_wikisim.c over the core's tasim_*.c and tagpu_wikireplay.c, compiled natively (or for
+   Windows, run under Wine; tools/wiki/wikibuild.mjs is the recipe of the three builds).
 
-   `wikitest demos PAK [LAYOUT [CASTING IFACE [COB]]]` loads PAK, an archive of art/wiki/
-   (tools/hudpak.py --set wiki), as the DLL loads WIKIPAK, plays every demo of every entry to its
-   end with the sidebar layout LAYOUT (the archive's side/LAYOUT.json; none when absent or "-"),
-   in the context of side 0, the casting the file CASTING holds (one side's record; none when
-   absent or "-"), Interface Type IFACE (1 when absent) and the units' scripts the file COB
-   names (none when absent or "-"; see cob_load), and prints one line per tick from 0:
-   {"entry", "demo", "t", "h": tagpu_wikisim_hash as 16 hex digits, "v": the view, "o": every
-   unit's orders by id}. The view carries the map on the first and the last tick only: nothing
-   writes it after the scene is laid out. A demo the sim refuses in that context is one line,
-   {"entry", "demo", "refused": why}.
+   The modes that take a context take PAK, an archive of art/wiki/ (tools/hudpak.py --set wiki),
+   loaded as the DLL loads WIKIPAK; ENTRY, a file holding a game entry; LAYOUT, a sidebar layout of
+   the archive (side/LAYOUT.json; none when "-"); CASTING and RIVAL, files holding one side's
+   casting record, the player's and the opponent's (none when "-"); IFACE, the Interface Type; and
+   COB, the units' scripts and sounds the file names (none when "-"; see cob_load).
 
-   `wikitest trace FILE [COB]` replays a recording of sim.js calls (simparity.mjs makes it from
-   simcheck.mjs's rule cases), one JSON line per call, each naming its sim by "sim", the order it
-   was made in (TRACE_SIMS of them live at once): {"op": "create", "scripted": 0|1,
-   "layout": the layout or null, "ctx": {"side", "iface", "casting": a side's record or null,
-   "cob": true for the scripts COB names} or null} followed by a line holding the entry, whose only demo is the one the sim is made from;
-   {"op": "input", "ev": the input}; {"op": "step"}; and the queries {"op": "view"},
-   {"op": "orders", "id"}, {"op": "done"}, {"op": "tick"}, {"op": "side"}, {"op": "iface"} and
-   {"op": "hash"}, each answered by one line.
+   `wikitest replay PAK ENTRY LAYOUT CASTING RIVAL IFACE COB` plays every demo of the game entry the
+   file ENTRY holds through the replay layer (tagpu_wikireplay, its viewer's script played) in the
+   context the arguments give, and prints one line per demo tick from 0: {"entry", "demo", "t",
+   "h": tagpu_wikireplay_hash, "r": the replay's view in replay.js's shape, "gh": the game's
+   tagpu_wikisim_hash, "v": the game's view (its map on the first and the last tick), "o": its units'
+   orders}; a demo the replay refuses is one line, {"entry", "demo", "refused": why}.
 
-   `wikitest refuse FILE` reads cases two lines each, {"name", "scripted": 0|1, "layout": the
-   layout or null, "side", "iface", "casting": a side's casting record or null} and then the
-   entry, and makes a sim of the entry's first demo with that layout in that context: through the
-   casting's reader, the entry's loader, the layout's and tagpu_wikisim_init. It prints
-   "accepted <name>" or "refused <name>: why" per case; simparity.mjs asks text.js's checkEntry
-   and sim.js the same.
+   `wikitest replaytrace PAK ENTRY LAYOUT CASTING RIVAL IFACE COB TRACE` plays Try it yourself on the
+   entry's first demo (tagpu_wikireplay, create) with the presses the file TRACE holds,
+   {"end": N, "presses": [[tick, control's name, value], ...]}: each tick from 0 its frame is printed
+   as replay prints it, then the presses of that tick are made in order, then it steps, up to tick N
+   or the replay's end. In a live entry's trace a press may be a world input instead, given through
+   tagpu_wikireplay_input: [tick, "move", x, z], [tick, "down", key] or [tick, "up", key], a key by
+   its WIKI_KEY_* name (key_of).
 
-   `wikitest data FILE` reads items two lines each, {"kind": "casting"|"layout", "name"} and then
-   the JSON, reads each with tagpu_wikidata_casting or tagpu_wikidata_layout_json, and prints
-   what it read as one JSON line: {"ok": true, ...the struct in sim.js's names} or {"ok": false,
-   "why"}. simparity.mjs computes the same from sim.js's checkCasting and checkLayout.
+   `wikitest serve [--instance ID] [--packs-root DIR]` is the simulation host (tests/wikihost.c
+   states its protocol, THE INSTANCE and THE PACKS' ROOT among it): JSON requests on stdin, one
+   answer line each on stdout. `wikitest trace FILE` is the same loop reading FILE, with neither,
+   so a recorded session replays through any build.
 
-   `wikitest constants` prints the build trip's constants as one JSON line, in sim.js's names.
+   `wikitest constants` prints the build trip's constants and the replay layer's as one JSON line, in
+   the host's and replay.js's names.
+
+   `wikitest rules FILE` plays the recorder's rules, tagpu_recrules.h's own functions, on the cases
+   FILE holds, one a line: `refresh N TICK PREV INTERVAL`, reclossy_is_refresh's answer, 0 or 1;
+   `walk INTERVAL T1 T2 ...`, the refreshes of a segment whose iterations are at GameTimes T1, T2,
+   ... in that order, as a JSON array; `evict SELECTED LIMIT ID:LIVE:USED ...`, rec_fork_evict on the
+   rows in file order, {"ok": 0|1, "evict": the id or null}. It prints the constants first,
+   {"REFRESH_TICKS", "FORK_LIMIT", "TIMELINES"}, then one line per case; simparity.mjs asks
+   replay.js's twins the same.
+
+   `wikitest sightcost PAK N` times tagpu_wikisim_sight_lit and tagpu_wikisim_contacts on the costs
+   spec's worst scene, N fills each: a 96 x 48 map (a 48 x 24 grid), 128 units of one seat of a type
+   of sight 290 (the archive's fixture table, TABLE8's 212 offsets) spread over the map, each one
+   also a 400-radar, activated, finished commander, 128 units of another seat, and 20 deaths of
+   the first seat within the death vision; prints {"fill_us", "contacts_us", "lit"}, the mean
+   microseconds of one call and the blocks the fill lit. The contacts are timed over an unlit grid,
+   so every target takes the distance tests to all 128 radars, the pass's worst. Build it optimised for a figure that means
+   anything.
+
+   `wikitest worldq PAK ENTRY` opens the shared core's WORLDQ (tasim_worldq.h) for seat 0 on the sim of the
+   entry's first demo as it is made, before its first tick, and prints every query's answer over the stage, in
+   text: the map, the explored and metal grids, each type's definition, yard and build options, the coverage
+   and the site test of each resource building at every first cell, the features, the units, their orders,
+   the resolver's answers between every two units of the seat, the actions and the economy.
+   tests/worldq/quickbuild.txt holds the answers hand-checked against art/wiki/entries/quickbuild.json's first
+   scene; `wikitest worldq wiki.bin quickbuild | diff - tests/worldq/quickbuild.txt` holds the core to them.
+
+   `wikitest impai PAK ENTRY LAYOUT` plays ImpAI's knowledge tick for every seat over the core's WORLDQ through
+   each demo of a game entry and prints its digests every 30 ticks (impai_test says what); the three builds
+   must print the same lines, and it exits 1 when the threat map differs from its cell-by-cell definition.
 
    `wikitest malformed` loads data the loader must survive -- each case an archive or an entry
    built here -- and prints one line per case, "ok <case>" or "FAILED <case>: why". The native
    build runs under AddressSanitizer, so a write past an allocation fails the run as well.
 
-   Exit 0 when everything loaded and ran; the comparison is simparity.mjs's. */
+   Exit 0 when everything loaded and ran; the comparisons are simparity.mjs's. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "tagpu_json.h"
 #include "tagpu_wikidata.h"
 #include "tagpu_wikisim.h"
+#include "tagpu_wikireplay.h"
+#include "tagpu_recrules.h"
+#include "tasim_worldq.h"
+#include "impai.h"
+#include "wikihost.h"
+#include "wikicobfile.h"
 
 #ifdef _WIN32
 #include <windows.h>
 /* tagpu_pak.c's resource lookup links against the DLL's module handle; this test reads its archive
    from a file instead and never calls it */
 HMODULE g_ddraw_module;
+#include <fcntl.h>
+#include <io.h>
 #endif
 
-static char* slurp(const char* path, size_t* n)
-{
-    FILE* f = fopen(path, "rb");
-    char* p;
-    long len;
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (len < 0 || !(p = (char*)malloc((size_t)len + 1)) || fread(p, 1, (size_t)len, f) != (size_t)len) {
-        fclose(f);
-        return NULL;
-    }
-    fclose(f);
-    p[len] = 0;
-    *n = (size_t)len;
-    return p;
-}
-
-/* ---- JSON out, in sim.js's shapes ---- */
-
-static void str(const char* s)
-{
-    if (!s) { fputs("null", stdout); return; }
-    putchar('"');
-    for (; *s; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\') printf("\\%c", c);
-        else if (c < 0x20) printf("\\u%04x", c);
-        else putchar(c);
-    }
-    putchar('"');
-}
-
-/* %.17g gives back the same double when read */
-static void num(double v) { printf("%.17g", v); }
-
-static void key(const char* k, int first)
-{
-    if (!first) putchar(',');
-    str(k);
-    putchar(':');
-}
-
-static const char* name(const WIKISIM* s, int t) { return s->entry->def[t].name; }
-
-static void site(const WIKISIM* s, const WIKIVSITE* w)
-{
-    key("type", 1); str(name(s, w->type));
-    key("x", 0); num(w->x);
-    key("z", 0); num(w->z);
-    key("fx", 0); printf("%d", w->fx);
-    key("fz", 0); printf("%d", w->fz);
-}
-
-static void orders(const WIKISIM* s, const char* id)
-{
-    static const char* const K[] = { "move", "build", "reclaim", "guard" };
-    const WIKIORDER* o;
-    const int n = tagpu_wikisim_orders(s, id, &o);
-    int i;
-    if (n < 0) { fputs("null", stdout); return; }
-    putchar('[');
-    for (i = 0; i < n; i++) {
-        if (i) putchar(',');
-        putchar('{');
-        key("k", 1); str(K[o[i].k]);
-        if (o[i].k == WIKI_ORDER_MOVE) { key("x", 0); num(o[i].x); key("z", 0); num(o[i].z); }
-        else if (o[i].k == WIKI_ORDER_BUILD) {
-            key("type", 0); str(name(s, o[i].type));
-            key("ox", 0); printf("%d", o[i].ox);
-            key("oz", 0); printf("%d", o[i].oz);
-        } else if (o[i].k == WIKI_ORDER_RECLAIM && o[i].feat) {
-            /* sim.js's feature reclaim: {k, feat, x, z} */
-            key("feat", 0); str(o[i].target);
-            key("x", 0); num(o[i].x);
-            key("z", 0); num(o[i].z);
-        } else { key("target", 0); str(o[i].target); }
-        putchar('}');
-    }
-    putchar(']');
-}
-
-static void view(WIKISIM* s, int map)
-{
-    static const char* const STATE[] = { "place", "refused", "remove" };
-    static const char* const SHAPE[] = { NULL, "line", "axis", "rect", "hollow", "ring" };
-    static const char* const LINE[] = { "move", "build", "reclaim", "guard" };
-    static const char* const CURSOR[] = { "arrow", "move", "build", "reclaim" };
-    const WIKIVIEW* v = tagpu_wikisim_view(s);
-    int i, first = 1;
-    putchar('{');
-    if (map) {
-        key("map", 1);
-        putchar('{');
-        key("w", 1); printf("%d", v->w);
-        key("h", 0); printf("%d", v->h);
-        key("cell", 0); printf("%d", WIKI_CELL);
-        key("surfaceMetal", 0); num(v->surface_metal);
-        key("metal", 0);
-        for (i = 0; i < v->w * v->h; i++) { putchar(i ? ',' : '['); num(v->metal[i]); }
-        putchar(']');
-        key("fog", 0);
-        for (i = 0; i < v->w * v->h; i++) printf("%c%d", i ? ',' : '[', v->fog[i]);
-        putchar(']');
-        key("vents", 0);
-        putchar('[');
-        for (i = 0; i < v->nvent; i++) {
-            if (i) putchar(',');
-            putchar('{'); key("x", 1); num(v->vent[i].x); key("z", 0); num(v->vent[i].z); putchar('}');
-        }
-        fputs("]}", stdout);
-        first = 0;
-    }
-    key("units", first);
-    putchar('[');
-    for (i = 0; i < v->nunit; i++) {
-        const WIKIVUNIT* u = &v->unit[i];
-        if (i) putchar(',');
-        putchar('{');
-        key("id", 1); str(u->id);
-        key("type", 0); str(name(s, u->type));
-        key("owner", 0); printf("%d", u->owner);
-        key("x", 0); num(u->x);
-        key("z", 0); num(u->z);
-        key("hx", 0); num(u->hx);
-        key("hz", 0); num(u->hz);
-        key("fx", 0); printf("%d", u->fx);
-        key("fz", 0); printf("%d", u->fz);
-        key("selected", 0); fputs(u->selected ? "true" : "false", stdout);
-        key("built", 0); num(u->built);
-        key("reclaimed", 0); num(u->reclaimed);
-        key("label", 0); str(u->label);
-        putchar('}');
-    }
-    putchar(']');
-    key("ghost", 0);
-    if (v->has_ghost) {
-        putchar('{'); site(s, &v->ghost); key("ok", 0); fputs(v->ghost.ok ? "true" : "false", stdout); putchar('}');
-    } else fputs("null", stdout);
-    key("sites", 0);
-    putchar('[');
-    for (i = 0; i < v->nsite; i++) {
-        if (i) putchar(',');
-        putchar('{');
-        site(s, &v->site[i]);
-        key("state", 0); str(STATE[v->site[i].state]);
-        key("order", 0);
-        if (v->site[i].order) printf("%d", v->site[i].order);
-        else fputs("null", stdout);
-        putchar('}');
-    }
-    putchar(']');
-    key("shape", 0); str(SHAPE[v->shape]);
-    key("spacing", 0);
-    if (v->spacing >= 0) printf("%d", v->spacing);
-    else fputs("null", stdout);
-    key("queued", 0);
-    putchar('[');
-    for (i = 0; i < v->nqueued; i++) {
-        if (i) putchar(',');
-        putchar('{'); site(s, &v->queued[i]); key("owner", 0); printf("%d", v->queued[i].owner); putchar('}');
-    }
-    putchar(']');
-    key("lines", 0);
-    putchar('[');
-    for (i = 0; i < v->nline; i++) {
-        const WIKIVLINE* l = &v->line[i];
-        if (i) putchar(',');
-        putchar('{');
-        key("from", 1); putchar('['); num(l->from_x); putchar(','); num(l->from_z); putchar(']');
-        key("to", 0); putchar('['); num(l->to_x); putchar(','); num(l->to_z); putchar(']');
-        key("kind", 0); str(LINE[l->kind]);
-        putchar('}');
-    }
-    putchar(']');
-    key("cursor", 0);
-    putchar('{');
-    key("x", 1); num(v->cursor_x);
-    key("z", 0); num(v->cursor_z);
-    key("shape", 0); str(CURSOR[v->cursor_shape]);
-    key("since", 0); printf("%d", v->cursor_since);
-    putchar('}');
-    key("keys", 0);
-    putchar('[');
-    for (i = 0, first = 1; i < WIKI_NKEYS; i++)
-        if (v->held[i]) {
-            if (!first) putchar(',');
-            str(tagpu_wikidata_key_name(i));
-            first = 0;
-        }
-    putchar(']');
-    key("drag", 0);
-    if (v->has_drag) {
-        putchar('{');
-        key("x0", 1); num(v->drag_x0);
-        key("z0", 0); num(v->drag_z0);
-        key("x1", 0); num(v->drag_x1);
-        key("z1", 0); num(v->drag_z1);
-        putchar('}');
-    } else fputs("null", stdout);
-    key("caption", 0); str(v->caption);
-    key("pace", 0); num(v->pace);
-    key("mode", 0);
-    if (v->rmode) str("reclaim");
-    else if (v->mode >= 0) {
-        char m[WIKI_ID_MAX + 8];
-        snprintf(m, sizeof m, "build:%s", name(s, v->mode));
-        str(m);
-    } else str("contextual");
-    key("feats", 0);
-    putchar('[');
-    for (i = 0; i < v->nfeat; i++) {
-        const WIKIVFEAT* f = &v->feat[i];
-        if (i) putchar(',');
-        putchar('{');
-        key("id", 1); str(f->id);
-        key("name", 0); str(s->entry->feat[f->def].name);
-        key("ox", 0); printf("%d", f->ox);
-        key("oz", 0); printf("%d", f->oz);
-        key("fx", 0); printf("%d", f->fx);
-        key("fz", 0); printf("%d", f->fz);
-        key("metal", 0); num(f->metal);
-        key("energy", 0); num(f->energy);
-        key("wreck", 0); fputs(f->wreck ? "true" : "false", stdout);
-        putchar('}');
-    }
-    putchar(']');
-    key("gone", 0);
-    putchar('[');
-    for (i = 0; i < v->ngone; i++) printf("%s[%d,%d]", i ? "," : "", v->gone[2 * i], v->gone[2 * i + 1]);
-    putchar(']');
-    key("reclaim", 0);
-    if (v->rmode) {
-        const WIKIVSWEEP* w = &v->sweep;
-        putchar('{');
-        key("kind", 1); str(tagpu_wikidata_kind_name(w->kind));
-        key("ring", 0);
-        if (w->has_ring) printf("{\"x\":%d,\"z\":%d,\"r\":%d}", w->ring_x, w->ring_z, w->ring_r);
-        else fputs("null", stdout);
-        key("targets", 0);
-        putchar('[');
-        for (i = 0; i < w->ntarget; i++) {
-            if (i) putchar(',');
-            str(v->feat[w->target[i]].id);
-        }
-        putchar(']');
-        key("wrecks", 0); printf("%d", w->wrecks);
-        key("trees", 0); printf("%d", w->trees);
-        key("metal", 0); num(w->metal);
-        key("energy", 0); num(w->energy);
-        key("hover", 0); str(w->hover >= 0 ? v->feat[w->hover].id : NULL);
-        key("popup", 0);
-        if (w->has_popup) {
-            int k;
-            printf("{\"rect\":[%d,%d,%d,%d],\"rows\":[", w->rect[0], w->rect[1], w->rect[2], w->rect[3]);
-            for (k = 0; k < WIKI_NKINDS; k++)
-                printf("%s[%d,%d,%d,%d]", k ? "," : "", w->rows[k][0], w->rows[k][1], w->rows[k][2], w->rows[k][3]);
-            printf("],\"tongue\":[%d,%d,%d,%d],\"hot\":%d}", w->tongue[0], w->tongue[1], w->tongue[2], w->tongue[3], w->hot);
-        } else fputs("null", stdout);
-        putchar('}');
-    } else fputs("null", stdout);
-    if (v->has_side) {
-        key("side", 0);
-        putchar('{');
-        key("index", 1); printf("%d", v->side.index);
-        key("h", 0); printf("%d", v->side.h);
-        key("screen", 0); str(s->lay->screen[v->side.screen].name);
-        key("unit", 0); str(v->side.unit[0] ? v->side.unit : NULL);
-        key("page", 0); printf("%d", v->side.page);
-        key("state", 0);
-        putchar('[');
-        for (i = 0; i < v->side.nstate; i++) printf("%s%d", i ? "," : "", v->side.state[i]);
-        putchar(']');
-        key("under", 0); str(v->side.under[0] ? v->side.under : NULL);
-        putchar('}');
-    }
-    key("locked", 0); str(v->locked >= 0 ? name(s, v->locked) : v->locked == WIKI_LOCK_RECLAIM ? "RECLAIM" : NULL);
-    key("clock", 0); printf("%d", v->clock);
-    key("waiting", 0); str(v->waiting == WIKI_UNTIL_IDLE ? "idle" : v->waiting == WIKI_UNTIL_ARRIVED ? "arrived" : v->waiting == WIKI_UNTIL_BUILT ? "built" : NULL);
-    key("stalled", 0); fputs(v->stalled ? "true" : "false", stdout);
-    key("cob", 0);
-    if (v->has_cob) printf("[%lu,%lu]", (unsigned long)(v->cob_hash >> 32), (unsigned long)(v->cob_hash & 0xFFFFFFFFu));
-    else fputs("null", stdout);
-    key("parts", 0);
-    putchar('[');
-    for (i = 0; i < v->npart; i++) {
-        const WIKIVPART* q = &v->part[i];
-        printf("%s[%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld]", i ? "," : "", (long)q->x, (long)q->y, (long)q->z, (long)q->sx,
-               (long)q->sy, (long)q->sz, (long)q->end, (long)q->col);
-    }
-    putchar(']');
-    key("partsCut", 0); fputs(v->part_cut ? "true" : "false", stdout);
-    key("bursts", 0);
-    putchar('[');
-    for (i = 0; i < v->nburst; i++) {
-        const WIKISPRAY* e = &v->burst[i];
-        int k;
-        printf("%s[", i ? "," : "");
-        for (k = 0; k < 12; k++) printf("%ld,", (long)e->box[k / 6][k % 6]);
-        printf("%d,%lu]", e->due, (unsigned long)e->key);
-    }
-    putchar(']');
-    key("sound", 0);
-    if (v->has_sound) {
-        putchar('{');
-        key("next", 1);
-        putchar('[');
-        for (i = 0; i < WIKI_SND_KINDS; i++) printf("%s%d", i ? "," : "", v->snd_next[i]);
-        putchar(']');
-        key("last", 0); printf("%d", v->snd_last);
-        key("queue", 0);
-        putchar('[');
-        for (i = 0; i < v->nsndq; i++) {
-            const WIKISNDQ* q = &v->sndq[i];
-            printf("%s[%d,%d,", i ? "," : "", q->kind, q->tick);
-            str(q->unit);
-            putchar(',');
-            str(name(s, q->type));
-            printf(",%d]", q->priority);
-        }
-        putchar(']');
-        key("total", 0); printf("%d", v->snd_total);
-        key("events", 0);
-        putchar('[');
-        for (i = 0; i < v->nsnd; i++)
-            printf("%s[%d,%d,%d,%d,%d]", i ? "," : "", v->snd[i].tick, v->snd[i].kind, v->snd[i].name, v->snd[i].cat,
-                   v->snd[i].variant);
-        putchar(']');
-        key("cant", 0);
-        putchar('[');
-        for (i = 0; i < v->nunit; i++) printf("%s%d", i ? "," : "", v->unit[i].cant);
-        fputs("]}", stdout);
-    } else fputs("null", stdout);
-    putchar('}');
-}
-
-/* ---- the units' scripts: what the DLL reads from the game's archives, here from files ---- */
-#include "wikicobfile.h"
-
-/* the state hash as 16 hex digits, in two halves: mingw's printf need not know %llx */
-static void hash(const WIKISIM* s)
-{
-    const uint64_t h = tagpu_wikisim_hash(s);
-    printf("\"%08lx%08lx\"", (unsigned long)(h >> 32), (unsigned long)(h & 0xFFFFFFFFu));
-}
-
-static void frame(WIKISIM* s, const char* entry, const char* demo, int map)
-{
-    const WIKIVIEW* v;
-    int i;
-    putchar('{');
-    key("entry", 1); str(entry);
-    key("demo", 0); str(demo);
-    key("t", 0); printf("%d", s->tick);
-    key("h", 0); hash(s);
-    key("v", 0); view(s, map);
-    key("o", 0);
-    putchar('{');
-    v = tagpu_wikisim_view(s);
-    for (i = 0; i < v->nunit; i++) {
-        key(v->unit[i].id, i == 0);
-        orders(s, v->unit[i].id);
-    }
-    fputs("}}\n", stdout);
-}
+/* the units' scripts and sounds the file modes' COB argument names (wikicobfile.h) */
+static COBFILES g_cob;
 
 /* the casting a file holds, one side's record, into `k`; 1, else 0 with a message on stderr */
 static int casting_file(const char* path, WIKICASTING* k)
@@ -436,94 +106,355 @@ static int casting_file(const char* path, WIKICASTING* k)
     return ok;
 }
 
-static int demos(const char* path, const char* layout, const char* casting, int iface, int cob)
-{
-    char err[256], file[96];
-    size_t n;
-    char* pak;
-    WIKIDATA* d;
-    WIKILAYOUT* lay = NULL;
-    WIKICASTING k;
+/* A GAME ENTRY'S RUN: the file ENTRY's entry, the archive PAK, its layout LAYOUT, the castings in
+   the files CASTING and RIVAL ("-" for none) and the context they make with IFACE and the scripts;
+   the castings live in it, so the sims made in its context must not outlive it */
+typedef struct {
+    char *pak, *text;
+    size_t npak;
+    WIKILAYOUT* lay;
+    WIKICASTING k, rk;
     WIKISIMCTX ctx;
-    int i, j, rc = 0;
-    ctx.side = 0;
-    ctx.cast = casting && strcmp(casting, "-") ? &k : NULL;
-    ctx.iface = iface;
-    ctx.cob = cob ? &COB_SRC : NULL;
-    ctx.snd = cob ? &SND_SRC : NULL;
-    if (ctx.cast && !casting_file(casting, &k)) return 2;
-    if (!(pak = slurp(path, &n))) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
-    if (!(d = tagpu_wikidata_load((const unsigned char*)pak, n, err, sizeof err))) {
-        fprintf(stderr, "wikitest: %s\n", err);
-        free(pak);
-        return 2;
-    }
-    snprintf(file, sizeof file, "side/%s.json", layout ? layout : "-");
-    if (layout && strcmp(layout, "-") && !(lay = tagpu_wikidata_layout_pak((const unsigned char*)pak, n, file, err, sizeof err))) {
-        fprintf(stderr, "wikitest: %s\n", err);
-        tagpu_wikidata_free(d);
-        free(pak);
-        return 2;
-    }
-    for (i = 0; i < d->nentry; i++)
-        for (j = 0; j < d->entry[i].ndemo; j++) {
-            const WIKIENTRY* e = &d->entry[i];
-            WIKISIM s;
-            if (!tagpu_wikisim_init(&s, e, &e->demo[j], 1, lay, &ctx, err, sizeof err)) {
-                putchar('{');
-                key("entry", 1); str(e->id);
-                key("demo", 0); str(e->demo[j].id);
-                key("refused", 0); str(err);
-                fputs("}\n", stdout);
-                continue;
-            }
-            frame(&s, e->id, e->demo[j].id, 1);
-            while (!s.done) {
-                tagpu_wikisim_step(&s);
-                frame(&s, e->id, e->demo[j].id, s.done);
-            }
-            if (s.oom) {
-                fprintf(stderr, "wikitest: %s/%s ran out of memory\n", e->id, e->demo[j].id);
-                rc = 2;
-            }
-            tagpu_wikisim_free(&s);
-            if (rc) goto done;
-        }
-done:
-    tagpu_wikidata_free(d);
-    free(lay);
-    free(pak);
-    return rc;
+    WIKIENTRY e;
+    int loaded;
+} GAMERUN;
+
+static void run_close(GAMERUN* g)
+{
+    if (g->loaded) tagpu_wikidata_entry_free(&g->e);
+    free(g->text);
+    free(g->lay);
+    free(g->pak);
 }
 
-/* The trace's lines, each parsed; a caption the sim keeps points into its line's tree, so every
-   tree of a sim lives until the sim ends. */
-typedef struct {
-    WIKIENTRY e;
-    WIKISIM   s;
-    WIKILAYOUT* lay;
-    WIKICASTING cast;               /* the context's, which the sim holds */
-    int       live, id;
-    TJDOC*    doc[4096];
-    int       ndoc;
-} CASE;
+/* 1, else 0 with a message on stderr and nothing to close */
+static int run_open(GAMERUN* g, const char* path, const char* entry, const char* layout, const char* casting, const char* rival,
+                    int iface, int cob)
+{
+    char err[256], file[96];
+    size_t ne;
+    memset(g, 0, sizeof *g);
+    g->ctx.side = 0;
+    g->ctx.cast = casting && strcmp(casting, "-") ? &g->k : NULL;
+    g->ctx.rival = rival && strcmp(rival, "-") ? &g->rk : NULL;
+    g->ctx.iface = iface;
+    g->ctx.cob = cob ? &g_cob.cob : NULL;
+    g->ctx.snd = cob ? &g_cob.snd : NULL;
+    if ((g->ctx.cast && !casting_file(casting, &g->k)) || (g->ctx.rival && !casting_file(rival, &g->rk))) return 0;
+    if (!(g->text = slurp(entry, &ne))) { fprintf(stderr, "wikitest: cannot read %s\n", entry); return 0; }
+    if (!(g->loaded = tagpu_wikidata_entry(&g->e, g->text, ne, err, sizeof err))) {
+        fprintf(stderr, "wikitest: %s\n", err);
+        run_close(g);
+        return 0;
+    }
+    if (!(g->pak = slurp(path, &g->npak))) { fprintf(stderr, "wikitest: cannot read %s\n", path); run_close(g); return 0; }
+    snprintf(file, sizeof file, "side/%s.json", layout ? layout : "-");
+    if (layout && strcmp(layout, "-") && !(g->lay = tagpu_wikidata_layout_pak((const unsigned char*)g->pak, g->npak, file, err, sizeof err))) {
+        fprintf(stderr, "wikitest: %s\n", err);
+        run_close(g);
+        return 0;
+    }
+    return 1;
+}
 
-/* the sims a trace holds at once: sim k lives in slot k % TRACE_SIMS until sim k + TRACE_SIMS is
-   made, and a call naming a sim no slot holds stops the run rather than asking another */
-#define TRACE_SIMS 8
+static void refused_line(const char* entry, const char* demo, const char* why)
+{
+    putchar('{');
+    wh_key("entry", 1); wh_str(entry);
+    wh_key("demo", 0); wh_str(demo);
+    wh_key("refused", 0); wh_str(why);
+    fputs("}\n", stdout);
+}
 
-static void case_end(CASE* c)
+/* a WIKI_HUD_* by its name, a live trip's start at the game by replay.js's AT_GAME, or JSON null for
+   none */
+static void hud_name(int c)
+{
+    if (c == WIKI_REPLAY_AT_GAME) fputs("\"@game\"", stdout);
+    else if (c < 0) fputs("null", stdout);
+    else wh_str(tagpu_wikidata_hud_name(c));
+}
+
+/* a float as a JSON number: the double replay.js's Math.fround holds, exactly (17 digits round-trip
+   a double) */
+static void f32(float f)
+{
+    printf("%.17g", (double)f);
+}
+
+/* a live replay's `live` block in replay.js's shape */
+static void live_view(const WIKIREPLAYVIEW* v)
+{
+    static const char* const RW[] = { "idle", "open", "past" }, * const ARM[] = { "none", "seeking", "armed" };
+    int i;
+    printf(",\"live\":{\"rw\":\"%s\",\"G\":%d,\"first\":%d,\"last\":%d,\"now\":%d,\"arm\":\"%s\",\"armR\":%d,"
+           "\"armEvict\":%d,\"dragT\":%d,\"clash\":%s,\"nlogged\":%d,\"selected\":%d,\"human\":%d,\"timelines\":[",
+           RW[v->rw], v->G, v->first, v->last, v->now, ARM[v->arm], v->arm_R, v->arm_evict, v->drag_t,
+           v->clash ? "true" : "false", v->nlogged, v->selected, v->human);
+    for (i = 0; i < v->ntl; i++)
+        printf("%s{\"id\":%d,\"parent\":%d,\"R\":%d,\"last\":%d,\"live\":%s,\"used\":%d,\"mode\":\"%s\",\"nlog\":%d}",
+               i ? "," : "", v->tl[i].id, v->tl[i].parent, v->tl[i].R, v->tl[i].last, v->tl[i].live ? "true" : "false",
+               v->tl[i].used, v->tl[i].mode == WIKI_ECON_STALL ? "stall" : "refuse", v->tl[i].nlog);
+    fputs("],\"past\":", stdout);
+    if (v->has_past) printf("{\"tick\":%d,\"target\":%d,\"gen\":%d}", v->past_tick, v->past_target, v->past_gen);
+    else fputs("null", stdout);
+    fputs(",\"bar\":{\"be\":", stdout);
+    f32(v->be);
+    fputs(",\"bm\":", stdout);
+    f32(v->bm);
+    fputs(",\"rates\":[", stdout);
+    for (i = 0; i < 4; i++) {
+        if (i) putchar(',');
+        f32(v->rates[i]);
+    }
+    printf("],\"dt\":%d},\"back\":%d,\"full\":%s}", v->dt, v->back, v->full ? "true" : "false");
+}
+
+/* a takeover replay's `tk` block in replay.js's shape */
+static void tk_view(const WIKIREPLAYVIEW* v)
+{
+    static const char* const PICK[] = { "closed", "asked", "seeking", "open" };
+    int i;
+    printf(",\"tk\":{\"mode\":\"%s\",\"human\":%d,\"pick\":\"%s\",\"pickR\":%d,\"pickEvict\":%d,\"pickParent\":%d,"
+           "\"pickTl\":%d,\"pickSerial\":%d,\"lanes\":%d,\"armed\":%d,\"selected\":%d,\"chainLast\":%d,\"fillTo\":%d,"
+           "\"serial\":%d,\"saved\":[",
+           v->tk_mode == WIKI_TK_LIVE ? "live" : "watch", v->human, PICK[v->pick], v->pick_R, v->pick_evict, v->pick_parent,
+           v->pick_tl, v->pick_serial, v->lanes, v->armed, v->selected, v->chain_last, v->fill_to, v->serial);
+    for (i = 0; i < v->nsaved; i++) printf("%s%d", i ? "," : "", v->saved[i]);
+    printf("],\"bg\":%s,\"walker\":%d,\"tkFull\":%s,\"timelines\":[", v->bg ? "true" : "false", v->walker_tick,
+           v->tk_full ? "true" : "false");
+    for (i = 0; i < v->ntl; i++)
+        printf("%s{\"id\":%d,\"parent\":%d,\"R\":%d,\"last\":%d,\"live\":%s,\"used\":%d,\"mode\":\"%s\",\"seat\":%d}",
+               i ? "," : "", v->tl[i].id, v->tl[i].parent, v->tl[i].R, v->tl[i].last, v->tl[i].live ? "true" : "false",
+               v->tl[i].used, v->tl[i].mode == WIKI_ECON_STALL ? "stall" : "refuse", v->tl[i].seat);
+    fputs("]}", stdout);
+}
+
+/* a players replay's `players` block in replay.js's shape */
+static void players_view(const WIKIREPLAYVIEW* v)
 {
     int i;
-    if (c->live) {
-        tagpu_wikisim_free(&c->s);
-        tagpu_wikidata_entry_free(&c->e);
+    printf(",\"players\":{\"cam\":{\"x\":%d,\"z\":%d},\"follow\":%d,\"jumpReq\":%d,\"sight\":%d,\"sightReq\":%d,\"tog\":%d,"
+           "\"folded\":%d,\"stat\":{\"open\":%s,\"measure\":%d,\"team\":%s},\"clickFrom\":%d,\"shown\":%d,\"pend\":%s,"
+           "\"bar\":{\"be\":", v->cam_x, v->cam_z, v->follow, v->jump_req, v->sight, v->sight_req, v->tog, v->folded,
+           v->stat_open ? "true" : "false", v->stat_measure, v->stat_team ? "true" : "false", v->click_from, v->shown,
+           v->pend ? "true" : "false");
+    f32(v->pbe);
+    fputs(",\"bm\":", stdout);
+    f32(v->pbm);
+    fputs(",\"rates\":[", stdout);
+    for (i = 0; i < 4; i++) {
+        if (i) putchar(',');
+        f32(v->prates[i]);
     }
-    free(c->lay);
-    c->lay = NULL;
-    for (i = 0; i < c->ndoc; i++) tagpu_json_free(c->doc[i]);
-    c->ndoc = 0;
-    c->live = 0;
+    fputs("],\"dt\":[", stdout);
+    for (i = 0; i <= WIKI_SEATS; i++) printf("%s%d", i ? "," : "", v->pdt[i]);
+    printf("]},\"pass\":{\"at\":%d,\"blocks\":%d,\"fog\":\"", v->pass_at, v->pass_blocks);
+    for (i = 0; i < (v->pass_blocks + 7) / 8; i++) printf("%02x", v->pass_fog[i]);
+    fputs("\",\"contacts\":[", stdout);
+    for (i = 0; i < v->npass_contact; i++) {
+        if (i) putchar(',');
+        wh_str(v->pass_contact[i]);
+    }
+    printf("]},\"npt\":%d,\"nseat\":%d,\"base\":%d,\"period\":%d}", v->npt, v->nseat, v->base, v->period);
+}
+
+/* the replay's view in replay.js's R.view() shape */
+static void replay_view(const WIKIREPLAYVIEW* v)
+{
+    int i;
+    putchar('{');
+    wh_key("tick", 1); printf("%d", v->tick);
+    wh_key("clock", 0); printf("%d", v->clock);
+    wh_key("done", 0); fputs(v->done ? "true" : "false", stdout);
+    wh_key("waiting", 0); fputs(v->waiting == WIKI_UNTIL_SEEKED ? "\"seeked\"" : "null", stdout);
+    wh_key("stalled", 0); fputs(v->stalled ? "true" : "false", stdout);
+    wh_key("caption", 0); if (v->caption) wh_str(v->caption); else fputs("null", stdout);
+    wh_key("failed", 0); fputs(v->failed ? "true" : "false", stdout);
+    wh_key("ignored", 0); printf("%d", v->ignored);
+    wh_key("clickFrom", 0); printf("%d", v->click_from);
+    wh_key("game", 0);
+    printf("{\"tick\":%d,\"end\":%d,\"playhead\":%d,\"paused\":%s,\"speed\":%d,\"acc\":%d,\"target\":%d,\"gen\":%d,\"quiet\":%d}",
+           v->game_tick, v->end, v->playhead, v->paused ? "true" : "false", v->speed, v->acc, v->target, v->gen, v->quiet);
+    wh_key("cursor", 0);
+    if (v->has_cursor) {
+        putchar('{');
+        wh_key("from", 1); hud_name(v->from);
+        wh_key("fromValue", 0); printf("%d", v->from_value);
+        wh_key("fromWatched", 0); printf("%d", v->from_watched);
+        wh_key("to", 0); hud_name(v->to);
+        wh_key("value", 0); printf("%d", v->value);
+        wh_key("watched", 0); printf("%d", v->watched);
+        wh_key("at", 0); printf("%d", v->at);
+        wh_key("drag", 0);
+        if (v->drag >= 0) printf("{\"drag\":%d,\"over\":%d}", v->drag, v->over);
+        else fputs("null", stdout);
+        putchar('}');
+    } else fputs("null", stdout);
+    wh_key("held", 0); hud_name(v->held);
+    wh_key("marks", 0);
+    putchar('[');
+    for (i = 0; i < v->nmark; i++) printf("%s[%d,%d,%d]", i ? "," : "", v->mark[i][0], v->mark[i][1], v->mark[i][2]);
+    putchar(']');
+    wh_key("walked", 0); printf("%d", v->walked);
+    wh_key("books", 0);
+    putchar('[');
+    for (i = 0; i < v->nbook; i++) printf("%s%d", i ? "," : "", v->book[i]);
+    putchar(']');
+    wh_key("toast", 0);
+    if (v->toast_kind >= 0) {
+        static const char* const TOASTS[] = { "added", "removed", "playing_on", "cannot", "armed", "playing_from", "refused",
+                                              "taking_over", "cannot_take", "saved", "cannot_save", "click_delete", "deleted",
+                                              "camera" };
+        printf("{\"kind\":\"%s\",\"at\":%d,\"value\":%d", TOASTS[v->toast_kind], v->toast_at, v->toast_value);
+        if (v->live || v->tk) printf(",\"evict\":%d", v->toast_evict);
+        if (v->toast_seat >= 0) printf(",\"seat\":%d", v->toast_seat);
+        putchar('}');
+    } else fputs("null", stdout);
+    wh_key("question", 0);
+    if (v->question) printf("{\"wasPaused\":%s}", v->was_paused ? "true" : "false");
+    else fputs("null", stdout);
+    wh_key("left", 0); fputs(v->left ? "true" : "false", stdout);
+    if (v->live) live_view(v);
+    if (v->tk) tk_view(v);
+    if (v->players) players_view(v);
+    putchar('}');
+}
+
+/* one demo tick of a replay: its hash and view, then the game's hash, view and orders; a players
+   replay's also the game's sight_out over `t`, its layout's table (NULL none) */
+static void replay_frame(WIKIREPLAY* r, const char* entry, const char* demo, int map, const WIKISIGHT* t)
+{
+    WIKIREPLAYVIEW rv;
+    WIKISIM* s = tagpu_wikireplay_game(r);
+    const uint64_t h = tagpu_wikireplay_hash(r);
+    int i;
+    tagpu_wikireplay_view(r, &rv);
+    putchar('{');
+    wh_key("entry", 1); wh_str(entry);
+    wh_key("demo", 0); wh_str(demo);
+    wh_key("t", 0); printf("%d", rv.tick);
+    wh_key("h", 0); printf("\"%08lx%08lx\"", (unsigned long)(h >> 32), (unsigned long)(h & 0xFFFFFFFFu));
+    wh_key("r", 0); replay_view(&rv);
+    if (s) {
+        const WIKIVIEW* v;
+        wh_key("gh", 0); wh_hash(s);
+        wh_key("v", 0); wh_view_as(s, map, 0);
+        wh_key("o", 0);
+        putchar('{');
+        v = tagpu_wikisim_view(s);
+        for (i = 0; i < v->nunit; i++) {
+            wh_key(v->unit[i].id, i == 0);
+            wh_orders(s, v->unit[i].id);
+        }
+        putchar('}');
+        if (rv.players) {
+            wh_key("s", 0);
+            wh_sight_out(s, t);
+        }
+    } else fputs(",\"gh\":null,\"v\":null,\"o\":null", stdout);
+    fputs("}\n", stdout);
+}
+
+/* every demo of the game entry through the replay layer, its viewer's script played, one line a demo
+   tick */
+static int replay(const char* path, const char* entry, const char* layout, const char* casting, const char* rival, int iface,
+                  int cob)
+{
+    char err[256];
+    GAMERUN g;
+    int j;
+    if (!run_open(&g, path, entry, layout, casting, rival, iface, cob)) return 2;
+    for (j = 0; j < g.e.ndemo; j++) {
+        WIKIREPLAY r;
+        if (!tagpu_wikireplay_init(&r, &g.e, &g.e.demo[j], WIKI_PLAY_DEMO, g.lay, &g.ctx, err, sizeof err)) {
+            refused_line(g.e.id, g.e.demo[j].id, err);
+            continue;
+        }
+        replay_frame(&r, g.e.id, g.e.demo[j].id, 1, g.lay ? &g.lay->sight : NULL);
+        while (!r.done) {
+            tagpu_wikireplay_step(&r);
+            replay_frame(&r, g.e.id, g.e.demo[j].id, r.done, g.lay ? &g.lay->sight : NULL);
+        }
+        tagpu_wikireplay_free(&r);
+    }
+    run_close(&g);
+    return 0;
+}
+
+/* a press of Try it's by replay.js's name: a control, or the question's Yes or a team row's fold,
+   which no script names */
+static int press_of(const char* name)
+{
+    return name && !strcmp(name, "leave:yes") ? WIKI_HUD_LEAVE_YES : name && !strcmp(name, "fold") ? WIKI_HUD_FOLD
+         : tagpu_wikidata_hud(name);
+}
+
+/* a WIKI_KEY_* by its name (the host's KEYS, in WIKI_KEY_* order), or -1 */
+static int key_of(const char* name)
+{
+    int k;
+    for (k = 0; name && k < WIKI_NKEYS; k++)
+        if (!strcmp(name, tagpu_wikidata_key_name(k))) return k;
+    return -1;
+}
+
+/* Try it yourself on the entry's first demo with the file TRACE's presses, one line a tick */
+static int replaytrace(const char* path, const char* entry, const char* layout, const char* casting, const char* rival,
+                       int iface, int cob, const char* tracefile)
+{
+    char err[256];
+    size_t n;
+    char* text = slurp(tracefile, &n);
+    TJDOC* doc = text ? tagpu_json_parse(text, n, err, sizeof err) : NULL;
+    const TJV *root = doc ? tagpu_json_root(doc) : NULL, *p;
+    const int last = (int)tj_num(tj_get(root, "end"), 0);
+    GAMERUN g;
+    WIKIREPLAY r;
+    int rc = 0;
+    if (!doc) {
+        fprintf(stderr, "wikitest: %s: %s\n", tracefile, text ? err : "cannot read it");
+        free(text);
+        return 2;
+    }
+    if (!run_open(&g, path, entry, layout, casting, rival, iface, cob)) rc = 2;
+    else if (!g.e.ndemo || !tagpu_wikireplay_init(&r, &g.e, &g.e.demo[0], WIKI_PLAY_TRY, g.lay, &g.ctx, err, sizeof err)) {
+        fprintf(stderr, "wikitest: the replay is refused: %s\n", g.e.ndemo ? err : "no demo");
+        run_close(&g);
+        rc = 2;
+    }
+    if (rc) {
+        tagpu_json_free(doc);
+        free(text);
+        return rc;
+    }
+    for (;;) {
+        replay_frame(&r, g.e.id, g.e.demo[0].id, r.tick == 0 || r.done || r.tick >= last, g.lay ? &g.lay->sight : NULL);
+        if (r.done || r.tick >= last) break;
+        for (p = tj_is(tj_get(root, "presses"), TJ_ARR) ? tj_get(root, "presses")->first : NULL; p; p = p->next) {
+            const char* what = tj_str(tj_at(p, 1), NULL);
+            if ((int)tj_num(tj_at(p, 0), -1) != r.tick) continue;
+            if (what && (!strcmp(what, "move") || !strcmp(what, "down") || !strcmp(what, "up"))) {
+                /* a world input, as tagpu_wiki.c try_send builds one */
+                WIKIINPUT in;
+                memset(&in, 0, sizeof in);
+                in.down = in.up = in.build = -1;
+                if (!strcmp(what, "move")) {
+                    in.has = WIKI_IN_MOVE;
+                    in.move.x = tj_num(tj_at(p, 2), 0);
+                    in.move.z = tj_num(tj_at(p, 3), 0);
+                } else if (!strcmp(what, "down")) in.down = key_of(tj_str(tj_at(p, 2), NULL));
+                else in.up = key_of(tj_str(tj_at(p, 2), NULL));
+                tagpu_wikireplay_input(&r, &in);
+            } else tagpu_wikireplay_press(&r, press_of(what), (int)tj_num(tj_at(p, 2), 0));
+        }
+        tagpu_wikireplay_step(&r);
+    }
+    tagpu_wikireplay_free(&r);
+    run_close(&g);
+    tagpu_json_free(doc);
+    free(text);
+    return 0;
 }
 
 /* a message on stderr; 2, the exit of a run that could not go on */
@@ -533,268 +464,93 @@ static int cannot(const char* what)
     return 2;
 }
 
-static int trace(const char* path)
-{
-    static CASE cs[TRACE_SIMS];
-    char err[256];
-    size_t n;
-    char* text = slurp(path, &n);
-    char *line, *end;
-    int i, rc = 0;
-    if (!text) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
-    for (line = text; *line && !rc; line = end) {
-        TJDOC* doc;
-        const TJV* v;
-        const char* op;
-        CASE* c;
-        int id;
-        for (end = line; *end && *end != '\n'; end++) {}
-        if (*end) *end++ = 0;
-        if (!*line) continue;
-        if (!(doc = tagpu_json_parse(line, strlen(line), err, sizeof err))) { rc = cannot(err); break; }
-        v = tagpu_json_root(doc);
-        op = tj_str(tj_get(v, "op"), "");
-        id = (int)tj_num(tj_get(v, "sim"), 0);
-        if (id < 0) {
-            tagpu_json_free(doc);
-            rc = cannot("a call names a sim below 0");
-            break;
-        }
-        c = &cs[id % TRACE_SIMS];
-        if (!strcmp(op, "create")) {
-            const int scripted = (int)tj_num(tj_get(v, "scripted"), 0);
-            const TJV *layout = tj_get(v, "layout"), *cv = tj_get(v, "ctx");
-            const TJV* casting = tj_get(cv, "casting");
-            WIKISIMCTX ctx;
-            char* next;
-            case_end(c);
-            c->id = id;
-            /* sim.js's absent ctx is side 0, no casting, Interface Type 1 */
-            ctx.side = (int)tj_num(tj_get(cv, "side"), 0);
-            ctx.iface = (int)tj_num(tj_get(cv, "iface"), 1);
-            ctx.cast = casting && !tj_is(casting, TJ_NULL) ? &c->cast : NULL;
-            ctx.cob = tj_is(tj_get(cv, "cob"), TJ_TRUE) ? &COB_SRC : NULL;
-            ctx.snd = tj_is(tj_get(cv, "snd"), TJ_TRUE) ? &SND_SRC : NULL;
-            if ((layout && !tj_is(layout, TJ_NULL) && !(c->lay = tagpu_wikidata_layout_json(layout, err, sizeof err)))
-                || (ctx.cast && !tagpu_wikidata_casting(casting, &c->cast, err, sizeof err))) {
-                tagpu_json_free(doc);
-                rc = cannot(err);
-                break;
-            }
-            tagpu_json_free(doc);
-            for (next = end; *end && *end != '\n'; end++) {}
-            if (*end) *end++ = 0;
-            if (!tagpu_wikidata_entry(&c->e, next, strlen(next), err, sizeof err)) { rc = cannot(err); break; }
-            if (!tagpu_wikisim_init(&c->s, &c->e, c->e.ndemo ? &c->e.demo[0] : NULL, scripted, c->lay, &ctx, err, sizeof err)) {
-                tagpu_wikidata_entry_free(&c->e);
-                rc = cannot(err);
-                break;
-            }
-            c->live = 1;
-            continue;
-        }
-        if (!c->live || c->id != id || c->ndoc == (int)(sizeof c->doc / sizeof c->doc[0])) {
-            fprintf(stderr, "wikitest: %s on sim %d, which no slot holds, or too many calls\n", op, id);
-            tagpu_json_free(doc);
-            rc = 2;
-            break;
-        }
-        c->doc[c->ndoc++] = doc;
-        if (!strcmp(op, "input")) {
-            WIKIINPUT in;
-            /* a `build` names a type of the entry the sim plays, the bound one with a casting */
-            if (!tagpu_wikidata_input(c->s.entry, tj_get(v, "ev"), &in, err, sizeof err)) rc = cannot(err);
-            else tagpu_wikisim_input(&c->s, &in);
-        } else if (!strcmp(op, "step")) tagpu_wikisim_step(&c->s);
-        else if (!strcmp(op, "view")) { view(&c->s, 1); putchar('\n'); }
-        else if (!strcmp(op, "orders")) { orders(&c->s, tj_str(tj_get(v, "id"), "")); putchar('\n'); }
-        else if (!strcmp(op, "done")) puts(c->s.done ? "true" : "false");
-        else if (!strcmp(op, "tick")) printf("%d\n", c->s.tick);
-        else if (!strcmp(op, "side")) printf("%d\n", c->s.side);
-        else if (!strcmp(op, "iface")) printf("%d\n", c->s.iface);
-        else if (!strcmp(op, "hash")) { hash(&c->s); putchar('\n'); }
-        else { fprintf(stderr, "wikitest: no op %s\n", op); rc = 2; }
-    }
-    for (i = 0; i < TRACE_SIMS; i++) case_end(&cs[i]);
-    free(text);
-    return rc;
-}
-
-/* ---- refusals, case by case ---- */
-
-/* One case's verdict: 1 accepted, else 0 with why in `err`. The steps are sim.js's make() in its
-   order, each one the C side has: the casting's reader (checkCasting, which sim.js's binder
-   calls first), the entry's loader (text.js's checkEntry among its refusals), the layout's, and
-   tagpu_wikisim_init in the case's context. */
-static int refuse_case(const TJV* v, const char* entry, char* err, size_t errn)
-{
-    const TJV *layout = tj_get(v, "layout"), *casting = tj_get(v, "casting");
-    const int scripted = (int)tj_num(tj_get(v, "scripted"), 0);
-    WIKICASTING k;
-    WIKISIMCTX ctx;
-    WIKIENTRY e;
-    WIKILAYOUT* lay = NULL;
-    WIKISIM s;
-    int ok;
-    ctx.side = (int)tj_num(tj_get(v, "side"), 0);
-    ctx.iface = (int)tj_num(tj_get(v, "iface"), 1);
-    ctx.cast = casting && !tj_is(casting, TJ_NULL) ? &k : NULL;
-    ctx.cob = NULL;
-    ctx.snd = NULL;
-    if (ctx.cast && !tagpu_wikidata_casting(casting, &k, err, errn)) return 0;
-    if (!tagpu_wikidata_entry(&e, entry, strlen(entry), err, errn)) return 0;
-    ok = !(layout && !tj_is(layout, TJ_NULL) && !(lay = tagpu_wikidata_layout_json(layout, err, errn)))
-      && tagpu_wikisim_init(&s, &e, e.ndemo ? &e.demo[0] : NULL, scripted, lay, &ctx, err, errn);
-    if (ok) tagpu_wikisim_free(&s);
-    tagpu_wikidata_entry_free(&e);
-    free(lay);
-    return ok;
-}
-
-static int refuse(const char* path)
-{
-    char err[256];
-    size_t n;
-    char* text = slurp(path, &n);
-    char *line, *end;
-    int rc = 0;
-    if (!text) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
-    for (line = text; *line; line = end) {
-        TJDOC* doc;
-        const TJV* v;
-        char name[128], *entry;
-        for (end = line; *end && *end != '\n'; end++) {}
-        if (*end) *end++ = 0;
-        if (!*line) continue;
-        for (entry = end; *end && *end != '\n'; end++) {}
-        if (*end) *end++ = 0;
-        if (!(doc = tagpu_json_parse(line, strlen(line), err, sizeof err))) { rc = cannot(err); break; }
-        v = tagpu_json_root(doc);
-        snprintf(name, sizeof name, "%s", tj_str(tj_get(v, "name"), "?"));
-        err[0] = 0;
-        if (refuse_case(v, entry, err, sizeof err)) printf("accepted %s\n", name);
-        else printf("refused %s: %s\n", name, err);
-        tagpu_json_free(doc);
-    }
-    free(text);
-    return rc;
-}
-
-/* ---- castings and layouts, read and written back ---- */
-
-static void casting_out(const WIKICASTING* k)
-{
-    static const char* const FIG[6] = { "buildTime", "workerTime", "buildDistance", "maxVelocity", "extracts", "energyMake" };
-    int c, i;
-    fputs("{\"ok\":true,\"casts\":[", stdout);
-    for (c = 0; c < WIKI_NCAST; c++) {
-        const WIKICASTDEF* d = &k->cast[c];
-        const double fig[6] = { d->build_time, d->worker_time, d->build_distance, d->max_velocity, d->extracts, d->energy_make };
-        if (c) putchar(',');
-        if (!d->bound) { fputs("null", stdout); continue; }
-        putchar('{');
-        key("type", 1); str(d->type);
-        key("title", 0); str(d->title);
-        key("fx", 0); printf("%d", d->fx);
-        key("fz", 0); printf("%d", d->fz);
-        for (i = 0; i < 6; i++) { key(FIG[i], 0); num(fig[i]); }
-        key("canstop", 0); printf("%d", d->canstop);
-        key("activatewhenbuilt", 0); printf("%d", d->activate_when_built);
-        key("canreclamate", 0); printf("%d", d->canreclamate);
-        key("vent", 0); printf("%d", d->vent);
-        key("g", 0);
-        for (i = 0; i < WIKI_FP_MAX; i++) printf("%c%u", i ? ',' : '[', (unsigned)d->g[i]);
-        putchar(']');
-        key("builds", 0); printf("%u", (unsigned)d->builds);
-        putchar('}');
-    }
-    puts("]}");
-}
-
-static void layout_out(const WIKILAYOUT* L)
-{
-    int i, j, k, n;
-    printf("{\"ok\":true,\"height\":%d,\"screens\":[", L->height);
-    for (i = 0; i < L->nscreen; i++) { if (i) putchar(','); str(L->screen[i].name); }
-    fputs("],\"sides\":[", stdout);
-    for (i = 0; i < L->nside; i++) {
-        const WIKISIDEDEF* d = &L->side[i];
-        if (i) putchar(',');
-        putchar('{');
-        key("name", 1); str(d->name);
-        key("prefix", 0); str(d->prefix);
-        key("main2", 0); str(L->screen[d->main2].name);
-        key("gen", 0); str(L->screen[d->gen].name);
-        key("types", 0);
-        putchar('{');
-        for (j = 0, n = 0; j < L->ntype; j++) {
-            const WIKIPAGES* t = &L->type[j];
-            if (t->side != i) continue;
-            key(t->name, n++ == 0);
-            putchar('{');
-            key("pages", 1);
-            putchar('[');
-            for (k = 0; k < t->npage; k++) { if (k) putchar(','); str(L->screen[t->page[k]].name); }
-            putchar(']');
-            key("orders", 0); str(t->orders >= 0 ? L->screen[t->orders].name : NULL);
-            putchar('}');
-        }
-        fputs("}}", stdout);
-    }
-    puts("]}");
-}
-
-static int data(const char* path)
-{
-    char err[256];
-    size_t n;
-    char* text = slurp(path, &n);
-    char *line, *end;
-    int rc = 0;
-    if (!text) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
-    for (line = text; *line && !rc; line = end) {
-        TJDOC *head, *doc;
-        char* item;
-        for (end = line; *end && *end != '\n'; end++) {}
-        if (*end) *end++ = 0;
-        if (!*line) continue;
-        for (item = end; *end && *end != '\n'; end++) {}
-        if (*end) *end++ = 0;
-        if (!(head = tagpu_json_parse(line, strlen(line), err, sizeof err))) { rc = cannot(err); break; }
-        if (!(doc = tagpu_json_parse(item, strlen(item), err, sizeof err))) {
-            tagpu_json_free(head);
-            rc = cannot(err);
-            break;
-        }
-        err[0] = 0;
-        if (!strcmp(tj_str(tj_get(tagpu_json_root(head), "kind"), ""), "casting")) {
-            WIKICASTING k;
-            if (tagpu_wikidata_casting(tagpu_json_root(doc), &k, err, sizeof err)) casting_out(&k);
-            else { fputs("{\"ok\":false,\"why\":", stdout); str(err); puts("}"); }
-        } else {
-            WIKILAYOUT* L = tagpu_wikidata_layout_json(tagpu_json_root(doc), err, sizeof err);
-            if (L) layout_out(L);
-            else { fputs("{\"ok\":false,\"why\":", stdout); str(err); puts("}"); }
-            free(L);
-        }
-        tagpu_json_free(doc);
-        tagpu_json_free(head);
-    }
-    free(text);
-    return rc;
-}
-
 static int constants(void)
 {
     static const WIKITRIPROW rows[WIKI_TRIP_NROWS] = WIKI_TRIP_ROWS;
-    int k;
+    static const int speeds[WIKI_REPLAY_NSPEED] = WIKI_REPLAY_SPEEDS;
+    int k, n;
     printf("{\"TRIP\":%d,\"TRIP_DOWN\":%d,\"TRIP_UP\":%d,\"PICK\":%d,\"PICK_DOWN\":%d,\"PICK_UP\":%d,\"TRIP_ROWS\":[",
            WIKI_TRIP, WIKI_TRIP_DOWN, WIKI_TRIP_UP, WIKI_PICK, WIKI_PICK_DOWN, WIKI_PICK_UP);
     for (k = 0; k < WIKI_TRIP_NROWS; k++)
         printf("%s{\"glide\":%d,\"hold\":%d,\"gap\":%d,\"back\":%d,\"hover\":%d}", k ? "," : "", rows[k].glide,
                rows[k].hold, rows[k].gap, rows[k].back, rows[k].hover);
-    puts("]}");
+    fputs("],\"REPLAY\":{\"CONTROLS\":[", stdout);
+    for (k = 0; k < WIKI_NHUD; k++) { if (k) putchar(','); wh_str(tagpu_wikidata_hud_name(k)); }
+    fputs("],\"SPEEDS\":[", stdout);
+    for (k = 0; k < WIKI_REPLAY_NSPEED; k++) printf("%s%d", k ? "," : "", speeds[k]);
+    printf("],\"SPEED0\":%d,\"SEEK\":%d,\"WALK\":%d,\"STEP\":%d,\"NEAR\":%d,\"BOOKS\":%d,\"MARKS\":%d,\"FILL\":%d,"
+           "\"HUD_DOWN\":%d,\"HUD_UP\":%d,\"DEATH\":%d,\"DEFEAT\":%d,\"GAME_END_MAX\":%d}}\n",
+           WIKI_REPLAY_SPEED0, WIKI_REPLAY_SEEK, WIKI_REPLAY_WALK, WIKI_REPLAY_STEP, WIKI_REPLAY_NEAR, WIKI_REPLAY_BOOKS,
+           WIKI_REPLAY_MARKS, WIKI_REPLAY_FILL, WIKI_REPLAY_HUD_DOWN, WIKI_REPLAY_HUD_UP, HUD_MK_DEATH, HUD_MK_DEFEAT,
+           WIKI_GAME_END_MAX);
+    fputs("{\"CHIPS\":[", stdout);
+    for (k = 0; k < WIKI_NCHIP; k++) { if (k) putchar(','); wh_str(tagpu_wikidata_chip_name(k)); }
+    printf("],\"PLAYERS_CONTROLS\":[");
+    for (k = 0, n = 0; k < WIKI_NHUD; k++)
+        if (tagpu_wikidata_hud_players(k)) { if (n++) putchar(','); wh_str(tagpu_wikidata_hud_name(k)); }
+    printf("],\"PLAYERS_DEATHS\":%d,\"PLAYERS_DEATH_SPAN\":%d,\"SIGHT_MIN\":%d,\"SIGHT_NUMTABLES\":%d,\"SIGHT_IDX\":%d,"
+           "\"SIGHT_REACH\":%d,\"SIGHT_CELLS\":%d,\"STAT_MEASURES\":%d,\"STAT_MEASURE0\":%d,\"STAT_PTS\":%d,\"TOG_ALL\":%d,"
+           "\"NOT_ASKED\":%d,\"PASS\":%d}\n", WIKI_PLAYERS_DEATHS, WIKI_PLAYERS_DEATH_SPAN, WIKI_SIGHT_MIN,
+           WIKI_SIGHT_NUMTABLES, WIKI_SIGHT_IDX, WIKI_SIGHT_REACH, WIKI_SIGHT_CELLS, WIKI_STAT_MEASURES, WIKI_STAT_MEASURE0,
+           WIKI_STAT_PTS, (int)WIKI_REPLAY_TOG_ALL, WIKI_REPLAY_NOT_ASKED, WIKI_REPLAY_PASS);
     return 0;
+}
+
+/* ---- the recorder's rules ---- */
+
+static int rules(const char* path)
+{
+    size_t n;
+    char* text = slurp(path, &n);
+    char *line, *end;
+    int rc = 0;
+    if (!text) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
+    printf("{\"REFRESH_TICKS\":%d,\"FORK_LIMIT\":%d,\"TIMELINES\":%d}\n", REC_REFRESH_TICKS, REC_FORK_LIMIT,
+           RECR_TIMELINES);
+    for (line = text; *line && !rc; line = end) {
+        unsigned a, b, c, d;
+        int len;
+        for (end = line; *end && *end != '\n'; end++) {}
+        if (*end) *end++ = 0;
+        if (!*line) continue;
+        if (sscanf(line, "refresh %u %u %u %u", &a, &b, &c, &d) == 4)
+            printf("%d\n", reclossy_is_refresh(a, b, c, d));
+        else if (sscanf(line, "walk %u%n", &a, &len) == 1) {
+            unsigned t, prev = 0, k = 0;
+            const char* p = line + len;
+            const char* sep = "";
+            putchar('[');
+            while (sscanf(p, " %u%n", &t, &len) == 1) {
+                p += len;
+                if (reclossy_is_refresh(++k, t, prev, a)) {
+                    printf("%s%u", sep, t);
+                    sep = ",";
+                    prev = t;
+                }
+            }
+            puts("]");
+            p += strspn(p, " ");
+            if (*p) { rc = cannot("a walk case's iterations are GameTimes"); break; }
+        } else if (sscanf(line, "evict %u %u%n", &a, &b, &len) == 2) {
+            RecForkRow rows[RECR_TIMELINES];
+            unsigned k = 0, id, live;
+            unsigned long long stamp;
+            uint32_t evict;
+            const char* p = line + len;
+            int ok;
+            while (k < RECR_TIMELINES && sscanf(p, " %u:%u:%llu%n", &id, &live, &stamp, &len) == 3) {
+                rows[k++] = (RecForkRow){id, (uint8_t)live, stamp};
+                p += len;
+            }
+            p += strspn(p, " ");
+            if (*p) { rc = cannot("an evict case's rows are at most RECR_TIMELINES of ID:LIVE:USED"); break; }
+            ok = rec_fork_evict(rows, k, a, b, &evict);
+            if (evict == UINT32_MAX) printf("{\"ok\":%d,\"evict\":null}\n", ok);
+            else printf("{\"ok\":%d,\"evict\":%u}\n", ok, (unsigned)evict);
+        } else rc = cannot("a rules case is not refresh, walk or evict");
+    }
+    free(text);
+    return rc;
 }
 
 /* ---- malformed data ---- */
@@ -866,7 +622,9 @@ static int tree_case(const char* name, const char* tree, int nodes)
 }
 
 /* every case, its verdict in its line: the count is simparity.mjs's, as the comparison is */
-/* lists given as objects: each reads as empty, never as as many unread elements as members */
+/* lists given as objects: each reads as empty, never as as many unread elements as members. The
+   one list given as a list is `demos`: given as an object it refuses the entry (a text entry's
+   rule, tagpu_wikidata_entry), and with none the entry is a text entry, which carries no scenes */
 static int entry_case(void)
 {
     static const char TEXT[] =
@@ -874,7 +632,7 @@ static int entry_case(void)
         "\"units\":{\"ARMMEX\":{\"footprint\":[2,2],\"buildTime\":10}},"
         "\"scenes\":{\"g\":{\"map\":{\"w\":8,\"h\":8},\"metal\":{\"r\":1},\"vents\":{\"v\":[1,1]},"
         "\"units\":{\"u\":{\"type\":\"ARMMEX\",\"at\":[1,1]}},\"selected\":{\"s\":\"u\"}}},"
-        "\"demos\":{\"d\":{}}}";
+        "\"demos\":[{}]}";
     WIKIENTRY e;
     char err[256], why[320];
     int ok;
@@ -884,13 +642,13 @@ static int entry_case(void)
              ok ? "loaded" : err, ok ? e.ntext : -1, ok ? e.scenes[0].nmetal : -1, ok ? e.scenes[0].nvent : -1,
              ok ? e.scenes[0].nunit : -1, ok ? e.scenes[0].nselected : -1, ok ? e.ndemo : -1);
     ok = ok && !e.ntext && !e.scenes[0].nmetal && !e.scenes[0].nvent && !e.scenes[0].nunit && !e.scenes[0].nselected
-         && !e.ndemo;
+         && e.ndemo == 1;
     tagpu_wikidata_entry_free(&e);
     return said(ok, "entry-lists-as-objects", why);
 }
 
 /* a unit whose "facing" is the JSON `facing` (NULL: none): refused when `refused`, else loaded
-   as the unit vector (hx, hz), compared exactly */
+   as the unit vector (hx, hz), compared exactly. The entry has one demo, so it is no text entry */
 static int facing_case(const char* name, const char* facing, int refused, double hx, double hz)
 {
     char text[512], err[256], why[512];
@@ -899,7 +657,7 @@ static int facing_case(const char* name, const char* facing, int refused, double
     snprintf(text, sizeof text,
              "{\"format\":2,\"id\":\"f\",\"units\":{\"ARMCK\":{\"footprint\":[2,2],\"buildTime\":10,"
              "\"maxVelocity\":1}},\"scenes\":{\"g\":{\"map\":{\"w\":8,\"h\":8},\"units\":[{\"type\":\"ARMCK\","
-             "\"at\":[40,40]%s%s}]}}}", facing ? ",\"facing\":" : "", facing ? facing : "");
+             "\"at\":[40,40]%s%s}]}},\"demos\":[{}]}", facing ? ",\"facing\":" : "", facing ? facing : "");
     err[0] = 0;
     loaded = tagpu_wikidata_entry(&e, text, strlen(text), err, sizeof err);
     if (loaded && e.scenes[0].nunit != 1) snprintf(err, sizeof err, "loaded %d units", e.scenes[0].nunit);
@@ -911,14 +669,14 @@ static int facing_case(const char* name, const char* facing, int refused, double
     return said(ok, name, why);
 }
 
-/* an entry of one type, ARMX, whose record is `unit`: refused when `refused`, else loaded with
-   cast `cast` and G rows `g` (its first four), compared exactly */
+/* an entry of one type, ARMX, whose record is `unit`, and one demo: refused when `refused`, else
+   loaded with cast `cast` and G rows `g` (its first four), compared exactly */
 static int unit_case(const char* name, const char* unit, int refused, int cast, const unsigned* g)
 {
     char text[512], err[256], why[512];
     WIKIENTRY e;
     int loaded, ok, i;
-    snprintf(text, sizeof text, "{\"format\":2,\"id\":\"u\",\"units\":{\"ARMX\":%s},\"scenes\":{\"g\":{\"map\":{\"w\":8,\"h\":8}}}}", unit);
+    snprintf(text, sizeof text, "{\"format\":2,\"id\":\"u\",\"units\":{\"ARMX\":%s},\"scenes\":{\"g\":{\"map\":{\"w\":8,\"h\":8}}},\"demos\":[{}]}", unit);
     err[0] = 0;
     loaded = tagpu_wikidata_entry(&e, text, strlen(text), err, sizeof err);
     snprintf(why, sizeof why, "%s: cast %d, g %u %u %u %u; expected %scast %d, g %u %u %u %u", loaded ? "loaded" : err,
@@ -960,7 +718,7 @@ static int malformed(void)
         ok &= unit_case("g-listed", "{\"footprint\":[4,4],\"buildTime\":1,\"vent\":true,\"g\":[[1,0],[3,2]]}", 0, -1, listed);
         ok &= unit_case("g-vent-all", "{\"footprint\":[3,2],\"buildTime\":1,\"vent\":true}", 0, -1, all);
         ok &= unit_case("g-vent-all-16", "{\"footprint\":[16,1],\"buildTime\":1,\"vent\":true}", 0, -1, row16);
-        /* the G rows hold 16 cells a side: sim.js would play it, the C refuses it (tagpu_wikidata.h) */
+        /* the G rows hold 16 cells a side: a vent type wider than 16 with no G list is refused (tagpu_wikidata.h) */
         ok &= unit_case("g-footprint-past-16", "{\"footprint\":[17,2],\"buildTime\":1,\"vent\":true}", 1, -1, none);
         ok &= unit_case("no-g-footprint-past-16", "{\"footprint\":[17,2],\"buildTime\":1,\"g\":[]}", 0, -1, none);
     }
@@ -968,28 +726,415 @@ static int malformed(void)
     return 0;
 }
 
+/* THE SIGHT'S COST (the usage above): the worst scene of the costs spec, fills timed with clock() */
+static int sightcost(const char* path, int n)
+{
+    static WIKIVUNIT unit[256];
+    static WIKIDEATH death[20];
+    static uint8_t lit[WIKI_SIGHT_GRID], dark[WIKI_SIGHT_GRID], con[256];
+    static char ids[256][16];   /* "u" and any int, which -Wformat-truncation asks room for */
+    WIKIVTYPE type[1];
+    WIKIVIEW v;
+    WIKILAYOUT* L;
+    size_t npak;
+    char err[256], *pak = slurp(path, &npak);
+    clock_t t0;
+    double fill, cont;
+    int i, on = 0;
+    if (!pak) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
+    if (!(L = tagpu_wikidata_layout_pak((const unsigned char*)pak, npak, "side/fixture.json", err, sizeof err))) {
+        fprintf(stderr, "wikitest: %s\n", err);
+        free(pak);
+        return 2;
+    }
+    memset(&v, 0, sizeof v);
+    memset(type, 0, sizeof type);
+    type[0].sight_distance = 290;
+    type[0].radar_distance = 400;
+    type[0].activates = 1;
+    type[0].model_height = 39;
+    for (i = 0; i < 256; i++) {
+        snprintf(ids[i], sizeof ids[i], "u%d", i);
+        unit[i].id = ids[i];
+        unit[i].owner = i < 128 ? 0 : 1;
+        unit[i].x = 16 + (i % 16) * 96 + (i / 128) * 40;
+        unit[i].z = 64 + ((i / 16) % 8) * 80;
+        unit[i].built = 1;
+    }
+    for (i = 0; i < 20; i++) {
+        death[i].tick = 0;
+        death[i].x = 100 + i * 70;
+        death[i].z = 400;
+    }
+    v.w = 96;
+    v.h = 48;
+    v.game = 1;
+    v.nunit = 256;
+    v.unit = unit;
+    v.ndeath = 20;
+    v.death = death;
+    v.ntype = 1;
+    v.type = type;
+    if (n < 1) n = 1;
+    t0 = clock();
+    for (i = 0; i < n; i++) tagpu_wikisim_sight_lit(&v, &L->sight, 0, 30, lit);
+    fill = (double)(clock() - t0) * 1e6 / CLOCKS_PER_SEC / n;
+    t0 = clock();
+    for (i = 0; i < n; i++) tagpu_wikisim_contacts(&v, dark, 0, con);
+    cont = (double)(clock() - t0) * 1e6 / CLOCKS_PER_SEC / n;
+    for (i = 0; i < 48 * 24; i++) on += lit[i] != 0;
+    printf("{\"fill_us\":%.2f,\"contacts_us\":%.2f,\"lit\":%d}\n", fill, cont, on);
+    free(L);
+    free(pak);
+    return 0;
+}
+
+/* ---- worldq: the core's WORLDQ answers over one entry's first scene ---- */
+
+static void wq_grid(const WORLDQ* q, const WQ_MAP* m, const char* what, int (*cell)(const WORLDQ*, int, int, int), int arg)
+{
+    int x, z;
+    for (z = 0; z < m->h; z++) {
+        printf("%s %2d ", what, z);
+        for (x = 0; x < m->w; x++) putchar(cell(q, x, z, arg) ? '1' : '0');
+        putchar('\n');
+    }
+}
+
+static int wq_explored_at(const WORLDQ* q, int x, int z, int arg) { (void)arg; return q->ops->explored(q, x, z); }
+static int wq_site_at(const WORLDQ* q, int x, int z, int type) { return q->ops->site_ok(q, type, x, z, 0, NULL); }
+
+static void wq_order_out(const WQ_ORDER* o)
+{
+    printf("  order %u action=%u build=%u started=%u owned=%u type=%u target=%d pos=%d,%d,%d flags=0x%x\n", o->place,
+           o->action, o->build, o->started, o->owned, o->type, o->target == WQ_NONE ? -1 : (int)o->target, o->pos[0], o->pos[1],
+           o->pos[2], o->flags);
+}
+
+static int worldq(const char* path, const char* entry)
+{
+    static WQ_ORDER list[PLACE_LIST_CAP];
+    char err[256];
+    size_t n;
+    char* pak;
+    WIKIDATA* d;
+    WIKISIM s;
+    WIKISIMCTX ctx;
+    WQ_CORE core;
+    WORLDQ q;
+    WQ_MAP m;
+    WQ_DEF def;
+    WQ_FEAT f;
+    WQ_UNIT u, v;
+    WQ_ECON econ;
+    uint16_t opts[WIKI_MAX_DEFS];
+    uint8_t yard[WIKI_FP_MAX * WIKI_FP_MAX];
+    const WIKIENTRY* e = NULL;
+    int i, k, x, z, t, first, last, rc = 0;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.iface = 1;
+    if (!(pak = slurp(path, &n))) { fprintf(stderr, "wikitest: cannot read %s\n", path); return 2; }
+    if (!(d = tagpu_wikidata_load((const unsigned char*)pak, n, err, sizeof err))) {
+        fprintf(stderr, "wikitest: %s\n", err);
+        free(pak);
+        return 2;
+    }
+    for (i = 0; i < d->nentry && !e; i++)
+        if (!strcmp(d->entry[i].id, entry)) e = &d->entry[i];
+    if (!e || !e->ndemo || !tagpu_wikisim_init(&s, e, &e->demo[0], 1, NULL, &ctx, err, sizeof err)) {
+        fprintf(stderr, "wikitest: worldq %s: %s\n", entry, !e ? "no such entry" : !e->ndemo ? "no demo" : err);
+        rc = 2;
+        goto done;
+    }
+    tasim_worldq_open(&core, &q, &s.sim, &s.defs, 0);
+    q.ops->map(&q, &m);
+    printf("map w=%d h=%d threshold=%d sea=%u lostype=%u ndefs=%d nslots=%d gametime=%d\n", m.w, m.h, m.threshold, m.sea,
+           m.lostype, q.ops->ndefs(&q), q.ops->nslots(&q), q.ops->gametime(&q));
+    wq_grid(&q, &m, "explored", wq_explored_at, 0);
+    for (z = 0; z < m.h; z++)
+        for (x = 0; x < m.w; x++)
+            if (q.ops->metal(&q, x, z) > 0) printf("metal %d,%d %d\n", x, z, q.ops->metal(&q, x, z));
+    for (t = 1; t < q.ops->ndefs(&q); t++) {
+        if (!q.ops->def(&q, t, &def)) { printf("def %d refused\n", t); continue; }
+        printf("def %d %s fx=%d fz=%d kind=%u flags=0x%x strength=%g workertime=%u reach=%u speed=%d", t, def.name, def.fx,
+               def.fz, def.kind, def.flags, def.strength, def.workertime, def.reach, def.speed);
+        k = q.ops->yard(&q, t, yard, (int)sizeof yard);
+        printf(" yard=");
+        for (i = 0; i < k; i++) printf("%02X", yard[i]);
+        k = q.ops->build_options(&q, t, opts, WIKI_MAX_DEFS);
+        printf(" options=");
+        for (i = 0; i < k; i++) printf("%s%u", i ? "," : "", opts[i]);
+        putchar('\n');
+        if (!def.kind) continue;
+        for (z = 0; z < m.h; z++)
+            for (x = 0; x < m.w; x++)
+                if (q.ops->coverage(&q, x, z, def.fx, def.fz)) printf("coverage %d %d,%d %d\n", t, x, z, q.ops->coverage(&q, x, z, def.fx, def.fz));
+        wq_grid(&q, &m, def.name, wq_site_at, t);
+    }
+    for (z = 0; z < m.h; z++)
+        for (x = 0; x < m.w; x++)
+            if (q.ops->feature(&q, x, z, &f))
+                printf("feature %d,%d anchor=%d,%d def=%d fx=%d fz=%d flags=0x%02x metal=%g energy=%g\n", x, z, f.ax, f.az,
+                       f.def == WQ_NONE ? -1 : (int)f.def, f.fx, f.fz, f.flags, f.metal, f.energy);
+    q.ops->seat_units(&q, &first, &last);
+    printf("seat units %d..%d\n", first, last);
+    for (i = 1; i < q.ops->nslots(&q); i++) {
+        if (!q.ops->unit(&q, i, &u)) { printf("unit %d -\n", i); continue; }
+        printf("unit %d type=%u index=%u owner=%u finished=%u pos=%d,%d,%d state=0x%x\n", i, u.type, u.index, u.owner,
+               u.finished, u.pos[0], u.pos[1], u.pos[2], u.state);
+        k = q.ops->orders(&q, i, list, PLACE_LIST_CAP);
+        for (x = 0; x < k; x++) wq_order_out(&list[x]);
+        for (k = 1; k < q.ops->nslots(&q); k++)
+            if (q.ops->unit(&q, k, &v))
+                printf("  can %d: reclaim=%d guard=%d\n", k, q.ops->can(&q, i, WQ_CAN_RECLAIM, k, u.pos),
+                       q.ops->can(&q, i, WQ_CAN_GUARD, k, u.pos));
+    }
+    printf("actions");
+    for (i = 0; i < WQ_ACTS; i++) printf(" %d", q.ops->action(&q, i));
+    printf("\neconomy %d\n", q.ops->economy(&q, &econ));
+    tagpu_wikisim_free(&s);
+done:
+    tagpu_wikidata_free(d);
+    free(pak);
+    return rc;
+}
+
+/* `serve [--instance ID] [--packs-root DIR]`: an instance of 1..WH_INSTANCE_MAX letters, digits,
+   '-' or '_' (it is printed into JSON as it is); the root needs realpath, which the Windows build
+   has not, so that build refuses one rather than check nothing */
+static int serve(int argc, char** argv)
+{
+    const char *instance = NULL, *root = NULL;
+    int i;
+    for (i = 2; i + 1 < argc; i += 2)
+        if (!strcmp(argv[i], "--instance") && !instance) instance = argv[i + 1];
+        else if (!strcmp(argv[i], "--packs-root") && !root) root = argv[i + 1];
+        else break;
+    if (i != argc || (instance && (!instance[0] || strlen(instance) > WH_INSTANCE_MAX
+                                   || strspn(instance, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") != strlen(instance)))) {
+        fprintf(stderr, "usage: wikitest serve [--instance ID] [--packs-root DIR], ID 1..%d of [0-9A-Za-z_-]\n", WH_INSTANCE_MAX);
+        return 2;
+    }
+#ifdef _WIN32
+    if (root) { fputs("wikitest: --packs-root needs realpath, which the Windows build has not\n", stderr); return 2; }
+#endif
+    return wikihost_serve(stdin, instance, root);
+}
+
+/* ---- impai: ImpAI's knowledge and maps on the core's WORLDQ, over a game entry's demos ---- */
+
+#define IMPAI_TEST_SLOTS 1024
+
+static int impai_test_pass(const void* ctx, int mclass, int cx, int cz)
+{
+    static uint8_t one[WQ_PASS_CAP(1, 1)];
+    const WORLDQ* q = (const WORLDQ*)ctx;
+    return q->ops->passable(q, mclass, cx, cz, 1, 1, one, sizeof one) ? one[0] : 0;
+}
+
+/* The stage's casts carry no weapons, so the test's threat table is fixed by type: dps 16 (t + 1) on the
+   ground, 8 (t + 1) in the air and 4 (t + 1) on water, range 96 + 32 t px, the ground reach (impai_maps.c, THE
+   GROUND REACH) the same dps over the same range, and the value metal + energy / R of the cast's costs. */
+static void impai_test_threat(const WIKIENTRY* e, IMPAI_THREAT* t, int n)
+{
+    int i;
+    memset(t, 0, (size_t)n * sizeof *t);
+    for (i = 1; i < n && i - 1 < e->ndef; i++) {
+        const WIKIDEF* d = &e->def[i - 1];
+        const double v = d->build_cost_metal + d->build_cost_energy / TASIM_ROLES_R;
+        t[i].dps_ground = (uint16_t)(16 * i);
+        t[i].dps_air = (uint16_t)(8 * i);
+        t[i].dps_water = (uint16_t)(4 * i);
+        t[i].range = (uint16_t)(96 + 32 * (i - 1));
+        t[i].hit_ground = t[i].dps_ground;
+        t[i].hit_range = t[i].range;
+        t[i].value = v > 0 ? (uint32_t)(v + 0.5) : 0;
+    }
+}
+
+/* the threat map recomputed cell by cell from its definition; the count of cells that differ */
+static int impai_test_brute(const IMPAI_VIEW* v, const IMPAI_MAPS* m)
+{
+    int bad = 0, layer, gx, gz, i;
+    for (layer = 0; layer < IMPAI_THREATS; layer++)
+        for (gz = 0; gz < m->gh; gz++)
+            for (gx = 0; gx < m->gw; gx++) {
+                uint64_t sum = 0;
+                for (i = 1; i < v->nrows; i++) {
+                    const IMPAI_SEEN* r = &v->rows[i].seat[v->seat];
+                    const IMPAI_THREAT* t;
+                    long long dx, dz;
+                    if (!r->how || r->owner == 0xFF || r->owner == v->seat || (v->allies >> r->owner & 1u) ||
+                        r->type == WQ_NONE || r->type >= v->ntypes)
+                        continue;
+                    t = &v->threat[r->type];
+                    dx = (long long)gx * IMPAI_CELL_PX + IMPAI_CELL_PX / 2 - (r->bx * 32 + 16);
+                    dz = (long long)gz * IMPAI_CELL_PX + IMPAI_CELL_PX / 2 - (r->bz * 32 + 16);
+                    if (layer == IMPAI_THREAT_GROUND) {
+                        if (dx * dx + dz * dz <= (long long)t->hit_range * t->hit_range) sum += t->hit_ground;
+                    } else if (dx * dx + dz * dz <= (long long)t->range * t->range)
+                        sum += layer == IMPAI_THREAT_AIR ? t->dps_air : t->dps_water;
+                }
+                bad += (sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sum) != m->threat[layer][gz * m->gw + gx];
+            }
+    return bad;
+}
+
+/* `wikitest impai PAK ENTRY LAYOUT`: every demo of the game entry the file ENTRY holds played through the
+   replay layer, and on each game tick every seat's impai_know_tick over the core's WORLDQ with the seat's lit
+   grid and contacts (the layout's sight table); every 30 ticks one line a seat, {"demo", "t", "seat", "known":
+   impai_known_digest, "maps": impai_maps_digest, "rows": its non-empty rows, "clusters", "work": the period's
+   largest slots, visits, cells and flood, "brute": threat cells that differ from impai_test_brute}, then
+   the class-0 reach labels' digest of the stage. Exit 1 when any line's brute is not 0. */
+static int impai_test(const char* path, const char* entry, const char* layout)
+{
+    static IMPAI_ROW rows[IMPAI_TEST_SLOTS];
+    static uint8_t bits[WIKI_SEATS][WQ_RADAR_BYTES(IMPAI_TEST_SLOTS)];
+    static WQ_RADAR_HIT hits[WIKI_SEATS][IMPAI_TEST_SLOTS];
+    static SNAP_PATCH clusters[WIKI_SEATS][IMPAI_CLUSTERS];
+    static uint8_t lit[WIKI_SIGHT_GRID];
+    static uint32_t threat[IMPAI_THREATS][IMPAI_GRID_MAX * IMPAI_GRID_MAX];
+    static int32_t influence[IMPAI_GRID_MAX * IMPAI_GRID_MAX], diff[(IMPAI_GRID_MAX + 1) * IMPAI_GRID_MAX];
+    static uint16_t presence[IMPAI_GRID_MAX * IMPAI_GRID_MAX];
+    static const IMPAI_BUDGET budget = { 64, 256, 4, 2 * SNAP_PATCH_CAP };
+    char err[256];
+    GAMERUN g;
+    SNAP_SCRATCH* scr = (SNAP_SCRATCH*)calloc(1, sizeof *scr);
+    IMPAI_THREAT* tt = NULL;
+    int j, k, rc = 0;
+    if (!scr) return 2;
+    if (!run_open(&g, path, entry, layout, "-", "-", 1, 0)) { free(scr); return 2; }
+    tt = (IMPAI_THREAT*)calloc((size_t)g.e.ndef + 1, sizeof *tt);
+    if (!tt) { run_close(&g); free(scr); return 2; }
+    impai_test_threat(&g.e, tt, g.e.ndef + 1);
+    for (j = 0; j < g.e.ndemo; j++) {
+        WIKIREPLAY r;
+        IMPAI_SEAT st[WIKI_SEATS];
+        IMPAI_WORK most[WIKI_SEATS];
+        int last = -1;
+        if (!tagpu_wikireplay_init(&r, &g.e, &g.e.demo[j], WIKI_PLAY_DEMO, g.lay, &g.ctx, err, sizeof err)) {
+            refused_line(g.e.id, g.e.demo[j].id, err);
+            continue;
+        }
+        memset(rows, 0, sizeof rows);
+        memset(bits, 0, sizeof bits);
+        memset(clusters, 0, sizeof clusters);
+        memset(st, 0, sizeof st);
+        memset(most, 0, sizeof most);
+        while (!r.done) {
+            WIKISIM* s = tagpu_wikireplay_game(&r);
+            const WIKIVIEW* v;
+            uint8_t* con;
+            if (!s || s->sim.tick == last) { tagpu_wikireplay_step(&r); continue; }
+            last = s->sim.tick;
+            v = tagpu_wikisim_view(s);
+            if (v->nunit != s->sim.nunit || s->sim.nunit + 1 > IMPAI_TEST_SLOTS || !(con = (uint8_t*)malloc((size_t)v->nunit + 1))) {
+                fprintf(stderr, "wikitest: impai %s: %d units past the test's slots or its view's\n", g.e.demo[j].id, s->sim.nunit);
+                rc = 2;
+                break;
+            }
+            for (k = 0; k < v->nseat && k < WIKI_SEATS; k++) {
+                const IMPAI_ARRAYS a = { rows, IMPAI_TEST_SLOTS, bits[k], (int)sizeof bits[k],
+                                         { hits[k], IMPAI_TEST_SLOTS, (unsigned)sizeof hits[k][0], 0 }, clusters[k] };
+                WQ_CORE core;
+                WORLDQ q;
+                IMPAI_WORK w;
+                tagpu_wikisim_sight_lit(v, g.lay ? &g.lay->sight : NULL, k, s->sim.tick, lit);
+                tagpu_wikisim_contacts(v, lit, k, con);
+                if (!tasim_worldq_open(&core, &q, &s->sim, &s->defs, k)) continue;
+                core.lit = lit;
+                core.con = con;
+                if (impai_know_tick(&q, &st[k], &a, &budget, scr, &w) < 0) {
+                    printf("{\"demo\":\"%s\",\"t\":%d,\"seat\":%d,\"refused\":true}\n", g.e.demo[j].id, s->sim.tick, k);
+                    continue;
+                }
+                if (w.slots > most[k].slots) most[k].slots = w.slots;
+                if (w.visits > most[k].visits) most[k].visits = w.visits;
+                if (w.cells > most[k].cells) most[k].cells = w.cells;
+                if (w.flood > most[k].flood) most[k].flood = w.flood;
+                if (s->sim.tick % 30 == 0) {
+                    IMPAI_MAPS m = { 0, 0, 0, { threat[0], threat[1], threat[2] }, influence, presence, diff };
+                    IMPAI_VIEW iv = { k, rows, s->sim.nunit + 1, clusters[k], st[k].nclusters, 0, tt, g.e.ndef + 1, s->sim.W, s->sim.H,
+                                      a.hits };
+                    int i, used = 0, bad;
+                    impai_maps_build(&iv, &m, WQ_NONE);
+                    bad = impai_test_brute(&iv, &m);
+                    for (i = 1; i < s->sim.nunit + 1; i++) used += rows[i].seat[k].how != 0;
+                    printf("{\"demo\":\"%s\",\"t\":%d,\"seat\":%d,\"known\":\"%016llx\",\"maps\":\"%016llx\",\"rows\":%d,"
+                           "\"clusters\":%u,\"work\":[%u,%u,%u,%u],\"brute\":%d}\n",
+                           g.e.demo[j].id, s->sim.tick, k, (unsigned long long)impai_known_digest(&iv),
+                           (unsigned long long)impai_maps_digest(&m), used, st[k].nclusters, most[k].slots,
+                           most[k].visits, most[k].cells, most[k].flood, bad);
+                    if (bad) rc = 1;
+                    memset(&most[k], 0, sizeof most[k]);
+                }
+            }
+            free(con);
+            if (rc == 2) break;
+            tagpu_wikireplay_step(&r);
+        }
+        if (rc != 2) {
+            WIKISIM* s = tagpu_wikireplay_game(&r);
+            WQ_CORE core;
+            WORLDQ q;
+            if (s && tasim_worldq_open(&core, &q, &s->sim, &s->defs, 0)) {
+                static uint16_t labels[(WIKI_MAP_MAX / 2) * (WIKI_MAP_MAX / 2)];
+                const size_t nl = (size_t)(s->sim.W / 2) * (size_t)(s->sim.H / 2);
+                void* work = malloc(impai_reach_work(s->sim.W, s->sim.H));
+                uint64_t h = 0xCBF29CE484222325ull;
+                size_t i;
+                int comps = work ? impai_reach_label(impai_test_pass, &q, 0, s->sim.W, s->sim.H, labels, work) : -1;
+                for (i = 0; i < nl; i++) h = (h ^ (labels[i] & 0xFF)) * 0x100000001B3ull, h = (h ^ (labels[i] >> 8)) * 0x100000001B3ull;
+                printf("{\"demo\":\"%s\",\"reach\":\"%016llx\",\"components\":%d}\n", g.e.demo[j].id, (unsigned long long)h, comps);
+                free(work);
+            }
+        }
+        tagpu_wikireplay_free(&r);
+        if (rc == 2) break;
+    }
+    free(tt);
+    free(scr);
+    run_close(&g);
+    return rc;
+}
+
 int main(int argc, char** argv)
 {
     int rc;
-    if ((argc == 3 || argc == 4 || argc == 6 || argc == 7) && !strcmp(argv[1], "demos")) {
-        const int cob = argc == 7 && strcmp(argv[6], "-");
-        if (cob && !cob_load(argv[6])) return 2;
-        rc = demos(argv[2], argc >= 4 ? argv[3] : NULL, argc >= 6 ? argv[4] : NULL, argc >= 6 ? atoi(argv[5]) : 1, cob);
-        cob_free();
+    cob_init(&g_cob);
+    if ((argc == 9 && !strcmp(argv[1], "replay")) || (argc == 10 && !strcmp(argv[1], "replaytrace"))) {
+        const int cob = strcmp(argv[8], "-") != 0;
+        if (cob && !cob_load(&g_cob, argv[8])) return 2;
+        rc = argc == 9 ? replay(argv[2], argv[3], argv[4], argv[5], argv[6], atoi(argv[7]), cob)
+                       : replaytrace(argv[2], argv[3], argv[4], argv[5], argv[6], atoi(argv[7]), cob, argv[9]);
+        cob_free(&g_cob);
         return rc;
     }
-    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "trace")) {
-        if (argc == 4 && strcmp(argv[3], "-") && !cob_load(argv[3])) return 2;
-        rc = trace(argv[2]);
-        cob_free();
+#ifdef _WIN32
+    /* the host's bytes as written, in and out: msvcrt's text mode would add a CR to each answer */
+    if (argc >= 2 && (!strcmp(argv[1], "serve") || !strcmp(argv[1], "trace"))) {
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
+#endif
+    if (argc >= 2 && !strcmp(argv[1], "serve")) return serve(argc, argv);
+    if (argc == 3 && !strcmp(argv[1], "trace")) {
+        FILE* f = fopen(argv[2], "rb");
+        if (!f) { fprintf(stderr, "wikitest: cannot read %s\n", argv[2]); return 2; }
+        rc = wikihost_serve(f, NULL, NULL);
+        fclose(f);
         return rc;
     }
-    if (argc == 3 && !strcmp(argv[1], "refuse")) return refuse(argv[2]);
-    if (argc == 3 && !strcmp(argv[1], "data")) return data(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "constants")) return constants();
+    if (argc == 3 && !strcmp(argv[1], "rules")) return rules(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "malformed")) return malformed();
-    fprintf(stderr, "usage: wikitest demos PAK [LAYOUT [CASTING IFACE [COB]]] | wikitest trace FILE [COB] | wikitest refuse FILE | wikitest data FILE"
-            " | wikitest constants"
-            " | wikitest malformed\n");
+    if (argc == 4 && !strcmp(argv[1], "sightcost")) return sightcost(argv[2], atoi(argv[3]));
+    if (argc == 4 && !strcmp(argv[1], "worldq")) return worldq(argv[2], argv[3]);
+    if (argc == 5 && !strcmp(argv[1], "impai")) return impai_test(argv[2], argv[3], argv[4]);
+    fprintf(stderr, "usage: wikitest replay PAK ENTRY LAYOUT CASTING RIVAL IFACE COB"
+            " | wikitest replaytrace PAK ENTRY LAYOUT CASTING RIVAL IFACE COB TRACE"
+            " | wikitest serve [--instance ID] [--packs-root DIR] | wikitest trace FILE"
+            " | wikitest constants | wikitest rules FILE"
+            " | wikitest malformed | wikitest sightcost PAK N | wikitest worldq PAK ENTRY | wikitest impai PAK ENTRY LAYOUT\n");
     return 2;
 }

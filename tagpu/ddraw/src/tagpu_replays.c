@@ -40,6 +40,13 @@
 #include "tagpu_recreader.h"
 #include "tagpu_recfile.h"     /* recfile_newer_first: the prune's order, the list's */
 #include "tagpu_replays.h"
+#include "tagpu_modsui.h"
+#include "tagpu_modprint.h"
+#include "tagpu_modload.h"
+#include "tagpu_modmem.h"
+#include "tagpu_hudart.h"
+#include "tagpu_hudstate.h"
+#include "tagpu_wikistate.h"
 #include "tagpu_profiles.h"
 #include "tagpu_replay.h"
 #include "tagpu_gaf.h"        /* TAGPU_GAF_EXACT: the badges are drawn as drawn */
@@ -186,7 +193,7 @@ typedef void  (__stdcall *list_cb_fn)(void* gi, void* rec);
 /* The generation of index.dat's `I` fields: bump it whenever this table's names or archive
    patterns change, or the rule that derives the `I` fields from a recording does (mod_of,
    info_read). A line of another generation is read again from its recording. */
-#define INFO_GEN 1
+#define INFO_GEN 2
 
 typedef struct {
     const char* name;
@@ -226,6 +233,12 @@ static const Mod s_mods[MOD_N] = {
 #define BTN_W            96
 #define BTN_H            20
 #define REPLAYS_Y        393
+#define MODS_NAME        "MODS"
+#define MODS_Y           416            /* under REPLAYS: the plate holds both                   */
+#define VA_DIALOG        0x004ABD90u    /* TA_DialogBox_fn, stdcall(gi, text, width, a, b), MSGBOX.GUI: most
+                                           callers pass 1, 1 (DISASSEMBLED); with 0, 0 its OK button is
+                                           inactive (MEASURED)                                    */
+#define DIALOG_W         500
 #define SHIFT_FROM       409
 #define SHIFT_BY         24
 #define PLATE_X          263
@@ -755,6 +768,8 @@ static int shift_right(char* ctrls)
     return 1;
 }
 
+static const char* running_mod(void);
+
 /* S1. The record is written straight into the block, never through the engine's own append
    0x4AB2B0, which tests `count == 200` and so writes one record past the block at 199
    (0x4AB2C1). BOUND: the write index is count + 1 <= 199, inside the 200-record block.
@@ -773,7 +788,7 @@ static void mainmenu_visit(char* gi)
     s_appended = 0;
     if (!ctrls) return;
     n = rec_count(ctrls);
-    if (n < 1 || n > GUI_RECORDS - 2) return;
+    if (n < 1 || n > GUI_RECORDS - 3) return;
     s_mod = identify(ctrls, n, version, sizeof version);
     if (!version[0]) {
         const char* v = (const char*)VA_VERSION_TEXT;
@@ -836,12 +851,23 @@ static void mainmenu_visit(char* gi)
     r[G_QUICKKEY] = 'R';                /* no main menu of the six setups uses R */
     r[G_ACTIVE] = 1;
     *(unsigned short*)(r + G_GRAYED) &= (unsigned short)~1u;
-    *(short*)(ctrls + P_COUNT) = (short)(n + 1);
+    /* MODS under it, a copy of the record just made. BOUND: n + 2 <= 199, by the test above. */
+    {
+        char* d = ctrls + (size_t)(n + 2) * STRIDE;
+        memcpy(d, r, STRIDE);
+        memset(d + G_NAME, 0, 16);
+        memcpy(d + G_NAME, MODS_NAME, sizeof MODS_NAME - 1);
+        *(short*)(d + G_YPOS) = MODS_Y;
+        memset(d + G_TEXT, 0, 128);
+        memcpy(d + G_TEXT, MODS_NAME, sizeof MODS_NAME - 1);
+        d[G_QUICKKEY] = 'O';            /* no main menu of the six setups uses O */
+    }
+    *(short*)(ctrls + P_COUNT) = (short)(n + 2);
     s_appended = 1;
 
     if (!s_logged) {
-        rlog("replays: main menu: %s%s%s, style %s, REPLAYS at (%d,%d)%s%s", m->name,
-             version[0] ? " " : "", version, m->style, rx, REPLAYS_Y,
+        rlog("replays: main menu: %s%s%s, its archives name %s, style %s, REPLAYS at (%d,%d)%s%s", m->name,
+             version[0] ? " " : "", version, running_mod(), m->style, rx, REPLAYS_Y,
              s_mods[s_mod].plate || !s_movesOk ? " on our plate" : "",
              s_movesOk ? "" : " - the entry's guard failed: the retail placement");
         s_logged = 1;
@@ -993,6 +1019,44 @@ static int __cdecl s2_before(void* esp)
 
 static void replays_open(char* gi);
 
+/* MODS on the main menu. The screen stands only on the wiki's layer, so anything that keeps that layer from drawing, and an exe
+   the pack cannot run a mod on, takes the engine's own box. The art may still be loading: then the screen opens and draws
+   with its first frame after. */
+static void mods_click(char* gi)
+{
+    typedef void (__stdcall *dialog_fn)(void* gi, const char* text, int width, int a, int b);
+    /* 256: 0x4ABD90 copies the text unbounded into a buffer of that size on its stack (0x4ABDD3, DISASSEMBLED) */
+    char folder[64] = "", text[256];
+    const char* running = tagpu_modload_id();
+    const WIKIART* art = tagpu_wikiart_get();
+    if (!running) {
+        const Mod* m = &s_mods[s_mod < 0 ? MOD_UNKNOWN : s_mod];
+        _snprintf(folder, sizeof folder, "%s", m->title);
+        folder[sizeof folder - 1] = 0;
+    }
+    /* first: to the test below a missing exe reads as an unknown one, which would send the player looking for the wrong thing */
+    if (tagpu_modmem_exe_lost(text, sizeof text)) {
+        rlog("mods: %s", text);
+        ((dialog_fn)VA_DIALOG)(gi, text, DIALOG_W, 1, 1);
+        return;
+    }
+    if (!tagpu_modload_exe_known()) {
+        static const char NOT_KNOWN[] = "Mods are not available because this copy of the game's exe is not one Impure knows.";
+        rlog("mods: %s", NOT_KNOWN);
+        ((dialog_fn)VA_DIALOG)(gi, NOT_KNOWN, DIALOG_W, 1, 1);
+        return;
+    }
+    if (!tagpu_hudstate_on() || tagpu_wikistate_refused() || (tagpu_wikiart_done() && (!art || !art->mods))) {
+        _snprintf(text, sizeof text, "The Mods screen could not start: it draws with the Vulkan renderer. You are playing %s. To change mod, "
+                  "edit mod= in impure.cfg and start the game again.", running ? running : folder);
+        text[sizeof text - 1] = 0;
+        rlog("mods: %s", text);
+        ((dialog_fn)VA_DIALOG)(gi, text, DIALOG_W, 1, 1);
+        return;
+    }
+    tagpu_modsui_open(running ? "" : folder);
+}
+
 /* MAINMENU's OnCommand while REPLAYS is on it: REPLAYS is ours, everything else -- the -1 call
    that frees the sparkle table included -- is the engine's. */
 static void __stdcall mm_oncommand(void* gi)
@@ -1006,6 +1070,15 @@ static void __stdcall mm_oncommand(void* gi)
         ((gi_fn)VA_ACTDONE)(gi);
         return;
     }
+    if (ctrls && idx >= 1 && idx <= rec_count(ctrls) &&
+        name_is(ctrls + (size_t)idx * STRIDE, MODS_NAME)) {
+        ((sound_fn)VA_SOUND)("BigButton", 0);
+        mods_click((char*)gi);
+        ((gi_fn)VA_ACTDONE)(gi);
+        return;
+    }
+    /* the fingerprint's walk starts as the player heads for the battle room, so joining it waits for as little as can be */
+    if (ctrls && idx >= 1 && idx <= rec_count(ctrls) && name_is(ctrls + (size_t)idx * STRIDE, "MULTI")) tagpu_modprint_start();
     ((oncmd_fn)VA_MM_ONCMD)(gi);
 }
 
@@ -1016,7 +1089,7 @@ static void __stdcall mm_oncommand(void* gi)
    favourite flag, the last time a recording was played, its bookmarks and Watch's refusal. One
    line per recording, keyed by its file name and its root key:
      name size key started format start last end fav played map nseats seat... marks
-       I<gen> version modprint has_modprint archives mod result,commander,defeat...
+       I<gen> version modprint has_modprint archives mod mutators result,commander,defeat...
        L code modprint buildkey a b                                         (tab-separated)
    THE KEY (ent_refresh). `key` is recr_root_key's, the root header block's crc_body and crc_head
    as sixteen hex digits, which the file keeps for its whole life while every playing's end grows
@@ -1062,6 +1135,7 @@ typedef struct {
     char     version[VERSION_MAX + 1];
     unsigned modprint, has_modprint, archives;
     char     mod[MOD_NAME_MAX];             /* an s_mods name                                 */
+    char     mutators[120];                 /* what it was recorded with, name and version    */
     unsigned char result[REC_PLAYERS];      /* RecResult, in the seats' order, as name[]      */
     unsigned cmdr[REC_PLAYERS], defeat[REC_PLAYERS];
     unsigned lock, lock_print, lock_build, lock_a, lock_b;     /* THE LOCK; lock 0: none   */
@@ -1170,20 +1244,22 @@ static int info_parse(char** f, int n, Ent* e)
     gen = strtoul(f[0] + 1, &end, 10);
     if (*end) return 0;
     if (gen != INFO_GEN) return 6 + (int)e->nseats;
+    if (n < 7 + (int)e->nseats) return 0;
     lstrcpynA(e->version, f[1], sizeof e->version);
     e->modprint = strtoul(f[2], NULL, 16);
     e->has_modprint = strtoul(f[3], NULL, 10) ? 1 : 0;
     e->archives = strtoul(f[4], NULL, 10);
     lstrcpynA(e->mod, f[5], sizeof e->mod);
+    lstrcpynA(e->mutators, f[6], sizeof e->mutators);
     for (i = 0; i < (int)e->nseats; i++) {
         unsigned r = 0, c = 0, d = 0;
-        sscanf(f[6 + i], "%u,%u,%u", &r, &c, &d);
+        sscanf(f[7 + i], "%u,%u,%u", &r, &c, &d);
         e->result[i] = (unsigned char)(r <= REC_RESULT_LOST ? r : REC_RESULT_UNKNOWN);
         e->cmdr[i] = c;
         e->defeat[i] = d;
     }
     e->info = 1;
-    return 6 + (int)e->nseats;
+    return 7 + (int)e->nseats;
 }
 
 /* the `L` fields from f[0] (`L` itself) on, `n` of them */
@@ -1213,7 +1289,7 @@ static int hex16(const char* t, unsigned* hi, unsigned* lo)
    and the start after the size, else of version 1's. `line` is NUL-terminated and is cut up. */
 static int ent_parse(char* line, Ent* e, int keyed)
 {
-    char* f[13 + REC_PLAYERS + 6 + REC_PLAYERS + 6];
+    char* f[13 + REC_PLAYERS + 7 + REC_PLAYERS + 6];
     unsigned hi = 0, lo = 0;
     int n = 0, i, k;
     char* p = line;
@@ -1483,11 +1559,13 @@ static int put_ent(char* b, int cap, int at, const Ent* e)
     at = gput(b, cap, at, "\t");
     for (i = 0; i < e->nmarks; i++) at = gput(b, cap, at, i ? ",%u" : "%u", e->marks[i]);
     if (e->info) {
-        char v[sizeof e->version];
+        char v[sizeof e->version], mu[sizeof e->mutators];
         lstrcpynA(v, e->version, sizeof v);
         sanitize(v);
-        at = gput(b, cap, at, "\tI%u\t%s\t%08X\t%u\t%u\t%s", INFO_GEN, v, e->modprint,
-                  e->has_modprint, e->archives, e->mod);
+        lstrcpynA(mu, e->mutators, sizeof mu);
+        sanitize(mu);
+        at = gput(b, cap, at, "\tI%u\t%s\t%08X\t%u\t%u\t%s\t%s", INFO_GEN, v, e->modprint,
+                  e->has_modprint, e->archives, e->mod, mu);
         for (i = 0; i < e->nseats; i++)
             at = gput(b, cap, at, "\t%u,%u,%u", e->result[i], e->cmdr[i], e->defeat[i]);
     }
@@ -1653,6 +1731,12 @@ static const char* mod_by_archive(const char* name)
     int m;
     for (m = MOD_RETAIL; m < MOD_N; m++)
         if (s_mods[m].archive && pat_match(s_mods[m].archive, name)) return s_mods[m].name;
+    /* Run from its package (tagpu_modload.h), a mod's first archive is <id>.hpi, and the table's ids are the catalog's. A
+       mod with no pattern is retail by name in its drop-in folder, and is the same here. */
+    for (m = MOD_RETAIL + 1; m < MOD_N; m++) {
+        size_t k = strlen(s_mods[m].name);
+        if (s_mods[m].archive && !_strnicmp(name, s_mods[m].name, k) && !lstrcmpiA(name + k, ".hpi")) return s_mods[m].name;
+    }
     return NULL;
 }
 
@@ -1719,6 +1803,13 @@ int tagpu_replays_archive_paths(char (*out)[ARC_PATHMAX], int max)
     return n < 0 ? 0 : n;
 }
 
+int tagpu_replays_archive_count(void)
+{
+    const char* gfx = *(const char* const*)VA_GFX_PP;
+    const int n = gfx && *(const char* const* const*)(gfx + GFX_ARC_LIST) ? *(const int*)(gfx + GFX_ARC_COUNT) : 0;
+    return n < 0 ? 0 : n;
+}
+
 /* THE NAMES THE ASSET LOADER RESOLVES WITH, copied beside the list: the `language` value
    0x51FB50 that the path builder 0x4290F0 puts in "<dir>-<language>\", which only WinMain's init
    writes: the command-line parser 0x49EE30 (called at 0x49E8D2) copies each argument that starts
@@ -1737,6 +1828,14 @@ int tagpu_replays_archive_paths(char (*out)[ARC_PATHMAX], int max)
    0x494421), download 0x503730 (the download reader 0x42DD0E), commongui 0x50925C (0x491542, into
    0x4AEEE0), palettes 0x5031BC and PALETTE 0x5033A4 (the PALETTE.ALP path built for 0x4290F0 at
    0x42E14B..0x42E15B, as for .SHD at 0x42E1E0), guipal 0x5031C8 (0x49810E).
+   The resource bars', DISASSEMBLED the same way: fonts 0x50338C and its extension FNT 0x503394
+   (both pushed at 0x431BCF..0x431BF1 for 0x4290F0, the side's font then read by 0x4BBE50), and
+   the badge's sequence 32xlogos 0x504728 (pushed at 0x4318EF for 0x4B8D40, called at 0x431906
+   over the logos.GAF 0x4318C0 opened).
+   The weapon files' folder, DISASSEMBLED: Weapons 0x50392C, each listed file's open in the two
+   weapon loads (0x42A98B, 0x42E39B; engine/process.md). Its listing pattern 0x503934 is a
+   separate string; every setup that renames the folder renames both alike (MEASURED 2026-12-08,
+   tools/wiki/sidepacks.py RECORDS and the setups' executables).
    BOUND: each string within its buffer; one that is not terminated there is given as "", which
    resolves nothing. */
 #define VA_LANGUAGE   0x0051FB50u
@@ -1767,6 +1866,10 @@ void tagpu_replays_asset_names(struct WIKI3DNAMES* n)
     engine_name(n->palettes, sizeof n->palettes, 0x005031BCu);
     engine_name(n->palette, sizeof n->palette, 0x005033A4u);
     engine_name(n->guipal, sizeof n->guipal, 0x005031C8u);
+    engine_name(n->fonts, sizeof n->fonts, 0x0050338Cu);
+    engine_name(n->fnt_ext, sizeof n->fnt_ext, 0x00503394u);
+    engine_name(n->logos_seq, sizeof n->logos_seq, 0x00504728u);
+    engine_name(n->weapons, sizeof n->weapons, 0x0050392Cu);
 }
 
 /* The main menu's version text as RT_GAME_VERSION takes it: printable, 1 to 7 characters, else
@@ -1794,7 +1897,7 @@ static void running_version(char* out, unsigned cap)
    the count, and a call can prune one archive (0x4BE180) and mount another, which leaves the
    count unchanged: it may then stop early, with the fingerprint not yet a level's.
    BOUND: MOUNT_CALLS_MAX calls, 640 archives of the bounded kind. */
-static void mount_all(void)
+void tagpu_replays_mount_all(void)
 {
     const char* gfx = *(const char* const*)VA_GFX_PP;
     int i, before;
@@ -1818,7 +1921,7 @@ static void info_read(Ent* e)
     char path[MAX_PATH], why[160];
     unsigned i, k = 0;
     e->info = 1;
-    e->version[0] = e->mod[0] = 0;
+    e->version[0] = e->mod[0] = e->mutators[0] = 0;
     e->modprint = e->has_modprint = e->archives = 0;
     memset(e->result, REC_RESULT_UNKNOWN, sizeof e->result);
     memset(e->cmdr, 0, sizeof e->cmdr);
@@ -1836,6 +1939,7 @@ static void info_read(Ent* e)
     e->has_modprint = s_info.has_modprint ? 1 : 0;
     e->archives = s_info.archives;
     lstrcpynA(e->mod, mod_of(&s_info), sizeof e->mod);
+    lstrcpynA(e->mutators, s_info.mutators, sizeof e->mutators);
     /* the header names its seats in record order (RT_PLAYER), the order of name[]: the k-th
        record present is the k-th seat. BOUND: k below the seats the summary read. */
     for (i = 0; i < REC_PLAYERS && k < e->nseats; i++) {
@@ -2492,16 +2596,28 @@ static void minimap_show(char* gi, const Ent* e)
 /* The selected recording's mod and version, and under it THE LOCK's reason, or else whether the
    archives this game mounted are the ones it was recorded with: a hint, since a map installed
    since changes them too. */
+static void footer_disk(char* gi)
+{
+    const double mb = (double)s_disk / (1024.0 * 1024.0);
+    set_label(gi, "FOOTER", mb < 10.0 ? "Replays use %.1f MB of disk." : "Replays use %.0f MB of disk.", mb);
+}
+
 static void mod_lines(char* gi, const Ent* e)
 {
     int m;
     const char* title = "";
     const char* hint = lock_text(e);
     int named = e && e->info && e->mod[0];
-    if (!hint)
-        hint = named && e->has_modprint && e->modprint != s_runPrint
-               ? "The installed archives differ." : "";
+    const char* mine = tagpu_modload_mutators();
+    const int differ = named && e->has_modprint && e->modprint != s_runPrint;
+    if (!hint) hint = differ ? "The installed archives differ." : "";
     set_label(gi, "MODHINT", "%s", hint);
+    /* the versions want the window's width, and only the footer has it */
+    /* a recording's copy is cut to its array, and the same list must read as the same */
+    if (differ && strncmp(e->mutators, mine, sizeof e->mutators - 1))
+        set_label(gi, "FOOTER", "Recorded with %s. You have %s.", e->mutators[0] ? e->mutators : "no mutators", mine[0] ? mine : "none");
+    else
+        footer_disk(gi);
     if (!named) {
         set_label(gi, "MODLINE", "");
         return;
@@ -2593,7 +2709,6 @@ static void replays_open(char* gi)
     const Layout* L = s_layout[style_index(mod_style())];
     void* gm;
     char* ctrls;
-    double mb;
 
     if (!L) return;
     gm = ((gui_load_fn)VA_GUI_LOAD)(gi, L->screen, GUI_FLAGS);
@@ -2619,15 +2734,14 @@ static void replays_open(char* gi)
     }
 
     badges_build();
-    mount_all();
+    tagpu_replays_mount_all();
     lstrcpynA(s_runMod, running_mod(), sizeof s_runMod);
     running_version(s_runVersion, sizeof s_runVersion);
     s_runPrint = tagpu_rec_mod_print();
     s_runBuild = tagpu_replay_build_key();
     scan();
+    footer_disk(gi);    /* before the rows: the selected row's mutators take this line */
     rows_show(gi);
-    mb = (double)s_disk / (1024.0 * 1024.0);
-    set_label(gi, "FOOTER", mb < 10.0 ? "Replays use %.1f MB of disk." : "Replays use %.0f MB of disk.", mb);
     rlog("replays: opened - %d of %d recordings listed (%s), %I64u bytes; the running game %s %s, "
          "archives %08X", s_nrows, s_nfiles, s_all ? "all mods" : "this mod", s_disk, s_runMod,
          s_runVersion, s_runPrint);

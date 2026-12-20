@@ -17,9 +17,10 @@
    clients are the cursor and the minimap. Nothing of the engine's own frame
    is beneath it: `LAY_FS` declares no sampler for TA's surface.
 
-   THE HOOK ALSO HOSTS THE HARNESS. `tagpu_gui_hook.c`'s `before_flip` is the
-   only host of `tagpu_triggers_frame`, so every `tacli` verb in the fork is
-   dispatched from inside it. The golden source -- the engine's own composed
+   THE HOOK ALSO HOSTS THE HARNESS. `tagpu_gui_hook.c`'s `before_flip` hosts
+   `tagpu_triggers_frame`, so every `tacli` verb in the fork is dispatched from
+   inside it -- or, on an undrawn frame of a no-draw test, from the same
+   function's other caller, tagpu_gui_nodraw_frame. The golden source -- the engine's own composed
    frame, captured by `tagpu_surf_capture` on the game thread -- is not this
    module's and is drawn nowhere (tagpu_vk_surf.c).
 
@@ -46,7 +47,16 @@
 void tagpu_gui_init(void);                          /* DllMain                */
 void tagpu_gui_flush(unsigned int frame_counter);   /* render thread: the heartbeat line */
 int  tagpu_gui_installed(void);
-unsigned tagpu_gui_flips(void);                     /* the publisher's flip count, game thread */
+unsigned tagpu_gui_flips(void);                     /* the publisher's flip count: the game thread
+                                                       writes it, any thread reads it (an aligned
+                                                       volatile word; render_gdi.c, tagpu_shown.h) */
+/* 1 when the shell's main menu (MAINMENU.GUI) is the screen on top, now. GAME THREAD ONLY; 0 on
+   any other thread. */
+int  tagpu_gui_menu_on_top(void);
+/* GAME THREAD, a game frame that is not drawn (tagpu_nodraw.c, NO DRAW): the flip's game-frame
+   work such a frame still needs -- the profiles' match latch and the trigger family, under the
+   flip's own 16 ms gate (tagpu_gui_hook.c, triggers_tick). */
+void tagpu_gui_nodraw_frame(void);
 /* WINDOW PROCEDURE: a WM_MOUSEWHEEL the zoom did not take, lParam in the
    engine's space. It only queues the notch; the game thread scrolls the list
    under its point at the next GUI pump (tagpu_gui_hook.c, "the list wheel"). */
@@ -134,7 +144,7 @@ unsigned tagpu_gui_minimap_have(void);
    the game thread may overwrite the bytes those ops point into -- and the
    Vulkan pass does not run until two calls later. So the render half copies
    what the port needs, as it applies each op, into an arena of its own, as
-   tagpu_terr.c copies its fog grid out of the packet for the same reason.
+   tagpu_native.c copies the fog source out of the packet for the same reason.
 
    IT IS OPT IN. Nothing is copied until `tagpu_gui_mirror_want(1)` is called,
    which the Vulkan pass does when its lever is armed and undoes when it is
@@ -309,7 +319,10 @@ typedef struct TAGPU_GUISDRAW {
 /* 2 harness quads + 1 cursor + 1 minimap base + 4 view-box edges + the reclaim
    popup's 8 (plate, tongue, three bars, three labels) and its tag = 17. Nearly
    doubled, because a bound wants room and this one is carried BY VALUE. */
-#define TAGPU_GUI_SDRAW_MAX 32
+#define TAGPU_GUI_SDRAW_BOARD 640   /* the drawing board's minimap quads: two a marker
+                                       or pointer record and four a ping, counted where
+                                       they are drawn (tagpu_gui_surf.c)            */
+#define TAGPU_GUI_SDRAW_MAX (32 + TAGPU_GUI_SDRAW_BOARD)
 
 typedef struct TAGPU_GUIHAND {
     /* THE FRAME THIS WAS PUBLISHED ON. `tagpu_gui_handover` refuses any other:
@@ -363,9 +376,10 @@ typedef struct TAGPU_GUIHAND {
        reset. */
     unsigned             colRearm;
 
-    /* ---- the sharp layer's draws, BY VALUE. 16 x 60 bytes is small enough
-       to copy and it retires the whole question of what they point into: the
-       op arena is reallocated per present, and this list is not in it. */
+    /* ---- the sharp layer's draws, BY VALUE: the producer fills only the
+       `nsdraw` used, and the hand-over copies the whole struct, which retires
+       the whole question of what they point into: the op arena is
+       reallocated per present, and this list is not in it. */
     int                  sharpW, sharpH;   /* 0 = no layer this frame        */
     int                  nsdraw;
     TAGPU_GUISDRAW       sdraw[TAGPU_GUI_SDRAW_MAX];
@@ -454,6 +468,10 @@ typedef struct TAGPU_GUIHAND {
        the composite and the composite again over it inside the panel's
        rect (tagpu_vk_gui_record_whole). */
     int   panelL, panelT, panelR, panelB;
+    /* 1 when the flip this composite shows had the shell's main menu on top (PK_FRAME's `ck`).
+       It came with that flip's ops, as the panel's box does, so what is drawn over the main menu
+       alone is drawn over this composite exactly when it is that screen. */
+    int   shellMenu;
 
     /* the A/B claim: nonzero on the ONE frame `tagpu_gui.ab` latched it, the
        frame the Vulkan pass captures. */
@@ -510,5 +528,10 @@ void tagpu_gui_mirror_reseed(void);
    `now` -- the fork's monotonic render-thread counter, which a Vulkan pass has
    as TAGPU_VKPASS::frame. Render thread only. */
 int tagpu_gui_handover(TAGPU_GUIHAND* out, unsigned now);
+
+/* TAGPU_GUIHAND::shellMenu of the hand-over published on frame `now`, taken or not; 0 when none
+   stands for that frame. For a producer that lays out before the Vulkan pass takes the
+   hand-over (tagpu_wikistate.c). Render thread only. */
+int tagpu_gui_shell_menu(unsigned now);
 #endif
 

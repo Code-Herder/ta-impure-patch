@@ -8,7 +8,8 @@
    What it holds, each the engine's rule as the lab ports it:
    - the GL helpers, the base atlas (every index expanded to its palette colour, alpha 0 at a frame's key) and the
      face-shade multiplier (tagpu_render3do.c `s_shadeK`);
-   - the terrain: tagpu_terr.c's gather, one instance a visible 32-px cell, and its instanced draw;
+   - the terrain: tagpu_terr.c's gather, one instance a 32-px cell of the swept grid drawn from the tile map, and its
+     instanced draw;
    - the features: tagpu_feat.c's sweep rect, projection and depth keys (and the lab's mirror past the map's edge,
      which shares the sweep), and the sprite draw;
    - the units: one instance's yaw, projection, per-face flat shade and intra-model depth, the structure's slant
@@ -74,6 +75,38 @@ function uniforms(gl, prog, names) {
   for (const n of names) U[n] = gl.getUniformLocation(prog, n);
   return U;
 }
+// A std140 uniform block of `prog`, fed from one buffer on binding point `point`. Each member's offset and type are
+// read from the linked program, so the block's layout is declared once, in the shader (tagpu_glsl.h for `Unit`).
+// `set({name: number | [numbers]})` writes the members named and uploads the block; a name the block does not have
+// throws, so a member renamed in the shader fails here and not as a picture.
+function uniformBlock(gl, prog, block, point) {
+  const ix = gl.getUniformBlockIndex(prog, block);
+  if (ix === gl.INVALID_INDEX) throw new Error(`${block}: the program has no such uniform block`);
+  const size = gl.getActiveUniformBlockParameter(prog, ix, gl.UNIFORM_BLOCK_DATA_SIZE);
+  const ids = Array.from(gl.getActiveUniformBlockParameter(prog, ix, gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES));
+  const offs = gl.getActiveUniforms(prog, ids, gl.UNIFORM_OFFSET);
+  const types = gl.getActiveUniforms(prog, ids, gl.UNIFORM_TYPE);
+  const at = {};
+  ids.forEach((id, k) => {
+    at[gl.getActiveUniform(prog, id).name.replace(/^.*\./, "")] = { off: offs[k], int: types[k] === gl.INT };
+  });
+  const data = new ArrayBuffer(size), f32 = new Float32Array(data), i32 = new Int32Array(data);
+  const buf = gl.createBuffer();
+  gl.uniformBlockBinding(prog, ix, point);
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, point, buf);
+  gl.bufferData(gl.UNIFORM_BUFFER, data, gl.DYNAMIC_DRAW);
+  return {
+    set(values) {
+      for (const [name, v] of Object.entries(values)) {
+        const m = at[name];
+        if (!m) throw new Error(`${block}.${name}: no such member`);
+        (m.int ? i32 : f32).set(typeof v === "number" ? [v] : v, m.off >> 2);
+      }
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, point, buf);
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, data);
+    },
+  };
+}
 function tex2D(gl, unit, internal, w, h, format, type, data, filter) {
   const t = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + unit);
@@ -85,6 +118,22 @@ function tex2D(gl, unit, internal, w, h, format, type, data, filter) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// A TEXTURE_2D_ARRAY of `layers` layers of w x h, `data` the layers one after
+// another: what the terrain shader's sampler2DArray reads (tagpu_terr.h, a
+// layer a page). The lab's atlas is one page.
+function texArray(gl, unit, internal, w, h, layers, format, type, data) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, internal, w, h, layers, 0, format, type, data);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   return t;
 }
 
@@ -116,9 +165,12 @@ function baseAtlas(pal, r8, w, h, rects, pad) {
 // THE FACE-SHADE MULTIPLIER, tagpu_render3do.c's `s_shadeK` in the same
 // order of operations: per SHD row, the least-squares slope through the
 // origin of the shaded colour against the unshaded one over every channel
-// the row does not clip (>= 250), normalised so the neutral row is 1.0
+// the row does not clip (>= 250), normalised so the neutral row is 1.0; and
+// under it, row 1 + c, the index the table maps colour c to at each row (a
+// row past `rows` leaves it as it is) -- the unit shader's key test for a flat
+// face (tagpu_native.c FS)
 function shadeK(pal, shd, rows, neutral) {
-  const raw = new Float64Array(32), k = new Float32Array(32);
+  const raw = new Float64Array(32), k = new Float32Array(32 * 257);
   for (let r = 0; r < 32; r++) {
     let sxy = 0, sxx = 0;
     if (r < rows)
@@ -134,19 +186,32 @@ function shadeK(pal, shd, rows, neutral) {
   }
   const n = raw[neutral] > 0 ? raw[neutral] : 1;
   for (let r = 0; r < 32; r++) k[r] = raw[r] / n;
+  for (let c = 0; c < 256; c++)
+    for (let r = 0; r < 32; r++) k[(1 + c) * 32 + r] = r < rows ? shd[r * 256 + c] : c;
   return k;
 }
 
 // ---- terrain: tagpu's own shaders and the 32-px grid. tagpu_terr.c's
-// vertex shader is INSTANCED: a static unit quad (TAGPU_TERR_QUAD, the
-// engine's vertex order, the shared edge on (1,0)-(0,1)) at location 0, and
-// per instance the cell's grid column and row and its tile's atlas column and
-// row as four unnormalised shorts at location 1 (TAGPU_TERR_ICOMP). The
-// shader rebuilds the position, world point and UVs from those and uOrigin,
-// uTile0, uTexel — exactly, every term an integer far below 2^24.
+// vertex shader is INSTANCED with no instance buffer: a static unit quad
+// (TAGPU_TERR_QUAD, the engine's vertex order, the shared edge on (1,0)-(0,1))
+// at location 0, and one instance per cell of the swept grid, which the
+// shader turns into its map cell (uTile0 + (i % uCols, i / uCols)) and reads
+// that cell's tile out of the tile map, an R16UI texture (uTileMap). A cell
+// past the area (uArea) with the mirror off (uMirror 0), or whose tile is
+// past the atlas (uAtlasN), draws nothing. The shader rebuilds the position,
+// world point and UVs from those and uOrigin, uTexel -- exactly, every term an
+// integer far below 2^24.
 //
-// `atlas` is the pack's map.atlas (w, h, cols, tiles) and `r8` its indices; the
-// base atlas goes to texture unit 16, the program's sampler for it.
+// `atlas` is the pack's map.atlas (w, h, cols, pitch, tiles) and `r8` its
+// indices; the base atlas goes to texture unit 16 as a one-layer R8 array --
+// the shader's uBase, read through the palette on unit 1 -- the tile map to
+// unit 7 and the neighbourhood keys -- one zero texel: this lane has no
+// restored atlas, so uNbhd is 0 and the shader never reads it -- to unit 8.
+// THE MIP CHAINS (tagpu_chain.h) and the restored atlas are the DLL's alone:
+// the lab draws at uLod 0 with uRestored 0 and uRestChain 0, today's picture,
+// and names those three samplers on unit 16 -- a sampler2DArray, as they are.
+// Never on unit 2, 7 or 8: those hold usampler2D textures, and two sampler
+// types on one unit fail WebGL's draw-time validation.
 function classicTerrain(gl, vs, fs, atlas, r8, pal) {
   const prog = program(gl, vs, fs, "terrain");
   const vao = gl.createVertexArray();
@@ -157,67 +222,80 @@ function classicTerrain(gl, vs, fs, atlas, r8, pal) {
                 gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
-  const inst = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, inst);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 4, gl.SHORT, false, 8, 0);   // SSCALED, as the game's
-  gl.vertexAttribDivisor(1, 1);
   gl.bindVertexArray(null);
   const U = uniforms(gl, prog, ["uGame", "uZoom", "uZoomC", "uDepthScale", "uEnc",
-                                "uPal", "uFogGrid", "uFogOrg",
-                                "uFogDim", "uFog", "uOrigin", "uTile0", "uTexel",
+                                "uPal", "uFogSrc", "uFogSize",
+                                "uFog", "uOrigin", "uTile0", "uTexel",
+                                "uCols", "uArea", "uMirror", "uAtlasN", "uNbhd", "uNbCols",
+                                "uTileMap", "uKeys",
                                 "uLambert", "uRestored", "uBase", "uHDim",
-                                "uShadowOn"]);
+                                "uShadowOn", "uLod", "uRestChain", "uChainBase", "uChainRest",
+                                "uAtlasRGB", "uAtlasCols", "uPageRows"]);
   nameShadowUnits(gl, prog);
-  tex2D(gl, 16, gl.RGBA8, atlas.w, atlas.h, gl.RGBA, gl.UNSIGNED_BYTE,
-        baseAtlas(pal, r8, atlas.w, atlas.h, null, 0));
+  // the terrain's base atlas is its INDICES, which the shader looks up in uPal
+  // (taBase), on one page: every row of the pack's atlas is layer 0. Unit 16
+  // also stands in for the samplers this lab never reads (uAtlasRGB, the chains).
+  texArray(gl, 16, gl.R8, atlas.w, atlas.h, 1, gl.RED, gl.UNSIGNED_BYTE, r8);
+  const tmTex = tex2D(gl, 7, gl.R16UI, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array([0]));
+  tex2D(gl, 8, gl.R32UI, 1, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array([0]));
   gl.activeTexture(gl.TEXTURE0);        // tex2D leaves its own unit selected
-  let cells = new Int16Array(4 * 4096);
+  let tmFor = null;                     // the tile map array unit 7 holds
   return {
     prog, vao, U,
-    // tagpu_terr.c's gather, line for line: one instance per visible cell.
-    // `tm` is the pack's map.tilemap (w, h) and `tiles` its u16 indices; E and W
-    // the swept world rect, (vpL, vpT) the viewport's game-pixel corner.
-    // `area` [cols, rows] is where the map ends, in 32-px cells (tagpu_fx.h
-    // tagpu_edge_area: the engine's scroll extent, at most the tile map); a
-    // cell past it is skipped. Without one the map is the whole tile map.
+    // tagpu_terr.c's gather: the swept grid, and the tile map it is drawn from.
+    // `tm` is the pack's map.tilemap (w, h) and `tiles` its u16 indices, sent to
+    // unit 7 when they are not the array it holds; E and W the swept world
+    // rect, (vpL, vpT) the viewport's game-pixel corner. `area` [cols, rows] is
+    // where the map ends, in 32-px cells (tagpu_fx.h tagpu_edge_area: the
+    // engine's scroll extent, at most the tile map); a cell past it is not
+    // drawn. Without one the map is the whole tile map. Returns the instance
+    // count and the grid as the GPU was handed it.
     gather(tiles, tm, E, W, vpL, vpT, area) {
-      const stride = tm.w;
       const [areaC, areaR] = area || [tm.w, tm.h];
       const tx0 = div32trunc(E[0]), fx = E[0] - tx0 * 32;
       const ty0 = div32trunc(E[1]), fy = E[1] - ty0 * 32;
       const cols = ceil32(W[0] + fx), rows = ceil32(W[1] + fy);
-      if (cells.length < cols * rows * 4) cells = new Int16Array(cols * rows * 4);
-      let n = 0, skipped = 0, junk = 0;
-      for (let r = 0; r < rows; r++) {
-        const my = ty0 + r;
-        if (my < 0 || my >= areaR) { skipped += cols; continue; }
-        for (let c = 0; c < cols; c++) {
-          const mx = tx0 + c;
-          if (mx < 0 || mx >= areaC) { skipped++; continue; }
-          const idx = tiles[my * stride + mx];
-          if (idx >= atlas.tiles) { junk++; continue; }
-          // the quad still spans exactly TILE_PX texels, and its far edge lands
-          // ON the guard column, which is a copy of the last real one
-          const o = n * 4;
-          cells[o] = c; cells[o + 1] = r;
-          cells[o + 2] = idx % atlas.cols; cells[o + 3] = (idx / atlas.cols) | 0;
-          n++;
-        }
+      if (tmFor !== tiles) {
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D, tmTex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, tm.w, tm.h, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, tiles);
+        gl.activeTexture(gl.TEXTURE0);
+        tmFor = tiles;
       }
-      gl.bindBuffer(gl.ARRAY_BUFFER, inst);
-      gl.bufferData(gl.ARRAY_BUFFER, cells.subarray(0, n * 4), gl.DYNAMIC_DRAW);
       gl.useProgram(prog);
       // grid cell (0,0)'s screen corner, the map cell it is, the atlas texel
       gl.uniform2f(U.uOrigin, vpL - fx, vpT - fy);
-      gl.uniform2f(U.uTile0, tx0, ty0);
+      gl.uniform2i(U.uTile0, tx0, ty0);
       gl.uniform2f(U.uTexel, 1 / atlas.w, 1 / atlas.h);
-      return { n, stats: { cols, rows, tx0, ty0, fx, fy, cells: n, skipped, junk } };
+      gl.uniform1i(U.uCols, cols);
+      gl.uniform2i(U.uArea, areaC, areaR);
+      gl.uniform1i(U.uMirror, 0);
+      gl.uniform1i(U.uAtlasN, atlas.tiles);
+      gl.uniform1i(U.uAtlasCols, atlas.cols);
+      gl.uniform1i(U.uPageRows, Math.max(1, Math.floor(atlas.h / atlas.pitch)));
+      gl.uniform1i(U.uNbhd, 0); gl.uniform1i(U.uNbCols, 1);
+      gl.uniform1i(U.uTileMap, 7); gl.uniform1i(U.uKeys, 8);
+      // the lab's counts: the cells on the map, and of those the ones whose
+      // tile is past the atlas, which the shader does not draw
+      const c0 = Math.max(tx0, 0), c1 = Math.min(tx0 + cols, areaC);
+      const r0 = Math.max(ty0, 0), r1 = Math.min(ty0 + rows, areaR);
+      let onMap = 0, junk = 0;
+      for (let my = r0; my < r1; my++)
+        for (let mx = c0; mx < c1; mx++) {
+          onMap++;
+          if (tiles[my * tm.w + mx] >= atlas.tiles) junk++;
+        }
+      return { n: cols * rows,
+               grid: { cols, rows, tile0: [tx0, ty0], area: [areaC, areaR], mirror: 0, atlasN: atlas.tiles },
+               stats: { cols, rows, tx0, ty0, fx, fy, cells: onMap - junk,
+                        skipped: cols * rows - onMap, junk } };
     },
     // The draw, unlit: no height grid, so no lambert term. `f` is the frame:
     // GW, GH (the game frame), zoom, zoomC, depth (the pack's), and the fog
-    // grid's uniforms (fog: 0 off, else uFog's bits; fogOrg, fogDim), its RG8
-    // texture on unit 2.
+    // source's uniforms (fog: 0 off, else uFog's bits; fogSize, its cells),
+    // its R32UI texture on unit 2 (tagpu_fogsrc.h). `n` is the gather's
+    // instance count, one a cell of the grid.
     draw(f, n) {
       gl.useProgram(prog);
       gl.uniform2f(U.uGame, f.GW, f.GH);
@@ -226,12 +304,15 @@ function classicTerrain(gl, vs, fs, atlas, r8, pal) {
       gl.uniform1f(U.uDepthScale, f.depth.scale);
       gl.uniform1f(U.uEnc, f.depth.terrain);
       gl.uniform1i(U.uPal, 1);
-      gl.uniform1i(U.uFogGrid, 2);
-      gl.uniform2f(U.uFogOrg, f.fogOrg[0], f.fogOrg[1]); gl.uniform2f(U.uFogDim, f.fogDim[0], f.fogDim[1]);
+      gl.uniform1i(U.uFogSrc, 2);
+      gl.uniform2i(U.uFogSize, f.fogSize[0], f.fogSize[1]);
       gl.uniform1i(U.uFog, f.fog);
       gl.uniform1i(U.uLambert, 0);
       gl.uniform1i(U.uRestored, 0); gl.uniform1i(U.uBase, 16);
       gl.uniform2f(U.uHDim, 0, 0); gl.uniform1i(U.uShadowOn, 0);
+      gl.uniform1i(U.uLod, 0); gl.uniform1i(U.uRestChain, 0);
+      gl.uniform1i(U.uChainBase, 16); gl.uniform1i(U.uChainRest, 16);
+      gl.uniform1i(U.uAtlasRGB, 16);
       gl.bindVertexArray(vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
       gl.bindVertexArray(null);
@@ -419,6 +500,12 @@ function gatherFeatures(p) {
 // The Classic sprite program over `vbo` (SVST floats a vertex), and the
 // feature base atlas on unit 17 from the R8 atlas on unit 5 (which the caller
 // uploads). `feat` is the pack's features (atlas, defs).
+// THE MIP CHAINS (tagpu_vk_feat.c) are the DLL's alone: the lab draws at uLod
+// 0, today's picture, with uRestChain 0; uFChainB/R name unit 17, a sampler2D
+// as they are, and uFTab the fog source's unit 2, a usampler2D as it is -- two
+// sampler types on one unit fail WebGL's draw-time validation. The vertices
+// still carry the colour key where the DLL's carry the entry index (aCM.x),
+// which only the uLod >= 1 branch reads.
 function classicSprites(gl, vs, fs, vbo, feat, r8, pal) {
   const prog = program(gl, vs, fs, "sprite");
   const vao = gl.createVertexArray();
@@ -431,8 +518,9 @@ function classicSprites(gl, vs, fs, vbo, feat, r8, pal) {
   }
   gl.bindVertexArray(null);
   const U = uniforms(gl, prog, ["uGame", "uZoom", "uZoomC", "uDepthScale",
-                                "uFogGrid", "uFogOrg", "uFogDim", "uFog",
-                                "uRestored", "uBase", "uMapPx", "uClip"]);
+                                "uFogSrc", "uFogSize", "uFog",
+                                "uRestored", "uBase", "uMapPx", "uClip",
+                                "uLod", "uRestChain", "uFTab", "uFChainB", "uFChainR"]);
   const rects = [];
   for (const d of Object.values(feat.defs))
     for (const r of [d.body, d.shadow]) if (r) rects.push({ ...r, key: r.ck });
@@ -458,11 +546,14 @@ function classicSprites(gl, vs, fs, vbo, feat, r8, pal) {
       gl.uniform1f(U.uZoom, f.zoom);
       gl.uniform2f(U.uZoomC, f.zoomC[0], f.zoomC[1]);
       gl.uniform1f(U.uDepthScale, f.depth.scale);
-      gl.uniform1i(U.uFogGrid, 2);
-      gl.uniform2f(U.uFogOrg, f.fogOrg[0], f.fogOrg[1]); gl.uniform2f(U.uFogDim, f.fogDim[0], f.fogDim[1]);
+      gl.uniform1i(U.uFogSrc, 2);
+      gl.uniform2i(U.uFogSize, f.fogSize[0], f.fogSize[1]);
       gl.uniform1i(U.uFog, f.fog);
       gl.uniform1i(U.uRestored, 0);
       gl.uniform1i(U.uBase, 17);
+      gl.uniform1i(U.uLod, 0); gl.uniform1i(U.uRestChain, 0);
+      gl.uniform1i(U.uFTab, 2);
+      gl.uniform1i(U.uFChainB, 17); gl.uniform1i(U.uFChainR, 17);
       // aLam, the anchor's ground lambert, is not in the parity vertex: the
       // generic value stands in, and light=0 bakes exactly 1.0 there
       gl.vertexAttrib1f(4, 1.0);
@@ -662,8 +753,13 @@ function emitUnits(p, L) {
       // THE ENGINE'S RULE, when the instance asks for it (the in-game wiki's stage): a lit unit takes each vertex's
       // row from its own normal, posed -- ftol(dot(N, L) * 5) & 31, L the engine's light at 0x5065F8, row 0 taken as
       // 5 (tagpu_posedraw.c `shRow`) -- and any other the neutral row. A quad's corners are blended across the two
-      // triangles, not bilinearly as the engine's rasteriser does.
+      // triangles, not bilinearly as the engine's rasteriser does. A vertex the engine draws through its plain
+      // rasteriser -- any unit's but a lit one's, and a finished unit's live piece (`live`, tagpu_posedraw.h
+      // TAGPU_PD_SHADE_LIVE) -- is on the neutral row, and its flat index reaches the frame as it is (`raw`: the
+      // fragment stage's key test, tagpu_native.c FS), into the keyed composite or scratch, or, for a live piece of
+      // a unit without ZBuffer, straight onto the frame (`paint`, past every key).
       const es = inst.engineShade, vshade = es ? [0, 0, 0] : null, qrows = es ? [[], [], []] : null;
+      const raw = [false, false, false], paint = [false, false, false];
       if (es) {
         const nv = es.normals;
         const row = k => {
@@ -672,8 +768,11 @@ function emitUnits(p, L) {
           return (r === 0 ? 5 : r) / 31;
         };
         for (let t2 = 0; t2 < 3; t2++) {
-          const k = (i / UNIT_STRIDE + t2) * 15;
-          if (!es.lit || !nv || k + 14 >= nv.length) {
+          const v = i / UNIT_STRIDE + t2, k = v * 15;
+          const live = !!(es.live && es.live[v] && !inst.nano);
+          raw[t2] = !es.lit || live;
+          paint[t2] = live && !es.zbuf;
+          if (raw[t2] || !nv || k + 14 >= nv.length) {
             vshade[t2] = SH_NEUTRAL / 31;
             qrows[t2] = [vshade[t2], vshade[t2], vshade[t2], vshade[t2]];
             continue;
@@ -718,7 +817,7 @@ function emitUnits(p, L) {
         uVerts[q + 1] = (-z - y * 0.5) + hotY;
         uVerts[q + 2] = enc + md;
         uVerts[q + 3] = mesh[o + 3]; uVerts[q + 4] = mesh[o + 4];
-        uVerts[q + 5] = mesh[o + 5]; uVerts[q + 6] = mesh[o + 6];
+        uVerts[q + 5] = mesh[o + 5]; uVerts[q + 6] = mesh[o + 6] < 0 && raw[t2] ? (paint[t2] ? -3 : -2) : mesh[o + 6];
         uVerts[q + 7] = vshade ? vshade[t2] : shade;
         if (p.qout) {
           const qq = n * QVST, v = i / UNIT_STRIDE + t2, qd = es && es.quad;
@@ -797,22 +896,24 @@ function emitUnits(p, L) {
 function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
   const prog = program(gl, vs, fs, "unit");
   const U = uniforms(gl, prog, ["uGame", "uOffset", "uZoom", "uZoomC", "uDepthScale",
-                                "uPal", "uShadow", "uAlpha",
-                                "uWaterT", "uWaterMode", "uDigT",
+                                "uPal", "uPass",
                                 "uScaf", "uScafOn", "uScafP", "uSS", "uZoomF",
-                                "uZoomCF", "uFogGrid", "uFogOrg",
-                                "uFogDim", "uFog", "uLambert", "uRestored",
+                                "uZoomCF", "uFogSrc", "uFogSize",
+                                "uLambert", "uRestored",
                                 "uBase", "uShadeK", "uSun", "uAmb", "uNorm",
-                                "uShadowOn", "uNanoOn", "uNanoT", "uNanoC"]);
+                                "uShadowOn"]);
+  // one draw's own numbers: the shaders' `Unit` block (tagpu_glsl.h). `uPass` says which of a unit's draws it is,
+  // 0 the body, 1 the hard shadow and 3 a nanoframe's whole model for the stencil (TAGPU_GLSL_PASS_*).
+  const unit = uniformBlock(gl, prog, "Unit", 0);
   nameShadowUnits(gl, prog);
   const pad = units.atlas.pad || 0;
   const rects = Object.values(units.atlas.frames || {});
   tex2D(gl, 18, gl.RGBA8, units.atlas.w, units.atlas.h, gl.RGBA,
         gl.UNSIGNED_BYTE, baseAtlas(pal, r8, units.atlas.w, units.atlas.h, rects, pad));
-  tex2D(gl, 19, gl.R32F, 32, 1, gl.RED, gl.FLOAT, shadeK(pal, shd, rows, neutral));
+  tex2D(gl, 19, gl.R32F, 32, 257, gl.RED, gl.FLOAT, shadeK(pal, shd, rows, neutral));
   gl.activeTexture(gl.TEXTURE0);
   return {
-    prog, U,
+    prog, U, unit,
     // the CLASSIC unit program's uniforms. `f` as classicTerrain's draw takes
     // it, with the viewport (vpL, vpT, vw, vh) and SS. The lab's Classic++
     // lane borrows them too, when `airshadow=drop` asks it for a Classic
@@ -825,17 +926,20 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
       gl.uniform2f(U.uZoomC, f.zoomC[0], f.zoomC[1]);
       gl.uniform1f(U.uDepthScale, f.depth.scale);
       gl.uniform1i(U.uPal, 1);
-      gl.uniform1i(U.uShadow, 0); gl.uniform1f(U.uAlpha, 1.0);
+      gl.uniform1i(U.uPass, 0);
       // the water/dig tests are `vVY <= threshold`; -1e9 disables both
-      gl.uniform1f(U.uWaterT, -1e9); gl.uniform1i(U.uWaterMode, 0);
-      gl.uniform1f(U.uDigT, -1e9);
-      gl.uniform1i(U.uScaf, 2); gl.uniform1i(U.uScafOn, 0);
+      unit.set({ uAlpha: 1.0, uWaterT: -1e9, uWaterMode: 0, uDigT: -1e9, uFog: 0, uSlant: 0,
+                 uNanoOn: 0, uNanoT: 0, uNanoC: [0, 0, 0], uCast: [0, 0, 0] });
+      // the scaffold is off here, but its float sampler still needs a unit no
+      // integer sampler names: unit 2 is the fog source's usampler (R32UI),
+      // and two samplers of different types on one unit refuse the draw
+      // (INVALID_OPERATION). Unit 0 holds an R8 texture, as on the lab page.
+      gl.uniform1i(U.uScaf, 0); gl.uniform1i(U.uScafOn, 0);
       gl.uniform4f(U.uScafP, f.vp[0], f.vp[1], f.vp[2], f.vp[3]);
       gl.uniform1f(U.uSS, f.SS); gl.uniform1f(U.uZoomF, f.zoom);
       gl.uniform2f(U.uZoomCF, f.zoomC[0], f.zoomC[1]);
-      gl.uniform1i(U.uFogGrid, 2);
-      gl.uniform2f(U.uFogOrg, 0, 0); gl.uniform2f(U.uFogDim, 1, 1);
-      gl.uniform1i(U.uFog, 0);
+      gl.uniform1i(U.uFogSrc, 2);
+      gl.uniform2i(U.uFogSize, 0, 0);
       // light=0: the base, the face-shade multiplier, and a lambert that is
       // exactly 1.0 (ambient 1, no shadow)
       gl.uniform1i(U.uLambert, 0);
@@ -860,10 +964,31 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
     // cover the same fragments and leave no mark behind. Clearing per unit keeps
     // two units' shadows stacking the way the engine's two separate blits do.
     // The same scheme as tagpu_native.c, which this lane exists to mirror.
+    //
+    // A NANOFRAME STRUCTURE'S SLANT goes round its whole model (tagpu_vk_unit.c
+    // `build_nano_pipelines`): the body range drawn as uPass 3 -- every face it
+    // paints, its key texels out, no build recolour -- on the shadow's ground
+    // line (the slant's own dy, without its 5) sets stencil bit 2 with the
+    // depth test off, the mark passes only where that bit is clear, and the
+    // body clears it again. The engine punches the full composite out of the
+    // slant (0x4B9D70), so the ground under the model stays bare.
     silhouettes(ranges, want) {
       gl.depthMask(false);
       gl.enable(gl.STENCIL_TEST);
-      gl.uniform1i(U.uShadow, 1);
+      gl.uniform1i(U.uPass, 1);
+      const body = (r, op, ref) => {
+        gl.uniform1i(U.uPass, 3);
+        gl.uniform2f(U.uOffset, 0, r.dy);
+        gl.disable(gl.DEPTH_TEST);
+        gl.stencilMask(0x02);
+        gl.stencilFunc(gl.ALWAYS, ref, 0xFF);
+        gl.stencilOp(gl.KEEP, gl.KEEP, op);
+        gl.colorMask(false, false, false, false);
+        gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+        gl.enable(gl.DEPTH_TEST);
+        gl.stencilMask(0xFF);
+        gl.uniform1i(U.uPass, 1);
+      };
       for (const r of ranges) {
         if (!r.shadow || !want(r)) continue;
         // a structure's shadow is the slant range (emitUnits), a mobile
@@ -872,8 +997,10 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
         const first = r.slant ? r.slantFirst : r.first;
         const count = r.slant ? r.slantCount : r.count;
         if (!count) continue;
+        const hole = r.slant && r.inst && r.inst.nano && r.count > 0;
+        if (hole) body(r, gl.REPLACE, 0x02);
         gl.uniform2f(U.uOffset, 5, r.dy);
-        gl.stencilFunc(gl.ALWAYS, 1, 0xFF);
+        gl.stencilFunc(hole ? gl.EQUAL : gl.ALWAYS, 1, hole ? 0x02 : 0xFF);
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
         gl.colorMask(false, false, false, false);
         gl.drawArrays(gl.TRIANGLES, first, count);
@@ -881,10 +1008,11 @@ function classicUnits(gl, vs, fs, units, r8, pal, shd, rows, neutral) {
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
         gl.colorMask(true, true, true, true);
         gl.drawArrays(gl.TRIANGLES, first, count);
+        if (hole) body(r, gl.ZERO, 0);
       }
       gl.colorMask(true, true, true, true);
       gl.disable(gl.STENCIL_TEST);
-      gl.uniform1i(U.uShadow, 0);
+      gl.uniform1i(U.uPass, 0);
       gl.uniform2f(U.uOffset, 0, 0);
     },
   };

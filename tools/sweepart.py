@@ -7,7 +7,8 @@ sharp_sweep) into art/ui/retail/, where tools/artbake.py bakes it into the DLL.
 THE ART IS DRAWN HERE, from rectangles and a 5 x 7 pixel font written out below: no pixel comes
 from the game or from a font file. It follows the mockup's look (.data/reclaim-ui-mockup,
 reclaim-sweep.js): a dark plate framed black outside and bronze inside, a tongue with a beige
-arrow tying it to the RECLAIM row, a dark recessed bar per kind with one pip slot at its right end
+arrow tying it to the RECLAIM row, a dark recessed bar per kind (METAL, ENERGY, M + E, STRUCTURES)
+with one pip slot at its right end
 and the pip lit green for the kind in force, the labels in beige (brighter under the pointer), and
 the cursor's tag in the kind's colour. Owner art replaces it when it exists; escalation and
 twilight carry none yet, so they draw retail's (tagpu_art.h).
@@ -16,8 +17,8 @@ THE COLOURS ARE TA'S PALETTE'S, each the nearest entry artbake accepts to the co
 names (artbake's VARIES set excluded, so ENERGY's yellow is not 208), and a pixel is drawn or it is
 not: no partial alpha. THE STANDARD LIBRARY ONLY, as artbake.
 
-The sizes are the popup geometry's (tagpu_sweep.c, popup_rect): the plate 124 x 72, the tongue
-6 x 18, a bar 112 x 18. A label is a whole row, 112 x 18, transparent but for its text, so it is
+The sizes are the popup geometry's (tagpu_sweep.c, popup_rect): the plate 124 x 93 for its four
+rows, the tongue 6 x 18, a bar 112 x 18. A label is a whole row, 112 x 18, transparent but for its text, so it is
 drawn over its bar at the bar's rect."""
 import json
 import struct
@@ -49,17 +50,23 @@ WANT = {
     "beige_hi": (255, 244, 184),
     "metal": (211, 219, 255),
     "energy": (255, 255, 0),     # the bar's yellow, held again at 251 outside VARIES
+    "orange": (235, 143, 19),    # STRUCTURES: palette 198, the colour tagpu_sweep.c brackets them in
 }
 
 FONT = {  # 5 x 7, one string a row, '#' drawn
+    " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
+    "+": [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
     "A": [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    "C": [".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."],
     "E": ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
     "G": [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."],
     "L": ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
     "M": ["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"],
     "N": ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
     "R": ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+    "S": [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
     "T": ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+    "U": ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
     "Y": ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
 }
 
@@ -131,12 +138,18 @@ def text_width(s):
     return 6 * len(s) - 1
 
 
+# the popup's kinds in tagpu_sweep.h's order: the label, its file's name, the cursor's tag and its colour
+KINDS = (("METAL", "metal", "M", "metal"), ("ENERGY", "energy", "E", "energy"),
+         ("M + E", "me", "M + E", "green"), ("STRUCTURES", "structures", "S", "orange"))
+PLATE_H = 6 + 21 * len(KINDS) + 3   # tagpu_sweep.c's POP_H: 6 above the rows, 21 a row, 3 below the last
+
+
 def plate(P):
-    im = Image(124, 72)
-    im.fill(0, 0, 124, 72, P["plate"])
+    im = Image(124, PLATE_H)
+    im.fill(0, 0, 124, PLATE_H, P["plate"])
     im.fill(1, 1, 122, 1, P["plate_hi"])
-    im.frame(0, 0, 124, 72, P["black"])
-    im.frame(2, 2, 120, 68, P["bronze"])
+    im.frame(0, 0, 124, PLATE_H, P["black"])
+    im.frame(2, 2, 120, PLATE_H - 4, P["bronze"])
     return im
 
 
@@ -182,11 +195,10 @@ def main():
     tongue(P).png(OUT / "sweep-tongue.png")
     bar(P, False).png(OUT / "sweep-bar/0-off.png")
     bar(P, True).png(OUT / "sweep-bar/1-on.png")
-    for i, name in enumerate(("METAL", "ENERGY", "ALL")):
-        label(P, name, False).png(OUT / f"sweep-label/{2 * i}-{name.lower()}.png")
-        label(P, name, True).png(OUT / f"sweep-label/{2 * i + 1}-{name.lower()}-hot.png")
-    for i, (s, colour) in enumerate((("M", "metal"), ("E", "energy"), ("ALL", "green"))):
-        tag(P, s, colour).png(OUT / f"sweep-tag/{i}-{s.lower()}.png")
+    for i, (name, slug, s, colour) in enumerate(KINDS):
+        label(P, name, False).png(OUT / f"sweep-label/{2 * i}-{slug}.png")
+        label(P, name, True).png(OUT / f"sweep-label/{2 * i + 1}-{slug}-hot.png")
+        tag(P, s, colour).png(OUT / f"sweep-tag/{i}-{slug}.png")
     print(f"sweepart: wrote {OUT.relative_to(TREE)}/sweep-*")
 
 

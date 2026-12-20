@@ -6,6 +6,7 @@
       "about": "the control: Impure alone on the retail exe",
       "add": [],
       "goal": {
+        "store_loaded": ["tamplayx"],
         "outcome": "impure-active",
         "tadr_ran": false
       }
@@ -122,6 +123,7 @@
         }
       ],
       "goal": {
+        "store_covers": ["tplayx"],
         "outcome": "impure-active",
         "tadr_ran": false
       }
@@ -151,6 +153,7 @@
         }
       ],
       "goal": {
+        "store_covers": ["tplayx"],
         "outcome": "impure-active",
         "tadr_ran": false
       }
@@ -175,6 +178,7 @@
         }
       ],
       "goal": {
+        "store_covers": ["tplayx"],
         "outcome": "impure-active",
         "tadr_ran": false
       }
@@ -251,6 +255,8 @@
         }
       ],
       "goal": {
+        "store_covers": ["tplayx"],
+        "store_lookups": ["in no module"],
         "outcome": "impure-active",
         "tadr_ran": false
       },
@@ -275,6 +281,8 @@
         }
       ],
       "goal": {
+        "store_covers": ["tplayx"],
+        "store_lookups": ["in no module"],
         "outcome": "impure-active",
         "tadr_ran": false
       },
@@ -310,8 +318,85 @@
       ]
     },
     {
+      "name": "pass-refused",
+      "about": "The retail game with the UI pass refused its resources once in a live battle, as a full GPU does: the lane comes down and back, and the picture it comes back with passes the side-panel check.",
+      "add": [],
+      "refuse_in_battle": "once",
+      "menu_reset": true,
+      "goal": {
+        "outcome": "impure-active",
+        "tadr_ran": false,
+        "refuse_lever": true
+      },
+      "no_network_game": "the lever is one process's, and a network game would only repeat the start-up"
+    },
+    {
+      "name": "pass-full",
+      "about": "The retail game whose lane is rebuilt in a live battle and meets the driver's own refusal of an allocation: the road a full GPU takes, through the real failing call, and the lane comes back.",
+      "add": [],
+      "refuse_in_battle": "once",
+      "device_full": "0",
+      "goal": {
+        "outcome": "impure-active",
+        "tadr_ran": false,
+        "refuse_lever": true
+      },
+      "no_network_game": "the lever is one process's, and a network game would only repeat the start-up"
+    },
+    {
+      "name": "pass-full-ends",
+      "about": "The retail game whose lane is rebuilt in a live battle with the driver refusing every allocation: the retries are spent on real refusals and the session ends as designed -- the log says the lane cannot draw, Impure's box says the game has to close, and dismissing it ends the process with code 1.",
+      "add": [],
+      "refuse_in_battle": "keep",
+      "device_full": "keep",
+      "goal": {
+        "outcome": "impure-ended",
+        "tadr_ran": false
+      },
+      "no_network_game": "the lever is one process's, and a network game would only repeat the start-up"
+    },
+    {
+      "name": "pass-card-full",
+      "about": "The retail game in a live battle on a card vkfill has really filled, on Windows only: the lever brings the lane down once and what it gave back is taken. Either designed road meets the goal: the lane back and the game going on if the driver gives it memory, as WDDM does, or the session's end -- the log's line and Impure's box -- if the driver refuses.",
+      "add": [],
+      "refuse_in_battle": "once",
+      "fill_device": true,
+      "goal": {
+        "outcome": [
+          "impure-active",
+          "impure-ended"
+        ],
+        "tadr_ran": false,
+        "refuse_lever": true
+      },
+      "no_network_game": "the card is one machine's, and a network game would only repeat the start-up"
+    },
+    {
+      "name": "wiki-stage-refused",
+      "about": "The retail game whose in-game wiki page is opened with the driver refusing the stage its memory: the page has no 3D image, the game's lane stays up and the battle goes on.",
+      "add": [],
+      "wiki_refused": true,
+      "goal": {
+        "outcome": "impure-active",
+        "tadr_ran": false,
+        "stage_refused": true
+      },
+      "no_network_game": "the lever is one process's, and a network game would only repeat the start-up"
+    },
+    {
+      "name": "pass-refused-ends",
+      "about": "The retail game with the UI pass refused its resources every time from a live battle on: the lane's retries are spent and the session ends as designed -- the log says the lane cannot draw, Impure's box says the game has to close, and dismissing it ends the process with code 1.",
+      "add": [],
+      "refuse_in_battle": "keep",
+      "goal": {
+        "outcome": "impure-ended",
+        "tadr_ran": false
+      },
+      "no_network_game": "the lever is one process's, and a network game would only repeat the start-up"
+    },
+    {
       "name": "gui-stress",
-      "about": "Total Mayhem 11.3.0 with the UI layer asking itself for a fresh start every 120 presents (reseedstress=120 in tagpu_gui.on): each one re-lays the UI atlas while the frame in flight still says Classic++ colour, and re-creates every surface without colour while colour is valid -- the two one-frame disagreements that used to be answered with another fresh start until the layer composited nothing. Under it the layer must ask for no fresh start of its own and never give up",
+      "about": "Total Mayhem 11.3.0 with the UI layer asking itself for a fresh start every 120 presents (reseedstress=120 in tagpu_gui.on): each one re-lays the UI atlas while the frame in flight still says Classic++ colour (undithering on, assets=1 in tagpu_classicpp.cfg: it is off by default), and re-creates every surface without colour while colour is valid -- the two one-frame disagreements that used to be answered with another fresh start until the layer composited nothing. Under it the layer must ask for no fresh start of its own and never give up",
       "add": [
         {
           "fixture": "mayhem-11.3.0",
@@ -322,6 +407,10 @@
         {
           "file": "tagpu_gui.on",
           "text": "reseedstress=120"
+        },
+        {
+          "file": "tagpu_classicpp.cfg",
+          "text": "assets=1"
         }
       ],
       "goal": {
@@ -374,6 +463,9 @@
           "ARMAABOAT",
           "ALL_L2"
         ]
+      },
+      "calib": {
+        "unit_limit": 1000
       }
     },
     {
@@ -407,7 +499,7 @@
     },
     {
       "name": "tazero-alpha5",
-      "about": "TA Zero Alpha 5 as TA Forever installs it, with Impure's ddraw.dll copied over the folder's: its own exe imports ZDRAW.dll (TADR 2025.4.24 under Zero's name) and ZPLAYX.dll (the recorder), and ZDRAW's DllMain loads Impure from inside its start-up; the exe keeps its settings under Software\\TA Zero",
+      "about": "TA Zero Alpha 5 as TA Forever installs it (its map pack included), with Impure's ddraw.dll copied over the folder's: its own exe imports ZDRAW.dll (TADR 2025.4.24 under Zero's name) and ZPLAYX.dll (the recorder), and ZDRAW's DllMain loads Impure from inside its start-up; the exe keeps its settings under Software\\TA Zero",
       "add": [
         {
           "fixture": "tademoz",
@@ -423,6 +515,10 @@
         },
         {
           "fixture": "tazero-taz31-120526",
+          "files": "*"
+        },
+        {
+          "fixture": "tazero-mappack",
           "files": "*"
         },
         {
@@ -447,6 +543,64 @@
       },
       "scenarios": {
         "battle": "compat-battle-tazero",
+        "host": "compat-mp-host-tazero",
+        "join": "compat-mp-join-tazero"
+      },
+      "calib": {
+        "end_type": "ARMT1SOLAR"
+      }
+    },
+    {
+      "name": "tazero-wildhunt",
+      "about": "tazero-alpha5's folder with 6P Wild Hunt from TA Forever's map vault, its battle fought there: 65,029 terrain tiles, near the u16 tile index's 65,536, a map whose terrain the atlas must hold whole",
+      "add": [
+        {
+          "fixture": "tademoz",
+          "files": "*"
+        },
+        {
+          "fixture": "tazero-base",
+          "files": "*"
+        },
+        {
+          "fixture": "tazero-alpha5",
+          "files": "*"
+        },
+        {
+          "fixture": "tazero-taz31-120526",
+          "files": "*"
+        },
+        {
+          "fixture": "tazero-mappack",
+          "files": "*"
+        },
+        {
+          "fixture": "tadr-2025.4.24-zero",
+          "files": "*"
+        },
+        {
+          "fixture": "map-6p-wild-hunt",
+          "files": "*"
+        }
+      ],
+      "goal": {
+        "outcome": "impure-active",
+        "tadr_ran": false,
+        "tadr_started": true
+      },
+      "registry_roots": [
+        "Software\\TA Zero"
+      ],
+      "content": {
+        "units": [
+          "GOKCOMMANDER",
+          "GOKT1AAHOVER",
+          "GOKT1AIRPAD"
+        ]
+      },
+      "no_network_game": "the folder's network game is tazero-alpha5's; this row is its battle on the big map",
+      "scenarios": {
+        "battle": "compat-battle-tazero-wildhunt",
         "host": "compat-mp-host-tazero",
         "join": "compat-mp-join-tazero"
       }

@@ -110,6 +110,7 @@
 #include "tagpu_packet_pub.h"
 #include "crc32.h"
 #include "tagpu_log.h"
+#include "tagpu_zoom.h"     /* TAGPU_ZOOM_FLOOR_LO/HI: the command's level bounds */
 
 #define PK_MAXSLOTS   5                    /* the frame instance's 5; cmd's 4 */
 #define PK_RESERVE    TAGPU_PK_RESERVE     /* address space per FRAME slot    */
@@ -127,37 +128,38 @@
 #define PK_SUFFIX     8u                   /* crc, tail_seq                    */
 
 /* THE FRAME SLOT'S RESERVE HOLDS THE FRONT LAYERS AND THE UNIT-SCALED TABLES
-   AT THE DESIGN POINT. The publisher lays down the two fog grids and the shade
+   AT THE DESIGN POINT. The publisher lays down the fog source and the shade
    table first, then the pieces, units, wrecks and anchors, then the map's own
    features while the mirror is taking them (tagpu_packet_pub.c, fill_frame),
    so those are the part a reserve that is too small would cut -- and a frame
-   below 1x without its fog grids is drawn bare, a truncated unit, piece or
+   without its fog source draws no unit but the watched player's own and no
+   wreck (tagpu_native.c), a truncated unit, piece or
    wreck table refuses the frame's whole unit hand-over, and a cut map-feature
    table holds the mirror off for another packet. The tables' sum below is
    every slot of TAGPU_PK_DESIGN_SLOTS at stock's worst unit model (36 pieces,
    ARMSCORP/CORSCORP), every record of the wreck pool at stock's worst wreck
    model (19 pieces, armscab_dead; 265 of the 285 3DO features are one piece),
-   the anchor table, and the map-feature table at its cap: 20.1 MB under the
-   raised limits. The front is sized by the screen, not by a count, so it is an
-   allowance: on a 3840x2160 screen (a 3712 x 2096 viewport inside the stock
-   HUD) the wide grid is 543 x 316 cells, 343 176 B (tagpu_fogwide.c,
-   fogw_capacity, at the zoom floor), the engine's grid 118 x 68, 16 048 B
-   (0x483BB8's allocation), and the shade table 8 KB [COMPUTED]; the allowance
-   is 512 KB. What follows -- build orders, effects, the UI's render half, the
-   font -- is bounded by its own caps and truncates on its own bit, which costs
-   that layer alone. The reserve is address space, five slots of it in a
-   32-bit process whose largest free block has been logged as low as 43.6 MB
-   (gpu-status.md §2.86), so it is sized to the design point rather than
-   rounded up; pages are committed as the packets grow (`slot_commit`), so a
-   game pays only for what it publishes. */
+   the anchor table, the map-feature table at its cap and the unit-type table
+   at TAGPU_LIM_TYPES rows: 20.3 MB under the raised limits. The front is the
+   fog source at its cap -- TAGPU_FOG_MAXDIM cells a side, 2 bits a cell,
+   1 MiB, the price of fog on a 65 536-px map --
+   plus the 8 KB shade table and slack [COMPUTED]. What follows -- build
+   orders, effects, the UI's render half, the font -- is bounded by its own
+   caps and truncates on its own bit, which costs that layer alone. The reserve
+   is address space, five slots of it in a 32-bit process whose largest free
+   block has been logged as low as 43.6 MB (gpu-status.md §2.86), so it is
+   sized to the design point rather than rounded up; pages are committed as the
+   packets grow (`slot_commit`), so a game pays only for what it publishes. */
 #define PK_DESIGN_PIECES 36u
 #define PK_DESIGN_WRECK_PIECES 19u
-#define PK_DESIGN_FRONT (512u << 10)
+#define PK_DESIGN_FRONT ((unsigned)TAGPU_FOG_MAXDIM / 16u * (unsigned)TAGPU_FOG_MAXDIM * 4u + \
+                         (64u << 10))
 #define PK_UNIT_WORST (sizeof(TAGPU_PACKET) + \
     TAGPU_PK_DESIGN_SLOTS * (sizeof(TAGPU_PK_UNIT) + PK_DESIGN_PIECES * sizeof(TAGPU_PK_PIECE)) + \
     TAGPU_PK_MAX_WRECKS * (sizeof(TAGPU_PK_WRECK) + PK_DESIGN_WRECK_PIECES * sizeof(TAGPU_PK_PIECE)) + \
     TAGPU_PK_MAX_ANCHORS * sizeof(TAGPU_PK_ANCHOR) + \
-    TAGPU_PK_MAX_MAPFEAT * sizeof(TAGPU_PK_MAPFEAT) + 64u /* the tables' 4-alignment */)
+    TAGPU_PK_MAX_MAPFEAT * sizeof(TAGPU_PK_MAPFEAT) + \
+    (unsigned)TAGPU_LIM_TYPES * sizeof(TAGPU_PK_UTYPE) + 64u /* the tables' 4-alignment */)
 typedef char pk_reserve_design[(PK_RESERVE >= PK_DESIGN_FRONT + PK_UNIT_WORST) ? 1 : -1];
 
 /* the record's prefix and suffix, wherever the instance's suffix sits */
@@ -373,7 +375,7 @@ static int pkx_publish(PKX* m, pkx_fill_fn fill, void* ctx, int force)
     /* A FILL THAT DID NOT FIT IS DONE AGAIN, NOT PUBLISHED, WHILE THE SLOT
        CAN GROW TO IT. Published, it is a frame with tables missing — at a
        level's start, when the world tables first outgrow a slot, a frame with
-       no fog grid, no shade table and no units, which the native pass draws
+       no fog source, no shade table and no units, which the native pass draws
        with no fog at all. The slot is still this side's alone (W, not yet
        exchanged), so committing more of its pages and filling it again is
        invisible to the consumer: the head stored above stays, and the tail is
@@ -474,6 +476,11 @@ int tagpu_cmd_post(const TAGPU_CMD* c)
     return ok;
 }
 
+unsigned tagpu_cmd_posted_seq(void)
+{
+    return s_lastPosted.cmd_seq;
+}
+
 /* ------------------------------------------------------- the consumer ---- */
 
 /* One area inside the record: 4-aligned, after the header, and inside the
@@ -490,6 +497,16 @@ static int table_ok(const TAGPU_PACKET* p, unsigned off, unsigned n, unsigned st
     if (!n) return 1;
     if (n > TAGPU_PK_TABLE_MAX) return 0;        /* a count is a loop bound      */
     return area_ok(p, off, n * stride);
+}
+static int board_coord(int32_t v) { return v >= -TAGPU_PK_PLACE_COORD && v <= TAGPU_PK_PLACE_COORD; }
+/* a board text: `len` glyphs of the engine font's range, then a NUL */
+static int board_text_ok(const char* t, unsigned len)
+{
+    unsigned k;
+    if (len > TAGPU_PK_BD_TEXT || t[len]) return 0;
+    for (k = 0; k < len; k++)
+        if ((unsigned char)t[k] < TAGPU_PK_GLYPH_LO || (unsigned char)t[k] > TAGPU_PK_GLYPH_HI) return 0;
+    return 1;
 }
 /* one unit's or wreck's piece run, inside the PIECES TABLE rather than merely
    inside the record: a run that pointed at the units table would read a unit's
@@ -561,6 +578,20 @@ static const char* frame_valid(const void* rec)
     if (!table_ok(p, p->off_pieces, p->n_pieces, sizeof(TAGPU_PK_PIECE))) return "pieces table";
     if (!table_ok(p, p->off_wrecks, p->n_wrecks, sizeof(TAGPU_PK_WRECK))) return "wrecks table";
     if (!table_ok(p, p->off_anchors, p->n_anchors, sizeof(TAGPU_PK_ANCHOR))) return "anchors table";
+    /* the unit-type table: its consumer indexes it by a unit's type row, which
+       it bounds by `utype_n` */
+    if (!table_ok(p, p->utype_off, p->utype_n, sizeof(TAGPU_PK_UTYPE))) return "unit type table";
+    if (p->utype_n > (unsigned)TAGPU_LIM_TYPES) return "more unit types than the table holds";
+    /* the animated-face table: the bake binary-searches it by state, so the
+       order it rests on is checked here with the extent */
+    if (!table_ok(p, p->anim_off, p->anim_n, sizeof(TAGPU_PK_ANIM))) return "animated face table";
+    if (p->anim_n > TAGPU_PK_MAX_ANIM) return "more animated faces than the table holds";
+    {
+        const TAGPU_PK_ANIM* a = tagpu_pk_anims(p);
+        unsigned i;
+        for (i = 1; i < p->anim_n; i++)
+            if (a[i].state <= a[i - 1].state) return "animated face table out of order";
+    }
     /* the build-orders table (the build ghost). Its consumer walks it with the
        raw pointer and no cap of its own, which is this line's whole point:
        every table a consumer indexes by `n_` alone is checked HERE. */
@@ -621,7 +652,8 @@ static const char* frame_valid(const void* rec)
         const TAGPU_PK_SWEEP* h = tagpu_pk_sweep(p);
         const TAGPU_PK_SWEEPITEM* it = tagpu_pk_sweepitems(p);
         unsigned k, c;
-        if (h->kind > 2 || h->style > 2 || h->hot < -1 || h->hot > 2 || h->flags > 15)
+        if (h->kind >= TAGPU_PK_SWEEP_KINDS || h->style > 2 || h->hot < -1 || h->hot >= TAGPU_PK_SWEEP_KINDS ||
+            h->flags > 15)
             return "sweep header enums";
         for (c = 0; c < 2; c++) {
             const int16_t* r = c ? h->tongue : h->pop;
@@ -645,6 +677,103 @@ static const char* frame_valid(const void* rec)
             if (e->w < 1 || e->w > TAGPU_PK_SWEEP_BOXMAX || e->d < 1 || e->d > TAGPU_PK_SWEEP_BOXMAX)
                 return "sweep item size";
         }
+    }
+    /* the formation move's dots: the marker pass walks the count as its loop bound and projects
+       every dot with arithmetic that the coordinate bound keeps from overflowing */
+    if (!table_ok(p, p->off_form, p->n_form, sizeof(TAGPU_PK_FORMDOT))) return "formation table";
+    if (p->n_form > TAGPU_PK_MAX_FORM) return "more formation dots than the table holds";
+    {
+        const TAGPU_PK_FORMDOT* fd = tagpu_pk_form(p);
+        unsigned k;
+        for (k = 0; k < p->n_form; k++)
+            if (fd[k].x < -TAGPU_PK_PLACE_COORD || fd[k].x > TAGPU_PK_PLACE_COORD ||
+                fd[k].alt < -TAGPU_PK_PLACE_COORD || fd[k].alt > TAGPU_PK_PLACE_COORD ||
+                fd[k].z < -TAGPU_PK_PLACE_COORD || fd[k].z > TAGPU_PK_PLACE_COORD)
+                return "formation dot coordinate";
+    }
+    /* the range rings: tagpu_range.c walks the count, indexes PK_UNIT with `uidx` after its
+       own test against n_units, and hands the numbers to a compute pass whose march is bounded
+       by the range (tagpu_range_comp.h) -- so the range, the velocity and gravity are bounded here */
+    if (!table_ok(p, p->off_range, p->n_range, sizeof(TAGPU_PK_RANGE))) return "range header";
+    if (p->n_range > 1u) return "more than one range header";
+    if (!table_ok(p, p->off_ring, p->n_ring, sizeof(TAGPU_PK_RING))) return "range ring table";
+    if (p->n_ring > TAGPU_PK_MAX_RING) return "more range rings than the table holds";
+    if (p->n_ring && !p->n_range) return "range rings without their header";
+    if (p->n_range) {
+        const TAGPU_PK_RANGE* h = tagpu_pk_range(p);
+        const TAGPU_PK_RING* r = tagpu_pk_rings(p);
+        unsigned k, c;
+        if (!(h->grav > 0.0f && h->grav <= 1.0f)) return "range gravity";
+        for (c = 0; c < 3; c++)
+            if (h->mouse[c] < -TAGPU_PK_PLACE_COORD || h->mouse[c] > TAGPU_PK_PLACE_COORD)
+                return "range mouse";
+        for (k = 0; k < p->n_ring; k++) {
+            for (c = 0; c < 3; c++)
+                if (r[k].pos[c] < -TAGPU_PK_PLACE_COORD || r[k].pos[c] > TAGPU_PK_PLACE_COORD)
+                    return "range ring centre";
+            if (r[k].range < 1 || r[k].range > TAGPU_PK_RING_RMAX) return "range ring radius";
+            if (r[k].cls > TAGPU_PK_RC_LAST || r[k].layer > TAGPU_PK_RL_LAST ||
+                r[k].style > TAGPU_PK_RS_LAST) return "range ring enum";
+            if (r[k].flags & TAGPU_PK_RF_BALLISTIC) {
+                if (!(r[k].v > 0.0f && r[k].v <= TAGPU_PK_RING_VMAX)) return "range ring velocity";
+                if (!(r[k].minbarrel >= -3.2f && r[k].minbarrel <= 3.2f)) return "range ring barrel";
+            }
+        }
+    }
+    /* ImpAI's overlay: the marker pass walks the count, picks a colour by the kind, the layer and the
+       shade from fixed tables, and projects every point with arithmetic the coordinate bound keeps from
+       overflowing */
+    if (!table_ok(p, p->off_impaihdr, p->n_impaihdr, sizeof(TAGPU_PK_IMPAIHDR))) return "impai header";
+    if (p->n_impaihdr > 1u) return "more than one impai header";
+    if (!table_ok(p, p->off_impai, p->n_impai, sizeof(TAGPU_PK_IMPAI))) return "impai table";
+    if (p->n_impai > TAGPU_PK_MAX_IMPAI) return "more impai items than the table holds";
+    if (p->n_impai && !p->n_impaihdr) return "impai items without their header";
+    if (p->n_impaihdr) {
+        const TAGPU_PK_IMPAIHDR* h = tagpu_pk_impaihdr(p);
+        const TAGPU_PK_IMPAI* it = tagpu_pk_impai(p);
+        unsigned k;
+        if (h->seat >= 10u || h->layer > TAGPU_PK_IL_LAST) return "impai header seat or layer";
+        for (k = 0; k < p->n_impai; k++) {
+            const TAGPU_PK_IMPAI* e = &it[k];
+            if (e->kind > TAGPU_PK_IM_LAST || e->seat >= 10u) return "impai item kind or seat";
+            if (e->x < -TAGPU_PK_PLACE_COORD || e->x > TAGPU_PK_PLACE_COORD ||
+                e->h < -TAGPU_PK_PLACE_COORD || e->h > TAGPU_PK_PLACE_COORD ||
+                e->z < -TAGPU_PK_PLACE_COORD || e->z > TAGPU_PK_PLACE_COORD)
+                return "impai item coordinate";
+            if (e->kind == TAGPU_PK_IM_CELL &&
+                ((e->level & 0x7Fu) < 1u || (e->level & 0x7Fu) > 15u || e->size < 1u ||
+                 e->size > TAGPU_PK_IMPAI_SIDE))
+                return "impai cell shade or side";
+        }
+    }
+    /* the drawing board: the marker pass walks both counts, projects every point with arithmetic
+       the coordinate bound keeps from overflowing, and draws each text glyph by glyph up to its
+       length */
+    if (!table_ok(p, p->off_board, p->n_board, sizeof(TAGPU_PK_BOARD))) return "board header";
+    if (!table_ok(p, p->off_bdseg, p->n_bdseg, sizeof(TAGPU_PK_BDSEG))) return "board segments";
+    if (!table_ok(p, p->off_bdmark, p->n_bdmark, sizeof(TAGPU_PK_BDMARK))) return "board markers";
+    if (p->n_board > 1u || p->n_bdseg > TAGPU_PK_MAX_BDSEG || p->n_bdmark > TAGPU_PK_MAX_BDMARK ||
+        ((p->n_bdseg || p->n_bdmark) && !p->n_board))
+        return "board counts";
+    if (p->n_board) {
+        const TAGPU_PK_BOARD* h = tagpu_pk_board(p);
+        const TAGPU_PK_BDSEG* s = tagpu_pk_bdsegs(p);
+        const TAGPU_PK_BDMARK* m = tagpu_pk_bdmarks(p);
+        unsigned k, c;
+        if (h->flags > 15u || !board_text_ok(h->text, h->len)) return "board header fields";
+        if (h->erase < 0 || h->erase > TAGPU_PK_PLACE_COORD) return "board eraser";
+        for (c = 0; c < 3; c++)
+            if (!board_coord(h->pen[c]) || !board_coord(h->box[c])) return "board pen or box";
+        for (k = 0; k < p->n_bdseg; k++)
+            for (c = 0; c < 3; c++)
+                if (!board_coord(s[k].a[c]) || !board_coord(s[k].b[c])) return "board segment end";
+        for (k = 0; k < p->n_bdmark; k++)
+            if (!board_coord(m[k].x) || !board_coord(m[k].h) || !board_coord(m[k].z) ||
+                (m[k].flags != 0u && m[k].flags != TAGPU_PK_BDM_EDIT &&
+                 m[k].flags != TAGPU_PK_BDM_CURSOR && m[k].flags != TAGPU_PK_BDM_EDGE) ||
+                m[k].ping > TAGPU_PK_BD_PING || (m[k].ping && m[k].flags > TAGPU_PK_BDM_EDIT) ||
+                !board_text_ok(m[k].text, m[k].len))
+                return "board marker";
     }
     if (p->n_units && p->unit_slots && p->n_units > p->unit_slots) return "more units than slots";
     /* the publisher's own table caps, which the render thread sizes its
@@ -683,22 +812,57 @@ static const char* frame_valid(const void* rec)
             if (w[k].base_piece != 0xFFFFu && w[k].base_piece >= w[k].nparts) return "wreck base piece";
         }
     }
-    /* THE FOUR EFFECT TABLES. Each count is bounded by what the
+    /* THE THREE EFFECT TABLES. Each count is bounded by what the
        ENGINE's own array allows — 300 projectile slots, 300 explosion records,
        100 debris slots — so a consumer's loop can never run past the array the
-       publisher walked even if the record were corrupt. The particle table's
-       cap is ours, and its per-layer counts have to add up to it or the
-       consumer's layer walk would read another layer's entries. */
+       publisher walked even if the record were corrupt. */
     if (!table_ok(p, p->off_proj,   p->n_proj,   sizeof(TAGPU_PK_PROJ)))   return "projectiles table";
     if (!table_ok(p, p->off_expl,   p->n_expl,   sizeof(TAGPU_PK_EXPL)))   return "explosions table";
     if (!table_ok(p, p->off_debris, p->n_debris, sizeof(TAGPU_PK_DEBRIS))) return "debris table";
-    if (!table_ok(p, p->off_part,   p->n_part,   sizeof(TAGPU_PK_PART)))   return "particles table";
     if (p->n_proj   > TAGPU_PK_MAX_PROJ)   return "more projectiles than slots";
     if (p->n_expl   > TAGPU_PK_MAX_EXPL)   return "more explosions than records";
     if (p->n_debris > TAGPU_PK_MAX_DEBRIS) return "more debris than slots";
-    if (p->n_part   > TAGPU_PK_MAX_PART)   return "more particles than the cap";
+    /* THE PARTICLE EVENTS: whole records, at most the packet's cap; every value in one is used
+       as data by the shader (tagpu_pevt.h), and what it indexes or divides by is bounded here:
+       the layer, the class, a sprite event's particle count, frame modulus and period (its
+       frame then lies in 0..nseq1-1, which the shader bounds again by the frame table), a
+       wake event's dot count and period (its death walks are data the shader compares), and a
+       smoke event's interval (a divisor), reset, frame cap, sequence and puff count, which bound
+       the shader's frame walk; the wind's rows are whole and at most the ring */
+    if (!table_ok(p, p->off_pevt, p->n_pevt, sizeof(TAGPU_PEVT))) return "particle event table";
+    if (p->n_pevt > TAGPU_PK_MAX_PEVT) return "more particle events than the cap";
+    if (!table_ok(p, p->off_pwind, p->n_pwind, 16u)) return "particle wind table";
+    if (p->n_pwind > TAGPU_PEVT_WIND) return "more wind rows than the ring";
+    {
+        unsigned s;
+        for (s = 0; s < TAGPU_PEVT_NSEQ; s++)
+            if (p->pevt_nframe[s] > TAGPU_PEVT_NFRAME) return "more sprite frames than the table";
+    }
+    {
+        const TAGPU_PEVT* q = tagpu_pk_pevt(p);
+        unsigned k;
+        for (k = 0; k < p->n_pevt; k++) {
+            const unsigned c = TAGPU_PEVT_CLASS(q[k].flags);
+            if (TAGPU_PEVT_LAYER(q[k].flags) >= TAGPU_PK_NLAYER) return "particle event layer";
+            if (c >= TAGPU_PEVT_NCLASS) return "particle event class";
+            if (TAGPU_PEVT_SMOKE(c)) {
+                if (q[k].ival < 1 || q[k].reset < 2 || q[k].ncap > TAGPU_PEVT_SMOKE_NCAP ||
+                    q[k].seqsel < 0 || q[k].seqsel > 1 || q[k].npuff < 1)
+                    return "smoke event fields";
+            } else if (c == TAGPU_PEVT_C_WAKE) {
+                if (q[k].nsub < 0 || q[k].nsub > 2 || q[k].period < 1 ||
+                    q[k].period > TAGPU_PEVT_WAKE_PERIOD)
+                    return "wake event fields";
+            } else if (c != TAGPU_PEVT_C_NANO &&
+                (q[k].nsub < 0 || q[k].nsub > (int)TAGPU_PEVT_NPART || q[k].nseq1 < 1 ||
+                 (c == TAGPU_PEVT_C_FIRE && q[k].period < 1)))
+                return "sprite event fields";
+        }
+    }
     if (p->lht_len && (p->lht_len != TAGPU_PK_LHT_BYTES || !area_ok(p, p->lht_off, p->lht_len)))
         return "lighten table area";
+    if (p->alp_len && (p->alp_len != TAGPU_PK_ALP_BYTES || !area_ok(p, p->alp_off, p->alp_len)))
+        return "blend table area";
     /* THE EFFECTS MODELS. Every index the rasteriser follows out of them is
        bounded here -- a model's vertex run and its shape, a shape's face run,
        a face's index run and every index against its shape's vertex count --
@@ -739,50 +903,23 @@ static const char* frame_valid(const void* rec)
                 return "fx model vertex run";
         }
     }
-    {
-        unsigned k, sum = 0;
-        for (k = 0; k < TAGPU_PK_NLAYER; k++) {
-            if (p->part_n[k] > p->n_part) return "particle layer count";
-            sum += p->part_n[k];
-        }
-        if (sum != p->n_part) return "particle layer counts do not sum";
+    /* THE FOG SOURCE. The bound a consumer needs is that every word it can
+       read is inside the bytes it was handed: `tagpu_fog_cell` reads word
+       `cy * stride + (cx >> 4)` for cx < w, cy < h only, and with `stride ==
+       (w + 15) / 16` that is below `stride * h`, the area checked here against
+       the record's own extent. The dimension ceiling is the reserve's design
+       point and the format's (tagpu_fogsrc.h). */
+    if (p->fogsrc_w || p->fogsrc_h || p->fogsrc_stride || p->fogsrc_off) {
+        if (p->fogsrc_w < 1 || p->fogsrc_h < 1 ||
+            p->fogsrc_w > TAGPU_FOG_MAXDIM || p->fogsrc_h > TAGPU_FOG_MAXDIM ||
+            p->fogsrc_stride != tagpu_fog_stride(p->fogsrc_w))
+            return "fog source dims";
+        if (!area_ok(p, p->fogsrc_off,
+                     (unsigned)p->fogsrc_stride * (unsigned)p->fogsrc_h * 4u))
+            return "fog source area";
     }
-    /* THE PARTICLE TABLE'S TWO INDEX BYTES. `kind` indexes a consumer's
-       six-row class table and `layer` a ten-row one; every index a consumer
-       forms out of this packet is bounded here, these two included. */
-    {
-        const TAGPU_PK_PART* q = tagpu_pk_part(p);
-        unsigned k;
-        for (k = 0; k < p->n_part; k++) {
-            if (q[k].kind >= TAGPU_PK_NPARTKIND) return "particle kind";
-            if (q[k].layer >= TAGPU_PK_NLAYER) return "particle layer";
-        }
-    }
-    /* THE TWO FOG GRIDS. The bound a consumer needs is not a cap
-       on the dimensions — it is that the bytes it was given hold every index it
-       can form. `len == cols * rows * 2`, checked here against the record's own
-       extent, IS that bound: the largest index is cols*rows - 1 and the area is
-       exactly cols*rows entries long. The dimension ceiling below is a sanity
-       filter on two numbers read out of engine memory, not the safety
-       argument. */
-    if (p->fog_len || p->fog_cols || p->fog_rows) {
-        if (p->fog_cols <= 0 || p->fog_rows <= 0 ||
-            p->fog_cols > TAGPU_PK_FOG_DIMCAP || p->fog_rows > TAGPU_PK_FOG_DIMCAP)
-            return "fog grid dims";
-        if (p->fog_len != (unsigned)p->fog_cols * (unsigned)p->fog_rows * 2u ||
-            !area_ok(p, p->fog_off, p->fog_len))
-            return "fog grid area";
-    }
-    if (p->fogw_len || p->fogw_cols || p->fogw_rows) {
-        if (p->fogw_cols <= 0 || p->fogw_rows <= 0 ||
-            p->fogw_cols > TAGPU_PK_FOG_DIMCAP || p->fogw_rows > TAGPU_PK_FOG_DIMCAP)
-            return "wide fog grid dims";
-        if (p->fogw_len != (unsigned)p->fogw_cols * (unsigned)p->fogw_rows * 2u ||
-            !area_ok(p, p->fogw_off, p->fogw_len))
-            return "wide fog grid area";
-    }
-    /* THE UI's TWO MINIMAP AREAS, bounded the same way the fog grids
-       are: the length has to be exactly what the dimensions describe, so the
+    /* THE UI's TWO MINIMAP AREAS, bounded the same way the fog source
+       is: the length has to be exactly what the dimensions describe, so the
        largest index a consumer can form is inside the bytes it was handed. */
     if (p->mm_len || p->mm_w || p->mm_h) {
         if (p->mm_w <= 0 || p->mm_h <= 0 ||
@@ -827,8 +964,10 @@ static const char* cmd_valid(const void* rec)
 {
     const TAGPU_CMD* c = (const TAGPU_CMD*)rec;
     if (c->used_bytes != sizeof(TAGPU_CMD)) return "cmd size";
-    if (!(c->zoom >= 0.05f && c->zoom <= 16.0f)) return "cmd zoom";
-    if (c->live > 1u || c->hold_on > 1u || c->drop_follow > 1u) return "cmd flags";
+    if (!(c->zoom >= TAGPU_ZOOM_FLOOR_LO && c->zoom <= 16.0f)) return "cmd zoom";
+    if (!(c->reach_zoom >= TAGPU_ZOOM_FLOOR_LO && c->reach_zoom <= TAGPU_ZOOM_FLOOR_HI))
+        return "cmd reach";
+    if (c->live > 1u || c->hold_on > 1u || c->drop_follow > 1u || c->icons > 1u) return "cmd flags";
     /* the hold is clamped at its source (tagpu_input.c) so that a wild number
        in the file cannot refuse the whole record and with it every other
        command; this bound is the backstop, not the gate */

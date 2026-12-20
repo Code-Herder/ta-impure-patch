@@ -65,10 +65,19 @@ typedef struct {
     float ss;                   /* supersample factor (1 or 2)                */
     int   scafOn;
     float scafP[4];             /* vpL, vpT, vw, vh                           */
-    float fogOrg[2], fogDim[2];
     float sun[3], amb, norm;    /* the units' sun, ambient, 1/unitLevel       */
     int   shNeutral;            /* the engine's neutral SHD row (unshaded)    */
 } TAGPU_PDVIEW;
+
+/* the shade image: row 0 the multiplier by SHD row, row 1 + c the index the
+   engine's table maps colour c to at each row (tagpu_render3do.h) */
+#define TAGPU_R3D_SHK_W 32
+#define TAGPU_R3D_SHK_H (1 + 256)
+
+#define TAGPU_PD_SHADE_DEFAULT 0u   /* COB dont-shade: the default row 15      */
+#define TAGPU_PD_SHADE_ROWS    1u   /* its vertices' own rows                  */
+#define TAGPU_PD_SHADE_LIVE    2u   /* drawn live, unlit, into the keyed scratch */
+#define TAGPU_PD_SHADE_PAINT   3u   /* drawn live, unlit, onto the frame        */
 
 typedef struct {
     /* the type's bake. Both must be non-NULL and from the same frame's
@@ -80,7 +89,20 @@ typedef struct {
        the body turn folded in. An all-zero matrix is a piece this unit is not
        showing, and collapses its triangles onto the model origin. */
     const float* pose;
-    const unsigned char* shaded;/* per piece: emit_geom_at's `pieceShaded`    */
+    /* per piece, HOW THE ENGINE DRAWS IT, one of TAGPU_PD_SHADE_*: on a lit
+       unit's shade rows, on the dont-shade default row, or live -- a finished
+       unit's dont-cache piece, which the blit 0x459200 draws after the
+       composite through the plain rasteriser, where the builder bakes an
+       unfinished unit's with the rest (0x459971..0x459985). A live piece is on
+       no shade row, so its faces keep their raw indices, and where they land
+       decides what a flat colour 1 is. With a depth plane (path B, every unit
+       with ZBuffer) 0x459830 mode 0 draws them at 0x45962F..0x459641 into the
+       scratch 0x4589C0 cleared to the composite's key, which the blit then
+       skips: LIVE, a hole. Without one (path A) 0x4584D0 at
+       0x4593D4..0x4593FF draws them straight onto the blit's destination, and
+       its flat span 0x4C0330 fills with no key test: PAINT, palette index 1
+       (tagpu_native.c FS). */
+    const unsigned char* shaded;
     /* per piece, the visibility WORD the slant and the wire read:
          0  the unit is not showing this piece at all (`P_FLAGS` bit 0 clear)
          1  showing it
@@ -159,11 +181,6 @@ typedef struct {
 #define TAGPU_PDSH_SIL    1
 #define TAGPU_PDSH_SLANT  2
 
-/* Whether the pass has TRIED to arm and refused, as opposed to not having
-   run yet. Safe to call from the GAME thread, where `owndraw`'s classifier
-   reads it to log the refusal once: the render thread is the only writer. */
-int  tagpu_posedraw_refused(void);
-
 /* once per frame, before anything else. `frame_counter` is the fork's
    monotonic render-thread counter and stamps this frame's hand-over. */
 void tagpu_posedraw_frame(unsigned frame_counter);
@@ -199,8 +216,8 @@ void tagpu_posedraw_end(void);
    tagpu_vk_unit.c records them as a stage of its own, stencil-masked, before
    the bodies, with two pipelines. `wireFirst`/`wireCount` carry the bake's
    WIRE range for a unit with `nanoOn`, `wire` its colour, and tagpu_vk_unit.c
-   poses the range's vertex pairs on the CPU into line records and draws them
-   after the bodies with tagpu_posedraw.c's WVS.
+   draws the range's vertex pairs after the bodies with tagpu_posedraw.c's
+   WVS, which poses them on the device.
 
    NO POSED UNIT CASTS INTO THE CAST-SHADOW MAP, and this is the one that looks
    done. tagpu_vk_unit.c builds a `pose_depth` pipeline from the VS + DFS in
@@ -346,9 +363,8 @@ typedef struct TAGPU_PDHAND {
     const float* flags; const float* vis; unsigned nflag;
     /* THE EFFECTS MODELS' RUNS, 8 floats each (TAGPU_PDFX), every fx record's
        back to back. The storage buffer carries them after the two word
-       sections and the consumer's wire records (tagpu_vk_unit.c), so a
-       record's first run is at vec4 `nrow + nflag / 2 + <the wire's vec4> +
-       2 * first`. */
+       sections (tagpu_vk_unit.c), so a record's first run is at vec4
+       `nrow + nflag / 2 + 2 * first`. */
     const float* runs;  unsigned nrun;
 
     /* THE VERTEX STAGE'S BLOCK, as `_begin` left it. Its std140 offsets are
@@ -363,7 +379,6 @@ typedef struct TAGPU_PDHAND {
        posed unit from a flat up normal rather than from vNrm. */
     int   restored, scafOn, lambert, shadowOn;
     float scafP[4], ss;
-    float fogOrgX, fogOrgY, fogCols, fogRows;
     float sun[3], amb, norm;
     /* the cast-shadow read-back block, and it is only meaningful while
        `shadowOn` is 1. `shadowOn` is the constant 0 and nothing writes the
@@ -391,8 +406,8 @@ typedef struct TAGPU_PDHAND {
        changed, so the Vulkan pass re-uploads on a change and not per frame.
        The unit atlas's indices are tagpu_render3do.h's mirror, which the
        Vulkan pass expands into its base atlas, and the face-shade multipliers
-       its array; the palette is tagpu_pal's snapshot; the fog grid is what the
-       native pass built this frame.
+       its array; the palette is tagpu_pal's snapshot. The fog is not here:
+       the consuming pass samples the slot's fog image (tagpu_vk_fog.h).
 
        THE CLASSIC++ RESTORED TWIN IS NOT HERE AS TEXELS: it crosses as the
        frame LIST below, which the consuming pass paints into its own twin on
@@ -427,15 +442,12 @@ typedef struct TAGPU_PDHAND {
        `atlasRgbAniso` above comes from the same accessor for the same
        reason. */
     int                               restoreDim, restoreMips;
-    /* the face-shade multiplier, 32 floats by SHD row (tagpu_r3d_shade_k),
+    /* the face-shade multiplier by SHD row with the engine's shade table
+       under it, TAGPU_R3D_SHK_W x TAGPU_R3D_SHK_H floats (tagpu_r3d_shade_k),
        aliased: it is the material layer's own array */
     const float*         shadeK;
     /* the engine's table and its serial (tagpu_pal_engine) */
     const unsigned char* pal;     unsigned palSerial;
-    /* COPIED, not aliased: the grid points into a frame packet the game thread
-       reuses, and tagpu_feat.c's own copy exists for the same reason. NULL when
-       this frame had none, which a unit with `uFog & 1` makes a refusal. */
-    const unsigned short* fogGrid; int fogGridCols, fogGridRows;
 
     /* the scissor the native pass set around these draws, in game-frame pixels
        from the TOP of the frame -- tagpu_vk_feat.c is where the flip onto
@@ -464,26 +476,6 @@ int  tagpu_posedraw_atlas_hand(TAGPU_PDHAND* h);
 int  tagpu_posedraw_atlas_owed(void);
 void tagpu_posedraw_atlas_ack(unsigned serial, int keep);
 
-/* ---- WHO PAINTED A STRUCTURE'S SLANT, REPORTED BY THE PAINTER --------------
-   The structure-shadow gate in tagpu_native.c may only be raised on a frame
-   something actually drew a slant (its comment says why at length: it is
-   "observed, not predicted"), and the only code that knows is the consuming
-   pass. So the consumer SAYS SO after recording its shadow stage, and the
-   producer's next frame reads it and clears it.
-
-   RENDER THREAD ONLY, and the two calls are one iteration of the render loop
-   apart by construction: `tagpu_native_frame` publishes the hand-over and the
-   seam's `tagpu_vk_frame` consumes it later in the SAME iteration, so the
-   `_take` at the top of frame N+1 reads what the painter reported in frame N.
-   That is the one-frame cost the gate's own comment already budgets for, in
-   both directions.
-
-   `_drew` is idempotent within a frame (the consumer may record more than one
-   stage); `_take` reads and clears, so a frame that never reaches the painter
-   lowers the gate on its own. */
-void tagpu_posedraw_slant_drew(void);
-int  tagpu_posedraw_slant_take(void);
-
 /* THIS FRAME HAS UNITS THE HAND-OVER CANNOT CARRY, because the packet they
    came from was truncated: the frame's `otherDraws` becomes non-zero and the
    Vulkan pass draws no unit rather than some of them. Render thread, after
@@ -498,19 +490,12 @@ void tagpu_posedraw_uncarried(void);
    whole count. Neither depends on the effects models -- a unit is recorded
    before any model of its window -- so a count that stands the units down
    is known here from the frame it begins on, or from the next when it first
-   appears after the gather. `_fog_carried`: whether the hand-over will carry
-   the fog grid the native pass holds, with the room for its copy made now;
-   the publish makes the same test on the same grid (`pd_fog_room`), so it
-   cannot answer otherwise. `_shadow_on`: the `shadowOn` the hand-over
+   appears after the gather. `_shadow_on`: the `shadowOn` the hand-over
    publishes. `_mirrors`: the texel mirrors' four fields, read by the same
    two readers the hand-over's are (`tagpu_posedraw_atlas_hand` and
    `tagpu_r3d_shade_k`). */
 int  tagpu_posedraw_other_forecast(void);
-int  tagpu_posedraw_fog_carried(void);
 int  tagpu_posedraw_shadow_on(void);
 void tagpu_posedraw_mirrors(const unsigned char** atlas, int* atlasDim,
                             const unsigned char** pal, const float** shadeK);
-
-/* the widest fog grid the hand-over carries, cells a side */
-#define TAGPU_PD_FOG_MAXDIM 1024
 #endif

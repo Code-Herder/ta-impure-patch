@@ -1,6 +1,5 @@
 #ifndef TAGPU_SETTINGS_H
 #define TAGPU_SETTINGS_H
-#include "tagpu_mod.h"
 /* tagpu_settings -- the player's settings store, `impure.cfg` beside TotalA.exe.
    Design: renderers.md 2.10b.
 
@@ -20,6 +19,9 @@
    which `tagpu_settings_placement` and `tagpu_settings_window` answer
    under every launch: the store is the only thing that places a window or
    says how it presents, and tacli writes those keys before every launch.
+   The seats' AI choice is the other exception: `tagpu_settings_seatai`,
+   `tagpu_settings_seatrush` and `tagpu_settings_netai` answer under every launch, as the engine's own
+   SKIRMISH registry keys are honoured under every launch.
 
    THREADS. Every value a consumer reads is an aligned LONG, written by
    InterlockedExchange and BOUNDED against its key's own table on every read,
@@ -52,11 +54,59 @@ typedef enum {
     TS_EDGE,        /* 1 mirror | 0 black: what the view shows past the map   */
     TS_VSYNC,       /* 1 | 0: present on the display's vertical blank          */
     TS_REPLAYHUD,   /* 100 | 75 | 125 | 150: the replay HUD's own scale, percent */
-    TS_RESOURCE_BASE, /* per-mod radius, Quick Build pairs; versions share a preference */
-    TS_NKEYS = TS_RESOURCE_BASE + MOD_N * 2
+    TS_MEGAZOOM,    /* 0 mouse | 1 tadr: leaving the mega map holds the point under the pointer, or centres it */
+    TS_ICONSCALE,   /* 100 | 75 | 125 | 150 | 200: the strategic icons' size, percent of BAR's */
+    TS_ICONDIST,    /* 100 | 50 | 75 | 150 | 200: where they take over, percent of BAR's distance */
+    TS_ICONFADE,    /* 33 | 0 | 67: their fade band, percent; 0 = BAR's hard switch */
+    TS_FORMATION,   /* 1 on | 0 off: formation move (tagpu_formation.c) */
+    TS_RADARDOTS,   /* 1 always | 0 zoomed: a radar contact's dot in the world view at every
+                       level, or only past the icon distance as the icons are (tagpu_icon.c) */
+    TS_RANGES,      /* 1 on | 0 off: the weapon range rings (tagpu_rangeown.c) */
+    TS_RANGESHIFT,  /* 0 | 1: the attack rings only while Shift is held   */
+    TS_RANGECURSOR, /* 1 | 0: the rings of the unit under the cursor      */
+    TS_RANGESENSOR, /* 1 | 0: the radar, sonar and jammer coverage of a
+                       building being placed                              */
+    TS_SENSORVIEW,  /* 1 | 0: the own and allied radar, sonar and jammer
+                       coverage, always (tagpu_rangeown.c)                */
+    TS_RANGEALLY,   /* TS_RC_* bits: the allied defenses' classes shown   */
+    TS_RANGEENEMY,  /* TS_RC_* bits: the enemy defenses' classes shown    */
+    TS_SEATAI,      /* bit i: computer seat i plays ImpAI, else OTA AI (tagpu_impai.c);
+                       `seatai=1,3` or `none`. Answered under tagpu_defaults.off too:
+                       tagpu_settings_seatai, never tagpu_settings_get              */
+    TS_SEATRUSH,    /* bit i: ImpAI's seat i plays the RUSH style, else ECONOMY (tagpu_impai.c);
+                       `seatrush=1,3` or `none`, a bit counted only where `seatai` has it.
+                       Answered under tagpu_defaults.off too: tagpu_settings_seatrush */
+    TS_NETAI,       /* 1 impai | 0 ota: the battle room's first computer step for the
+                       seats this peer adds (tagpu_skirmish.c). Answered under
+                       tagpu_defaults.off too: tagpu_settings_netai                 */
+    TS_MARKLIFE,    /* 60 | 0: the drawing board's marks fade after this many seconds of game
+                       time, 0 until erased (tagpu_board.c) */
+    TS_DRAWKEY,     /* a virtual key tagpu_settings_drawkey_ok takes: the drawing board's key,
+                       0xDC (VK_OEM_5, `\` on a US layout) by default */
+    TS_SMARTSEL,    /* 1 on | 0 off: smart box select (tagpu_smartsel.c) */
+    TS_BUILDTIME,   /* 1 on | 0 off: the time left over what is being built (tagpu_buildtime.c) */
+    TS_SHADING,     /* 1 on | 0 off: the engine's Shading option, the option word's bit 5, which
+                       sends a structure through the lit rasteriser in both lanes (tagpu_menu.c,
+                       the engine options). No row: the render check turns it off */
+    TS_ANTIALIAS,   /* 1 on | 0 off: the engine's Anti-alias option, the option word's bit 1, which
+                       bakes a structure at 2x and halves it through the blend table, GDI only
+                       (tagpu_menu.c, the engine options). Impure's own is `ss`. No row: the
+                       render check turns it off */
+    TS_NKEYS
 } TagpuSetting;
 
 enum { TS_STYLE_CLASSIC, TS_STYLE_PP, TS_STYLE_CUSTOM };
+
+/* The defense widget's classes, as TS_RANGEALLY / TS_RANGEENEMY hold them and
+   the file spells them: `rangeenemy=ground,air,nuke,cannon`, `none` for no
+   class. BAR's defaults: the enemies' ground, air, nuke and cannon rings, the
+   allies' nuke rings. */
+#define TS_RC_GROUND  0x01
+#define TS_RC_AIR     0x02
+#define TS_RC_NUKE    0x04
+#define TS_RC_CANNON  0x08
+#define TS_RC_LRPC    0x10
+#define TS_RC_ALL     0x1F
 
 /* A screen size packed into one LONG, so it crosses threads like every other
    value. 0 is "native": the selected monitor's own mode. */
@@ -90,6 +140,27 @@ int  tagpu_settings_placement(TagpuSetting key, int* out);
 /* Any thread. Records the value (bounded: an invalid one is refused and
    logged) and marks the store for the next flush. */
 void tagpu_settings_set(TagpuSetting key, int value);
+
+/* The computer seats ImpAI plays, bit i for seat i (TS_SEATAI). A setup choice like the
+   SKIRMISH screen's own registry keys, which the engine honours under every launch: read under
+   tagpu_defaults.off too (research/notes/impai/player.md, The AI button). Any thread; the level
+   init reads it on the loader thread. The SKIRMISH screen's seat button writes it
+   (tagpu_settings_set_seatai); tacli and the player may edit impure.cfg too. */
+int  tagpu_settings_seatai(void);
+/* The seat button's write (tagpu_skirmish.c): the mask, bounded to ten seats, recorded for the next
+   flush under every launch, as it is read under every launch. Any thread. */
+void tagpu_settings_set_seatai(int mask);
+
+/* The ImpAI seats that play the RUSH style, bit i for seat i (TS_SEATRUSH), every other ImpAI seat
+   playing ECONOMY: the same kind of setup choice as `seatai`, read the same way. The SKIRMISH screen's seat
+   button writes it (tagpu_settings_set_seatrush). Any thread. */
+int  tagpu_settings_seatrush(void);
+void tagpu_settings_set_seatrush(int mask);
+
+/* The first computer step of this peer's AI rows in a network game's battle room (TS_NETAI): 1 ImpAI,
+   0 OTA AI; the row's button steps to the other (tagpu_skirmish.c, THE BATTLE ROOM). The same kind of
+   setup choice as `seatai`, answered under tagpu_defaults.off too, and read once at attach. Any thread. */
+int  tagpu_settings_netai(void);
 
 /* Bumped after every set, for readers that cache what they derived. */
 long tagpu_settings_gen(void);
@@ -155,8 +226,31 @@ int  tagpu_settings_spacing_load(TsSpacing* out, int max);
 int  tagpu_settings_put_spacing(const TsSpacing* table, int n, int wait);
 int  tagpu_settings_spacing_name_ok(const char* name, size_t len);
 
-/* The reclaim sweep's kind (tagpu_sweep.c), `reclaimkind=metal|energy|all`: 0 METAL, 1 ENERGY,
-   2 ALL, the default. A malformed value leaves ALL and is logged once; nothing is loaded or kept
+/* The range rings' per-type choice (alt+. / alt+,, tagpu_rangeown.c), keyed by unit name as the
+   spacing is: `rangetoggle=NAME:n:ally:enemy,...`, with `n` the type's ring count when chosen and
+   `ally`/`enemy` the rings shown, one bit a ring. An entry whose `n` no longer matches the type
+   is ignored by the module (BAR keeps its bitmap only while the weapon count is the same). At
+   most TS_RTOGGLE_SAVED types; a type at "every ring on both sides" has no entry. GAME THREAD,
+   the spacing's rules: the load at attach, `put` with `wait` 0 never waits. */
+#define TS_RTOGGLE_SAVED 64
+#define TS_RTOGGLE_RINGS 16
+typedef struct { char name[TS_SPACING_NAME]; int n; int ally; int enemy; } TsRangeToggle;
+int  tagpu_settings_rtoggle_load(TsRangeToggle* out, int max);
+int  tagpu_settings_put_rtoggle(const TsRangeToggle* table, int n, int wait);
+
+/* `mod=`, the mod a start runs (tagpu_modload.h): 1 with its name, 0 with none or under tagpu_defaults.off.
+   The other sets it for the next start; "" for none. */
+int  tagpu_settings_mod(char* out, int cap);
+void tagpu_settings_set_mod(const char* id);
+/* 1 when the file holds every change made so far: what a restart that rests on one asks after tagpu_settings_flush. */
+int  tagpu_settings_saved(void);
+
+/* A key this build does not own, as the file spelled it: 1 with its value, 0 when the file has none.
+   The other drops it, so the next write leaves it out. For a move into another file, at attach. */
+int  tagpu_settings_extra(const char* key, char* value, int cap);
+void tagpu_settings_extra_drop(const char* key);
+/* The reclaim sweep's kind (tagpu_sweep.c), `reclaimkind=metal|energy|all|structures`: 0 METAL,
+   1 ENERGY, 2 ALL (the popup's M + E), the default, 3 STRUCTURES. A malformed value leaves ALL and is logged once; nothing is loaded or kept
    under tagpu_defaults.off. GAME THREAD, as the spacing: the load at attach, before the render
    thread exists; `put` with `wait` 0 never waits and answers 0 when the lock was busy, for a
    later try; the render thread writes the change at its next flush. */
@@ -177,11 +271,42 @@ void tagpu_settings_save_window(int x, int y, int w, int h);
 int  tagpu_settings_ss(void);
 int  tagpu_settings_fps(void);
 
+/* The strategic icons' three settings, percents (TS_ICONSCALE, TS_ICONDIST,
+   TS_ICONFADE): the store's, else the compiled 100, 100 and 33. Any thread;
+   the render thread asks every frame, the pick every hit test. */
+void tagpu_settings_icons(int* scale, int* dist, int* fade);
+/* Radar dots (TS_RADARDOTS): 1 = a contact's dot at every level, 0 = only past the icon
+   distance. The store's, else 1; 0 under tagpu_defaults.off, whose frame is the stock one at 1x.
+   Any thread; the render thread asks every frame, the pick every hover query. */
+int  tagpu_settings_radardots(void);
+/* Build time (TS_BUILDTIME): 1 = the time left is drawn over what is being built. The store's, else
+   1; 0 under tagpu_defaults.off. Any thread; the render thread asks every frame. */
+int  tagpu_settings_buildtime(void);
+/* The drawing board's lifetime (TS_MARKLIFE), seconds of game time, 0 until erased: the store's;
+   60 when the store is ignored (tagpu_defaults.off) or not read. Each player's own: nothing sends
+   it, so allies can keep marks for different times. Game thread, every frame. */
+int  tagpu_settings_marklife(void);
+/* The drawing board's key (TS_DRAWKEY), a virtual key: the store's; 0xDC when the store is ignored
+   or not read. Any thread. */
+int  tagpu_settings_drawkey(void);
+/* Whether `vk` may be the draw key: a keyboard key (0x08..0xFE) other than Esc, which ends a
+   binding; Tab, which opens the options; Return and Backspace, which the board's text box reads;
+   the modifiers (Shift, Ctrl, Alt, the Windows keys), which a held key's combinations need; Caps,
+   Num and Scroll Lock, which toggle; F10, which arrives as WM_SYSKEYDOWN; and Print Screen, which
+   sends no key-down. */
+int  tagpu_settings_drawkey_ok(int vk);
 /* Vsync (0 | 1): the store under every launch, as the placement is, then 1.
    No lever: the harness sets it through the store. It is the only frame pacing
    there is -- on, the present waits for the vertical blank and the limiter
    keeps a backstop just above the refresh rate (fps_limiter.c); off, nothing
    holds the frame rate. Any thread; the render thread asks every frame. */
 int  tagpu_settings_vsync(void);
+
+/* The GPU memory cap (`gpumem=`, MiB), 0 for none. A harness key: tacli writes it for a launch
+   inside a run-lock hold, so a game holds no more device memory than the run lock's GPU token
+   was sized on (tools/runlock-vram.cfg); a player's store has none, and no menu row writes it.
+   Answered under tagpu_defaults.off too, like the placement. A figure tagpu_vkcap_mib_ok
+   refuses is logged and is no cap. Read once at attach, so any thread. */
+int  tagpu_settings_gpumem(void);
 
 #endif

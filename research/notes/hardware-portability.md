@@ -307,10 +307,11 @@ worktree. The fourth follows once they are on main.
   `0x458FA0` calls only `0x4C0820`, the polygon edge walk, which lights the two edge pixels of
   each scanline of each face (`0x4C0A90`), depth-tested [DISASSEMBLED 2026-09-25]. So the rule
   of decision 4 is not the engine's rule for the wire: on a steep edge the two agree, on a
-  shallow one the engine lights one pixel a scanline where the walk lights a run. Matching it
-  would need a per-face scanline-edge test in place of the walk — the owner's call. Matching the
-  engine's wire pixels by colour does not settle it either: the nanoframe body under the wire
-  shares its palette entries. The direction is **[OPEN]**.
+  shallow one the engine lights one pixel a scanline where the walk lights a run. The wire now
+  draws that rule on the game-pixel grid, the fragment stage keeping one game pixel (its whole
+  `ss × ss` block) a row at the crossing the engine's 16.16 walk gives, its truncated step
+  included (`tagpu_glsl.h` `taOnRows`; [build-state](build-state.html) §7), the owner's choice
+  of 2026-12-11 — the GPU keeps the rule, an imperfect line start is accepted.
 - **The clip** [BUILT 2026-09-25]. Every other line kind passes DrawLine `0x4BE950`, which
   clips its ends with `0x4BEA20` against the viewport rect and then with `0x4CC650` against the
   surface, and walks from the moved end. `tagpu_line_clip` does both on the integer line-grid
@@ -377,9 +378,7 @@ the plan's shape and what the work settled.
     jump-table entries at the parser's loop tail, and an exe that differs there is not run;
   - The keys and values the game reads and writes, and each call site, are in the engine map
     ([exe reverse engineering](exe-reverse-engineering.html) §"The registry").
-- **Local instances use the same store.** Every local prefix's `user.reg` is one inode (the
-  `cp -al` clone, which wine never breaks), so TA's key was one for every local instance; each
-  local gamedir now holds `tacli-state/registry.txt`, seeded by reading the template's
+- **Local instances use the same store.** Each local gamedir holds `tacli-state/registry.txt`, seeded by reading the template's
   `user.reg`, and a local launch whose DLL serves it passes the token and checks the run's
   served line as a remote launch does. A `--keep-dll` build without the store runs on the shared
   file with a warning. A tacli from before the store writes its values into the shared file and

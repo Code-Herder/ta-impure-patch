@@ -49,7 +49,7 @@
 
 /* One site of the module as the fail-closed table takes it: the retail bytes
    the table compares, and the bytes it writes in their place. */
-#define TAGPU_WPN_SITES     44    /* 19 entry hooks, 21 splices, 4 byte patches */
+#define TAGPU_WPN_SITES     45    /* 20 entry hooks, 21 splices, 4 byte patches */
 #define TAGPU_WPN_SITE_MAX  18    /* the longest site: the splice at 0x49DCA4   */
 typedef struct TagpuWpnSite {
     unsigned int         va;
@@ -78,6 +78,10 @@ int   tagpu_weapons_check_slot(char* unit, char* target, unsigned idx);
    past slot 2 it may (re)build the module's side table through side_row, as
    any side-row read does. */
 char* tagpu_weapons_slot_weapon(char* unit, unsigned idx);
+
+/* A unit type's weapon `idx` (0 = weapon1), or NULL past the type's count; the no-weapon
+   entry Weapons[0] where the FBI named none. Reads only, game thread. */
+char* tagpu_weapons_type_weapon(const char* def, unsigned idx);
 
 /* A seek on a level that plays a recording (tagpu_replay.c, seek_run), on the game thread between
    two sim steps, once the rebuild has written this module's declared tables: re-establishes the

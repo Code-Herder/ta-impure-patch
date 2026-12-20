@@ -56,7 +56,9 @@ ASSETS = SITE / "assets"
 SITE_TITLE = "TotalA.exe Modding Wiki"
 SUBTITLE = "How the Total Annihilation community adds engine features to a closed-source 1997 binary"
 
-# slug -> (nav label, section). Order here is the nav order.
+# slug -> (nav label, section[, sub-group]). Order here is the nav order. A sub-group gathers its
+# pages under one heading inside their section, in the nav and on the index, at the place its
+# first page is listed.
 PAGES = [
     ("project-map",                "Project map",                 "Overview"),
     ("roadmap",                    "GPU renderer roadmap",        "Overview"),
@@ -73,7 +75,7 @@ PAGES = [
     ("effects",                    "Effects (fire, explosions, debris)", "Renderer"),
     ("features",                   "Features (trees, rocks, wreckage)",  "Renderer"),
     ("atlas-packing",              "The GAF sprite atlas",        "Renderer"),
-    ("fog-grid-sizing",            "Sizing the wide fog grid",    "Renderer"),
+    ("fog-grid-sizing",            "Sizing the wide fog grid (retired)", "Renderer"),
     ("ui-markers",                 "UI markers",                  "Renderer"),
     ("native-res-design",          "Native-resolution pass (G12)","Renderer"),
     ("renderers",                  "Classic and Classic++ renderers", "Renderer"),
@@ -88,12 +90,15 @@ PAGES = [
     ("smooth-motion",              "Smooth unit movement & animation", "Renderer"),
 
     ("modules/hook-map",                  "Hook map & fields we write", "Modules"),
+    ("modules/mods",                      "Mods: a mod run from its package", "Modules"),
+    ("modules/perpetual",                 "The main menu's Perpetual Obliteration widget", "Modules"),
     ("modules/camera-zoom",               "Camera & zoom", "Modules"),
     ("modules/markers",                   "World-space markers", "Modules"),
     ("modules/engine-ui",                 "The engine's UI", "Modules"),
     ("modules/colour",                    "Palette, Gamma & full colour", "Modules"),
     ("modules/units",                     "Unit renderer", "Modules"),
     ("modules/build-ghost",               "Build ghost", "Modules"),
+    ("modules/topbar",                    "Top bar: weather report & repaint", "Modules"),
     ("modules/shadows",                   "Classic hard shadow", "Modules"),
     ("modules/effects",                   "Effects' models", "Modules"),
     ("modules/map-edge",                  "Mirrored map edge", "Modules"),
@@ -111,7 +116,16 @@ PAGES = [
     ("modules/wiki",                      "In-game wiki", "Modules"),
     ("modules/placement",                 "Several buildings in one gesture", "Modules"),
     ("modules/reclaim-sweep",             "Reclaim sweep", "Modules"),
+    ("modules/factory-queue",             "Factory queue: a hundred at a click", "Modules"),
+    ("modules/factory-guard",             "Factory guard: seats and a lane out", "Modules"),
+    ("modules/build-scatter",             "Build scatter: idle units leave a build site", "Modules"),
+    ("modules/range-rings",               "Weapon range rings", "Modules"),
     ("modules/resource-snapping",         "Resource snapping & Quick Build", "Modules"),
+    ("modules/impai",                     "ImpAI in the engine", "Modules"),
+    ("modules/income-lever",              "The income lever", "Modules"),
+    ("modules/profiler",                  "The frame profiler", "Modules"),
+    ("modules/pathfinder",                "The pathfinder: our search and its oracle", "Modules"),
+    ("modules/duel-lever",                "The duel lever", "Modules"),
     ("modules/status-snapshot",           "Status snapshot (frozen)", "Modules"),
     ("modules/log-g16-pose-race",         "Log: pose race (frozen)", "Modules"),
     ("modules/log-frame-packet",          "Log: frame packet (frozen)", "Modules"),
@@ -136,6 +150,12 @@ PAGES = [
     ("hud-layout",                 "HUD layout: one source",      "Tooling"),
     ("hud-in-game",                "HUD in game: the plan",       "Tooling"),
     ("ingame-wiki",                "In-game wiki: the design",    "Tooling"),
+    ("shared-resources-plan",      "Allies' resources & sharing (plan)", "Tooling"),
+    ("factory-guard-plan",         "Guarding a factory (plan)", "Tooling"),
+    ("build-scatter-plan",         "Building where your own units stand (plan)", "Tooling"),
+    ("pathfinder-parallel",        "The pathfinder in parallel (plan)", "Tooling"),
+    ("shared-resources-ai-plan",   "Allies' resources with AI allies (plan)", "Tooling"),
+    ("weather-report-plan",        "Weather report on the top bar (plan)", "Tooling"),
     ("windowed-mode",              "Windowed mode",               "Tooling"),
 
     ("binary-patches",            "The core mechanism",        "Mechanism"),
@@ -146,6 +166,7 @@ PAGES = [
     ("engine/sim",                     "Sim step & clock", "Engine map"),
     ("engine/units",                   "Units", "Engine map"),
     ("engine/weapons",                 "Weapons & effects", "Engine map"),
+    ("engine/keys",                    "Data keys", "Engine map"),
     ("engine/map",                     "Map, fog & sight", "Engine map"),
     ("engine/orders",                  "Orders & AI", "Engine map"),
     ("engine/render",                  "Drawing the frame", "Engine map"),
@@ -197,26 +218,50 @@ PAGES = [
     ("tadr-port/sim-fixes-evidence", "B. Simulation bug fixes — evidence", "TADR port"),
     ("tadr-port/data-keys",       "C. New data keys — plan",   "TADR port"),
     ("tadr-port/data-keys-evidence", "C. New data keys — evidence", "TADR port"),
-    ("tadr-port/quality-of-life", "D. Quality-of-life — coverage", "TADR port"),
-    ("tadr-port/resource-snapping", "D. Resource snapping / Quick Build — design", "TADR port"),
+    ("tadr-port/quality-of-life", "Coverage in supported mods", "TADR port", "D. Quality of life"),
+    ("tadr-port/resource-snapping", "Resource snapping & Quick Build — design", "TADR port",
+     "D. Quality of life"),
+    ("tadr-port/quality-of-life-impure", "Evidence — what Impure has", "TADR port",
+     "D. Quality of life"),
+    ("tadr-port/quality-of-life-bundles", "Evidence — the TADR the mods bundle", "TADR port",
+     "D. Quality of life"),
+    ("tadr-port/quality-of-life-newer", "Evidence — newer TADR builds", "TADR port",
+     "D. Quality of life"),
     ("tadr-port/cob",             "F. COB compatibility — plan", "TADR port"),
 
     ("compat/overview",           "Overview & load routes",    "Compatibility"),
     ("compat/takeover",           "The takeover (plan)",       "Compatibility"),
+    ("mod-manager-plan",          "The mod manager (plan)",    "Compatibility"),
     ("compat/tadr-collision",     "TADR beside Impure",        "Compatibility"),
     ("compat/setups",             "Setups & outcomes",         "Compatibility"),
     ("compat/identify",           "Identifying a setup",       "Compatibility"),
+    ("compat/mod-credits",        "Who makes each mod",        "Compatibility"),
     ("compat/suite",              "The compat suite",          "Compatibility"),
+    ("compat/render-check",       "The render check",          "Compatibility"),
+
+    ("impai/overview",            "Overview & where to read",  "ImpAI & tasim"),
+    ("impai/decisions",           "Decisions",                 "ImpAI & tasim", "The plan"),
+    ("impai/landings",            "Landings",                  "ImpAI & tasim", "The plan"),
+    ("impai/player",              "For the player: button, levels", "ImpAI & tasim", "ImpAI"),
+    ("impai/bar",                 "The bar",                   "ImpAI & tasim", "ImpAI"),
+    ("impai/brain",               "The brain",                 "ImpAI & tasim", "ImpAI"),
+    ("impai/engine-seam",         "Entering the game",         "ImpAI & tasim", "ImpAI"),
+    ("impai/shared-core",         "Layers & modules",          "ImpAI & tasim", "Shared core"),
+    ("impai/sim-js",              "Retiring sim.js",           "ImpAI & tasim", "Shared core"),
+    ("impai/tasim",               "Scope & coverage",          "ImpAI & tasim", "tasim"),
+    ("impai/calibration",         "Calibration bands",         "ImpAI & tasim", "tasim"),
+    ("impai/testing",             "Testing ladder",            "ImpAI & tasim", "tasim"),
 ]
 
 # A folder of notes is a section of its own: research/notes/<folder>/<name>.md is the slug
 # "<folder>/<name>" and renders to site/<folder>/<name>.html, so a relative link between
 # notes is the same path in the repo and on the site. A note added to the folder is listed
 # in its section without being registered in PAGES; register it to choose its label and order.
-FOLDERS = {"engine": "Engine map", "modules": "Modules", "tadr-port": "TADR port", "compat": "Compatibility"}
+FOLDERS = {"engine": "Engine map", "modules": "Modules", "tadr-port": "TADR port", "compat": "Compatibility",
+           "impai": "ImpAI & tasim"}
 
 SECTION_ORDER = ["Overview", "Renderer", "Modules", "Tooling", "Mechanism", "Engine map", "TADR port", "Projects",
-                 "Compatibility", "Reference", "Survey"]
+                 "Compatibility", "ImpAI & tasim", "Reference", "Survey"]
 SECTION_BLURB = {
     "Overview": "Where the project stands, and the gotchas that cost time",
     "Renderer": "The GPU renderer: TA's draw paths mapped, and our passes",
@@ -227,6 +272,7 @@ SECTION_BLURB = {
     "TADR port": "Bringing TADR's engine features into our stack — the rules, then one plan per feature group",
     "Projects": "The mods and patches, one page each",
     "Compatibility": "Impure beside the mods, TADR and the Patch Loader players already have — the routes, what each setup does, and the suite every release runs",
+    "ImpAI & tasim": "The planned skirmish AI, ImpAI, and tasim, the headless simulation that tests it, on one simulation core shared with the wiki and the game",
     "Survey": "Discovery passes and comparisons",
     "Reference": "Asset formats and the stock engine's external surfaces",
 }
@@ -301,6 +347,11 @@ code,kbd,pre,.mono{font-family:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Cons
   font-family:"Saira Condensed","Arial Narrow",sans-serif; font-size:.76rem; font-weight:600;
   letter-spacing:.13em; text-transform:uppercase; color:var(--ink-3);
   margin:14px 0 7px; padding-bottom:5px; border-bottom:1px solid var(--edge);
+}
+.navsub{margin:6px 0 8px 4px; padding-left:7px; border-left:1px solid var(--edge)}
+.navsub h5{
+  font-family:"Saira Condensed","Arial Narrow",sans-serif; font-size:.74rem; font-weight:600;
+  letter-spacing:.08em; text-transform:uppercase; color:var(--ink-2); margin:8px 0 3px 2px;
 }
 .nav a{
   display:block; padding:5px 9px; margin:1px 0; border-radius:6px; text-decoration:none;
@@ -983,39 +1034,60 @@ def main(bake="auto"):
     def has_source(slug):
         return slug in GENERATED or (NOTES / f"{slug}.md").exists() or (NOTES / f"{slug}.html").exists()
 
-    present = [(s, l, sec) for s, l, sec in PAGES if has_source(s)]
-    known = {s for s, _, _ in PAGES}
+    # (slug, label, section, sub-group or None)
+    present = [(p + (None,))[:4] for p in PAGES if has_source(p[0])]
+    known = {p[0] for p in PAGES}
     for f in sorted(list(NOTES.glob("*.md")) + list(NOTES.glob("*.html"))):
         if f.stem.startswith("_"):
             continue
         if f.stem not in known:
-            present.append((f.stem, f.stem.replace("-", " ").title(), "Survey"))
+            present.append((f.stem, f.stem.replace("-", " ").title(), "Survey", None))
             known.add(f.stem)
     for folder, folder_sec in FOLDERS.items():
         for f in sorted((NOTES / folder).glob("*.md")):
             slug = f"{folder}/{f.stem}"
             if f.stem.startswith("_") or slug in known:
                 continue
-            present.append((slug, f.stem.replace("-", " ").capitalize(), folder_sec))
+            present.append((slug, f.stem.replace("-", " ").capitalize(), folder_sec, None))
             known.add(slug)
 
+    def runs(sec):
+        """The section's pages in nav order as (sub-group, [(slug, label)]) runs: a page outside
+        any sub-group is a run of its own with None, and a sub-group's pages are one run."""
+        out, group_run = [], {}
+        for s, l, sc, g in present:
+            if sc != sec:
+                continue
+            if g is None:
+                out.append((None, [(s, l)]))
+            elif g in group_run:
+                group_run[g].append((s, l))
+            else:
+                group_run[g] = [(s, l)]
+                out.append((g, group_run[g]))
+        return out
+
     def nav_for(current, base):
+        def link(s, l):
+            cls = ' class="current"' if s == current else ""
+            return f'<a href="{base}{s}.html"{cls}>{l}</a>'
+
         out = []
         for sec in SECTION_ORDER:
-            items = [(s, l) for s, l, sc in present if sc == sec]
-            if not items:
+            sec_runs = runs(sec)
+            if not sec_runs:
                 continue
             out.append(f'<div class="navgroup"><h4>{sec}</h4>')
-            for s, l in items:
-                cls = ' class="current"' if s == current else ""
-                out.append(f'<a href="{base}{s}.html"{cls}>{l}</a>')
+            for group, pages in sec_runs:
+                links = "".join(link(s, l) for s, l in pages)
+                out.append(f'<div class="navsub"><h5>{group}</h5>{links}</div>' if group else links)
             out.append("</div>")
         return "".join(out)
 
     search_index = []
     meta = {}
 
-    for slug, label, sec in present:
+    for slug, label, sec, _ in present:
         base = base_of(slug)
         if slug not in GENERATED and not (NOTES / f"{slug}.md").exists():
             title, plain, blurb = emit_html_page(slug, label, sec, NOTES / f"{slug}.html", nav_for(slug, base))
@@ -1048,13 +1120,10 @@ def main(bake="auto"):
 
     # ---- index ----
     total_words = sum(m["words"] for m in meta.values())
-    cards = {sec: [] for sec in SECTION_ORDER}
-    for slug, label, sec in present:
+    def card(slug):
         m = meta[slug]
-        cards[sec].append(
-            f'<a class="card" href="{slug}.html"><h3>{m["label"]}</h3>'
-            f'<p>{m["blurb"]}</p></a>'
-        )
+        return (f'<a class="card" href="{slug}.html"><h3>{m["label"]}</h3>'
+                f'<p>{m["blurb"]}</p></a>')
 
     index_md = (NOTES / "_index.md")
     overview_html = ""
@@ -1063,11 +1132,25 @@ def main(bake="auto"):
 
     sections_html = ""
     for sec in SECTION_ORDER:
-        if not cards[sec]:
+        sec_runs = runs(sec)
+        if not sec_runs:
             continue
+        # the section's loose pages share one grid; a sub-group is a heading and a grid of its own
+        grids, loose = [], []
+        for group, pages in sec_runs:
+            if group is None:
+                loose.append(card(pages[0][0]))
+                continue
+            if loose:
+                grids.append(f'<div class="cards">{"".join(loose)}</div>')
+                loose = []
+            grids.append(f'<h3 id="{slugify(group)}">{group}</h3>'
+                         f'<div class="cards">{"".join(card(s) for s, _ in pages)}</div>')
+        if loose:
+            grids.append(f'<div class="cards">{"".join(loose)}</div>')
         sections_html += (f'<h2 id="{slugify(sec)}">{sec}</h2>'
                           f'<p style="color:var(--ink-3);margin-top:-.4em">{SECTION_BLURB[sec]}</p>'
-                          f'<div class="cards">{"".join(cards[sec])}</div>')
+                          + "".join(grids))
 
     hero = f"""<div class="hero">
 <h1>{SITE_TITLE}</h1>

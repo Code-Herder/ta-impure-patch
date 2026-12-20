@@ -102,12 +102,14 @@ entry), a file that is not a recording and a 3-byte file, −1 for a missing fil
 harness held open exclusively. A name too long
 for its lock path is counted unreadable before the sort, outside N.
 
-**Its events have 68 sites of their own** (the attach log's `recorder: 68 event sites in`,
-MEASURED 2026-10-23), byte-matched and built at `DllMain` by `tagpu_rec_init`, all before any
+**Its events have 66 sites of their own** in the raised build, 68 in the stock-limits build (the
+attach log's `recorder: 66 event sites in`, MEASURED 2026-11-21), byte-matched and built at `DllMain` by `tagpu_rec_init`, all before any
 lands; no recording starts without them, so a patch or mod holding other bytes at any of them --
 Teleport's set-position call `0x406BC0` among them -- leaves the recorder off, the log naming the
-site. Thirty-one observers run a handler and then the stolen bytes: the COB start entries
-`0x4B0B00` and `0x4B0940` (the slice markers' start set, below), the constructor
+site. Twenty-nine observers run a handler and then the stolen bytes -- thirty-one in the
+stock-limits build, whose COB start entries `0x4B0B00` and `0x4B0940` are two more (the slice
+markers' start set, below; the raised build's entries are the COB host's, which makes the same
+note itself, `tagpu_rec_cob_started`): the constructor
 reservation `0x486075` (the multiplayer begin root, below), the create's success exit `0x4861B3`,
 the destructor `0x4866D0`, the corpse helper `0x486360` (`FR_CORPSE`), the build done
 `0x41B8D0`, the state setter `0x48B090`, YARD_OPEN's write `0x47DAF1` (mid-function, its
@@ -160,6 +162,10 @@ projectile init `0x49C740`, the shot paths `0x49CDE0`, `0x49CC20` and `0x49C9C0`
 `0x499EB0`, and the particle emitters `0x471FD0`, `0x472330`, `0x472430`, `0x472530`, `0x472630`,
 `0x472810`, `0x4728F0`, `0x4729D0`, `0x472AB0` and `0x472C50`. Each reads its return address and,
 for `0x4B08C0`, the script's name through the engine's own bound; none writes anything. The
+raised build runs the game's COB scripts in Impure's VM (the COB module note), where `0x4B08C0` is no
+longer reached: its host reports every allocation the VM is asked for, refused ones and unknown
+scripts included, and `tagpu_rec_cob_alloc` counts it as the sink would have, keyed by the START or
+CALL opcode or by the entry's own allocator call (`0x4B09A4`, `0x4B0B0D`, `0x4B0C4D`). The
 existing observers count too (the roots: the create's exit, the destructor, the build done, the
 state setter, the replies, the nano emitters and the seven feature functions). Prologues and why
 each is a sink:
@@ -179,8 +185,8 @@ tick's 17-byte script call `0x48ADDF..0x48ADF0` jumps to `pushad; push esi; call
 esp,4; popad; jmp 0x48ADF0`, which gives the unit's slice from C (`tagpu_slice_give`,
 `DoScriptsNow 0x4B0D60` with `dt` 1, counted at `0x48ADEB` by where it was given). On a recording
 level it first writes `RK_EV_SLICE` when the unit's COB object had an engine start since the
-capture point -- the start set the two observers on `0x4B0B00` and `0x4B0940` fill, keyed by the
-COB's address and emptied by an epoch at every capture point -- and on a level that plays a
+capture point -- the start set each start at `0x4B0B00` and `0x4B0940` fills (the two observers
+in the stock-limits build, the COB host's entries in the raised one), keyed by the COB's address and emptied by an epoch at every capture point -- and on a level that plays a
 recording the replay may defer the slice to its marker (§2.6f). Site facts:
 [the engine map](../engine/cob.md#the-cob-modules-entries-every-start-outside-a-slice-and-the-script-slice-disassembled-2026-10-12).
 
@@ -208,6 +214,12 @@ base and `SizeOfImage` (`RT_DLL`) and each recorded table's layout (`RT_FIELDS`)
 does, and arms the dump (§2.6f). The writer thread reads no engine memory, and since
 `tagpu_recwriter.c` is not on `thread-split.allow` the build refuses an engine address in it.
 
+The header names the exclusion file and the positive list by a hash of what the readers read, as
+the generators derive it from the rows (`RT_LAYOUT`, `RT_GLOBALS`), not of the whole file, so a
+renamed field or corrected evidence leaves recordings playable; v0.5.1's whole-file hashes read as
+this build's, which each generator proves at build time against v0.5.1's frozen file and tables
+([what the hashes cover](../tadr-port/demo-recorder-completeness.md#engine-records-recorded-whole-by-default)).
+
 **Three simulation tables moved to the heap for it**, so their pages are write-watched: the build
 ghost's memo `s_ghost` (`tagpu_datakeys.c`) and the transported explosions' marks `s_txMark` and
 `s_txKillMark` (`tagpu_patches.c`). Each is allocated when its module installs and never freed.
@@ -228,21 +240,23 @@ the count, each function's RVA) at once, and the first name armed is written aga
 end (`tagpu_rec_level_end`). Any other build refuses the line (`cover: <name> refused: not a
 coverage build`).
 
-**Multiplayer contributions:** `tagpu_recmp.c` carries contributions on one worker's distinct native TCP/IP application/session, and `tagpu_recmp_orders.c` caches authoritative human/hosted-AI queues without following remote list objects. Native observed-world files are written on request, and the puppet host plays, seeks and takes them over through the owner-authority materializer (§2.6f). The host's start call `0x496D25` carries a fresh match ID; observer `0x4553BE` retains the original start action and initializer `0x4520BE` writes its 25-byte length. Native CreatePlayer at `0x4CA762` appends a public key to the original 21-byte prefix; system size branch `0x454315` accepts 21 or 301 bytes. All five sites are checked and made writable before any changes. B3's `tagpu_wire_received` supplies the start action's actual delivered span. The primary Receive wrapper is stock. Details: [multiplayer slice](../tadr-port/demo-recorder-multiplayer-slice.md).
+**Multiplayer contributions:** `tagpu_recmp.c` carries contributions on one worker's distinct native TCP/IP application/session, and `tagpu_recmp_orders.c` caches authoritative human/hosted-AI queues without following remote list objects. Native observed-world files are written on request, and the puppet host plays, seeks and takes them over through the owner-authority materializer (§2.6f). The host's start call `0x496D25` carries a fresh match ID; observer `0x4553BE` retains the original start action and initializer `0x4520BE` writes its 25-byte length. Native CreatePlayer at `0x4CA762` appends a public key to the original 21-byte prefix; system size branch `0x454315` accepts 21 bytes, or 301 with up to 1024 of the fingerprint's tail. All five sites are checked and made writable before any changes. B3's `tagpu_wire_received` supplies the start action's actual delivered span. The primary Receive wrapper is stock. Details: [multiplayer slice](../tadr-port/demo-recorder-multiplayer-slice.md).
 
-The game thread copies the native host address and bounded actor roster/public keys/ownership. The worker retains no primary interface or engine pointer. `tagpu_recmp_net.c` owns sixteen native async completion contexts, while signed bindings freeze each primary human/AI origin's private session, stream and actual SDK sender. Data waits in bounded storage until every expected actor binds and identity announcements precede data on the private sender. A full transmit queue ends contributions incomplete, as unbound (`RECMP_UNBOUND`, naming the primary IDs that never bound) when an expected actor has not bound; the game never joins the worker. A private session open that loses the TCP/IP provider's listener port to another peer is opened again, at most ten times, and a send SendEx answers with DP_OK keeps its context until its completion as a pending one does. A remote packet the game cannot apply, a full receive queue, or a stop with no recording attached ends only this peer's consumption (`tagpu_recmp_relinquish`): its own recording ends incomplete, while its sends, seals, final seals and receipts continue. Details: [channel failure handling](../tadr-port/demo-recorder-multiplayer-slice.md#channel-failure-handling).
+The game thread copies the native host address and bounded actor roster/public keys/ownership. The worker retains no primary interface or engine pointer. `tagpu_recmp_net.c` owns sixteen native async completion contexts, while signed bindings freeze each primary human/AI origin's private session, stream and actual SDK sender. Data waits in bounded storage until every expected actor binds and identity announcements precede data on the private sender. With every expected actor bound, a full transmit queue holds the game thread until the worker frees a slot (`tagpu_recmp.c`, BACKPRESSURE): the private session accepting more slowly than the game produces is a rate, not a fault, and a slot is reused only after the worker's `tx.read` store has passed it. The wait ends on room, on failure or when the worker ends; a queue stranded by every remote peer having left with one source unsealed fails at once (`ERROR_CONNECTION_ABORTED`), and a session that accepts nothing for 15 s (`MP_ROOM_DEADLINE`) fails the channel as `ERROR_TIMEOUT`. A full queue while an expected actor has not bound still ends contributions incomplete as unbound (`RECMP_UNBOUND`, naming the primary IDs that never bound); the game never joins the worker. A private session open that loses the TCP/IP provider's listener port to another peer is opened again, at most ten times, and a send SendEx answers with DP_OK keeps its context until its completion as a pending one does. A remote packet the game cannot apply, a full receive queue, or a stop with no recording attached ends only this peer's consumption (`tagpu_recmp_relinquish`): its own recording ends incomplete, while its sends, seals, final seals and receipts continue. Details: [channel failure handling](../tadr-port/demo-recorder-multiplayer-slice.md#channel-failure-handling).
 
 The native fixture delivers sixteen DATA packets per peer through the production channel initialized after both primary interfaces close. Actual TA also verifies the isolated channel with two humans and one hosted AI each: both bind their two remote actors and receive resources and nonempty queues without loss/failure. These tests do not establish terminal completeness, physical bandwidth bounds or a network file. The engine map records why the viewed-row `0x4655A1` resource send cannot advertise every idle AI; no resource-message patch is installed.
 
 Source-prefix seals (`tagpu_recmp_stream.c`) validate contiguous sequences, closed source ticks, cumulative DATA bytes and CRC before publication. B2 closes the previous capture tick only when its clock advances; a final seal freezes a local producer, while capture failure aborts without success. The game consumer refuses a seal with a partial order transaction, and relinquishes consumption. Native fixture peers receive exact final human/AI prefixes after primary Close; a withheld last DATA fails at its valid final seal. Both live TA workers also finish after ordinary peer exits. The earlier exit test leaves two markers unread on the joiner after its game consumer stops. A vanished unsealed peer prevents transmission retirement; the drain deadline fails incomplete. Frozen per-source consumption cuts now require covering seals, and authenticated 48-byte final receipts validate against the worker's accepted marker. A retained sole consumer can drain late packets after end without moving those cuts. Active-source, withheld receipt/cut and altered receipt controls pass; the native fixture validates four receipts per peer. Actual TA verifies the departing host closes with cuts 2/2 and four receipts while the joiner remains in play, then the joiner exits cleanly with cuts 2/2. Game capture now attaches a file context before the first publication; engine authority application remains open.
 
-An optional engine-free source/application journal now copies local publications and remote consumptions into one bounded 16 MiB SPSC stream. It preserves source envelopes, assigns a global consumption/production ordinal and retains application ticks separately. A failed local journal detaches while mandatory contributions continue. `RecRing` can transfer its copied context to the actual writer, which writes contribution blocks and a validated cut footer; the readers read recording format 26 only. The synthetic `.imprec` fixture passes normal closure, C/Python reading, world seeking, missing-proof/local-save failure and semantic corruption controls. Game capture attaches that context on local recording opt-in, before the first publication/consumption and writer start. Full owner authority, engine authority application and network playback remain open. No new engine address, patch or engine write is added by the container.
+An optional engine-free source/application journal now copies local publications and remote consumptions into one bounded 16 MiB SPSC stream. It preserves source envelopes, assigns a global consumption/production ordinal and retains application ticks separately. A failed local journal detaches while mandatory contributions continue. `RecRing` can transfer its copied context to the actual writer, which writes contribution blocks and a validated cut footer; the readers read recording format 31 and the older formats its reader lists. The synthetic `.imprec` fixture passes normal closure, C/Python reading, world seeking, missing-proof/local-save failure and semantic corruption controls. Game capture attaches that context on local recording opt-in, before the first publication/consumption and writer start. Full owner authority, engine authority application and network playback remain open. No new engine address, patch or engine write is added by the container.
 
 The production adapter's resource-only samples are now full normalized 520-byte human/hosted-AI player images and changed-word deltas (`tagpu_recmp_players.c`). A copied roster freezes each primary origin's recorder-local seat and bounded fixed unit block; remote queues use it for authorization. Complete player updates preserve source stream/tick/sequence and actual application tick, while unknown or malformed input cannot publish a replacement. The player-cache/journal fixture reconstructs all four exact source images in C and Python and passes roster/provenance/guard-page controls. Actual TA with two humans and one AI hosted by each verifies all four first full-image CRCs/source stamps, nonempty queues through frozen blocks and successful cuts/receipts at ordinary exit. The optional file context now copies the roster into `RT_MP_SEATS`; writer and C/Python readers require exact source/world/seat ownership agreement. The synthetic container passes 23 malformed-mapping refusals, including file-info validation when mode is falsified. This does not close remaining owner-only effects, declared Impure state, takeover or game network playback integration. The adapter reuses existing B2/player-image reads and writes only its owned caches; no new patch or engine field write.
 
 The file writer and reader validate semantic player/unit/order history (`tagpu_recmp_history.c`). Bounded source/application cache groups keep partial updates and proof tails from replacing the last complete recorded image/list/absence. Reader queries reconstruct authority at the current world tick after playback/seek; returned images remain separate from `RecWorld` and engine application. The controlled 3,108-byte file reconstructs four synthetic full players, two mapped AI unit/mover images, explicit absent slots and an exact nonempty list, preserving application authority across partial/proof updates. All five lifecycles and 43 body refusals whose raw source seals/cuts remain valid pass.
 
 The copied-image player-row mapper validates source/destination origin sets and global blocks, permutes five player-indexed vectors and the self row, and preserves every other byte. Its isolated C fixture passes 640 roster permutations, 3,520 exact round trips, unchanged-output refusals and guarded spans. Wire-version-2 source kind 7 announces each copied frozen roster at sequence 1. The game adapter validates local/remote images against it; file history keeps source/applied maps separate and reader player queries use recorder coordinates with original provenance. C and Python verify every vector entry, including vacant/dummy rows, and proof-only maps establish no applied authority. The native four-actor rerun verifies first-roster/full-image sequences, actual human row swaps and ordinary-exit cuts/receipts. An earlier private-session SDK join timeout remains unexplained; the adapter names its failure stage. No engine field write or patch is added.
+
+**The unit cache has one reader in a live game besides the recording**: the build-time readout takes a remote ally's fraction left, image `+0x104`, with the owner's tick of the newest packet applied from that source (`tagpu_rec_mp_built`, `tagpu_rec_mp_heard`), and its economy from the player cache (`tagpu_rec_mp_economy`) ([build time](build-time.html)). **What the channel sends, by kind**, MEASURED 2026-12-11 from the host's recording of a two-peer game on loopback (every stored envelope's span, 64 of it the header): with a fusion plant and two metal makers running and nothing ordered, 0.66 kB/s in 5.6 packets a second (order lists 33 %, seals 30 %, the player record 19 %, unit records 18 %, 0.12 kB/s); while one ARMCK built one ARMVP, 19.2 kB/s in 141 packets a second over 60 s — order lists 10.2 kB/s (53 %: two 168-byte packets a tick, the working order's 88-byte node whole each tick), unit records 3.75 kB/s (20 %: one packet a tick of about 125 bytes, 1.7 entries of 33 bytes, changed words only), seals 2.64 kB/s (14 %: one of 88 bytes a tick), owner roots, the nano sprays, 2.5 kB/s (13 %), the player record 0.14 kB/s. The channel's own counter (`recmp: tick=`) read the same total.
 
 `tagpu_recmp_units.c` now bounds/maps owner/resource-player IDs and attacker/owner rows in copied 328-byte unit/mover images. Kind 8 carries full/changed-word images and explicit absence with birth/source/application provenance. Its game-thread cache validates the entire batch and source/cache allocation agreement before publishing any slot. The isolated fixture passes 464,640 exact inverse mappings over 640 rosters, atomic refusal and guard-page controls, 201-entry batches and final-slot bounds at 65,531 slots. Actual native TA verifies all four human/hosted-AI first full unit-image source checksums/provenance and mapped human rows, plus ordinary-exit cuts/receipts. C/Python file queries retain unknown-versus-absent and proof-only delta isolation through synthetic seek. The adapter reads bounded frozen local blocks and the existing declared birth table, and writes only owned caches. Engine application, COB/model/order-owned objects, effects/projectiles, AI planner, complete declared Impure authority and native engine playback/seek remain open. The engine map documents create/resource/damage/death and lookup helpers read for this audit, including the uncalled helper and unbounded initializer.
 
@@ -519,8 +533,13 @@ and, for the seek,
 [<recording>] --at T --player P [--difficulty D]`, or `takeover <P> at <T>[ difficulty <D>]` in the
 trigger, runs the seek in its TAKEOVER mode at the next frame visit: the world of T is made as a
 seek makes it, but with P human and the other recorded seats AI, and the level goes on as a live
-skirmish from T. The recorder then records the game after T as a new timeline appended to the same
-file, through the handle the takeover opened. A playing of a forked timeline (`--timeline N`) holds
+skirmish from T. The live game runs at once: the takeover ends the playing's pause (Take over's
+click on the replay HUD pauses the playback) at the frame visit that ran it, and the takeover line
+says so with the tail `; the playing's pause ended`; a pause the test pacing took (`pause at`, the
+launch's hold) stands until `resume`, and the tail says `; the test's pause holds it until resume`;
+a playing that was running adds no tail. The recorder then records the game after T as a new
+timeline appended to the same file, through the handle the takeover opened, from the first step,
+GameTime T. A playing of a forked timeline (`--timeline N`) holds
 at each boundary of its chain and crosses it with a seek to the child's first iteration
 ([engine map](../engine/recorder.md#the-takeover-from-a-recording-seat-types-the-ais-objects-passability-and-the-order-nodes-disassembled-2026-10-02)).
 
@@ -558,7 +577,11 @@ full, an armed `pause at <T>` bounds it to end at T, and a test launch's hold
 (`tagpu_hold.on`) bounds the level's first batch to one tick; the frame visit
 then sets the pause bit (*The scheduler, the clock and the test pacing* in the
 engine map), which the pause guard at `0x496920` keeps set until `resume`. An
-unavailable guard refuses the turbo and the pause too, and leaves the hold off.
+unavailable guard refuses the turbo and the pause too, and leaves the hold off. With
+`tagpu_nodraw.on` it marks, last, a frame whose batch was the turbo's (no rewind,
+the lag scale clear, no puppet): NO DRAW's gate at the end of the frame visit skips
+only a marked frame's draw (`tagpu_nodraw.c`, [render](../engine/render.html),
+*What DrawGameScreen writes*); an unavailable guard leaves no-draw off.
 
 The harness's AI activity observation brackets `0x408C40`, stops attribution
 at the shared targeting phase `0x4089A0`, samples constructors at `0x43A0C0`,
@@ -603,7 +626,14 @@ paused frames as well, between two sim steps, before the draw; the scenario appl
 `tagpu_detour_gate`), landed at `DllMain` before the recorder's observers, refuse on a puppet level:
 the apply `0x489CE0` and `Send_UnitDeath 0x4864B0` for a puppet's unit; COB's SET (at `0x480B26`,
 its second instruction), ATTACH `0x481340`, DROP `0x4813B0` and the two replies `0x47F780` and
-`0x47F850` for a puppet's unit, outside the replay's own create and reply; and always the meteor
+`0x47F850` for a puppet's unit, outside the replay's own create and reply (SET's gate also counts
+every SET YARD_OPEN and every SET ACTIVATION and ARMORED, on every level: the recorder numbers each
+yard event and each state change a SET made by those counts, and a playing gives its puppet's
+script the yard its own call wrote, makes the recorded state change at the refused SET that made
+it, so the Activate or Deactivate it starts takes the record it took live, and gives the script
+the bit its own refused SET of ACTIVATION, ARMORED, INBUILDSTANCE, BUSY or BUGGER_OFF wrote --
+*The script's yard* and *The setter's starts*, in
+[completeness](../tadr-port/demo-recorder-completeness.md)); and always the meteor
 shower `0x437DE0`, typed commands `0x417B50`, the debug keys `0x4956C0`, the resource transfer
 `0x464C60` and the save `0x4326B0`; and from the level's first step, outside the replay's own calls,
 the feature tick `0x424050` and the six feature functions (`0x423C50`, `0x4246B0`, `0x423550`,
@@ -652,6 +682,10 @@ and on the loader thread at the allocator ownership boundary and the level init'
 - a test launch's turbo and `pause at <T>`: the same count set to k (1..5) or
   0, then reduced to end at T; the pause bit `main+0x38A51` bit 0 set at the
   frame visit after step T and cleared by `resume`;
+
+- the end of a playing's takeover (`tk_run`): the pause bit `main+0x38A51` bit 0 cleared once,
+  at the frame visit that ran the takeover, in a single-player level and not while the test
+  pacing's pause stands; a rewind's fork leaves the bit to the rewind's end;
 
 - the level init's call, on a puppet level: record 10's buffers through `0x464700`; when they
   cannot be made, `main+0x2A42` and `main+0x2A43` = the lowest recorded seat;
@@ -759,9 +793,11 @@ and on the loader thread at the allocator ownership boundary and the level init'
   (`+0x82` then NULL) and the move `0x47CB60`, and a carried unit's `+0x82`; every cell of the
   feature grid and every wreck record whole, the three heads and the cursor, the host's 3DO model
   instances freed through `0x45AAA0` and made through `0x45A8D0` into `+0x04`; the particles
-  destroyed through their own `[vt+0](../1)` and removed from the ten layers, the explosion count
-  zeroed, the debris records re-initialised and the flying-piece slots zeroed
-  (`tagpu_effects_clear`, both builds); the declared tables and the sim files' restores; the
+  destroyed through their own `[vt+0](../1)` and removed from the ten layers, the explosion pool,
+  the debris records and the flying-piece slots emptied as every level load empties them
+  (`tagpu_effects_clear`, both builds), and then the endless smoke made at or before T -- the
+  geothermal vents' steam, which the map's load makes and nothing makes again -- fired again
+  through its emitter `0x472C50`; the declared tables and the sim files' restores; the
   globals, the pool and the explored map as above; the viewed record's temporary sight records made
   again through the engine's add `0x482910`, one for each recorded death of a live viewed-seat unit
   under true LOS whose 60 ticks a playing still holds, the reader having started at least 123
@@ -769,8 +805,12 @@ and on the loader thread at the allocator ownership boundary and the level init'
   radar pass `0x467440` once (contact bits `+0x110` 8–10 and 12), then, when the host views the
   recording's viewed record, bits 8–10 from the primary stream's images; the records' expiry `0x482130`
   once; every seat's `+0xF0` from the image
-  and V's to the next multiple of 30, every record's `+0xF8` = GameTime, the notices `0x47EE30` and
-  the chat lines `0x463C80`; and every seat's `+0x18`;
+  and V's to the next multiple of 30, every record's `+0xF8` = GameTime (so a paused seek's
+  resource bar keeps the pre-seek rates until the game runs, and so do a takeover that leaves the
+  game paused and a return to now, which change the view around this write: the engine's rule,
+  left for a later landing by the owner's choice of 2026-11-01; [render.md](../engine/render.md),
+  *What the Sight store does not cover*), the notices `0x47EE30` and the chat lines `0x463C80`; and
+  every seat's `+0x18`;
 - at a takeover, inside the seek and in its order: viewed = P and the difficulty `main+0x37EEE`
   (the options put the player's back at the level's end); each recorded seat's type through
   `0x463C60` (P 1, the others 2), before R7's creates and again after the players' images; each
@@ -786,6 +826,7 @@ and on the loader thread at the allocator ownership boundary and the level init'
 
 The recorder refuses a puppet level; a takeover arms it for the live level that follows, with the
 fork's file handle (`tagpu_rec_fork_arm`), and it starts at the next capture point, iteration T.
+While the arm waits, `tagpu_rec_fork_armed` is 1 and the live HUD draws on it (§2.12b).
 `tagpu_recreader.c` reads the file and names no engine memory.
 
 ### 2.12b The replay HUD (`tagpu_hudstate.c`, `tagpu_hudinput.c`, `tagpu_vk_hud.c`; every Vulkan replay)
@@ -801,7 +842,9 @@ samples from the recording file through the walker's own reader, and each unit t
 from the level's defs on the game thread; it hit-tests clicks on the game thread against the
 frame on screen, and draws a pass of its own on the render thread. **In a live recorded
 skirmish** the same pass draws the live rewind's button and strip, whose clicks are the rewind's
-verbs (`tagpu_hudstate_mode`, *Live rewind* in [the HUD in game](../hud-in-game.html)). On GDI a
+verbs (`tagpu_hudstate_mode`, *Live rewind* in [the HUD in game](../hud-in-game.html)), and so it
+does from the frame whose visit armed a fork — a takeover's or a rewind's — before the recording
+starts at the next step. On GDI a
 replay has no on-screen controls and a live game no rewind button, and the engine's `PAUSED`
 icon stays. The watching dock and
 the player cards it replaced are deleted, and with them the dock's and the cards' HUD-scale
@@ -812,7 +855,7 @@ regions (§2.15).
 | `fill_frame` (`tagpu_packet_pub.c`), after the UI's render half | `tagpu_hudstate_fill`: one `TAGPU_PK_HUD` record into the packet's area `hud_off`/`hud_len` — the clock, the speed and pause, the HUD's scale, up to 10 seats from `tagpu_replay_players`, up to 320 markers from `tagpu_hudmarks_get`, and the HUD's own state from `tagpu_hudinput_fill` (the pointer, the folds, the switches, the scroll, Sight's and Follow's seats, the key held, the toast, and the stats window's open, split, measure and place); in it, the timeline drag's seek and the window drag's move once a frame. Then, while the window is open, `tagpu_hudstate_fill_stats`: one `TAGPU_PK_HUDSTAT` into `hstat_off`/`hstat_len` — the chosen measure's samples for the record's seats from `tagpu_hudmarks_stats`, with their period and base. No area unless the Vulkan lane draws the HUD and a recording plays, or, the live HUD (`mode` `TAGPU_PK_HUD_LIVE`), a live recorded skirmish whose rewind is open or could open: then the record carries the clock, the pause, the scale, the rewind's state, span and `rw_G`, and Play from here's arm (`rw_arm`, `rw_R`, `rw_evict`), and no seats, markers or stats. A record or a stats area that does not fit sets `TAGPU_PK_TRUNC_HUD` (`0x800000`) | game |
 | `frame_valid` (`tagpu_packet.c`) | refuses a HUD area whose length is not `sizeof(TAGPU_PK_HUD)` or lies outside the slot, and a record whose `nseat` or `nmark` passes its array; a stats area with no HUD record, of any length but `sizeof(TAGPU_PK_HUDSTAT)`, outside the slot, or with `npt` above 512 | render |
 | `tagpu_overlay_draw`, after `tagpu_gui_present` | `tagpu_hudstate_present`: the record as the layout's state — HUD units from the viewport, the engine's frame from `tagpu_hud_live`, colours through the presented palette, the teams, the names as Latin-1, the pointer in units, Sight and Follow as rows, the stats window's groups (a player each, or a team each, summed, when the split asks for teams and they are told apart, `tagpu_hudlay_headed`; a non-finite sample as 0) — stamped with the frame's `frame_counter`, which `tagpu_hudstate_frame` compares with the pass's `frame`; and the state dump on `tagpu_replayhud.dump`, with the hit map of the frame on screen | render |
-| `vk_present` (`tagpu_vk.c`) | `tagpu_vk_hud_prepare` just before `tagpu_vk_gui_prepare`, which builds two layers (three with the in-game wiki's, §2.12c) into one instance range after one `tagpu_huddraw_begin` (one glyph-atlas generation for both). **The record order**: the HUD's base layer (`tagpu_vk_hud_record`) after the world's composite, so the engine's UI and the cursor draw over it; the UI composite (`tagpu_vk_gui_record`); the HUD's top layer (`tagpu_vk_hud_record_top`, the ops flagged `HOPF_TOP`: the live rewind's button in the top bar, its strip and its toast); then, while the composite drawn holds the Config panel (its hand-over's `panelL..panelB`, taken at that flip), the whole composite again inside the panel's part of the top layer's rect (`tagpu_vk_gui_panel_rect`, `tagpu_vk_gui_record_whole`), so the panel stays over the strip; then, inside the top layer's rect (the union of the quads its instances emit) and only when the composite drew this frame, the composite's sharp layer again (`tagpu_vk_gui_record_sharp`, a second quad with `a.z = 1` that `LAY_FS` cuts to the sharp layer), so the cursor stays the last thing drawn there, in record order within the one render pass; then the in-game wiki's layer and the cursor over it (§2.12c). It counts in the census's drawn passes (`hud=N` on the `vk: census` line) and claims no A/B frame, so an A/B capture of the swapchain image with it drawn stands down; a world capture reads the world target, which neither layer draws into, so the refusal's count leaves it out there (`if (abworld) ndraw -= draw_hud`), and a world A/B runs in a live recorded skirmish, which always draws the rewind button; the UI pass still counts, so under the play defaults a world A/B needs `tagpu_gui.off`, as before. In `prepare`, the chart's RGBA32F image (`tagpu_huddraw_chart`, 157 KB) goes whole through the slot's staging in the frame's own command buffer when its generation moves; the first frame after the build clears the image, so the HUD never waits on that upload's room, and a frame whose image is an older generation hides the chart's instances. **The groups' layer** (a control drawn whole and faded once, `tagpu_huddraw.c` *THE GROUPS*): a frame with a group records, in `prepare` and so before the seam's render pass begins, a render pass of the HUD's own (`s_lrp`) into an RGBA8 image a frame slot (sRGB when the attachment is, UNORM otherwise: the group's coverage lives in its alpha), drawn by a second pipeline built against that pass (`s_lpipe`); both layers' groups are packed into the one image, and `record` and `record_top` sample it through the composites that place each group. The image grows in steps of 64 pixels, never past the attachment, and is replaced only behind the slot's fence wait, so nothing in flight names the image it replaces (`layer_size`); one that cannot be made stops the pass (`ST_REFUSED`). A frame it will draw hands its ops to `tagpu_hudstate_drawn`, the hit map; any other frame empties the map | render |
+| `vk_present` (`tagpu_vk.c`) | `tagpu_vk_hud_prepare` just before `tagpu_vk_gui_prepare`, which builds two layers (three with the in-game wiki's, §2.12c) into one instance range after one `tagpu_huddraw_begin` (one glyph-atlas generation for both). **The record order**: the HUD's base layer (`tagpu_vk_hud_record`) after the world's composite, so the engine's UI and the cursor draw over it; the UI composite (`tagpu_vk_gui_record`); the HUD's top layer (`tagpu_vk_hud_record_top`, the ops flagged `HOPF_TOP`: the live rewind's button in the top bar, its strip and its toast); then, while the composite drawn holds the Config panel (its hand-over's `panelL..panelB`, taken at that flip), the whole composite again inside the panel's part of the top layer's rect (`tagpu_vk_gui_panel_rect`, `tagpu_vk_gui_record_whole`), so the panel stays over the strip; then, inside the top layer's rect (the union of the quads its instances emit) and only when the composite drew this frame, the composite's sharp layer again (`tagpu_vk_gui_record_sharp`, a second quad with `a.z = 1` that `LAY_FS` cuts to the sharp layer), so the cursor stays the last thing drawn there, in record order within the one render pass; then the in-game wiki's layer and the cursor over it (§2.12c). It counts in the census's drawn passes (`hud=N` on the `vk: census` line) and claims no A/B frame, so an A/B capture of the swapchain image with it drawn stands down; a world capture reads the world target, which neither layer draws into, so the refusal's count leaves it out there (`if (abworld) ndraw -= draw_hud`), and a world A/B runs in a live recorded skirmish, which always draws the rewind button; the UI pass still counts, so under the play defaults a world A/B needs `tagpu_gui.off`, as before. In `prepare`, each chart slot's RGBA32F image (`tagpu_huddraw_chart`, 157 KB; slot 0 the replay HUD's, slot 1 the in-game wiki's stage HUD's) goes whole through the slot's staging in the frame's own command buffer when its generation moves; the first frame after the build clears both images, so the HUD never waits on that upload's room, and a frame whose image is an older generation hides that slot's chart instances while the other slot draws. **The groups' layer** (a control drawn whole and faded once, `tagpu_huddraw.c` *THE GROUPS*): a frame with a group records, in `prepare` and so before the seam's render pass begins, a render pass of the HUD's own (`s_lrp`) into an RGBA8 image a frame slot (sRGB when the attachment is, UNORM otherwise: the group's coverage lives in its alpha), drawn by a second pipeline built against that pass (`s_lpipe`); both layers' groups are packed into the one image, and `record` and `record_top` sample it through the composites that place each group. The image grows in steps of 64 pixels, never past the attachment, and is replaced only behind the slot's fence wait, so nothing in flight names the image it replaces (`layer_size`); one that cannot be made stops the pass (`ST_REFUSED`). A frame it will draw hands its ops to `tagpu_hudstate_drawn`, the hit map; any other frame empties the map | render |
 | `tagpu_zoom_frame_end` | `tagpu_hudstate_cmd`: the hit map into the command record's `TAGPU_CMD_HUD`, with the window drag's frame (`u`, the client pixels of a HUD unit, and `W`, `H`, the screen in units), emptied as it is copied, so each drawn frame's map is posted once and a frame `vk_present` did not prepare posts none; `pass` is 1 when the HUD's prepare ran since the last record (`tagpu_hudstate_drawn` sets it, NULL first, on every frame the pass runs) and 0 otherwise, so the game thread tells "drew nothing" from "no frame was prepared" | render |
 | the command record's take (`tagpu_packet_pub.c`), before every in-play draw | `tagpu_hudinput_take`: the map copied for the game thread's hit tests | game |
 | `tagpu_shield_wndproc`, before the shield's gate | `tagpu_hudinput_button` at `lParam`'s client point, for both buttons' presses, double clicks and releases, after the sprocket's `tagpu_menu_click`; `tagpu_hudinput_cancel` on `WM_KILLFOCUS`, `WM_CAPTURECHANGED` and a deactivating `WM_ACTIVATEAPP` | game |
@@ -826,11 +869,16 @@ regions (§2.15).
 | `vk_down`, `passes_down` | `tagpu_vk_hud_down`, behind the seam's `vkDeviceWaitIdle`; the pass builds again on its next frame | render |
 
 **Fields we write**, through the replay's calls and `tagpu_menu.c`, on the game thread, on a
-playback level only: `main+0x38A51` bit 0 (the pause, read-modify-written); `main+0x38A4B` and
+playback level only: `main+0x38A51` bit 0 (the pause, read-modify-written; Take over's click sets
+it and the takeover's end clears it, `tk_run`); `main+0x38A4B` and
 `+0x38A4D` (the speed's ceiling and live value, the presets 5..80 only, the player's put back at
-the teardown and exchanged around every settings save); `main+0x2A43` and the temporary sight
-records for Sight, and the camera for Jump and Follow, as [the replay's players and
-Sight](../tadr-port/demo-recorder-player-cards.html) and the perspective plan's 4c-2 state; the dword
+the teardown and exchanged around every settings save); `main+0x2A43`, the temporary sight
+records and the newly viewed record's DisplayTimer `+0xF8` for Sight (when at or above GameTime,
+lowered by whole steps of 30 to the last value of its phase below it, none at GameTime 0, so that
+the draw after the frame visit re-reads that record's resource-bar rates once and leaves the timer
+in its phase; [render.md](../engine/render.md), *The memo's layout*), and the camera for Jump and
+Follow, as [the replay's players and Sight](../tadr-port/demo-recorder-player-cards.html) and the
+perspective plan's 4c-2 state; the dword
 `0x512FF8` (YESORNO's question, 0) and, through `0x4A07D0`, the `TITLE` record's text of the
 YESORNO it opened and `gi+0xCCA`. Of our own: `replays\index.dat`'s bookmarks field, the store's
 `replayhud` (`impure.cfg`), the game folder's `tagpu_replayhud.json` (and its `.tmp`), and the

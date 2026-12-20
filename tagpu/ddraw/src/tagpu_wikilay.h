@@ -27,18 +27,19 @@
    from the screen's top left -- the mockup's unit, and the HUD's at a scale of 100. */
 #include <stddef.h>
 #include <stdint.h>
-#include "stb_truetype.h"
 #include "tagpu_hudlay.h"
+#include "tagpu_uikit.h"
 #include "tagpu_wikidata.h"
+#include "tagpu_wikitech.h"
 
-#define WIKI_MAXHOT    160      /* the hit map: TAGPU_CMD_WIKI's hits (bound: tagpu_wikilay.c)   */
+#define WIKI_MAXHOT    448      /* the hit map: TAGPU_CMD_WIKI's hits (bound: tagpu_wikilay.c)   */
 #define WIKI_MAXNODE   1024     /* the tree's nodes the loader keeps: one fold bit each           */
 #define WIKI_CAPTION   WIKI_CAPTION_MAX /* the caption's bytes, with its terminator: every loaded
                                            caption's fill fits                                  */
 
-/* the three panels that scroll, the order of WIKIPAGE.scroll and the keys scroll:tree,
-   scroll:demos and scroll:text */
-enum { WIKI_SCROLL_TREE, WIKI_SCROLL_DEMOS, WIKI_SCROLL_TEXT, WIKI_NSCROLL };
+/* the panels that scroll, the order of WIKIPAGE.scroll and the keys scroll:tree, scroll:demos,
+   scroll:text and scroll:unit (the tech tree's unit panel) */
+enum { WIKI_SCROLL_TREE, WIKI_SCROLL_DEMOS, WIKI_SCROLL_TEXT, WIKI_SCROLL_UNIT, WIKI_NSCROLL };
 
 /* The page as the player has it: what wiki.js keeps in S, and the demo's view (caption, keys). */
 typedef struct {
@@ -48,6 +49,9 @@ typedef struct {
                                    rewind button                                                */
     int      rewind;            /* this frame draws the live HUD's rewind button: the wiki button
                                    stands left of it, else in its slot                          */
+    int      config;            /* the Config sprocket this frame draws in the top bar: 0 none (the
+                                   engine draws its own), 1 up, 2 down (tagpu_menu.h
+                                   tagpu_menu_bar_cog). Drawn only: its press is tagpu_menu.c's */
     int      open;              /* the window is drawn; closed, only the button is              */
     int      entry;             /* the selected entry, an index of WIKIDATA.entry; -1 none      */
     int      demo;              /* the selected demo of that entry                              */
@@ -70,41 +74,30 @@ typedef struct {
     int      iface;             /* the Interface Type the text names buttons by: 1 exactly when
                                    1, as tagpu_wikitext_words takes it                          */
     unsigned keys;              /* bit WIKI_KEY_* (tagpu_wikidata.h): held in the demo's view   */
+    int      about;             /* the theatre's About panel is open (a frame:game entry's page) */
+    /* THE TECH TREE ENTRY's row (wiki.js drawTech's #t-title and its controls): the tree's title,
+       UTF-8, "" while none is drawn; All links down */
+    char     tech_title[160];
+    int      tech_all;
+    /* ... and THE UNIT'S PANEL (wiki.js techPanel) over the stage's right, for `tech_sel`, an order
+       index of `tech`'s walk (-1 none; one outside the walk reads as none), never with About.
+       LIFETIME: `tech` is the caller's, built from the published tree and alive through the build;
+       its HOP_PIC ops name pictures of tech->t (tagpu_wikistate.c gives the draw their uv) */
+    const WIKITECHTREE* tech;
+    int      tech_sel;
+    unsigned tech_more;         /* the weapon cards whose details are unfolded, bit i slot i  */
+    unsigned tech_act;          /* the view's toggled actions, drawn pressed: TAGPU_TV_* bits
+                                   (tagpu_wikitech.h) -- Turn alone as a view opens             */
+    int      tech_note;         /* the view's note, TAGPU_TV_NOTE_*: unitview.js `say`'s line   */
 } WIKIPAGE;
-
-/* A text style's face (art/hud/layout.json `styles`, by index): tagpu_hudart.c's HUDFACE. */
-typedef struct {
-    const stbtt_fontinfo* info;     /* NULL: the style's text measures nothing                  */
-    float                 ascent;   /* em, descent positive, as the browser lays a line out by  */
-    float                 descent;
-} WIKIFACE;
-
-/* The faces, by style index, and two answers the browser gives otherwise than the faces do. Both
-   are NULL in the game, which sets every text in its own faces at its own size; the check gives
-   the browser's, so the layout's rules are compared on what the mockup sets, and the two gaps are
-   named (research/notes/ingame-wiki.md, "Gaps"):
-     missing  the advance of a code point no face has, which the mockup sets in the browser's
-              fallback face and the DLL does not carry; NULL measures it as its face's .notdef, as
-              the game draws it. The check fails on any text that needs it: the control glyphs and
-              the tree's marks, which no face has, are kit icons.
-     size     the size a face is set at for a font size, both in pixels. Chrome sets a face at a
-              size of whole sixty-fourths of a pixel near the CSS one, by a rule not identified
-              (MEASURED 2026-10-25: 9.0667 px is set at 579/64, 9.07 at 580/64, 10.6667 at
-              682/64, 12.75 at 816/64), so at a font size that is no whole number of
-              sixty-fourths its lines are up to 0.2 % narrower than the faces'; NULL sets it at
-              the size. */
-typedef struct {
-    WIKIFACE face[24];
-    double (*missing)(void* ctx, int style, double size, uint32_t cp);   /* units at `size` units */
-    double (*size)(void* ctx, int style, double px);
-    void*    ctx;
-} WIKIFACES;
 
 /* What one build answers besides its ops: each panel's scroll as drawn and its limit, its
    scrollbar as drawn (the track, h 0 when the panel shows none, and the thumb's top and length on
    it, so a press is read against the thumb the player saw), the stage's rect inside its bezel (the
-   stage draws there and a click on it is read there), the window, and whether the caption's lines
-   passed its strip, whose overflow is hidden. A closed window answers zeros. */
+   stage draws there and a click on it is read there), the window, whether the caption's lines
+   passed its strip, whose overflow is hidden, and, in the theatre, whether the row's fixed part
+   (every control, tab and the badge, the demo's title being what is left) is wider than the
+   body. A closed window answers zeros. */
 typedef struct {
     float   scroll[WIKI_NSCROLL];
     float   scroll_max[WIKI_NSCROLL];
@@ -113,6 +106,15 @@ typedef struct {
     HUDRECT stage;
     HUDRECT window;
     int     caption_cut;        /* the strip shows only the caption's first lines */
+    int     row_cut;            /* the theatre's row overflows the stage's bezel */
+    float   cover;              /* the left edge, units, of the panel over the stage's right (About or
+                                   the unit's panel);
+                                   0 when none is open: the tech tree's fit leaves out what it covers */
+    /* THE UNIT VIEW the unit's panel placed (w 0: none this frame), the panel's scroll clip it lies
+       in, and the first op drawn OVER the view's 3D picture -- its note: the picture is composited
+       between the top layer's ops before `uview_cut` and those from it (tagpu_vk_hud.c) */
+    HUDRECT uview, uview_clip;
+    int     uview_cut;
 } WIKIFRAME;
 
 typedef struct WIKILAY WIKILAY;
@@ -129,15 +131,14 @@ void          tagpu_wikilay_free(WIKILAY* l);
 /* The kit, for the draw: HOP_PART ops index its parts. */
 const HUDLAY* tagpu_wikilay_kit(const WIKILAY* l);
 
-/* THE FACE LIGHTNESS RULE (wiki.js faceLight): a part's face is light when its middle, inside its
-   slices, scaled to 8 x 8 and its opaque pixels (alpha above 128) averaged at 0.3 R + 0.59 G +
-   0.11 B, is above a grey of 120; text on a light face is drawn in dark ink with no shadow. Here
-   each of the 64 cells is the box average of the source pixels it covers, the canvas's scaling
-   approximated. `rgba` is w x h x 4 bytes, premultiplied by its alpha when `premultiplied`.
-   Pure. */
-int           tagpu_wikilay_face_light(const unsigned char* rgba, int w, int h, const float slice[4],
-                                       int premultiplied);
-/* Set part `part`'s lightness (tagpu_wikilay_face_light of its decoded image), once, before the
+/* art/wiki/layout.json's `button`, in the top bar's own pixels: the wiki button's square side, its
+   top, its right inset and the Config sprocket's -- where a frame:game stage draws Impure's emblems
+   in its frame's top bar (WIKISTAGEFRAME). The right inset is the game's own top bar's rule (the
+   page's button, `rewind` below): with `rewind` set, left of the rewind button (`right[0]`), a live
+   frame's; else in the rewind button's slot (`right[1]`), a replay's. */
+void tagpu_wikilay_button(const WIKILAY* l, int rewind, double* side, double* top, double* right, double* config);
+
+/* Set part `part`'s lightness (ui_face_light of its decoded image), once, before the
    layout is published. A part never set is dark. */
 void          tagpu_wikilay_light(WIKILAY* l, int part, int light);
 
@@ -149,15 +150,19 @@ const char*   tagpu_wikilay_mod_name(int mod);
    demo it does not have reads as none. Returns 0 with the reason in `err` only for a missing
    argument or no memory for the build's text buffers (about 51 KB); `out->overflow` is set when an
    op, a text or a hit did not fit and was dropped. */
-int           tagpu_wikilay_build(const WIKILAY* l, const WIKIDATA* d, const WIKIFACES* f,
+int           tagpu_wikilay_build(const WIKILAY* l, const WIKIDATA* d, const UIFACES* f,
                                   const WIKIPAGE* st, HUDOPS* out, WIKIFRAME* fr, char* err, size_t errn);
 
 /* The kit and the data checked at the load: 1 when the kit holds every icon the window and the
    stage draw and the stage's `toast` style, and the page builds whole -- nothing dropped, no
    `overflow` -- in each of these states on each of three screens, 1024 x 768, 1280 x 720 and
-   3840 x 1080, every scroll at 0: the window closed with its button held, open with its close
-   button held, and every entry's every demo playing at 1x and ended at 2x with Try it yourself
-   held. Each state is filled at interface type 1, whose words are the longer, with each entry's
+   3840 x 1080, every scroll at 0 unless named: the window closed with its button held, open with
+   its close button held, and every entry's every demo playing at 1x and ended at 2x with Try it
+   yourself held -- a game entry's in its theatre, which adds About open with the text scrolled to
+   its limit, the tree scrolled to its limit, and Try it yourself, locked with either label of Try
+   it, the widest row a theatre can have. A theatre is refused when its stage is shorter than
+   theatre.stage_min or its row's fixed part is wider than the stage's bezel (WIKIFRAME.row_cut). Each
+   state is filled at interface type 1, whose words are the longer, with each entry's
    own names, with each of the `ncasting` castings given, and with the two worst castings there
    can be (every display name of 31 characters, the engine's cut: 31 of three bytes, the
    WIKI_TITLE_MAX - 1 bytes, as one unbreakable word, and 16 of them broken by spaces into the
@@ -171,7 +176,7 @@ int           tagpu_wikilay_build(const WIKILAY* l, const WIKIDATA* d, const WIK
    (tagpu_wikistate.c says so once). `scratch` takes the ops of the states tried. A load-time
    call: any thread, before the layout is published; the game's passes no casting, its side
    loading later, and tools/wiki/wikilaycheck.c passes every pack's. */
-int           tagpu_wikilay_check(const WIKILAY* l, const WIKIDATA* d, const WIKIFACES* f,
+int           tagpu_wikilay_check(const WIKILAY* l, const WIKIDATA* d, const UIFACES* f,
                                   const WIKICASTING* castings, int ncasting, HUDOPS* scratch,
                                   char* err, size_t errn);
 

@@ -11,7 +11,7 @@ launch knob), `resolution.md` (registry display mode), `runtime-injection.md`.*
 |---|---|
 | Display | **All instances windowed (cnc-ddraw `windowed=true fullscreen=false`) on the real display**, NVIDIA GL. Not Xvfb/Xephyr (software GL, unwatchable). Human interference solved properly by the phase-1.1 input firewall, not by hiding windows. |
 | Windows | **1:1** (client area = game res), CLI auto-tiles via the per-instance store's `window=` (`write_placement`). Default `--res 1024x768` (known-good; formulas verified), `--res WxH` free choice. **Every tile lands inside the screen** and slots are held by *running* instances only — corrected 2026-09-02, see below. |
-| Isolation | `tagpu/instances/<id>/{gamedir,prefix}` (gitignored). Gamedir = fresh symlink mirror + instance-private files, among them **TA's registry key**, `tacli-state/registry.txt` (§"The registry: a store per instance"). Prefix = **`cp -al` hardlink clone** of the template `wineprefix/`: its registry hives stay **one inode** with the template's and every other instance's (wine rewrites a hive in place, so the link never breaks), which is why TA's key is not kept there. Separate prefix ⇒ separate wineserver ⇒ `wineserver -k` kills one instance only. |
+| Isolation | `tagpu/instances/<id>/{gamedir,prefix}` (gitignored). Gamedir = fresh symlink mirror + instance-private files, among them **its own copy of `TotalA.exe`** (`own_exe`, at create and every launch: Wine's `MoveFileExW`/`DeleteFileW` act on a link's target, so a game that renames its exe -- the Mods screen's large-address swap -- would move the Steam install's) and **TA's registry key**, `tacli-state/registry.txt` (§"The registry: a store per instance"). Prefix = **`cp -al` hardlink clone** of the template `wineprefix/`: its registry hives stay **one inode** with the template's and every other instance's (wine rewrites a hive in place, so the link never breaks), which is why TA's key is not kept there. Separate prefix ⇒ separate wineserver ⇒ `wineserver -k` kills one instance only. |
 | Sound | Default **off** via per-instance `totala.ini` `[Preferences] NoDirectSound=1` (official mechanism, see `cmdline-options.md`); `--sound` omits it. No wine audio-driver registry hacks. |
 | Intro | Instance mirror **omits `Data/1.ZRB` + `Data/2.zrb` symlinks** — the `0x425ECF` find-file gate skips playback gracefully — and `PlayMovie` is written 0 at every launch, so a first launch does not add the cinematic. No patch, no keystrokes. `3/4/5.zrb` stay linked. `create --intro` (sticky, `intro` in `instance.json`) keeps the two, and the intro `1.zrb` plays at every launch; on such an instance the main menu's **INTRO** button plays the cinematic `2.zrb` (`tacli ui <i> click INTRO`). |
 | Resolution | Registry `DisplaymodeWidth/Height` written into the instance's registry store pre-launch (stock exe has no res switches). |
@@ -333,32 +333,52 @@ TotalA.exe as `ended`.
 **A remote instance needs none**: Windows has no wineserver, and the remote `launch` refuses while
 any TotalA.exe runs on that machine (§"Launch and stop" below), so none is left to hold the name.
 
+**Exit code 0 is the display, not the semaphore.** TA's graphics init `0x4B5980` returns 0 when
+`RegisterClassA` (`0x4B5BDA`) or `CreateWindowExA` (`0x4B5C0F`) fails, and WinMain returns that 0
+at `0x49E980`, after the box at `0x4B5C89` ("Environment Initialization Failed!") could not open
+either [DISASSEMBLED]. Under Wine the create fails when the display connection did: Wine prints
+`nodrv_CreateWindow ... no driver could be loaded` and the DLL's log ends at its `WIN32.dll
+loaded` line, before DirectDrawCreate. A dead display does it every launch; an X server that
+regenerates when its last client leaves does it now and then, because it drops the clients that
+connect during the regeneration, and a harness display has no client between two games. So
+every private display is started with `-noreset` (`tareplay.start_xvfb`, `tacompat.start_xvfb`,
+`wiki_regression.private_xvfb`). MEASURED 2026-11-12: raw X clients connecting while others
+leave, 302 of 1200 dropped by a default Xvfb and 0 of 1200 with `-noreset`; twelve instances
+launched 30 times each beside three such clients per display, 17 of 360 launches ended with code
+0 this way on default servers (every server alive, Wine's `nodrv_CreateWindow` each time), 0 of
+360 with `-noreset`. A regeneration also leaks one render-node descriptor in the server (401
+after 400 lone clients).
+
 ## The registry: a store per instance
 
 **TA's settings key is the instance's own file.** `HKCU\Software\Cavedog Entertainment` and every
 key under it live in `<gamedir>/tacli-state/registry.txt`, which the DLL answers TotalA.exe's
 registry calls from in a test launch (`tagpu_regstore.h`: the format, the limits, the two signals,
 failing closed; §"The registry: a file in the test folder" below is the same mechanism on a remote
-machine). The prefix cannot hold it: `wineprefix/user.reg` and every instance's are **one inode**,
-because `cp -al` links the hives and wine rewrites a hive in place rather than through a
-temporary file [MEASURED 2026-09-26: the file's mtime moved at each wineserver's save while its
-link count, 392, grew only with the three instances made, to 395; the reason in wine's source,
-`server/registry.c`'s `save_branch` writing a file with several links directly, is INFERRED]. A
-value written there by one instance is every instance's, and each wineserver saves its whole
-in-memory copy back when it saves. **`create --private-registry` is the exception**: it copies
-the three hives into files of the prefix's own right after the clone, before any Wine process
-has run in it, and records `private_registry` in `instance.json`. The compat suite makes its
-instances this way, because its games run with the store off and mods write keys of their own;
-and two such creates share no file afterwards, so they can run at once. **The gap**: the copy is
-read from the shared inode, which a wineserver of another, non-private instance may be rewriting
-in place at that moment, and a hive has no end marker to prove the copy whole. Closing it by
-construction means copying from hive files no wineserver ever opens, a snapshot outside every
-prefix — which would also fix what a private prefix starts from at the snapshot's contents.
+machine). The store keeps TA's key out of Wine's hives, which hold Wine's own state.
 
-- **How the DLL finds it.** `gamedir/TotalA.exe` is a symlink into the Steam install, yet
-  `GetModuleFileNameW(NULL)` names the gamedir: a launch logs `registry: TEST MODE, entered by the
-  -xtacli-test token and the tacli-state folder beside TotalA.exe -- its registry is …`, and the
-  Steam folder has no `tacli-state` [MEASURED 2026-09-26, wine 9.0]. tacli passes the token first on the command
+**Every prefix owns its registry hives.** `clone_prefix` hard-links the template's other files
+and *copies* its three hives (`user.reg`, `system.reg`, `userdef.reg`), so no hive has a second
+link. That is what makes the copies whole: a wineserver saves a hive with several links by
+truncating it and writing it in place, and one with a single link into a temporary file it renames
+over the hive [MEASURED 2026-11-17, wine 9.0: a single-link `user.reg` changed inode at a save;
+with a second link it kept its inode and the other link saw the write]. The template's hives are
+therefore only ever replaced whole, and a copy reads one whole save. A hive two prefixes link is
+one inode each one's wineserver rewrites in place: a value one instance writes is every
+instance's, and a copy taken during such a save is cut [MEASURED 2026-11-17: a compat joiner's
+`system.reg` of 1.88 MB against 3.57, with no RpcSs service and no DirectPlay provider, so its
+DirectPlay list was empty]. `create` refuses while any
+prefix still links a template hive (`refuse_linked_template`, naming them: a tacli older than the
+copy made it). `create --force` on such a prefix copies its hives when it is the template's only
+other link and is not running, after ending the prefix's wineserver, whose exit save would
+otherwise rewrite the inode during the copy (`own_hives`); with several linked, `tacli rm` all but
+one first, and a link from outside `tagpu/instances` is removed by hand.
+
+- **How the DLL finds it.** `GetModuleFileNameW(NULL)` names the gamedir: a launch logs
+  `registry: TEST MODE, entered by the -xtacli-test token and the tacli-state folder beside
+  TotalA.exe -- its registry is …`, and the Steam folder has no `tacli-state` [MEASURED
+  2026-09-26, wine 9.0, when the exe was still a link into Steam; it held for a link, and holds
+  for the instance's own copy]. tacli passes the token first on the command
   line whenever the DLL serves the store, so a store the DLL cannot find ends the game at attach
   instead of running it on the shared registry.
 - **The store is served only with both signals.** The folder without the token is a launch
@@ -550,8 +570,20 @@ tacli remote add <name> --ssh <user>@<host> [--key <file>] --from <player folder
   verb aimed at it refuses, `rm` included, until it is fixed or removed by hand; the loops over
   every instance (`ls`, the slot and window layout of a local launch) skip it with a warning, so
   it cannot block a local launch. The same holds for a remote instance whose `remote` record is
-  unusable. `save_meta` writes `instance.json.tmp` and moves it over the file, so a crash leaves
-  the old metadata or the new, never half.
+  unusable. `save_meta` writes a temporary file of its own beside it and moves it over the file,
+  so a crash, or two commands saving at once, leaves one whole file, never half.
+- **A metadata file that is gone is an instance that is not there.** It is only ever replaced
+  whole or removed by `rm`, so a reader reads it once (`meta_or_none`), never tests and then
+  reads, and takes a missing file as no instance: `ls` and a launch's window layout, looping over
+  instances while another `tacli` removes one they have just found, leave that one out instead
+  of failing; `meta()`, which a verb aimed at the instance calls, refuses it as "no such
+  instance".
+- **A loop over instances lists the processes once.** An instance's game is the TotalA.exe running
+  from its prefix (`totala_by_prefix`: one `pgrep -x TotalA.exe` and each pid's environment), and
+  `ls`, the launch's slot choice and its window layout each take that map once for the whole loop
+  instead of asking `running()` an instance: a `pgrep` each took 22.4 s over 634 instance folders
+  in `ls` (MEASURED 2026-10-30, the reference setup), against 0.19 s for the one listing, and the
+  wiki gate lists once a window grab.
 
 ### Routing
 
@@ -676,16 +708,19 @@ and nothing has to be restored: a test killed at any moment, a reboot included, 
 player's key as it was.
 
 - **What the guarantee covers, and what it does not.** It covers the registry imports of
-  `TotalA.exe` and `win32.dll`, which are served from the file, and the `-r` switch, which is
-  closed. It does not cover what no hook reaches ([exe reverse
+  `TotalA.exe` and of every DLL loaded from the game's folder, whichever road brought it (online.dll's
+  extension DLLs, an export forwarder's target), and the registry functions their code looks up through
+  `GetProcAddress`, which are served from the file, and the `-r` switch, which is closed. It does not cover what no hook reaches ([exe reverse
   engineering](exe-reverse-engineering.html) §"The registry", "Outside TotalA.exe's own code"):
     - the system DLLs the game uses (DirectPlay, DirectSound) and loads by name
       (`IMAGEHLP.DLL`, `psapi.dll`);
-    - the other DLLs it loads at run time: `online.dll`, the extension DLLs `online.dll` loads
-      into the game's process (`tamplayx`, `takalix`, `taheatx`, `tawirepx`, `tadwngox`,
-      `tatenx`; the Steam install's import no registry function but `RegOpenKeyExA`,
-      `RegQueryValueExA` and `RegCloseKey`), and `reporter.dll` and `DebugHelper.dll` (neither
-      is in the Steam install);
+    - a DLL of the folder whose `DllMain` runs before Impure's, during that `DllMain`: the attach
+      line names them (`started before us:`). Where TADR's loads Impure, that is TADR's, whose
+      code before that load reaches no registry function in any build a setup loads
+      ([settings](modules/settings.html), "The guarantee, and its edge");
+    - a registry function a DLL finds without `GetProcAddress` (a walk of ADVAPI32's exports,
+      `LdrGetProcedureAddress`). One it looks up through `GetProcAddress` is answered as an
+      import is, which is how `basscd.dll`'s unpacked code reaches the store;
     - the programs the game starts: what `ShellExecuteA` opens, and what `online.dll` starts;
     - Windows' own records: the Task Scheduler's of the instance's task in
       `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache`
@@ -706,9 +741,9 @@ player's key as it was.
   hand does not run either. The decision comes first in `DllMain`, before the return for
   cnc-ddraw's config tool, so an inherited `cnc_ddraw_config_init` cannot skip it.
 - **In test mode everything fails closed.** A store that is missing, a folder, unreadable or
-  not loaded whole, no memory, an exe path that cannot be read, a registry import the hooks
-  do not answer, or a `win32.dll` not loaded at attach (a static import of `TotalA.exe`) ends
-  the process at attach, with its log line first: `registry: TEST MODE, entered by <signal>,
+  not loaded whole, no memory, an exe path that cannot be read, or a registry import the hooks
+  do not answer, in the exe or a DLL of its folder whenever that loads, ends
+  the process, with its log line first: `registry: TEST MODE, entered by <signal>,
   but <what>: the game is not run`. The signal names the module whose attach it ends (`the
   tacli-state folder beside <module>`, `the -xtacli-test token on <module>'s command line`), so
   a cnc-ddraw config tool opened in a test folder is refused in words about itself and told to
@@ -717,9 +752,13 @@ player's key as it was.
   call. `launch` succeeds only on the other answer, the run's `registry: TEST MODE, entered
   by <signal> -- ...` line: a refused run has written its log header and can still be seen as
   a process, so neither is enough.
-- **What is served, refused and passed.** The DLL replaces TotalA.exe's nine ADVAPI32 imports
-  and `win32.dll`'s two in their import tables. `HKCU\Software\Cavedog Entertainment` and every
-  key under it are the store. Any other key is read-only: a read goes to the real registry, and
+- **What is served, refused and passed.** The DLL replaces the registry imports of TotalA.exe (nine)
+  and of every DLL loaded from its folder, in their import tables, and their `GetProcAddress`, so a
+  registry function looked up is answered the same. `HKCU\Software\Cavedog Entertainment` and every
+  key under it are the store, and so is `HKCU\Software\<R>` when R is the root the running exe's
+  settings accessor names at `0x509EB8` (a mod's exe or its Patch Loader moves it: `TA Esc`, `TA Zero`,
+  `TotalM`, `ProTA`), so a mod reads the settings tacli writes under Cavedog's key
+  ([settings](modules/settings.html), *TA's key wherever the exe names it*). Any other key is read-only: a read goes to the real registry, and
   a writable open, a create or a value write is refused. The engine map lists every call site
   and value. The one registry write of TotalA.exe's own code outside those imports, the `-r`
   switch's DirectPlay registration through `dsetup.dll`, is closed in test mode

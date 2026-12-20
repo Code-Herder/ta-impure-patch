@@ -2612,7 +2612,8 @@ repeated, that "the template wine prefix every instance hardlink-clones carries 
 so "every instance of this project presents at 1.125" and "the world is ~11 % darker than the
 engine presents its own pixels on every instance this project has ever measured".
 
-**What is actually there:**
+**What was there on 2026-09-09** (every prefix's hives are copies now: [tacli design](tacli-design.html),
+*Every prefix owns its registry hives*):
 
 | what | reading |
 |---|---|
@@ -3716,10 +3717,8 @@ arithmetic. And the hit tests follow: a **device** click at the magnified positi
 The sprocket is drawn into the top bar and anchored to `g_ddraw.width`, so at `s = 2.25` it
 landed past the last source column the bar band samples and simply was not there. It is now
 placed against the **bar's own** width, `W/s`, and comes out `s` times bigger at the screen's
-right edge; the drop-down below it hangs in the world region, which the composite leaves
-alone, so it is placed in screen pixels with only its top edge following the bar's height.
-Both still hang off one margin measured on screen, so their right edges land on one line at
-every `s`. Each is hit-tested in exactly the space it was placed in, which is the same
+right edge; the panel it opens is in the world region, which the composite leaves
+alone, so it is placed in screen pixels, centred between the bars as they are on the screen. Each is hit-tested in exactly the space it was placed in, which is the same
 division and the same nothing that `tagpu_hud_to_engine` applies.
 
 **The row.** "UI scale" is now `Auto|100%|150%|200%|300%|400%`, live in window *and*
@@ -4096,14 +4095,13 @@ are untouched.
   from `main+0x143A7`, the live palette the loader rewrites at a level transition — and this
   channel runs on the flip, which is ~5000 presents a second through a LOADING SCREEN as well as
   the menu. The header-only shape bounds what is published; it says nothing about what is read.
-  The read is **still there**, documented as an open hazard rather than gated. A gate on
-  `(load_flags & 3) == 1` was written on 2026-09-14 and removed the same day by the landing
-  review: bit0 (`or 1` at `0x49832A`) and bit1 (`or 2` at `0x497C5F`) are never cleared anywhere
-  in the image — `tagpu_engine.h`'s own `OFF_LOADFLAGS` entry says so — so the gate fired on the
-  first load of a session and never again, and the case it was written for is the SECOND level.
-  The only bit both set and cleared is bit2 (`0x4975C7`; cleared at `0x496868` and `0x49855D`),
-  and whether "bit2 set" spans a whole load or is a narrower one-shot is UNMEASURED, so no gate
-  is written on it. Consequence today: a torn copy can give one wrong-coloured frame on a load
+  The read is **still there**, documented as an open hazard rather than gated. No gate on the load
+  flags `main+0x38D75` is written. Their bits are set and cleared every level: bit0 (`or 1`,
+  stored at `0x49832D`, the load state's first call) and bit1 (`or 2`, stored at `0x497C62`, the
+  loader's last store) are cleared with the whole word at `0x498480`, after the level's first
+  in-game frame, and bit2 (`0x4975CA`, network games only) at `0x49686E` and `0x498563`
+  ([units](engine/units.html), the load flags table). Whether `(load_flags & 3) == 1` covers every
+  read this hazard is about, on the second level as on the first, is UNMEASURED. Consequence today: a torn copy can give one wrong-coloured frame on a load
   screen — cosmetic, pre-existing, not a regression. What closed is the shell's cursor; the rule
   does **not** hold here, and saying so is the correction.
   **It is OURS in the shell now** — `curs=1,10x20,drawn=599,warm=1` on the main menu — where
@@ -5036,7 +5034,9 @@ drew. It was dropped before this change too, only counted as a freed source; it 
 **Not covered.** Off-thread frees still drop at once; none of a recorded surface has been seen.
 A fresh start (`PK_RESET`) while a panel is open loses its save-under's twin, and nothing draws
 into a save-under again, so that panel's restore is still lost — counted as `copy-unseeded`,
-which the suite does not judge.
+which the suite does not judge. Over the side panel the restore's copy owes the emblem, which puts
+the right picture there ([The engine's UI](modules/engine-ui.md) §2.104); elsewhere, the covered
+region keeps what it showed until the engine next draws there.
 The minimap copy and the shell's unseeded sources are unchanged. The side-panel check compares
 one strip at 1280 × 1024 after one deselect, not every panel a mod can open.
 

@@ -46,6 +46,8 @@ HRESULT dd_CreateEx(GUID* lpGuid, LPVOID* lplpDD, REFIID iid, IUnknown* pUnkOute
 #define SDM_MODE_SET_BY_GAME 0x00000001l
 #define SDM_LEAVE_WINDOWED   0x00000002l
 #define SDM_LEAVE_FULLSCREEN 0x00000004l
+/* tagpu: the window manager reported this client size; it is final (dd_SetDisplayMode) */
+#define SDM_WINDOW_MANAGER_SIZE 0x00000008l
 
 #define LIMIT_AUTO 0
 #define LIMIT_TESTCOOP 1

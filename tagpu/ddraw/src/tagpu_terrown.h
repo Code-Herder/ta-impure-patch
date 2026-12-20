@@ -5,7 +5,8 @@
    overlay 0x4848E0 with it (we reproduce the fog rule ourselves,
    and its shade remap would rewrite our key fill into grey blobs).
 
-   Two things make this gate different from featown:
+   Two things make this gate different from the feature and effects removals
+   (tagpu_featown.c, tagpu_fxown.c):
 
    1. The terrain repaint is WHY the engine's offscreen never needs clearing.
       Suppressing it outright would leave last frame's garbage under the
@@ -23,6 +24,10 @@
    then; the skip follows tagpu_terr.on live, so an engine-vs-ours A/B is a
    file flip with no relaunch. */
 void tagpu_terrown_init(void);
+/* On a Vulkan launch whose terrain window bound 0x484057 is installed, LoadTNTFile 0x429660 is
+   replaced: a map's tiles go to the tile spool (tagpu_tilespool.h) and the engine's tile set
+   holds none (tagpu_terrown.c, THE TILE SPOOL). Once, at attach, after tagpu_apply_patches. */
+void tagpu_terrown_tiles_init(void);
 void tagpu_terrown_flush(unsigned int frame_counter);
 void tagpu_terrown_set_skip(int on);
 void tagpu_terrown_beat(unsigned int frame_counter);   /* "we drew this frame" */
@@ -45,6 +50,7 @@ void tagpu_terrown_latch(int own);
 /* GAME THREAD, from the packet's publisher. 1 while our fog observer ran in
    THIS in-play draw — i.e. while terrain ownership is on and the site is ours.
    0 means the engine is calling its own fog builder where we cannot see it, and
-   the wide grid's module holds a grid from whenever we last owned it. */
+   the fog source's module holds bits from whenever we last owned it, so the
+   publisher ticks it itself (tagpu_packet_pub.c `wide_tick`). */
 int tagpu_terrown_fog_site_live(void);
 #endif

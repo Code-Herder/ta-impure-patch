@@ -812,6 +812,15 @@ void util_toggle_maximize()
     if (IsMacOS() && !g_config.window_rect.left && !g_config.window_rect.top)
         return;
 
+    /* tagpu: a window the window manager maximized is toggled back by it. The
+       frame computed below would overwrite `window_rect`, the restored frame,
+       and dd_SetDisplayMode leaves a maximized window's size to the WM anyway. */
+    if (IsZoomed(g_ddraw.hwnd))
+    {
+        real_ShowWindow(g_ddraw.hwnd, SW_RESTORE);
+        return;
+    }
+
     RECT client_rc;
     RECT dst_rc;
 

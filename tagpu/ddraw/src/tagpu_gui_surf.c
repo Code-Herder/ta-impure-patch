@@ -145,6 +145,7 @@ static TWIN   s_twins[MAX_TWINS];
 static int    s_ntwins = 0;
 static unsigned s_presented = 0;        /* the last PK_FRAME's surface         */
 static short    s_panelBox[4] = { 0, 0, -1, -1 };   /* and its Config panel box, r < l none */
+static int      s_shellMenu = 0;        /* and whether it showed the shell's main menu */
 
 static TAGPU_GAFATLAS s_atlas;
 static TAGPU_GAFENT   s_ents[ATLAS_MAX];
@@ -946,6 +947,7 @@ static void twins_reset(void)
     while (s_ntwins) twin_drop(&s_twins[0]);
     s_presented = 0;
     s_panelBox[0] = s_panelBox[1] = 0; s_panelBox[2] = s_panelBox[3] = -1;
+    s_shellMenu = 0;
     tagpu_gaf_atlas_reset(&s_atlas);
 }
 
@@ -1381,6 +1383,9 @@ static void mir_string(const TAGPU_PUBOP* o, const short cell[][4], int n,
    (0,0,0,0) at every present -- so a frame that produced more quads than this
    carries is one frame that cannot be composited, not a store that has fallen
    out of step. It says so by counting, and the consumer refuses the frame. */
+_Static_assert(2u * TAGPU_PK_MAX_BDMARK + 4u * TAGPU_PK_BD_RECENT <= TAGPU_GUI_SDRAW_BOARD,
+               "the board's minimap quads fit their share of the sharp layer");
+
 static void mir_sdraw(int kind, float x0, float y0, float x1, float y1,
                       float u0, float v0, float u1, float v1,
                       const float col[4], int ck)
@@ -1482,6 +1487,7 @@ static void drain(void)
         case PK_FRAME:
             s_presented = o->surf;
             s_panelBox[0] = o->l; s_panelBox[1] = o->t; s_panelBox[2] = o->r; s_panelBox[3] = o->b;
+            s_shellMenu = o->ck != 0;
             break;
         case PK_RESET:  twins_reset();
             tagpu_gui_reset_record(&s_mirReset);
@@ -2057,15 +2063,15 @@ static void sharp_sweep(const TAGPU_FRAME* f)
     kx = (f->game_width  > 0) ? (float)f->vp_w / (float)f->game_width  : 1.0f;
     ky = (f->game_height > 0) ? (float)f->vp_h / (float)f->game_height : 1.0f;
     if (h->flags & TAGPU_PK_SW_POPUP) {
-        const TAGPU_GAFENT *plate, *tongue, *bar[3], *label[3];
+        const TAGPU_GAFENT *plate, *tongue, *bar[TAGPU_PK_SWEEP_KINDS], *label[TAGPU_PK_SWEEP_KINDS];
         int i, ok;
-        int16_t row[3][4];
+        int16_t row[TAGPU_PK_SWEEP_KINDS][4];
         /* the rows inside the plate as the fill laid them: 6 px in, 21 apart, 112 x 18 (scaled) */
         float s = (float)(h->pop[2] - h->pop[0]) / 124.0f;
         plate  = sweep_ent(sweep_frame(style, "sweep-plate", 0));
         tongue = sweep_ent(sweep_frame(style, "sweep-tongue", 0));
         ok = plate && tongue;
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < TAGPU_PK_SWEEP_KINDS; i++) {
             bar[i]   = sweep_ent(sweep_frame(style, "sweep-bar", i == h->kind ? 1 : 0));
             label[i] = sweep_ent(sweep_frame(style, "sweep-label", 2 * i + (i == h->hot ? 1 : 0)));
             ok = ok && bar[i] && label[i];
@@ -2080,7 +2086,7 @@ static void sharp_sweep(const TAGPU_FRAME* f)
             mir_atlas_seen();
             sweep_quad(plate, h->pop[0] * kx, h->pop[1] * ky, h->pop[2] * kx, h->pop[3] * ky);
             sweep_quad(tongue, h->tongue[0] * kx, h->tongue[1] * ky, h->tongue[2] * kx, h->tongue[3] * ky);
-            for (i = 0; i < 3; i++) {
+            for (i = 0; i < TAGPU_PK_SWEEP_KINDS; i++) {
                 sweep_quad(bar[i], row[i][0] * kx, row[i][1] * ky, row[i][2] * kx, row[i][3] * ky);
                 sweep_quad(label[i], row[i][0] * kx, row[i][1] * ky, row[i][2] * kx, row[i][3] * ky);
             }
@@ -2425,6 +2431,59 @@ static void sharp_minimap(const TAGPU_FRAME* f)
                 }
             }
         }
+        /* THE DRAWING BOARD ON THE MINIMAP (tagpu_board.c's marker records), over the view box:
+           each marker a 4-px square and each ally's pointer a 3-px one, in its colour on a black
+           square 2 px larger, and a new marker's ping a square outline whose side grows from 8 to
+           32 px as it ends (g is its half side, as r is the dot's). The box is the one the base picture was drawn on. The engine's minimap arm
+           maps the other way, (pointer - box) * extent / box (0x498DDA..0x498E19, the extent
+           main+0x1422B / +0x1422F), to a PROJECTED point: its y goes to GetTPosition 0x484B50,
+           which finds the ground point whose z - floor(h / 2) is that y (0x484BD6..0x484BEB). So a
+           ground point maps back from x and z - floor(h / 2); the point is data, clamped to the
+           extent before it is scaled.
+           BOUND: at most two quads a record and four a ping, at most TAGPU_PK_BD_RECENT pings,
+           counted here against TAGPU_GUI_SDRAW_BOARD -- the sharp layer's room past its own
+           32, so the board can never cost the frame its cursor. */
+        if (pal && pk->map_pxw > 0 && pk->map_pxh > 0) {
+            const TAGPU_PK_BOARD* bh = tagpu_pk_board(pk);
+            const TAGPU_PK_BDMARK* bm = bh ? tagpu_pk_bdmarks(pk) : NULL;
+            const int black = bh ? bh->black : 0;
+            const float bk[4] = { pal[4 * black] / 255.0f, pal[4 * black + 1] / 255.0f,
+                                  pal[4 * black + 2] / 255.0f, 1.0f };
+            unsigned k, quads = 0, pings = 0;
+            for (k = 0; bm && k < pk->n_bdmark; k++) {
+                int ci = bm[k].colour, wx = bm[k].x;
+                int wz = bm[k].z - (bm[k].h >= 0 ? bm[k].h / 2 : -((1 - bm[k].h) / 2));
+                const float fc[4] = { pal[4 * ci] / 255.0f, pal[4 * ci + 1] / 255.0f,
+                                      pal[4 * ci + 2] / 255.0f, 1.0f };
+                float cx, cy, r;
+                if (bm[k].flags & TAGPU_PK_BDM_EDGE) continue;
+                if (quads + 2u > TAGPU_GUI_SDRAW_BOARD) break;
+                if (wx < 0) wx = 0; else if (wx > pk->map_pxw) wx = pk->map_pxw;
+                if (wz < 0) wz = 0; else if (wz > pk->map_pxh) wz = pk->map_pxh;
+                cx = (float)mx + (float)((double)wx * mw / pk->map_pxw);
+                cy = (float)my + (float)((double)wz * mh / pk->map_pxh);
+                r = (bm[k].flags & TAGPU_PK_BDM_CURSOR) ? 1.5f : 2.0f;
+                mir_sdraw(TAGPU_GUISK_FLAT, (cx - r - 1.0f) * kx, (cy - r - 1.0f) * ky,
+                          (cx + r + 1.0f) * kx, (cy + r + 1.0f) * ky, 0, 0, 0, 0, bk, 0);
+                mir_sdraw(TAGPU_GUISK_FLAT, (cx - r) * kx, (cy - r) * ky, (cx + r) * kx,
+                          (cy + r) * ky, 0, 0, 0, 0, fc, 0);
+                quads += 2u;
+                if (bm[k].ping && pings < TAGPU_PK_BD_RECENT && quads + 4u <= TAGPU_GUI_SDRAW_BOARD) {
+                    const float g = 4.0f + 12.0f * (float)(TAGPU_PK_BD_PING - bm[k].ping) /
+                                           (float)TAGPU_PK_BD_PING;
+                    mir_sdraw(TAGPU_GUISK_FLAT, (cx - g) * kx, (cy - g) * ky, (cx + g) * kx,
+                              (cy - g + 1.0f) * ky, 0, 0, 0, 0, fc, 0);
+                    mir_sdraw(TAGPU_GUISK_FLAT, (cx - g) * kx, (cy + g - 1.0f) * ky, (cx + g) * kx,
+                              (cy + g) * ky, 0, 0, 0, 0, fc, 0);
+                    mir_sdraw(TAGPU_GUISK_FLAT, (cx - g) * kx, (cy - g) * ky, (cx - g + 1.0f) * kx,
+                              (cy + g) * ky, 0, 0, 0, 0, fc, 0);
+                    mir_sdraw(TAGPU_GUISK_FLAT, (cx + g - 1.0f) * kx, (cy - g) * ky, (cx + g) * kx,
+                              (cy + g) * ky, 0, 0, 0, 0, fc, 0);
+                    quads += 4u;
+                    pings++;
+                }
+            }
+        }
     }
     /* only when something was actually drawn: with `mmbase` set and
        `nominimap` also set, both blocks above are skipped and the heartbeat
@@ -2555,6 +2614,7 @@ static void draw_layer(const TAGPU_FRAME* f)
         s_mHand.surfW = t->w; s_mHand.surfH = t->h;
         s_mHand.panelL = s_panelBox[0]; s_mHand.panelT = s_panelBox[1];
         s_mHand.panelR = s_panelBox[2]; s_mHand.panelB = s_panelBox[3];
+        s_mHand.shellMenu = s_shellMenu;
         s_mHand.vpKey = tagpu_terrown_filled() ? key : -1;
         s_mHand.vpL = (float)L; s_mHand.vpT = (float)T;
         s_mHand.vpW = (float)W; s_mHand.vpH = (float)H;
@@ -2832,6 +2892,7 @@ static void mir_finish(const TAGPU_FRAME* f)
     if (!s_mLayer) {
         s_mHand.presented = 0; s_mHand.surfW = s_mHand.surfH = 0;
         s_mHand.panelL = s_mHand.panelT = 0; s_mHand.panelR = s_mHand.panelB = -1;
+        s_mHand.shellMenu = 0;
         s_mHand.sharpOn = 0;
         s_mHand.colourTwins = 0;
         s_mHand.colValid = 0;
@@ -2990,6 +3051,11 @@ void tagpu_gui_mirror_want(int on)
        token echoed in `mir_finish`, and a stale read here costs one frame of
        delay or one unacked offer, never a lost asset. */
     g_guiq.mirArmed = s_mirWant ? 1u : 0u;
+}
+
+int tagpu_gui_shell_menu(unsigned now)
+{
+    return s_mHave && s_mFrame == now && s_mHand.shellMenu;
 }
 
 int tagpu_gui_handover(TAGPU_GUIHAND* out, unsigned now)

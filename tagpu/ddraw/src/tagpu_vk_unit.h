@@ -77,10 +77,12 @@ int  tagpu_vk_unit_fx_count(unsigned frame);
 
 /* The five facts about a frame that stand this pass down, as the effects
    gather can know them before it gathers (tagpu_native.c `modelsOn`). Each is
-   what the frame's hand-over will then carry: `shadowOn` and `fogCarried` are
-   the posed pass's own answers (tagpu_posedraw.h), `otherDraws` its count so
-   far this frame plus the last frame's, `fogWant` whether the frame samples
-   the fog overlay, `scafOn` whether the scaffold overlay is asked for, and
+   what the frame will then carry: `shadowOn` is the posed pass's own answer
+   (tagpu_posedraw.h), `otherDraws` its count so far this frame plus the last
+   frame's, `fogWant` whether the frame samples the fog overlay, `fogCarried`
+   whether the native pass holds a fog source this frame (tagpu_native_fogsrc,
+   which the seam prepares the slot's fog image from), `scafOn` whether the
+   scaffold overlay is asked for, and
    the texel mirrors' four fields as `tagpu_posedraw_mirrors` reads them. */
 typedef struct {
     int shadowOn;
@@ -102,8 +104,8 @@ typedef struct {
    not yet grown every slot by a models' share one would not take; no when
    `q` says the frame will stand the pass down. A stand-down the forecast
    knows -- the scaffold, cast shadows on a device that will not filter the
-   depth map, draws the hand-over does not carry, a fog grid it could not
-   carry, a texel mirror not there yet -- costs no frame of effects (the frame
+   depth map, draws the hand-over does not carry, fog wanted with no source,
+   a texel mirror not there yet -- costs no frame of effects (the frame
    after uncarried draws stop still takes its models back, the forecast
    counting the last frame's); any other, and a slot the models' share will
    not grow, costs the frame it begins on, and the models are then held back
@@ -142,10 +144,15 @@ int  tagpu_vk_unit_ab_frame(void);
 void tagpu_vk_unit_down(const TAGPU_VKPASS* d);
 
 /* 1 while the pass has stopped drawing mid-frame because the device would not
-   give it this frame's resources, and is waiting for the seam to tear it down
-   behind a vkDeviceWaitIdle. The contract, and why `_down_paid` is separate
-   from `_down`, is tagpu_vk_scaffold.h's at length. */
+   give it this frame's resources. The game's picture has a hole without this pass, so
+   the seam brings the whole lane down at the top of the next frame and the retry
+   rebuilds it (render_vk.c's budget, then GDI); the wiki's copy only loses its stage
+   (`_down_refused`). The pass destroys nothing itself:
+   only its own slot's fence has been waited on, and the command buffer of the
+   frame in hand already names its objects. */
 int  tagpu_vk_unit_down_owed(void);
-void tagpu_vk_unit_down_paid(const TAGPU_VKPASS* d);
+#ifdef TAGPU_SCENE_WIKI
+void tagpu_vk_unit_down_refused(const TAGPU_VKPASS* d);
+#endif
 
 #endif

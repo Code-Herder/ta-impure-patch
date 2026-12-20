@@ -14,6 +14,7 @@
 #include "tagpu_hudtext.h"
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "tagpu_hudart.h"
+#include "tagpu_modslay.h"
 
 static volatile LONG s_started;
 static volatile LONG s_ready;           /* 1: s_art is complete; 2: the load failed */
@@ -78,6 +79,19 @@ static int face_open(HUDFACE* f, char* err, size_t errn)
     return 1;
 }
 
+/* a face of the art by its file, opened on first use: its index, or -1 */
+static int face_of(const char* file, char* err, size_t errn)
+{
+    int j;
+    for (j = 0; j < s_art.nface; j++)
+        if (!strcmp(s_art.face[j].file, file)) return j;
+    if (j >= HUD_MAXFACE) { snprintf(err, errn, "more than %d faces", HUD_MAXFACE); return -1; }
+    snprintf(s_art.face[j].file, sizeof s_art.face[j].file, "%s", file);
+    if (!face_open(&s_art.face[j], err, errn)) return -1;
+    s_art.nface++;
+    return j;
+}
+
 static int faces(char* err, size_t errn)
 {
     const HUDGLOBALS* g = tagpu_hudlay_globals(s_art.lay);
@@ -90,16 +104,10 @@ static int faces(char* err, size_t errn)
             if (*s != ' ') fam[k++] = (char)(*s >= 'A' && *s <= 'Z' ? *s + 32 : *s);
         fam[k] = 0;
         snprintf(file, sizeof file, "fonts/%s-%d.ttf", fam, g->style[i].weight);
-        for (j = 0; j < s_art.nface && strcmp(s_art.face[j].file, file); j++) {}
-        if (j == s_art.nface) {
-            if (s_art.nface >= HUD_MAXFACE) { snprintf(err, errn, "more than %d faces", HUD_MAXFACE); return 0; }
-            snprintf(s_art.face[j].file, sizeof s_art.face[j].file, "%s", file);
-            if (!face_open(&s_art.face[j], err, errn)) return 0;
-            s_art.nface++;
-        }
+        if ((j = face_of(file, err, errn)) < 0) return 0;
         s_art.style_face[i] = j;
     }
-    return 1;
+    return (s_art.time_face = face_of("fonts/poppins-500.ttf", err, errn)) >= 0;
 }
 
 /* the layout's measure: a string's width in a style's face, as tagpu_huddraw.c sets it */
@@ -182,7 +190,7 @@ static void wiki_load(void)
     double mpx = 0;
     WIKILAY* wl = NULL;
     HUDOPS* scratch = NULL;
-    WIKIFACES faces;
+    UIFACES faces;
     PARTS at;
     int i;
     err[0] = 0;
@@ -201,10 +209,10 @@ static void wiki_load(void)
         return;
     }
     /* THE FACE LIGHTNESS, once, from the parts as decoded (premultiplied), before the store that
-       publishes the layout: the ink of every text on a part follows it (wiki.js faceLight) */
+       publishes the layout: the ink of every text on a part follows it (uikit.js faceLight) */
     for (i = 0; i < tagpu_hudlay_nparts(s_wiki.draw.lay); i++) {
         const HUDPART* k = tagpu_hudlay_part(s_wiki.draw.lay, i);
-        tagpu_wikilay_light(wl, i, tagpu_wikilay_face_light(s_wiki.draw.img[i].rgba, s_wiki.draw.img[i].w,
+        tagpu_wikilay_light(wl, i, ui_face_light(s_wiki.draw.img[i].rgba, s_wiki.draw.img[i].w,
                                                             s_wiki.draw.img[i].h, k->kind == HK_NINE ? k->slice : NULL, 1));
     }
     s_wiki.lay = wl;
@@ -227,6 +235,21 @@ static void wiki_load(void)
         tagpu_logf("wiki: NOT loaded - %s", err);
         InterlockedExchange(&s_wready, 2);
         return;
+    }
+    {
+        size_t nm = 0;
+        const char* mt = (const char*)tagpu_pak_file(wpak, nwpak, "mods/layout.json", &nm);
+        char merr[160] = "";
+        HUDOPS* ms = (HUDOPS*)malloc(sizeof *ms);
+        MODSLAY* ml = !ms ? NULL : mt ? tagpu_modslay_load(mt, nm, s_wiki.draw.lay, merr, sizeof merr) : NULL;
+        for (i = 0; ml && i < tagpu_hudlay_nparts(s_wiki.draw.lay); i++) {
+            const HUDPART* k = tagpu_hudlay_part(s_wiki.draw.lay, i);
+            tagpu_modslay_light(ml, i, ui_face_light(s_wiki.draw.img[i].rgba, s_wiki.draw.img[i].w,
+                                                     s_wiki.draw.img[i].h, k->kind == HK_NINE ? k->slice : NULL, 1));
+        }
+        if (ml && tagpu_modslay_check(ml, &faces, ms, merr, sizeof merr)) s_wiki.mods = ml;
+        else tagpu_logf("mods: the screen's layout did not load - %s", merr[0] ? merr : "the archive lacks it");
+        free(ms);
     }
     tagpu_logf("wiki: loaded %d entries and %d kit parts (%.2f Mpx) in %lu ms", s_wiki.data->nentry,
                tagpu_hudlay_nparts(s_wiki.draw.lay), mpx, (unsigned long)(GetTickCount() - t0));

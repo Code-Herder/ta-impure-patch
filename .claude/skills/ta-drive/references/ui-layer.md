@@ -318,4 +318,5 @@ tools/tacli ui <i> click SINGLE --device                   # aim where the gadge
   nearest-stretching. Opt-in; the native log line carries `devres=` beside `ss=`.
 - Two things still move in a "static" frame at `k != 1`: the cursor sprite wherever it is parked,
   and at zoom < 1 a stray animating feature in view. Band-select with
-  `keys <i> mouse:X,Y down:lbutton mouse:… up:lbutton`; there is no `tacli select`.
+  `keys <i> mouse:X,Y down:lbutton mouse:… up:lbutton` (smart select under the play defaults);
+  there is no `tacli select`.

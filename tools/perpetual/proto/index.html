@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perpetual Obliteration: rules prototype</title>
+<style>
+  :root {
+    --panel: rgba(14, 18, 22, 0.86);
+    --line: rgba(160, 190, 170, 0.22);
+    --ink: #dfe8e1;
+    --quiet: #93a39a;
+    --good: #7fdc8a;
+    --warn: #f0b74a;
+    --bad: #ff6b5e;
+    --mine: #4aa3ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0d10; color: var(--ink); overflow: hidden;
+    font: 13px/1.4 system-ui, "Segoe UI", sans-serif; }
+  canvas#map { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: crosshair; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 9px 11px; backdrop-filter: blur(3px); }
+  .panel h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--quiet); }
+  .num { font-variant-numeric: tabular-nums; }
+
+  #top { top: 12px; left: 12px; width: 300px; max-height: calc(100vh - 345px); overflow-y: auto; scrollbar-width: thin; }
+  #top button.on, #hq button.on, #camp button.on { border-color: var(--good); color: var(--good); }
+  #war .row { display: flex; gap: 6px; margin: 5px 0 2px; } #war td { padding: 1px 0; } #war td.r { text-align: right; white-space: nowrap; }
+  #camp { left: 50%; top: 50%; transform: translate(-50%, -50%); width: 366px; display: none; z-index: 5; }
+  #camp.show { display: block; }
+  #camp .row { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+  #hq .bayhead button { padding: 0 5px; font-size: 11px; } #hq .hqcamp { color: var(--quiet); font-size: 12px; margin-top: 5px; }
+  #stats { display: flex; gap: 14px; align-items: baseline; margin-bottom: 8px; }
+  #stats b { font-size: 16px; }
+  #stats span { color: var(--quiet); }
+  .bar.wide { display: block; width: 100%; height: 5px; }
+  .stock { display: grid; grid-template-columns: 50px 40px 1fr 48px 48px; gap: 1px 4px; align-items: baseline; margin-bottom: 7px; }
+  .stock span { color: var(--quiet); } .stock b { font-size: 15px; text-align: right; }
+  .stock .in { color: var(--good); text-align: right; } .stock .out { color: var(--bad); text-align: right; }
+  .stock .bar { grid-column: 1 / -1; }
+  #metal .bar i { background: #d3dbff; } #energy .bar i { background: #f2e65a; }
+  #top h2 { margin-top: 10px; }
+
+  #hq { left: 324px; right: 264px; bottom: 12px; display: none; gap: 16px; flex-wrap: wrap; justify-content: center; }
+  #hq.show { display: flex; }
+  #hq.show ~ #help { display: none; }
+  #hq .hqside { width: 168px; } #hq .row { display: flex; gap: 6px; margin-top: 6px; }
+  #hq .hqside button { flex: 1; padding: 4px 4px; white-space: nowrap; }
+  #hq .hqbar { margin: 3px 0; } #hq .hqcargo { color: var(--quiet); }
+  #hq .bayhead { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+  #hq .baystate { color: var(--quiet); }
+  #hq .icons { display: flex; gap: 4px; margin-top: 6px; }
+  #hq .bay.off .icons { opacity: 0.5; }
+  #hq .icons button { position: relative; width: 64px; padding: 3px 0 4px; line-height: 1.2; }
+  #hq .icons canvas { width: 40px; height: 40px; display: block; margin: 0 auto; }
+  #hq .icons small { display: block; font-size: 11px; } #hq .icons small.cost { color: var(--quiet); font-size: 10px; }
+  #hq .icons em { position: absolute; top: 2px; right: 5px; font-style: normal; font-weight: 700; color: var(--good); }
+  button:disabled { opacity: 0.45; cursor: default; }
+
+  #objectives { list-style: none; margin: 0; padding: 0; }
+  #objectives li { padding: 2px 0 2px 20px; position: relative; color: var(--quiet); }
+  #objectives li::before { content: "○"; position: absolute; left: 2px; }
+  #objectives li.next { color: var(--ink); }
+  #objectives li.done { color: var(--good); }
+  #objectives li.done::before { content: "●"; }
+  #log { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; height: 92px; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end; font-size: 12px; }
+  #log div { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log .good { color: var(--good); } #log .warn { color: var(--warn); } #log .bad { color: var(--bad); }
+
+  #selection { left: 12px; bottom: 12px; width: 300px; min-height: 64px; }
+  #selection table { width: 100%; border-collapse: collapse; }
+  #selection td { padding: 1px 0; }
+  #selection td.r { text-align: right; }
+  #selection .note { margin-top: 5px; }
+  #selection .note div { color: var(--warn); }
+  #selection button { margin-top: 5px; padding: 3px 7px; }
+  #supply .row { display: flex; gap: 6px; margin: 6px 0 3px; }
+  #supply button.on { border-color: var(--good); color: var(--good); }
+  .bar { display: inline-block; width: 54px; height: 6px; background: rgba(255,255,255,0.12); border-radius: 3px;
+    vertical-align: middle; overflow: hidden; }
+  .bar i { display: block; height: 100%; }
+
+  #tuning { top: 12px; right: 12px; width: 268px; max-height: calc(100vh - 200px); overflow: auto; }
+  #tuning.closed .body { display: none; }
+  #tuning h2 { cursor: pointer; margin: 0; }
+  #tuning .body { margin-top: 8px; }
+  #tuning label { display: grid; grid-template-columns: 1fr 46px; gap: 2px 6px; margin-bottom: 7px; }
+  #tuning label input[type=range] { grid-column: 1 / 3; width: 100%; margin: 0; accent-color: var(--mine); }
+  #tuning label.check { display: flex; gap: 7px; align-items: center; margin-bottom: 4px; }
+  #tuning .row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  #tuning .changed { color: var(--warn); }
+  button { font: inherit; color: var(--ink); background: rgba(255,255,255,0.08); border: 1px solid var(--line);
+    border-radius: 4px; padding: 4px 9px; cursor: pointer; }
+  button:hover { background: rgba(255,255,255,0.16); }
+
+  #help { left: 324px; right: 264px; bottom: 12px; color: var(--quiet); font-size: 12px; text-align: center;
+    line-height: 1.9; padding: 4px 11px; }
+  #help kbd { color: var(--ink); font: inherit; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+
+  #banner { left: 50%; top: 18%; transform: translateX(-50%); text-align: center; padding: 16px 26px;
+    display: none; }
+  #banner.show { display: block; }
+  #banner h1 { margin: 0 0 4px; font-size: 22px; }
+  #banner.won h1 { color: var(--good); } #banner.lost h1 { color: var(--bad); }
+  #banner p { margin: 0 0 10px; color: var(--quiet); }
+  #mode { left: 50%; top: 12px; transform: translateX(-50%); display: none; color: var(--good); }
+  #mode.show { display: block; }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+
+<div class="panel" id="top">
+  <div id="stats">
+    <div><span class="num" id="clock">0:00</span></div>
+    <div><span class="num" id="speed">×1</span></div>
+  </div>
+  <div class="stock" id="metal"><span>Metal</span><b class="num">0</b><span class="of num"></span><span class="in num"></span><span class="out num"></span><div class="bar wide"><i></i></div></div>
+  <div class="stock" id="energy"><span>Energy</span><b class="num">0</b><span class="of num"></span><span class="in num"></span><span class="out num"></span><div class="bar wide"><i></i></div></div>
+  <h2>Objectives</h2>
+  <ul id="objectives"></ul>
+  <div id="fields"></div>
+  <div id="war"></div>
+  <div id="supply"></div>
+  <div id="log"></div>
+</div>
+
+<div class="panel" id="tuning">
+  <h2 id="tuning-toggle">Tuning ▾</h2>
+  <div class="body" id="tuning-body"></div>
+</div>
+
+<div class="panel" id="selection"></div>
+<div class="panel" id="mode"></div>
+<div class="panel" id="banner"></div>
+<div class="panel" id="camp"></div>
+
+<div class="panel" id="hq"></div>
+
+<div class="panel" id="help">
+  <kbd>drag</kbd> select · <kbd>right-click</kbd> move / attack / build ·
+  <kbd>A</kbd> whole army · <kbd>G</kbd> Field HQ · <kbd>B</kbd> extractor · <kbd>N</kbd> solar · <kbd>T</kbd> tower · <kbd>P</kbd> relay post · <kbd>K</kbd> link posts ·
+  <kbd>E</kbd> reclaim wrecks · builders: <kbd>R</kbd> area repair · <kbd>O</kbd> patrol · <kbd>V</kbd> guard the HQ · <kbd>Y</kbd> camp plan · <kbd>S</kbd> stop · <kbd>C</kbd> find Commander ·
+  <kbd>H</kbd> mobile HQ · <kbd>L</kbd> / <kbd>U</kbd> drag a circle to load / unload · <kbd>D</kbd> deploy / pack ·
+  <kbd>arrows</kbd> or <kbd>middle-drag</kbd> pan · <kbd>wheel</kbd> zoom · <kbd>Space</kbd> pause · <kbd>+</kbd><kbd>−</kbd> speed
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

@@ -113,16 +113,27 @@ both clamp it against the size of a data table. Neither uses it as a distance.
 `FUN_00482270` (add) and `FUN_00481D50` (remove) do:
 
 ```c
-idx = SightDistance / 32;                       /* floor, >= 0            */
+idx = SightDistance / 32;                       /* truncated, floored at 0 */
 if (idx >= FUN_00433520(0x51E6A0) - 1)          /* count of loaded tables */
     idx = count - 1;
 fan = FUN_00433500(&DAT_0051E6A0, idx);         /* element idx - 1 !      */
 ```
 
+**`idx` 0 reads before the table**: `0x433500` returns `begin + (idx − 1)·16` with no guard, so a
+SightDistance below 32, or a `numtables` of 1 or less, makes the stamp read the 16 bytes before the
+element buffer as its rays -- undefined, and never reached by stock (no stock unit's SightDistance
+is below 32). An engine-defect candidate, not patched ([engine/map.md](engine/map.md), *The sight
+table and the stamp*).
+
 `FUN_00433130` fills that container from `gamedata/los.tdf`: `[TABLEINFO] numtables=N`,
 then element `i` ← section `TABLE(i+1)` for `i = 0..N-1`. Each `lineK = count, x1,y1, …`
-is one ray of cell offsets, mirrored into four quadrants at load. So element `idx-1` is
-`TABLE(idx)`, whose comment is literally `// Radius of idx`:
+is stored **four times**, as rays k, N+k, 2N+k and 3N+k, its pairs mapped to (column, row)
+offsets **(x, −y), (y, x), (−x, y), (−y, −x)** -- two reflections and two axis swaps
+(`0x433380`, the handlers of `0x4336F0`'s jump table `0x4339A4`), not the four sign images. The
+stock file's lines are swap-symmetric, so its loaded union is eight-fold, (±a, ±b) and (±b, ±a):
+MEASURED 2026-11-01, a unit lights 213 / 177 / 137 blocks at idx 8 / 7 / 6 with its own, where the
+four sign images alone give 203 / 169 / 131. No point is merged: a block gets one increment per ray
+point on it. So element `idx-1` is `TABLE(idx)`, whose comment is literally `// Radius of idx`:
 
 > **radius in cells = min(SightDistance / 32, numtables − 1)**
 
@@ -163,11 +174,12 @@ stored **9** in `UnitStruct+0xF8` (the frame index) where at stage 1 it stored *
 
 ## 4. What targeting actually does with LOS
 
-Four ways a weapon slot gets a target. **One of them checks LOS.**
+Five ways a weapon slot gets a target. **Two of them check LOS**, through the same list.
 
 | path | code | LOS-gated? |
 |---|---|---|
 | periodic acquisition | `FUN_004089A0` → `FUN_0040B7B0` → `FUN_0040AD80` | **yes** |
+| an idle unit's search (Standby, Patrol) | `FUN_0043B700` → `FUN_0040B7B0` mode 0 → `FUN_0040AD80` | **yes** |
 | retaliation on damage | `FUN_00406F80` | **no** |
 | an explicit attack order | order state machine | no |
 | radar-blip fallback | second list in `FUN_0040AD80` | needs radar; none in these tests |
@@ -190,10 +202,16 @@ only if it comes up empty *and* the player owns an active unit whose def flags c
 
 Two details worth having:
 
-- **The search radius is the weapon's range**, `FUN_0049ADF0(unit, slot)` =
-  `WeaponStruct+0xDC` (peeked live: `810` for `CORE_BATSLASER`). `FUN_0040B7B0`'s other
-  branch, the one that would search `SightDistance` instead, is **dead** — the finder has
-  exactly one caller (`0x408B76`) and it always passes `1`.
+- **The search radius is the weapon's range in the weapon scan, and `SightDistance` for an
+  idle unit.** `FUN_0040B7B0(unit, slot, mode)` has three callers [DISASSEMBLED 2026-11-13]:
+  the weapon scan `0x408B76` and `0x408974` (in `0x408920`, with no direct caller found) pass
+  mode 1, whose radius is `FUN_0049ADF0(unit, slot)` = `WeaponStruct+0xDC` (peeked live: `810`
+  for `CORE_BATSLASER`; `0x40B80C..0x40B82F`); the Standby and Patrol search `0x43B700` passes
+  mode 0 (`0x43B718..0x43B71D`), whose radius is the def's raw signed `SightDistance` word
+  `+0x202` (`0x40B83A..0x40B85F`), not the LOS table's 256 cap. Each pick must also pass
+  can-engage `0x49ABB0`, which holds the range test, so an idle unit's search reaches
+  min(`SightDistance`, slot 0's range), and only among the enemies on its seat's visible list
+  ([orders](engine/orders.md), *What an idle unit does*).
 - The candidate gate `(def+0x241 & 0x8000) || <owner is human/AI> || (SoftwareDebugMode &
   0x400)` is where **`+shootall`** lands; bLoBbY's "shootall default" patch is the
   `0F 84`→`0F 85` at `0x0040B8F5` inside it. It changes *eligibility*, never visibility.

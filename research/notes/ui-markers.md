@@ -304,8 +304,9 @@ the division of labour is the order markers':
 
 - **`tagpu_native.c` `selbox_emit` computes it**, in the unit hand-over loop, because that is
   where the unit's depth key is decided. The geometry is the GL pass's, unchanged: the root
-  piece's bounds unioned with the origin (`selbox_aabb`, cached per template node and dropped
-  on the level edge in `cache_gen_check`), the full angle triple in `0x4B6CC0`'s order, the
+  piece's bounds unioned with the origin (`selbox_aabb`, cached in a table indexed by model id and
+  sized to `udef_count`, so every unit type has a slot, and dropped on the level edge in
+  `cache_gen_check`), the full angle triple in `0x4B6CC0`'s order, the
   term-by-term truncating projection of `0x467A50`, corners on the engine pixels' centres, which
   every line's one endpoint rule then carries through the zoom (`tagpu_line.h`). It is emitted
   **ahead of every `continue`** in that loop, since `0x46A530` has no
@@ -314,13 +315,34 @@ the division of labour is the order markers':
   `passive` and not `noselbox` — the same conditions `mark_selbox` is told. The rects are the
   **first** draw of the marker list and the only **depth-tested** one.
 - **`tagpu_vk_mark.c` draws it** with the marker pass's line program (`LVS`/`LFS`) in its own
-  depth-tested pipeline, `s_pipeLineZ`; every other marker line takes `s_pipeLine`.
+  depth-tested, depth-writing pipeline, `s_pipeLineZ`, in a record of its own
+  (`tagpu_vk_mark_record_rects`) between the units and the effects; every other marker line takes
+  `s_pipeLine`, at the top of the frame.
 
 **Why depth, and which key.** The engine draws each rect immediately before its own unit, so
 it is under that unit and every later row and over everything earlier. The unit pass's depth
-keys already encode exactly that order, so the rect is drawn after the world with the test on
-(`LESS`, writes off) at the GL pass's key, `enc − 0.5` — the body's keys run `enc ± 1.8`, so
-the part of the unit standing above its base hides the rect, and a row is 4 keys. The marker
+keys already encode exactly that order, so the rect is drawn after the units with the test on
+(`LESS`) at the GL pass's key, `enc − 0.5` — the body's keys run `enc ± 1.8`, so
+the part of the unit standing above its base hides the rect, and a row is 4 keys.
+
+**Why before the effects, with its depth written.** `DrawGameScreen` draws a ground unit's rect
+in its row sweep (`0x4699EB`) — after particle layers 0..4 (`0x469849..0x469970`), before layers
+5 and 6 (`0x469AFD`, `0x469B18`), the explosion pass (`0x420B00` from `0x469B2C`) and layer 7
+(`0x469B38`) — and an aircraft's in the air sweep (`0x469B8A`), before layers 8 and 9
+([effects](effects.html) §7.5's layer table; DISASSEMBLED 2026-12-13). The effects pass keys
+layers 0..4 under every unit row, layers 5..7 and the projectiles and explosions above every
+ground row and under the air band, and layers 8..9 above the air band, so the rect's written
+key puts every effect on the engine's side of it. What that shows: an explosion's flash over a
+ground unit lightens its rect through the light table, as the engine's does — the green rect
+(palette 83,223,79, the glow's own brightest band) turns white. MEASURED 2026-12-13 on the
+reference setup, Escalation's ARMCOM eight ticks into its arrival flash: 60 of the rect's pixels
+on the glow are (255,255,255) on both renderers; drawn after the effects they were the
+untouched green. The keys share the unit pass's one limit: the top row's rect (key 0.5) is
+under feature smoke (layer 4, key 0.60), as the lower part of that row's bodies is — a row 16
+above the view the sweep expands to, so not one that shows. Two later draws meet the rect
+differently from when it was drawn last: the range rings, untested and drawn after the effects,
+cross over it where the two meet, and a translucent build ghost (tested, not written) blends over
+a rect keyed behind it and is refused on the pixels of one keyed in front. The marker
 vertex carries clip z for this (`MVST` 8; 0 on every other marker, whose draws test nothing).
 **Checked against the stock game**, where the engine draws trees too: a tree in a later row
 covers the rect's front tip in both, and a tree in a nearer row covers the rect's far half in
@@ -1091,14 +1113,18 @@ font as often as the game's; between hook 8 and `0x469CF9` nothing calls `0x4C14
 and the labels would have drawn with. `[globals+0x208]` is their colour — `gui[0xF]`, set at
 `0x4696E7`.
 
-**Constant SCREEN size, snapped to the device grid.** A bitmap glyph magnified with the zoom
+**Constant SCREEN size, snapped to the game-pixel grid.** A bitmap glyph magnified with the zoom
 is the 1997 art this pass exists to stop — two pixels tall at 0.25×, blocky at 4× — so the
 quad is sized by `1/zoom`, as the order art is (§6.5). And it is snapped: the vertex shader
-applies the zoom, so the snap takes the post-zoom position, rounds it onto the `1/ss` grid and
-hands back the point that transforms to it. Without that the anchor arrives fractional from
-the marker pass's own `project()` and each 1-px stroke is resolved across two device pixels —
-**measured at 1×, ss=2: 66 pure-white pixels in "build distance" against the engine's 183;
-209 against 205 once snapped.**
+applies the zoom, so the snap (`snap_game_px`) takes the post-zoom position, rounds it onto a
+whole game pixel, the grid the resolve keeps, and hands back the point that transforms to it
+(under `devres`, where nothing resolves, the target pixel). Without that the anchor arrives
+fractional from the marker pass's own `project()` and each 1-px stroke is resolved across two game
+pixels — **measured at 1×, ss=2: 66 pure-white pixels in "build distance" against the engine's
+183; 209 against 205 snapped to the target grid.** A target-grid snap still leaves half a game
+pixel at other zooms: **on the reclaim sweep's readout, 72.8 % of glyph pixels blended at
+1024×768 over six zooms and 70.8 % at 3840×2160 over four, against 1.0 % and 1.2 % on the game
+pixel.**
 
 **The label's anchor is the engine's.** `0x438EA0` remembers the second endpoint of the
 segment whose index is `labelSlot·3` and draws the string at `y + 4`; the slots are a running
@@ -1161,8 +1187,8 @@ at **opacity 0.70**. The engine blits it through `PALETTE.ALP`, a 50/50 mix of a
 (engine map, "The waypoint sprite is translucent"); 0.70 is a look chosen 2026-10-27, more solid
 so a waypoint reads at a glance over busy ground. **The dots** are opaque at rest, as the
 engine's are. Both are **one texel a screen pixel at every zoom** — the engine's picture at 1×,
-never a magnified sprite — with the frame's corner put on the device pixel grid by pre-image
-(`snap_device`, the text's rule, §6.4).
+never a magnified sprite — with the frame's corner put on a whole game pixel by pre-image
+(`snap_game_px`, the text's rule, §6.4).
 
 **The route line** (flag == 1 records only, the engine's rule):
 

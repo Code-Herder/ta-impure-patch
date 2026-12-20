@@ -36,6 +36,8 @@ def terrain(mode):
     mini = anim + len(names)
     header = struct.pack("<16i", 0x2000, w, h, 64, attr, tilegfx, 1, 4, anim, 0,
                          mini, 1, 0, 0, 0, 0)
+    # 32x32, under the 252 a map normally has, and the engine's shrink reads twice the minimap's box
+    # regardless: these maps are what drives the bound at 0x46685F (tagpu_patches.c, map_picture_shrink)
     return header + tiles + attrs + gfx + names + struct.pack("<ii", 32, 32) + bytes([40]) * 1024
 
 
@@ -76,16 +78,14 @@ def main():
                  "geothermal=1;indestructible=1;reclaimable=0;}")
     hpipack.insert(tree, "features/green/resource-test.tdf", features.encode())
     (a.gamedir / "resource-test.ufo").write_bytes(hpipack.build(tree, method=2))
-    profiles = a.gamedir / "profiles"
-    profiles.mkdir(exist_ok=True)
-    on = a.policy != "locked"
-    (profiles / "retail.ini").write_text(f"manual_snapping={int(on)}\nquick_build={int(on)}\n"
-                                        f"default_radius={3 if on else 0}\nmax_radius={3 if on else 0}\n"
-                                        f"quick_build_default={int(on)}\n")
-    override = profiles / "retail@76332e31.ini"
-    override.unlink(missing_ok=True)
-    if a.policy == "inherit":
-        override.write_text("quick_build=0\ndefault_radius=1\nmax_radius=1\n")
+    # the test's rules in place of the built-in ones (tagpu_profiles.c) when it locks or caps them
+    lever = a.gamedir / "tagpu_rules.on"
+    lever.unlink(missing_ok=True)
+    if a.policy == "locked":
+        lever.write_text("manual_snapping=0\nquick_build=0\ndefault_radius=0\nmax_radius=0\nquick_build_default=0\n")
+    elif a.policy == "inherit":
+        lever.write_text("manual_snapping=1\nquick_build=0\ndefault_radius=1\nmax_radius=1\nquick_build_default=1\n")
+    (a.gamedir / "profiles/retail.ini").unlink(missing_ok=True)
     if a.geo_upgrade:
         # Derived test content stays inside the private game folder. Reuse
         # the installed unit's model/script, with a stronger output and short

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hudpak.py -- pack a folder of art/ into an archive the DLL embeds.
 
-    python3 tools/hudpak.py [--set hud|wiki] <folder> <out.bin>
+    python3 tools/hudpak.py [--set hud|wiki|mods] <folder> <out.bin>
 
 The DLL reads its art as the mockups do, so nothing here converts: the files go in as they are,
 behind a directory, and res.rc embeds the result as an RCDATA resource (src/tagpu_pak.h reads it).
@@ -16,7 +16,9 @@ A set names the files of one folder:
           the one the wiki falls back to (src/tagpu_wikidata.c), layout.json, the window's
           numbers (src/tagpu_wikilay.c), and the window's kit,
           kit/kit.json and its parts as PNG (src/tagpu_hudart.c), as tools/hudart/fit.py --set
-          wiki fits them from art/wiki-full/kit/.
+          wiki fits them from art/wiki-full/kit/. The Mods screen's numbers, art/mods/layout.json, go
+          with the kit they lay out, as mods/layout.json (src/tagpu_modslay.c).
+    mods  mods/, the resource MODPAK: the catalog and the exe patch pack tools/modpack/modpack.py writes.
 
 THE STANDARD LIBRARY ONLY, like tools/artbake.py: the build's Python is the bare python3 CI has.
 
@@ -34,9 +36,12 @@ VERSION = 1
 # per set: the globs it keeps, and the files it cannot do without
 SETS = {
     "hud": (("layout.json", "kit.json", "parts/*.png", "fonts/*.ttf", "fonts/*.txt"), ("layout.json", "kit.json")),
+    "mods": (("catalog.json", "patches.bin"), ("catalog.json", "patches.bin")),
     "wiki": (("tree.json", "layout.json", "entries/*.json", "stage/*.json", "side/*.json", "kit/kit.json", "kit/parts/*.png"),
              ("tree.json", "layout.json", "side/fixture.json", "kit/kit.json")),
 }
+# per set: a file from beside its folder, by the name the DLL asks for
+BESIDE = {"wiki": {"mods/layout.json": "../mods/layout.json"}}
 
 
 def main():
@@ -53,6 +58,13 @@ def main():
         if not (root / need).is_file():
             sys.exit(f"hudpak: {root / need} is missing")
     names = [p.relative_to(root).as_posix().encode() for p in files]
+    for want, source in BESIDE.get(name, {}).items():
+        if not (root / source).is_file():
+            sys.exit(f"hudpak: {root / source} is missing")
+        files.append(root / source)
+        names.append(want.encode())
+    order = sorted(range(len(files)), key=lambda i: names[i])
+    files, names = [files[i] for i in order], [names[i] for i in order]
     head = 12 + 16 * len(files)
     at = head + sum(len(n) for n in names)
     table, blobs, noff = [], [], head

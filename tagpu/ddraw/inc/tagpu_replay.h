@@ -19,6 +19,10 @@
    none. Without those a request is never read. Then the browser's two sites: the main menu's
    builder call (0x4270A9) and the RESTART gate (0x460880). */
 void tagpu_replay_init(void);
+/* 1 once tagpu_replay_init put every one of its play sites in, the level init's PLAYERS call
+   0x4919C8 among them: from then on every level's load calls tagpu_replay_level_players, which
+   runs ImpAI's level init (tagpu_impai.h). DllMain's attach writes it; read after. */
+int tagpu_replay_level_init_in(void);
 /* The test pacing's levers (tagpu_replay.c), each honoured only in a test launch
    (tagpu_regstore_active) -- configurations no player runs -- and refused with a line otherwise.
    DllMain's attach, before tagpu_simreg_attach closes the lever list, so every recording's header
@@ -26,7 +30,10 @@ void tagpu_replay_init(void);
    - THE TURBO's k: tagpu_turbo.on, its text a k of 1 to 5 (empty is 1). Nothing changes until the
      trigger's `turbo on`.
    - THE LAUNCH'S HOLD: tagpu_hold.on present. The level's first batch is one tick and the level
-     is held after it, until the trigger's `resume`. */
+     is held after it, until the trigger's `resume`.
+   - NO DRAW, THE SHADOW and THE POSE CHECK: tagpu_nodraw.on, tagpu_ndshadow.on and
+     tagpu_posecheck.on, read here for tagpu_nodraw.c (inc/tagpu_nodraw.h), which rides on the frame
+     visit and the pacing guard tagpu_replay_init installs. */
 void tagpu_replay_pacing_init(void);
 /* File-maintenance triggers, on the game-thread flip observer, at every screen. */
 void tagpu_replay_files_frame(unsigned frame);
@@ -79,6 +86,23 @@ void __cdecl tagpu_replay_step(void);
    recording places it instead (tagpu_replay.c, THE SCRIPT SLICES), and the unit tick skips it. The
    unit is named by arithmetic against the level's unit array, never read. */
 int __cdecl tagpu_replay_slice_defer(const char* unit);
+
+/* SET YARD_OPEN(value) on the puppet in `slot`, from SET's gate before it refuses the call, and
+   GET YARD_OPEN's read on it: 1 with the value its script reads (tagpu_replay.c, THE SCRIPT'S
+   YARD). The slot is the gate's arithmetic against the level's array. Game thread. */
+void tagpu_replay_yard_called(unsigned slot, int value);
+int tagpu_replay_yard_view(unsigned slot, int* value);
+/* THE SCRIPT'S BITS (tagpu_replay.c): 1 when SET's and GET's `id` is ACTIVATION, ARMORED,
+   INBUILDSTANCE, BUSY or BUGGER_OFF; SET(id, value) on the puppet in `slot` when its gate refuses
+   the call; GET(id)'s read on it, 1 with the value its script reads. Game thread. */
+int tagpu_replay_script_bit(int id);
+void tagpu_replay_bit_set(unsigned slot, int id, int value);
+int tagpu_replay_bit_view(unsigned slot, int id, int* value);
+/* THE SETTER'S STARTS (tagpu_replay.c): SET ACTIVATION or SET ARMORED on the puppet in `slot`, from
+   SET's gate before it refuses the call; and the refused call, of the setter's `mask` (1 or 2) and
+   `value`, which makes the recorded change it made live, when it pairs with one. Game thread. */
+void tagpu_replay_state_called(unsigned slot);
+void tagpu_replay_state_set(unsigned slot, unsigned mask, int value);
 
 /* The stubs on the step's calls of the projectile tick (0x495513) and of the explosion tick
    (0x495539), each once its call has returned, on the game thread, with REC_PHASE_PROJ and
@@ -185,9 +209,14 @@ typedef struct TAGPU_REPLAY_RWSTATE {
     int      state;          /* TAGPU_REPLAY_RWS_*                                          */
     int      available;      /* idle, and OPEN would be taken: a live, recorded, non-network
                                 skirmish whose recorder is healthy                           */
+    int      armed;          /* idle, and the recorder holds a fork armed for this live,
+                                non-network skirmish's next capture point (a takeover's or a
+                                rewind's fork)                                               */
     unsigned first, last;    /* the live recording's span while one is open                 */
     unsigned G;              /* the GameTime the rewind opened at: now                       */
     unsigned T;              /* the last seek's target; 0 none yet                           */
+    int      tk_queued;      /* a takeover waits for the frame visit, whose run ends the
+                                playing's pause (tk_run)                                     */
 } TAGPU_REPLAY_RWSTATE;
 void tagpu_replay_rewind_state(TAGPU_REPLAY_RWSTATE* out);
 
@@ -232,11 +261,20 @@ typedef struct TAGPU_REPLAY_PLAYER {
     unsigned allies;                /* bit j: the alliance row marks recorded seat j */
 } TAGPU_REPLAY_PLAYER;
 int tagpu_replay_players(TAGPU_REPLAY_PLAYER* out, int cap);
+/* A player's colour as a palette index, from its logo (PlayerInfo +0x96): the middle pixel of that
+   frame of the engine's colour sequence, the logo bounded by the sequence's own count; 59, a grey,
+   when there is none. GAME thread, while the main block exists. */
+unsigned tagpu_replay_logo_colour(unsigned logo);
 /* The army value of one finished unit of each type, by the type's index (a unit's +0xA6), for the
    stats window's walker (tagpu_hudmarks.c): its metal cost when the type moves and is not a
    commander, 0 otherwise. Up to `cap` of them into `out`; the count, 0 when no recording plays.
    With `out` NULL, the level's count of types. Game thread only. */
 unsigned tagpu_replay_army_values(float* out, unsigned cap);
+/* 1 when this frame's visit put the recording's world at GameTime `now` (THE FRAME VISIT, before the in-play
+   draw call 0x4969CD), so the declared state the draw after it reads is the recording's at `now`; 0 on a
+   frame whose visit put nothing -- the level's last step, a seek, a hold, a rewind -- or on a live level.
+   For ImpAI's knowledge digests (tagpu_impai_frame). Game thread, in the draw after the visit. */
+int tagpu_replay_put_at(unsigned now);
 int tagpu_replay_sight(void);
 int tagpu_replay_sight_request(int seat);
 /* Follow, Jump and Free cam, game thread only (tagpu_replay.c, FOLLOW, JUMP AND FREE CAM): a HUD
@@ -247,10 +285,11 @@ int tagpu_replay_follow_request(int seat, int once);
 int tagpu_replay_followed(void);
 
 /* THE OVERLAYS, game thread only (tagpu_replay.c, THE OVERLAYS): every recorded player's cursor,
-   clicks and selection, built at the frame visit from the recording, and the four switches of the
-   HUD's foot plate -- the three overlays and the chat -- each on at every playing's start and
-   never saved. `which` is a TAGPU_OV_*; a switched-off overlay produces nothing. */
-enum { TAGPU_OV_CURSORS, TAGPU_OV_CLICKS, TAGPU_OV_SELECTIONS, TAGPU_OV_CHAT, TAGPU_OV_N };
+   clicks and selection, built at the frame visit from the recording, and the five switches of the
+   HUD's foot plate -- the three overlays, the chat and the drawing board's marks (tagpu_board.c)
+   -- each on at every playing's start and never saved. `which` is a TAGPU_OV_*; a switched-off
+   overlay produces nothing. */
+enum { TAGPU_OV_CURSORS, TAGPU_OV_CLICKS, TAGPU_OV_SELECTIONS, TAGPU_OV_CHAT, TAGPU_OV_MARKS, TAGPU_OV_N };
 int  tagpu_replay_overlay(int which);
 void tagpu_replay_overlay_set(int which, int on);
 /* The publisher's two reads, after the draw the frame visit precedes: this frame's cursor and

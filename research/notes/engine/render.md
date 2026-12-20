@@ -303,8 +303,9 @@ locally from stock models:
   whose check refuses every merge: the carried Peewee and the pad's nanoframe are left out of their
   carriers' composites (the log names them, `49×49 at (27,28)` in a `104×109` frame), no fault.
 - The 2× path of `0x459830` is taken from `0x4586A0` only when the shading bit (`main+0x37F06` bit 5)
-  is clear — `0x45874A` picks which bake that function calls — and the settings store never leaves
-  it clear. A local build that clears it measured the grow for 708 rows and the refusal for 1268
+  is clear — `0x45874A` picks which bake that function calls — and the anti-alias bit (bit 1) is
+  set (`0x459842..0x45984E` goes to the 1× path at `0x45991D` when it is clear); the store's
+  `shading` and `antialias` decide both. A local build that clears it measured the grow for 708 rows and the refusal for 1268
   there.
 - The Vulkan lane runs the same writers: the same grows and refusals, no fault.
 
@@ -394,7 +395,7 @@ front paints normally.
 | `0x4C1000`, the flat n-gon | `0x459830` (`0x459BB1`); the shadow `0x45A610` (`0x45A750`) | `0x4C1110` | `0x4C1206` | `0x4C12E2..0x4C12EB` → span `0x4C06E0` |
 | `0x4C8BB0`, the textured quad | the structure/nanoframe bake `0x459C70` (`0x45A39C`) | `0x4C8CF7` | `0x4C8EC8` | `0x4C9078..0x4C9081` → span `0x4C8020` |
 | `0x4C0C70`, the Gouraud n-gon | `0x459C70` (`0x45A3BA`) | `0x4C0D80` | `0x4C0EAA` | `0x4C0FBC..0x4C0FC5` |
-| `0x4C0820`, the wire's edge walk | the nanoframe wire `0x458FA0` | `0x4C08BB` | `0x4C0988` | `0x4C0A53..0x4C0A5C`, and again in the row writer `0x4C0A90` (`0x4C0A9E..0x4C0AAC`) |
+| `0x4C0820`, the wire's edge walk | the nanoframe wire `0x458FA0` | `0x4C08BB`; its step `(dx << 16) / dy` at `0x4C08FB..0x4C08FF` (`shl eax,0x10; cdq; idiv edi`: truncated toward zero), its start `(x << 16) + 0xFFFF` at `0x4C0905..0x4C0908` | `0x4C0988`; its step at `0x4C09C9..0x4C09CD`, the same | `0x4C0A53..0x4C0A5C`, and again in the row writer `0x4C0A90` (`0x4C0A9E..0x4C0AAC`) |
 
 So the build-state wire outlines only the faces that face the viewer, too: "every face" in
 [build-state](../build-state.html) §`0x458FA0` is every face the walk visits, and the rasteriser then
@@ -404,16 +405,35 @@ drops the back ones.
 `[prim+0x00]`, loaded at `0x45998B`):
 
 - From face 1 when `node+0x0C` is not −1, else from face 0 (`0x459AA2..0x459AB4`) — the rule
-  `0x45A610`, `0x46BAE0` and `0x458FA0` share. Which face the loader leaves at index 0 was not
-  read. In the files, 538 of the 3 014 pieces of the 608 stock models carry a selection
-  primitive and in 302 of them it is not primitive 0; `tagpu_posebake.c`'s body and wire ranges
-  start at face 0 and only its slant range skips it, so if the loader keeps the file's order, the
-  engine skips a real face on those pieces and we draw it. [OPEN — a live read of a node's faces
-  settles it.]
+  `0x45A610`, `0x46BAE0` and `0x458FA0` share — the wire's at `0x459084..0x459099`, a compare of
+  `PrimitiveInfo+0x0C` with −1 [DISASSEMBLED]. **Face 0 is then the selection primitive
+  itself, the footprint plate, and nothing draws it**: the loader's `0x4CB370` swaps that face's 32
+  bytes with face 0's and sets `+0x0C` to 0 (`0x4CB37B..0x4CB3B7`, [process](process.html))
+  [DISASSEMBLED]. In the files, 538 of the 3 014 pieces of the 608 stock models carry one and in
+  302 of them it is not primitive 0; all 538 face down, 532 are flat colour 0 and 6 are textured
+  [MEASURED 2026-12-18, the model files]. `tagpu_posebake.c`'s body, slant and wire ranges all skip it.
 - Each face's projected vertices are copied **in index order** (`0x459AD5..0x459B02`, 12 bytes a
   vertex from the piece's projected array at `[esp+0x154]`), so the winding the rasteriser sees is
   the file's.
-- Flag bit 0 (`face+0x1C`) → `0x4C1000(frame, verts, face+0x04 count, face+0x00 colour)`; else a
+- Flag bit 0 (`face+0x1C`, tested first at `0x459B12`) → `0x4C1000(frame, verts, face+0x04
+  count, face+0x00 colour)` (`0x459B9D..0x459BB1`), which fills the colour word's **low byte
+  whatever its value**: its span `0x4C06E0` tests only the height (`cmp [esi],dl; ja`, then
+  `mov [edi],bl`), so every colour paints, with its height: 0 is palette index 0, and 1 is the
+  composite's key. The composite's allocators clear it to 1 and mark 1 its key at `+8`
+  (`0x437B50` at `0x437BB4..0x437BC7`, colour only; `0x437BE0` at `0x437C5B..0x437C70`, colour and
+  depth), as do the bakes for their 2x scratch `[this+0x10]` (`0x4598AE`/`0x459900` plain,
+  `0x459CEC`/`0x459D44` lit), which `0x4B95A0` then halves into the composite; the blit and the
+  build recolour `0x458D30` (`cmp al,[frame+8]; je` at `0x458D6F..0x458D7A`) skip the key, so a
+  face painted 1 into the composite is a hole. The plain bake writes the index as it is; the lit one
+  through the shade table at the pixel's row, and the stock `PALETTE.SHD` maps 1 to 1 on rows
+  13..17 only (and 249 to 1 on rows 7..8, 215 on 19..25) [MEASURED 2026-12-11, the table].
+  The face's texture words are never read on this branch, though the binder `0x42A140` may have
+  bound them: it keeps the file's bit 0 when it binds a texture (`0x42A190..0x42A295` write bits 1
+  and 2 only) and sets it with colour `0xD1` on a miss (`0x42A204..0x42A20F`). The lit bake has
+  the same branch at `0x45A30E` → the shaded n-gon `0x4C0C70` (`0x45A3BA`), whose span `0x4C0B10`
+  has the same lone height test. Escalation carries 142 flat faces of colour 1 (CORVIPE's `cover`
+  among them), 503 of colour 255 and 122 flat faces that also name a texture; stock 15 of colour
+  255 and none of the others [MEASURED 2026-12-11, the model files] [DISASSEMBLED 2026-12-11]; else a
   face of other than 4 vertices is skipped (`0x459B1A`); else `0x4C8760(frame, texture, verts, 0)`
   with the texture the flags name (`0x459B0F..0x459B86`, DISASSEMBLED): **flag bit 1 clear** — the
   `GAFFrame` at `face+0x10`. **Bit 1 set and bit 2 set** — the team-coloured face:
@@ -423,7 +443,7 @@ drops the back ones.
   same rule is coded a second time at `0x458603..0x45862E` (the PlayerInfo load is `0x45861C`),
   where `id` is masked to a byte first (`and eax,0xFF` at `0x458603`) and the bit-1-set,
   bit-2-clear case tests a stack argument, `[esp+0x3F84]`, in place of `ebx`. **Bit 1
-  set, bit 2 clear** — `0x4B7F30(face+0x18, 0)` when `ebx` is non-zero (`ebx` = the stack argument `[esp+0x5F24]`, loaded at `0x459B08`; its meaning is not traced), else
+  set, bit 2 clear** — `0x4B7F30(face+0x18, 0)` when `ebx` is non-zero (`ebx` = the stack argument `[esp+0x5F24]`, loaded at `0x459B08`: the draw's **mode**, *Which pieces animate* below), else
   `0x4B7EE0(&face+0x10)`, the animation state's current frame. The colour is the **player's chosen
   colour, not the slot**: a skirmish with slot 0 on colour 4 and slot 1 on colour 0 draws the
   slot-1 badge in colour 0 [MEASURED 2026-09-29, retail, players' logo bytes 4/0/2/7, engine
@@ -431,6 +451,47 @@ drops the back ones.
   `0x4C8760` paints nothing for a NULL frame. In TA Zero's `ArmT1Solar` the team faces carry
   flags `6`, `face+0x10 = 0x000A0000`, `face+0x14 = 1`, `face+0x18` a 10-frame sequence [MEASURED
   2026-09-29].
+
+**Which pieces animate** [DISASSEMBLED 2026-11-18]. A face whose sequence has more than one frame and
+no team colour (bit 1 set, bit 2 clear) shows its anim state's current frame only when its piece is
+drawn with **mode 0**; any other mode draws frame 0. The anim state is the face's own `+0x10`, in
+the type's template, so every unit of a type shows the same frame. The binder `0x42A140` registers
+each such state in **the animated-face list** — `main+0x148EB` (a `u32*`, the state initialised at
+`0x42A21D..0x42A221`, a team face leaving at `0x42A22F..0x42A234`, the list grown by `0x4D84A0` and
+appended to at `0x42A236..0x42A282`), count `main+0x148E7`, freed and zeroed with the level at
+`0x42A5DA..0x42A603` — and `0x415B30`, called once a game-loop pass at `0x49558A`, steps every
+entry through `0x4B8B90`. Team faces (`0x42A232`) are not registered and never step. Which mode a
+piece gets is the unit draw `0x458810`'s choice:
+
+- It computes `still` first: for a structure (`+0x110` bit 29, tested at `0x458845`), **not activated** — `not al; and 1`
+  over `+0x10E` (`0x45884C..0x45885C`); for anything else, its move object's speed is 0 —
+  `cmp [[unit]+0x20],0; sete` (`0x458862..0x45886C`). It passes `still` on (`[esp+0x2C]`, stored over
+  its own first argument).
+- **A composite**, which every unit has from its first draw on — `Object3do+4` is 0 then
+  (`0x458870..0x458875`) and the builder runs (`0x4588FE..0x45890C`), mobile units included. The
+  builder `0x4586A0` bakes the cached pieces with mode 1 (`0x4588FE`, `0x459367`, `0x4595F5`; its
+  piece filter at `0x459963` takes a piece whose bit 1 equals the mode, and one whose bit 1 differs
+  only while the unit's build fraction `+0x104` is not 0.0, `0x459971..0x459985`: an unfinished
+  unit's composite bakes its dont-cache pieces too), so they hold frame 0. Then
+  the blit `0x459200` draws the visible dont-cache pieces (bit 0 set, bit 1 clear) live: with a
+  depth plane through `0x459830` with mode **0** (`0x45962F..0x459641`), skipped for a structure
+  whose build fraction is not 0.0 (`0x45960D..0x45962D`); without one through `0x4584D0` with
+  `still` (`0x4593D4..0x4593FF`). A finished energy storage's glow and a lab's blinking lights
+  cycle; a walking unit cycles only its dont-cache pieces, always with a depth plane and only while
+  it moves without one, and a commander's cached torso glow holds frame 0 [MEASURED 2026-11-18: an
+  ARMCOM walking at speed `0x9999` keeps `Object3do+0x10` non-NULL].
+- **No composite** — the builder failed: every visible piece is drawn directly by `0x4584D0`
+  (`0x458972..0x458997`) with `still` as the mode, which its copy of the face rule tests at
+  `0x458635..0x458656` (`[esp+0x3F84]`, its seventh argument).
+- **A carried unit** (`+0x86` set) is not drawn by its own call: `DrawUnit` returns at `0x45AC29`.
+  Its carrier's blit draws each member of its `+0x8A` chain that lacks `+0x110` bit 17
+  (`0x459657`, `0x459423`): with a depth plane through `0x4586A0(cargo, 1, -1)`
+  (`0x459669..0x459670`), whose mode −1 takes every piece and draws every animated face at frame 0
+  (`0x459B67`); without one, its visible pieces through `0x4584D0` with the **carrier's** `still`
+  (`0x459423..0x459476`).
+
+Measured on GDI, 24 consecutive window captures of the scenario `anim-textures` at zoom 1.0: ARMESTOR's glow
+showed 9 distinct pictures, CORESTOR's windows 5, CORLAB's blink 4; Vulkan before the fix, 1 each.
 
 **What modellers did with it.** Two faces over the same vertices, wound apart, make a panel with a
 different skin on each side, and only the side facing the camera is ever painted. Of the 608 stock
@@ -459,6 +520,17 @@ the depth tie (`gpu-status.md` §2.98).
   clipped at 0, with u, v and the third coordinate advanced by as many steps
   (`0x4C7A80..0x4C7AB9`), and xr is clamped to the frame's last column, its `u16 +0x00` less one
   (`0x4C7ABC..0x4C7ACD`).
+- **The depth test is the height, highest wins.** For each pixel the span loads the depth plane's
+  byte into `dl` and the third coordinate's integer part into `al`, and skips the pixel on
+  `cmp dl,al; ja`, in each of its copies, one per texture width chosen through the table at
+  `0x4C7EF4` (8: `0x4C7CF3`, 16: `0x4C7C8B`, 32: `0x4C7C23`, 64: `0x4C7BBB`, 128: `0x4C7B53`, any
+  other: `0x4C7D5B`): a pixel is written when its height byte is at least the plane's, ties to the
+  later face, with no key test, so a keyed texel takes its pixel's height too. With no plane
+  (`ecx` 0) it branches at `0x4C7B10` to a copy with no test (`0x4C7DBC`). The lit span `0x4C8020`
+  tests the same way (`0x4C8187`, `0x4C821E`, `0x4C82B0`). The third coordinate is
+  the bake's height, `floor(vy) + 0x32` ([build-state](../build-state.html) §5), so a nanoframe's
+  composite holds the highest surface at each pixel, and its recolour `0x458D30` sees that one
+  surface alone. [DISASSEMBLED 2026-12-11]
 
 So the texture is linear along each edge and along each screen row. That is the quad's bilinear
 map in two cases: when two opposite sides lie along rows, and for a parallelogram whichever way
@@ -521,6 +593,20 @@ Only **three call sites read the LUT** at all: `0x4CBF2C` from `0x4B8499` and `0
 `0x4CC057` from `0x4B86AA`. `0x4B8682`/`0x4B86AA` are inside `0x4B8500`; `0x4B8499` is in a
 neighbouring function that takes its table from its own argument and never reads
 `[globals+0xC0]`.
+
+**The RLE arm reads the destination too** [DISASSEMBLED 2026-11-22]. `0x4B8500` takes the raw
+arm (`0x4CBF2C`, frame `+0x9 == 0`) or the RLE arm `0x4CC057` (`+0x9 != 0`, `add esp,0x18` at
+`0x4B86AF`); both run arms of `0x4CC057` (`0x4CC131..0x4CC14C` and the clipped one from
+`0x4CC150`) load the source byte, `shl edx,8`, add the table `[ebp+0x1C]`, and index it with the
+destination byte (`mov al,[edi]`, `add eax,edx`, `mov al,[eax]`, `mov [edi],al`): every blended
+pixel is `tab[(src << 8) + dst]` on either arm. With bit 5 clear the function returns at
+`0x4B851C` before any write, so the sprite is not drawn at all. The particles' four leaves call
+it for every sprite: fire `0x474291`, the flare `0x4736B1`, Smoke2 `0x4755C6`, Smoke1 `0x475757`,
+each after `0x4B7F30` picks the frame. What the table makes of the flame's two colours, against a
+mix in RGB: [effects](../effects.html) §7.6. Impure reads the table, never writes it:
+`tagpu_packet_pub.c`'s `alp_snapshot` copies its 65 536 bytes on the game thread once a pointer
+while bit 5 is set (the format is the bound: two byte indices), and the Vulkan effects pass applies
+it to the pixel under each ALP sprite (effects §7.5, *The ALP blend*).
 
 **The LUT's lifetime — the reason a pointer of ours must never outlive one call.**
 
@@ -604,7 +690,10 @@ because this survey is the evidence that a bracketed swap cannot be observed by 
 
 Prologue `sub esp,0x214` then four pushes (`ebx`, `ebp`, `esi`, `edi`), so inside the function
 argument 1 is at `[esp+0x228]` — which is the `ebx` the marker block tests. Signature confirmed
-as `(drawUnits, blitScreen)` stdcall.
+as `(drawUnits, blitScreen)` stdcall. The epilogue `0x46A3F3..0x46A3F6` pops `edi`, `esi`, `ebp`
+and `ebx` and `0x46A3FD` is its `ret 8` [DISASSEMBLED 2026-11-13]: a stdcall function of two
+arguments that keeps those four registers leaves the caller exactly as the draw does, which is what
+NO DRAW's skip at `0x4969CD` rests on ([process](process.html), *the frame callback's draw call*).
 
 **`0x469C01 test ebx,ebx / 0x469C03 je 0x469D38` jumps PAST hook 9 at `0x469D2C`.** A
 `drawUnits == 0` frame therefore runs hook 8 and never reaches hook 9 — and the order markers
@@ -628,11 +717,153 @@ targets, re-read for the aircraft work rather than taken from the earlier note.]
 
 | VA | Calls | What |
 | --- | --- | --- |
-| `0x469920`, `0x46992F`, `0x469ABB` | `0x46A610` | features |
+| `0x469920`, `0x46992F`, `0x469ABB` | `0x46A610` | features (which of them a player sees: [map](map.html), *What the feature draw shows a player*) |
 | `0x469A00` | `0x45AC20` DrawUnit | **site A** — ground units, `(state&3)==1`, per sort row |
 | `0x469B22` | `0x49BE60` | weapons: laser lines and projectile GAFs |
 | `0x469B2C` | `0x420B00` | explosions and effects |
 | `0x469BA3` | `0x45AC20` DrawUnit | **site B** — everything `(state&3) != 1`, over ALL rows |
+
+#### Which units the two sites reach, and DrawUnit's repose/composite seam [DISASSEMBLED 2026-11-13]
+
+The draw reposes exactly the units it reaches, and the simulation reads the pose (the SweetSpot
+point `0x43E0B0`, [cob](cob.html) *The repose*), so this is the selection an undrawn frame has to
+repeat (`tagpu_nodraw.c`, THE REPOSE). With `edi = main+0x141FB`:
+
+- **Rows.** `0x4696F4..0x469702` divide the eye's x and y (`main+0x1431F`/`+0x14323`) by 16,
+  truncated toward zero (`cdq; and edx,0xf; add; sar 4`). Every hot unit is filed under row
+  `(word [unit+0x74] − eyeY) / 16 + 16`, kept when `0 ≤ row < rows` (`0x4697ED..0x469805`; the
+  append and its bound are *The unit sort's append* above). HotUnits (`main+0x1435F`, its count
+  `main+0x14367`) is written only by the cull `0x48BAE0` (`0x48BC6A`, the count at `0x48BC9D`) and
+  set up and cleared by LoadMap and the teardown (`0x485596`, `0x4859FD`).
+- **Site A's rows.** `first = eyeY/16 − 16`; when it is negative, `clip = −first`, the count is
+  `rows − clip` and `first` becomes 0 (`0x469745..0x46976B`). The count is then cut to
+  `H − first − 1` when `count + first > H − 1`, where `H` is the feature grid's rows
+  `main+0x14237` (`[edi+0x3C]`, `0x469773..0x469782`). The loop `0x469975..0x469AF0` walks sort rows
+  `clip … clip + count − 1`, nothing when the count is not positive (`0x46997B`). Each row's units
+  (slot `row·cap + j`, `j < count[row]`) are walked before the row's features `0x46A610`
+  (`0x469A1A..0x469AD3`). The column window `0x469786..0x4697B3` (`eyeX/16 − 10`, cut by the grid's
+  width `[edi+0x38]`) bounds only the features. A row's units are the loop `0x4699A8..0x469A18`.
+- **The unit tests.** Site A takes `+0x110 & 3 == 1` (`0x4699C3..0x4699D1`) and site B the rest
+  (`0x469B6D..0x469B7B`, every row `0 … rows − 1`, the loop `0x469B54..0x469BC7`). Both need the
+  draw's first argument `[esp+0x228]` (`0x4699D3`; site B's whole block behind `0x469B09`). Each calls `0x46A530(ctx, unit)` when
+  `+0x110` bit 4 is set, then `DrawUnit(ctx, unit)` when the COB `+0x9A` is nonzero: `push esi`
+  (the unit), then `push eax` at site A (`0x4699FE`, `0x4699FF`) or `push ecx` at site B
+  (`0x469BA1`, `0x469BA2`), the context, then the call; DrawUnit cleans both. THE SHADOW re-points
+  the two calls and reads the unit argument from the stack (`tagpu_nodraw.c`).
+- **The seam.** `DrawUnit` returns at once for a carried unit (`+0x86`, `0x45AC29`). It reposes
+  the unit (`0x45AC35..0x45AD28`) and then each unit of its cargo chain (`+0x8A`/`+0x8E`, skipping
+  `+0x110` bit 17; `0x45AD2B..0x45AE56`), the repose ending at `0x45AE5B`. Only after that does it
+  call the composite `0x458810` at `0x45AE73`, `thiscall` on `main+0x1437B` with the Object3do and
+  the ctx (`0x45AE5C..0x45AE72`, the pushes at `0x45AE6B` and `0x45AE72`).
+  That call is the only one that rasterises. `0x45AE5C` is DrawUnit's only read of its ctx
+  argument. The composite pops its own two arguments, so DrawUnit's next instructions are its
+  epilogue (`0x45AE78..0x45AE7C` pops, `ret 8` at `0x45AE7D..0x45AE7F`). Of what the composite writes, only `o3+4` belongs to
+  the pose cache, and only the composite reads it (`0x458870`, `0x4589AA`).
+  **Callers, both functions** [DISASSEMBLED 2026-11-21, every `E8` and every dword of the image]:
+  `0x45AC20` is called from `0x469A00`, `0x469BA3` (the sweeps) and `0x46A762` (the 3D-wreck draw,
+  through the scratch feature unit) and nowhere else; `0x458810` only from `0x45AE73`; neither
+  address is stored as a datum. The composite's own calls: `0x4586A0`, the blit `0x459200`
+  (`0x458948`), `0x4584D0`, `0x458310` twice, `0x4B8A80`, `0x4B7F90` twice and the build-state
+  effect `0x458DD0` (`0x458D0E`), with `ret 8` at `0x458957`, `0x4589B8` and `0x458D1A`. Every
+  Vulkan launch removes the call at `0x45AE73` (`tagpu_owndraw.c`, hook map §2.1); what that costs
+  and saves is in [units](../modules/units.html), *The engine draws no unit on a Vulkan launch*.
+- **The pieces.** An Object3do's `+0` is its piece count: its build `0x45AEC0` places piece `i` at
+  `o3+0x22+i·0x36` with `i` read from `+0` (`0x45AECA..0x45AED9`) and increments `+0` for each
+  (`0x45AF35..0x45AF38`). The SweetSpot point `0x43E0B0(unit, out, piece)` is stdcall,
+  `ret 0xC` (`0x43E177`), and writes only `out`'s three dwords.
+- **The third caller.** The features' draw reaches `DrawUnit` at `0x46A762`, for a 3D wreck
+  through the scratch unit (*The 3D wreck draw* below). That is the wreck's own Object3do, and no
+  simulation code touches it.
+
+NO DRAW's gate at `0x45AE73` returns past the composite with its `ret 8` while an undrawn frame
+reposes (modules/hook-map.md, 2.4).
+
+#### What DrawGameScreen writes [DISASSEMBLED 2026-11-13]
+
+**The closure.** A recursive-descent walk from `0x468CF0` through direct calls, branches and jump
+tables reaches **392 functions and 39 654 instructions**, with 14 jump tables and 204 indirect calls
+(115 through the IAT, 6 through data pointers, 83 through registers). A per-function provenance
+dataflow over it finds **3 565 store sites**: 2 042 write only the stack, 570 resolve to a named
+destination, 884 resolve to nothing on any path and 69 on some paths only. The bases of those last
+953 (882 with no named row and 71 mixed, by the per-site partition) were then traced by hand, and every instruction in the image that reads a field the draw writes
+was listed (an operand scan on the address, or on a register plus the same displacement).
+
+**Two writes reach simulation state.** Everything else the draw and its observers write is read only
+by draws, or is shared allocator or CRT state.
+
+1. **The pose cache.** DrawUnit `0x45AC20`'s repose (*Which units the two sites reach* above) writes
+   the Object3do's `+0x04`, `+0x08` and `+0x18..+0x1D`, each piece's origin `prim+0x16/+0x1A/+0x1E`
+   and `+0x26`, and the posed vertex buffers `*(prim+0x22)` (stage 1 the `rep movs` at
+   `0x45ACDD`/`0x45ACE4` and `0x45B030`; stage 2 `0x45B0A0` → `0x45B150` → `0x4B6CC0`). Two
+   simulation paths read it:
+   - **the SweetSpot point `0x43E0B0`**, the box centre of a piece's posed vertices, which AutoAim
+     aims every unit-target weapon at: `0x495490@0x4954ED` → `0x48AD30@0x48ADDA` →
+     `0x49E1A0@0x49E1E1` → `0x48A1E0@0x48A2F7` → `0x43E3C0@0x43E3F4` → `0x43E0B0`. The point
+     becomes the turret's heading and pitch in the unit record and the projectile's target;
+   - **EXPLODE's flying pieces and shatter**: EXPLODE `0x481140` (COB slot `+0x34`) calls the flying
+     piece `0x421620` at `0x48123C` with no repose before it, and it and the shatter `0x421700` copy
+     the posed origin and vertices into the debris.
+     The explosion pool's occupancy then decides, at the cap test `0x42176F`, whether a later shatter
+     draws the simulation RNG `0x4B6C30` eight times a quad: conditional, at the explosion cap only.
+
+   The only other repose is `0x45AB10`, whose one caller is COB EMIT_SFX (`0x480EFC`). So stock
+   already depends on the camera here: a unit the draw never reaches keeps the pose its last repose
+   left.
+2. **Player `+0x148`, the scoreboard rank.** The scoreboard `0x4948E0`, whose one caller is
+   `0x469F65`, compacts the ranks with the store at `0x494E27` (`0x494B84..0x494E57`), reached only
+   past its test at `0x49498E`: the slide `0x51F2D8` above 0 (signed), bit 7 of `main+0x37F06`
+   (`0x494935`) or SPACE down through `0x4C1B80` (`0x494942`). With SPACE down, `0x49494D..0x494984`
+   tests the focused gadget (`main+0x57D`, -1 for none) for a text field (type byte 3 in the window
+   list `main+0x531`): any other focus jumps to `0x4949E5`, the opening path (the slide grows toward
+   `0x7D`), and a text field falls through to the slide test, so SPACE in a text field only stops
+   the board opening. NO DRAW byte-matches
+   `0x494930..0x494993` and draws every frame that could pass the test. The rank is display state
+   ([units](units.html), `+0x148`), but the recorder carries it.
+
+**Every store family, one verdict each.** Counts are sites of the 953 traced by hand, residue and mixed
+together; a site is counted in the family its base resolved to.
+
+| family | where it writes | verdict |
+|---|---|---|
+| the pose cache (37) | the Object3do and its pieces, above | **reaches the simulation**: the SweetSpot point and EXPLODE |
+| the composite (102) | each Object3do's composite frame `*(o3+0x10)` and slant shadow `*(o3+0x14)`, the composite ring `*(main+0x1437B)` and its evicted owners' slots, the context's scratch frame | draw-only: no simulation load of `o3+0x10`/`+0x14`; the destructor reads them only to unregister |
+| the shadow encoder (1) | `.data` `0x51FCB0+i` (`0x4BA07E`) | draw-only (the `leave` row `0x51FCAF`) |
+| the rasterisers (113) | span tables on their own stack; pixels into the composite's frames or the context's pixel pointer | draw-only |
+| GetContext and surfaces (69) | the caller's stack context block, its clip rect, DirectDraw surface pixels | draw-only |
+| own and caller stack (39) | stack rects and strings; one exception, `0x468FEE`, the 33rd byte of `main+0x37E3F` | draw-only (the `leave` row `resmemo`) |
+| the scoreboard (4) | a strcpy to its own stack (`0x494AFB`, `0x494B3F`) and the fade bytes `0x51F2C8[i]`, `0x51E810[i]` (`0x494911`, `0x494924`), read only at `0x494D22`/`0x494D86` | draw-only (`leave` rows); its rank store is a named destination, above |
+| the fog descriptor (25) | `*(*(main+0x1421F))` | draw-only: only the fog draw reads it, the teardown frees it |
+| order nodes (3) | `+0x32`, `+0x34`, `+0x42` bit 21 (`0x439740`) | draw-only (`drop` rows) |
+| particle objects (14) | blocks of the particle pool `0x51E610` | presentation |
+| the network send queue and LZSS (45) | the reliable queue under `0x513010`, packet copies, `0x511A58`/`0x511C58` | dead in a skirmish: the sender exits with no player of type 1 or 2 (`0x451E21`) |
+| the GUI window list (2) | node `+0x14`, the blit-pending flag (`0x4AB107..0x4AB158`) | presentation [INFERRED: its readers were not scanned image-wide] |
+| the engine allocator (362) | the private heap's page, block and free-list headers | shared allocator state, no new class |
+| the CRT (134) | heap headers, `_onexit`, `_getptd`, stdio; sprintf and strncpy into callers' stacks | shared CRT state, no new class |
+
+The named destinations add nothing carried but `+0x148`: DisplayTimer `+0xF8` (a `drop` row),
+`main+0x14281` bit 3 (read only by the fog draw `0x4848F2`; every simulation reader masks bits 0–2),
+`main+0x142F1` bit 1, `main+0x52D`, `main+0x11E3`, the scoreboard's slide, the options tab's
+`0x512FEC`/`0x512FF0` and the sound path's `0x51FB9C`. The draw also draws the CRT's `rand`
+`0x4E4870` (`0x472AB0` four times, `0x49BE60`, `0x418310`, `0x44FC10`), the stream the meteor tick
+reads ([sim](sim.html), *The scheduler, the clock and the test pacing*): a timing dependence at any
+pacing, not a write. The simulation RNG `0x4B6C30` is not in the closure.
+
+**What no-draw does with it** (`tagpu_nodraw.c`): an undrawn frame runs the repose itself on exactly
+the units and in the order the draw would, and draws every frame whose scoreboard could write the
+rank. The shadow (`tagpu_ndshadow.on`) checks the selection against the draw's own calls on every
+drawn frame.
+
+**Not established.** A reader that reaches an Object3do through an untracked copy of its pointer
+would be missed: the provenance scan is one hop from a `+0x9E` or `+0x540` load plus the arguments
+followed by hand, and no other store of an Object3do pointer exists. The GUI node's readers are
+inferred; the network family's death rests on the sender's player scan, not re-read for this.
+**And a measurement disagrees with the verdict**: `tools/replay/nodraweq.py` on the `nodraw-shadow`
+recording, taken over at 901 as player 0 and played 18 000 ticks past it (MEASURED 2026-11-13, one
+run), found the drawn twins equal but for the meteor points, the undrawn twins likewise, and every
+drawn-undrawn pair differing at 18 901 in the main order node's `+0x28` of units 1344 and 1345: the
+high word of the node's position `+0x26` [INFERRED: its height, the node's position being
+`+0x22/+0x26/+0x2A`, [orders](orders.html) *The ground Guard's node*]. The pose checks agreed at
+all 62 GameTimes. What writes it there, and whether it repeats, is open.
 
 #### The TWO WORLD SPANS, and why the draw is not one run [BINARY-VERIFIED 2026-09-22]
 
@@ -649,7 +880,7 @@ straight-line spans with UI between them, not one. The whole call list of
 | `0x468E16`, `0x468E30` | `0x4BE950` | **two lines at an EYE-RELATIVE position** — `esi`/`edi` are `main+0x2CAC/+0x2CB0/+0x2CB4` minus the eye `+0x1431F`/`+0x14323` with the `+0x80`/`+0x20` bias, i.e. the world-space projection idiom. Gated on `main+0x14280 == 2` (`0x468DFF jne 0x468E35`). Colour `[ebx+0x0F]` | WORLD |
 | **`0x468E3A`** | `0x4C69C0` | the clip reset; the join of that branch, so it is reached on every call | **WORLD closes** |
 | `0x468E40..0x469610` | — | the METAL/ENERGY resource block | UI |
-| `0x469615` | `0x46A860` | `stdcall(ctx) ret 4`, sole caller. Reads `main+0x37E23` (screen H) and `main+0x147A7` and draws along the bottom of the screen; `chrome_emit` (`tagpu_gui_hook.c`) records that its two GAF sites redraw the bar's FIRST tile rather than the continuation, so it is **not** the function that lays the repeats. [INFERRED: the bottom HUD bar.] Not disassembled further | UI |
+| `0x469615` | `0x46A860` | `stdcall(ctx) ret 4`, sole caller. **The bottom bar** [DISASSEMBLED 2026-10-31]: while `main+0x3923B` bits 0 and 1 are both set it tiles PANELBOT of the viewed side from x `0x81` at y `0x4B6710() − 0x20` to the screen's width (`0x46A8A6..0x46A929`, [ui.md](ui.md), *The resource bar tiles in a loop*), then draws its own readouts (not read here). It reads `main+0x37E23` (screen H) and `main+0x147A7` at its start | UI |
 | `0x46961F` | `0x466B00` `DrawMinimap` | the minimap | UI |
 | `0x46964F` | `0x4C6B10` | the draw context re-seeded from `main+0x37E27` | — |
 | `0x4696CD`/`0x4696E7` | `0x4C1420`/`0x4C13A0` | the marker block's font and text-colour latch | — |
@@ -695,11 +926,29 @@ movsl` ×8 + `movsb`), overwrites the live fields, then `repz cmpsb`s all 33 byt
 at `0x468FD9` and **skips the whole block when they match** — `je 0x469610` at `0x468FDB`. Only on a
 difference does it copy the fresh state back (`0x468FEC`) and draw.
 
+**Where the block draws its numbers** [DISASSEMBLED 2026-11-15]: each through
+`DrawTextCustomFont 0x4C14F0` at the left and top of a side rect (`main+0x37F3D + 0x232·s`), maxW
+−1, so the text runs left-aligned from the rect's left edge and the rect's right edge does not
+bound it: the energy income at `+0xF2`/`+0xF6` (`0x4692D9`), the energy expense at
+`+0x102`/`+0x106` (`0x46936F`), the metal pair at `+0x112` and `+0x122` (`0x46959D`, `0x4695F4`).
+The bar's tiles are laid to the screen width `main+0x37E1F` (`0x46909D`).
+
 **The memo has THREE references in the binary** — `0x468E51` (seed), `0x468FC6`
 (compare/update) and `0x4679A6`, an `add eax,0x37e3f` inside the function at `0x4679A0` that
 zeroes four dwords of the memo (`[eax+0x1D]`, `[eax+0x19]`, `[eax+0x0D]`, `[eax+0x01]`) before
 going on to clear `+0x37E90`/`+0x37E94`. It does **not** write byte 0, so nothing here opposes the
-poke.
+poke. Its one caller is `LoadGameData_Main 0x4917D0` at `0x491893`, on the loader thread, once a
+level [DISASSEMBLED 2026-11-15]: the eased values and the storages start each level at 0 while
+byte 0 and the four rates keep the last level's, so the level's first block repaints only when a
+live value differs from what the memo holds, and the top bar's
+weather report asks its own repaint in each new level instead of counting on it
+([top bar](../modules/topbar.md)).
+
+**The block's compare runs on every DrawGameScreen** [DISASSEMBLED 2026-11-14]: between the entry
+`0x468CF0` and the block's `0x468E3F` there is no `ret` and no jump past `0x468E3F`, so every call
+that reaches the post-GUI observer `0x46A308` ran the compare first. Impure spoils byte 0 from two
+places: `tagpu_gui_hook.c` after a reset, and the top bar's repaint coordinator `tagpu_topbar.c`
+for the share tick and the weather report ([top bar](../modules/topbar.md)).
 
 *This line read "exactly two references" until the landing review of 2026-09-21 disproved it, and
 the mistake is instructive: the evidence quoted for it was `objdump -d | grep '0x37e3f('`, and that
@@ -725,23 +974,99 @@ number's animation state: `0x468E83`/`0x468E90` convert the old and new values a
 asymmetry is what makes byte 0 the only one a fork may poison to force a redraw without
 fabricating a value the engine then displays.
 
-What the block draws, all through leaves the GUI observer already has: four rects via `DrawBar
-0x4BF6F0`, the six numbers via `DrawTextCustomFont 0x4C14F0` ×3 — which
-reaches the hooked glyph blitter `0x4CCF60` internally — and the player's colour badge via
-`0x467C00` at `0x4690AB`.
+What the block draws, all through leaves the GUI observer already has: the tiles (PANELTOP then
+PANELBOT, [ui.md](ui.md), *The resource bar tiles in a loop*), four rects via `DrawBar 0x4BF6F0`,
+ten strings via `DrawTextCustomFont 0x4C14F0` (ten calls in `0x468E3F..0x46960B`) — which reaches
+the hooked glyph blitter `0x4CCF60` internally — and the player's colour badge via `0x467C00` at
+`0x4690AB`.
+
+**The memo's layout** [DISASSEMBLED 2026-10-31]: 33 bytes at `main+0x37E3F`, copied to `[esp+0x78]`
+and compared whole (`repz cmpsb`, `0x468FD9`; equal, nothing below is drawn, `je 0x469610`): byte 0
+the viewed record's `+0x146`; `+1` the eased energy; `+5` energy income; `+9` energy expense; `+0xD`
+the eased metal; `+0x11` metal income; `+0x15` metal expense; `+0x19` energy storage `+0xA4`; `+0x1D`
+metal storage `+0xA8` (floats). **The easing** (`0x468E7B..0x468F12`): `d = ftol(stored) −
+ftol(old)`, the step `d/8` truncated toward zero and at least ±1 when `d ≠ 0`, the new value
+`ftol(old) + step` kept as a float; energy eases toward `+0x8C`, metal toward `+0x98`. **The clamp**
+(`0x468F14..0x468F6C`): each eased value above its storage is set to it. **The rates**
+(`0x468F73..0x468FBF`): only when the DisplayTimer `+0xF8` is below GameTime is it raised by 30
+(`add eax,0x1E` at `0x468F83`, stored at `0x468F87`), once per draw, and the four rates re-read, at
+`0x468F8D..0x468FBF`, through `0x464AB0` (`+0x90`), `0x464AC0` (`+0x94`), `0x464AF0` (`+0x9C`) and
+`0x464B00` (`+0xA0`), each `fld [arg+off]; ret 4`. So the stored values ease every frame and
+the rates shown are sampled once a game second. `ftol` is `0x4E43A0`, MSVC's `_ftol`, which
+truncates (`or ah,0xC` at `0x4E43AF` before its `fistp`; [cob.md](cob.md)). MEASURED 2026-11-01 (a four-seat skirmish, the recorder's live rewind): at GameTime 1 the memo
+already held the stored values (10 000 each, rates 25/0 and 1/0); the memo is one per process and
+**persists through the recorder's seek and fork** -- a seek's own frame showed 9748.0 / 9697.0 while
+the stored values were already 10 000, and the next read, at most 15 frames later, the eased ones;
+the fork's frame at 1200 held the past's 9993.0 / 9793.0 against stored 9769.0 / 9612.7. Not
+measured: the memo frame by frame after a seek (the reads were 15 frames apart), and before a
+level's first frame.
+
+**A change of view keeps the rates of the last record re-read** [DISASSEMBLED 2026-11-01]. The
+rates' re-read is gated on the record the block forms from `main+0x2A43` at `0x468E4B`, and its test
+is `jae 0x468FC6` at `0x468F81` (unsigned): a record whose DisplayTimer is at or above GameTime is
+not re-read, and the memo's rates, `+5..+0xC` and `+0x11..+0x18`, stay what the previous record
+left. The eased values `+1..+4` and `+0xD..+0x10` are not gated: the easing reads `+0x8C` and
+`+0x98` off the record the block formed (`0x468E88`, `0x468EDB`), so they ease toward the new
+record's stored values from its first frame. A record's timer is the player init's GameTime until
+it is viewed (`0x464765`), and each frame that views it raises it 30 while below, so it stops at the
+first value of its own phase (the init's GameTime plus a multiple of 30) at or above GameTime. So a
+view change to a record viewed earlier in the same game second keeps the old record's rates for up
+to 30 ticks while running and for as long as the game is paused. Every `DrawGameScreen` call
+reaches the test: `0x468CF0..0x468E3F` holds no `ret` and one jump, `jne 0x468E35` at `0x468DFF`,
+which stays inside it. The stock `+View N` (`0x416B50`) writes `main+0x2A43` alone (`0x416BC1`) and has the same
+consequence. **Impure's replay Sight departs from it on purpose**: in the frame visit, before the
+draw call `0x4969CD`, `sight_change` (`tagpu_replay.c`, `bar_rates_due`) lowers the newly viewed
+record's DisplayTimer, when it is at or above GameTime G, by whole steps of 30 to the last value of
+its phase below G; a timer already below G it leaves, since the draw re-reads anyway. The draw that
+follows re-reads that record's rates once and leaves the timer at the first value of its phase at
+or above G, where the engine's own steps would have it. After a paused seek, which leaves every
+timer at the paused GameTime G (`sk_deadlines`), Sight takes the new record's to G − 30 and the
+draw back to G. When the phase has no value in 0..G − 1 (G below 30, under a timer a seek left off
+a multiple of 30) the timer goes to 0, one re-read still, and the draw leaves 30. At GameTime 0
+nothing is written; the first tick's draw re-reads as for any record.
+
+**What the Sight store does not cover.** Three replay paths change the view or every timer while
+the game stays paused and do not lower the timer, so the bar keeps the rates last re-read until the
+game runs, by the engine's rule: a paused seek (`sk_deadlines` sets every record's timer to the
+paused GameTime, so the rates stay the pre-seek ones); a takeover that leaves the game paused —
+the fork of a live rewind opened while paused, whose pause `rw_finish` puts back, or one under the
+test pacing's pause, which `tk_run` keeps — which writes `main+0x2A43` in `tk_seats` and `tk_live`,
+around `sk_deadlines`; and a return to now, whose `rw_finish` puts back the viewed record and the
+pause after the seek's `sk_deadlines`. The paused seek is left for a later landing by the owner's
+choice of 2026-11-01, and the other two with it. The field's other readers and writers:
+[units.md](units.md), player `+0xF8`.
 
 The four rects [DISASSEMBLED 2026-10-07]:
 
-- **The energy fill**, at `0x46912E`. Its right edge is the bar rect's left plus its width times the
-  eased value at `[esp+0x79]` (the memo's bytes 1..4 above), over the storage `[ebp+0xa4]`.
-- **The metal fill**, at `0x469412`. The same, with `[esp+0x85]` over `[ebp+0xa8]`; that
-  `[esp+0x85]` is metal's eased value is [INFERRED] from the energy case.
+- **The energy fill**, at `0x46912E` (`0x4690B0..0x46912E`: the side's `ENERGYBAR` rect `+0x52`
+  copied, the fill and its tick skipped when the storage is 0.0). Its right edge is
+  `ftol(x1 + (x2 − x1) · eased / storage)`, the eased value at `[esp+0x79]` (the memo's bytes 1..4
+  above), the storage `[ebp+0xa4]`, in the side's `energycolor`.
+- **The metal fill**, at `0x469412`. The same, with `[esp+0x85]` over `[ebp+0xa8]`; `[esp+0x85]`
+  (the memo's `+0xD`) is metal's eased value (`0x468ECF..0x468F45`: read, eased toward `+0x98` and
+  stored back) [DISASSEMBLED 2026-10-31].
+- **Both fills are inclusive of both ends**: `DrawBar` clips to the surface (`0x4BF620`) and fills
+  through `0x4CCDEA`, whose width is `x2 − x1 + 1` (`0x4CCE20`, `0x4CCE66`) and whose rows run
+  `y1..y2` by `dec; jns`. So an empty bar with a storage above 0 still draws its rect's column
+  `x1`.
 - **Their colours.** Each fill takes the side data's colour: `RaceSideData +0x222 energycolor` and
   `+0x226 metalcolor` (`tools/tamem_ghidra.h`). `sidedata.tdf` sets them to 208 and 224, which
   `PALETTE.PAL` holds as `#ffff00` and `#d3dbff`.
-- **A tick after each fill**, 2 px wide (`0x4691B2` energy, `0x469492` metal). It sits at a second
-  level over the same storage (`[ebp+0xe8]`, `[ebp+0xe4]`), in colour byte `[edi+0xc]`. That the
-  level is the share setting is [INFERRED].
+- **A tick after each fill**, 3 columns wide: the rect {T, y1, T + 2, y2}, filled inclusive, with
+  `T = ftol(x1 + (x2 − x1) · level / storage)` (`0x469159..0x4691B2` energy, `0x469492` metal). It
+  sits at a second level over the same storage (`[ebp+0xe8]`, `[ebp+0xe4]`), in colour byte
+  `[edi+0xc]`, and is drawn only while that level is not 0.0 and the record's **raw** stored value
+  (`+0x8C`, `+0x98`) is above it (`0x469133..0x469157`); T is computed at `0x46916D..0x46918E`
+  (`fild` of x2 − x1, `fmul` by the level, `fdiv` by the storage, `fiadd` x1, `ftol`). The player
+  init zeroes both levels (`0x4647B3`, `0x4647B9`). The level is the player's **share level**:
+  SetShareMetal and SetShareEnergy write it and the auto-share `0x457D30` reads it
+  ([recorder](recorder.md), the share commands' row) [DISASSEMBLED 2026-11-14]. The colour byte is
+  GUI colour `0xC`, `edi` being the GUI table `main+0xDCB` (`0x469193`, `0x4691A8`). Impure draws
+  its own tick over this one, at the same T, at every level (*the share tick*,
+  [share](../modules/share.md)).
+- **The block's font** is the viewed side's, `[main + 0x232·s + 0x3816B]` (RaceSideData `+0x22E`),
+  set by `SetFont 0x4C1420` at `0x46901D`, then `SetTextColors(gui[0xF], GetTextTransparentColor())`
+  (`0x469022..0x46903E`) [DISASSEMBLED 2026-11-14].
 
 The `0x4691B2` call is the energy tick, not a fill. The guard above the first bar — `fcomps 0x4FD568` at `0x4690BD`, `jne 0x4691B9` at `0x4690ED`
 — is a divide-by-zero check on max storage, not a dirty test.
@@ -835,33 +1160,41 @@ process). Per husk, `0x46A721` fills it in and draws:
 0x46A727  mov ecx,[rec+0x4]        ; this husk's Object3do
 0x46A72B  mov [eax+0x9E],ecx       ; scratch -> Object3do
 0x46A731  mov [ecx+0x0C],eax       ; Object3do+0x0C -> scratch   (the unit field)
-0x46A73D..0x46A75A                 ; rec+0x20..0x25 -> scratch+0x64; rec+0x08/0C/10 -> +0x6A/6E/72
+0x46A73D..0x46A75A                 ; rec+0x20..0x25 -> scratch+0x64, the turn {bank, heading, pitch};
+                                   ; rec+0x08/0C/10 -> +0x6A/6E/72
 0x46A762  call 0x45AC20            ; DrawUnit(ctx, scratch)
 ```
 
 `DrawUnit` reads `[scratch+0x9E]` at `0x45AE65` and calls `0x458810`, which reaches the blit
-`0x459200` at `0x458948` — **so a husk does reach the blit's three shadow emit sites.** Which one
-depends on us: the scratch's permanent `0x20000000` puts both silhouette sites on the *bit-clear*
-side of the `je`s at `0x4592C6` and `0x45952C`, and those are exactly the two branches
-`tagpu_owndraw.c` takes over under target `all` (flipped to `EB` until 2026-09-18, detoured from
-`0x4592BF`/`0x459522` behind a runtime flag since). **Unpatched, a husk reaches only `0x4594DB`**
-(itself gated at `0x4594D0` on `[[scratch+0x92]+0x241] & 0x40000000`, where `+0x92` is
-`[main+0x1439B]`, the UnitInfo array base, copied in once at feature init by `0x422003`
-(`mov ecx,[eax+0x1439B]`) and `0x422009` (`mov [edx+0x92],ecx`) — so that test reads `UnitInfo[0]`'s flags, an
-arbitrary loaded def with nothing to do with wrecks).
+`0x459200` at `0x458948`, under `tagpu_gdi.on` (a Vulkan launch removes the feature draw that gets
+there, hook map §2.1). **The scratch's fields, set at each level load at `0x421FB4..0x422009`, make the engine draw
+a husk as a structure with a depth plane** [DISASSEMBLED]:
+
+| field | value | what it decides |
+|---|---|---|
+| `+0x110` bit `0x20000000` (`0x421FD3`) | set | the lit rasteriser `0x459C70` under the Shading option (`0x45873C`), and the cached **slant shadow** `0x45A790` (`0x45952C` falls through to `0x45955B`) |
+| `+0x114` bit 0 (`0x421FF2`) | set | the composite is built with a depth plane (`0x4586D6`), so the blit takes **path B** (`0x45927E`) |
+| `+0xA6`, the model index (`0x421FE2`) | 0 | no shadow for a husk standing below the sea (`0x45952E..0x45954A`) |
+| `+0x110` bit `0x200` (`0x421FBA`) | set | what of it is under water is **tinted** (`0x4B96E0`), never erased (`0x45972A`) |
+| `+0x92` (`0x422009`) | `[main+0x1439B]`, the UnitInfo array's base | `noshadow` and `digger` are row 0's, in any mod neither: the load zeroes the array (`0x42AAB3`), names row 0 `None`, sets its `+0x241` to `0x800000` alone (`0x42AB02`) and reads the unit types in from row 1 (`0x42AB11`) |
+
+**Only this draw writes a husk's Object3do turn (`o3+0x18`)**, through DrawUnit's repose: the spawn
+puts the turn in the record alone (`0x423E9D`, 6 bytes to `rec+0x20`; a corpse's is its unit's
+`+0x64`, `0x4863F1`). Where the draw is removed the Object3do's copy stays 0, so a reader takes the
+record's.
 
 **`Object3do+0x0C` on a husk is a real pointer, to the shared scratch** — not to a unit record,
-and not null. Any predicate that only checks it is a plausible pointer passes for a husk. The
+and not null, once the engine has drawn it (`0x46A731`); where that draw is removed it stays the
+zero `0x45A92A` gave it. Any predicate that only checks it is a plausible pointer passes for a husk. The
 live-unit analogue is `0x485E14 mov [eax+0xc],esi`.
 
-**The scratch is never cleared, which is an ABA.** `FEATURES_Destroy 0x42474F` calls
+**The scratch is not cleared within a level, which is an ABA where the engine draws husks (GDI).** `FEATURES_Destroy 0x42474F` calls
 `FreeObjectState 0x45AAA0` on the husk's `Object3do` and nulls `[rec+4]` at `0x424754`, but leaves
 `scratch+0x9E` naming the freed block. If the allocator returns that block for a live unit's
 `Object3do` (`0x485DCC` / `0x485E0E`), a recogniser testing only `*(scratch+0x9E) == obj3do`
 matches that live unit and goes on matching until the next 3D-wreck draw. Testing
 `*(obj3do+0x0C) == *(main+0x1420F)` as well closes it, because a block that has become a live
-unit's carries that unit's own record at `+0x0C`. `tagpu_owndraw.c`'s `is_wreck_draw()` tests
-both. Residual, not closed: the constructor path `0x485DCC` / `0x45A950` was not observed writing
+unit's carries that unit's own record at `+0x0C`. What that test leaves open: the constructor path `0x485DCC` / `0x45A950` was not observed writing
 `+0x0C` within the first 0x60 bytes, so a reused block taken down that path could still carry a
 stale scratch there.
 
@@ -973,7 +1306,8 @@ That word is written by the stamp `0x47CC30` of a unit that exists, into the cel
 (bit 2 instead when the unit's `+0x10F` has bit 2; `0x47CD8E..0x47CD9D`). **A site that is queued and not
 yet built stamps nothing**, so a second site over it reads green, is ordered and fails when the first
 is built. The yardmap chars are `.`=`00` `c`=`2D` `o`=`2F` `C`=`35` `O`=`2B` `w`=`37` `y`=`29` `Y`=`31` `f`=`6F`
-`G`=`8F` (the table under *A yardmap parsed past its string*): `c`, `o`, `C`, `w`, `f` and `G` stamp and
+`G`=`8F` (the decoder `0x42CFB2..0x42D03C`, its byte map `0x42D198` and jump table `0x42D16C`: the table
+under *A yardmap parsed past its string*, [units](units.html)): `c`, `o`, `C`, `w`, `f` and `G` stamp and
 test, `O` only tests, `.`, `y` and `Y` do neither.
 
 What a click orders, for the queue's sake. `0x419670` orders each unit of the controlled player's block
@@ -1209,8 +1543,8 @@ corner. `ctx+0x08` is the pitch and `ctx+0x0C` the pixel base, the same two fiel
 Unrolled: pixel `i` of the walk sits at major offset `i` and minor offset
 `(2·minor·i + major) / (2·major)` in integer division — round-half-up of `i·minor/major`, measured
 from the smaller-x end. `tagpu_glsl.h`'s `taOnLine` evaluates exactly this for every line the
-Vulkan lane draws (G21b: order markers, build sites, selection rects, lasers and lightning, the
-nanoframe wire), per pixel of the world target (`ss` to a game pixel), and thickens it to `ss`
+Vulkan lane draws (G21b: order markers, build sites, selection rects, lasers and lightning; the
+nanoframe wire is the polygon edge walk `0x4C0820` instead), per pixel of the world target (`ss` to a game pixel), and thickens it to `ss`
 pixels across the minor axis; at `ss = 1` it is this walk on game pixels.
 `tools/line-band-check.py` checks that closed form against a step-by-step transcription of the
 two loops above, pixel for pixel, at thickness 1, 2, 3 and 4 — every shape with one end at
@@ -1296,7 +1630,11 @@ a single call site inside `DrawGameScreen`.
 
 ```
 0x4699EB  call 0x46A530                             selection rect, ground sweep
+                                                    (after particle layers 0..4)
+0x469B2C  call 0x420B00                             explosion pass (flash), after
+                                                    layers 5, 6; layer 7 at 0x469B38
 0x469B8A  call 0x46A530                             selection rect, air sweep
+                                                    (before layers 8, 9)
 0x469BD7  hook 8                                    (was capture window A; G13p
                                                      retired it — the hook now only
                                                      brackets our order arena's block
@@ -1402,7 +1740,12 @@ name with the comparator `0x43C020`, `_stricmp(a+0x15, b+0x15) < 0`. The 68 reco
 process, so **an order's type byte `+4` is its record's rank in that sorted vector**, not its
 position in `.rdata`: `BuildingBuild` is `0x0C` only because the compare folds case (under a
 case-sensitive compare `BuildWeapon` would come first). The engine reads only these heap copies;
-rewriting a handler dword in `.rdata` after `0x43C050` has run changes nothing.
+rewriting a handler dword in `.rdata` after `0x43C050` has run changes nothing. **Type 0 is
+`Ready`**: the record at `0x4FD288` names `0x5119B8`, an empty string (eight zero bytes), which
+sorts before every other name. Its handler `0x439EA0` is `mov eax,5; ret 0xC`, unlink and free at
+the first dispatch, so the 0 a refused `0x43F0E0` writes, passed on to `0x43ADC0`, makes a node
+that does nothing and frees itself — after `0x43ADC0` without Shift has wiped the queue
+([orders](orders.html), *The group order `0x480460`*) [DISASSEMBLED 2026-11-11].
 
 | Offset | What | Read at |
 | --- | --- | --- |
@@ -1673,6 +2016,20 @@ lookup at `0x439952`, frame `(gameTime / (2·period)) % nframes` of
 `cursor_ary[idx]` = `*(main+0x1487F + idx*4)` is alpha-blitted through
 `AlphaCompsteBuf2OFFScreen 0x4B8500` (`0x4399BB`). `pos ← p`.
 
+**The blit, `0x439948..0x4399BB`** [DISASSEMBLED 2026-11-09], `ebp` the view `main+0x142F3`: the
+index is the descriptor's byte `+0x10` (`[0x512344] + 0x19·action`, `0x439952..0x439965`); `seq =
+[main + 0x1487F + 4·idx]` (`0x43997A`); `k = (GameTime / (2·u16[seq+0x2C])) % u16[seq+0]`, GameTime
+`main+0x38A47` (`0x439993..0x4399B3`) — **both divisions unguarded**, so a sequence with a zero
+frame count or a zero first duration would fault here; `frame = [seq + 0x28 + 8·k]` (`0x4399B5`);
+`x = (p.x >> 16) − [view+0x2C] + 0x80` and `y = (p.z >> 16) − ((p.alt >> 16) >> 1) − [view+0x30] +
+0x20` (`0x439969..0x439997`; `view+0x2C`/`+0x30` are the eye `main+0x1431F`/`+0x14323`), the
+projection `0x469C63..0x469C94` uses for a unit; then `0x4B8500(ctx, frame, x, y)`, which clips.
+`tagpu_order.c` (`ART_MOVE`) and the formation move (`CURSOR_MOVE`) take 14 as the move orders'
+index, Move_Ground's, VTOL_Move's and QMove's [INFERRED: the descriptor vector is runtime data, not
+read here]. The formation move's GDI dots (`tagpu_formation_gdi`, from markown's hook 9) repeat
+this blit for `cursor_ary[14]` at each slot, with a zero count drawing nothing and a zero duration
+counted as 1.
+
 `0x439811..0x439948` is a `ShowRanges`-only limb, and it draws CIRCLES as well as labels: for
 descriptor cursor index 1 or 2 it emits, through `0x438EA0` and **at the resolved target
 position**, each live weapon's AoE (`w+0xD6`) and `coverage` (`w+0xE0`, stored at `0x42E540` from the
@@ -1729,6 +2086,10 @@ down, because a blanket cast either way is a guess: `movsx` for cloak `0x439229`
 (each after a `mov dx,WORD PTR [eax+…]` at `0x43924A`, `0x439284`, `0x4392BE`, `0x4392F8`,
 `0x439332`), and `and 0xffff` for builddistance `0x43937A`, maneuver `0x4393B7` and
 kamikazedistance `0x439404`. Inert for any value below 32768, which every stock one is.
+**None of the four sensor circles tests activation**: each is drawn when its word is non-zero
+(`test dx,dx` / `je` after each read), so a radar switched off draws its full radar circle while
+the radar pass `0x467440` gives it no coverage ([recorder.md](recorder.md), loop 2's `+0x10E` bit 0
+test). The minimap's circles do test it ([ui.md](ui.md), `0x466DC0`).
 
 **An engine quirk worth knowing before it looks like a bug in a port:** weapon 1 is gated on
 `unit[0x1F] & 2` and weapon 2 on `unit[0x3B] & 2` (= `0x1F + 0x1C`), but weapon 3 is gated on
@@ -1760,7 +2121,10 @@ content is that small. `fix_range_circle` sends N = 0 to the radius-0 epilogue `
 **`TurnXLookup 0x4B70EF` is a SINE and `TurnZLookup 0x4B7123` a COSINE**, off one shared
 table at **`0x509F00`**: 512 `s16` entries, `8192 = 1.0` (`shrd …,0xD` after a `+0x1000`
 round), indexed `((angle + 0x20) >> 6) & 0x3FE`, and TurnZ adds a quarter turn (`+0x4020`)
-before the same shift; the table is `round(8192 · sin(2πi / 512))` on all 512 entries, none
+before the same shift (DISASSEMBLED `0x4B70F5..0x4B711A` and `0x4B712F..0x4B7151`: TurnX
+sign-extends the angle and TurnZ zero-extends it, which agree in bits 7..15, the only bits the
+mask keeps; the product is a signed 64-bit `imul`, `+0x1000` with carry, the low dword of
+`shrd 13`); the table is `round(8192 · sin(2πi / 512))` on all 512 entries, none
 within 0.0016 of a rounding tie (MEASURED 2026-10-08 against `pristine/TotalA.exe.pristine`; the
 demo recorder's unit and pool frames carry it as a literal of that formula). Both are **cdecl** —
 the callers `add esp,8`; `0x4B70EF` has 67 call sites in `.text` and `0x4B7123` 69 (`objdump -d`,
@@ -1835,6 +2199,13 @@ sits four rows below the bar**, `sy + 0x0E` against the bar's `sy + 0x0A`. There
 test on the digit: `DrawHealthBars` returns early on a dead unit, but the digit is drawn from
 the caller and does not care.
 
+**Under Sight on an AI seat the digit shows the AI's role groups**: the bar and the digit are drawn
+for the viewed player's units, and the AI's tick assigns its selectable units groups of their own
+every 30 calls (`0x408830`, [orders.md](orders.md), *Direct AI order activity observer*: a builder
+gets 4 [INFERRED for a commander: through the builder bit, which the 4 measured fits]). MEASURED
+2026-11-01 (M0-P, `main` `28c1c6e0`): in a replay of a four-seat skirmish, Sight on AI seats 1 and 2
+drew a white 4 under that seat's commander's health bar, and the human seat's commander showed none.
+
 ## The unit blit's shadow branches — mapped by us
 
 [MEASURED 2026-09-03, this project — `objdump` of the pristine Steam build, plus the live A/B in
@@ -1845,24 +2216,30 @@ disassembly in this session.]
 
 **`0x459200` — the per-unit composite blit** (`ret 0x18`), reached from `0x458810` under
 `DrawUnit 0x45AC20`. It splits on the composite's depth-plane pointer at `0x45927E..0x459282`
+(the builder `0x4586A0` allocates one when its second argument is nonzero -- path B's cargo walk
+passes 1 at `0x459670`, the draw 0 at `0x4588FE` -- or for unit `+0x114` bit 0, the `zbuffer` key,
+or an unfinished unit, `0x4586D2..0x4586F0`; it has no caller outside the draw `0x458810` and this
+blit)
 (`mov eax,[esi+0x14]; test eax,eax; jne 0x45949D`): **path A** (colour-only composite) at
-`0x459288`, **path B** (colour + depth) at `0x45949D`. Both open with the same shadow decision
+`0x459288`, **path B** (colour + depth) at `0x45949D`. The body's line is the position's `z − y/2`
+and the shadow's `z − h/2`, with `h` the ground height `0x485070` gives for the same point (the call
+`0x459252`, the two lines `0x459267..0x45926F`). Both open with the same shadow decision
 tree, drawn before the body. Every site in it:
 
 | Path A | Path B | What it is |
 | --- | --- | --- |
 | `0x45928E` `mov ax,[ecx+0x37F06]` | `0x4594A2` | the graphics-option word; `test al,4` (Shadow) right after, `je` to the body |
 | `0x4592A0..0x4592AC` | `0x4594B4..0x4594C0` | `unit+0x92 → UnitDefStruct`, `+0x241` type mask, `test …,0x2000000` = `noshadow` → skip |
-| **`0x4592BF`** `test byte [ecx+0x113],0x20` | **`0x459522`** `test dword [ecx+0x110],0x20000000` | **the structure bit** of `unit+0x110` — and, since 2026-09-18, the two addresses `owndraw all` **detours** (5-byte `E9` + `nop` fill over the `test`+`je`: 9 bytes at A, 12 at B) |
-| `0x4592C6` `74 5C` `je 0x459324` | `0x45952C` `74 4A` `je 0x459578` | not a structure → the COMPLETED branch. Until 2026-09-18 `owndraw all` rewrote both to `EB` (`jmp`) for the life of the process; they are now inside the stolen range and the stub re-emits the `je` behind a runtime flag, so the suppression is per draw and stands down on a lane that never paints. Still verified byte-for-byte before the write, still installed as a pair or not at all |
-| — | `0x4594D6` `74 4A` `je 0x459522` | **the only branch in the image into either stolen range** (a path-B instruction, hence the column), and it lands on the FIRST byte — our `E9` — so the detour is transparent to it. [MEASURED 2026-09-18: `objdump -d -M intel` over the whole image, every byte of `0x4592BF..0x4592C7` and `0x459522..0x45952D` searched for an incoming `j*`/`call`; and each of the four addresses searched through the raw image as a little-endian 32-bit datum, **0 occurrences**, so no jump table points at one either. A `je` flip is immune to an incoming branch and a detour is not, which is why this row exists] |
-| `0x4592C8` `test [esp+0x10],0x40000000` (after the structure test) | `0x4594D0` `shr edx,0x1E; test dl,1` (**before** the structure test) | `digger`. Path A sends it to the COMPLETED branch, TShadow and `canhover`/`floater` tests included. Path B takes an **inline** branch `0x4594D8..0x45951D` — `0x45A470` silhouette, `0x4BA1B0(scratch, 0x7D)` ground clip, then `jmp 0x4595E9` to the shared blit — and applies neither test. So a digger never reaches the cached branch in either path |
+| **`0x4592BF`** `test byte [ecx+0x113],0x20` | **`0x459522`** `test dword [ecx+0x110],0x20000000` | **the structure bit** of `unit+0x110`; with its `je` below, 9 bytes at A and 12 at B |
+| `0x4592C6` `74 5C` `je 0x459324` | `0x45952C` `74 4A` `je 0x459578` | not a structure → the COMPLETED branch |
+| — | `0x4594D6` `74 4A` `je 0x459522` | **the only branch in the image into either `test`+`je` pair** (a path-B instruction, hence the column), and it lands on the FIRST byte. [MEASURED 2026-09-18: `objdump -d -M intel` over the whole image, every byte of `0x4592BF..0x4592C7` and `0x459522..0x45952D` searched for an incoming `j*`/`call`; and each of the four addresses searched through the raw image as a little-endian 32-bit datum, **0 occurrences**, so no jump table points at one either. A `je` flip is immune to an incoming branch and a detour is not, which is why this row exists] |
+| `0x4592C8` `test [esp+0x10],0x40000000` (after the structure test) | `0x4594D0` `shr edx,0x1E; test dl,1` (**before** the structure test) | `digger`. Path A sends it to the COMPLETED branch, TShadow and `canhover`/`floater` tests included. Path B takes an **inline** branch `0x4594D8..0x45951D` — `0x45A470` silhouette, `0x4BA1B0(scratch, 0x7D)` ground clip, then `jmp 0x4595E9` to the shared blit — and applies neither test (nor the TShadow bit). So a digger never reaches the cached branch in either path, and a moving digger on path B casts its silhouette whatever `canhover` and `floater` say: every hovercraft of Escalation (51 types) and TA Zero (23) sets `digger=1` for that shadow. The branch has no water test (a stock ARMSH with `digger=1` casts on land, water and shore on GDI), and Escalation's scripts drop the shadow on water by dont-caching every piece in `setSFXoccupy`: the silhouette is cut from the composite, which holds the cached pieces alone (GDI, Escalation's Anaconda: 251 px on land, 1 on the water) [MEASURED 2026-12-10, [shadows](../modules/shadows.html)] |
 | `0x4592D5` `cmp word [eax+0xA6],0` | `0x45952E` | `unit+0xA6` — the **model index** (`U_MODELID` in the native pass), not a unit id. Zero → |
 | `0x4592E4` `movzx cx,byte [eax+0x1427F]` | `0x45953D` | sea level; `cmp word [esp+0x42],cx ; jl` skips the shadow for a model-0 unit below it |
 | `0x4592FE` `call 0x45A790` | `0x45955B` | build the cached slant shadow when `Object3do+0x14` is NULL |
 | **`0x459319`** `call 0x4B8500` | `0x459576` `jmp 0x4595E9` → **`0x4595E9`** | blit the cached shadow, at `sx + 0x85` (`add edx,0x85` at `0x45930B` / `0x45956C`). Path B shares one call site between the digger, structure and completed branches; path A has one per branch |
 | `0x459324` `shr al,3; test al,1` | `0x459578` | the COMPLETED branch: TShadow bit, then `test …,0x81000` (`canhover`/`floater`), `0x45A470` (scratch := composite silhouette), blit at `0x459353` / `0x4595E9` |
-| `0x4593BA` `call 0x4B8500` | `0x4597D3` | the body blit, further down each path. Its source is the SAME composite plane the shadow sites read — `esi`, loaded once at `0x45920D` and pushed at **`0x4593A2`** (for `0x4593A4 call 0x4B7F90`) and again at `0x4593B8` — which is why emptying the composite at the shadow takes the BODY with it whenever the wipe's predicate says yes and the pass drawing the replacement says no |
+| `0x4593BA` `call 0x4B8500` | `0x4597D3` | the body blit, further down each path. Its source is the SAME composite plane the shadow sites read — `esi`, loaded once at `0x45920D` and pushed at **`0x4593A2`** (for `0x4593A4 call 0x4B7F90`) and again at `0x4593B8` — which is why emptying the composite at a shadow site takes the BODY with it |
 
 So the five "unit row sweep" call sites of `0x4B8500` in the blend-LUT survey above are:
 `0x459319` structure shadow (A), `0x459353` completed shadow (A), `0x4593BA` body (A),
@@ -1883,7 +2260,8 @@ hot X/Y (`0x45A672..0x45A6CA`; a third component `y + 0x19` that the fill ignore
 the node's face records (`node+0x28`, stride `0x20`) **from face 1 when `node+0x0C`, the
 selection primitive, is not −1** and from face 0 otherwise (`0x45A6D4..0x45A6E9` — the same
 rule as the body rasterisers and the effects renderer), copies each face's vertex list
-(`face+0x04` count, `face+0x08` indices) and flat-fills it through `0x4C1000(frame, verts,
+(`face+0x04` count, `face+0x0C` indices: `add esi,4` then `[esi]` and `[esi+8]` at
+`0x45A6FA..0x45A700`) and flat-fills it through `0x4C1000(frame, verts,
 count, 0)` at `0x45A750`. **No material is consulted**: a textured face, a face with neither
 colour nor texture (the footprint quad the body rasteriser skips), an n-gon — all filled, so
 the cached shadow has no texture-key holes and no quad-only rule. `0x4C1000` takes the
@@ -1948,42 +2326,32 @@ What that settles for a renderer of our own: honouring the player's toggle is ho
 Testing bit3 for the silhouette, as `0x459324` does, reproduces the engine's branch and can never
 disagree with the player's intent, because the two bits cannot be set differently through the UI.
 
-**Why the branch flip is safe.** Both `je`s are 2-byte short jumps whose fall-through and
-target both continue with `eax` still holding the option word the target tests (`shr al,3`),
-and the COMPLETED branch is the engine's own path for every non-structure unit; under
-`owndraw all` its composite is blank, so `0x45A470` builds an all-key silhouette and the blit
-writes nothing. Nothing else reads `Object3do+0x14`; it is simply never allocated. Without
-`all` the bytes are left alone and structures keep the engine's cached shadow.
+**The two `je`s, for a patch that would flip them.** Both are 2-byte short jumps whose fall-through
+and target both continue with `eax` still holding the option word the target tests (`shr al,3`),
+and the COMPLETED branch is the engine's own path for every non-structure unit. Nothing else reads
+`Object3do+0x14`. Neither is patched: a Vulkan launch never reaches the blit (`0x45AE73`, hook map
+§2.1), and under `tagpu_gdi.on` structures keep the engine's cached shadow.
 
-**The two rasterisers `owndraw` already detours**, for completeness of this map: `0x459830`
+**The two rasterisers the composite calls**, for completeness of this map: `0x459830`
 (opaque, `thiscall`, `ret 0x10`; called from the builder `0x45878B` and from the blit's
-build-state path `0x459641`) and `0x459C70` (nanoframe, called from the builder `0x458765`).
-Both open `mov eax,imm32` (5 bytes) before `call __chkstk`, which is the detour boundary;
-evidence and the classify-then-`ret 0x10` stub: `own-the-draw.md`, `tagpu_owndraw.c`.
+build-state path `0x459641`) and `0x459C70` (the Gouraud-lit one, called from the builder
+`0x458765`). Both open `mov eax,imm32` (5 bytes) before `call __chkstk`. Neither is patched;
+the evidence gathered while a detour classified there is in `own-the-draw.md`.
 
-**The completed-unit shadow's three emit sites — `owndraw`'s fourth detour until 2026-09-23.**
-[MEASURED 2026-09-13, from play: the commander kept one teal silhouette on its own body from
-map entry until it first moved. Read here off `objdump` of the pristine build.]
+**The completed-unit shadow's three emit sites.** [MEASURED 2026-09-13, from play: the commander
+kept one teal silhouette on its own body from map entry until it first moved. Read here off
+`objdump` of the pristine build.] **Not patched**: the three sites keep the engine's bytes, and a
+Vulkan launch never reaches them (hook map §2.1).
 
-**We no longer patch `0x459338`, `0x45958C`, `0x4594DB` or touch `0x45A470`'s callers:** the
-detour's wipe was gated on `tagpu_posedraw_live()`, which is the constant 0, so it replayed the
-engine's call and did nothing else — the three sites keep the engine's original bytes. The
-engine facts below stand; the detour paragraphs are its record.
-
-Under `owndraw all` the engine's completed-unit shadow is supposed to be nothing: the
-COMPLETED branch is the one every unit takes after the two `je`s are flipped, and with the
-composite blank `0x45A470` builds an all-key silhouette. That last clause is the whole
-guarantee, and it is not maintained by the composite being blank on every frame. Instrumented
-for one session: **not one of 7047 wipes in a 60-frame window found the plane already empty**
-(an empty plane reads 0 NON-Key bytes — the wipe fills it with the ColorKey, palette index 1 —
-and reading the same plane back right after the wipe's own `memset` read 0), and the plane each
-window's last wipe sampled held **557 non-Key bytes, all of them palette indices rather than the
-zeros a blackened shadow leaves**. That 557 is also the number of teal pixels the silhouette
-measured on screen; whether the two counts are the same shape is NOT established — the
-instrumented plane and the drawn silhouette are read at different places. So the shadow was being built from a
-real sprite while the classifier was skipping the rasterise that would have painted it. What
-refills the plane that way is not settled by this reading and is left open here; the detour
-below removes the dependency instead of answering it.
+An all-key silhouette needs a blank composite on every frame, and a blank composite at the
+rasterise is not that. Instrumented for one session, under a classifier that skipped the
+rasterise and wiped the composite ([own-the-draw](../own-the-draw.html)): **not one of 7047 wipes
+in a 60-frame window found the plane already empty** (an empty plane reads 0 NON-Key bytes — the
+wipe fills it with the ColorKey, palette index 1 — and reading the same plane back right after the
+wipe's own `memset` read 0), and the plane each window's last wipe sampled held **557 non-Key
+bytes, all of them palette indices rather than the zeros a blackened shadow leaves**. That 557 is
+also the number of teal pixels the silhouette measured on screen; whether the two counts are the
+same shape is NOT established. What refills the plane that way is not settled.
 
 The sites, one per branch — all three are the same two instructions and a call:
 
@@ -1999,9 +2367,8 @@ rewrites every non-ColorKey texel to palette index 0 — the unit's own silhouet
 Each site then blits the scratch at `sx + 0x85` (`0x459353`, `0x4595E9`) through the ALP blend
 `0x4B8500`, after the path-B clips. **The composite is read, never written, so emptying it at
 the call is the whole silhouette** — and the blit draws its BODY from the composite too
-(`0x459373` `mov esi,[ebp+0x10]`), which is why the wipe is gated on `tagpu_posedraw_live()`:
-on the frames the engine is the only renderer, emptying the composite would take the body with
-the shadow.
+(`0x459373` `mov esi,[ebp+0x10]`), so emptying the composite at a site takes the body with the
+shadow.
 
 `ebp` carries the blit's Object3do — the blit's **second** stack argument (`0x459205
 mov ebp,[esp+0x30]`, before the remaining two pushes, so entry esp + 8; `[ebp+0xc]` is the unit
@@ -2016,10 +2383,9 @@ cargo loop at `0x459649` walks the same list in **esi** (`8b b2 8a 00 00 00`
 = `mov esi,[edx+0x8A]`), not `ebp`; this note called it a second `ebp` reload until the
 2026-09-14 review disassembled it. The corrected fact is the stronger one: `ebp` is loaded
 once at `0x459205` and no path in the function reloads it before a site. (`0x4593FC push ebp` is an argument to the pose helper
-`0x4584D0`, not the open of a bracket — an earlier note here said otherwise.) Because "it
-happens to survive" is not an argument, the stub passes `ebp` and the helper checks it:
-`*(Object3do+0x10)` must be the very composite the site is about to read, and a mismatch is a
-no-op.
+`0x4584D0`, not the open of a bracket — an earlier note here said otherwise.) A patch at a site
+would still check it rather than rely on it: `*(Object3do+0x10)` must be the very composite the
+site is about to read.
 
 Two facts about the blit's own rasterise call, `0x459641` — and the first corrects an earlier
 reading of this note. **It is taken for every MOBILE unit, every frame.** The gate is
@@ -2030,26 +2396,10 @@ does `0x45961C fld [ecx+0x104]` / `0x459622 fcomp [0x4FD4C0]` (the constant is `
 which `fcomp` CLEARS on inequality, so ZF is set by *not* equal and the `je` is taken for an
 under-construction structure. **Its first argument is not the composite**: `0x459639
 mov ecx,[edi+0x10]` takes the blit's own frame — `edi` is the blit's `this`, which is not `ebp`
-(the Object3do) — so this call and the builder's pass DIFFERENT planes, and the classify stub is
-therefore called on two planes per unit per frame. The second fact: the only things that write a
+(the Object3do) — so this call and the builder's pass DIFFERENT planes: a detour on the rasteriser sees two
+planes per unit per frame. The second fact: the only things that write a
 composite's planes are the rasterisers and the allocators `0x437B50` / `0x437BE0` (chosen at
 `0x458702` / `0x458719`) — `0x4581E0` and `0x4584D0`, the AABB/pose helpers, call neither.
-
-The one case where the wipe's predicate and the classifier's differ is a husk: the classifier
-recognises a 3D-wreck draw by the scratch feature-unit `*(main+0x1420F)` holding this Object3do
-at `+0x9E` `[documented where the wreck path is: features.md §1 and its table, terrain-depth.md
-§3.4]`, and hands it to the engine unless the `wrecks` token is armed; the detour asks the same
-question, in the same order. A/B'd on `one-wreck` with `native.on` = `all` and no `wrecks` token:
-with the clause disabled in a test build the husk rendered either way, so the unit predicate does
-not answer yes to a husk there — the clause is an invariant, not a fix for a measured blanking.
-
-The detour empties the composite at the site, before the replayed `0x45A470`, so the silhouette
-is all-key on every frame our pass draws the unit; the engine cannot repaint it in between,
-because the two are adjacent instructions of one call. Measured 2026-09-13 on a fresh skirmish, the same map and
-the same starting spot either side: one 129-frame `glshot` burst spanning the load, the GL
-context change and the first seconds of play — **no `(0,128,128)` pixel in any frame**. Before
-the change the same burst found **557 in nearly every in-play frame**, and 0 in every frame
-once the commander was ordered to move — the latch the play report describes.
 
 **`0x459228..0x45927A` — where the body and the shadow are placed, register by register.**
 [BINARY-VERIFIED 2026-09-04, read for the aircraft work.] `[ebp+0xc]` is the unit; `+0x6A`,
@@ -2084,27 +2434,48 @@ level at `0x45959F` — the same word, sign-extended (the first draft of this se
 different words; the G13k review corrected it). The model-0 skip therefore compares the unit's
 altitude with sea level, which is what the native pass's `fz` gate does.
 
-**Negative results.** The body punch-out `0x4B9D70(body, scratch, 5, 0)` inside `0x45A790` was read, not
-replicated. `0x459200` itself was not disassembled past `0x459900`.
+**The body punch-out `0x4B9D70(body, scratch, 5, 0)` inside `0x45A790`** writes the scratch's key at every
+non-key pixel of the composite (`0x4B9E2E..0x4B9E38`), laying the composite onto the slant's frame by
+the two hot spots less `(dx, dy) = (5, 0)` (`0x4B9D7C..0x4B9DC4`). The slant is blitted at `(sx + 0x85,
+groundY)`, so the hole lands at the body's x on the shadow's ground line: under the body for a unit on
+the ground, `groundY − bodyY` below it for a floating one. A finished body covers its own hole, so only a nanoframe
+shows it, and the unit pass reproduces it only there (below).
 
-**A unit under construction casts no shadow until it is nearly finished, and this tree does not
-say why.** [MEASURED 2026-09-03] One ARM solar, same ground, same camera, held at 25 / 50 / 75 /
-85 / 89 / 95 / 99 / 100 % built by the scenario applier and captured off the stock renderer (no
-passes armed). Taking the pixels the *completed* unit darkens by half as the shadow lobe, and its
-own 25 % frame as the bare-terrain reference, the mean luminance over that lobe reads **1.00** at
-25 %, **0.82** at 75 %, **0.84** at 85 %, **0.87** at 89 %, **0.70** at 95 %, **0.71** at 99 % and
-**0.48** complete — no shadow for most of a build, something partial in the last few per cent.
-**Caveat on the fixture:** the applier creates the unit complete and then writes `+0x104`, so its
-composite and cached shadow have a history a lathed unit's does not; the recolour classifies this
-model identically at `p` 28 and 12, so the 89→95 % step is not explained by the staging and may
-be an artefact of that history. Nothing in the branch table above tests
-`Nanoframe`: a building is a structure whether finished or not (see the state-bit measurement
-below), so it reaches `0x45955B`/`0x4592FE` and blits `Object3do+0x14` either way. The
-resolution is therefore in what that cached sprite CONTAINS while the unit is a nanoframe —
-whose composite the dispatch `0x458810` throws away on every progress pulse
-([build-state](../build-state.html) §1) — and that was not chased. Recorded as behaviour: our own
-pass suppresses the shadow on `Nanoframe != 0`, which matches every row to 89 % and is
-conservative for the last two.
+**A finished unit's dont-cache pieces**, which the builder leaves out of its composite
+(`0x459963`), are drawn by the blit after it through the plain rasteriser, and where they land
+differs by path [DISASSEMBLED 2026-12-11]. On **path B** (a depth plane: every unit with
+`ZBuffer`, gated on unit `+0x110` bit 29 and `+0x104` equal to 0.0 at `0x45960D..0x45962D`),
+`0x4589C0` copies the composite into the scratch `[this+0x10]` with its key
+(`0x458BAC..0x458BAF`) after clearing the scratch to it (`0x458C43..0x458C5D`); `0x459830` with
+mode 0 draws the pieces into that scratch (`0x459639..0x459641`) and the body blit takes the
+scratch as its source (`0x45979A..0x4597AB`), so a piece painted 1 is a hole. Mode 0 itself
+neither clears nor keys (`0x459875 test ebx,ebx; je 0x459913` skips both). On **path A** (no
+depth plane: a finished unit without `ZBuffer`, CORFAV and CORTRUCK in stock), `0x4584D0` at
+`0x4593D4..0x4593FF` draws them onto `ebx`, the blit's own destination, the frame the body blit
+writes at `0x4593A3`; its flat branch `0x4585DA` → `0x4C0310` → `0x4C0330` fills with a bare
+`rep stos` (`0x4C069B`), so a piece painted 1 is palette index 1 on the world frame.
+
+**A unit under construction casts its whole model's shadow, less what its whole model covers.**
+[DISASSEMBLED] A nanoframe's composite has a depth plane, so the blit takes path B (`0x459282 jne
+0x45949D`): the Shadow bit (`0x4594A9`), `noshadow` (`0x4594C0`), the digger (`0x4594D0`), then the
+structure bit (`0x459522`). Nothing on either branch reads `+0x104`.
+
+- **A structure** blits the cached slant `Object3do+0x14`, built by `0x45A790` when it is null, at
+  `sx + 0x85` through the ALP blend `0x4B8500` (`0x45956C`, `0x4595E9`) before the scaffold
+  (`0x459608 call 0x4589C0`) and the body. The composite it punches is the blit's `[ebp+0x10]`
+  (`0x45920D`, pushed at `0x459557`): for a nanoframe the full textured bake of every visible piece
+  (the piece filter is bypassed while `Nanoframe != 0`, `0x459DB8..0x459DCC`), never recoloured,
+  because the scaffold works on a copy. So the hole is the **whole model's** footprint, and the
+  ground the recolour erases shows bare: the dark lobe shows only outside the footprint, lower right.
+- **A mobile unit** takes `0x45A470`, which copies the full composite into the scratch `this+0x10`,
+  and `0x4B96A0`, which blackens it: no punch, so a mobile nanoframe's silhouette shows through its
+  own erased body.
+- **The build fraction does not change the shadow.** `0x45A790` has no `+0x104` read and is rebuilt
+  only when `+0x14` is nulled (`0x458884`, `0x458905`), which the 0x2000 pulse does not do for a
+  composite that already has a depth plane ([build-state](../build-state.html) §1).
+
+MEASURED on the render check (`tools/rendercheck/`, stock, the build state at 25/50/75 %): with the
+shadow drawn this way 190 of the 268 subjects that differed from GDI before match it.
 
 **`unit+0x110 & 0x20000000` is the STRUCTURE bit.** [MEASURED 2026-09-03] Read live in one game
 from `*(main+0x14357) + idx*0x118 + 0x110`: complete mobile ARMCOM `0x91600371` (clear),
@@ -2133,17 +2504,15 @@ The whole nanoframe look — the height-threshold recolour `0x458D30` and the wi
 | `0x458DEA..0x458E06` | `8b 44 24 18 / 8b 50 0c / d9 82 04 01 00 00 / d8 1d c0 d4 4f 00` | `obj+0x0C` → unit, `fld [unit+0x104]`, `fcomp ds:0x4FD4C0` (0.0f) — **`Nanoframe == 0` returns 0**, so this function only ever does anything for a unit under construction |
 | `0x458E11..0x458E1F` | `66 8b 8a a8 00 00 00` | `unit+0xA8` (the slot index) into the oscillator maths |
 
-Our detour (`tagpu_owndraw.c`, the third one) replays those six bytes after `popad` — at the
-entry `esp`, so the esp-relative `mov` reads what it always read — and takes `xor eax,0; ret 8`
-for units the native pass owns, which is the callee's own "did nothing" return. Call sites:
+Call sites:
 `0x458D0E` (the last `call` in `0x4589C0`, followed by that function's own
 `pop edi/esi/ebp/ebx; add esp,0x68; ret 8` — a plain call, not a tail call) for the unit's own
-scratch, and `0x459686` for each cargo composite, so a factory's unit-in-progress is covered by
-the same skip. Both call sites discard `eax`, so the stub's `xor eax,eax` cannot be observed even
-where the real function would have returned 1 (`0x458F88`).
+scratch, and `0x459686` for each cargo composite, a factory's unit-in-progress. Both call sites
+discard `eax`, so a skip returning 0 cannot be observed even where the real function would have
+returned 1 (`0x458F88`). Not patched: a Vulkan launch removes the composite call both sit under
+(hook map §2.1).
 
-The resume address is **`0x458DD6`**; the six stolen bytes end exactly on an instruction
-boundary there.
+The six entry bytes end exactly on an instruction boundary, at **`0x458DD6`**.
 
 ## `0x459646..0x4596DD` — the cargo loop, and `0x4B90A0` the z-merge — mapped by us
 
@@ -2165,6 +2534,7 @@ chain and merges each member's composite *into the parent's scratch*, per pixel:
 | `0x45968B..0x4596D3` | the position delta: `cargo+0x6A/+0x6E/+0x72` minus the parent's same three dwords, each taken as its **high word** (the whole-world-unit part) |
 | `0x4596D8` | `call 0x4B90A0` |
 | `0x4596DD` | `mov esi,[esi+0x8E]` — next in chain; `jne 0x459657` loops |
+| `0x4596EB..0x459771` | after the walk, on the merged scratch and by the **parent's** def: the waterline when the sea byte `main+0x1427F` is above the parent's altitude, its threshold `(sea − alt) + base` with the parent's base (`0x45971C..0x459722`: `0x32`, `0x7D` for a digger), erased by `0x4BA1B0` for an enemy without the sonar bit (`+0x110` bit 9, the owner `+0xFF` against `main+0x2A43`) and tinted by `0x4B96E0` otherwise; then the digger clip `0x4BA1B0(scratch, 0x7D)` (`0x45976E`) for a digger parent. So the cargo is clipped with its parent and casts no shadow of its own (the parent's was blitted at `0x4595E9`, before the walk) [DISASSEMBLED 2026-12-10] |
 
 **`0x4B90A0(srcFrame, dstFrame, sx, sy, dbias)`, `ret 0x14`** — a depth-tested 8bpp paint of one
 `GAFFrame` into another ([composite-buffer](../composite-buffer.html) has the header layout). The
@@ -2212,6 +2582,17 @@ height plus **0x32, or 0x7D when `UnitDef+0x241` bit 30 is set**. Bit 30 is the 
 (`tagpu_native.c` `UD_DIGGER`), not "airborne": MEASURED clear on ARMATLAS (`0x00808889`) and
 ARMCOM (`0x0495C0C8`). The higher base leaves room below the origin for the `0x7D` clip to
 erase.
+
+**The height it adds the base to is whole units.** The projection above it, `0x4599BB..0x459A20`,
+reads the posed vertex's 16.16 x, y and z at `[edi]`, `[edi+4]`, `[edi+8]` and truncates each with
+`sar 0x10` (y at `0x4599CB` on the 2× path, `0x4599ED` on the 1×), z negated; the 2× path doubles
+all three (`0x4599DF..0x4599E3`), and its depth halves y again with `cdq; sub; sar 1`
+(`0x459A14..0x459A1E`, toward zero) before the base. The screen y is `z − (y >> 1)`
+(`0x459A03..0x459A09`). So a vertex's plane value is `floor(y) + base` — `floor` toward −∞, as `sar`
+is — and the spans interpolate between those and keep the integer part: every height test on the
+composite (the build band, the digger clip, the waterline) falls on `floor(lerp(floor(y)))`, which
+the unit shader takes as its height ([build-state](../build-state.html) §7) [DISASSEMBLED
+2026-12-11].
 
 ### The graphics globals block — `globals = *(void**)0x51FBD0` [VERIFIED]
 
@@ -2451,20 +2832,23 @@ design and the measurements). Nothing here is patched; `fxown`'s detours on `0x4
 
 | Address | What it is, and how it was established |
 | --- | --- |
-| `0x4B6CC0` | **the rotation by a triple**, `void __stdcall (const int32 src[3], int32 dst[3], const int16 turn[3])`, `ret 0xc`. Three calls of the pair rotator: `turn[0]` on `(x, y)` (`0x4B6CE3`), then `turn[2]` on `(y', z)` (`0x4B6D04`), then `turn[1]` on `(x', z')` (`0x4B6D29`); `dst[1]` is stored after the second, `dst[0]` and `dst[2]` after the third. **Pure**: it reads its two inputs and the constant below and writes `dst` alone, so the publisher calls it with a `dst` of its own. DISASSEMBLED (`0x4B6CC0..0x4B6D43`) |
-| `0x4B7173` | the pair rotator, `cdecl (int16 angle, int32 pair[2])`: a zero angle returns untouched (`cmp word [ebp+8],0 / je`); otherwise `a' = a·cos − b·sin`, `b' = a·sin + b·cos` in x87 (`fild`, `fsincos`) and stored back with `fistp`, so the result is rounded by the thread's control word. The angle is `fild word` — signed. DISASSEMBLED |
-| `0x509EF8` | the double `2π/65536` the angle is scaled by (`fmul qword [0x509EF8]` at `0x4B718C`). DISASSEMBLED |
-| `0x46BAE0` | **the model draw** of the projectile and explosion passes, `stdcall (ctx, pos[3], node, turn[3])`, `ret 0x10`. `pos` is EYE-RELATIVE: its callers subtract `eye << 16` from x and y first (`0x49C0A1..0x49C0CE` for rendertype 1). Per vertex (`0x46BB0F..0x46BB74`) it rotates `node+0x24` into the scratch `*(main+0x14383)` (12 bytes a vertex, **200 of them**) and projects into `*(main+0x14387)` (8 bytes, **200**), with no test of the node's count against either (the three blocks are sized below, `main+0x14383` row): `sx = (int16)((v.x + P.x) >> 16) + 0x80`, `sy = (int16)((P.y − v.z) >> 16) − ((int16)((v.y + P.alt) >> 16) >> 1) + 0x20` — the `(int16)` the `movsx` at `0x46BB3B`, `0x46BB43`, `0x46BB51`, so a vertex 32 768 px or more from the eye lands modulo 65 536. A vertex count of 0 or less skips the rotation and the projection (`test ecx,ecx / jle 0x46BB76` at `0x46BB07`) and still walks the faces, over whatever the scratch holds. Then the faces (`0x46BB76..0x46BC4E`): face 0 skipped when `node+0x0C != −1`; each face's vertices gathered by its `u16` indices into `*(main+0x1438B)` **with no bound on the index, nor on the count against the block's 20 points**; flag bit 0 → `0x4C0310(ctx, xy, n, face+0x00)`; otherwise only a 4-vertex face draws, `0x4C7580(ctx, frame, xy, NULL)`, the frame `face+0x10` or, with flag bit 1, `0x4B7EE0(face+0x10)`. No shade table anywhere. DISASSEMBLED |
+| `0x4B6CC0` | **the rotation by a triple**, `void __stdcall (const int32 src[3], int32 dst[3], const int16 turn[3])`, `ret 0xc`. Three calls of the pair rotator: `turn[0]` on `(x, y)` (`0x4B6CE3`), then `turn[2]` on `(y', z)` (`0x4B6D04`), then `turn[1]` on `(x', z')` (`0x4B6D29`); `dst[1]` is stored after the second, `dst[0]` and `dst[2]` after the third. **Pure**: it reads its two inputs and the constant below and writes `dst` alone, so the publisher calls it with a `dst` of its own. Seven calls in `.text`; the piece transform's vertex loop (`0x45B199`) no longer reaches it, since Impure's `repose_rotate` runs that loop ([cob](cob.md), the piece transform). DISASSEMBLED (`0x4B6CC0..0x4B6D43`) |
+| `0x4B7173` | the pair rotator (`0x4B7176..0x4B71A2`), `cdecl (int16 angle, int32 pair[2])`: a zero angle returns untouched (`cmp word [ebp+8],0 / je`); otherwise `a' = a·cos − b·sin`, `b' = a·sin + b·cos` in x87 (`fild`, `fsincos`) and stored back with `fistp`, so the result is rounded by the thread's control word. The angle is `fild word` — signed. Nine calls in `.text` (`0x43D173`, `0x44EB0F`, `0x48A527`, three in `0x4B6CC0`, three in `0x4B6D50..0x4B6E10`). It touches only `eax` and the x87 stack, which it leaves empty. Its stages: the pair loaded twice (`0x4B7180..0x4B7187`: `fild` the second word, `fild` the first, two `fld st(1)`), the angle scaled and turned (`0x4B7189..0x4B7192`: `fild word`, `fmul [0x509EF8]`, `fsincos`), then the products into two `fistp`. The status word: the game's own `fnstsw` (314 in `.text`) each follow the `fcom` that sets the condition codes they test; the only reads of the exception flags (`and $0x20`) are the CRT's, at `0x4E5000` and above. Its arithmetic after `fsincos` (`0x4B7194..0x4B71A4`, `dc cd de cc dc ca de c9 de c3 de e9 db 18 db 58 04`) is what `repose_rotate`'s per-vertex sequence assembles to, byte for byte (the build's disassembly). The `fmul` by `[0x509EF8]` rounds by the control word's precision too, and `fsincos` sees only the 65 536 angle words. Its parts: the zero test `0x4B7176..0x4B717B`, the loads `0x4B717D..0x4B7188`, the angle and `fsincos` `0x4B7189..0x4B7193`, the products, sums and stores `0x4B7194..0x4B71A4`, `leave; ret` `0x4B71A5..0x4B71A6`. The nine call sites: `0x4B6CE3`, `0x4B6D04`, `0x4B6D29` in `0x4B6CC0`, `0x4B6D6F`, `0x4B6DBF`, `0x4B6E10`, and `0x43D173`, `0x44EB0F`, `0x48A527`. DISASSEMBLED. Impure takes its cosine and sine from a table built by these instructions at attach ([engine patches](../modules/engine-patches.md), §2.6c) |
+| `0x509EF8` | the double the angle is scaled by (`fmul qword [0x509EF8]` at `0x4B718C`): `0x3F1921FB54442C5A`, the decimal literal 9.587379924285e-05, 190 ulp below the double nearest 2π/65536 (MEASURED 2026-11-12, the bytes read from the file). The x87 sequence `fild`, `fmul`, `fsincos`, the four products, `faddp`, `fsubp`, two `fistp` under the game's control word (53-bit precision) was MEASURED 2026-11-12 equal to the shared core's SSE2 rotator (`ts_rotate`, fdlibm sin and cos) on 10⁶ of 10⁶ random calls. DISASSEMBLED |
+| `0x46BAE0` | **the model draw** of the projectile and explosion passes, `stdcall (ctx, pos[3], node, turn[3])`, `ret 0x10`. `pos` is EYE-RELATIVE: its callers subtract `eye << 16` from x and y first (`0x49C0A1..0x49C0CE` for rendertype 1). Per vertex (`0x46BB0F..0x46BB74`) it rotates `node+0x24` into the scratch `*(main+0x14383)` (12 bytes a vertex, **200 of them**) and projects into `*(main+0x14387)` (8 bytes, **200**), with no test of the node's count against either (the three blocks are sized below, `main+0x14383` row): `sx = (int16)((v.x + P.x) >> 16) + 0x80`, `sy = (int16)((P.y − v.z) >> 16) − ((int16)((v.y + P.alt) >> 16) >> 1) + 0x20` — the `(int16)` the `movsx` at `0x46BB3B`, `0x46BB43`, `0x46BB51`, so a vertex 32 768 px or more from the eye lands modulo 65 536. A vertex count of 0 or less skips the rotation and the projection (`test ecx,ecx / jle 0x46BB76` at `0x46BB07`) and still walks the faces, over whatever the scratch holds. Then the faces (`0x46BB76..0x46BC4E`): face 0 skipped when `node+0x0C != −1`; each face's vertices gathered by its `u16` indices into `*(main+0x1438B)` **with no bound on the index, nor on the count against the block's 20 points**; flag bit 0 → `0x4C0310(ctx, xy, n, face+0x00)`; otherwise only a 4-vertex face draws, `0x4C7580(ctx, frame, xy, NULL)`, the frame `face+0x10` or, with flag bit 1, `0x4B7EE0(face+0x10)`. No shade table anywhere. DISASSEMBLED Its per-vertex rotation is the call of `0x4B6CC0` at `0x46BB1A`. |
+| `0x420B00` | **the explosion draw**, `stdcall (ctx)`, `ret 4`, called only from DrawGameScreen at `0x469B2C`, so every draw of the effects -- the frame's `0x4969CD` and the screenshot function `0x495A30`'s DrawGameScreen(1,1) at `0x495C76` and `0x495E66` -- passes its entry; the movie recorder's DrawGameScreen(0,1) at `0x4962C2` skips the effects (`0x469B09`: `test ebx,ebx; je 0x469BD0`). Prologue `sub esp,0x14; push ebx; push ebp` (`0x420B00..0x420B04`), then `push esi; push edi` and `mov esi,0x511DF0` (`0x420B07`); the first read of a register it did not write is `mov eax,[esi]` at `0x420B0C`, so `eax`, `ecx` and `edx` are free at entry. Its debris loop calls the piece update `0x421550` at `0x420B18`. Impure's flying-piece latch replaces the five prologue bytes and returns to `0x420B05` ([engine patches](../modules/engine-patches.html), the flying pieces' emission). DISASSEMBLED |
+| `0x4B8EC0` | **the flash blit**, `stdcall`, `ret 0x10`: the explosion pass's flash loop draws each live explosion's flash frame through it (`0x420BC6`), `dst = LHT[(src − 0x4F)·256 + dst]`, gated by `TAProgram+0xF0` bit 7; its only other caller is itself (`0x4B8F3A`, once per frame of a multi-frame sequence). The pixels are written by one of two rasterisers, each called only from here: `0x4CC332` for a raw frame (`0x4B904C`; a texel equal to the frame's key byte `+0x08` is skipped, every other one becomes `LHT[(src − 0x4F) << 8 | dst]`) and `0x4CC1BF` for a run-length frame (`0x4B9074`; the same index in each of its four copy branches, `0x4CC29F..0x4CC319`). Neither clamps the level, so a texel below `0x4F` or above `0x6E` would read outside the 32 rows; flash art stays inside them. Impure's ordered effects pass applies the same row to the pixel underneath (`tagpu_fx.c` `TAGPU_FX_ALP_FN`, [effects](../effects.md) §7.5). DISASSEMBLED 2026-12-13. Removed on a Vulkan launch with the effects' other leaves (`fxown`, a 6-byte prologue detour; [hook map](../modules/hook-map.md)); [effects](../effects.md) §1 has the loop. DISASSEMBLED (the call scan of `.text`) |
 | `0x4211D0` | **the debris piece draw**, `stdcall (ctx, sys, piece)`, `ret 0xC`, reached only from `0x421550`. It takes the eye off the piece's own position (`main+0x1431F`/`+0x14323`), draws nothing unless that point is in the viewport rect (`0x4B6720(main+0x37E27, sx, sy)` at `0x42123F`), and projects the vertices `0x421550` already rotated into `piece+0x22` with the same arithmetic as `0x46BAE0`, into **its own stack frame** of `0x3F58` bytes (the stack probe `0x4E4B20` allocates it with `eax = 0x3F58`, then four pushes, so the locals are `esp+0x10..0x3F68` and the return address is at `esp+0x3F68`): the projected vertices from `esp+0xE8` at 8 bytes each (the `lea` at `0x421256` is vertex 0's y at `esp+0xEC`; the face gather reads `[esp+8·i+0xE8]` and `[+0xEC]`, `0x4212EC`), room for **exactly 2000**, the next one over the return address; and one face's gathered points at `esp+0x20..0xE8` (`0x4212DC`), **25 of them** before the vertices begin — no push between the two `lea`s, so a face of 26 points or more writes over the node's first projected vertex. Neither count is tested; a count of 0 or less skips the projection (`test edx,edx / jle 0x4212A3` at `0x421252`) and still walks the faces. The face rules are `0x46BAE0`'s, plus flag bits 1 **and** 2: `0x4B7F30(face+0x18, logo)` with the logo colour reached as `sys+0` (the unit the piece flew off) `→ +0x96` (its PlayerStruct) `→ +0x27` (PlayerInfo) `→ +0x96` (`0x42132F..0x421346`), every link unchecked. DISASSEMBLED |
-| `0x421550` | the piece's update and draw, `stdcall (ctx, sys)`, `ret 8`, from the explosion pass's slot loop: smoke (`0x472810`) and fire (`0x472AB0`) by `sys+0x28` bits 1 and 0, then the triple built **reversed** as `{w14, w12, w10}` (`0x4215AF..0x4215C5`), every vertex of `*(piece+0)` rotated into `piece+0x22` from the last to the first (`0x4215EE`), then `0x4211D0`. The tick `0x4213B0` spins exactly those three words (`0x421509..0x421519`). DISASSEMBLED |
+| `0x421550` | the piece's update and draw, `stdcall (ctx, sys)`, `ret 8`, from the explosion pass's slot loop: smoke (`0x472810`) and fire (`0x472AB0`) by `sys+0x28` bits 1 and 0, then the triple built **reversed** as `{w14, w12, w10}` (`0x4215AF..0x4215C5`), every vertex of `*(piece+0)` rotated into `piece+0x22` from the last to the first (`0x4215EE`), then `0x4211D0`. The tick `0x4213B0` spins exactly those three words (`0x421509..0x421519`). **Both emissions are on layer 9** (`push 9` at `0x42156A` and `0x421591`), at the piece's position `piece+0x16`, and stock makes them **on every call, so once a DRAW**: the smoke `call 0x472810` at `0x421583` (returning to `0x421588`), the fire `call 0x472AB0` at `0x4215AA` (returning to `0x4215AF`), while the piece moves only in the tick. With the engine's frame loop free of the flip, that is 4 to 29 puffs a burning piece a tick onto one point (MEASURED, `fx-rockets` at 1024x768) and as many as the draw rate gives (*the draw rate*, [sim](sim.html)). Impure sends both calls through a stub that emits only when GameTime `main+0x38A47` moved since the previous explosion draw, latched at `0x420B00`'s entry (DeltaTime cannot be the test: a skirmish pause skips the scheduler and leaves it at the last count). Of the direct calls into the emitter set of [effects](../modules/effects.html) these two are the only ones DrawGameScreen `0x468CF0` reaches (a direct-call sweep) ([engine patches](../modules/engine-patches.html), the flying pieces' emission). DISASSEMBLED |
 | `0x421620` | a piece off a dying unit (callers `0x420F14`, `0x48123C`): with `sys+0x28` bit 2 it hands the piece to `0x421700`; otherwise it takes a free flying-piece slot, allocates the system with room for the rotated vertices (`0x66 + 12·nverts`), copies the 0x30-byte header (its `+0x00`, the unit, at `0x4216AA`) and the 0x36-byte piece, points `piece+0x22` at the vertices behind it and adds the unit's position. DISASSEMBLED |
-| `0x421700` | **the piece-explosion bodies**: one explosion per 4-vertex, non-flat face of the piece's node other than its selection primitive, up to the explosion cap (`0x421771`, raised), each with a record from the pool below as its `+0x00` body, taken at `0x4217DE..0x4217F1` (the same first-free scan as `0x420920`) and filled from the face. DISASSEMBLED |
-| `0x420620` | at the level load (`0x4919D2`): among its tables, **the piece-explosion pool** — 300 records of `0x34` bytes at `main+0x1AB9F` (`0x4207FB..0x42088F`), each node-shaped: `+0x00` the free byte (`0xFF` free, `0` taken), `+0x04` 8 vertices, `+0x08` 6 faces, `+0x0C` −1, `+0x24` its own 96 bytes of vertices, `+0x28` its own six `0x20`-byte faces — **whose index pointers are the executable's `.data` table `0x502BF8`**, 6 × 4 `u16` (`0x42089C..0x4208F2`). Also the explosion sequence table `main+0x1AB8F`. DISASSEMBLED |
+| `0x421700` | **the piece-explosion bodies**: one explosion per 4-vertex, non-flat face of the piece's node other than its selection primitive, up to the explosion cap (`0x421771`, raised), each with a record from the pool below as its `+0x00` body, taken at `0x4217DE..0x4217F1` (the same first-free scan as `0x420920`) and filled from the face. The scan always finds a free record: it runs only below the explosion cap, and the taken records are never more than the counted explosions with a body ([weapons](weapons.md), *The shatter and the effect pools' bounds*). DISASSEMBLED |
+| `0x420620` | at the level load (`0x4919D2`): among its tables, **the piece-explosion pool** — 300 records of `0x34` bytes at `main+0x1AB9F` (`0x4207FB..0x42088F`), each node-shaped: `+0x00` the free byte (`0xFF` free, `0` taken), `+0x04` 8 vertices, `+0x08` 6 faces, `+0x0C` −1, `+0x24` its own 96 bytes of vertices, `+0x28` its own six `0x20`-byte faces — **whose index pointers are the executable's `.data` table `0x502BF8`**, 6 × 4 `u16` (`0x42089C..0x4208F2`). Also the explosion sequence table `main+0x1AB8F`. Of the explosion pool it zeroes the count alone (`0x420630`); the flying-piece slots last (`0x42090A`), then its epilogue `0x420918`, with no return before it. Impure's effect pools' fix empties all three pools at `0x42090A` in both builds ([weapons](weapons.md), *The level load empties the pools*). DISASSEMBLED |
 | `0x420920` | the pool's first-free scan: the first record whose byte is `0xFF`, marked `0` and returned; `0` when all 300 are taken. No direct `call` to it in the image; `tagpu_patches.c`'s limits block redirects it and the inline copy at `0x4217DE` to a larger pool of its own with the same layout. DISASSEMBLED |
 | `0x420AE6` | the ordinary explosion add site `0x420A30` writes its `+0x00` body as **0** — only `0x421700`'s explosions carry one. DISASSEMBLED |
 | `0x4210A3` | the explosion tick `0x420F30` frees a body by writing `0xFF` over its first byte (after re-adding an explosion through `0x420A30`), then zeroes the explosion's `+0x00`. DISASSEMBLED |
 | `0x420C53..0x420C68` | the explosion pass's body draw, after the anchor passed `0x4B6720(main+0x37E27, …)`: `+0x00` non-zero → `0x46BAE0(ctx, pos, body, +0x4C)`. DISASSEMBLED |
 | `0x49C0FA..0x49C11A` | rendertype 1's triple: the projectile's `+0x34` words with `0x8000` added to the second and third; `0x49C127` draws the weapon's `+0x74` node. `0x49C12C..0x49C185`: the thrust flame, the node's `+0x30` child, while `+0x46` (death) is after the tick, with `+0x64` as its first word when the weapon's `+0x111` has bit 21. `0x49C477`: rendertype 6 passes the words as they are. `0x49C252`: rendertype 3 passes `[esp+0x38]`, a local nothing in `0x49BE60` writes. DISASSEMBLED |
+| `0x415B30` | **the animated-face tick**: walks `main+0x148EB[main+0x148E7 - 1 .. 0]` and steps each state through `0x4B8B90`; called once from the game loop at `0x49558A`, between the features `0x424050` and `0x490C40`. DISASSEMBLED |
 | `0x4B7EE0` | the anim-state frame: `state+8` is the sequence, tested first — a NULL sequence returns 0 (`0x4B7EE6..0x4B7EEB`), which `0x4C7580` then draws nothing for; otherwise `*(seq + 0x28 + 8·frame)` with the `u16` at `state+0` **unbounded**. `ret 4`. DISASSEMBLED |
 | `0x4B7F30` | the sequence frame by index, `stdcall (seq, idx)`, `ret 8`: `0 ≤ idx < u16 *seq`, else 0; the frame is **`*(u32*)(seq + idx*8 + 0x28)`** — the table at `seq+0x28` is `{GAFFrame*, u32}` pairs, stride 8, and each `GAFFrame` header is followed by its own pixel plane (a frame's `+0x10` points at `frame+0x18` for an uncompressed frame). It reads the count **before** its NULL test on `seq`. DISASSEMBLED; the layout MEASURED 2026-09-29 (TA Zero, `ArmT1Solar` team sequence: frame 0 16x16 uncompressed at `f`, pixels at `f+0x18`) |
 | `0x4C0310` → `0x4C0330` | **the flat fill**, `stdcall (ctx, xy[], n, colour)`, `ret 0x10`, any vertex count; fills in the colour word's LOW BYTE (`mov al,[esp+0x14080]` at `0x4C0678`). The chains and the clip are `0x4C7580`'s without the texture coordinates. `0x4C0330..0x4C06D1`, DISASSEMBLED |
@@ -2505,8 +2889,8 @@ carries such a node as the arithmetic describes it, uncorrupted, up to its own b
 vertices, 512 faces and 32 points a face.
 
 **It poses only what a frame can show.** Before the rotation, and before it reads a face, the
-publisher tests the model against the frame's reach — the published window at the zoom floor
-plus the lead and the fog grids, the rect every frame drawn from that packet stays inside — with
+publisher tests the model against the frame's reach — the published window at the packet's reach
+level plus the lead (`reach_lo/hi`, [camera and zoom](../modules/camera-zoom.html) §2.3), the rect every frame drawn from that packet stays inside — with
 a margin from the node's rest vertices (`2·r + 4` pixels, `r` their largest `|x|+|y|+|z|`), and a
 model outside it is not posed, whatever its faces would have answered. It differs from the
 engine only in cost: `0x49BE60` poses every model projectile, and none the publisher skips could

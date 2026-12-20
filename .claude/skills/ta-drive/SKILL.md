@@ -21,6 +21,11 @@ the research notes and in `git log`, not here (*Maintaining this skill*, at the 
 | `references/ui-layer.md` | the question is the HUD, the shell, the cursor, text, the minimap, HUD scale or a windowed `k` |
 | `references/modules.md` | extra weapons, the COB trace, multiplayer, many unit types (the synthetic mod), weapons past 256, the new data keys (their fixtures), the render-options screen and the GPU row, a remote Windows machine, a mod that loads Impure from its own ddraw proxy (TA Zero), the demo recorder's recordings and dumps |
 
+**A TADR game, no Impure: `tools/tacli tadr`** (`create`, `launch [--headless]`, `skirmish`, `pipe`,
+`log`, `status`, `stop`; `tools/tadrcli.py`'s docstring is its manual). It is an ordinary instance
+with TADR's exe and `tdraw.dll` in place of Impure's, driven through TADR's own debug pipe, which
+any number of clients share a line at a time. None of the levers below applies to it.
+
 Design and mechanism: `research/notes/tacli-design.md` (the tool), `input-firewall.md` (input
 isolation), `windowed-mode.md` (display bugs), `cmdline-options.md` (every launch knob),
 `scenario-format.md` (scenarios). Capture and video: the **ta-capture** skill.
@@ -34,7 +39,7 @@ isolation), `windowed-mode.md` (display bugs), `cmdline-options.md` (every launc
    in the user's unlock dialog (memory: `ta-input-injection-safety`). xdotool is fine for
    *reading* window geometry and for capture. **Never run `xrandr` against the live display**,
    never move the human's pointer, never activate windows to "test" something.
-3. **Silence is the default** (`NoDirectSound`, six registry values, no `music/`). Pass
+3. **Silence is the default** (`NoDirectSound`, six registry values, no `music/`, and Wine's sound on a null device, which also silences a mod's exe reading its own options file). Pass
    `--sound` only when asked, or to measure sound or a movie on a null sink (`references/measuring.md`).
 4. **Clean up**: `tacli stop <name>` when done, `tacli rm <name>` when the instance has no
    further use. Every running game is a GPU client.
@@ -71,6 +76,13 @@ TotalA.exe then exits at start with code 255 and the same *"exited during launch
 lists what was ended (`ended` in `--json`) and warns when that was a TotalA.exe; a launch that
 still fails says its exit code and the prefix's processes on the same line. A Wine program you
 run in an instance's prefix ends at its next launch.
+
+**A private display must be started with `-noreset`.** Without it an X server regenerates each
+time its last client leaves and drops a client that connects meanwhile; when that client is the
+launch's Wine, the game has no display driver (`nodrv_CreateWindow ... no driver could be loaded`
+on Wine's stderr) and exits with **code 0** and *"exited during launch"*, its log ending at the
+`WIN32.dll loaded` line. Every harness's Xvfb passes it (`tareplay.start_xvfb` has the
+measurements); an Xvfb you start by hand needs it too.
 
 **TA's registry key is the instance's own file**, `gamedir/tacli-state/registry.txt`, seeded
 from the template's `user.reg` (`gamespeed` 10). **Tick-based replay tests use internal 20 (2x) as standard;
@@ -165,10 +177,14 @@ tools/tacli ui   t1                  # confirm: MAINMENU.GUI 640x480 (the shell 
 ```
 
 **Skirmish settings come from the registry, no clicking**: `--map "Two Continents"`,
-`--player 2:2:1:1` (`N:controller[:side[:color[:metal[:energy]]]]`, controller 0=off 1=human
-2=AI, side 0=ARM 1=CORE; an empty field leaves that key alone), `--los`, `--mapping`,
+`--player 2:2:1:1` (`N:controller[:side[:color[:metal[:energy[:allygroup]]]]]`, controller
+0=off 1=human 2=AI, side 0=ARM 1=CORE, seats with the same allygroup 0..4 start allied and 5 is
+no group, and the Start refuses when every enabled seat shares one group; an empty field leaves
+that key alone, a scenario's omitted `ally_group` writes 5), `--los`, `--mapping`,
 `--unit-limit` (20–1500). Metal and energy are the starting resources **and set storage** — the only way
-to set them. All sticky per instance. No `TotalA.exe` switch sets a game rule; raw switches go
+to set them. All sticky per instance. Not sticky: `--seatai 1,3` names the computer seats ImpAI
+plays for this launch (`impure.cfg`); every launch without it writes `none`, and every launch writes
+`seatrush=none`, so those seats play ImpAI:Economy (`tagpu_impai_style.on` gives another style). No `TotalA.exe` switch sets a game rule; raw switches go
 through `--arg=-t --arg=120`, and `-r`/`-d` are refused. **`Mapping` and `LineOfSight` are
 decided by the SKIRMISH gadgets** (the registry only saves the last choice), so `scenario load`
 sets them itself and starts every game **Mapped** (`--mapping 0` opts out) — a scenario places
@@ -186,11 +202,16 @@ as well. By hand: `ui t1 set Mapping 1`, `ui t1 set LineOfSight 0` before `Start
 - **`tacli click X Y` is positionally correct on its own**: the DLL posts a MOVE to (x,y), the
   button, then a MOVE back to the screen centre. So after any click the pointer is at the centre,
   and `wheel:` notches or a position-less `click`/`rclick` land there unless you `pmove:X,Y`.
-- **Key tokens**: names (`space return esc tab plus minus up down left right backspace delete
+- **Key tokens**: names (`space return esc tab plus minus period comma backslash up down left right backspace delete
   home end y …`), combos `ctrl+d`/`shift+2`/`ctrl+shift+a` (modifier down, key down and up,
   modifier up, each handled before the next is sent, so TA's poll sees the modifier), `char:c`, `down:<tok>`/`up:<tok>` to hold keys or `lbutton`/`rbutton`/`mbutton`
   across frames, `mouse:x,y`, `pmove:x,y`, `click:x,y`/`rclick:x,y`/`pclick:x,y`, `wheel:n`; **device** pixels:
   `dmove:` `dclick:` `drclick:` `ddown:` `dup:` (`x,y`), `dwheel:x,y,n`. Drag-select: `down:lbutton`, `mouse:x,y`, `up:lbutton`.
+  `dblclick` is a left double-click at the pointer (aim with `pmove:` first): press, release,
+  `WM_LBUTTONDBLCLK`, release, as Windows sends them to TA's window. With the shield on, two
+  `click`s never make one: injected presses bypass Windows' pairing. `dblpress` sends the
+  `WM_LBUTTONDBLCLK` and its release alone, the second press of a double-click whose first press
+  something else took (shield on only).
 - **Injected modifiers need the shield ON.** A polled modifier reaches TA only through the
   shield's `GetAsyncKeyState`; with `--no-shield` your `down:shift` is invisible, so anything
   gated on a held modifier (the order markers, `Ctrl+C` follow) is untestable with the shield
@@ -258,7 +279,7 @@ enter=SELECT  esc=PREVMENU
   save and load land on `LOADGAME.GUI`.
 - **A build button reports "delivered (no GUI-visible change)" — that is success**: it changes
   the cursor mode. Then place it: `keys t1 mouse:X,Y`, `click t1 X Y` (left; right cancels). A red
-  footprint means the site is blocked.
+  footprint is a blocked site; yellow, one the owner's idle units will be moved off (build scatter).
 - **`ui` is the gadget layer only.** The map, minimap and resource bars are not gadgets.
 - **Lists read out and can be picked** (`select <list> <text|#index>`); an off-screen row is
   walked to with the arrow keys, ~8 s for 99 maps (raise `--timeout`). **Map and campaign
@@ -326,12 +347,15 @@ Design and engine recipe: `research/notes/scenario-format.md`.
 ## Observing
 
 - **`tacli shot`** — TA's own 8bpp frame, on every renderer. It is the **golden source**: the
-  engine goes on rasterising its whole frame so our passes can be checked against it, but **no
+  engine goes on rasterising its frame so our passes can be checked against it, but **no
   pixel of it reaches the screen**. So "it is in the shot" never means "it is on the screen" —
   and the replay refuses the engine's **world**, so anything handed back to the engine inside the
-  viewport lands in the shot, not on the window. With the play arm set the shot shows units,
-  minimap, sidebar and cursor but **no terrain** (`terrown` key-fills the viewport), minus what
-  `markown` skips; **`terrown.off mark.on=passive` hands it all back** (`references/levers.md`).
+  viewport lands in the shot, not on the window. **On a Vulkan launch the shot holds no unit**:
+  DllMain removes the engine's unit draw, so units, husks and their shadows are only ever ours.
+  With the play arm set the shot shows minimap, sidebar and cursor but **no terrain** (`terrown`
+  key-fills the viewport), minus what `markown` skips; **`terrown.off mark.on=passive` hands those
+  back** (`references/levers.md`). A reference with the engine's units in it is GDI's
+  (`tagpu_gdi.on`).
 - **The presented frame** is the window: `import -window <id> out.png` with the id from
   `tacli ls --json`. No `tacli` verb captures it in-process.
 - **The census** is the first thing to read when something is missing:
@@ -340,8 +364,10 @@ Design and engine recipe: `research/notes/scenario-format.md`.
   standing down; fewer passes right after a load is the level not being up yet.
 - **`tacli crash <name>`** — the last crash TA recorded, **symbolised** from
   `tools/ta_symbols.txt` (the nearest preceding name: a neighbourhood, not a signature).
-  `launch`, `wait` and `scenario apply/load` poll `ErrorLog.txt` and fail fast with the fault
-  address. The file is per instance and rotated at every launch.
+  `launch`, `wait`, `scenario apply/load`, `replay play` and `ui` poll `ErrorLog.txt` and fail fast with
+  the fault address. The file is per instance and rotated at every launch. TA's handler covers every thread
+  and the process then sits under Wine's debugger, so **a game that stopped with no exit is one to read
+  this file for**, in the instance, before anything relaunches it (`ErrorLog.txt.prev` after that).
 - **A sim tick that stops while every thread sleeps, with no `ErrorLog.txt`, may be a wild jump,
   not a pause.** `tacli peek <i> '*0x511DE8+0x38A47:4'` twice, four seconds apart, is the test
   (30/s at gamespeed 10). ptrace is off on the reference setup, so bisect the change
@@ -370,7 +396,7 @@ and your instance does not need focus. Details: `research/notes/input-firewall.m
 ## Arming the passes
 
 ```bash
-tools/tacli arm t1 native.on=all owndraw.on      # one file per lever, the value is its text
+tools/tacli arm t1 native.on=all fx.on           # one file per lever, the value is its text
 tools/tacli arm t1 'native.on=all wrecks'        # several tokens: quote them
 tools/tacli arm t1 native.on=off                 # off | 0 | false | - unlink the file
 ```
@@ -400,18 +426,20 @@ tools/tacli launch <i> --no-shield --res 1920x1080
 Units and wrecks, terrain, features, effects, particles, the markers and the shift-held order
 overlay, zoom with BAR's camera, the wide viewport that makes zoomed-out clicks
 land, and the UI layer. Classic++ (restored true colour, lit, shadowed) is one switch,
-`classicpp.on`, and its `assets=` knob is what feeds the restorer — world, HUD and shell.
+`classicpp.on`, and its `assets=` knob is what feeds the restorer — world, HUD and shell; under
+`--defaults` that knob is off (undithering is the player's choice).
 `ghost.on` is a play default and off this bench line because its posed draws perturb a
 measurement.
 
-- **The code-patching halves are auto-armed and must exist at DLL attach.** `owndraw`,
-  `terrown`, `featown`, `fxown` and `markown` install engine detours once, at attach; `launch`
+- **The code-patching halves are auto-armed and must exist at DLL attach.** `terrown`
+  and `markown` install engine detours once, at attach; `launch`
   and `scenario load` write each when its pass is armed and print `auto-armed … must be
   installed at launch, not after`. Arming one on a running instance does nothing; the same holds
   for every lever whose `ARMED` line prints at launch. The draw tokens re-read live.
-- **The `*own` halves hole the golden source** (they stop the engine drawing what our pass draws),
-  so arm them for a frame-time figure, never for a comparison; a stale `owndraw.on` with
-  `native.on` cleared makes the engine draw no units at all. **`terrown` is a play default**, so
+- **The engine draws no unit, feature or effect on a Vulkan launch** whatever is armed: DllMain
+  removes those draws (`owndraw`, `featown`, `fxown`, no lever), so `native.on`, `feat.on` or
+  `fx.on`/`sfx.on` cleared means none of that kind anywhere, on the window or in `tacli shot`;
+  GDI (`tagpu_gdi.on`) is the picture with them. **`terrown` is a play default**, so
   the reference is key-filled with no terrain until `terrown.off` — which costs the zoomed-out fog.
 - **`<pass>.off` does nothing while `<pass>.on` exists.** Remove the arm instead
   (`classicpp.on=off`).
@@ -449,6 +477,8 @@ under zoom and `wheel.off`: `references/levers.md` §"Camera, viewport and fog".
 
 ## Things that will bite you
 
+- **llvmpipe runs a `--defaults` game out of address space.** A private display normally offers the GPU; llvmpipe is what is left with no GPU, or one whose driver wants a reset (`journalctl -k | grep Xid`, and `vk: Auto:` in the log names the device). Its device memory is mapped into the 32-bit process, so the restorer's self-test and atlas leave no 12 MB run in the 2 GB within seconds of the menu, `vkMapMemory` then answers success with `(void*)-1`, and passes that do not test the pointer fault. The process can also vanish with no ErrorLog. `tacli arm <i> classicpp.off`, and `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json` in the launch's environment, which keeps the loader from mapping about 240 MB of drivers it cannot use, keep such a run steady.
+- **Headless Chrome waits forever on an inherited `DISPLAY` whose server has stopped answering.** Drop `DISPLAY` from its environment.
 - **`mark.on=noselbox` takes the selection rects off the window.** The marker pass draws them;
   the token stops it, and the engine's own boxes (at the unzoomed position) then land in
   `tacli shot` only. A selected unit with no rect on screen is this lever, not a bug.

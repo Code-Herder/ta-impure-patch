@@ -7,8 +7,9 @@
    DrawLine `0x4CC7AB`'s walk on the LINE GRID -- the world target's own
    pixels, `ss` to a game pixel each way -- thickened to w = ss pixels across
    its minor axis. That covers the markers' order lines, build sites and
-   selection rects (tagpu_mark.c), the effects' lasers and lightning
-   (tagpu_fx.c) and the nanoframe wire (tagpu_vk_unit.c). The walk and the
+   selection rects (tagpu_mark.c) and the effects' lasers and lightning
+   (tagpu_fx.c). The nanoframe wire takes the same ends but the engine's
+   polygon edge walk on the game grid (tagpu_glsl.h `TAGPU_GLSL_ROWS_FN`). The walk and the
    thickening are decided per pixel by the fragment stage, in integers
    (tagpu_glsl.h `TAGPU_GLSL_LINE_FN`), so they cannot differ between two
    GPUs. What reaches that test is two INTEGER ends on the line grid, and they

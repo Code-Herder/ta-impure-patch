@@ -1,4 +1,8 @@
 { "format": 1,
-  "tree": [ { "title": "Quality of Life", "children": [
+  "tree": [ { "entry": "techtree" },
+            { "title": "Quality of Life", "children": [
+              { "title": "Selecting", "children": [ { "entry": "smartselect" } ] },
               { "title": "Building", "children": [ { "entry": "quickbuild" }, { "entry": "buildshapes" } ] },
-              { "title": "Reclaiming", "children": [ { "entry": "reclaim" } ] } ] } ] }
+              { "title": "Reclaiming", "children": [ { "entry": "reclaim" } ] },
+              { "title": "Camera", "children": [ { "entry": "megamap" } ] } ] },
+            { "title": "Replays", "children": [ { "entry": "watching" }, { "entry": "takeover" }, { "entry": "rewind" }, { "entry": "players" } ] } ] }

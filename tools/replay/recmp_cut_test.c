@@ -109,7 +109,8 @@ HRESULT tagpu_recmp_net_send(RecMpNet* net, const void* bytes, unsigned size)
         else CHECK(p->h.kind==RECMP_RESOURCES || p->h.kind==RECMP_PLAYER ||
                    p->h.kind==RECMP_ORDERS || p->h.kind==RECMP_SEATS || p->h.kind==RECMP_UNITS ||
                    p->h.kind==RECMP_NAMED || p->h.kind==RECMP_ROOTS || p->h.kind==RECMP_EXPLORED ||
-                   p->h.kind==RECMP_POV || p->h.kind==RECMP_CLICK || p->h.kind==RECMP_SELECT);
+                   p->h.kind==RECMP_POV || p->h.kind==RECMP_CLICK || p->h.kind==RECMP_SELECT ||
+                   p->h.kind==RECMP_MARK);
     }
 sent:
     net->stats.completed++; net->stats.completed_bytes+=size;
@@ -191,6 +192,17 @@ int main(int argc, char** argv)
     RecMpPacket got;
     RecMpCutPoint cut, frozen;
     unsigned i, drained=0;
+    /* A destroyed private player's departure is final: a packet of its dequeued after the
+       destroy notice does not put it back in the session (tagpu_recmp_net.c, peer_change). */
+    {
+        static struct RecMpNet net;
+        memset(&net,0,sizeof net);
+        net.identity.player=101;
+        CHECK(peer_change(&net,202,1) && tagpu_recmp_net_present(&net,202) && net.stats.peers==1);
+        CHECK(peer_change(&net,202,0) && !tagpu_recmp_net_present(&net,202) && net.stats.peers==0);
+        CHECK(peer_change(&net,202,1) && !tagpu_recmp_net_present(&net,202) && net.stats.peers==0);
+        CHECK(peer_change(&net,203,1) && tagpu_recmp_net_present(&net,203));
+    }
     f.missing_receipt=argc>1 && !strcmp(argv[1],"missing_receipt");
     f.missing_cut=argc>1 && !strcmp(argv[1],"missing_cut");
     f.bad_receipt=argc>1 && !strcmp(argv[1],"bad_receipt");

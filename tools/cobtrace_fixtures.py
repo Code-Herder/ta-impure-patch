@@ -51,7 +51,7 @@ CLASSES = [("kbot",     "ARMPW",     8,  3),
            ("advbuilder", "ARMACK", 25,  3),
            ("reclaim",  "ARMCK",    25,  3),
            ("mex",      "ARMMEX",   20,  3),
-           ("moho",     "ARMMOHO",  20,  3),
+           ("moho",     "ARMMOHO",  60,  3),
            ("geo",      "ARMGEO",   15,  3),
            # the extensions: tools/cob_ext_fixture.py's generated unit, in this instance only
            ("extension", "COBEXT",   8,  3)]
@@ -221,7 +221,7 @@ def main():
     for name, utype, run_s, after_s in todo:
         run_one(a.instance, name, utype, run_s, after_s, out)
     if not a.keep:
-        tacli("arm", a.instance, "cobtrace.on=off", "native.on=off", "owndraw.on=off", "posedump.on=off")
+        tacli("arm", a.instance, "cobtrace.on=off", "native.on=off", "posedump.on=off")
     print(f"fixtures in {out}")
 
 

@@ -2,9 +2,9 @@
 #define TAGPU_SWEEP_H
 /* tagpu_sweep.c -- the reclaim sweep: with RECLAIM armed (cursor mode 12), a left drag on the
    ground draws a ring; its release orders the selected reclaimers to take the features of the
-   chosen kind inside it, shared nearest-first (tagpu_sweepgeo.h); a click below the drag's
-   threshold is stock's click. The cursor shows a feature of the other kind as ground, and a click
-   on it orders nothing. A popup off the RECLAIM gadget's row picks the kind, and its quickkey
+   chosen kind inside it -- or, under STRUCTURES, the player's own structures and no feature --
+   shared nearest-first (tagpu_sweepgeo.h); a click below the drag's threshold is stock's click.
+   The cursor shows a feature of the other kind as ground, and a click on it orders nothing. A popup off the RECLAIM gadget's row picks the kind, and its quickkey
    cycles it, while armed; a right press or Esc ends a drag. What a commit queues is drawn by the engine's
    own queued-order markers. Off on GDI and on a puppet seat; the ring, the
    filter and the popup outside mode 12 too. The kind is kept in the settings store.
@@ -13,8 +13,9 @@
    packet's copied table (PK_SWEEP) and hands back the popup it drew (TAGPU_CMD_SWEEP). */
 #include "tagpu_packet.h"
 
-/* the kind of feature a ring takes; the first is ALL */
-enum { SWEEP_METAL, SWEEP_ENERGY, SWEEP_ALL };
+/* what a ring takes: features of metal, of energy or of either (the popup's M + E), or the player's
+   own structures; the default is ALL */
+enum { SWEEP_METAL, SWEEP_ENERGY, SWEEP_ALL, SWEEP_STRUCT, SWEEP_KINDS };
 
 /* DLL attach, after tagpu_route_init: arms when the router holds all of its sites */
 void tagpu_sweep_init(void);
@@ -51,5 +52,11 @@ int tagpu_sweep_fill(TAGPU_PK_SWEEP* h, TAGPU_PK_SWEEPITEM* items, unsigned max,
 /* The command record's popup as drawn, where the record is applied (tagpu_packet_pub.c); NULL
    when no record stands. */
 void tagpu_sweep_take(const TAGPU_CMD_SWEEP* c);
+
+/* THE WORK IN HAND, for the time-left readout (tagpu_buildtime.c): the features and units the
+   controlled player's constructors are reclaiming or resurrecting now, one entry a target, each with
+   the ticks the engine's own count leaves it. Game thread, in the packet's fill; the entries written,
+   at most `max`. */
+unsigned tagpu_sweep_jobs(TAGPU_PK_JOB* out, unsigned max);
 
 #endif

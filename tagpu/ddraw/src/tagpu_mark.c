@@ -95,6 +95,9 @@
 #include "tagpu_vk.h"      /* tagpu_vk_ab_arm, for the A/B claim */
 #include "tagpu_packet.h"   /* the frame packet: the view, the tables */
 #include "tagpu_recpov.h"   /* REC_CLICK_SHOW: how long a recorded click's ring lasts */
+#include "tagpu_icontype.h" /* the icons' art atlas */
+#include "tagpu_icon_rule.h" /* the icons' generated shapes, TAGPU_GLSL_ICON_FN */
+#include "tagpu_icon.h"      /* the icons this frame queued, and the models they hide */
 #include "tagpu_log.h"
 
 /* ---- what the marker block reads, and where it comes from ----------------
@@ -260,6 +263,8 @@ static float  s_orda[MAXORDA * MVST];   /* order markers: art quads           */
 static float  s_ordl[MAXORDL * MVST];   /* order markers: line records        */
 static float  s_ordx[MAXORDX * MVST];   /* text quads: labels, then digits    */
 static float* s_sel;   static unsigned s_selCap;   /* selection rects, lines  */
+static float* s_icon;  static unsigned s_iconCap;  /* strategic icons, verts */
+static int    s_nicon, s_iconover;     /* their verts / icons refused, a frame  */
 static int    s_saidGrow;
 static int   s_nsel, s_selover;        /* their lines / rects refused, a frame */
 static int   s_lfar;                   /* lines past TAGPU_LINE_FAR           */
@@ -269,6 +274,7 @@ static int   s_ncurs;                  /* build cursor / band box verts       */
 static int   s_nplace;                 /* placement site verts, this frame    */
 static int   s_cPlace;                 /* placement sites drawn, this frame   */
 static int   s_cPlaceRed, s_cPlaceTake; /* of them red, and yellow (tagpu_place.h) */
+static int   s_cForm;                  /* formation dots drawn, this frame    */
 static int   s_norda, s_nordl;         /* order art verts / lines, this frame */
 static int   s_nordx;                  /* text verts, this frame              */
 /* Where the ShowRanges labels end and the group digits begin. The engine draws
@@ -284,6 +290,7 @@ static double s_zoom, s_zcx, s_zcy;    /* the transform the text snap inverts  *
 static int    s_clipL, s_clipT, s_clipR, s_clipB, s_clipW, s_clipH;
 static TAGPU_LINE_AB s_lab;            /* an A/B frame's lines before the clip */
 static int    s_ss;
+static int    s_devres;               /* the composite reads the target unresolved */
 static int   s_ntext, s_xover;         /* strings drawn / quads refused        */
 
 /* THE SHADER SOURCES ARE A BUILD INPUT, NOT CODE THIS FILE RUNS -- this file
@@ -326,7 +333,17 @@ static const char* FS =
     "uniform int uKey;\n"
     "uniform int uText;\n"
     TAGPU_GLSL_FOG_UNIFORMS
+    /* the icons' markers and colours (TAGPU_MKHAND), declared after the fog's
+       so spirv-gen lays them at 20, 24, 28, 32 and 36 of the block: LFS is
+       not touched and keeps its uGrid at 32, which tagpu_vk_mark.c writes into
+       a line draw's block alone */
+    "uniform int uIconFill;\n"
+    "uniform int uIconSel;\n"
+    "uniform int uIconWhite;\n"
+    "uniform int uIconInk;\n"
+    "uniform int uIconSelCol;\n"
     TAGPU_GLSL_FOG_FN
+    TAGPU_GLSL_ICON_FN
     "void main(){\n"
     /* Markers drawn before the engine's fog overlay are darkened by it and
        vanish where it paints solid black — terrain already paints that black,
@@ -341,9 +358,42 @@ static const char* FS =
        the glyph covers this fragment and the colour comes from the vertex — which
        keeps the atlas colour-free and lets the same string be drawn in any
        colour for one raster. */
-    "  if (uText != 0) {\n"
+    "  if (uText == 1) {\n"
     "    if (texture(uLayer, vUV).r < 0.5) discard;\n"
     "    pi = int(vCol * 255.0 + 0.5);\n"
+    /* A STRATEGIC ICON (tagpu_mark_emit_icon). Its words ride the world slot,
+       which an unfogged draw does not read: x = team + 256 * selected,
+       y = alpha + 256 * shape, each under 2^12, so the interpolated value
+       rounds back to the integer at every fragment. Shape 0 is art: the
+       atlas's key is nothing, its SelectedColor marker shows only when
+       selected, in the set's own SelectedColor, and its FillColor marker
+       takes the team colour, or white.
+       Any other shape is generated here, from the quad's own (+-1, +-1) and
+       its edge in game pixels (the colour slot), so it needs no atlas and no
+       re-raster when the size or the supersampling changes. It is decided once
+       per GAME pixel, at that pixel's centre, so every supersampled fragment of
+       one agrees and a line of ink is never averaged with the fill: the shape
+       is the same at every ss. The centre is (2c + 1 - e) / e, the host test's
+       own, so mirrored cells are exact negatives and the shape stays symmetric.
+       taIconShape is tagpu_icon_shape() of
+       inc/tagpu_icon_rule.h, which the host test checks. */
+    "  } else if (uText == 2) {\n"
+    "    int t = int(vWorld.x + 0.5), q = int(vWorld.y + 0.5);\n"
+    "    int sh = q >> 8;\n"
+    "    bool sel = (t & 256) != 0;\n"
+    "    if (sh == 0) {\n"
+    "      pi = int(texture(uLayer, vUV).r * 255.0 + 0.5);\n"
+    "      if (pi == uKey) discard;\n"
+    "      if (pi == uIconSel) { if (!sel) discard; pi = uIconSelCol; }\n"
+    "      else if (pi == uIconFill) pi = sel ? uIconWhite : (t & 255);\n"
+    "    } else {\n"
+    "      float e = floor(vCol + 0.5);\n"
+    "      vec2 p = (2.0 * floor((vUV + 1.0) * 0.5 * e) + 1.0 - e) / e;\n"
+    "      int m = taIconShape(sh - 1, p, vec2(2.0 / e));\n"
+    "      if (m == 0) discard;\n"
+    "      pi = m == 2 ? uIconInk : (sel ? uIconWhite : (t & 255));\n"
+    "    }\n"
+    "    a = float(q & 255) / 255.0;\n"
     /* a negative u marks the flat path: the vertex carries a palette index
        instead of a texel (health bars) */
     "  } else if (vUV.x < 0.0) {\n"
@@ -565,6 +615,22 @@ static void snap_device(float* x, float* y)
     *y = (float)((gy - s_zcy) / s_zoom + s_zcy);
 }
 
+/* The corner of a bitmap, by pre-image, on a whole GAME pixel: text, the order art, the strategic
+   icons, whatever is laid out in whole game pixels. Half a game pixel is a target pixel at ss 2,
+   and the box resolve to the game resolution then averages each texel with its neighbour: a 1-px
+   stroke comes out half-covered over two pixels, the same string crisp at one position and fuzzy
+   at the next. Under devres nothing resolves: a texel is ss target pixels wide and stays whole on
+   any target pixel, so the snap is the target grid's and the bitmap keeps the finer step, as
+   sw_widths' quantum does. On the engine's integers at zoom 1 this is the identity. */
+static void snap_game_px(float* x, float* y)
+{
+    if (s_devres) { snap_device(x, y); return; }
+    double gx = ((double)*x - s_zcx) * s_zoom + s_zcx;
+    double gy = ((double)*y - s_zcy) * s_zoom + s_zcy;
+    *x = (float)((floor(gx + 0.5) - s_zcx) / s_zoom + s_zcx);
+    *y = (float)((floor(gy + 0.5) - s_zcy) / s_zoom + s_zcy);
+}
+
 /* One atlas rect's quad -- a string's or a glyph's, (ax, ay, w, h) in texels with the blitter's
    row offset `yoff` -- at the engine's anchor (x, y), into `base` at vertex `i`. Returns the x
    its right edge lands on, where the blitter's next glyph would start. */
@@ -578,19 +644,13 @@ static float text_quad(float* base, int i, float x, float y, int ax, int ay, int
     u1 = (float)(ax + w) / (float)aw;    v1 = (float)(ay + h) / (float)ah;
     y0 = y - (float)((double)yoff * s_px);
 
-    /* SNAP TO THE DEVICE PIXEL GRID, and do it by pre-image rather than by
-       rounding the vertex. Text is the one thing in this pass that is a bitmap:
-       every other primitive here is geometry and wants its fraction, but a
-       glyph whose quad starts half a pixel off has each 1-px stroke resolved
-       across two device pixels and reads as a grey smear. (Measured against the
-       engine's own label at 1x, ss=2: 66 pure-white pixels in "build distance"
-       against its 183, at the same position and size.)
-
-       `snap_device` is that snap (it is shared with the health bars). The
-       quad's SIZE needs no such care — the text is constant screen size, so it
-       is `w` game-frame units after the zoom whatever the zoom is, and
-       `w * ss` device pixels is an integer. */
-    snap_device(&x, &y0);
+    /* SNAP TO THE GAME PIXEL GRID (`snap_game_px`). A glyph whose quad starts
+       half a pixel off has each 1-px stroke resolved across two pixels and reads
+       as a grey smear. (Measured against the engine's own label at 1x, ss=2: 66
+       pure-white pixels in "build distance" against its 183, at the same position
+       and size.) The quad's SIZE needs no such care — the text is constant screen
+       size, so it is `w` game pixels after the zoom whatever the zoom is. */
+    snap_game_px(&x, &y0);
     x1 = x + (float)((double)w * s_px);
     y1 = y0 + (float)((double)h * s_px);
     c  = (float)colidx / 255.0f;
@@ -629,9 +689,8 @@ int tagpu_mark_emit_text(float x, float y, const char* s, int colidx,
 /* One frame of the order art, its hotspot at (x, y). CONSTANT SCREEN SIZE, as
    the text is: the frame is `w` game pixels after the zoom whatever the zoom,
    so one texel is one screen pixel and at 1x the frame is the engine's blit.
-   Its corner goes on the device grid by pre-image (`snap_device`), for the
-   text's reason: a bitmap half a pixel off resolves every texel across two
-   device pixels. The colour slot carries the opacity (FS's art path). */
+   Its corner goes on a whole game pixel (`snap_game_px`), for the text's reason.
+   The colour slot carries the opacity (FS's art path). */
 int tagpu_mark_emit_art(float x, float y, const struct TAGPU_ORDART_FRAME* f,
                         float alpha, float wx, float wz)
 {
@@ -640,7 +699,7 @@ int tagpu_mark_emit_art(float x, float y, const struct TAGPU_ORDART_FRAME* f,
     if (s_norda + QUADV > MAXORDA) return 0;
     x0 = x - (float)((double)f->hx * s_px);
     y0 = y - (float)((double)f->hy * s_px);
-    snap_device(&x0, &y0);
+    snap_game_px(&x0, &y0);
     x1 = x0 + (float)((double)f->w * s_px);
     y1 = y0 + (float)((double)f->h * s_px);
     u0 = (float)f->x / (float)TAGPU_ORDART_W;          v0 = (float)f->y / (float)TAGPU_ORDART_H;
@@ -652,6 +711,43 @@ int tagpu_mark_emit_art(float x, float y, const struct TAGPU_ORDART_FRAME* f,
     put_at(s_orda, i + 4, x1, y1, u1, v1, wx, wz, alpha);
     put_at(s_orda, i + 5, x0, y1, u0, v1, wx, wz, alpha);
     s_norda += QUADV;
+    return 1;
+}
+
+/* One strategic icon. CONSTANT SCREEN SIZE, as the order art: `edge` game
+   px after the zoom whatever the zoom, centred on the unit's anchor, its
+   corner on a whole game pixel (`snap_game_px`), so ink stays ink at every
+   supersampling. The fill colour, the selection, the opacity and the shape ride
+   the world slot as two small integers (FS's icon branch says why there). */
+int tagpu_mark_emit_icon(float ax, float ay, const struct TAGPU_ICONRECT* r, int shape,
+                         int edge_w, int edge_h, int team, int sel, int alpha)
+{
+    float x0, y0, x1, y1, u0, v0, u1, v1, tw, sa, ec;
+    const int i = s_nicon;
+    if ((unsigned)s_nicon + QUADV > s_iconCap) { s_iconover++; return 0; }
+    x0 = ax - (float)((double)edge_w * 0.5 * s_px);
+    y0 = ay - (float)((double)edge_h * 0.5 * s_px);
+    snap_game_px(&x0, &y0);
+    x1 = x0 + (float)((double)edge_w * s_px);
+    y1 = y0 + (float)((double)edge_h * s_px);
+    if (r) {
+        u0 = (float)r->x / (float)TAGPU_ICONART_W;          v0 = (float)r->y / (float)TAGPU_ICONART_H;
+        u1 = (float)(r->x + r->w) / (float)TAGPU_ICONART_W; v1 = (float)(r->y + r->h) / (float)TAGPU_ICONART_H;
+        shape = 0;
+    } else {
+        u0 = v0 = -1.0f; u1 = v1 = 1.0f;
+    }
+    /* the colour slot: the edge a generated shape's cells are counted from */
+    ec = r ? 0.0f : (float)edge_w;
+    tw = (float)((team & 255) | (sel ? 256 : 0));
+    sa = (float)((alpha & 255) | ((shape & 15) << 8));
+    put_at(s_icon, i + 0, x0, y0, u0, v0, tw, sa, ec);
+    put_at(s_icon, i + 1, x1, y0, u1, v0, tw, sa, ec);
+    put_at(s_icon, i + 2, x0, y1, u0, v1, tw, sa, ec);
+    put_at(s_icon, i + 3, x1, y0, u1, v0, tw, sa, ec);
+    put_at(s_icon, i + 4, x1, y1, u1, v1, tw, sa, ec);
+    put_at(s_icon, i + 5, x0, y1, u0, v1, tw, sa, ec);
+    s_nicon += QUADV;
     return 1;
 }
 
@@ -708,6 +804,11 @@ static void put_outline(float* base, int* nv, int l, int t, int r, int b, int co
    bar gate below has no such test: the engine's own pair goes to the reference
    surface, not the screen, so it is not a second, differently placed one.
    `passive` is, because that lever's whole job is to hand the draw back. */
+int tagpu_mark_draws(void)
+{
+    return s_armed == 1 && !s_passive;
+}
+
 int tagpu_mark_cursor_ours(void)
 {
     return s_armed == 1 && s_cursor && !s_passive;
@@ -797,7 +898,9 @@ static void gather_cursor(const TAGPU_FXVIEW* v)
     if (mode == CUR_BUILD) {
         /* a multi-building placement's sites replace the square (gather_place) */
         if (tagpu_pk_place_replaces(pk)) return;
-        outer = gui[(pk->region_flags & 0x40) ? GUI_GREEN : GUI_BLOCKED];
+        /* yellow: accepted over the player's own idle units, which the builder's arrival moves off the
+           site (tagpu_scatter.h) */
+        outer = gui[!(pk->region_flags & 0x40) ? GUI_BLOCKED : pk->site_moves ? GUI_YELLOW : GUI_GREEN];
         inner = outer;
     } else {
         outer = gui[GUI_WHITE];
@@ -1008,20 +1111,28 @@ static int sw_start(double c)
 }
 
 /* One stroke between two line-grid ends, centred on the walk across its minor axis, its band
-   starting on a quantum at each end: the black, the colour over it. */
-static void sw_stroke(int ax, int ay, int bx, int by, int col, int black)
+   starting on a quantum at each end: the black into `kb`, the colour into `cb`, drawn over it. */
+static void stroke_into(float* kb, int* nk, int capk, float* cb, int* nc, int capc,
+                        int ax, int ay, int bx, int by, int col, int black)
 {
     int xmajor = abs(by - ay) <= abs(bx - ax), h = s_swW / 2;
     if (xmajor) { ay = sw_start(ay + 0.5) + h; by = sw_start(by + 0.5) + h; }
     else        { ax = sw_start(ax + 0.5) + h; bx = sw_start(bx + 0.5) + h; }
-    sw_copies(s_swk, &s_nswk, MAXSWK, ax, ay, bx, by, xmajor, -h - s_swB, s_swW + 2 * s_swB, black);
-    sw_copies(s_swc, &s_nswc, MAXSWC, ax, ay, bx, by, xmajor, -h, s_swW, col);
+    sw_copies(kb, nk, capk, ax, ay, bx, by, xmajor, -h - s_swB, s_swW + 2 * s_swB, black);
+    sw_copies(cb, nc, capc, ax, ay, bx, by, xmajor, -h, s_swW, col);
 }
 
+static void sw_stroke(int ax, int ay, int bx, int by, int col, int black)
+{
+    stroke_into(s_swk, &s_nswk, MAXSWK, s_swc, &s_nswc, MAXSWC, ax, ay, bx, by, col, black);
+}
+
+static void bd_stroke(int ax, int ay, int bx, int by, int col, int black);
+
 /* a polyline of pre-zoom points, closed or open, dashed `on` / `off` device px along its length
-   on the line grid */
-static void sw_dashed(const double* xs, const double* ys, int n, int closed, double on, double off,
-                      int col, int black)
+   on the line grid, into the sweep's buckets or, with `board`, the drawing board's */
+static void dashed(const double* xs, const double* ys, int n, int closed, double on, double off,
+                   int col, int black, int board)
 {
     double phase = 0.0, lon = on * s_swDev, period = (on + off) * s_swDev;
     int i;
@@ -1038,9 +1149,10 @@ static void sw_dashed(const double* xs, const double* ys, int n, int closed, dou
             double step = phase < lon ? lon - phase : period - phase;
             if (step > len - t) step = len - t;
             if (phase < lon)
-                sw_stroke((int)floor(x0 + dx * t / len), (int)floor(y0 + dy * t / len),
-                          (int)floor(x0 + dx * (t + step) / len),
-                          (int)floor(y0 + dy * (t + step) / len), col, black);
+                (board ? bd_stroke : sw_stroke)((int)floor(x0 + dx * t / len),
+                                                (int)floor(y0 + dy * t / len),
+                                                (int)floor(x0 + dx * (t + step) / len),
+                                                (int)floor(y0 + dy * (t + step) / len), col, black);
             t += step;
             phase += step;
             if (phase >= period) phase -= period;
@@ -1117,8 +1229,9 @@ static void sw_square(double x, double y, double half, int col)
 static void sw_readout(const TAGPU_FXVIEW* v, const TAGPU_PK_SWEEP* h, double cx, double top,
                        double bottom)
 {
-    static const char* const KIND[3] = { "METAL", "ENERGY", "ALL" };
-    static const char* const NONE[3] = { "NO WRECKS HERE", "NO TREES HERE", "NO FEATURES HERE" };
+    static const char* const KIND[TAGPU_PK_SWEEP_KINDS] = { "METAL", "ENERGY", "M + E", "STRUCTURES" };
+    static const char* const NONE[TAGPU_PK_SWEEP_KINDS] = { "NO WRECKS HERE", "NO TREES HERE", "NO FEATURES HERE",
+                                                            "NO STRUCTURES HERE" };
     char head[16], counts[48], sums[48];
     double lo = v->evpL + 92.0 * s_px, hi = v->evpL + v->evw - 92.0 * s_px;
     double ty = top - 22.0 * s_px, x = cx < lo ? lo : cx > hi ? hi : cx;
@@ -1132,7 +1245,10 @@ static void sw_readout(const TAGPU_FXVIEW* v, const TAGPU_PK_SWEEP* h, double cx
         return;
     }
     counts[0] = sums[0] = 0;
-    if (h->nwreck) _snprintf(counts, sizeof counts, "%u WRECK%s", (unsigned)h->nwreck, h->nwreck > 1 ? "S" : "");
+    if (h->kind == 3)
+        _snprintf(counts, sizeof counts, "%u STRUCTURE%s", (unsigned)h->nwreck, h->nwreck > 1 ? "S" : "");
+    else if (h->nwreck)
+        _snprintf(counts, sizeof counts, "%u WRECK%s", (unsigned)h->nwreck, h->nwreck > 1 ? "S" : "");
     if (h->ntree) {
         size_t at = strlen(counts);
         _snprintf(counts + at, sizeof counts - at, "%s%u TREE%s", at ? "  " : "", (unsigned)h->ntree,
@@ -1179,11 +1295,281 @@ static void gather_sweep(const TAGPU_FXVIEW* v)
     {
         double cx = (double)h->c[0] - v->eyeX + v->vpL;
         double cy = (double)h->c[2] - floor((double)h->c[1] * 0.5) - v->eyeY + v->vpT;
-        if (npt >= 3) sw_dashed(xs, ys, npt, 1, SW_DASH_ON, SW_DASH_OFF, h->col[1], h->col[3]);
+        if (npt >= 3) dashed(xs, ys, npt, 1, SW_DASH_ON, SW_DASH_OFF, h->col[1], h->col[3], 0);
         sw_square(cx, cy, 2.5 * s_px, h->col[3]);
         sw_square(cx, cy, 1.5 * s_px, h->col[1]);
         if (!npt) top = bottom = cy;
         sw_readout(v, h, cx, top, bottom);
+    }
+}
+
+/* ---- THE DRAWING BOARD --------------------------------------------------
+   The players' lines and markers and this player's pen, out of the packet's PK_BOARD tables
+   (tagpu_board.c builds them on the game thread). Drawn in the sweep's layer, after it, and with
+   the fog off: a mark an ally made is not a thing the viewer's sight hides.
+
+   A LINE is the sweep's stroke (stroke_into), its colour band over a black edge, between the two
+   ends projected as the engine projects a ground point: x - eyeX + vpL and z - floor(h / 2) -
+   eyeY + vpT, in the frame's pre-zoom units. A MARKER is a pin of flat quads -- a stem and a
+   head in its owner's colour -- standing on its ground point, and its text on a black plate to
+   the right of the head, at a constant screen size: every offset is screen px times `s_px`, and
+   the anchor goes on the device grid (`snap_device`). The text box is the plate of the marker
+   it edits, or of a new one at its anchor, with a caret, framed in this player's colour. The
+   eraser is a dashed ring of its radius around the pen.
+
+   BOUND: the coordinates are data the acquire bounded. A segment whose two ends both lie more
+   than BD_REACH screen px outside the zoom's effective rect, and a marker whose anchor does, make
+   nothing; every line goes through sw_near and the viewport clip; a full bucket refuses the rest,
+   counted in `s_bdover`. */
+#define BD_REACH     48
+#define BD_HEAD      6.0                       /* screen px: the head's half side           */
+#define BD_STEM      20.0                      /* the stem's height                          */
+#define BD_PLATE_H   15.0                      /* the plate's height                         */
+#define BD_BOX_MIN   120.0                     /* the text box's least width                 */
+#define BD_CUR_QUADS 16                        /* an ally's pointer: 5 arrows of 5 triangles, a plate;
+                                                  also room for an edge arrow's 2 triangles     */
+#define MAXBDC       65536
+#define MAXBDK       (2 * MAXBDC)
+#define MAXBDQ       (((int)TAGPU_PK_MAX_BDMARK * 6 + (int)TAGPU_PK_BD_CURSORS * BD_CUR_QUADS + 16) * QUADV)
+#define MAXBDX       (8192 * QUADV)            /* glyphs, the markers' and the box's         */
+static float s_bdc[MAXBDC * MVST];
+static float s_bdk[MAXBDK * MVST];
+static float s_bdq[MAXBDQ * MVST];
+static float s_bdx[MAXBDX * MVST];
+static int   s_nbdc, s_nbdk, s_nbdq, s_nbdx, s_bdover;
+
+static void bd_stroke(int ax, int ay, int bx, int by, int col, int black)
+{
+    stroke_into(s_bdk, &s_nbdk, MAXBDK, s_bdc, &s_nbdc, MAXBDC, ax, ay, bx, by, col, black);
+}
+
+static void bd_rect(double x0, double y0, double x1, double y1, int col)
+{
+    float c = (float)col / 255.0f;
+    float l = (float)x0, t = (float)y0, r = (float)x1, b = (float)y1;
+    if (s_nbdq + QUADV > MAXBDQ) { s_bdover++; return; }
+    put_at(s_bdq, s_nbdq + 0, l, t, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 1, r, t, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 2, l, b, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 3, r, t, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 4, r, b, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 5, l, b, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    s_nbdq += QUADV;
+}
+
+/* a string's glyphs from x, each its own atlas entry, as sw_text_at lays them */
+static double bd_text(double x, double y, const char* str, unsigned len, int col)
+{
+    float gx = (float)x;
+    unsigned k;
+    for (k = 0; k < len; k++) {
+        char one[2];
+        int ax, ay, w, h, yoff;
+        one[0] = str[k]; one[1] = 0;
+        if (s_nbdx + QUADV > MAXBDX) { s_bdover++; break; }
+        if (!tagpu_text_place(one, &ax, &ay, &w, &h, &yoff)) continue;
+        gx = text_quad(s_bdx, s_nbdx, gx, (float)y, ax, ay, w, h, yoff, col, 0.0f, 0.0f);
+        s_nbdx += QUADV;
+    }
+    return gx;
+}
+
+static double bd_text_w(const char* str, unsigned len)
+{
+    char buf[TAGPU_PK_BD_TEXT + 1];
+    if (len > TAGPU_PK_BD_TEXT) len = TAGPU_PK_BD_TEXT;
+    memcpy(buf, str, len);
+    buf[len] = 0;
+    return len ? (double)tagpu_text_width(buf) * s_px : 0.0;
+}
+
+/* which sides of the view, widened by BD_REACH, a point lies past: bits left, right, top, bottom */
+static int bd_outcode(const TAGPU_FXVIEW* v, double x, double y)
+{
+    const double reach = BD_REACH * s_px;
+    return (x < v->evpL - reach ? 1 : 0) | (x > v->evpL + v->evw + reach ? 2 : 0) |
+           (y < v->evpT - reach ? 4 : 0) | (y > v->evpT + v->evh + reach ? 8 : 0);
+}
+
+/* a ground point's pre-zoom frame position; 0 past BD_REACH */
+static int bd_anchor(const TAGPU_FXVIEW* v, int32_t x, int32_t h, int32_t z, double* px, double* py)
+{
+    const double reach = BD_REACH * s_px;
+    *px = (double)x - v->eyeX + v->vpL;
+    *py = (double)z - floor((double)h * 0.5) - v->eyeY + v->vpT;
+    return !(*px < v->evpL - reach || *px > v->evpL + v->evw + reach ||
+             *py < v->evpT - reach || *py > v->evpT + v->evh + reach);
+}
+
+/* the plate right of a pin's head at (x, y), its text over it; `frame` >= 0 frames it in that
+   colour and adds the caret: the text box */
+static void bd_plate(double x, double y, const char* text, unsigned len, int black, int white,
+                     int frame, int blink)
+{
+    const double p = s_px;
+    double l = x + (BD_HEAD + 3.0) * p, t = y - (BD_STEM + BD_HEAD + BD_PLATE_H * 0.5) * p;
+    double w = bd_text_w(text, len) + 8.0 * p, tx;
+    if (frame >= 0) {
+        double cw = bd_text_w("_", 1);
+        if (w + cw < BD_BOX_MIN * p) w = BD_BOX_MIN * p; else w += cw;
+        bd_rect(l - p, t - p, l + w + p, t + BD_PLATE_H * p + p, frame);
+    }
+    bd_rect(l, t, l + w, t + BD_PLATE_H * p, black);
+    tx = bd_text(l + 4.0 * p, t + 3.0 * p, text, len, white);
+    if (frame >= 0 && blink) bd_text(tx, t + 3.0 * p, "_", 1, white);
+}
+
+static void bd_pin(double x, double y, int col, int black)
+{
+    const double p = s_px;
+    bd_rect(x - 1.5 * p, y - (BD_STEM + 1.0) * p, x + 1.5 * p, y + 1.0 * p, black);
+    bd_rect(x - 0.5 * p, y - BD_STEM * p, x + 0.5 * p, y, col);
+    bd_rect(x - (BD_HEAD + 1.0) * p, y - (BD_STEM + 2.0 * BD_HEAD + 1.0) * p,
+            x + (BD_HEAD + 1.0) * p, y - (BD_STEM - 1.0) * p, black);
+    bd_rect(x - BD_HEAD * p, y - (BD_STEM + 2.0 * BD_HEAD) * p, x + BD_HEAD * p, y - BD_STEM * p, col);
+}
+
+/* the pointer arrow, its tip at (0, 0), in screen px: the replay's overlays and the board's
+   allies draw it (gather_overlay, bd_cursor) */
+#define OV_ARROW_N   7
+static const float OV_ARROW[OV_ARROW_N][2] = {
+    { 0, 0 }, { 0, 15 }, { 4, 11 }, { 7, 17 }, { 9, 16 }, { 6, 10 }, { 11, 10 } };
+static const unsigned char OV_ARROW_TRI[5][3] = {
+    { 0, 1, 2 }, { 0, 2, 5 }, { 0, 5, 6 }, { 2, 3, 4 }, { 2, 4, 5 } };
+
+static void bd_tri(double ax, double ay, double bx, double by, double cx, double cy, int col)
+{
+    float c = (float)col / 255.0f;
+    if (s_nbdq + 3 > MAXBDQ) { s_bdover++; return; }
+    put_at(s_bdq, s_nbdq + 0, (float)ax, (float)ay, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 1, (float)bx, (float)by, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    put_at(s_bdq, s_nbdq + 2, (float)cx, (float)cy, -1.0f, -1.0f, 0.0f, 0.0f, c);
+    s_nbdq += 3;
+}
+
+/* AN ALLY'S POINTER: the replay overlay's arrow (OV_ARROW, its tip at the world point), filled in
+   the ally's colour over the same arrow in black at a screen pixel either way, and the ally's name
+   in that colour on a black plate below and right of it. */
+static void bd_cursor(double x, double y, int col, int black, const char* name, unsigned len)
+{
+    static const double off[5][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { 0, 0 } };
+    const double p = s_px;
+    int k, j;
+    for (j = 0; j < 5; j++)
+        for (k = 0; k < 5; k++) {
+            const float* a = OV_ARROW[OV_ARROW_TRI[k][0]];
+            const float* b = OV_ARROW[OV_ARROW_TRI[k][1]];
+            const float* c = OV_ARROW[OV_ARROW_TRI[k][2]];
+            double ox = x + off[j][0] * p, oy = y + off[j][1] * p;
+            bd_tri(ox + a[0] * p, oy + a[1] * p, ox + b[0] * p, oy + b[1] * p, ox + c[0] * p,
+                   oy + c[1] * p, j < 4 ? black : col);
+        }
+    if (len) {
+        double l = x + 12.0 * p, t = y + 14.0 * p, w = bd_text_w(name, len) + 8.0 * p;
+        bd_rect(l, t, l + w, t + BD_PLATE_H * p, black);
+        bd_text(l + 4.0 * p, t + 3.0 * p, name, len, col);
+    }
+}
+
+/* AN EDGE ARROW: a triangle 18 screen px long pointing `dir` (256ths of a turn from +x toward +y,
+   the projected plane's z), in the marker's colour on a black one 2 px larger, its centre at the
+   anchor the fill placed inside the view's edge. */
+static void bd_edge(double x, double y, unsigned dir, int col, int black)
+{
+    const double p = s_px, a = 6.283185307179586 * (double)(dir & 255u) / 256.0;
+    const double ux = cos(a), uy = sin(a), nx = -uy, ny = ux;
+    int j;
+    for (j = 0; j < 2; j++) {
+        const double g = j ? 0.0 : 2.0;
+        bd_tri(x + ux * (11.0 + g) * p, y + uy * (11.0 + g) * p,
+               x - ux * (7.0 + g) * p + nx * (8.0 + g) * p, y - uy * (7.0 + g) * p + ny * (8.0 + g) * p,
+               x - ux * (7.0 + g) * p - nx * (8.0 + g) * p, y - uy * (7.0 + g) * p - ny * (8.0 + g) * p,
+               j ? col : black);
+    }
+}
+
+static void gather_board(const TAGPU_FXVIEW* v)
+{
+    const TAGPU_PACKET* pk = v->packet;
+    const TAGPU_PK_BOARD* h = pk ? tagpu_pk_board(pk) : NULL;
+    const TAGPU_PK_BDSEG* sg = h ? tagpu_pk_bdsegs(pk) : NULL;
+    const TAGPU_PK_BDMARK* mk = h ? tagpu_pk_bdmarks(pk) : NULL;
+    const int white = pk ? pk->gui_col[GUI_WHITE] : 0;
+    const int blink = (v->frame_counter / 20u) & 1u;
+    unsigned i;
+    int black;
+    s_nbdc = s_nbdk = s_nbdq = s_nbdx = 0;
+    s_bdover = 0;
+    if (!h) return;
+    black = h->black;
+    sw_widths(v);
+    for (i = 0; i < pk->n_bdseg; i++) {
+        const TAGPU_PK_BDSEG* e = &sg[i];
+        double ax, ay, bx, by, gax, gay, gbx, gby;
+        /* a segment is skipped only when both ends lie past the same side: one crossing the
+           view with both ends off it is drawn, cut by sw_near and the viewport clip */
+        bd_anchor(v, e->a[0], e->a[1], e->a[2], &ax, &ay);
+        bd_anchor(v, e->b[0], e->b[1], e->b[2], &bx, &by);
+        if (bd_outcode(v, ax, ay) & bd_outcode(v, bx, by)) continue;
+        sw_grid(ax, ay, &gax, &gay);
+        sw_grid(bx, by, &gbx, &gby);
+        if (!sw_near(gax) || !sw_near(gay) || !sw_near(gbx) || !sw_near(gby)) continue;
+        bd_stroke((int)floor(gax), (int)floor(gay), (int)floor(gbx), (int)floor(gby), e->colour, black);
+    }
+    for (i = 0; i < pk->n_bdmark; i++) {
+        const TAGPU_PK_BDMARK* m = &mk[i];
+        double x, y;
+        float fx, fy;
+        if ((m->flags & (TAGPU_PK_BDM_CURSOR | TAGPU_PK_BDM_EDGE)) ||
+            !bd_anchor(v, m->x, m->h, m->z, &x, &y)) continue;
+        fx = (float)x; fy = (float)y;
+        snap_device(&fx, &fy);
+        bd_pin(fx, fy, m->colour, black);
+        if (m->flags & TAGPU_PK_BDM_EDIT)
+            bd_plate(fx, fy, h->text, h->len, black, white, h->colour, blink);
+        else if (m->len)
+            bd_plate(fx, fy, m->text, m->len, black, white, -1, 0);
+    }
+    if (h->flags & TAGPU_PK_BD_BOX) {
+        int edits = 0;
+        double x, y;
+        for (i = 0; i < pk->n_bdmark; i++) if (mk[i].flags & TAGPU_PK_BDM_EDIT) edits = 1;
+        if (!edits && bd_anchor(v, h->box[0], h->box[1], h->box[2], &x, &y)) {
+            float fx = (float)x, fy = (float)y;
+            snap_device(&fx, &fy);
+            bd_pin(fx, fy, h->colour, black);
+            bd_plate(fx, fy, h->text, h->len, black, white, h->colour, blink);
+        }
+    }
+    for (i = 0; i < pk->n_bdmark; i++) {
+        const TAGPU_PK_BDMARK* m = &mk[i];
+        double x, y;
+        float fx, fy;
+        if (!(m->flags & TAGPU_PK_BDM_CURSOR) || !bd_anchor(v, m->x, m->h, m->z, &x, &y)) continue;
+        fx = (float)x; fy = (float)y;
+        snap_device(&fx, &fy);
+        bd_cursor(fx, fy, m->colour, black, m->text, m->len);
+    }
+    for (i = 0; i < pk->n_bdmark; i++) {
+        const TAGPU_PK_BDMARK* m = &mk[i];
+        double x, y;
+        float fx, fy;
+        if (!(m->flags & TAGPU_PK_BDM_EDGE) || !bd_anchor(v, m->x, 0, m->z, &x, &y)) continue;
+        fx = (float)x; fy = (float)y;
+        snap_device(&fx, &fy);
+        bd_edge(fx, fy, m->dir, m->colour, black);
+    }
+    if ((h->flags & TAGPU_PK_BD_ERASE) && (h->flags & TAGPU_PK_BD_PEN)) {
+        double cx, cy, xs[32], ys[32];
+        int k;
+        if (bd_anchor(v, h->pen[0], h->pen[1], h->pen[2], &cx, &cy)) {
+            for (k = 0; k < 32; k++) {
+                double a = 6.283185307179586 * k / 32;
+                xs[k] = cx + h->erase * cos(a);
+                ys[k] = cy + h->erase * sin(a);
+            }
+            dashed(xs, ys, 32, 1, SW_DASH_ON, SW_DASH_OFF, white, black, 1);
+        }
     }
 }
 
@@ -1208,11 +1594,6 @@ static void gather_sweep(const TAGPU_FXVIEW* v)
    vertex is made, so no triangle carries a far coordinate, and every line
    goes through put_line's TAGPU_LINE_FAR bound and the viewport clip. The
    buckets hold the acquire's TAGPU_PK_MAX_OVERLAY items of either kind. */
-#define OV_ARROW_N   7
-static const float OV_ARROW[OV_ARROW_N][2] = {
-    { 0, 0 }, { 0, 15 }, { 4, 11 }, { 7, 17 }, { 9, 16 }, { 6, 10 }, { 11, 10 } };
-static const unsigned char OV_ARROW_TRI[5][3] = {
-    { 0, 1, 2 }, { 0, 2, 5 }, { 0, 5, 6 }, { 2, 3, 4 }, { 2, 4, 5 } };
 #define OV_SEG       16
 #define OV_REACH     32
 #define MAXOVT       ((int)TAGPU_PK_MAX_OVERLAY * 5 * 3)      /* arrow triangle verts     */
@@ -1287,6 +1668,116 @@ static void gather_overlay(const TAGPU_FXVIEW* v)
     }
 }
 
+/* ---- IMPAI'S DEBUG OVERLAY ---------------------------------------------
+   One ImpAI seat's knowledge out of the packet's PK_IMPAI table (tagpu_impai.c, THE OVERLAY, builds it on
+   the game thread from ImpAI's recorded state), drawn over the world with the fog off, after the sweep:
+   a cell of the chosen map layer as a filled square centred in its 256-px cell whose side grows with its
+   shade; each row as a small square in its class's colour -- own blue, line of sight red, an ally's
+   shared radar cyan, radar or sonar yellow, a ghost grey; a metal patch as a green ring; and a white
+   readout line. A cell's colour is its layer's: ground red, air cyan, water blue, influence green (red
+   where negative), presence yellow; a reach cell cycles its label through 249..254. The colours are the
+   standard palette's system entries 248..255 (MEASURED from PALETTE.PAL: 248 grey 808080, 249 red FF0000,
+   250 green 00FF00, 251 yellow FFFF00, 252 blue 0000FF, 253 magenta FF00FF, 254 cyan 00FFFF, 255 white
+   FFFFFF). Projected as the engine projects, as the replay's overlays are. Reads only the packet.
+
+   BOUND: the acquire holds every item's kind, shade, side and point (tagpu_packet.c); an item whose
+   anchor lies more than IM_REACH screen px outside the zoom's effective rect makes no vertex, and the
+   buckets hold every item of the table's cap. */
+#define IM_REACH   32
+#define IM_SEG     16
+#define MAXIMQ     ((int)TAGPU_PK_MAX_IMPAI * QUADV)
+#define MAXIML     (256 * IM_SEG)
+#define MAXIMX     (64 * QUADV)
+static float s_imq[MAXIMQ * MVST];
+static float s_iml[MAXIML * MVST];
+static float s_imx[MAXIMX * MVST];
+static int   s_nimq, s_niml, s_nimx;
+
+/* every layer's but reach's, which IM_REACH_COL colours by label */
+static const unsigned char IM_LAYER_COL[TAGPU_PK_IL_REACH] = { 249, 254, 252, 250, 251 };
+static const unsigned char IM_REACH_COL[6] = { 249, 250, 251, 252, 253, 254 };
+
+static void im_quad(double x0, double y0, double x1, double y1, int col, float wx, float wz)
+{
+    const float c = (float)col / 255.0f;
+    if (s_nimq + QUADV > MAXIMQ) return;
+    put_ord(s_imq, s_nimq + 0, (float)x0, (float)y0, wx, wz, c);
+    put_ord(s_imq, s_nimq + 1, (float)x1, (float)y0, wx, wz, c);
+    put_ord(s_imq, s_nimq + 2, (float)x0, (float)y1, wx, wz, c);
+    put_ord(s_imq, s_nimq + 3, (float)x1, (float)y0, wx, wz, c);
+    put_ord(s_imq, s_nimq + 4, (float)x1, (float)y1, wx, wz, c);
+    put_ord(s_imq, s_nimq + 5, (float)x0, (float)y1, wx, wz, c);
+    s_nimq += QUADV;
+}
+
+static int im_seen(const TAGPU_FXVIEW* v, double x, double y, double reach)
+{
+    return x >= v->evpL - reach && x <= v->evpL + v->evw + reach &&
+           y >= v->evpT - reach && y <= v->evpT + v->evh + reach;
+}
+
+static void gather_impai(const TAGPU_FXVIEW* v)
+{
+    static const char* const LAYER[TAGPU_PK_IL_LAST + 1] = {
+        "GROUND", "AIR", "WATER", "INFLUENCE", "PRESENCE", "REACH" };
+    const TAGPU_PACKET* pk = v->packet;
+    const TAGPU_PK_IMPAIHDR* h = pk ? tagpu_pk_impaihdr(pk) : NULL;
+    const TAGPU_PK_IMPAI* it = h ? tagpu_pk_impai(pk) : NULL;
+    const double reach = IM_REACH * s_px;
+    char text[80];
+    unsigned i;
+    int k;
+    float gx;
+    s_nimq = s_niml = s_nimx = 0;
+    if (!h) return;
+    for (i = 0; i < pk->n_impai; i++) {
+        const TAGPU_PK_IMPAI* e = &it[i];
+        const double px = (double)e->x - v->eyeX + v->vpL;
+        const double py = (double)e->z - floor((double)e->h * 0.5) - v->eyeY + v->vpT;
+        if (e->kind == TAGPU_PK_IM_CELL) {
+            const double side = (double)e->size * 32.0, s = side * ((e->level & 0x7Fu) + 1) / 16.0;
+            int col = h->layer == TAGPU_PK_IL_REACH ? IM_REACH_COL[(e->level & 0x7Fu) % 6u]
+                                                    : IM_LAYER_COL[h->layer];
+            if (h->layer == TAGPU_PK_IL_INFLUENCE && (e->level & TAGPU_PK_IM_NEG)) col = 249;
+            if (!im_seen(v, px + side / 2.0, py + side / 2.0, side + reach)) continue;
+            im_quad(px + (side - s) / 2.0, py + (side - s) / 2.0, px + (side + s) / 2.0, py + (side + s) / 2.0,
+                    col, (float)e->x, (float)e->z);
+        } else if (e->kind == TAGPU_PK_IM_CLUSTER) {
+            const double r = (double)e->size * 16.0 + 8.0;
+            if (!im_seen(v, px, py, r + reach)) continue;
+            for (k = 0; k < IM_SEG && s_niml < MAXIML; k++) {
+                const double a0 = 6.283185307179586 * k / IM_SEG, a1 = 6.283185307179586 * (k + 1) / IM_SEG;
+                if (put_line(s_iml + (size_t)s_niml * MVST, px + r * cos(a0), py + r * sin(a0),
+                             px + r * cos(a1), py + r * sin(a1), NULL, (float)e->x, (float)e->z, 250.0f / 255.0f,
+                             0.0f))
+                    s_niml++;
+            }
+        } else {
+            const int col = e->kind == TAGPU_PK_IM_OWN ? 252 : e->kind == TAGPU_PK_IM_GHOST ? 248
+                          : (e->level & 0x02u) ? 249 : (e->level & 0x04u) ? 254 : 251;
+            const double half = 2.0 * s_px;
+            if (!im_seen(v, px, py, reach)) continue;
+            im_quad(px - half, py - half, px + half, py + half, col, (float)e->x, (float)e->z);
+        }
+    }
+    if (h->radar_age == 0xFFFFFFFFu)
+        _snprintf(text, sizeof text, "IMPAI SEAT %u - %s - NO RADAR PASS YET", (unsigned)h->seat, LAYER[h->layer]);
+    else
+        _snprintf(text, sizeof text, "IMPAI SEAT %u - %s - RADAR AGE %u", (unsigned)h->seat, LAYER[h->layer],
+                  (unsigned)h->radar_age);
+    text[sizeof text - 1] = 0;
+    gx = (float)(v->evpL + 8.0 * s_px);
+    for (k = 0; text[k]; k++) {
+        char one[2];
+        int ax, ay, w, hh, yoff;
+        one[0] = text[k]; one[1] = 0;
+        if (s_nimx + QUADV > MAXIMX) break;
+        if (!tagpu_text_place(one, &ax, &ay, &w, &hh, &yoff)) continue;
+        gx = text_quad(s_imx, s_nimx, gx, (float)(v->evpT + 40.0 * s_px), ax, ay, w, hh, yoff, 255, 0.0f, 0.0f);
+        s_nimx += QUADV;
+    }
+}
+
 /* Grow one of the two unit-scaled buckets to `need` vertices. Grow only,
    doubling; 0 leaves the bucket and its capacity as they were. */
 static int grow_verts(float** p, unsigned* cap, unsigned need)
@@ -1314,6 +1805,19 @@ static int grow_verts(float** p, unsigned* cap, unsigned need)
     return 1;
 }
 
+/* THE ICON BUCKET IS GROWN HERE, BEFORE THE ICONS ARE DECIDED, and nowhere
+   else: tagpu_icon_frame hides a model only on a frame this answered 1 for,
+   and a frame queues at most one icon a packet unit (its class icon or its
+   radar contact, never both) and one hover ring, which the caller counts
+   (tagpu_native.c asks for n_units + 1), so every icon of a frame with hidden
+   models has its quad -- tagpu_mark_emit_icon's capacity test can refuse none. The
+   bucket is not touched again until the next frame's call. */
+int tagpu_mark_icon_room(unsigned n_units)
+{
+    if (n_units > 0xFFFFFFFFu / QUADV) return 0;
+    return grow_verts(&s_icon, &s_iconCap, n_units * QUADV);
+}
+
 int tagpu_mark_gather(const TAGPU_FXVIEW* v)
 {
     const TAGPU_PACKET* pk = v->packet;
@@ -1324,10 +1828,14 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
 
     s_nbar = 0; s_cBar = 0; s_norda = 0; s_nordl = 0; s_nordx = 0;
     s_nsel = 0; s_selover = 0; s_lfar = 0;
+    s_nicon = 0; s_iconover = 0;
     s_nordxOrd = 0; s_ntext = 0; s_xover = 0;
     s_novt = 0; s_novl = 0; s_novlRing = 0;
     s_nplace = 0; s_cPlace = 0; s_cPlaceRed = 0; s_cPlaceTake = 0;
     s_nswc = s_nswk = s_nswq = s_nswx = 0; s_cSweep = 0; s_swover = 0;
+    s_nbdc = s_nbdk = s_nbdq = s_nbdx = 0; s_bdover = 0;
+    s_cForm = 0;
+    s_nimq = s_niml = s_nimx = 0;
     if (!pk || !pk->in_game) return 0;
     /* BEFORE ANYTHING EMITS: a bar per unit at most, a selection rect per unit
        at most, and the unit count is bounded by the packet's own table. A
@@ -1350,6 +1858,7 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
     s_zoom = v->zoom > 0.0f ? (double)v->zoom : 1.0;
     s_zcx = (double)v->zoomCx; s_zcy = (double)v->zoomCy;
     s_ss  = v->ss > 0 ? v->ss : 1;
+    s_devres = v->devres != 0;
     /* the viewport and the surface on the line grid (tagpu_line.h) */
     tagpu_line_rect(v->vpL, v->vpT, v->vw, v->vh, s_ss,
                     &s_clipL, &s_clipT, &s_clipR, &s_clipB);
@@ -1357,12 +1866,21 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
     /* the lines of a frame the A/B may claim, kept before the clip for the
        oracle; the claim in tagpu_mark_render writes them */
     tagpu_line_ab_begin(&s_lab, s_ab && !s_abDone);
+    /* the strategic icons the unit gather queued, in BAR's order: they need
+       the zoom and the device grid latched above */
+    tagpu_icon_emit();
     /* first, and outside every gate below: neither the cursor nor the order
        markers are health bars, and neither `damagebars` nor `nobars` has
        anything to say about them */
     gather_cursor(v);
     gather_place(v);
+    /* the formation move's dots: the player's gesture, so the cursor layer's
+       gate, which is placement's -- the engine's GDI frame draws them instead
+       while that layer is not ours (tagpu_markown.c, hook 9) */
+    s_cForm = tagpu_mark_cursor_ours() ? tagpu_order_formation_gather(v) : 0;
     if (s_armed == 1 && !s_passive) gather_sweep(v);
+    if (s_armed == 1 && !s_passive) gather_impai(v);
+    if (s_armed == 1 && !s_passive) gather_board(v);
     if (s_armed == 1 && !s_passive) gather_overlay(v);
     if (s_armed == 1 && !s_passive) tagpu_order_gather(v);
     else if (s_passive) tagpu_markown_set_orders(0);
@@ -1394,6 +1912,13 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
         float fpx, fpa, fpd;            /* world x, ALTITUDE, map depth        */
         float wx, wz;
         if (u->owner != (unsigned)watched) continue;
+        /* no model on screen, no bar and no digit: BAR fades both out where
+           its icons take over */
+        if (tagpu_icon_hides(ui)) continue;
+        /* an opaque icon over a model it does not hide reads as an icon too: a
+           bar drawn over the marker's quad would cross the picture. A fading
+           icon keeps the bar, so the health stays until the icon has taken over */
+        if (tagpu_icon_alpha(ui) == 255) continue;
 
         /* THE BAR SITS ON WHOEVER DREW THE BODY. That is the invariant, and it needs
            two branches because two different things draw units.
@@ -1434,8 +1959,8 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
            game pixels at a time while the body glides continuously underneath it:
            4 px at 4x, 8 px at ZOOM_MAX, a diagonal twitch at max zoom-in.
            `snap_device` puts the anchor on the
-           DEVICE grid instead, the same rule the selection rect and the glyph atlas
-           already follow, so the step is 1/ss of a displayed pixel at every zoom.
+           DEVICE grid instead, the same rule the selection rect follows,
+           so the step is 1/ss of a displayed pixel at every zoom.
            It runs on BOTH branches: on the engine's integers it is the identity at
            1x, so engine parity there is exact, and away from 1x it only makes an
            already sim-rate anchor land crisply. */
@@ -1461,10 +1986,10 @@ int tagpu_mark_gather(const TAGPU_FXVIEW* v)
         if (x + 0x12 < v->evpL || x - 0x12 > v->evpL + v->evw ||
             y + 3 < v->evpT || y - 3 > v->evpT + v->evh) continue;
 
-        /* one snap for the bar and the group digit both, so the two cannot part
-           company. (The digit's own snap inside `tagpu_mark_emit_text` is over the
-           glyph's baseline, four rows below this, and is idempotent on a point
-           already on the grid.) The fog is sampled at the UNSNAPPED anchor, in the
+        /* one snap for the bar and the group digit both, so the two stay within half
+           a game pixel of each other. (The digit's own snap inside
+           `tagpu_mark_emit_text` is over the glyph's baseline, four rows below this,
+           on the coarser grid a bitmap needs.) The fog is sampled at the UNSNAPPED anchor, in the
            projected world space the engine's screen grid is built in (tagpu_fx.h) —
            it is a world lookup, and the snap is a screen-space concern. */
         snap_device(&x, &y);
@@ -1562,7 +2087,7 @@ static void mk_draw(int first, int count, int lines, int text, int fog, int tex,
     s_mkD[s_mkDn].lines = lines; s_mkD[s_mkDn].text = text;
     s_mkD[s_mkDn].fog = fog;     s_mkD[s_mkDn].tex = tex;
     s_mkD[s_mkDn].depth = depth;
-    s_mkD[s_mkDn].blend = tex == TAGPU_MK_TEX_ART;
+    s_mkD[s_mkDn].blend = tex == TAGPU_MK_TEX_ART || tex == TAGPU_MK_TEX_ICON;
     s_mkDn++;
 }
 
@@ -1589,7 +2114,7 @@ int tagpu_mark_handover(TAGPU_MKHAND* out, unsigned now)
 
 void tagpu_mark_render(const TAGPU_FXVIEW* v)
 {
-    int total, textBase = 0, selBase = 0, ovtBase, ovlBase, placeBase, swBase;
+    int total, textBase = 0, selBase = 0, iconBase, ovtBase, ovlBase, placeBase, swBase, imBase, bdBase;
 
     /* THIS PASS BUILDS THE RECORD THE TWIN DRAWS FROM, and nothing else:
        `mk_push` and `mk_draw` are the record and are pure CPU. */
@@ -1608,9 +2133,11 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
         tagpu_markown_set_digits(s_digits);
     }
 
-    if (s_nbar == 0 && s_ncurs == 0 && s_nplace == 0 && s_nsel == 0 &&
+    if (s_nbar == 0 && s_ncurs == 0 && s_nplace == 0 && s_nsel == 0 && s_nicon == 0 &&
         s_norda == 0 && s_nordl == 0 && s_nordx == 0 && s_novt == 0 && s_novl == 0 &&
-        s_nswk == 0 && s_nswc == 0 && s_nswq == 0 && s_nswx == 0) return;
+        s_nswk == 0 && s_nswc == 0 && s_nswq == 0 && s_nswx == 0 &&
+        s_nimq == 0 && s_niml == 0 && s_nimx == 0 &&
+        s_nbdk == 0 && s_nbdc == 0 && s_nbdq == 0 && s_nbdx == 0) return;
 
     /* ---- the A/B's lever ---- */
     {
@@ -1638,7 +2165,9 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
     if (s_nordx) mk_push(s_ordx, s_nordx);
     selBase = textBase + s_nordx;
     if (s_nsel) mk_push(s_sel, s_nsel);
-    ovtBase = selBase + s_nsel;
+    iconBase = selBase + s_nsel;
+    if (s_nicon) mk_push(s_icon, s_nicon);
+    ovtBase = iconBase + s_nicon;
     if (s_novt) mk_push(s_ovt, s_novt);
     ovlBase = ovtBase + s_novt;
     if (s_novl) mk_push(s_ovl, s_novl);
@@ -1649,6 +2178,15 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
     if (s_nswc) mk_push(s_swc, s_nswc);
     if (s_nswq) mk_push(s_swq, s_nswq);
     if (s_nswx) mk_push(s_swx, s_nswx);
+    imBase = swBase + s_nswk + s_nswc + s_nswq + s_nswx;
+    if (s_nimq) mk_push(s_imq, s_nimq);
+    if (s_niml) mk_push(s_iml, s_niml);
+    if (s_nimx) mk_push(s_imx, s_nimx);
+    bdBase = imBase + s_nimq + s_niml + s_nimx;
+    if (s_nbdk) mk_push(s_bdk, s_nbdk);
+    if (s_nbdc) mk_push(s_bdc, s_nbdc);
+    if (s_nbdq) mk_push(s_bdq, s_nbdq);
+    if (s_nbdx) mk_push(s_bdx, s_nbdx);
 
     /* THE SELECTION RECTS FIRST, and depth-tested: the engine draws each one
        inside the unit sweep, immediately before its own unit (`0x4699EB`,
@@ -1660,6 +2198,11 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
     if (s_nsel) {
         mk_draw(selBase, s_nsel, 1, 0, v->fogMode & 1, TAGPU_MK_TEX_NONE, 1);
     }
+    /* THE STRATEGIC ICONS, second: over the world and the selection rects,
+       under the orders, the bars, the digits and every UI layer, as BAR draws
+       them. Not fogged -- the gather placed each over a unit it judged
+       visible, or a radar contact -- and not depth-tested. */
+    if (s_nicon) mk_draw(iconBase, s_nicon, 0, 2, 0, TAGPU_MK_TEX_ICON, 0);
 
     /* The engine's own order inside the block: order markers and their
        ShowRanges labels first (`0x469BFC`), then the health bars over them
@@ -1714,6 +2257,16 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
     if (s_nswc) mk_draw(swBase + s_nswk, s_nswc, 1, 0, 0, TAGPU_MK_TEX_NONE, 0);
     if (s_nswq) mk_draw(swBase + s_nswk + s_nswc, s_nswq, 0, 0, 0, TAGPU_MK_TEX_NONE, 0);
     if (s_nswx) mk_draw(swBase + s_nswk + s_nswc + s_nswq, s_nswx, 0, 1, 0, TAGPU_MK_TEX_TEXT, 0);
+    /* ImpAI's overlay, a test lever's: its cells and points, its patch rings, its readout */
+    if (s_nimq) mk_draw(imBase, s_nimq, 0, 0, 0, TAGPU_MK_TEX_NONE, 0);
+    if (s_niml) mk_draw(imBase + s_nimq, s_niml, 1, 0, 0, TAGPU_MK_TEX_NONE, 0);
+    if (s_nimx) mk_draw(imBase + s_nimq + s_niml, s_nimx, 0, 1, 0, TAGPU_MK_TEX_TEXT, 0);
+    /* the drawing board over the sweep, fog off: the lines' edges, their colour, the pins and
+       plates, the text */
+    if (s_nbdk) mk_draw(bdBase, s_nbdk, 1, 0, 0, TAGPU_MK_TEX_NONE, 0);
+    if (s_nbdc) mk_draw(bdBase + s_nbdk, s_nbdc, 1, 0, 0, TAGPU_MK_TEX_NONE, 0);
+    if (s_nbdq) mk_draw(bdBase + s_nbdk + s_nbdc, s_nbdq, 0, 0, 0, TAGPU_MK_TEX_NONE, 0);
+    if (s_nbdx) mk_draw(bdBase + s_nbdk + s_nbdc + s_nbdq, s_nbdx, 0, 1, 0, TAGPU_MK_TEX_TEXT, 0);
     /* the replay's overlays, over everything and with the fog off: the click rings, then the
        cursor arrows' fills, then their outlines */
     if (s_novlRing) mk_draw(ovlBase, s_novlRing, 1, 0, 0, TAGPU_MK_TEX_NONE, 0);
@@ -1746,17 +2299,24 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
         tagpu_text_dims(&s_mkPub.textW, &s_mkPub.textH);
         s_mkPub.art = tagpu_order_art(&s_mkPub.artKey);
         s_mkPub.artW = TAGPU_ORDART_W; s_mkPub.artH = TAGPU_ORDART_H;
-        /* the three tagpu_vk_mark.c binds as textures, as bytes -- same shapes
-           tagpu_fx.h uses for the same three */
+        {
+            const TAGPU_ICONART* ia = tagpu_icontype_art();
+            const unsigned char* gui = v->packet ? v->packet->gui_col : NULL;
+            if (ia) {
+                s_mkPub.icon = ia->pix; s_mkPub.iconW = ia->w; s_mkPub.iconH = ia->h;
+                s_mkPub.iconKey = ia->key; s_mkPub.iconFill = ia->fill; s_mkPub.iconSel = ia->sel;
+                s_mkPub.iconSelCol = ia->selcol;
+            }
+            s_mkPub.iconWhite = gui ? gui[GUI_WHITE] : GUI_WHITE;
+            s_mkPub.iconInk = gui ? gui[GUI_BLACK] : GUI_BLACK;
+        }
+        /* the palette tagpu_vk_mark.c binds, as bytes -- the shape tagpu_fx.h
+           uses for it */
         s_mkPub.pal = tagpu_pal_engine(); s_mkPub.palSerial = tagpu_pal_engine_serial();
-        s_mkPub.fogGrid = (v->fogMode & 1) ? v->fogGrid : NULL;
-        s_mkPub.fogGridCols = v->fogCols; s_mkPub.fogGridRows = v->fogRows;
         s_mkPub.key = tagpu_markown_key();
         s_mkPub.gw = (float)v->gw; s_mkPub.gh = (float)v->gh;
         s_mkPub.zoom = v->zoom > 0.0f ? v->zoom : 1.0f;
         s_mkPub.zoomCx = v->zoomCx; s_mkPub.zoomCy = v->zoomCy;
-        s_mkPub.fogOrgX = (float)v->fogOrgX; s_mkPub.fogOrgY = (float)v->fogOrgY;
-        s_mkPub.fogCols = (float)v->fogCols; s_mkPub.fogRows = (float)v->fogRows;
         s_mkPub.ss = v->ss > 0 ? v->ss : 1.0f;
         s_mkPub.vpL = v->vpL; s_mkPub.vpT = v->vpT;
         s_mkPub.vw = v->vw;   s_mkPub.vh = v->vh;
@@ -1768,22 +2328,24 @@ void tagpu_mark_render(const TAGPU_FXVIEW* v)
     if (s_log) {
         static unsigned last = 0;
         if (v->frame_counter - last >= 120) {
-            char b[320];
+            char b[400];
             int nstr = 0, ndrop = 0;
             last = v->frame_counter;
             tagpu_text_stats(&nstr, &ndrop);
             _snprintf(b, sizeof b,
-                "mark: bars=%d sel=%d selover=%d cursor=%d place=%d placered=%d placetake=%d "
-                "sweep=%d swover=%d ordart=%d "
+                "mark: bars=%d sel=%d selover=%d icons=%d iconover=%d cursor=%d place=%d placered=%d placetake=%d "
+                "sweep=%d swover=%d form=%d ordart=%d "
                 "ordline=%d far=%d text=%d(lab=%d) "
                 "atlas=%d/%d over=%d key=%d vp=(%d,%d %dx%d) "
                 "zoom=%.2f%s",
-                s_cBar, s_nsel / 4, s_selover, s_ncurs / QUADV, s_cPlace, s_cPlaceRed, s_cPlaceTake,
-                s_cSweep, s_swover, s_norda / QUADV,
+                s_cBar, s_nsel / 4, s_selover, s_nicon / QUADV, s_iconover, s_ncurs / QUADV, s_cPlace,
+                s_cPlaceRed, s_cPlaceTake,
+                s_cSweep, s_swover, s_cForm, s_norda / QUADV,
                 s_nordl, s_lfar,
                 s_ntext, s_nordxOrd / QUADV, nstr, ndrop, s_xover,
                 tagpu_markown_key(), v->vpL, v->vpT, v->vw, v->vh, v->zoom,
                 s_passive ? " (passive: engine still drawing)" : "");
+            b[sizeof b - 1] = 0;
             flog(b);
         }
     }

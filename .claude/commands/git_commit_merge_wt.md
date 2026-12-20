@@ -1,11 +1,24 @@
 ---
 allowed-tools: Bash(git:*), Bash(make:*), Bash(.venv-undither/bin/python:*), Bash(grep:*), Bash(tools/tarun.py:*), Read, Edit, Write, Agent
-description: Land this worktree on local main — commit, merge main in, then CHECK every landing gate (build, documentation pass, dedicated review) and run whichever is missing before fast-forwarding main
+description: A local landing on the feature branch (`local`: commit, build, docs, review) or a finished feature's landing on local main (merge main in, every gate checked again, then the fast-forward). The replay gate is /git_publish's.
 ---
 
 # Git Commit + Merge Worktree — the landing, with its gates checked
 
-Argument (optional commit message): `$ARGUMENTS`
+Arguments: `$ARGUMENTS` — `local` first for a local landing; the rest is an optional commit message.
+
+**Two modes** (CLAUDE.md, *Commit freely, land locally, merge to main once*):
+
+- **`local` — a local landing**: one finished unit of the feature, on its branch. Steps 1, 3, 4 and
+  5 only: commit, build, documentation, review. Steps 2 and 6 are skipped and `main` does not
+  move. The review reads the diff since the previous local landing.
+- **No `local` — the feature's landing on main**, once, when the feature is complete: every step.
+  Step 2 merges main in, Steps 3 to 5 are checked again against the whole feature (each local
+  landing's gates count, so this costs little when they were met), and Step 6 fast-forwards local
+  `main`.
+
+**Neither mode runs the replay gate.** `/git_publish` runs it once over everything about to be
+pushed (`origin/main..main`): a landing never waits on the machine's game runs (Step 4b).
 
 **Invoking this command declares the work ready to land** — by the human directly, or by
 an agent that owns the landing. The review runs from inside this command without asking
@@ -16,23 +29,22 @@ extra, and one where they were forgotten gets them here instead of on `main`.
 The gates, in order:
 
 1. Commit any local changes in the current worktree.
-2. Merge `main` into this branch (fast-forward, or a merge commit if diverged).
+2. Merge `main` into this branch (fast-forward, or a merge commit if diverged). *Landing on main only.*
 3. Build gate — the DLL compiles on the post-merge tree.
 4. Documentation gate — the pass CLAUDE.md requires, checked against the diff.
-4b. Replay gate — the changed simulation features' test groups, checked against a
-   `replay-roundtrip:` note.
+4b. Replay gate — not run here: `/git_publish` runs it before the push.
 5. Review gate — `medium` (or `high`) dedicated review, checked against a record of what was
    reviewed; findings verified and fixed as new commits; build re-run if anything changed.
-6. Fast-forward local `main` to this branch. Landing is local: publishing to GitHub is the
+6. Fast-forward local `main` to this branch. *Landing on main only.* Landing is local: publishing to GitHub is the
    separate `/git_publish`, with the content scan in front of it — this command never pushes.
 
 **The landing is a run in the runs viewer** (`/runs`, `.claude/skills/ta-runs`): its gates are
-the steps, and the replay gate's `tareplay` run files itself under the step that is running. Begin
-it before Step 1, mark each gate as it starts and ends, and end it with the landing:
+the steps. Begin it before Step 1, mark each gate as it starts and ends, and end it with the
+landing:
 
 ```bash
 tools/tarun.py begin landing --title "landing $(git branch --show-current) -> main" \
-    commit merge build docs replay review ff
+    commit merge build docs review ff      # local: --title "local landing ..." commit build docs review
 tools/tarun.py step landing build start
 tools/tarun.py step landing build pass        # fail, or skipped --detail "already met: <record>"
 tools/tarun.py end landing pass               # fail; unrun when it stops on an escalation
@@ -107,7 +119,8 @@ Then:
 
 ## Step 2 — Merge main into this branch
 
-Before the docs and the review, so that both look at the tree that will actually land.
+**Landing on main only**; a local landing skips it, so each local review reads the feature's own
+commits. Before the docs and the review, so that both look at the tree that will actually land.
 
 - If the current branch IS `main`, **STOP** — this flow is for worktree/feature branches.
 - Run `git log HEAD..main --oneline`.
@@ -194,8 +207,8 @@ There is no test suite; the gate is that the DLL compiles cleanly.
 - **Skip entirely only if nothing changed**: if Step 1 committed nothing AND Step 2 merged nothing AND `git log main..HEAD` is empty, there is nothing new to gate.
 - **Skip when the landing changes no file under `tagpu/ddraw/**`** (`git diff --name-only main...HEAD`). Call out the skip in the summary.
 
-Run the build in the foreground, both variants: **ddraw.dll** — `make -C tagpu/ddraw -j$(nproc)`
-— and the stock-limits comparison build, `make -C tagpu/ddraw -j$(nproc) LIMITS=stock`. The
+Run the build in the foreground, under the run lock, both variants: **ddraw.dll** — `tools/runlock.py make -- -C tagpu/ddraw`
+— and the stock-limits comparison build, `tools/runlock.py make -- -C tagpu/ddraw LIMITS=stock`. The
 simulation files differ between the two by `#ifdef`, and each build checks only its own objects.
 
 Each build runs its source checks before it links, among them `tools/thread-split-check.sh` (no
@@ -215,8 +228,9 @@ Treat new warnings from changed files as worth reporting even when the build suc
 
 ## Step 4 — Documentation gate: check it, then do what is missing
 
-**The landing's diff is `git diff main...HEAD`** (Step 1 committed everything, Step 2 merged
-main in). Decide from it:
+**The landing's diff is `git diff main...HEAD`** (Step 1 committed everything; at the landing on
+main, Step 2 merged main in). For a local landing it is the feature so far, which the checks below
+read whole: a fact an earlier local landing documented passes again. Decide from it:
 
 - **Does the landing touch engine code?** `tagpu/ddraw/src/**`, `tagpu/ddraw/inc/**`,
   or `tools/tacli`. If not, the gate passes — say so and go to Step 5.
@@ -354,11 +368,6 @@ result.**
 **This records what the work showed; it does not re-plan the gate.** If the gate's *exit
 condition* is what has to change, that is **escalation reason 1** and it is the human's.
 
-If the landing is also tracked outside the repository, that record gets the same re-cut, from
-whatever drives the landing. **The link between them is one-way:** tracked content never names
-an outside tracker or its ticket ids (`_local/sanitize-scan.sh` treats both as soft tells), so the
-plan note never names its ticket, and the join in the published direction is the landing number.
-
 **The bar for the prose is the same as rule 2 above**: every claim traceable to disassembly or a
 live measurement, never to memory or to an agent's report you did not check. Mark guessed names
 `[INFERRED]`. Say what is *not* covered rather than writing as though it were.
@@ -377,17 +386,13 @@ fire under injected input" (it does; the trigger is an exact equality on the out
 The most reused output of that landing was the page for functions we only *read* — the camera
 stepper `0x41CA10`, the scroll poll `0x41CE90`, the dead clamp `0x41C450`.
 
-## Step 4b — Replay gate
+## Step 4b — Replay gate: not a landing's
 
-Applies when `git diff --name-only main...HEAD` touches a gated file (a `sim` file of
-`thread-split.allow`, the recorder's own files, a replay TSV, a test group or a scenario a test group
-names; `tools/replay/tareplay.py landing --check` lists them). It passes when that command exits
-0: a passing `replay-roundtrip:` note on a commit R, and nothing gated changed in `R..HEAD`.
-Otherwise run `tools/replay/tareplay.py landing` on HEAD. A failure is the change's own: fix it in
-a new commit and re-run, three attempts. A game that cannot start at all (no X server, Wine, an
-instance) is escalation reason 3. An `UNFEATURED` line or an `UNCOVERED` function is fixed with a
-declaration or a test group that reaches it; landing without one is the owner's decision. Run it
-before Step 5; a review fix that touches a gated file runs it again.
+**Neither mode runs it.** The replay gate (`tools/replay/tareplay.py landing`, CLAUDE.md
+*Simulation changes stay replayable*) runs once at `/git_publish`, over everything about to be
+pushed (`origin/main..main`), so a landing never waits for the machine's game runs. Say in the
+summary whether the feature touches a gated file (`tools/replay/tareplay.py landing --check`
+says whether it does), so the publish knows what it will play; do not run the gate here.
 
 ## Step 5 — Review gate: check it, then run it if it is missing
 
@@ -420,13 +425,19 @@ by every worktree, and never touch the tree). Check:
 git log --format='%h %s%n%N' main..HEAD | grep -B1 'landing-review:'
 ```
 
+**A local landing's review reads the diff since the previous local landing**: from the commit the
+newest `landing-review:` note in `main..HEAD` sits on (`R..HEAD`), or `main...HEAD` for the feature's
+first. At the landing on main, the notes of the local landings are the record; only what came after
+the newest one is still to review.
+
 - **No `landing-review:` note anywhere in `main..HEAD`** → the review is missing. Run it (below).
 - **A note exists on some commit `R`.** List what came after it: `git log R..HEAD --oneline` and
   `git diff --stat R HEAD`.
   - Nothing after it → the gate passes.
   - Only the commits that acted on that review's findings, or docs → passes; say so.
   - Anything else in the review paths (new code, a further fix that is not one of the findings)
-    → the reviewed diff is not the diff that lands. Re-run the review on `main...HEAD`.
+    → the reviewed diff is not the diff that lands. Review what came after it, `R..HEAD` (a local
+    landing's range), with the earlier notes as context.
 
 ### Running it — in a dedicated read-only review context
 
@@ -481,7 +492,8 @@ The brief must contain, in the agent's own prompt (it starts with no context):
    TRANSIENT, PRIVATE or INSTALL is the silent kind; **new direct calls to an effect sink and new
    engine writes on a puppet**; and **every loosening** (an exclusion, a `presentation` mark,
    TRANSIENT or PRIVATE on memory the simulation reads), and **each new or moved `SIM_FEATURE`
-   region, and whether its test groups reach it** (the Step 4b note's `reached=`).
+   region, and whether its test groups reach it** (the publish's replay gate measures the reach;
+   the reviewer reads the declarations).
 6. **The report format**: a ranked list, most severe first; per finding the file and line, a
    one-sentence defect, the concrete failure scenario (inputs/state → wrong output), and
    `CONFIRMED` (verified in code or disassembly) or `PLAUSIBLE`; an explicit "nothing survived
@@ -514,6 +526,8 @@ Re-run the review only if the fixes were themselves substantial (the check above
 
 ## Step 6 — Fast-forward local `main` to this branch
 
+**Landing on main only.** A local landing ends after Step 5: report it and leave `main` where it is.
+
 Because Step 2 merged `main` into this branch, `main → HEAD` is now a pure fast-forward.
 
 - Run `git log main..HEAD --oneline`. **If empty**: nothing to land — report "main already contains this branch." and exit.
@@ -534,6 +548,6 @@ After a successful run, report:
 - **Each gate's verdict**: docs — already done / done now (what was added) / not needed;
   review — already recorded on `<sha>` / run now with `<model>` at `<effort>` (`n` findings, `k` acted
   on, `m` rejected and why) / skipped and why.
-- The range `main` advanced by in Step 6 (e.g., `50b2272..a1b2c3d`), and where it was updated (worktree path or headless ref).
+- The range `main` advanced by in Step 6 (e.g., `50b2272..a1b2c3d`), and where it was updated (worktree path or headless ref); for a local landing, "main not moved" and the reviewed range.
 
 Keep the final report under 15 lines.

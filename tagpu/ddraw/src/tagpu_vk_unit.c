@@ -33,9 +33,9 @@
 
    2. PER-UNIT UNIFORMS, WHICH IS WHAT A UNIT PASS IS. Every draw a Vulkan
       command buffer records is submitted together, so nothing can be
-      re-uploaded between two draws. Each unit therefore gets its own window
-      in the slot's SMALL buffer, bound with two dynamic offsets; every unit's
-      pose shares one STORAGE buffer, and the unit's window carries its three
+      re-uploaded between two draws. Each unit therefore gets its own block
+      in the slot's SMALL buffer, bound by a dynamic offset; every unit's
+      pose shares one STORAGE buffer, and the unit's block carries its three
       base indices into it. That is the whole of the per-unit cost and it is
       the pass's memory story:
 
@@ -43,25 +43,26 @@
                           whole, in tagpu_posebake.h's layout, so a unit costs
                           what its model has: 48 bytes a piece plus two word
                           runs padded to a vec4 -- 2 016 bytes for stock's
-                          worst, 36 pieces -- then a nanoframe's wire, 48
-                          bytes an edge (`wire_records`), and after them the
+                          worst, 36 pieces -- and after them the
                           effects models' runs, 32 bytes each
                           (tagpu_fxmodel.h). Its
                           size is checked every frame against the device's
                           `maxStorageBufferRange`, which the spec puts at
                           128 MB or more.
-        the SMALL buffer  four vertex-stage blocks (body, caster, hard shadow,
-                          wire) and three fragment-stage blocks a unit, each
-                          at a device-accepted offset: 1 728 bytes a unit at
-                          the reference device's 64-byte alignment. After
-                          every unit's window, an effects model's two -- the
-                          body's vertex and fragment block, all `RS_FX`
-                          binds -- 512 bytes a model.
+        the SMALL buffer  first what every unit of the frame shares, one
+                          block a draw kind and stage (VP_*, FP_*), written
+                          once a frame; then ONE block a unit, the `Unit`
+                          both stages declare (tagpu_glsl.h), which every
+                          draw of that unit binds -- its body, its hard
+                          shadow, its wire, its cast -- and after every
+                          unit's an effects model's, the same block. 112
+                          bytes at a device-accepted offset: 128 a unit and a
+                          model at the reference device's 64-byte alignment.
 
       Both grow to the frame's own size and are given back the moment a frame
       hands nothing over -- §2.28's rule. AT THE DESIGN POINT, 15 001 units
       (TAGPU_PK_DESIGN_SLOTS) all posed and on screen at stock's worst model,
-      that is 30.2 MB of pose and 25.9 MB of blocks per frame slot, times the
+      that is 30.2 MB of pose and 1.9 MB of blocks per frame slot, times the
       slot count in address space. Only a frame that large pays it.
 
    3. PER-TYPE VERTEX BUFFERS, AND A SERIAL RATHER THAN A POINTER. Every unit
@@ -100,12 +101,16 @@
 
    ---- WHAT IT DOES NOT DO ----
 
-   THE NANOFRAME WIRE IS LINE RECORDS, ITS OWN VERTEX STAGE, AND A SIXTH AND
-   SEVENTH BLOCK. `wire_records` poses the bake's WIRE range on the CPU into
-   one record an edge -- its two ends as line-grid pixels, decided by
-   tagpu_line.h's rule -- and tagpu_posedraw.c's WVS draws each as a band that
-   the fragment stage cuts to `0x4CC7AB`'s walk thickened to `ss`, one game
-   pixel wide at any `ss`. Drawn
+   THE NANOFRAME WIRE IS ITS OWN VERTEX STAGE AND A SIXTH AND SEVENTH BLOCK.
+   tagpu_posedraw.c's WVS reads the bake's WIRE range out of the unit's own
+   streams, one edge an instance, poses both ends as VS poses a vertex, places
+   them on the line grid by tagpu_line.h's rule, drops the edges of a face
+   wound against the screen, and draws a band that the fragment stage cuts to
+   0x4C0820's rows walked on the game grid, each pixel a whole ss x ss block,
+   one game pixel wide at any `ss`; the
+   unit's own whole model hides its back lines through the stencil
+   (`build_nano_pipelines`). The CPU does one draw a nanoframe, as for its body; it
+   places the ends itself only for the A/B frame's line list (`wire_ref`). Drawn
    after every body with uNanoOn 0 (the outline carries its own colour and
    must not be re-classified by the recolour it is drawn beside), uWaterMode 0,
    uAlpha 1, uCast (0, 0, 1). It needs no device feature, so no device draws
@@ -155,6 +160,7 @@
 #include "tagpu_vk_pass.h"
 #include "tagpu_vk_restore.h"   /* this lane restores the twin itself */
 #include "tagpu_vk_stage.h"     /* the bounded upload of the base atlas */
+#include "tagpu_vk_fog.h"       /* the slot's fog image, binding 43 */
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -166,34 +172,47 @@
 #include "tagpu_vk_fx.h"      /* tagpu_vk_fx_models_ok: the effects models' gate */
 #include "tagpu_posedraw.h"
 #include "tagpu_posebake.h"
-#include "tagpu_line.h"     /* the wire records' ends, and the A/B's line list */
+#include "tagpu_line.h"     /* the wire's anchor on the line grid, and the A/B's line list */
 #include "tagpu_packet.h"    /* tagpu_grow_stress, and nothing else of it */
 #include "tagpu_classicpp.h" /* aniso=: the knob the producer publishes too */
 #include "tagpu_gaf.h"       /* tagpu_gaf_rects_due */
 #include "tagpu_pal.h"       /* tagpu_pal_expand */
 #include "tagpu_fxmodel.h"   /* TAGPU_FXM_RUN_MAX, the runs' budget */
+#include "tagpu_glsl.h"      /* `Unit`'s layout and TAGPU_GLSL_PASS_* */
 #include "spirv/tagpu_posedraw.spv.h"
 #include "spirv/tagpu_native.spv.h"
 
 /* the two std140 blocks, at the sizes the generated SPIR-V headers print for
    them. The pose is a storage buffer sized per frame, so it has no size here. */
-#define VGL_SZ  192                        /* tagpu_posedraw::VS  _Globals    */
-#define FGL_SZ  272                        /* tagpu_native::FS    _Globals    */
-#define FGL_GRID 256                       /* ...its `uGrid`, the line test's */
-/* a wire line record: three vec4 (tagpu_posedraw.c WVS) */
-#define WIRE_REC_F 12
+/* The three blocks, at the sizes and std140 offsets the generated headers print
+   (`Unit`'s are tagpu_glsl.h's table, which the compiled modules were decoded
+   against). */
+#define VPASS_SZ 112                       /* tagpu_posedraw::VS  _Globals    */
+#define FPASS_SZ 240                       /* tagpu_native::FS    _Globals    */
+#define FPASS_GRID 208                     /* ...its `uGrid`, the line test's */
+#define FPASS_HIDER 228                    /* ...its `uHideR`, the height test's */
+#define UNIT_SZ  128                       /* both stages' `Unit`             */
+/* WHAT A FRAME SHARES, ONE BLOCK A DRAW KIND. A draw binds the kind's block of
+   each stage and the unit's own, so nothing a unit carries is written twice
+   and nothing a frame carries is written a unit.
+     vertex    the body's (every body, ghost, effects model and wire), the hard
+               shadow's (uPass), the cast's (the light's matrix and uDepthPass),
+               a nanoframe's whole model's (uPass MASK)
+     fragment  the body's, the hard shadow's, the wire's and the whole model's
+               (uPass), and an effects model's, which receives no shadow
+               (uShadowOn 0) */
+enum { VP_BODY = 0, VP_SHADOW, VP_CAST, VP_MASK, VP_HOLE, VP_N };
+enum { FP_BODY = 0, FP_SHADOW, FP_WIRE, FP_FX, FP_MASK, FP_ABOVE, FP_N };
 
 /* the two vertex bindings, which are the bake's two streams */
 #define GEOM_STRIDE (TAGPU_PB_GEOMST * 4)  /* 56 */
 #define MAT_STRIDE  (TAGPU_PB_MATST * 4)   /* 52 */
 
-/* the fog grid is RG8 and the widest the wide-fog builder produces is well
-   inside this; a bound here is what keeps a handed-over number from sizing an
-   allocation (the scaffold's rule). Every grid the hand-over carries passes
-   it, so a frame `frame_down`'s forecast lets draw is never stood down by
-   its grid's size. */
-#define FOG_MAXDIM 1024
-typedef char unit_fog_holds_carried[(FOG_MAXDIM >= TAGPU_PD_FOG_MAXDIM) ? 1 : -1];
+/* THIS FRAME'S uFogSize: the source the slot's fog image holds
+   (tagpu_vk_fog_size), set by `upload_draw` before any fragment block is
+   filled, so every block of the frame carries the size of the image its set
+   names. Render thread only. */
+static int s_fogW, s_fogH;
 
 /* per-type vertex buffers: one per bake entry the bake can hold, so this
    table is never the binding limit on a frame the bake could serve, and
@@ -234,7 +253,6 @@ enum { ST_UNBUILT = 0, ST_READY = 1, ST_REFUSED = 2 };
 
 static int s_state;
 static int s_downOwed;                     /* a teardown the seam still owes us */
-static int s_downPaying;                   /* ...and the seam is paying it NOW  */
 static int s_drawThis;                     /* `prepare` left a draw for `record` */
 static int s_abFrame;
 static int s_saidRestored, s_saidNoMirror, s_saidShadow, s_saidOther;
@@ -248,7 +266,7 @@ static int s_saidAniso;                 /* ...and its filter could not be matche
 static VkDescriptorSetLayout s_dslMain, s_dslCast;
 static VkPipelineLayout      s_ploMain, s_ploCast;
 static VkPipeline            s_pipeBody, s_pipeGhost, s_pipeFx, s_pipeCast;
-/* the nanoframe wire: WVS's bands over the CPU's line records, into the body's
+/* the nanoframe wire: WVS's bands over the bake's WIRE pairs, into the body's
    depth. VK_NULL_HANDLE = refused, and then no wire is drawn */
 static VkPipeline            s_pipeWire;
 /* THE CLASSIC HARD SHADOW'S PAIR, and it is a pair because one blend per
@@ -256,6 +274,16 @@ static VkPipeline            s_pipeWire;
    `build_shadow_pipelines`. */
 static VkPipeline            s_pipeShMark, s_pipeShDraw;
 static int                   s_shOk;       /* the pair built, stencil and all */
+/* A NANOFRAME'S STENCIL DRAWS (`build_nano_pipelines`): the hole its whole
+   model punches in its slant, set, marked around and cleared -- and its
+   wire, marked into the depth, hidden by its whole model, then drawn -- and
+   its body, drawn only where nothing erased above the band covers it. Each
+   group is built whole or not at all; `s_holeOk`, `s_hideOk` and `s_frontOk`
+   say which. */
+static VkPipeline            s_pipeHoleSet, s_pipeHoleClr, s_pipeShMarkHole;
+static VkPipeline            s_pipeWireMark, s_pipeWireHide, s_pipeWireDraw;
+static VkPipeline            s_pipeAboveSet, s_pipeFrontBody, s_pipeAboveClr;
+static int                   s_holeOk, s_hideOk, s_frontOk;
 static VkRenderPass          s_castRp;     /* what s_pipeCast was built against */
 static VkDescriptorPool      s_dpool;
 static VkSampler             s_samp, s_sampCmp, s_sampTwin;
@@ -358,6 +386,10 @@ typedef struct {
     VkDeviceMemory mem;
     VkDeviceSize   size;
     unsigned       lastFrame;
+    /* the bake's entry this buffer is the stream of, and which table it is in: a key the
+       bake checks against the serial (tagpu_posebake.h), never followed here */
+    const void*    ent;
+    int            mat;
 } VBENT;
 static VBENT s_vb[VB_MAX];
 /* THE LOOKUP IS A HASH ON THE SERIAL: `vb_find` runs four times a unit a
@@ -385,6 +417,56 @@ typedef struct {
 static VBRET*   s_ret;
 static unsigned s_nret, s_retCap;
 
+/* THE TABLE'S DEVICE ALLOCATIONS ARE BOUNDED, LIVE AND RETIRING TOGETHER. Each buffer is one
+   allocation and a device counts them (`maxMemoryAllocationCount`, 4 096 at the
+   specification's floor); an evicted buffer stays allocated until every slot has turned
+   over, so a keep alone bounds nothing on a frame that brings in new streams with the table
+   at its keep. The device's count is shared out, and each share is held where it is spent:
+
+     VB_OTHERS      everything that is neither table. An allowance, not a bound: MEASURED, at
+                    most 276 allocations a game, vertex buffers included, over the test
+                    games whose `gpumem:` line the instances keep.
+     VB_WIKI_SHARE  the wiki's copy of this pass, whose table is its stage's bound and never
+                    less (asserted below).
+     the rest       the game's table.
+
+   `s_vbAlloc` is this copy's share and `vb_slot` makes no buffer past it. THE GAME'S COPY
+   NEVER MEETS THAT REFUSAL, BY AN ORDERING WITH THE BAKE: a buffer is only ever made from a
+   stream the bake owes, the bake owes no more streams than the room last said (`room_say`,
+   tagpu_posebake_room), and the room is said again after every change to either count
+   before the bake next runs. So a view that would pass the share is short of its newest
+   types, where it was a refused allocation and the lane coming down. The wiki's bake keeps
+   its streams and owes nothing, so its copy meets the refusal itself: a frame that would
+   pass its share draws no unit until the retire has turned over.
+
+   `s_vbKeep` IS THE KEEP THE SHARE AFFORDS: VB_KEEP, or the share less VB_RETIRING where
+   that is smaller, so the buffers retiring have their room and an eviction always buys
+   some. THE TABLE COMES BACK TO IT EVERY FRAME (`upload_draw`, after the frame's buffers
+   are stamped): a view that names more buffers than the keep grows the table to the share,
+   and nothing else would shrink it again -- an eviction is otherwise made by a new buffer,
+   and at the share there is no room for one. A VIEW THAT NEEDS MORE THAN THE SHARE CHURNS,
+   as any cache smaller than its working set does: MEASURED with the share forced to 1 500,
+   a keep of 1 244, on a view that settles at 2 250 buffers (scenarios/zombie-kingdom-13k,
+   the whole map in view): the table stands at 1 244, 19 778 entries baked and 18 534
+   dropped in three and a half minutes, 344 banded frames, and no pass refused.
+
+   A device that allows VB_UNCOUNTED allocations bounds neither table. */
+#define VB_OTHERS      384u
+#define VB_WIKI_SHARE 1024u
+#define VB_UNCOUNTED 131072u
+#if TAGPU_PB_KEEPSTREAMS
+#define VB_RETIRING ((unsigned)(VB_WIKI_SHARE - VB_MAX))
+typedef char vb_wiki_share_holds_its_table[(VB_MAX + 64 <= (int)VB_WIKI_SHARE) ? 1 : -1];
+#else
+#define VB_RETIRING 256u
+/* at the specification's floor the game's share is 2 688 and its keep 2 432, over the 2 250
+   buffers the widest view measured settles at (tagpu_posebake.h, the keeps) */
+typedef char vb_floor_keep_covers_the_measured_view
+    [(4096u - VB_OTHERS - VB_WIKI_SHARE - VB_RETIRING >= 2250u) ? 1 : -1];
+#endif
+typedef char vb_uncounted_holds_both[((unsigned)VB_MAX + VB_WIKI_SHARE + VB_OTHERS <= VB_UNCOUNTED) ? 1 : -1];
+static unsigned s_vbAlloc, s_vbKeep;
+
 /* ---- one of these per frame slot, and every field of it is ours for the
    duration of the hooks we are handed that slot on. ---- */
 typedef struct {
@@ -398,46 +480,42 @@ typedef struct {
     unsigned char*  pmap;
     VkDeviceSize    pcap;
 
-    VkBuffer        vstage;                /* this frame's vertex uploads      */
-    VkDeviceMemory  vsmem;
-    unsigned char*  vsmap;
-    VkDeviceSize    vscap;
+    TAGPU_VKSTAGE   vstage;                /* this frame's vertex uploads, when they
+                                              fit it (`s_band` when they do not) */
 
     TAGPU_VKSTAGE   stage;                 /* the base atlas's, when one is due */
 
-    VkImage         pal, fogGrid, shk;
-    VkDeviceMemory  palMem, fogGridMem, shkMem;
-    VkImageView     palView, fogGridView, shkView;
+    VkImage         pal, shk;
+    VkDeviceMemory  palMem, shkMem;
+    VkImageView     palView, shkView;
     VkBuffer        smallStage;
     VkDeviceMemory  smallMem;
     unsigned char*  smallMap;
-    int             fogW, fogH;
 
     VkDescriptorSet dsMain, dsCast;
     int             built;
 } SLOT;
 static SLOT s_slot[TAGPU_VK_SLOTS];
 
-/* ONE STAGING BUFFER CARRIES THE THREE SMALL UPLOADS: the palette (256 x 1
-   RGBA8), the face-shade multiplier (32 x 1 R32F), then the fog grid (cols x
-   rows RG8, a different size whenever the view walks far enough for the grid
-   to be re-laid). One allocation, three copy regions at three offsets -- and
-   the buffer is rebuilt with the fog image, by the same call, so the two can
-   never disagree about the size. Every offset is a multiple of 4 and of its
-   image's texel block size, which is what vkCmdCopyBufferToImage requires of
-   a bufferOffset. */
+/* ONE STAGING BUFFER CARRIES THE TWO SMALL UPLOADS: the palette (256 x 1
+   RGBA8) and the face-shade multiplier with the shade table under it (32 x 257
+   R32F, tagpu_render3do.h `tagpu_r3d_shade_k`), two copy regions at two
+   offsets, made with the slot's fixed half. Both offsets are a multiple of 4
+   and of their image's texel block size, which is what vkCmdCopyBufferToImage
+   requires of a bufferOffset. The fog image is the slot's in tagpu_vk_fog.c,
+   shared with every world pass. */
 #define SMALL_PALOFF 0                           /* 256 x 1  RGBA8            */
-#define SMALL_SHKOFF (256 * 4)                   /* 32 x 1   R32F             */
-#define SMALL_FIXED  (256 * 4 + 32 * 4)
-#define SMALL_FOGOFF SMALL_FIXED                 /* cols x rows RG8           */
+#define SMALL_SHKOFF (256 * 4)                   /* 32 x 257 R32F             */
+#define SMALL_SHKBYTES (TAGPU_R3D_SHK_W * TAGPU_R3D_SHK_H * 4)
+#define SMALL_FIXED  (SMALL_SHKOFF + SMALL_SHKBYTES)
 
 /* this frame's draw list, filled by `upload` and read by `cast` and `record` */
 typedef struct {
     VkBuffer geom, mat;
     uint32_t first, count;
-    /* its window's first byte in the slot's uniform buffer, which the block
-       writer fills and every stage binds from -- one number for both, so the
-       two cannot name different blocks -- and its record in the hand-over */
+    /* its `Unit` block's first byte in the slot's uniform buffer, which the
+       block writer fills and every stage binds from -- one number for both, so
+       the two cannot name different blocks -- and its record in the hand-over */
     uint32_t uoff;
     uint32_t rec;
     int      casts;
@@ -447,25 +525,20 @@ typedef struct {
        TAGPU_PDSH_* and the `first`/`count` the hand-over already resolved */
     int      shKind;
     uint32_t shFirst, shCount;
-    /* the nanoframe wire: its first line record in the pose buffer, in vec4,
-       and how many records -- 0 = none (`wire_records`) */
-    uint32_t wireBase, wireCount;
+    /* the nanoframe wire: the WIRE range's first vertex in the unit's streams
+       and its edge count -- 0 = none -- and the anchor on the line grid,
+       whole pixels and the fraction (`wire_anchor`) */
+    uint32_t wireFirst, wireCount;
+    int      wireKi[2];
+    float    wireKf[2];
+    int      nano;                         /* the hand-over's `nanoOn`         */
 } DRAW;
 static DRAW*    s_draw;
 static unsigned s_drawCap, s_ndraw, s_ncast;
 static int      s_scissorOn, s_vpL, s_vpT, s_vw, s_vh;
 static float    s_gw, s_gh;            /* the game frame those four are in */
-static int      s_ss = 1;              /* the ss the wire records were built at */
+static int      s_ss = 1;              /* the ss the wire's ends were placed at */
 static int      s_shadowOn;            /* the hand-over's `shadowOn`         */
-/* the offsets inside a window that `upload` settled and the three draw hooks
-   bind with: a unit's six blocks after its first, and a model's fragment
-   block after its one vertex block (`s_fxFglOff`). They are the device's
-   alignment applied to two block sizes, so they cannot change inside a frame
-   -- but they are recomputed every `upload` rather than once at build,
-   because `build` is where the alignment is read and a pass that cached them
-   would have two places to keep in step. */
-static VkDeviceSize s_vglOff2, s_vglOff3, s_vglOff4, s_fglOff, s_fglOff2, s_fglOff3,
-                    s_fxFglOff;
 /* this frame's packed pose, in bytes: the range both sets bind, and so what
    the shader's `uPose.length()` answers */
 static VkDeviceSize s_poseBytes;
@@ -519,6 +592,19 @@ static VkDeviceSize align_up(VkDeviceSize v, VkDeviceSize a)
     return a ? ((v + a - 1) / a) * a : v;
 }
 
+/* WHERE A FRAME'S SHARED BLOCKS ARE in the slot's uniform buffer: the vertex
+   stage's VP_N from byte 0, the fragment stage's FP_N after them, every block
+   at the device's alignment, and the units' blocks from `pass_bytes` on. They
+   are the alignment applied to three sizes, read at `build` and fixed for the
+   pass's life, so the writer and the three draw hooks compute them from the
+   one place. */
+static VkDeviceSize vp_off(int k) { return align_up(VPASS_SZ, s_ualign) * (VkDeviceSize)k; }
+static VkDeviceSize fp_off(int k)
+{
+    return vp_off(VP_N) + align_up(FPASS_SZ, s_ualign) * (VkDeviceSize)k;
+}
+static VkDeviceSize pass_bytes(void) { return fp_off(FP_N); }
+
 static int mem_type(const TAGPU_VKPASS* d, uint32_t bits, VkMemoryPropertyFlags want)
 {
     VkPhysicalDeviceMemoryProperties mp;
@@ -530,6 +616,16 @@ static int mem_type(const TAGPU_VKPASS* d, uint32_t bits, VkMemoryPropertyFlags 
     return -1;
 }
 
+/* The allocation that last came back refused, for the refusal's log line: which call, what it
+   answered and how large the request was. A refused frame is the lane coming down, and "the
+   device would not" reads the same for a full device, a full address space and a full heap. */
+static struct { const char* call; long answer; unsigned long long bytes; } s_short;
+
+static void short_note(const char* call, long answer, unsigned long long bytes)
+{
+    s_short.call = call; s_short.answer = answer; s_short.bytes = bytes;
+}
+
 static int mk_buffer(const TAGPU_VKPASS* d, VkDeviceSize size, VkBufferUsageFlags use,
                      VkMemoryPropertyFlags props, VkBuffer* buf, VkDeviceMemory* mem,
                      unsigned char** map)
@@ -537,26 +633,36 @@ static int mk_buffer(const TAGPU_VKPASS* d, VkDeviceSize size, VkBufferUsageFlag
     VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
     VkMemoryRequirements mr;
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    VkResult r;
     int mt;
     void* p = NULL;
     bi.size = size ? size : 1;
     bi.usage = use;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(d->dev, &bi, NULL, buf) != VK_SUCCESS) return 0;
+    if ((r = vkCreateBuffer(d->dev, &bi, NULL, buf)) != VK_SUCCESS) {
+        short_note("vkCreateBuffer", (long)r, bi.size);
+        return 0;
+    }
     vkGetBufferMemoryRequirements(d->dev, *buf, &mr);
     mt = mem_type(d, mr.memoryTypeBits, props);
-    if (mt < 0) { vkDestroyBuffer(d->dev, *buf, NULL); *buf = VK_NULL_HANDLE; return 0; }
-    ai.allocationSize = mr.size;
-    ai.memoryTypeIndex = (uint32_t)mt;
-    if (vkAllocateMemory(d->dev, &ai, NULL, mem) != VK_SUCCESS) {
+    if (mt < 0) {
+        short_note("no memory type", 0, bi.size);
         vkDestroyBuffer(d->dev, *buf, NULL); *buf = VK_NULL_HANDLE; return 0;
     }
-    if (vkBindBufferMemory(d->dev, *buf, *mem, 0) != VK_SUCCESS) {
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = (uint32_t)mt;
+    if ((r = vkAllocateMemory(d->dev, &ai, NULL, mem)) != VK_SUCCESS) {
+        short_note("vkAllocateMemory", (long)r, mr.size);
+        vkDestroyBuffer(d->dev, *buf, NULL); *buf = VK_NULL_HANDLE; return 0;
+    }
+    if ((r = vkBindBufferMemory(d->dev, *buf, *mem, 0)) != VK_SUCCESS) {
+        short_note("vkBindBufferMemory", (long)r, mr.size);
         vkFreeMemory(d->dev, *mem, NULL); vkDestroyBuffer(d->dev, *buf, NULL);
         *buf = VK_NULL_HANDLE; *mem = VK_NULL_HANDLE; return 0;
     }
     if (map) {
-        if (vkMapMemory(d->dev, *mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) {
+        if ((r = vkMapMemory(d->dev, *mem, 0, VK_WHOLE_SIZE, 0, &p)) != VK_SUCCESS) {
+            short_note("vkMapMemory", (long)r, mr.size);
             vkFreeMemory(d->dev, *mem, NULL); vkDestroyBuffer(d->dev, *buf, NULL);
             *buf = VK_NULL_HANDLE; *mem = VK_NULL_HANDLE; return 0;
         }
@@ -754,6 +860,43 @@ static VBENT* vb_find(unsigned serial)
     return NULL;
 }
 
+/* THE SERIALS A FRAME'S STAGING PRE-PASS HAS COUNTED. A type's stream is staged once however
+   many of its units the frame carries: `upload_draw` links the entry at the type's first unit,
+   stamped with the frame so `vb_slot` cannot evict it, and every later unit of the type finds
+   it. Counting the miss at every unit instead reserves the type's vertices once a unit: a
+   frame that brings a whole map of units into view with none of their types uploaded -- a full
+   zoom-out, and every frame after the lane comes back up -- asked for over 1 GB of staging,
+   MEASURED on a 9 400-unit frame, which no 32-bit process maps.
+
+   An open-addressed set, emptied by moving the generation on. It takes VB_HSIZE / 2 serials,
+   so a probe always ends at a free cell; one past that is counted at each of its units, which
+   reserves too much and never too little. */
+static unsigned       s_missSerial[VB_HSIZE];
+static unsigned short s_missGen[VB_HSIZE];
+static unsigned short s_missNow;
+static unsigned       s_missCount;
+
+static void miss_begin(void)
+{
+    if (++s_missNow == 0) { memset(s_missGen, 0, sizeof s_missGen); s_missNow = 1; }
+    s_missCount = 0;
+}
+
+/* 1 the first time this pre-pass asks about the serial, 0 every time after */
+static int miss_first(unsigned serial)
+{
+    unsigned k = vb_bucket(serial);
+    for (;;) {
+        if (s_missGen[k] != s_missNow) {
+            if (s_missCount >= VB_HSIZE / 2) return 1;
+            s_missGen[k] = s_missNow; s_missSerial[k] = serial; s_missCount++;
+            return 1;
+        }
+        if (s_missSerial[k] == serial) return 0;
+        k = (k + 1) & (VB_HSIZE - 1);
+    }
+}
+
 /* a new entry, once its buffer exists and its serial is set */
 static void vb_link(VBENT* e)
 {
@@ -762,6 +905,12 @@ static void vb_link(VBENT* e)
     s_vbNext[k] = s_vbHead[b];
     s_vbHead[b] = (unsigned short)(k + 1);
     s_vbLive++;
+}
+
+static void room_say(void)
+{
+    const unsigned held = (unsigned)s_vbLive + s_nret;
+    tagpu_posebake_room(held < s_vbAlloc ? s_vbAlloc - held : 0u);
 }
 
 /* an entry back to the free slots: a live one leaves its chain first; one
@@ -780,27 +929,45 @@ static void vb_release(VBENT* e)
     s_vbFree[s_nvbFree++] = (unsigned short)k;
 }
 
+/* The least recently drawn entry no record of `frame` names goes to the retire. 0 when there
+   is none, or the retire cannot take it. */
+static int vb_evict(const TAGPU_VKPASS* d, unsigned frame)
+{
+    int i, worst = -1;
+    for (i = 0; i < s_vbTop; i++)
+        if (s_vb[i].serial && s_vb[i].lastFrame != frame &&
+            (worst < 0 || s_vb[i].lastFrame < s_vb[worst].lastFrame)) worst = i;
+    if (worst < 0 || !ret_push(d, s_vb[worst].buf, s_vb[worst].mem)) return 0;
+    /* THE BAKE'S ENTRY GOES WITH THE BUFFER (tagpu_posebake.h, A STREAM IS HELD UNTIL IT IS
+       SENT): where its stream was freed when this buffer took it, an entry left behind would
+       answer a later frame with a serial nothing holds. Dropped here, that frame bakes it
+       again and this table takes the new stream. A bake that keeps its streams drops
+       nothing, and the stream is sent again. */
+    if (s_vb[worst].mat)
+        tagpu_posebake_mat_lost((const TAGPU_PBMAT*)s_vb[worst].ent, s_vb[worst].serial);
+    else
+        tagpu_posebake_geom_lost((const TAGPU_PBGEOM*)s_vb[worst].ent, s_vb[worst].serial);
+    vb_release(&s_vb[worst]);
+    return 1;
+}
+
 /* THE SLOT A NEW BUFFER TAKES, on tagpu_posebake.h's rule and for its reason:
    never an entry this frame has drawn -- the frame in hand has already
-   recorded draws naming it -- and at the keep the least recently drawn of the
-   rest is evicted first. A unit record names two serials and the bake hands a
+   recorded draws naming it, and `upload_draw` stamps every buffer the frame's
+   records name before the first is made -- and at the keep the least recently
+   drawn of the rest is evicted first. A unit record names two serials and the bake hands a
    frame at most TAGPU_PB_FRAMEMAX of each, which is what the table holds, so a
    table with every slot live has one this frame has not drawn. An eviction
    also needs the retire to take the buffer; when it cannot, the table grows
    instead, so the retire never bounds what a frame can draw. Nothing drops the
    table at a level change: the last level's buffers are the least recently
-   drawn, so they are the first recycled. The NULL is the table full with the
-   retire unable to grow: host memory, not the frame. */
+   drawn, so they are the first recycled. The NULL is this copy's share of the
+   device's allocations spent (`s_vbAlloc`), or the table full with the retire
+   unable to grow: host memory, not the frame. */
 static VBENT* vb_slot(const TAGPU_VKPASS* d, unsigned frame)
 {
-    int i, worst = -1;
-    if (s_vbLive >= VB_KEEP || (!s_nvbFree && s_vbTop >= VB_MAX)) {
-        for (i = 0; i < s_vbTop; i++)
-            if (s_vb[i].serial && s_vb[i].lastFrame != frame &&
-                (worst < 0 || s_vb[i].lastFrame < s_vb[worst].lastFrame)) worst = i;
-        if (worst >= 0 && ret_push(d, s_vb[worst].buf, s_vb[worst].mem))
-            vb_release(&s_vb[worst]);
-    }
+    if ((unsigned)s_vbLive + s_nret >= s_vbAlloc) return NULL;
+    if ((unsigned)s_vbLive >= s_vbKeep || (!s_nvbFree && s_vbTop >= VB_MAX)) vb_evict(d, frame);
     if (s_nvbFree) return &s_vb[s_vbFree[--s_nvbFree]];
     if (s_vbTop < VB_MAX) return &s_vb[s_vbTop++];
     return NULL;
@@ -811,9 +978,9 @@ static void slot_free_sized(const TAGPU_VKPASS* d, SLOT* s)
 {
     kill_buffer(d, &s->ubuf, &s->umem, &s->umap);
     kill_buffer(d, &s->pbuf, &s->pmem, &s->pmap);
-    kill_buffer(d, &s->vstage, &s->vsmem, &s->vsmap);
+    tagpu_vk_stage_drop(d, &s->vstage);
     tagpu_vk_stage_drop(d, &s->stage);
-    s->ucap = s->pcap = s->vscap = 0;
+    s->ucap = s->pcap = 0;
     /* the models' share went with the buffers (`s_fxShort`) */
     s_fxShortOk &= ~(1u << (unsigned)(s - s_slot));
 }
@@ -822,15 +989,12 @@ static void slot_free(const TAGPU_VKPASS* d, SLOT* s)
 {
     slot_free_sized(d, s);
     kill_image(d, &s->pal, &s->palMem, &s->palView);
-    kill_image(d, &s->fogGrid, &s->fogGridMem, &s->fogGridView);
     kill_image(d, &s->shk, &s->shkMem, &s->shkView);
     kill_buffer(d, &s->smallStage, &s->smallMem, &s->smallMap);
-    s->fogW = s->fogH = 0;
     s->built = 0;
 }
 
-/* the two fixed-size images; slot_fog makes the third and the staging
-   buffer that feeds all three */
+/* the two fixed-size images and the staging buffer that feeds both */
 static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
 {
     if (s->built) return 1;
@@ -840,34 +1004,15 @@ static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
         return 0;
     /* R32_SFLOAT: a multiplier above 1 with no quantisation, and a sampled
        format every Vulkan device must support */
-    if (!mk_image(d, 32, 1, 1, VK_FORMAT_R32_SFLOAT,
+    if (!mk_image(d, TAGPU_R3D_SHK_W, TAGPU_R3D_SHK_H, 1, VK_FORMAT_R32_SFLOAT,
                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                   VK_IMAGE_ASPECT_COLOR_BIT, &s->shk, &s->shkMem, &s->shkView))
         return 0;
-    s->built = 1;
-    return 1;
-}
-
-/* the fog grid image and the one staging buffer, together: a grid whose
-   dimensions moved rebuilds both, so the buffer and the image it feeds cannot
-   disagree about the size */
-static int slot_fog(const TAGPU_VKPASS* d, SLOT* s, int w, int h)
-{
-    VkDeviceSize need;
-    if (s->fogGrid && s->fogW == w && s->fogH == h && s->smallStage) return 1;
-    kill_image(d, &s->fogGrid, &s->fogGridMem, &s->fogGridView);
-    kill_buffer(d, &s->smallStage, &s->smallMem, &s->smallMap);
-    s->fogW = s->fogH = 0;
-    if (!mk_image(d, w, h, 1, VK_FORMAT_R8G8_UNORM,
-                  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                  VK_IMAGE_ASPECT_COLOR_BIT, &s->fogGrid, &s->fogGridMem, &s->fogGridView))
-        return 0;
-    need = (VkDeviceSize)SMALL_FIXED + (VkDeviceSize)w * h * 2;
-    if (!mk_buffer(d, need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    if (!mk_buffer(d, (VkDeviceSize)SMALL_FIXED, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                    &s->smallStage, &s->smallMem, &s->smallMap))
         return 0;
-    s->fogW = w; s->fogH = h;
+    s->built = 1;
     return 1;
 }
 
@@ -907,18 +1052,28 @@ static int slot_sized(const TAGPU_VKPASS* d, SLOT* s,
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, keep);
 }
 
-static int slot_vstage(const TAGPU_VKPASS* d, SLOT* s, VkDeviceSize bytes)
-{
-    if (s->vscap >= bytes && s->vstage) return 1;
-    kill_buffer(d, &s->vstage, &s->vsmem, &s->vsmap);
-    s->vscap = 0;
-    if (!mk_buffer(d, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                   &s->vstage, &s->vsmem, &s->vsmap)) return 0;
-    s->vscap = bytes;
-    return 1;
-}
+/* A FRAME'S NEW VERTEX STREAMS GO UP ONE OF TWO WAYS, by size (tagpu_vk_stage.h).
+
+   WITHIN TAGPU_VK_STAGE_CAP they are copied into the slot's own staging and the copies ride
+   this frame's command buffer: nothing waits. That buffer lives until the slot's next frame,
+   so it is one a slot, and it is small for that reason.
+
+   PAST IT they go in bands through `s_band`, ONE buffer for the pass: each band is submitted
+   and waited on, so when the last has gone nothing submitted reads the buffer and it is
+   given back before the frame goes on. The pass holds it only for the length of that wait,
+   whatever the slot count. Its cap is a preference -- `tagpu_vk_stage_begin_to` halves a
+   refused map down to VSTAGE_FLOOR, and a band of that size still carries every stream, cut
+   across bands -- so a process short of address space sends the same bytes more slowly.
+
+   WHAT A BANDED FRAME COSTS, MEASURED on scenarios/zombie-kingdom-13k: a frame of 46 to 63
+   streams, 16 to 20 MB, waited 124 to 206 ms, most of it the frames in flight -- 793 streams
+   and 117.5 MB sent as one frame waited 234 ms. The bake hands a frame no more than
+   TAGPU_PB_OWEMAX and one stream of what it has not sent, so a first sight of many types
+   is several such frames; a live battle with the whole map in view then banded 31 to 51
+   frames in two minutes, as animated faces reached frames not yet baked. */
+static TAGPU_VKSTAGE s_band;
+#define VBAND_CAP    ((VkDeviceSize)16 << 20)
+#define VSTAGE_FLOOR ((VkDeviceSize)64 << 10)
 
 /* ---- build -------------------------------------------------------------- */
 static int build_samplers(const TAGPU_VKPASS* d)
@@ -926,7 +1081,7 @@ static int build_samplers(const TAGPU_VKPASS* d)
     VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     /* NEAREST AND CLAMP_TO_EDGE for every texture this shader looks up by an
        exact texel -- the base atlas, the palette, the face-shade multipliers,
-       the scaffold and the fog grid. The base atlas is the engine's own
+       the scaffold and the fog source. The base atlas is the engine's own
        texels in colour, and a filtered fetch would blend a texel with its
        neighbour and with the key's alpha 0.
        THE RESTORED TWIN IS THE EXCEPTION AND GETS ITS OWN SAMPLER BELOW: it
@@ -1026,21 +1181,28 @@ static int build_samplers(const TAGPU_VKPASS* d)
 
 static int build_layouts(const TAGPU_VKPASS* d)
 {
-    VkDescriptorSetLayoutBinding b[11];
+    VkDescriptorSetLayoutBinding b[13];
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     int n = 0, i;
 
     memset(b, 0, sizeof b);
-    /* the body's: the vertex-stage block, the pose, the fragment-stage block,
-       and the eight samplers inc/spirv/tagpu_native.spv.h names for
+    /* the body's: the vertex stage's shared block, the pose and `Unit`; the
+       fragment stage's shared block and `Unit` again, at the binding that stage
+       gives it; and the eight samplers inc/spirv/tagpu_native.spv.h names for
        tagpu_native::FS. The pose is NOT dynamic: every unit binds the whole
-       buffer and reaches its own slice through the base indices in its block. */
+       buffer and reaches its own slice through the base indices in its block.
+       THE FOUR DYNAMIC OFFSETS A BIND PASSES ARE IN THIS ORDER, the bindings'
+       own: 0, 2, 32, 33 -- and the cast's two are the first two. */
     b[n].binding = 0;  b[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     b[n].descriptorCount = 1; b[n].stageFlags = VK_SHADER_STAGE_VERTEX_BIT; n++;
     b[n].binding = 1;  b[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     b[n].descriptorCount = 1; b[n].stageFlags = VK_SHADER_STAGE_VERTEX_BIT; n++;
+    b[n].binding = 2;  b[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    b[n].descriptorCount = 1; b[n].stageFlags = VK_SHADER_STAGE_VERTEX_BIT; n++;
     b[n].binding = 32; b[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    b[n].descriptorCount = 1; b[n].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; n++;
+    b[n].binding = 33; b[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     b[n].descriptorCount = 1; b[n].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; n++;
     for (i = 40; i <= 47; i++) {
         b[n].binding = (uint32_t)i;
@@ -1055,8 +1217,9 @@ static int build_layouts(const TAGPU_VKPASS* d)
     if (vkCreatePipelineLayout(d->dev, &pli, NULL, &s_ploMain) != VK_SUCCESS) return 0;
 
     /* THE CASTER'S NAMES NO IMAGE AT ALL -- the file header says why. Its
-       fragment stage is tagpu_posedraw::DFS, which is `void main(){}`. */
-    dli.bindingCount = 2;
+       fragment stage is tagpu_posedraw::DFS, which is `void main(){}`: the
+       vertex stage's three bindings, which are the first three above. */
+    dli.bindingCount = 3;
     if (vkCreateDescriptorSetLayout(d->dev, &dli, NULL, &s_dslCast) != VK_SUCCESS) return 0;
     pli.pSetLayouts = &s_dslCast;
     if (vkCreatePipelineLayout(d->dev, &pli, NULL, &s_ploCast) != VK_SUCCESS) return 0;
@@ -1093,6 +1256,30 @@ static void vertex_layout(VkVertexInputBindingDescription* vb,
     vi->pNext = NULL; vi->flags = 0;
     vi->vertexBindingDescriptionCount = 2;   vi->pVertexBindingDescriptions = vb;
     vi->vertexAttributeDescriptionCount = NATTR; vi->pVertexAttributeDescriptions = va;
+}
+
+/* THE WIRE'S INPUT: the geometry stream at INSTANCE rate, two vertices a
+   step, so one instance is one of the bake's WIRE pairs -- both ends' rest
+   position and piece, at the offsets vertex_layout reads them from (0, 24),
+   and the face's vector area out of the first end's normal slots (12).
+   `record_stage` binds the stream from the WIRE range's first vertex. */
+#define NWATTR 5
+static void wire_layout(VkVertexInputBindingDescription* vb,
+                        VkVertexInputAttributeDescription* va,
+                        VkPipelineVertexInputStateCreateInfo* vi)
+{
+    memset(vb, 0, sizeof vb[0]);
+    vb[0].binding = 0; vb[0].stride = 2 * GEOM_STRIDE; vb[0].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+    memset(va, 0, sizeof va[0] * NWATTR);
+    va[0].location = 0; va[0].binding = 0; va[0].format = VK_FORMAT_R32G32B32_SFLOAT; va[0].offset = 0;
+    va[1].location = 1; va[1].binding = 0; va[1].format = VK_FORMAT_R32_SFLOAT; va[1].offset = 24;
+    va[2].location = 2; va[2].binding = 0; va[2].format = VK_FORMAT_R32G32B32_SFLOAT; va[2].offset = GEOM_STRIDE;
+    va[3].location = 3; va[3].binding = 0; va[3].format = VK_FORMAT_R32_SFLOAT; va[3].offset = GEOM_STRIDE + 24;
+    va[4].location = 4; va[4].binding = 0; va[4].format = VK_FORMAT_R32G32B32_SFLOAT; va[4].offset = 12;
+    vi->sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vi->pNext = NULL; vi->flags = 0;
+    vi->vertexBindingDescriptionCount = 1;   vi->pVertexBindingDescriptions = vb;
+    vi->vertexAttributeDescriptionCount = NWATTR; vi->pVertexAttributeDescriptions = va;
 }
 
 static int build_body_pipeline(const TAGPU_VKPASS* d)
@@ -1254,22 +1441,24 @@ static int build_body_pipeline(const TAGPU_VKPASS* d)
                     "effect with a model is not drawn, the other effects are");
     }
     /* THE WIRE PIPELINE: tagpu_posedraw.c's `WVS` with this fragment stage,
-       and like the effects models' it has NO VERTEX INPUT -- an edge's record
-       is read out of the pose buffer by its vertex index. Triangles, six a
-       record, each a band the fragment stage cuts to `0x4CC7AB`'s pixels.
+       fed the bake's WIRE pairs one an instance (`wire_layout`). Triangles,
+       six an edge, each a band the fragment stage cuts to 0x4C0820's pixels.
        Depth is the body's own -- tested LESS and WRITTEN -- and the records'
-       one-notch-nearer keys (+0.15) are what let an edge win against the
-       surface it traces. NOT CULLED: a band's winding says nothing about its
-       face, so the edges of faces seen from behind are drawn and left to the
-       depth test, where the engine's walk 0x4C0820 drops them (gpu-status.md
-       §2.98). NOT A REASON TO REFUSE THE PASS: without it a nanoframe keeps
-       its recolour and loses only the outline. */
+       one-notch-nearer keys (TAGPU_GLSL_WIRE_NEAR) are what let an edge win
+       against the surface it traces. NOT CULLED: a band's winding says
+       nothing about its face; WVS drops the edges of a face wound against the
+       screen itself. This is the wire of a device with no stencil plane,
+       which keeps the edges the erased model would hide
+       (`build_nano_pipelines` has the one that hides them). NOT A REASON TO
+       REFUSE THE PASS: without it a nanoframe keeps its recolour and loses
+       only the outline. */
     if (ok) {
         VkShaderModule wvs = mk_module(d, tagpu_spv_tagpu_posedraw_WVS,
                                        sizeof tagpu_spv_tagpu_posedraw_WVS / 4);
+        VkVertexInputBindingDescription wvb[1];
+        VkVertexInputAttributeDescription wva[NWATTR];
         VkPipelineVertexInputStateCreateInfo vin;
-        memset(&vin, 0, sizeof vin);
-        vin.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        wire_layout(wvb, wva, &vin);
         s_pipeWire = VK_NULL_HANDLE;
         if (wvs) {
             st[0].module = wvs;
@@ -1438,6 +1627,262 @@ done:
     return ok;
 }
 
+/* ---- A NANOFRAME'S STENCIL DRAWS --------------------------------------------
+   THE ENGINE DRAWS A NANOFRAME AS ONE SPRITE WITH ITS OWN DEPTH PLANE, and two
+   things it does follow from the WHOLE model while the scaffold shows only part
+   of it (engine/build-state.md):
+     - the slant 0x45A790 punches every non-key pixel of the full composite out
+       of the shadow (0x4B9D70), so the ground under the model is never
+       shadowed, erased or not;
+     - the wire 0x4C0A90 tests each pixel against the depth plane, which holds
+       the full model's heights because the recolour 0x458D30 never writes it,
+       so an erased face still hides the edges behind it.
+   Our depth buffer is the world's, shared, so the erased model cannot be put
+   in it (tagpu_native.c, the build-state recolour). These draws carry the
+   whole model in the STENCIL instead, per unit, and return every bit they set
+   to 0 before the next unit's draws, as the hard shadow's pair does:
+
+     bit 0x02  the hole. The whole model (the fragment stage's MASK: every
+               face it paints, its key texels out; the vertex stage's HOLE:
+               stood on the shadow's ground line, where the punch lays it)
+               sets it, depth untested; the slant's mark passes only where it
+               is clear; the model clears it again.
+     bit 0x04  the wire. The wire is marked with its depth WRITTEN, the whole
+               model (MASK) is drawn against that depth and clears the bit
+               where it stands a whole height above, and the wire is drawn
+               where the bit survives, taking it down as it goes -- each draw
+               keyed on the engine's whole heights (THE HEIGHTS ARE THE
+               ENGINE'S WHOLE ONES, below).
+     bit 0x08  the body's nearest surface. The engine bakes the whole model
+               into the composite first, keeping at each pixel the surface
+               whose height byte is highest -- the depth plane IS the height,
+               floor(vy) + 0x32, and the bake's spans (0x4C7A20 unlit, one
+               copy per texture width, and the lit 0x4C8020) skip a pixel
+               only when the plane's byte is above the new one (`cmp dl,al;
+               ja`, e.g. 0x4C7B53 and 0x4C8187; DISASSEMBLED), with no key
+               test, so a keyed texel takes its pixel too -- and recolours
+               that one pixel afterwards (0x458D30): an erased surface takes
+               the pixel with it, and what it covered never shows. Ours
+               recolours every fragment, so the model's fragments that the
+               recolour erases as ABOVE the band (uNanoC.x, stages A to C),
+               keyed texels included, set the bit first, depth untested, the
+               body is drawn only where it is clear, and the same draw's
+               fragments clear it. No depth is needed, by class: an
+               erased-above fragment has a height at or over the band's top
+               and every kept one lies below it, so the erased one is the
+               higher and the engine keeps it; the erased-below ones of
+               stages A and B lie under every kept one and cannot cover it.
+               Neither draw writes depth, so an erased surface still hides
+               nothing that another unit or the effects draw. The body's own
+               keyed texels are discarded, as for a finished unit, where the
+               engine's bake would keep them over what lies below.
+
+   WHAT THE MARK LEAVES: the depth of every wire pixel it wrote, the hidden
+   ones too. A hidden back edge of an erased model therefore stays in the
+   depth buffer at its own key + 0.15, and a later draw of the same depth band
+   behind it -- another nanoframe's wire, a ghost, an effects model -- loses
+   that pixel where the engine, whose erased pixels are transparent, shows
+   it. Restoring it needs the depth from before the mark, which the shared
+   buffer does not keep.
+
+   THE HEIGHTS ARE THE ENGINE'S WHOLE ONES. The wire's three draws take WFS,
+   which writes each fragment's key from a whole height: the model's
+   floor(lerp(floor(y))), the byte the depth plane holds, and the wire's the
+   same along its segment, half a step up so that a tie is the wire's
+   (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH). The model hides a wire pixel where
+   it stands a whole height above it, as the plane does.
+
+   A FACE IS LOWERED BY ITS SLOPE ACROSS THE ROW before it may hide an edge
+   (`uHideR`, written per frame in `record_stage`). The engine's wire and its
+   depth plane come out of the same edge walks: a row's span starts at the
+   walk's x with the edge's height, so a face ties with its own edges exactly.
+   Ours takes the face at the lit game pixel's centre and the edge on its exact
+   segment at that pixel's row centre, so the two differ by the face's slope
+   across the row over the distance between them: under two game pixels for
+   an edge that crosses at most one game pixel a row (tools/line-band-check.py
+   claim 5 measures 1.86 at most over ss 1..4). A face level across the
+   screen -- the ground, a wall facing the viewer -- is lowered by nothing.
+
+   WHAT IS NOT REPRODUCED: a shallower edge's lit pixel can stand further off
+   its segment (13 game pixels for the flattest the check draws), so a face
+   sloped across the row can hide its own edge there on some rows; a face
+   sloped across the row that stands one height above an edge of another
+   face within the reach keeps the edge, where the engine hides it; and the
+   ends are the posed fractional ones, not the engine's integer vertices
+   (tagpu_glsl.h), so an edge's height at a row can differ from the engine's
+   by one. */
+static VkPipeline nano_pipeline(const TAGPU_VKPASS* d, VkShaderModule vs,
+                                VkShaderModule fs, int wire, int colour,
+                                VkBool32 dtest, VkBool32 dwrite, VkCompareOp dop,
+                                const VkStencilOpState* so)
+{
+    VkPipelineShaderStageCreateInfo st[2];
+    VkVertexInputBindingDescription vb[2];
+    VkVertexInputAttributeDescription va[NATTR];
+    VkPipelineVertexInputStateCreateInfo vi;
+    VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    VkPipelineDepthStencilStateCreateInfo ds;
+    VkPipelineColorBlendAttachmentState cba;
+    VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    VkGraphicsPipelineCreateInfo gp = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    VkPipeline pipe = VK_NULL_HANDLE;
+
+    memset(st, 0, sizeof st);
+    st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = vs; st[0].pName = "main";
+    st[1] = st[0];
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs;
+
+    if (wire) wire_layout(vb, va, &vi);
+    else      vertex_layout(vb, va, &vi);
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    vp.viewportCount = 1; vp.scissorCount = 1;
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    /* the whole model culls as the body does, so it holds the faces the bake
+       paints; the wire's bands are never culled (build_body_pipeline) */
+    rs.cullMode = wire ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    memset(&ds, 0, sizeof ds);
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    ds.depthTestEnable = dtest;
+    ds.depthWriteEnable = dwrite;
+    ds.depthCompareOp = dop;
+    ds.maxDepthBounds = 1.0f;
+    ds.stencilTestEnable = VK_TRUE;
+    ds.front = *so; ds.back = *so;
+
+    memset(&cba, 0, sizeof cba);
+    cba.blendEnable = VK_TRUE;
+    cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.colorBlendOp = VK_BLEND_OP_ADD;
+    cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    cba.colorWriteMask = colour ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                   VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) : 0;
+    cb.attachmentCount = 1; cb.pAttachments = &cba;
+
+    dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
+
+    gp.stageCount = 2; gp.pStages = st;
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dy;
+    gp.layout = s_ploMain;
+    gp.renderPass = d->rp;
+    gp.subpass = 0;
+    if (vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL, &pipe) != VK_SUCCESS)
+        pipe = VK_NULL_HANDLE;
+    return pipe;
+}
+
+static void nano_drop(const TAGPU_VKPASS* d, VkPipeline* p)
+{
+    if (*p) { vkDestroyPipeline(d->dev, *p, NULL); *p = VK_NULL_HANDLE; }
+}
+
+static void build_nano_pipelines(const TAGPU_VKPASS* d)
+{
+    VkShaderModule vs, wvs, fs, wfs;
+    VkStencilOpState so;
+    s_holeOk = s_hideOk = s_frontOk = 0;
+    if (!d->stencilok) return;
+    vs = mk_module(d, tagpu_spv_tagpu_posedraw_VS, sizeof tagpu_spv_tagpu_posedraw_VS / 4);
+    wvs = mk_module(d, tagpu_spv_tagpu_posedraw_WVS, sizeof tagpu_spv_tagpu_posedraw_WVS / 4);
+    fs = mk_module(d, tagpu_spv_tagpu_native_FS, sizeof tagpu_spv_tagpu_native_FS / 4);
+    wfs = mk_module(d, tagpu_spv_tagpu_native_WFS, sizeof tagpu_spv_tagpu_native_WFS / 4);
+    if (vs && wvs && fs && wfs) {
+        memset(&so, 0, sizeof so);
+        so.failOp = VK_STENCIL_OP_KEEP;
+        so.depthFailOp = VK_STENCIL_OP_KEEP;
+
+        /* the hole: set, the slant's mark around it, cleared */
+        so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
+        so.compareMask = 0xFF; so.writeMask = 0x02; so.reference = 0x02;
+        s_pipeHoleSet = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
+                                      VK_COMPARE_OP_ALWAYS, &so);
+        so.passOp = VK_STENCIL_OP_ZERO;
+        s_pipeHoleClr = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
+                                      VK_COMPARE_OP_ALWAYS, &so);
+        /* the shadow's own mark, EQUAL on the hole bit alone: (1 & 2) is 0,
+           so it passes where the hole is clear, and writes the 1 the shadow's
+           blending half then tests for and zeroes */
+        so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_REPLACE;
+        so.compareMask = 0x02; so.writeMask = 0xFF; so.reference = 1;
+        s_pipeShMarkHole = nano_pipeline(d, vs, fs, 0, 0, VK_TRUE, VK_FALSE,
+                                         VK_COMPARE_OP_LESS, &so);
+        s_holeOk = s_pipeHoleSet && s_pipeHoleClr && s_pipeShMarkHole;
+        if (!s_holeOk) {
+            nano_drop(d, &s_pipeHoleSet); nano_drop(d, &s_pipeHoleClr);
+            nano_drop(d, &s_pipeShMarkHole);
+        }
+
+        /* the wire: marked into the depth, hidden by the whole model, drawn.
+           All three take WFS, which writes the key from the engine's whole
+           heights (tagpu_native.c FS, TAGPU_HEIGHT_DEPTH), so the model hides
+           a wire pixel where it is a whole height above it, as 0x4C0A90's
+           depth plane does. The draw tests LESS_OR_EQUAL against the depth
+           its own mark left, so the nearest of its pixels at a spot passes; a
+           farther one fails and KEEPS the bit, so the nearest still finds it
+           whichever is drawn first. */
+        so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
+        so.compareMask = 0xFF; so.writeMask = 0x04; so.reference = 0x04;
+        s_pipeWireMark = nano_pipeline(d, wvs, wfs, 1, 0, VK_TRUE, VK_TRUE,
+                                       VK_COMPARE_OP_LESS, &so);
+        so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_ZERO;
+        so.compareMask = 0x04;
+        s_pipeWireHide = nano_pipeline(d, vs, wfs, 0, 0, VK_TRUE, VK_FALSE,
+                                       VK_COMPARE_OP_LESS, &so);
+        s_pipeWireDraw = nano_pipeline(d, wvs, wfs, 1, 1, VK_TRUE, VK_FALSE,
+                                       VK_COMPARE_OP_LESS_OR_EQUAL, &so);
+        s_hideOk = s_pipeWireMark && s_pipeWireHide && s_pipeWireDraw;
+        if (!s_hideOk) {
+            nano_drop(d, &s_pipeWireMark); nano_drop(d, &s_pipeWireHide);
+            nano_drop(d, &s_pipeWireDraw);
+        }
+
+        /* the body's nearest surface: the erased-above fragments set the bit,
+           the body is drawn as s_pipeBody draws it where the bit is clear,
+           and the whole model clears it */
+        so.compareOp = VK_COMPARE_OP_ALWAYS; so.passOp = VK_STENCIL_OP_REPLACE;
+        so.compareMask = 0xFF; so.writeMask = 0x08; so.reference = 0x08;
+        s_pipeAboveSet = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
+                                       VK_COMPARE_OP_ALWAYS, &so);
+        /* the clear draws the setter's own fragments (FP_ABOVE), so it
+           covers every bit the setter set */
+        so.passOp = VK_STENCIL_OP_ZERO;
+        s_pipeAboveClr = nano_pipeline(d, vs, fs, 0, 0, VK_FALSE, VK_FALSE,
+                                       VK_COMPARE_OP_ALWAYS, &so);
+        so.compareOp = VK_COMPARE_OP_EQUAL; so.passOp = VK_STENCIL_OP_KEEP;
+        so.compareMask = 0x08; so.writeMask = 0; so.reference = 0;
+        s_pipeFrontBody = nano_pipeline(d, vs, fs, 0, 1, VK_TRUE, VK_TRUE,
+                                        VK_COMPARE_OP_LESS, &so);
+        s_frontOk = s_pipeAboveSet && s_pipeAboveClr && s_pipeFrontBody;
+        if (!s_frontOk) {
+            nano_drop(d, &s_pipeAboveSet); nano_drop(d, &s_pipeAboveClr);
+            nano_drop(d, &s_pipeFrontBody);
+        }
+    }
+    if (vs) vkDestroyShaderModule(d->dev, vs, NULL);
+    if (wvs) vkDestroyShaderModule(d->dev, wvs, NULL);
+    if (fs) vkDestroyShaderModule(d->dev, fs, NULL);
+    if (wfs) vkDestroyShaderModule(d->dev, wfs, NULL);
+}
+
 /* The caster pipeline, built against the SHADOW pass's render pass. Every piece
    of state here is tagpu_vk_shadow.c's own, because the two draw into the same
    attachment in the same render pass and a caster that tested depth differently
@@ -1527,7 +1972,7 @@ static int build_descriptors(const TAGPU_VKPASS* d)
 
     memset(ps, 0, sizeof ps);
     ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    ps[0].descriptorCount = d->slots * 3;          /* 2 in main, 1 in cast     */
+    ps[0].descriptorCount = d->slots * 6;          /* 4 in main, 2 in cast     */
     ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     ps[1].descriptorCount = d->slots * 2;          /* the pose, in each set    */
     ps[2].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1559,7 +2004,7 @@ static int build_descriptors(const TAGPU_VKPASS* d)
    falls back to the base atlas's view -- so a device
    that will not give us 16 MB of RGBA8 loses restored frames rather than the
    pass. That is why it does not join the `goto refuse` family, whose label
-   stops the pass for the session.
+   stops the pass.
 
    WHAT HOLDS THAT PROMISE is stated where it is enforced: `prepare` clears
    `h.restored` whenever the twin is not painted, and the binding below names
@@ -1975,6 +2420,21 @@ static int build(const TAGPU_VKPASS* d)
     vkGetPhysicalDeviceProperties(d->pd, &props);
     s_ualign = props.limits.minUniformBufferOffsetAlignment;
     if (s_ualign == 0) s_ualign = 1;
+    {
+        const unsigned n = props.limits.maxMemoryAllocationCount;
+        if (n >= VB_UNCOUNTED) {
+            s_vbAlloc = ~0u;
+            s_vbKeep = (unsigned)VB_KEEP;
+        } else {
+#if TAGPU_PB_KEEPSTREAMS
+            s_vbAlloc = VB_WIKI_SHARE;
+#else
+            s_vbAlloc = n > VB_OTHERS + VB_WIKI_SHARE ? n - VB_OTHERS - VB_WIKI_SHARE : 0u;
+#endif
+            s_vbKeep = s_vbAlloc > VB_RETIRING ? s_vbAlloc - VB_RETIRING : 0u;
+            if (s_vbKeep > (unsigned)VB_KEEP) s_vbKeep = (unsigned)VB_KEEP;
+        }
+    }
     /* THE BOUND THE DRIVER SETS ON A STORAGE RANGE, read rather than assumed.
        `upload` checks every frame's packed pose against it; here the pass
        refuses a device that could not bind even one unit at the piece
@@ -1991,25 +2451,30 @@ static int build(const TAGPU_VKPASS* d)
         return 0;
     /* ONE LINE PER DEVICE, as every other ported pass writes: the numbers a
        later reader needs to check a memory figure against are the device's
-       uniform alignment and what it makes the unit's and the model's
-       windows, and neither is knowable from the source alone. */
+       uniform alignment and what it makes the frame's blocks and a unit's,
+       and neither is knowable from the source alone. */
     /* NOT A REASON TO REFUSE THE PASS. A device with no stencil plane draws
        every unit and every ghost and only the Classic hard shadow is missing,
        which is a stated gap rather than a wrong picture -- and the alternative,
        drawing it without the mask, is the wrong picture. */
     s_shOk = build_shadow_pipelines(d);
+    build_nano_pipelines(d);
     plog(d, "unit: up - %u frame slots, uniform offset alignment %u, %u bytes "
-            "of blocks per unit and %u per effects model, pose storage limit %u, "
-            "compare sampler %s, hard shadows %s, nanoframe wire %s",
+            "of blocks a frame and %u per unit and per effects model, pose storage "
+            "limit %u, compare sampler %s, hard shadows %s, nanoframe wire %s, "
+            "nanoframe slant hole %s, nanoframe nearest surface %s",
          (unsigned)d->slots, (unsigned)s_ualign,
-         (unsigned)(align_up(VGL_SZ, s_ualign) * 4 + align_up(FGL_SZ, s_ualign) * 3),
-         (unsigned)(align_up(VGL_SZ, s_ualign) + align_up(FGL_SZ, s_ualign)),
+         (unsigned)pass_bytes(), (unsigned)align_up(UNIT_SZ, s_ualign),
          (unsigned)(s_ssboMax > 0xFFFFFFFFu ? 0xFFFFFFFFu : s_ssboMax),
          s_cmpLinear ? "LINEAR" : "NEAREST (the map cannot be sampled)",
          s_shOk ? "on (stencil-masked)"
                 : (d->stencilok ? "OFF - the pipelines were refused"
                                 : "OFF - no stencil plane on this device"),
-         !s_pipeWire ? "OFF - the pipeline was refused" : "on");
+         !s_pipeWire ? "OFF - the pipeline was refused"
+                     : s_hideOk ? "on (hidden lines)"
+                                : "on (no hidden lines: the stencil pipelines were refused)",
+         s_holeOk ? "on" : "OFF - a nanoframe structure casts no slant",
+         s_frontOk ? "on" : "OFF - a part erased above the band shows what it covers");
     /* the stand-ins, in the map's own format so that one compare sampler is
        valid against both (tagpu_vk_shadow_format, and tagpu_vk_terr.c's note) */
     dfmt = tagpu_vk_shadow_format(d, NULL);
@@ -2063,6 +2528,17 @@ static int base_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s,
     n = tagpu_gaf_rects_due(h->atlasDirty, h->atlasSerial, s_bSerial, keep,
                             h->atlasDim, rows, s_rect, TAGPU_VK_STAGE_MAXRECT);
     bytes = (VkDeviceSize)tagpu_gaf_rects_area((const int (*)[4])s_rect, n) * 4;
+    /* THE ALLOWANCE BOUNDS WHAT IS DUE SINCE THE LAST ACKNOWLEDGED COPY, which is this pass's only
+       while it is the atlas's one consumer. The wiki's instance shares its atlas with the tech
+       tree's unit view (tagpu_wikiview.h), which acknowledges its own copy on the frames it draws,
+       so this copy can come back further behind than one frame sends: then it takes the page. */
+    if (keep && bytes > TAGPU_VK_STAGE_CAP) {
+        keep = 0;
+        why = "the tiles due since this copy pass what one frame sends";
+        n = tagpu_gaf_rects_due(h->atlasDirty, h->atlasSerial, s_bSerial, 0,
+                                h->atlasDim, rows, s_rect, TAGPU_VK_STAGE_MAXRECT);
+        bytes = (VkDeviceSize)tagpu_gaf_rects_area((const int (*)[4])s_rect, n) * 4;
+    }
     if (keep) {
         if (n > 0 && (!tagpu_vk_stage_begin(d, &s->stage, bytes, (VkDeviceSize)h->atlasDim * 4) ||
                       !tagpu_vk_stage_fits(&s->stage, bytes))) {
@@ -2101,222 +2577,176 @@ static int base_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s,
    it is a picture. */
 
 /* The blocks, at the std140 offsets the generated SPIR-V headers print. A
-   UNION, NOT A CAST: both blocks mix `int` and `float` members, and writing an
-   int through a float array is the aliasing rule broken at -O2. */
-typedef union { float f[68]; int i[68]; } UBLK;
-
-/* The vertex stage's BODY block. `base` is the record's first row, first
-   shaded word and first visibility word in the pose buffer, in vec4 -- for an
-   effects model, its first run and two zeros. */
-static void vs_body(UBLK* b, const TAGPU_PDHAND* h, const TAGPU_PDUREC* r,
-                    const int base[3])
+   UNION, NOT A CAST: every block mixes `int` and `float` members, and writing
+   an int through a float array is the aliasing rule broken at -O2. */
+/* THE LINE GRID'S SCALE, one float for WVS and `wire_ref` both: the wheel
+   zoom times the grid's ss (tagpu_line.h), rounded to single once, here. */
+static int line_ss(const TAGPU_PDHAND* h)
 {
-    memset(b, 0, sizeof *b);
-    b->f[0] = h->gw;  b->f[1] = h->gh;                 /* uGame       vec2 @0  */
-    b->f[2] = 0.0f;   b->f[3] = 0.0f;                  /* uOffset     vec2 @8  */
-    b->f[4] = h->zoom;                                 /* uZoom      float @16 */
-    b->f[6] = h->zoomCx; b->f[7] = h->zoomCy;          /* uZoomC      vec2 @24 */
-    b->f[8] = h->depthScale;                           /* uDepthScale float @32*/
-    b->f[12] = r->anchor[0]; b->f[13] = r->anchor[1];
-    b->f[14] = r->anchor[2]; b->f[15] = r->anchor[3];  /* uAnchor     vec4 @48 */
-    b->f[16] = r->enc;                                 /* uEnc       float @64 */
-    b->f[17] = r->mdBias;                              /* uMdBias    float @68 */
-    b->f[18] = h->shNeutral; b->f[19] = r->lit ? 1.0f : 0.0f; /* uShd vec2 @72 */
-    b->f[20] = r->cast[0]; b->f[21] = r->cast[1];
-    b->f[22] = r->cast[2];                             /* uCast       vec3 @80 */
-    b->i[23] = 0;                                      /* uDepthPass   int @92 */
-    /* uShadowMat @96 stays at the memset's zero: the shader reaches it only
+    return h->ss >= 1.0f ? (int)(h->ss + 0.5f) : 1;
+}
+static float line_s(const TAGPU_PDHAND* h)
+{
+    volatile float s = (h->zoom > 0.0f ? h->zoom : 1.0f) * (float)line_ss(h);
+    return s;
+}
+
+/* THE ANCHOR ON THE LINE GRID, ss * Z(anchor) in tagpu_line.h's terms, in
+   double, split into whole pixels and a fraction in [0, 1), so WVS adds a
+   posed end's offset to a small number and the rule's floor of the sum is the
+   floor of the fraction plus the offset, moved by the whole part. 0, and no
+   wire, for an anchor past TAGPU_LINE_FAR, which no unit in view reaches. */
+static int wire_anchor(const TAGPU_PDHAND* h, const TAGPU_PDUREC* r, int ki[2], float kf[2])
+{
+    const double zoom = h->zoom > 0.0f ? h->zoom : 1.0;
+    const int ss = line_ss(h);
+    int k;
+    for (k = 0; k < 2; k++) {
+        const double c = k ? h->zoomCy : h->zoomCx;
+        const double K = (((double)r->anchor[k] - c) * zoom + c) * ss;
+        double whole;
+        if (!(K >= -TAGPU_LINE_FAR && K <= TAGPU_LINE_FAR)) return 0;
+        whole = floor(K);
+        ki[k] = (int)whole;
+        kf[k] = (float)(K - whole);
+        if (kf[k] >= 1.0f) { ki[k]++; kf[k] = 0.0f; }
+    }
+    return 1;
+}
+
+typedef union { float f[60]; int i[60]; } UBLK;
+
+/* THE FRAME'S SHARED BLOCKS, every draw kind's of both stages, at byte 0 of
+   the slot's uniform buffer (`vp_off`, `fp_off`). The wire's line grid and
+   the hiding model's reach are not written here: only `record` knows them
+   (FPASS_GRID, FPASS_HIDER). */
+static void pass_blocks(unsigned char* ub, const TAGPU_PDHAND* h)
+{
+    UBLK b;
+
+    /* ---- the vertex stage ---- */
+    memset(&b, 0, sizeof b);
+    b.f[0] = h->gw;  b.f[1] = h->gh;                   /* uGame       vec2 @0  */
+    b.f[2] = h->zoom;                                  /* uZoom      float @8  */
+    b.f[4] = h->zoomCx; b.f[5] = h->zoomCy;            /* uZoomC      vec2 @16 */
+    b.f[6] = h->depthScale;                            /* uDepthScale float @24*/
+    b.f[7] = h->shNeutral;                             /* uShNeutral float @28 */
+    b.i[8] = 0;                                        /* uDepthPass   int @32 */
+    b.i[9] = TAGPU_GLSL_PASS_BODY;                     /* uPass        int @36 */
+    b.f[10] = line_s(h);                               /* uLineS     float @40 */
+    b.f[11] = (float)line_ss(h);                       /* uLineSs    float @44 */
+    /* uShadowMat @48 stays at the memset's zero: the shader reaches it only
        on the uDepthPass branch. */
-    b->i[40] = 0;                                      /* uRange       int @160*/
-    b->f[41] = 0.0f;                                   /* uWire      float @164*/
-    b->i[42] = base[0];                                /* uRowBase     int @168*/
-    b->i[43] = base[1];                                /* uFlagBase    int @172*/
-    b->i[44] = base[2];                                /* uVisBase     int @176*/
-}
+    memcpy(ub + vp_off(VP_BODY), b.f, VPASS_SZ);
+    b.i[9] = TAGPU_GLSL_PASS_SHADOW;
+    memcpy(ub + vp_off(VP_SHADOW), b.f, VPASS_SZ);
+    b.i[9] = TAGPU_GLSL_PASS_MASK;
+    memcpy(ub + vp_off(VP_MASK), b.f, VPASS_SZ);
+    b.i[9] = TAGPU_GLSL_PASS_HOLE;
+    memcpy(ub + vp_off(VP_HOLE), b.f, VPASS_SZ);
 
-/* The fragment stage's BODY block. */
-static void fs_body(UBLK* b, const TAGPU_PDHAND* h, const TAGPU_PDUREC* r)
-{
-    memset(b, 0, sizeof *b);
-    b->i[0] = h->restored;                             /* uRestored   int @0   */
-    b->i[1] = h->scafOn;                               /* uScafOn     int @4   */
-    b->f[4] = h->scafP[0]; b->f[5] = h->scafP[1];
-    b->f[6] = h->scafP[2]; b->f[7] = h->scafP[3];      /* uScafP     vec4 @16  */
-    b->f[8]  = h->ss;                                  /* uSS       float @32  */
-    b->f[9]  = h->zoom;                                /* uZoomF    float @36  */
-    b->f[10] = h->zoomCx; b->f[11] = h->zoomCy;        /* uZoomCF    vec2 @40  */
-    b->f[12] = h->fogOrgX; b->f[13] = h->fogOrgY;      /* uFogOrg    vec2 @48  */
-    b->f[14] = h->fogCols; b->f[15] = h->fogRows;      /* uFogDim    vec2 @56  */
-    b->i[16] = r->fog;                                 /* uFog        int @64  */
-    b->i[17] = 0;                                      /* uShadow     int @68  */
-    b->f[18] = r->alpha;                               /* uAlpha    float @72  */
-    b->f[19] = r->waterT;                              /* uWaterT   float @76  */
-    b->i[20] = r->waterMode;                           /* uWaterMode  int @80  */
-    b->f[21] = r->digT;                                /* uDigT     float @84  */
-    b->i[22] = r->nanoOn;                              /* uNanoOn     int @88  */
-    b->f[23] = r->nanoT;                               /* uNanoT    float @92  */
-    b->f[24] = r->nanoC[0]; b->f[25] = r->nanoC[1];
-    b->f[26] = r->nanoC[2];                            /* uNanoC     vec3 @96  */
-    b->i[27] = h->lambert;                             /* uLambert    int @108 */
-    b->f[28] = h->sun[0]; b->f[29] = h->sun[1];
-    b->f[30] = h->sun[2];                              /* uSun       vec3 @112 */
-    b->f[31] = h->amb;                                 /* uAmb      float @124 */
-    b->f[32] = h->norm;                                /* uNorm     float @128 */
-    /* an effects model receives no shadow: neither effects draw reads one */
-    b->i[33] = r->fx ? 0 : h->shadowOn;                /* uShadowOn   int @132 */
-    b->f[36] = h->shadowSun[0]; b->f[37] = h->shadowSun[1];
-    b->f[38] = h->shadowSun[2];                        /* uShadowSun vec3 @144 */
-    memcpy(&b->f[40], h->shadowMat, 64);               /* uShadowMat mat4 @160 */
-    b->f[56] = h->shScale[0]; b->f[57] = h->shScale[1];
-    b->f[58] = h->shScale[2];                          /* uShScale   vec3 @224 */
-    b->f[59] = h->penumbra;                            /* uPenumbra float @236 */
-    b->f[60] = h->shade;                               /* uShade    float @240 */
-}
-
-/* An effects model's window: the two blocks RS_FX binds, the body's vertex
-   block and, `fglOff` after it, the body's fragment block. */
-static void fill_fx_blocks(unsigned char* ub, const TAGPU_PDHAND* h,
-                           const TAGPU_PDUREC* r, const int base[3],
-                           VkDeviceSize fglOff)
-{
-    UBLK b;
-    vs_body(&b, h, r, base);
-    memcpy(ub, b.f, VGL_SZ);
-    fs_body(&b, h, r);
-    memcpy(ub + fglOff, b.f, FGL_SZ);
-}
-
-/* One unit's window: the vertex stage's block four times (body, caster, hard
-   shadow, wire) and the fragment stage's three times. `base` is `vs_body`'s,
-   and every vertex-stage block but the wire's carries it; the wire's carries
-   `wireBase`, its first line record. */
-static void fill_blocks(unsigned char* ub, const TAGPU_PDHAND* h,
-                        const TAGPU_PDUREC* r, const int base[3],
-                        uint32_t wireBase, VkDeviceSize vglOff2,
-                        VkDeviceSize vglOff3, VkDeviceSize vglOff4,
-                        VkDeviceSize fglOff, VkDeviceSize fglOff2,
-                        VkDeviceSize fglOff3)
-{
-    UBLK b;
-
-    /* ---- the vertex stage, the BODY draw ---- */
-    vs_body(&b, h, r, base);
-    memcpy(ub, b.f, VGL_SZ);
-
-    /* ---- the vertex stage, the CLASSIC HARD SHADOW ----
-       The body block again with two fields moved: the SHIFT, and the RANGE.
-
-       THE SHIFT IS 5 PX RIGHT AND ONTO THE GROUND LINE. The engine blits the
-       shadow at `(sx + 0x85, groundY)` against the body's `sx + 0x80`
-       (shadows-cloak.md 3), so x is the constant 5 and y is `gy - ay`, which
-       the producer measured and carries as `shOffY`. It is 0 for anything
-       standing on the ground and non-zero for an aircraft.
-
-       THE RANGE IS WHICH OF THE ENGINE'S TWO BRANCHES THIS UNIT TAKES. A
-       structure's slant is the bake's SLANT range, whose own projection and
-       integer snap the vertex shader applies on `uRange == 1` -- 0x45A610's,
-       not the body's -- and whose per-piece `cached` rule it reads off the
-       unit's visibility words. Everything else is the BODY range over again, which IS the
-       blackened composite: the same triangles, the same pose, shifted.
-
-       uDepthPass STAYS 0 and uShadowMat stays zero, as in the body block --
-       the shader reaches it only on the depth branch. */
-    b.f[2] = 5.0f; b.f[3] = r->shOffY;                 /* uOffset     vec2 @8  */
-    b.i[40] = (r->shKind == TAGPU_PDSH_SLANT) ? 1 : 0; /* uRange               */
-    memcpy(ub + vglOff3, b.f, VGL_SZ);
-
-    /* ---- the vertex stage, the NANOFRAME WIRE ----
-       WVS's block: the body block with no shift, the unit's own outline
-       colour, uCast (0, 0, 1) -- which reaches only the shadow-space point --
-       and uRowBase at the unit's first line record (`wire_records`). WVS
-       reads no range, so uRange goes back to BODY. Written for every unit,
-       read only for one that has wire records. */
-    b.f[2] = 0.0f; b.f[3] = 0.0f;                      /* uOffset              */
-    b.f[20] = 0.0f; b.f[21] = 0.0f; b.f[22] = 1.0f;    /* uCast                */
-    b.i[40] = 0;                                       /* uRange               */
-    b.f[41] = r->wire;                                 /* uWire                */
-    b.i[42] = (int)wireBase;                           /* uRowBase             */
-    memcpy(ub + vglOff4, b.f, VGL_SZ);
-
-    /* ---- the vertex stage, the CASTER draw ----
-       The shadow matrix, uDepthPass 1, uRange BODY, and the projection pair
-       pinned at something finite because the vertex shader still evaluates the
-       discarded branch.
+    /* THE CAST: the light's matrix, uDepthPass 1, the body's range, and the
+       projection pinned at something finite because the vertex shader still
+       evaluates the discarded branch. uShNeutral stays zero: nothing the
+       caster writes reads a shade.
 
        NOTHING REACHES THIS TODAY. `tagpu_vk_unit_cast` returns at `!s_ncast`
        every frame, because `h.castMat` and `w->casts` have no producer -- see
-       tagpu_posedraw.h for the chain.
-       The uniforms below are correct and unexercised. */
+       tagpu_posedraw.h for the chain. The block is correct and unexercised. */
     memset(&b, 0, sizeof b);
     b.f[0] = 1.0f; b.f[1] = 1.0f;                      /* uGame                */
-    b.f[4] = 1.0f;                                     /* uZoom                */
-    b.f[8] = 1.0f;                                     /* uDepthScale          */
-    b.f[12] = r->anchor[0]; b.f[13] = r->anchor[1];
-    b.f[14] = r->anchor[2]; b.f[15] = r->anchor[3];
-    b.f[16] = r->enc;
-    b.f[17] = r->mdBias;
-    /* uShd is NOT set on the depth program either: it stays at the memset's
-       zero, and nothing the caster writes reads it. */
-    b.f[20] = r->cast[0]; b.f[21] = r->cast[1]; b.f[22] = r->cast[2];
-    b.i[23] = 1;                                       /* uDepthPass           */
-    memcpy(&b.f[24], h->castMat, 64);                  /* uShadowMat           */
-    b.i[40] = 0;                                       /* uRange = BODY        */
-    b.i[42] = base[0]; b.i[43] = base[1]; b.i[44] = base[2];
-    memcpy(ub + vglOff2, b.f, VGL_SZ);
+    b.f[2] = 1.0f;                                     /* uZoom                */
+    b.f[6] = 1.0f;                                     /* uDepthScale          */
+    b.i[8] = 1;                                        /* uDepthPass           */
+    b.i[9] = TAGPU_GLSL_PASS_BODY;
+    memcpy(&b.f[12], h->castMat, 64);                  /* uShadowMat  mat4 @48 */
+    memcpy(ub + vp_off(VP_CAST), b.f, VPASS_SZ);
 
     /* ---- the fragment stage ---- */
-    fs_body(&b, h, r);
-    memcpy(ub + fglOff, b.f, FGL_SZ);
+    memset(&b, 0, sizeof b);
+    b.i[0] = h->restored;                              /* uRestored   int @0   */
+    b.i[1] = h->scafOn;                                /* uScafOn     int @4   */
+    b.f[4] = h->scafP[0]; b.f[5] = h->scafP[1];
+    b.f[6] = h->scafP[2]; b.f[7] = h->scafP[3];        /* uScafP     vec4 @16  */
+    b.f[8]  = h->ss;                                   /* uSS       float @32  */
+    b.f[9]  = h->zoom;                                 /* uZoomF    float @36  */
+    b.f[10] = h->zoomCx; b.f[11] = h->zoomCy;          /* uZoomCF    vec2 @40  */
+    b.i[12] = s_fogW; b.i[13] = s_fogH;                /* uFogSize  ivec2 @48  */
+    b.i[14] = TAGPU_GLSL_PASS_BODY;                    /* uPass       int @56  */
+    b.i[15] = h->lambert;                              /* uLambert    int @60  */
+    b.f[16] = h->sun[0]; b.f[17] = h->sun[1];
+    b.f[18] = h->sun[2];                               /* uSun       vec3 @64  */
+    b.f[19] = h->amb;                                  /* uAmb      float @76  */
+    b.f[20] = h->norm;                                 /* uNorm     float @80  */
+    b.i[21] = h->shadowOn;                             /* uShadowOn   int @84  */
+    b.f[24] = h->shadowSun[0]; b.f[25] = h->shadowSun[1];
+    b.f[26] = h->shadowSun[2];                         /* uShadowSun vec3 @96  */
+    memcpy(&b.f[28], h->shadowMat, 64);                /* uShadowMat mat4 @112 */
+    b.f[44] = h->shScale[0]; b.f[45] = h->shScale[1];
+    b.f[46] = h->shScale[2];                           /* uShScale   vec3 @176 */
+    b.f[47] = h->penumbra;                             /* uPenumbra float @188 */
+    b.f[48] = h->shade;                                /* uShade    float @192 */
+    /* uGrid @208 and uHideR @228 are the wire's and its hiding model's, and
+       `record`'s to write */
+    b.f[56] = h->depthScale;                           /* uDepthScale float @224 */
+    memcpy(ub + fp_off(FP_BODY), b.f, FPASS_SZ);
+    /* THE HARD SHADOW reads this block as far as the fog discard and the
+       scaffold test, which come before its return (tagpu_native.c FS) */
+    b.i[14] = TAGPU_GLSL_PASS_SHADOW;
+    memcpy(ub + fp_off(FP_SHADOW), b.f, FPASS_SZ);
+    b.i[14] = TAGPU_GLSL_PASS_WIRE;
+    memcpy(ub + fp_off(FP_WIRE), b.f, FPASS_SZ);
+    b.i[14] = TAGPU_GLSL_PASS_MASK;
+    memcpy(ub + fp_off(FP_MASK), b.f, FPASS_SZ);
+    b.i[14] = TAGPU_GLSL_PASS_ABOVE;
+    memcpy(ub + fp_off(FP_ABOVE), b.f, FPASS_SZ);
+    /* an effects model receives no shadow: neither effects draw reads one */
+    b.i[14] = TAGPU_GLSL_PASS_BODY;
+    b.i[21] = 0;
+    memcpy(ub + fp_off(FP_FX), b.f, FPASS_SZ);
+}
 
-    /* ---- the fragment stage, the CLASSIC HARD SHADOW ----
-       The body block with the shadow branch armed. `uShadow == 1` makes the
-       fragment `vec4(0, 0, 0, 0.5)` -- premultiplied black at half alpha,
-       which against `ONE, ONE_MINUS_SRC_ALPHA` is exactly `dst * 0.5` -- and
-       returns before the face shade, the build-state recolour and the
-       Classic++ light, so none of the rest of this block is read on this draw. It is
-       written anyway, unchanged, because the fragment reaches the fog discard
-       and the scaffold test BEFORE the shadow return, so a shadow inside fog or
-       under a stamped scaffold row goes with them, and those two do read this
-       block.
-
-       uAlpha IS SET TO 0.5 AND IS NOT READ: the shader's shadow branch
-       hard-codes the same number, and carrying it keeps
-       the two blocks the same bytes rather than the same picture by luck.
-
-       THE WATERLINE PAIR IS THE ONE PLACE THE TWO KINDS DIFFER. A completed
-       unit's silhouette is erased below the water line and by the digger's
-       clip, exactly as its body is, so it takes the unit's own thresholds. A
-       STRUCTURE'S SLANT IS BLITTED AS BUILT: 0x459319 and 0x4595E9 go straight
-       from 0x45A790 to the blit, and the waterline erase 0x4BA1B0 belongs to
-       the completed branch and the digger's inline branch only. Getting this
-       wrong erases the Kbot lab's shadow below the waterline, so it is pinned
-       here rather than passed in. */
-    b.i[17] = 1;                                       /* uShadow              */
-    b.f[18] = 0.5f;                                    /* uAlpha               */
-    b.i[22] = 0;                                       /* uNanoOn              */
-    if (r->shKind == TAGPU_PDSH_SLANT) {
-        b.f[19] = -1e9f;                               /* uWaterT              */
-        b.f[21] = -1e9f;                               /* uDigT                */
-    }
-    memcpy(ub + fglOff2, b.f, FGL_SZ);
-
-    /* ---- the fragment stage, the NANOFRAME WIRE ----
-       The body block with four fields moved: uShadow 0, uNanoOn 0 (the outline
-       is not re-classified by the recolour it traces), uWaterMode 0 and
-       uAlpha 1. The waterline and digger thresholds stay the unit's own. */
-    b.i[17] = 0;                                       /* uShadow              */
-    b.f[18] = 1.0f;                                    /* uAlpha               */
-    b.f[19] = r->waterT;                               /* uWaterT              */
-    b.i[20] = 0;                                       /* uWaterMode           */
-    b.f[21] = r->digT;                                 /* uDigT                */
-    b.i[22] = 0;                                       /* uNanoOn              */
-    memcpy(ub + fglOff3, b.f, FGL_SZ);
+/* ONE UNIT'S BLOCK, `Unit` of tagpu_glsl.h, which is that table's offsets as
+   word indices. `base` is the record's first row, first shaded word and first
+   visibility word in the pose buffer, in vec4 -- for an effects model, its
+   first run and two zeros -- and `w` its draw, whose wire anchor only a unit
+   with a wire draw has read. */
+static void unit_block(unsigned char* ub, const TAGPU_PDUREC* r,
+                       const int base[3], const DRAW* w)
+{
+    UBLK b;
+    memset(&b, 0, sizeof b);
+    b.f[0] = r->anchor[0]; b.f[1] = r->anchor[1];
+    b.f[2] = r->anchor[2]; b.f[3] = r->anchor[3];      /* uAnchor     vec4 @0  */
+    b.f[4] = r->cast[0]; b.f[5] = r->cast[1];
+    b.f[6] = r->cast[2];                               /* uCast       vec3 @16 */
+    b.f[7] = r->enc;                                   /* uEnc       float @28 */
+    b.f[8] = r->mdBias;                                /* uMdBias    float @32 */
+    b.f[9] = r->lit ? 1.0f : 0.0f;                     /* uLit       float @36 */
+    b.f[10] = r->shOffY;                               /* uShOffY    float @40 */
+    b.f[11] = r->wire;                                 /* uWire      float @44 */
+    b.i[12] = (r->shKind == TAGPU_PDSH_SLANT) ? 1 : 0; /* uSlant       int @48 */
+    b.i[13] = base[0];                                 /* uRowBase     int @52 */
+    b.i[14] = base[1];                                 /* uFlagBase    int @56 */
+    b.i[15] = base[2];                                 /* uVisBase     int @60 */
+    b.i[16] = r->fog;                                  /* uFog         int @64 */
+    b.i[17] = r->waterMode;                            /* uWaterMode   int @68 */
+    b.i[18] = r->nanoOn;                               /* uNanoOn      int @72 */
+    b.f[19] = r->alpha;                                /* uAlpha     float @76 */
+    b.f[20] = r->waterT;                               /* uWaterT    float @80 */
+    b.f[21] = r->digT;                                 /* uDigT      float @84 */
+    b.f[22] = r->nanoT;                                /* uNanoT     float @88 */
+    b.f[24] = r->nanoC[0]; b.f[25] = r->nanoC[1];
+    b.f[26] = r->nanoC[2];                             /* uNanoC      vec3 @96 */
+    b.i[28] = w->wireKi[0]; b.i[29] = w->wireKi[1];    /* uWireKi    ivec2 @112 */
+    b.f[30] = w->wireKf[0]; b.f[31] = w->wireKf[1];    /* uWireKf     vec2 @120 */
+    memcpy(ub, b.f, UNIT_SZ);
 }
 
 /* THE STAND-DOWNS A FRAME'S OWN SETTINGS DECIDE, the first that holds, in
    the order `upload_draw` reports them: a frame that samples the shadow map
    on a device that will not filter it, posed units the hand-over does not
-   carry, a record that samples the fog overlay with no grid carried, and the
+   carry, a record that samples the fog overlay with no fog source, and the
    scaffold overlay asked for. One test for its two callers -- `upload_draw`
    on the hand-over, `tagpu_vk_unit_fx_ready` on the effects gather's
    forecast of the same four facts -- so what the models are gathered on and
@@ -2334,88 +2764,102 @@ static int mirrors_there(const unsigned char* atlas, int atlasDim,
 }
 /* Last, because `upload_draw` meets the mirrors after the pose and the
    models' checks and says which one is missing there. */
-static int frame_down(int shadowOn, int otherDraws, int fogWant, int fogGrid, int scafOn,
+static int frame_down(int shadowOn, int otherDraws, int fogWant, int fogHeld, int scafOn,
                       int mirrors)
 {
     if (shadowOn && s_state == ST_READY && !s_cmpLinear) return FD_CMP;
     if (otherDraws > 0) return FD_OTHER;
-    if (fogWant && !fogGrid) return FD_FOG;
+    if (fogWant && !fogHeld) return FD_FOG;
     if (scafOn) return FD_SCAF;
     if (!mirrors) return FD_MIRROR;
     return FD_DRAW;
 }
 
-/* THE NANOFRAME WIRE'S LINE RECORDS for one unit, into `dst`, and how many
-   were written -- at most `r->wireCount / 2`, one an edge, which is what the
-   caller reserved.
+/* THE NANOFRAME WIRE'S ENDS ON THE CPU, as tagpu_posedraw.c's WVS places
+   them on the device, for the A/B frame's line list alone: the list is what
+   tools/line-oracle.py walks and compares with the capture, so it has to be
+   the reference the device's ends are held to, computed apart from them.
+   Every float operation is WVS's, in WVS's order, each rounded once to single
+   precision -- this file is built for the x87, which carries more, and `rf`
+   is the store that rounds; one rounding of an x87 sum or product to single is
+   the correctly rounded single result, because the x87's 64-bit significand
+   is more than twice single's 24 plus two. WVS is `precise`, so the device
+   rounds each of the same operations once as well.
 
-   WHAT VS DID FOR THE WIRE, ON THE CPU, so the two ends of every edge are
-   decided here by tagpu_line.h's one rule and the fragment test only walks
-   between them. Per end: the rest vertex through its piece's pose rows,
-   rounded onto the engine's 16.16 grid (VS's "THE POSED VERTEX ONTO THE
-   ENGINE'S OWN 16.16 GRID"); the body projection `(m.x, -m.z - m.y/2)` from
-   the anchor; the depth key `enc + clamp(md) + 0.15`. An edge is left out --
-   as VS collapsed it -- when its face is one the engine paints nothing for
-   (`aSkip`) or its piece is hidden (`P_FLAGS & 1` clear, the visibility word
-   below 0.5), and it is counted in `*nfar` when an end lies past tagpu_line.h's
-   bound. Both ends of an edge share a face and a piece, so the two tests
-   agree for them.
+   An edge is not drawn when its face is wound against the screen, on a
+   hidden piece, or with an end past TAGPU_LINE_MAXC, as in WVS; an end past
+   the bound is counted in `*nfar`. The list holds the edges the device is
+   given; which of their pixels its whole model then hides is the stencil's
+   (`build_nano_pipelines`), so a capture of a model that hides some differs
+   from the list by exactly those.
 
    THE BOUNDS: `pi < npose` and the unit's slice inside the copied arenas
-   (checked by the caller before a unit is drawn), and the mirrors' vertex
-   count against `nvert`, which bounds every `e + k` below. */
-static unsigned wire_records(float* dst, const TAGPU_PDHAND* h, const TAGPU_PDUREC* r,
-                             unsigned* nfar)
+   (checked by the caller before a unit is drawn), and the wire range's length
+   against the record's, which bound every `e + k` below. */
+static float rf(float x)
 {
-    int nvg = 0, nvm = 0, e;
-    const float* geo = tagpu_posebake_geom_mirror((const TAGPU_PBGEOM*)r->geom,
-                                                  r->geomSerial, &nvg);
-    const float* mat = tagpu_posebake_mat_mirror((const TAGPU_PBMAT*)r->mat,
-                                                 r->matSerial, &nvm);
-    unsigned n = 0;
-    const int ss = h->ss >= 1.0f ? (int)(h->ss + 0.5f) : 1;
-    if (!geo || !mat || nvg != r->nvert || nvm != r->nvert) return 0;
-    for (e = r->wireFirst; e + 1 < r->wireFirst + r->wireCount; e += 2) {
-        int gx[2], gy[2], k, ok = 1;
-        float enc[2], vy[2], qx[2], qy[2];
-        for (k = 0; k < 2 && ok; k++) {
-            const float* gv = geo + (size_t)(e + k) * TAGPU_PB_GEOMST;
-            const float* row;
-            float m[3], md;
-            int pi = (int)(gv[6] + 0.5f), j;
-            if (mat[(size_t)(e + k) * TAGPU_PB_MATST + 4] > 0.5f) { ok = 0; break; }
-            if (pi < 0 || pi >= r->npose) { ok = 0; break; }
-            if (h->vis[r->flagOff + (unsigned)pi] < 0.5f) { ok = 0; break; }
-            row = h->rows + ((size_t)r->rowOff + (size_t)pi * 3) * 4;
-            for (j = 0; j < 3; j++) {
-                m[j] = row[j * 4 + 0] * gv[0] + row[j * 4 + 1] * gv[1] +
-                       row[j * 4 + 2] * gv[2] + row[j * 4 + 3];
-                m[j] = floorf(m[j] * 65536.0f + 0.5f) / 65536.0f;
-            }
-            qx[k] = m[0];
-            qy[k] = -m[2] - m[1] * 0.5f;
-            if (!tagpu_line_px((double)r->anchor[0] + qx[k], (double)r->anchor[1] + qy[k],
-                               h->zoom > 0.0f ? h->zoom : 1.0, h->zoomCx, h->zoomCy,
-                               ss, TAGPU_LINE_MAXC, &gx[k], &gy[k])) {
-                (*nfar)++;
-                ok = 0;
-                break;
-            }
-            md = (2.0f * m[1] - m[2]) / 256.0f + r->mdBias;
-            if (md < -1.8f) md = -1.8f;
-            if (md > 1.8f) md = 1.8f;
-            enc[k] = r->enc + md + 0.15f;
-            vy[k] = m[1];
-        }
-        if (!ok) continue;
-        dst[0] = tagpu_line_centre(gx[0], ss); dst[1] = tagpu_line_centre(gy[0], ss);
-        dst[2] = tagpu_line_centre(gx[1], ss); dst[3] = tagpu_line_centre(gy[1], ss);
-        dst[4] = enc[0]; dst[5] = enc[1]; dst[6] = vy[0]; dst[7] = vy[1];
-        dst[8] = qx[0]; dst[9] = qy[0]; dst[10] = qx[1]; dst[11] = qy[1];
-        dst += WIRE_REC_F;
-        n++;
+    volatile float v = x;
+    return v;
+}
+static int wire_end_ref(const TAGPU_PDHAND* h, const TAGPU_PDUREC* r, const DRAW* w,
+                        const float* gv, float S, int e[2], unsigned* nfar)
+{
+    const int pi = (int)rf(gv[3] + 0.5f);
+    const float* row;
+    float m[3], qx, qy;
+    int j;
+    if (pi < 0 || pi >= r->npose) return 0;
+    if (h->vis[r->flagOff + (unsigned)pi] < 0.5f) return 0;
+    row = h->rows + ((size_t)r->rowOff + (size_t)pi * 3) * 4;
+    for (j = 0; j < 3; j++) {
+        const float* q = row + j * 4;
+        float v = rf(rf(rf(q[0] * gv[0]) + rf(q[1] * gv[1])) + rf(q[2] * gv[2]));
+        v = rf(v + q[3]);
+        m[j] = floorf(rf(v * 65536.0f + 0.5f)) * (1.0f / 65536.0f);
     }
-    return n;
+    qx = m[0];
+    qy = rf(-m[2] - rf(m[1] * 0.5f));
+    e[0] = w->wireKi[0] + (int)floorf(rf(w->wireKf[0] + rf(qx * S)));
+    e[1] = w->wireKi[1] + (int)floorf(rf(w->wireKf[1] + rf(qy * S)));
+    if (e[0] < -TAGPU_LINE_MAXC || e[0] > TAGPU_LINE_MAXC ||
+        e[1] < -TAGPU_LINE_MAXC || e[1] > TAGPU_LINE_MAXC) {
+        (*nfar)++;
+        return 0;
+    }
+    return 1;
+}
+
+/* One unit's wire into the A/B line list `f`, every drawn edge in WVS's
+   instance order, as tagpu_line.h's line-grid pixels. */
+static void wire_ref(FILE* f, const TAGPU_PDHAND* h, const TAGPU_PDUREC* r, const DRAW* w,
+                     unsigned* nfar)
+{
+    int nvw = 0;
+    uint32_t i;
+    const float* geo = tagpu_posebake_geom_wire((const TAGPU_PBGEOM*)r->geom,
+                                                r->geomSerial, &nvw);
+    const float S = line_s(h);
+    const int col = (int)(r->wire * 255.0f + 0.5f);
+    if (!f || !geo || r->wireCount > nvw || r->wireFirst < 0 ||
+        r->wireFirst > r->nvert - r->wireCount)
+        return;
+    for (i = 0; i < w->wireCount; i++) {
+        const float* ga = geo + (size_t)(2 * i) * TAGPU_PB_WIREST;
+        const int pi = (int)rf(ga[3] + 0.5f);
+        int a[2], b[2], j;
+        float n[3];
+        if (pi < 0 || pi >= r->npose) continue;
+        /* WVS's facing test: the face's vector area, posed by the piece */
+        for (j = 0; j < 3; j++) {
+            const float* q = h->rows + ((size_t)r->rowOff + (size_t)pi * 3 + (size_t)j) * 4;
+            n[j] = q[0] * ga[4] + q[1] * ga[5] + q[2] * ga[6];
+        }
+        if (n[1] - 0.5f * n[2] <= 0.0f) continue;
+        if (!wire_end_ref(h, r, w, ga, S, a, nfar) ||
+            !wire_end_ref(h, r, w, ga + TAGPU_PB_WIREST, S, b, nfar))
+            continue;
+        tagpu_line_list_add(f, a[0], a[1], b[0], b[1], col);
+    }
 }
 
 static int draw_room(unsigned n)
@@ -2426,7 +2870,7 @@ static int draw_room(unsigned n)
     want = s_drawCap ? s_drawCap * 2 : 128;
     while (want < n) want *= 2;
     q = (DRAW*)realloc(s_draw, (size_t)want * sizeof(DRAW));
-    if (!q) return 0;
+    if (!q) { short_note("the draw list's realloc", 0, (unsigned long long)want * sizeof(DRAW)); return 0; }
     s_draw = q; s_drawCap = want;
     return 1;
 }
@@ -2436,19 +2880,18 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
     TAGPU_PDHAND h;
     SLOT* s;
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
-    VkDeviceSize ustride, fxStride, vglOff2, vglOff3, vglOff4, fglOff, fglOff2, fglOff3,
-                 fxFglOff, poseBytes;
-    VkDeviceSize poseBase, ubase, stageOff, stageNeed;
-    int fogW = 1, fogH = 1, i, fd, anyUpload = 0, fogWanted = 0;
+    VkDeviceSize ustride, poseBytes;
+    VkDeviceSize poseBase, ubase, stageNeed, bandBytes = 0;
+    int fogW = 0, fogH = 0, i, fd, anyUpload = 0, fogWanted = 0;
+    /* the frame's vertex streams pass the slot's staging and go in bands; how many went */
+    int banded = 0;
+    unsigned bandStreams = 0, bandCapKB = 0;
+    LARGE_INTEGER bandT0;
     unsigned fxDrawn = 0, k;
     /* the records that are effects models and the rest, whether this frame
        drops the models (`dropFx`), and the runs it then copies (`nrun`) */
     unsigned nfxAll = 0, nbase, nrun, kBase, kFx;
     int dropFx = 0;
-    /* the wire's line records: where they start in the pose buffer, the vec4
-       reserved for them, how many are written, and the ends past the bound */
-    VkDeviceSize wireOff = 0;
-    unsigned wireVec = 0, wireRec = 0, wireFar = 0;
 
     s_ndraw = 0; s_ncast = 0; s_drawThis = 0;
     s_nsil = 0; s_nslant = 0; s_nwire = 0; s_nfx = 0;
@@ -2461,6 +2904,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
        return early, and the path that returns early is exactly the path that
        must still clear this slot's bit. */
     ret_slot_done(d, slot);
+    if (s_state == ST_READY) room_say();
 
     /* NOTHING IS BUILT UNTIL THERE IS SOMETHING TO DRAW, AND NOTHING IS KEPT
        ONCE THERE IS NOT. The two sized buffers scale with the units on screen
@@ -2488,9 +2932,19 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
     /* A HAND-OVER THE PASS HAS NOT DRAWN, until `prepare` draws it */
     s_fxHold = 1;
 
+    s_short.call = NULL;                      /* a refusal names a request of its own frame */
     if (s_state == ST_UNBUILT) {
-        if (!build(d)) { tagpu_vk_unit_down(d); s_state = ST_REFUSED; return 0; }
+        if (!build(d)) { tagpu_vk_unit_down(d); s_state = ST_REFUSED; s_downOwed = 1; return 0; }
         s_state = ST_READY;
+        /* THE TABLE IS EMPTY HERE, BY CONSTRUCTION: ST_UNBUILT is left only through this
+           build and reached only through `tagpu_vk_unit_down`, which empties it. So every
+           stream the bake freed on this table's word is on no device, and the bake is told
+           before a record of this frame is read: an entry nothing asks for until minutes
+           later would otherwise answer then with a serial neither side holds
+           (tagpu_posebake.h, A STREAM IS HELD UNTIL IT IS SENT). This frame's records name
+           entries that are gone, so it draws no unit; the next bakes what it asks for. */
+        tagpu_posebake_lost_all();
+        room_say();
     }
 
     /* ---- every reason not to draw, before a byte is written ---- */
@@ -2537,7 +2991,10 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
        function. Each reason's argument and its line follow; the mirrors'
        is below, after the pose. */
     for (i = 0; i < h.nunit; i++) if (h.units[i].fog & 1) { fogWanted = 1; break; }
-    fd = frame_down(h.shadowOn, h.otherDraws, fogWanted, h.fogGrid != NULL, h.scafOn,
+    /* the source the slot's fog image holds this frame: the seam prepared it
+       before this call (tagpu_vk_fog.h) */
+    tagpu_vk_fog_size((int)slot, &fogW, &fogH);
+    fd = frame_down(h.shadowOn, h.otherDraws, fogWanted, fogW > 0 && fogH > 0, h.scafOn,
                     mirrors_there(h.atlas, h.atlasDim, h.pal, h.shadeK));
 
     /* A COMPARE SAMPLER THAT IS NOT LINEAR, AND THE DECISION IS TAKEN HERE.
@@ -2583,13 +3040,13 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
     }
     s_saidOther = 0;
 
-    /* A RECORD THAT SAMPLES THE FOG OVERLAY ON A FRAME WITH NO GRID is a
+    /* A RECORD THAT SAMPLES THE FOG OVERLAY ON A FRAME WITH NO SOURCE is a
        refusal rather than a frame drawn without fog. */
     if (fd == FD_FOG) {
         if (!s_saidFog) {
             s_saidFog = 1;
             plog(d, "unit: a unit this frame samples the fog overlay and the "
-                    "hand-over carries no grid - nothing drawn while that is true");
+                    "slot's fog image holds no source - nothing drawn while that is true");
         }
         goto standdown;
     }
@@ -2664,30 +3121,6 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
                  (double)poseBase / 1048576.0, (double)s_ssboMax / 1048576.0);
         goto standdown;
     }
-    /* THE NANOFRAME WIRE'S LINE RECORDS FOLLOW THE WORDS, three vec4 an edge,
-       and the effects models' runs follow them. The room is the bake's own
-       count, an edge per two WIRE-range vertices of every unit that carries
-       one, so `wire_records` below can never write past it. A frame whose
-       records would pass the device's storage range draws no wire rather
-       than no units -- the wire is one part of a unit's look. */
-    if (s_pipeWire) {
-        VkDeviceSize want = 0;
-        for (i = 0; i < h.nunit; i++) {
-            const TAGPU_PDUREC* r = &h.units[i];
-            if (r->fx || r->wireFirst < 0 || r->wireCount <= 0 ||
-                r->wireFirst + r->wireCount > r->nvert) continue;
-            want += (VkDeviceSize)(r->wireCount / 2) * 3;
-        }
-        if (poseBase + want * 16 <= s_ssboMax) wireVec = (unsigned)want;
-        else if ((d->frame % 300u) == 0u)
-            plog(d, "unit: frame %u: %.1f MB of nanoframe wire records would pass "
-                    "the device's %.1f MB storage range - the wires are not drawn, "
-                    "the units are", (unsigned)d->frame,
-                 (double)(want * 16) / 1048576.0, (double)s_ssboMax / 1048576.0);
-    }
-    wireOff = poseBase;
-    poseBase += (VkDeviceSize)wireVec * 16;
-
     /* A UNIT IS NEVER REFUSED FOR AN EFFECT. The models are drawn all or
        none, so they are checked whole before anything is sized for them:
        runs past the budget every holder of them shares (tagpu_fxmodel.h
@@ -2836,50 +3269,23 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
                                  rather than returning, so without it its log
                                  line would fire EVERY frame */
 
-    /* THE FOG GRID, and the bound re-checked in this file's own terms. */
-    if (h.fogGrid) {
-        if (h.fogGridCols < 1 || h.fogGridRows < 1 ||
-            h.fogGridCols > FOG_MAXDIM || h.fogGridRows > FOG_MAXDIM) {
-            plog(d, "unit: a %dx%d fog grid is outside what this pass carries - "
-                    "nothing drawn", h.fogGridCols, h.fogGridRows);
-            goto standdown;
-        }
-        fogW = h.fogGridCols; fogH = h.fogGridRows;
-    }
+    /* THE FOG IMAGE THE MAIN SET NAMES (`bind_main`): with none -- the device
+       refused it -- the set would have a hole, so the frame stands down */
+    if (!tagpu_vk_fog_view((int)slot, NULL)) goto standdown;
+    s_fogW = fogW; s_fogH = fogH;
 
     /* ---- the slot is ours: the seam waited on fence[slot] at the top of this
        frame, so the submit that last used these buffers, these images and these
        descriptor sets has completed. ---- */
     if (!slot_build(d, s)) goto refuse;
-    if (!slot_fog(d, s, fogW, fogH)) goto refuse;
     if (!atlas_build(d, h.atlasDim)) goto refuse;
 
-    /* SEVEN BLOCKS A UNIT, at device-accepted offsets: four vertex-stage (the
-       body's, the caster's, the hard shadow's, the nanoframe wire's) and three
-       fragment-stage (the body's, the hard shadow's, the wire's). The wire's
-       pair is written for every unit, nanoframe or not, because the window is
-       per unit and fixed-stride: 512 bytes a unit of the 1 728 on the
-       reference device's 64-byte alignment (192 + 320).
-
-       TWO BLOCKS A MODEL, the body's vertex block and its fragment block --
-       the only two RS_FX binds -- so 512 bytes a model on that device. The
-       units' windows come first, in record order, and the models' after
-       every one of them (`ubase`), so the units' run is one whatever the
-       models do. */
-    {
-        VkDeviceSize vgl = align_up(VGL_SZ, s_ualign);
-        VkDeviceSize fgl = align_up(FGL_SZ, s_ualign);
-        vglOff2 = vgl;
-        vglOff3 = vgl * 2;
-        vglOff4 = vgl * 3;
-        fglOff  = vgl * 4;
-        fglOff2 = vgl * 4 + fgl;
-        fglOff3 = vgl * 4 + fgl * 2;
-        ustride = vgl * 4 + fgl * 3;
-        fxFglOff = vgl;
-        fxStride = vgl + fgl;
-    }
-    ubase = ustride * (VkDeviceSize)nbase;
+    /* THE FRAME'S SHARED BLOCKS, THEN ONE BLOCK A UNIT, THEN ONE A MODEL, each
+       at a device-accepted offset. The units' come in record order and the
+       models' after every one of them (`ubase`), so the units' run is one
+       whatever the models do. */
+    ustride = align_up(UNIT_SZ, s_ualign);
+    ubase = pass_bytes() + ustride * (VkDeviceSize)nbase;
 
     /* THE UNITS' SIZE FIRST, EXACTLY AS A FRAME WITH NO MODELS SIZES IT, and
        a failure there is the units' own: it refuses the pass as it always
@@ -2890,11 +3296,11 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
        costs the frame EVERY effect -- the effects pass draws none of a frame
        whose models this pass drops -- so the share is owed (`s_fxShort`) and
        the frames after it take back only their model records. Above
-       `slot_vstage`, so a stand-down below is still safe. */
+       the vertex staging, so a stand-down below is still safe. */
     if (tagpu_grow_stress()) s->ucap = s->pcap = 0;   /* the lever: rebuilt every frame */
     if (!slot_sized(d, s, ubase, poseBase, 0) || !draw_room(nbase)) goto refuse;
     if (!dropFx && nfxAll) {
-        const VkDeviceSize fxBytes = fxStride * (VkDeviceSize)nfxAll;
+        const VkDeviceSize fxBytes = ustride * (VkDeviceSize)nfxAll;
         if (!slot_sized(d, s, ubase + fxBytes, poseBytes, 1) ||
             !draw_room(nbase + nfxAll)) {
             if (!s_saidFxRoom) {
@@ -2931,8 +3337,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
         if ((s_fxShortOk & all) == all) { s_fxShort = 0; s_fxShortOk = 0; s_saidFxRoom = 0; }
     }
     /* THE POSE, ONE COPY OF EACH ARENA, laid out as tagpu_posebake.h states:
-       rows, then the shaded words, then the visibility words -- and then this
-       file's own wire records (written per unit below), then the runs. */
+       rows, then the shaded words, then the visibility words, then the runs. */
     {
         size_t rb = (size_t)h.nrow * 16, fb = (size_t)h.nflag * sizeof(float);
         if (rb) {
@@ -2945,27 +3350,61 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
 
     /* ---- what has to be uploaded this frame, and the staging to carry it ---- */
     stageNeed = 0;
+    miss_begin();
     for (i = 0; i < h.nunit; i++) {
         const TAGPU_PDUREC* r = &h.units[i];
         if (r->fx) continue;                /* runs, not vertices */
-        if (!vb_find(r->geomSerial))
-            stageNeed += (VkDeviceSize)r->nvert * GEOM_STRIDE;
-        if (!vb_find(r->matSerial))
-            stageNeed += (VkDeviceSize)r->nvert * MAT_STRIDE;
+        /* once a serial, not once a unit: `miss_first` has why */
+        /* EVERY BUFFER THIS FRAME NAMES IS STAMPED HERE, before one is made: `vb_slot` then
+           evicts none of them, so a buffer found now is found by its unit below. That is
+           what the bake's side rests on -- an evicted buffer's stream is gone, and a unit
+           that met the eviction of its own would have nothing to draw from. */
+        {
+            VBENT* eg = vb_find(r->geomSerial);
+            VBENT* em = vb_find(r->matSerial);
+            if (eg) eg->lastFrame = d->frame;
+            else if (miss_first(r->geomSerial)) stageNeed += (VkDeviceSize)r->nvert * GEOM_STRIDE;
+            if (em) em->lastFrame = d->frame;
+            else if (miss_first(r->matSerial)) stageNeed += (VkDeviceSize)r->nvert * MAT_STRIDE;
+        }
     }
+    /* the table back to its keep, now that every buffer this frame names is stamped
+       (`s_vbKeep` has why) */
+    while ((unsigned)s_vbLive > s_vbKeep && vb_evict(d, d->frame)) {}
     /* THE ATLASES RESERVE NOTHING HERE: the base atlas has a staging buffer
        of its own (`base_upload`), and nothing is copied into the restored twin
        from the host -- the restorer paints it on the device. */
     if (stageNeed) {
-        if (!slot_vstage(d, s, stageNeed)) goto refuse;
-    } else if (s->vstage) {
+        /* THE STAGING IS BOUNDED, WHATEVER THE FRAME BRINGS INTO VIEW (`s_band`, above): the
+           slot's own when the streams fit it, the pass's one band buffer when they do not --
+           a map of units zoomed out onto at once, every frame after the lane comes up -- or
+           when the slot's came back smaller than they need. Banded streams are all on the
+           device before this frame's draws are submitted. */
+        banded = stageNeed > TAGPU_VK_STAGE_CAP ||
+                 !tagpu_vk_stage_begin(d, &s->vstage, stageNeed, VSTAGE_FLOOR) ||
+                 !tagpu_vk_stage_fits(&s->vstage, stageNeed);
+        if (banded) {
+            /* the slot's is not this frame's: the seam waited on fence[slot], so nothing
+               submitted reads it */
+            tagpu_vk_stage_drop(d, &s->vstage);
+            if (!tagpu_vk_stage_begin_to(d, &s_band, stageNeed, VSTAGE_FLOOR, VBAND_CAP)) {
+                short_note("the vertex band's map", 0, VSTAGE_FLOOR);
+                goto refuse;
+            }
+            if (!tagpu_vk_stage_bufs_begin(d, &s_band)) {
+                tagpu_vk_stage_drop(d, &s_band);      /* nothing was submitted from it */
+                short_note("the banded upload's command buffer", 0, stageNeed);
+                goto refuse;
+            }
+            bandCapKB = (unsigned)(s_band.cap >> 10);
+            QueryPerformanceCounter(&bandT0);
+        }
+    } else if (s->vstage.buf) {
         /* nothing to upload this frame: give the staging back, as the feature
            pass gives its atlas staging back -- a settled scene holds none */
-        kill_buffer(d, &s->vstage, &s->vsmem, &s->vsmap);
-        s->vscap = 0;
+        tagpu_vk_stage_drop(d, &s->vstage);
     }
 
-    stageOff = 0;
     kBase = 0; kFx = 0;
     for (i = 0; i < h.nunit; i++) {
         const TAGPU_PDUREC* r = &h.units[i];
@@ -2986,7 +3425,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
             w = &s_draw[s_ndraw];
             memset(w, 0, sizeof *w);
             w->first = (uint32_t)r->first; w->count = (uint32_t)r->count;
-            w->uoff = (uint32_t)(ubase + fxStride * (VkDeviceSize)kFx++);
+            w->uoff = (uint32_t)(ubase + ustride * (VkDeviceSize)kFx++);
             w->rec = (uint32_t)i;
             w->fx = 1;
             w->shKind = TAGPU_PDSH_NONE;
@@ -2994,7 +3433,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
             s_ndraw++;
             continue;
         }
-        uoff = (uint32_t)(ustride * (VkDeviceSize)kBase++);
+        uoff = (uint32_t)(pass_bytes() + ustride * (VkDeviceSize)kBase++);
         g = vb_find(r->geomSerial);
         m = vb_find(r->matSerial);
 
@@ -3037,27 +3476,32 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
             int st = j ? MAT_STRIDE : GEOM_STRIDE;
             const float* src;
             int nv = 0;
-            VkDeviceSize bytes;
+            VkDeviceSize bytes, stageOff = 0;
+            unsigned char* staged = NULL;
             VkBufferCopy cp;
             if (*e) continue;
             /* THE MIRROR IS ASKED FOR WITH THE SERIAL, at the instant of the
                read and by the module that owns it -- tagpu_posebake.h. A type
                whose entry has been evicted and re-baked answers NULL, and this
                unit is then simply not drawn, which the caster census turns into
-               a refusal of the whole map. */
+               a refusal of the whole map.
+
+               NO BUFFER HERE AND NO STREAM THERE is an entry the bake could not give a
+               stream (a refused malloc), or one dropped since the record was made: a table
+               torn down with the lane told the bake so when it was built again. Saying so
+               drops the entry, and the next frame bakes it again. */
             src = j ? tagpu_posebake_mat_mirror((const TAGPU_PBMAT*)r->mat, serial, &nv)
                     : tagpu_posebake_geom_mirror((const TAGPU_PBGEOM*)r->geom, serial, &nv);
-            if (!src || nv != r->nvert) break;
+            if (!src) {
+                if (j) tagpu_posebake_mat_lost((const TAGPU_PBMAT*)r->mat, serial);
+                else   tagpu_posebake_geom_lost((const TAGPU_PBGEOM*)r->geom, serial);
+                break;
+            }
+            if (nv != r->nvert) break;
             bytes = (VkDeviceSize)nv * st;
             /* THE COPY IS BOUNDED BY THE ALLOCATION IT GOES INTO, and not by
-               the pre-pass that sized it. `stageNeed` above counts the
-               `vb_find` misses as the table stands BEFORE a byte is uploaded;
-               an eviction inside this loop can turn a hit into a miss for a
-               unit further down the list, and that unit's bytes were never
-               reserved. The pre-pass cannot be made exact without replaying
-               the eviction it is trying to budget for, so the bound is taken
-               here against the only number that is a fact -- the mapped
-               capacity.
+               the pre-pass that sized it: the mapped capacity is the number
+               that is a fact, whatever the sum above came to.
 
                IT IS TAKEN BEFORE `vb_slot`, NOT AFTER, and that placement is
                the whole of it: `vb_slot` RETIRES the buffer it evicts and
@@ -3068,14 +3512,18 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
                here consumes nothing: the pointer is still NULL, the unit is
                not drawn, and the every-unit-or-none gate turns that into a
                refused frame. */
-            if (stageOff + bytes > s->vscap) break;
+            if (!banded) {
+                staged = tagpu_vk_stage_take(&s->vstage, bytes, 4, &stageOff);
+                if (!staged) break;
+            }
             *e = vb_slot(d, d->frame);
             if (!*e) {
                 if (!s_saidVbFull) {
                     s_saidVbFull = 1;
-                    plog(d, "unit: the per-type vertex buffer table is full and "
-                            "the retire cannot take an eviction - nothing drawn "
-                            "this frame (VB_MAX %d)", VB_MAX);
+                    plog(d, "unit: the per-type vertex buffer table has no room for "
+                            "another buffer - nothing drawn this frame (%d live and "
+                            "%u retiring of %u, VB_MAX %d)",
+                         s_vbLive, s_nret, s_vbAlloc, VB_MAX);
                 }
                 break;
             }
@@ -3089,7 +3537,10 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
             }
             (*e)->serial = serial;
             (*e)->size = bytes;
+            (*e)->ent = j ? r->mat : r->geom;
+            (*e)->mat = j;
             vb_link(*e);
+            room_say();
             /* STAMPED AT CREATION, not only when the unit is finally drawn. The
                copy below is already recorded into `cb`, so an entry left at
                frame 0 could be chosen by `vb_slot` for the NEXT unit of this
@@ -3099,12 +3550,31 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
                use-after-free; it is a buffer uploaded and then immediately
                thrown away, which is worth one store to prevent. */
             (*e)->lastFrame = d->frame;
-            memcpy(s->vsmap + stageOff, src, (size_t)bytes);
-            memset(&cp, 0, sizeof cp);
-            cp.srcOffset = stageOff; cp.dstOffset = 0; cp.size = bytes;
-            vkCmdCopyBuffer(cb, s->vstage, (*e)->buf, 1, &cp);
-            stageOff += bytes;
-            anyUpload = 1;
+            if (banded) {
+                /* the entry is linked and its bytes are in a band not yet submitted: the
+                   flush below the loop is what makes the link true, and a device that fails
+                   one takes the table with the lane */
+                if (tagpu_vk_stage_bufs_put(d, &s_band, (*e)->buf, src, bytes) < 0) {
+                    short_note("a banded vertex upload", 0, bytes);
+                    goto refuse;
+                }
+                bandBytes += bytes;
+                bandStreams++;
+                anyUpload = 1;
+            } else {
+                memcpy(staged, src, (size_t)bytes);
+                memset(&cp, 0, sizeof cp);
+                cp.srcOffset = stageOff; cp.dstOffset = 0; cp.size = bytes;
+                vkCmdCopyBuffer(cb, s->vstage.buf, (*e)->buf, 1, &cp);
+                anyUpload = 1;
+            }
+            /* THE BYTES ARE OUT OF THE BAKE'S STREAM -- in the staging or the band, by a
+               memcpy that has returned -- and this table holds the buffer they go to, so
+               the bake may free it (tagpu_posebake.h, A STREAM IS HELD UNTIL IT IS SENT).
+               A frame refused below takes the table with the lane, and the next finds
+               neither, which is the case above. */
+            if (j) tagpu_posebake_mat_sent((const TAGPU_PBMAT*)r->mat, serial);
+            else   tagpu_posebake_geom_sent((const TAGPU_PBGEOM*)r->geom, serial);
         }
         if (!g || !m) continue;     /* both are stamped above, either way */
 
@@ -3134,24 +3604,58 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
         if (r->shFirst < 0 || r->shCount < 0 ||
             r->shFirst + r->shCount > r->nvert) w->shKind = TAGPU_PDSH_NONE;
         if (w->shCount == 0) w->shKind = TAGPU_PDSH_NONE;
+        /* A NANOFRAME STRUCTURE'S SLANT NEEDS ITS HOLE: without it the slant
+           shows through every pixel the build has erased, where the engine
+           shows bare ground (`build_nano_pipelines`) */
+        w->nano = r->nanoOn ? 1 : 0;
+        if (w->nano && w->shKind == TAGPU_PDSH_SLANT && !s_holeOk) w->shKind = TAGPU_PDSH_NONE;
         if (w->shKind == TAGPU_PDSH_SLANT)    s_nslant++;
         else if (w->shKind == TAGPU_PDSH_SIL) s_nsil++;
         /* THE WIRE'S RANGE, BOUNDED THE SAME WAY AND FOR THE SAME REASON: a
-           third range out of the one bake, from its own two fields, posed here
-           into line records inside the room reserved above -- the same test
-           reserved it. An out-of-range one loses the outline, never the
-           unit. */
-        w->wireBase = 0;
+           third range out of the one bake, from its own two fields, read by WVS
+           out of the buffers this unit's body draws from, one pair an
+           instance, so the pairs it reads lie inside `r->nvert`. An
+           out-of-range one loses the outline, never the unit. */
+        w->wireFirst = 0;
         w->wireCount = 0;
-        if (wireVec && !(r->wireFirst < 0 || r->wireCount <= 0 ||
-                         r->wireFirst + r->wireCount > r->nvert)) {
-            float* dst = (float*)(s->pmap + (size_t)wireOff) + (size_t)wireRec * WIRE_REC_F;
-            w->wireBase = (uint32_t)(wireOff / 16) + wireRec * 3u;
-            w->wireCount = wire_records(dst, &h, r, &wireFar);
-            wireRec += w->wireCount;
+        w->wireKi[0] = w->wireKi[1] = 0;
+        w->wireKf[0] = w->wireKf[1] = 0.0f;
+        if (s_pipeWire && !(r->wireFirst < 0 || r->wireCount < 2 ||
+                             r->wireFirst + r->wireCount > r->nvert) &&
+            wire_anchor(&h, r, w->wireKi, w->wireKf)) {
+            w->wireFirst = (uint32_t)r->wireFirst;
+            w->wireCount = (uint32_t)r->wireCount / 2u;
         }
         if (w->wireCount) s_nwire++;
         s_ndraw++;
+    }
+
+    /* THE LAST BAND, BEFORE ANYTHING BELOW CAN RETURN. Every entry the loop linked answers
+       `vb_find` from now on, so its bytes must be on the device on every path that keeps the
+       table: nothing between the first put and here leaves the function but `refuse`, whose
+       teardown empties the table. The copies ran in submits of their own, ahead of this
+       frame's command buffer and each waited on; the barrier below orders this frame's
+       vertex reads after them as it does after the in-frame copies.
+
+       THE BAND BUFFER GOES BACK HERE, and only here: every band that read it has been waited
+       on. A band the device failed may still be reading it, so the paths to `refuse` leave
+       it for the teardown, which frees it behind the device's idle. */
+    if (banded) {
+        LARGE_INTEGER t1, hz;
+        if (tagpu_vk_stage_bufs_end(d) < 0) {
+            short_note("a banded vertex upload's last band", 0, bandBytes);
+            goto refuse;
+        }
+        tagpu_vk_stage_drop(d, &s_band);
+        QueryPerformanceCounter(&t1);
+        QueryPerformanceFrequency(&hz);
+        /* a frame that sized bands for streams the bake then had none of sent nothing */
+        if (bandStreams)
+            plog(d, "unit: %u vertex stream(s), %.1f MB, came into view on one frame and went "
+                    "up in bands through %u KB of staging - a wait of %u ms in this frame",
+                 bandStreams, (double)bandBytes / 1048576.0, bandCapKB,
+                 (unsigned)((t1.QuadPart - bandT0.QuadPart) * 1000 /
+                            (hz.QuadPart ? hz.QuadPart : 1)));
     }
 
     /* ONE BARRIER FOR EVERY VERTEX BUFFER WRITTEN THIS FRAME, AND IT IS
@@ -3160,6 +3664,10 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
        against the reads the caster draw and the body draw are about to make
        out of the SAME command buffer -- one TRANSFER_WRITE ->
        VERTEX_ATTRIBUTE_READ dependency whatever the count.
+
+       A banded copy ran in an earlier submit, and a fence that signalled says it
+       completed, not that a later submit's vertex reads see it: the barrier's first scope
+       reaches commands submitted before it, so the one barrier covers both roads.
 
        IT MUST NOT SIT BELOW THE EVERY-UNIT-OR-NONE GATE. That gate returns
        without drawing, but the copies are already in `cb` and `cb` is submitted
@@ -3210,7 +3718,7 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
 
     /* A FRAME WITH NO STAGING IS SKIPPED, NOT REFUSED: the atlas this frame
        samples has not reached the device, and the next frame sends it. It
-       is below `slot_vstage`, so it returns without freeing the slot -- the
+       is below the vertex staging, so it returns without freeing the slot -- the
        rule `standdown` states -- exactly as the every-unit-or-none gate above
        does. */
     switch (base_upload(d, cb, s, &h)) {
@@ -3257,50 +3765,38 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
         h.restored = 0;
     } else s_saidRestored = 0;
 
-    /* THE BLOCKS, WRITTEN ONCE THE FLAG IS FINAL: every fragment block
-       carries `uRestored`. One window per draw, at the offset the draw loop
-       gave it and every stage binds from (`uoff`), so the writer and the
-       draws cannot name different blocks. Every unit passed the
+    /* THE BLOCKS, WRITTEN ONCE THE FLAG IS FINAL: the fragment stage's shared
+       blocks carry `uRestored`. One `Unit` block per draw, at the offset the
+       draw loop gave it and every stage binds from (`uoff`), so the writer and
+       the draws cannot name different blocks. Every unit passed the
        every-unit-or-none gate above, and a frame that dropped its models has
-       no draw, and no window, for them. */
+       no draw, and no block, for them. */
+    pass_blocks(s->umap, &h);
     for (k = 0; k < s_ndraw; k++) {
         const DRAW* w = &s_draw[k];
         const TAGPU_PDUREC* r = &h.units[w->rec];
         int base[3];
         if (w->fx) {
-            /* its first run, after the rows, both word sections and the wire
-               records (tagpu_posedraw.h `runs`) */
-            base[0] = (int)(h.nrow + h.nflag / 2 + wireVec + (unsigned)r->first * 2u);
+            /* its first run, after the rows and both word sections
+               (tagpu_posedraw.h `runs`) */
+            base[0] = (int)(h.nrow + h.nflag / 2 + (unsigned)r->first * 2u);
             base[1] = base[2] = 0;
-            fill_fx_blocks(s->umap + w->uoff, &h, r, base, fxFglOff);
+            unit_block(s->umap + w->uoff, r, base, w);
             continue;
         }
         base[0] = (int)r->rowOff;
         base[1] = (int)(h.nrow + r->flagOff / 4);
         base[2] = (int)(h.nrow + h.nflag / 4 + r->flagOff / 4);
-        fill_blocks(s->umap + w->uoff, &h, r, base, w->wireBase,
-                    vglOff2, vglOff3, vglOff4, fglOff, fglOff2, fglOff3);
+        unit_block(s->umap + w->uoff, r, base, w);
     }
 
-    /* THE THREE SMALL IMAGES, per slot, so the one-line invariant covers them:
+    /* THE TWO SMALL IMAGES, per slot, so the one-line invariant covers them:
        UNDEFINED in, because the whole of each is re-sent every frame and there
        are therefore no contents to preserve and no layout to carry. */
     memcpy(s->smallMap + SMALL_PALOFF, h.pal, 256 * 4);
-    memcpy(s->smallMap + SMALL_SHKOFF, h.shadeK, 32 * sizeof(float));
-    /* The grid is one `unsigned short` a cell and the image is RG8: the same
-       two bytes in the same order. With no grid this frame
-       the image is one zero cell, which the shader never reads -- taFog is
-       called only on the `uFog & 1` branch, and a frame that wanted one and had
-       none was refused above. */
-    if (h.fogGrid) memcpy(s->smallMap + SMALL_FOGOFF, h.fogGrid,
-                          (size_t)fogW * fogH * 2);
-    else           memset(s->smallMap + SMALL_FOGOFF, 0, 2);
+    memcpy(s->smallMap + SMALL_SHKOFF, h.shadeK, SMALL_SHKBYTES);
 
     img_barrier(cb, s->pal, VK_IMAGE_ASPECT_COLOR_BIT, 1,
-                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    img_barrier(cb, s->fogGrid, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -3309,19 +3805,13 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     copy_rect(cb, s->smallStage, SMALL_PALOFF, s->pal, 0, 256, 1);
-    copy_rect(cb, s->smallStage, SMALL_FOGOFF, s->fogGrid, 0, fogW, fogH);
-    copy_rect(cb, s->smallStage, SMALL_SHKOFF, s->shk, 0, 32, 1);
+    copy_rect(cb, s->smallStage, SMALL_SHKOFF, s->shk, 0, TAGPU_R3D_SHK_W, TAGPU_R3D_SHK_H);
     img_barrier(cb, s->shk, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     img_barrier(cb, s->pal, VK_IMAGE_ASPECT_COLOR_BIT, 1,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    img_barrier(cb, s->fogGrid, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -3342,31 +3832,23 @@ static int upload_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
        of the capture. */
     s_abFrame = h.ab;
     s_drawThis = 1;
-    /* and the A/B frame's wire, as tagpu_line.h's line list: every record in
-       draw order, in its unit's colour */
+    /* and the A/B frame's wire, as tagpu_line.h's line list: every edge in
+       draw order, in its unit's colour, placed on the CPU by `wire_ref` -- the
+       reference tools/line-oracle.py holds the device's ends to */
     if (h.ab) {
-        /* the records carry centres (T + 0.5) / ss; the list names T */
-        const int ss = h.ss >= 1.0f ? (int)(h.ss + 0.5f) : 1;
+        const int ss = line_ss(&h);
+        unsigned wireFar = 0;
         FILE* f = tagpu_line_list_open("posedraw", (int)(h.gw + 0.5f) * ss,
                                        (int)(h.gh + 0.5f) * ss, ss);
         for (k = 0; k < s_ndraw; k++) {
             const DRAW* w = &s_draw[k];
-            const float* o = (const float*)(s->pmap + (size_t)w->wireBase * 16);
-            uint32_t j;
-            for (j = 0; j < w->wireCount; j++, o += WIRE_REC_F)
-                tagpu_line_list_add(f, (int)floorf(o[0] * ss), (int)floorf(o[1] * ss),
-                                    (int)floorf(o[2] * ss), (int)floorf(o[3] * ss),
-                                    (int)(h.units[w->rec].wire * 255.0f + 0.5f));
+            if (w->wireCount) wire_ref(f, &h, &h.units[w->rec], w, &wireFar);
         }
         if (f) fclose(f);
+        if (wireFar)
+            plog(d, "unit: the A/B frame has %u nanoframe wire edge(s) past the line "
+                    "bound (tagpu_line.h) - not drawn", wireFar);
     }
-    if (wireFar && (d->frame % 300u) == 0u)
-        plog(d, "unit: frame %u: %u nanoframe wire edge(s) past the line bound "
-                "(tagpu_line.h) - not drawn", (unsigned)d->frame, wireFar);
-    /* the offsets `cast`, `prepare` and `record` bind with */
-    s_vglOff2 = vglOff2; s_vglOff3 = vglOff3; s_vglOff4 = vglOff4;
-    s_fglOff = fglOff;   s_fglOff2 = fglOff2; s_fglOff3 = fglOff3;
-    s_fxFglOff = fxFglOff;
     s_poseBytes = poseBytes;
     return 1;
 
@@ -3376,14 +3858,15 @@ standdown:
        given back because the next one may not draw either.
 
        SAFE ONLY ABOVE THE STAGING -- a property of every caller, not of this
-       label. Every `goto standdown` is above `slot_vstage`, so no copy out of
-       `s->vstage` has been recorded when control reaches here. Below it:
+       label. Every `goto standdown` is above the vertex staging's
+       `tagpu_vk_stage_begin`, so no copy out of `s->vstage` has been recorded
+       when control reaches here. Below it:
 
-         by the time control is below `slot_vstage`, the vertex loop has
+         by the time control is below it, the vertex loop has
          memcpy'd every missing type's streams into `s->vstage` and recorded a
          `vkCmdCopyBuffer` out of it for each. `cb` is submitted whether this
          pass draws or not, so those copies WILL run -- and `slot_free` here is
-         `kill_buffer(&s->vstage)`, the SOURCE buffer of copies the GPU has not
+         `tagpu_vk_stage_drop(&s->vstage)`, the SOURCE buffer of copies the GPU has not
          executed yet.
 
        What that looks like, because the shape is worth recognising rather than
@@ -3392,7 +3875,7 @@ standdown:
        never received its vertices, and every later frame draws that type from
        undefined contents until the entry is evicted.
 
-       SO: a new stand-down added BELOW `slot_vstage` must `return 0` without
+       SO: a new stand-down added BELOW the vertex staging must `return 0` without
        freeing the slot -- never `goto standdown`. */
     if (s_state == ST_READY) slot_free(d, s);
     return 0;
@@ -3405,11 +3888,17 @@ refuse:
        which this function has already recorded uploads into, is submitted
        whether this pass draws or not. Destroying any of it from here is a
        use-after-free on the FIRST refusal, not a rare one. So the pass stops
-       drawing at once and OWES a teardown; the seam pays it at the top of a
+       drawing at once and OWES a teardown; the seam brings the lane down at the top of a
        later frame, behind the vkDeviceWaitIdle that makes "no submit names
        these objects" a fact rather than a hope. */
     plog(d, "unit: slot %u would not take this frame's resources - the pass "
-            "stops drawing and the seam tears it down", (unsigned)slot);
+            "stops drawing and owes a teardown", (unsigned)slot);
+    if (s_short.call)
+        plog(d, "unit: the refused request: %s of %u KB answered %ld", s_short.call,
+             (unsigned)(s_short.bytes >> 10), s_short.answer);
+    else
+        plog(d, "unit: the refused request was no buffer's (an image, a set or a view)");
+    s_short.call = NULL;
     refuse_job(d);
     s_state = ST_REFUSED;
     s_downOwed = 1;
@@ -3435,7 +3924,7 @@ static void atlas_owed(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot)
     if (!tagpu_posedraw_atlas_hand(&h) || !h.pal || h.atlasDim != s_atDim) return;
     if (base_upload(d, cb, &s_slot[slot], &h) < 0) {
         plog(d, "unit: the owed atlas upload failed on the device - the pass stops "
-                "drawing and the seam tears it down");
+                "drawing and owes a teardown");
         refuse_job(d);
         s_state = ST_REFUSED;
         s_downOwed = 1;
@@ -3482,11 +3971,12 @@ int tagpu_vk_unit_cast(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
        What it may NOT name is an image, and it names none -- see the file
        header on why the map itself is out of reach at this instant. */
     {
-        VkDescriptorBufferInfo bi[2];
-        VkWriteDescriptorSet wr[2];
+        VkDescriptorBufferInfo bi[3];
+        VkWriteDescriptorSet wr[3];
         memset(bi, 0, sizeof bi); memset(wr, 0, sizeof wr);
-        bi[0].buffer = s_slot[slot].ubuf; bi[0].offset = 0; bi[0].range = VGL_SZ;
+        bi[0].buffer = s_slot[slot].ubuf; bi[0].offset = 0; bi[0].range = VPASS_SZ;
         bi[1].buffer = s_slot[slot].pbuf; bi[1].offset = 0; bi[1].range = s_poseBytes;
+        bi[2].buffer = s_slot[slot].ubuf; bi[2].offset = 0; bi[2].range = UNIT_SZ;
         wr[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[0].dstSet = s_slot[slot].dsCast; wr[0].dstBinding = 0;
         wr[0].descriptorCount = 1;
@@ -3494,7 +3984,8 @@ int tagpu_vk_unit_cast(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
         wr[0].pBufferInfo = &bi[0];
         wr[1] = wr[0]; wr[1].dstBinding = 1; wr[1].pBufferInfo = &bi[1];
         wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        vkUpdateDescriptorSets(d->dev, 2, wr, 0, NULL);
+        wr[2] = wr[0]; wr[2].dstBinding = 2; wr[2].pBufferInfo = &bi[2];
+        vkUpdateDescriptorSets(d->dev, 3, wr, 0, NULL);
     }
 
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeCast);
@@ -3502,12 +3993,12 @@ int tagpu_vk_unit_cast(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
         const DRAW* w = &s_draw[i];
         VkBuffer vbs[2];
         VkDeviceSize offs[2];
-        uint32_t dyn;
+        uint32_t dyn[2];
         if (!w->casts) continue;
-        /* the CASTER's vertex block, the second of this unit's four */
-        dyn = (uint32_t)(w->uoff + s_vglOff2);
+        dyn[0] = (uint32_t)vp_off(VP_CAST);
+        dyn[1] = w->uoff;
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploCast,
-                                0, 1, &s_slot[slot].dsCast, 1, &dyn);
+                                0, 1, &s_slot[slot].dsCast, 2, dyn);
         vbs[0] = w->geom; vbs[1] = w->mat;
         offs[0] = zero;   offs[1] = zero;
         vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
@@ -3525,9 +4016,10 @@ int tagpu_vk_unit_cast(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot,
 static void bind_main(const TAGPU_VKPASS* d, uint32_t slot)
 {
     SLOT* s = &s_slot[slot];
-    VkDescriptorBufferInfo bi[3];
+    VkDescriptorBufferInfo bi[5];
     VkDescriptorImageInfo ii[8];
-    VkWriteDescriptorSet wr[11];
+    VkWriteDescriptorSet wr[13];
+    static const uint32_t bufBinding[5] = { 0, 1, 2, 32, 33 };
     VkImageView shadow = tagpu_vk_shadow_view(d->frame, slot);
     VkImageView scaf = tagpu_vk_scaffold_view(d->frame, slot);
     int i, n = 0;
@@ -3536,13 +4028,17 @@ static void bind_main(const TAGPU_VKPASS* d, uint32_t slot)
     if (!shadow) shadow = s_dumDepthView;
     if (!scaf) scaf = s_dumView;
 
-    bi[0].buffer = s->ubuf; bi[0].offset = 0; bi[0].range = VGL_SZ;
+    /* every uniform range starts at byte 0: the bind's dynamic offsets say
+       which block of the buffer each binding reads (`build_layouts`) */
+    bi[0].buffer = s->ubuf; bi[0].offset = 0; bi[0].range = VPASS_SZ;
     bi[1].buffer = s->pbuf; bi[1].offset = 0; bi[1].range = s_poseBytes;
-    bi[2].buffer = s->ubuf; bi[2].offset = 0; bi[2].range = FGL_SZ;
-    for (i = 0; i < 3; i++) {
+    bi[2].buffer = s->ubuf; bi[2].offset = 0; bi[2].range = UNIT_SZ;
+    bi[3].buffer = s->ubuf; bi[3].offset = 0; bi[3].range = FPASS_SZ;
+    bi[4].buffer = s->ubuf; bi[4].offset = 0; bi[4].range = UNIT_SZ;
+    for (i = 0; i < 5; i++) {
         wr[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[n].dstSet = s->dsMain;
-        wr[n].dstBinding = (uint32_t)(i == 2 ? 32 : i);
+        wr[n].dstBinding = bufBinding[i];
         wr[n].descriptorCount = 1;
         wr[n].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
                                       : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
@@ -3550,7 +4046,7 @@ static void bind_main(const TAGPU_VKPASS* d, uint32_t slot)
         n++;
     }
 
-    /* 40 uPal, 41 uAtlasRGB, 42 uScaf, 43 uFogGrid, 44 uShadowCmp,
+    /* 40 uPal, 41 uAtlasRGB, 42 uScaf, 43 uFogSrc, 44 uShadowCmp,
        45 uShadowRaw, 46 uBase, 47 uShadeK -- the order
        inc/spirv/tagpu_native.spv.h prints for tagpu_native::FS.
        BINDING 41 IS uAtlasRGB AND IT NAMES THE RESTORED TWIN'S OWN IMAGE.
@@ -3585,7 +4081,10 @@ static void bind_main(const TAGPU_VKPASS* d, uint32_t slot)
        question is answered. Until then it is a valid descriptor nothing
        reads. */
     ii[2].sampler = s_samp; ii[2].imageView = scaf;
-    ii[3].sampler = s_samp; ii[3].imageView = s->fogGridView;
+    /* the slot's fog image (tagpu_vk_fog.h), live: `upload` stood the frame
+       down without one, and this is the slot's own prepare, after the seam's
+       tagpu_vk_fog_prepare for the same slot */
+    ii[3].sampler = s_samp; ii[3].imageView = tagpu_vk_fog_view((int)slot, NULL);
     ii[4].sampler = s_sampCmp; ii[4].imageView = shadow;
     ii[5].sampler = s_samp;    ii[5].imageView = shadow;
     /* the base with the NEAREST sampler: one engine texel per fetch, and the
@@ -3779,7 +4278,11 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
        the same constant black at the same alpha, so the order is visible only
        where a mobile's silhouette and a building's slant overlap -- and
        premultiplied `over` of two identical colours is not commutative in the
-       alpha channel. */
+       alpha channel.
+
+       A NANOFRAME STRUCTURE'S SLANT goes round its whole model: the model sets
+       the hole bit, the mark passes only outside it, and the model clears it
+       again before the next caster (`build_nano_pipelines`). */
     if (stage == RS_SHADOW) {
         int kind;
         for (kind = TAGPU_PDSH_SIL; kind <= TAGPU_PDSH_SLANT; kind++) {
@@ -3787,19 +4290,37 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
                 const DRAW* q = &s_draw[i];
                 VkBuffer vbs[2];
                 VkDeviceSize offs[2];
-                uint32_t dyn[2];
+                uint32_t dyn[4];
+                const int hole = q->nano && kind == TAGPU_PDSH_SLANT;
                 if (q->shKind != kind) continue;
-                dyn[0] = (uint32_t)(q->uoff + s_vglOff3);
-                dyn[1] = (uint32_t)(q->uoff + s_fglOff2);
                 vbs[0] = q->geom; vbs[1] = q->mat;
                 offs[0] = 0;      offs[1] = 0;
-                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
-                                        0, 1, &s_slot[slot].dsMain, 2, dyn);
                 vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
-                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeShMark);
+                if (hole) {
+                    dyn[0] = (uint32_t)vp_off(VP_HOLE); dyn[1] = q->uoff;
+                    dyn[2] = (uint32_t)fp_off(FP_MASK); dyn[3] = q->uoff;
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                            0, 1, &s_slot[slot].dsMain, 4, dyn);
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeHoleSet);
+                    vkCmdDraw(cb, q->count, 1, q->first, 0);
+                }
+                dyn[0] = (uint32_t)vp_off(VP_SHADOW); dyn[1] = q->uoff;
+                dyn[2] = (uint32_t)fp_off(FP_SHADOW); dyn[3] = q->uoff;
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                        0, 1, &s_slot[slot].dsMain, 4, dyn);
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  hole ? s_pipeShMarkHole : s_pipeShMark);
                 vkCmdDraw(cb, q->shCount, 1, q->shFirst, 0);
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeShDraw);
                 vkCmdDraw(cb, q->shCount, 1, q->shFirst, 0);
+                if (hole) {
+                    dyn[0] = (uint32_t)vp_off(VP_HOLE); dyn[1] = q->uoff;
+                    dyn[2] = (uint32_t)fp_off(FP_MASK); dyn[3] = q->uoff;
+                    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                            0, 1, &s_slot[slot].dsMain, 4, dyn);
+                    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeHoleClr);
+                    vkCmdDraw(cb, q->count, 1, q->first, 0);
+                }
             }
         }
         return;
@@ -3808,31 +4329,80 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
     /* ---- the nanoframe wires ----
        After every body, so that every body is in the depth buffer first.
        Depth-tested against the bodies and writing its own, so an edge behind
-       another unit is hidden and one on its own model wins by the records'
-       +0.15. Nothing is bound for vertex input: WVS reads the unit's records
-       out of the pose buffer from `uRowBase`, six vertices a record.
+       another unit is hidden and one on its own model wins by its ends'
+       TAGPU_GLSL_WIRE_NEAR. The unit's geometry stream is bound from the WIRE
+       range's first vertex, one of the bake's pairs an instance
+       (`wire_layout`), six vertices a band. With the stencil pipelines, each
+       unit's wire is marked, hidden by its own whole model and drawn before
+       the next unit's (`build_nano_pipelines`), so one nanoframe's erased
+       model hides nothing of another's wire, as one sprite's depth plane
+       hides nothing of another's; the depth its mark leaves at its own
+       hidden edges can (the same comment, WHAT THE MARK LEAVES).
 
-       THE GRID IS WRITTEN HERE, into each wire's fragment block (`uGrid`,
-       FGL_GRID, tagpu_line.h `tagpu_line_grid`): the line grid the records
-       were built on, and THIS target's extent, which only `record` knows --
+       THE GRID IS WRITTEN HERE, into the wire's fragment block (`uGrid`,
+       FPASS_GRID, tagpu_line.h `tagpu_line_grid`): the line grid the ends
+       are placed on, and THIS target's extent, which only `record` knows --
        on a frame the offscreen target refused, the world goes into the
        swapchain image at whatever scale that is. The block is host-coherent
-       and read only when `cb` executes. */
+       and read only when `cb` executes. So is THE HIDING MODEL'S REACH
+       (`uHideR`, FPASS_HIDER, into the wire's block and the model's): how far
+       across its row a lit wire pixel can stand from its segment, which WFS
+       multiplies by the model's slope across the row to keep a face from
+       hiding its own edge. */
     if (stage == RS_WIRE) {
         int g[4];
-        tagpu_line_grid(g, (int)(s_gw + 0.5f), (int)(s_gh + 0.5f), s_ss,
-                        (int)w, (int)h);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWire);
+        const int gw = (int)(s_gw + 0.5f);
+        /* the reach: two game pixels, how far across its row a lit game
+           pixel's centre stands from its edge's exact segment for every edge
+           that crosses at most one game pixel a row (tools/line-band-check.py
+           claim 5), in THIS target's pixels, which hold gw game pixels
+           across w */
+        const float reach = 2.0f * (float)w / (float)(gw > 0 ? gw : 1);
+        int k;
+        tagpu_line_grid(g, gw, (int)(s_gh + 0.5f), s_ss, (int)w, (int)h);
+        for (k = 0; k < 2; k++) {
+            unsigned char* fb = s_slot[slot].umap + fp_off(k ? FP_MASK : FP_WIRE);
+            memcpy(fb + FPASS_GRID, g, sizeof g);
+            memcpy(fb + FPASS_HIDER, &reach, sizeof reach);
+        }
+        if (!s_hideOk) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWire);
         for (i = 0; i < s_ndraw; i++) {
             const DRAW* q = &s_draw[i];
-            uint32_t dyn[2];
+            uint32_t dyn[4];
+            VkBuffer vbs[2];
+            VkDeviceSize offs[2];
             if (!q->wireCount) continue;
-            memcpy(s_slot[slot].umap + q->uoff + s_fglOff3 + FGL_GRID, g, sizeof g);
-            dyn[0] = (uint32_t)(q->uoff + s_vglOff4);
-            dyn[1] = (uint32_t)(q->uoff + s_fglOff3);
+            dyn[0] = (uint32_t)vp_off(VP_BODY); dyn[1] = q->uoff;
+            dyn[2] = (uint32_t)fp_off(FP_WIRE); dyn[3] = q->uoff;
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
-                                    0, 1, &s_slot[slot].dsMain, 2, dyn);
-            vkCmdDraw(cb, 6u * q->wireCount, 1, 0, 0);
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vbs[0] = q->geom;
+            offs[0] = (VkDeviceSize)q->wireFirst * GEOM_STRIDE;
+            vkCmdBindVertexBuffers(cb, 0, 1, vbs, offs);
+            if (!s_hideOk) {
+                vkCmdDraw(cb, 6u, q->wireCount, 0, 0);
+                continue;
+            }
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWireMark);
+            vkCmdDraw(cb, 6u, q->wireCount, 0, 0);
+            /* the whole model, against the depth the mark just wrote */
+            dyn[0] = (uint32_t)vp_off(VP_MASK); dyn[2] = (uint32_t)fp_off(FP_MASK);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vbs[0] = q->geom; vbs[1] = q->mat;
+            offs[0] = 0;      offs[1] = 0;
+            vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWireHide);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            /* and the wire where it survived */
+            dyn[0] = (uint32_t)vp_off(VP_BODY); dyn[2] = (uint32_t)fp_off(FP_WIRE);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vbs[0] = q->geom;
+            offs[0] = (VkDeviceSize)q->wireFirst * GEOM_STRIDE;
+            vkCmdBindVertexBuffers(cb, 0, 1, vbs, offs);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeWireDraw);
+            vkCmdDraw(cb, 6u, q->wireCount, 0, 0);
         }
         return;
     }
@@ -3849,14 +4419,15 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         want = kind == RS_FX ? s_pipeFx : kind == RS_GHOST ? s_pipeGhost : s_pipeBody;
         VkBuffer vbs[2];
         VkDeviceSize offs[2];
-        uint32_t dyn[2];
-        if (want != bound) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
-        /* a model's window is two blocks, its fragment block right after
-           the vertex one; a unit's body pair is the first of each stage's */
-        dyn[0] = (uint32_t)q->uoff;
-        dyn[1] = (uint32_t)(q->uoff + (kind == RS_FX ? s_fxFglOff : s_fglOff));
+        uint32_t dyn[4];
+        if (kind == RS_BODY && q->nano && s_frontOk) want = VK_NULL_HANDLE;
+        else if (want != bound) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
+        /* the body's shared blocks, but for a model's fragment stage, which
+           is the one that receives no shadow */
+        dyn[0] = (uint32_t)vp_off(VP_BODY); dyn[1] = q->uoff;
+        dyn[2] = (uint32_t)fp_off(kind == RS_FX ? FP_FX : FP_BODY); dyn[3] = q->uoff;
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
-                                0, 1, &s_slot[slot].dsMain, 2, dyn);
+                                0, 1, &s_slot[slot].dsMain, 4, dyn);
         /* AN EFFECTS MODEL BINDS NO VERTEX BUFFER: six vertices a run, found
            by index from its block's first run. `firstVertex` stays 0 -- the
            shader's gl_VertexIndex is the run's position in the model, which
@@ -3868,6 +4439,27 @@ static void record_stage(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slo
         vbs[0] = q->geom; vbs[1] = q->mat;
         offs[0] = 0;      offs[1] = 0;
         vkCmdBindVertexBuffers(cb, 0, 2, vbs, offs);
+        if (kind == RS_BODY && q->nano && s_frontOk) {
+            /* the body where nothing erased above the band covers it
+               (`build_nano_pipelines`, bit 0x08): set, drawn, cleared */
+            dyn[2] = (uint32_t)fp_off(FP_ABOVE);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeAboveSet);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            dyn[2] = (uint32_t)fp_off(FP_BODY);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeFrontBody);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            dyn[2] = (uint32_t)fp_off(FP_ABOVE);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ploMain,
+                                    0, 1, &s_slot[slot].dsMain, 4, dyn);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeAboveClr);
+            vkCmdDraw(cb, q->count, 1, q->first, 0);
+            bound = VK_NULL_HANDLE;
+            continue;
+        }
         vkCmdDraw(cb, q->count, 1, q->first, 0);
     }
 }
@@ -3885,19 +4477,6 @@ void tagpu_vk_unit_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
        effect is drawn whole or not at all (tagpu_fx.h `nmodels`) */
     if (s_nfx && tagpu_vk_fx_models_ok(d->frame))
         record_stage(d, cb, slot, w, h, RS_FX);
-    /* THE PRODUCER IS TOLD, AND ONLY FROM HERE. The structure-shadow gate in
-       tagpu_native.c must be raised on a frame something actually painted a
-       slant and not on a frame that merely could have -- its own comment says
-       why. This is the painter
-       saying so, after the draws are in the command buffer.
-
-       IT IS RECORDED, NOT SUBMITTED, and that is the honest reading of the
-       claim: the seam submits this command buffer at the end of the same
-       iteration, and there is no path that records these draws and then throws
-       the buffer away. A gate raised over a frame that was dropped would cost
-       one frame with no structure shadow, which is the bounded direction the
-       gate is built for. */
-    if (s_nslant) tagpu_posedraw_slant_drew();
 }
 
 /* The build ghosts, AFTER the effects (tagpu_vk.c `world_records`), and the
@@ -3921,13 +4500,6 @@ void tagpu_vk_unit_down(const TAGPU_VKPASS* d)
 {
     uint32_t i;
     int k;
-    /* WHETHER THIS TEARDOWN IS THE ONE THE PASS ASKED FOR. Only the seam's
-       `_down_paid` sets it, and only after its vkDeviceWaitIdle -- so a
-       `vk_down` or a `vk_resize` that happens to run while a debt is
-       outstanding tears the pass down and leaves it coming back ST_UNBUILT
-       rather than latched at ST_REFUSED by the back door. The debt is
-       discharged by every teardown; the VERDICT is not. */
-    int owed = s_downPaying;
     s_downOwed = 0;
     s_drawThis = 0; s_abFrame = 0; s_ndraw = 0; s_ncast = 0;
     s_nsil = 0; s_nslant = 0; s_nwire = 0; s_nfx = 0;
@@ -3935,11 +4507,11 @@ void tagpu_vk_unit_down(const TAGPU_VKPASS* d)
     s_fxShort = 0; s_fxShortOk = 0; s_fxShortU = s_fxShortP = 0; s_fxShortN = 0;
     s_shadowOn = 0;
 
-    /* NOTHING TO FREE, BUT THE VERDICT STILL STANDS. */
     if (!d->dev || !vkDestroyPipeline) {
-        s_state = owed ? ST_REFUSED : ST_UNBUILT;
+        s_state = ST_UNBUILT;
         return;
     }
+    tagpu_vk_stage_drop(d, &s_band);          /* a refused frame's, left for here */
     for (i = 0; i < TAGPU_VK_SLOTS; i++) {
         slot_free(d, &s_slot[i]);
         s_slot[i].dsMain = VK_NULL_HANDLE;   /* both go back with the pool */
@@ -3985,6 +4557,10 @@ void tagpu_vk_unit_down(const TAGPU_VKPASS* d)
     if (s_pipeShMark) { vkDestroyPipeline(d->dev, s_pipeShMark, NULL); s_pipeShMark = VK_NULL_HANDLE; }
     if (s_pipeShDraw) { vkDestroyPipeline(d->dev, s_pipeShDraw, NULL); s_pipeShDraw = VK_NULL_HANDLE; }
     s_shOk = 0;
+    nano_drop(d, &s_pipeHoleSet); nano_drop(d, &s_pipeHoleClr); nano_drop(d, &s_pipeShMarkHole);
+    nano_drop(d, &s_pipeWireMark); nano_drop(d, &s_pipeWireHide); nano_drop(d, &s_pipeWireDraw);
+    nano_drop(d, &s_pipeAboveSet); nano_drop(d, &s_pipeAboveClr); nano_drop(d, &s_pipeFrontBody);
+    s_holeOk = s_hideOk = s_frontOk = 0;
     if (s_pipeCast) { vkDestroyPipeline(d->dev, s_pipeCast, NULL); s_pipeCast = VK_NULL_HANDLE; }
     s_castRp = VK_NULL_HANDLE;
     if (s_ploMain) { vkDestroyPipelineLayout(d->dev, s_ploMain, NULL); s_ploMain = VK_NULL_HANDLE; }
@@ -3995,20 +4571,21 @@ void tagpu_vk_unit_down(const TAGPU_VKPASS* d)
     if (s_sampCmp) { vkDestroySampler(d->dev, s_sampCmp, NULL); s_sampCmp = VK_NULL_HANDLE; }
     if (s_sampTwin) { vkDestroySampler(d->dev, s_sampTwin, NULL); s_sampTwin = VK_NULL_HANDLE; }
     s_cmpLinear = 0;
-    /* ST_UNBUILT and not ST_REFUSED: a pass brought down by a mode change or a
-       cleared lever must be able to come back. The one exception is the
-       teardown this pass asked for. */
-    s_state = owed ? ST_REFUSED : ST_UNBUILT;
+    /* ST_UNBUILT, always: this runs behind the device's drain, and a pass refused its
+       resources comes back with the lane that replaces this one (tagpu_vk.c, the seam). */
+    s_state = ST_UNBUILT;
 }
+
+#ifdef TAGPU_SCENE_WIKI
+/* THE WIKI STAGE'S REFUSAL COSTS ITS OWN IMAGE. `wiki_image` is whole-or-nothing, so a page with
+   no stage still shows the rest, and the game's picture is not this copy's to take down. The seam
+   drains the device and calls this; a `vk_down` or `vk_resize` lets the pass try again. */
+void tagpu_vk_unit_down_refused(const TAGPU_VKPASS* d)
+{
+    tagpu_vk_unit_down(d);
+    s_state = ST_REFUSED;
+}
+#endif
 
 int tagpu_vk_unit_down_owed(void) { return s_downOwed; }
 
-/* THE SEAM'S OWN ENTRY POINT, called only after its vkDeviceWaitIdle. It is
-   what makes `_down`'s ST_REFUSED latch apply to the owed teardown and to
-   nothing else. */
-void tagpu_vk_unit_down_paid(const TAGPU_VKPASS* d)
-{
-    s_downPaying = 1;
-    tagpu_vk_unit_down(d);          /* clears s_downOwed itself */
-    s_downPaying = 0;
-}

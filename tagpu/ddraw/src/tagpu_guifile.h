@@ -54,6 +54,11 @@ int         tagpu_guifile_find(const TAGPU_GUIFILE* f, int sec, const char* name
 /* The value of `key` in `sec` (the last given, matched without case), trimmed; NULL when absent. */
 const char* tagpu_guifile_get(const TAGPU_GUIFILE* f, int sec, const char* key);
 
+/* The `i`-th distinct key of `sec`, as spelled where it is first given, the keys in the order each
+   is first given (a key given twice keeps its first place; its value is tagpu_guifile_get's, the
+   last); NULL past the last. A Python dict filled in file order holds the same order. */
+const char* tagpu_guifile_key(const TAGPU_GUIFILE* f, int sec, int i);
+
 /* A NUMBER as the engine reads every number of a TDF: C's atoi (0x4C46C0), leading blanks (space,
    TAB, CR, LF), a sign, the digits; 0 when there are none and for NULL. `num` is the value
    saturated at +-TAGPU_GUIFILE_NUMSAT, for comparisons; `bits` its low 32 bits exactly, as a

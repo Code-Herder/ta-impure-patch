@@ -25,65 +25,166 @@
     "    }\n" \
     "  }\n"
 
-/* ---- fog of war: the engine's own screen fog grid ----------------------
-   One copy of the rule for all four native passes (terrain-depth.md 5).
-   The engine does NOT test the LOS/MAPPED source maps per pixel; it builds a
+/* ---- fog of war: the engine's corner masks, expanded from the source -----
+   One copy of the rule for every native pass (terrain-depth.md 5).
+   The engine does NOT test the LOS/MAPPED maps per pixel; it builds a
    view-anchored grid of 32-px cells (0x4843C0, behind *(main+0x1421F)) whose
    two bytes are 4-bit CORNER masks — b0 = corners that are unexplored, b1 =
    corners that are explored but out of LOS — and the overlay (0x4848E0)
    paints b0==0xF solid black, b1==0xF a full shade remap, and every other
-   value one of 14 GAF edge sprites. The grid lattice is offset half a cell
-   from the map cells: a corner sits at a map cell's centre, which is why
-   sampling the source maps per fragment lands ~16 px off and misses the
-   feathered edge entirely.
+   value one of 14 GAF edge sprites. The lattice is offset half a cell from the
+   map cells: a corner sits at a map cell's centre, which is why sampling the
+   source maps per fragment lands ~16 px off and misses the feathered edge.
 
-   Bilinear coverage over the four corner bits, thresholded at 0.5, is those
-   14 shapes: 0xF -> everywhere, 0x3 (both top corners) -> exactly the top
-   half, a lone corner -> its quadrant. We get a clean edge where the engine
-   dithers one, which is the same class of approximation as the LHT flash and
-   the feature shadows.
+   THE SOURCE, NOT THE GRID. uFogSrc is the whole map's two bits a cell —
+   bit 0 never explored, bit 1 out of LOS (true LOS folded in when packed) —
+   sixteen cells a 32-bit texel, `uFogSize` (w, h) cells, read with texelFetch
+   (inc/tagpu_fogsrc.h, THE FORMAT). taFogEntry expands entry `c`, whose origin
+   is world (32 c + 16), exactly as the builder would:
+     1. the entry is clamped to [-1, size - 1]: past the entry that straddles an
+        edge, every entry repeats it;
+     2. the four-corner OR of cells c (bit 1), c + (1,0) (bit 2), c + (0,1)
+        (bit 4) and c + (1,1) (bit 8), a cell off the map giving 0 — the
+        engine's `jae` skip;
+     3. the four border completions `0x4846A1..0x4848CD`, in the engine's
+        order, on both nibbles: top (y == -1) 1 |= 4, 2 |= 8; bottom
+        (y == h - 1) 4 |= 1, 8 |= 2; left (x == -1) 4 |= 8, 1 |= 2; right
+        (x == w - 1) 8 |= 4, 2 |= 1.
+   taFog then does step 4: g = (w - 16)/32, c = floor(g), the entry at c,
+   f = g - c from the unclamped g, each nibble's coverage at f.
+   THE BOUND: a cell outside [0, w) x [0, h) is answered 0 before any fetch, so
+   every texelFetch is inside [0, (w + 15)/16) x [0, h), the image's extent
+   (tagpu_vk_fog.c sizes it from the same source). A frame with no source has
+   uFogSize (0, 0) and fetches nothing.
+   THE C MIRROR IS `tagpu_fog_entry` (inc/tagpu_fogsrc.h); edit both or
+   neither. tools/replay/fog_expand_test.py holds it to the builder's window
+   replication, and tagpu_fogwide_check.on holds both to the engine's grid in a
+   live game (`differ=`, `mirror-differ=`).
+
+   Bilinear coverage over the four corner bits, thresholded at 0.5, is the
+   engine's 14 shapes: 0xF -> everywhere, 0x3 (both top corners) -> exactly the
+   top half, a lone corner -> its quadrant. We get a clean edge where the
+   engine dithers one, which is the same class of approximation as the LHT
+   flash and the feature shadows.
 
    uFog bit0 = fog on, bit1 = this draw HIDES in grey rather than darkening:
-   the engine never draws units or effects outside LOS, while terrain,
-   features and wreckage stay visible, in grey (TAGPU_GLSL_FOG_GREY_RGB).
-
-   THE CLAMP STOPS ONE CELL SHORT OF THE GRID, and that is a bound, not a
-   margin. A builder fills entry gx from map cells col0+gx and col0+gx+1, so
-   the LAST column of any grid — the engine's and ours alike — never has its
-   RIGHT corners written, and the last row never has its bottom ones (it is
-   why fogw_window asks for two spare columns and the engine's own border
-   completion works on cols-2). Clamping to `uFogDim - 0.001` would put every
-   sample past the grid at f.x = 1 in that column, i.e. on the corners nobody
-   wrote: coverage 0, which reads as NO FOG. That is the worst way to fail — a
-   zoomed-out frame the grid does not span comes out with the outer ring in
-   full daylight rather than merely smeared. `uFogDim - 1.0` lands such a
-   sample at f = 0 in the last entry instead, on the corners the builder did
-   write, so the region past the grid REPLICATES its edge — the same thing
-   fogw_edge_fill does off the map, and what the engine's own single off-map
-   row already amounts to. It decides a pixel only on a BARE frame (no wide
-   grid in the packet, counted by the native pass): on every other frame the
-   fog bound (tagpu_zoom.c) keeps every drawn fragment inside `[0, dim - 1]`
-   of the grid it samples — the engine's is taken only when the 1x rect about
-   the drawn eye lies in its fully written cells, and the wide one spans the
-   gathers' whole slab, a TAGPU_GATHER_MARGIN past the view on each side, for
-   any eye the frame is drawn from. */
+   the effects' rule, which the engine gates by LOS at each effect's own
+   point. Terrain, features, wreckage and units stay visible in grey
+   (TAGPU_GLSL_FOG_GREY_RGB): whether a unit draws at all is decided per unit
+   by the engine's draw list (0x465AC0), and the overlay 0x4848E0 then greys
+   the unit's pixels that lie in grey cells, so a unit never takes bit1. */
+#define TAGPU_GLSL_FOG_SOURCE \
+    "uniform usampler2D uFogSrc;\n"   /* R32UI: 16 cells a texel, 2 bits each */ \
+    "uniform ivec2 uFogSize;\n"       /* the map in cells; (0,0) = no source */
 #define TAGPU_GLSL_FOG_UNIFORMS \
-    "uniform sampler2D uFogGrid;\n"   /* RG8 corner masks, r = b0, g = b1  */ \
-    "uniform vec2 uFogOrg;\n"         /* world x,z of grid cell (0,0)      */ \
-    "uniform vec2 uFogDim;\n"         /* cols, rows                        */ \
+    TAGPU_GLSL_FOG_SOURCE \
     "uniform int uFog;\n"
+
+/* THE UNIT PASS'S PER-UNIT BLOCK, declared by both of its stages
+   (tagpu_posedraw.c VS, FXVS, WVS; tagpu_native.c FS) and filled once a unit
+   by tagpu_vk_unit.c `unit_block`, whose word indices are these std140
+   offsets. Every draw of a unit binds the same block -- its body, its hard
+   shadow, its nanoframe wire, its cast -- and what a draw kind changes is the
+   stage's own `uPass`, never a second copy of these. What is the same for
+   every unit of a frame is in each stage's default block instead. uFog is
+   TAGPU_GLSL_FOG_UNIFORMS' own, here because a unit and a ghost differ in it.
+
+      0 vec4  uAnchor    ax, ay, world x, world z
+     16 vec3  uCast      altitude, ground + throw, sv
+     28 float uEnc       the row's depth key base
+     32 float uMdBias    cargo against its parent, md units
+     36 float uLit       1 = engine-shaded
+     40 float uShOffY    the hard shadow's ground shift, frame px
+     44 float uWire      the nanoframe blue, idx/255
+     48 int   uSlant     1 = its hard shadow is the structure's slant
+     52 int   uRowBase   its first row in `uPose`, in vec4; a model's first run
+     56 int   uFlagBase  its first shaded word
+     60 int   uVisBase   its first visibility word
+     64 int   uFog
+     68 int   uWaterMode 1 erase (enemy), 2 tint (own)
+     72 int   uNanoOn    build-state staging on
+     76 float uAlpha
+     80 float uWaterT    vy <= this is under water
+     84 float uDigT      vy <= this is below ground
+     88 float uNanoT     height threshold, depth bytes on the 0x32 base
+     96 vec3  uNanoC     cAbove, cBand, cBelow
+    112 ivec2 uWireKi    the anchor on the line grid, whole pixels (WVS)
+    120 vec2  uWireKf    ...and the fraction, [0, 1)
+    128 bytes */
+#define TAGPU_GLSL_UNIT_BLOCK \
+    "layout(std140) uniform Unit {\n" \
+    "  vec4 uAnchor;\n" \
+    "  vec3 uCast;\n" \
+    "  float uEnc;\n" \
+    "  float uMdBias;\n" \
+    "  float uLit;\n" \
+    "  float uShOffY;\n" \
+    "  float uWire;\n" \
+    "  int uSlant;\n" \
+    "  int uRowBase;\n" \
+    "  int uFlagBase;\n" \
+    "  int uVisBase;\n" \
+    "  int uFog;\n" \
+    "  int uWaterMode;\n" \
+    "  int uNanoOn;\n" \
+    "  float uAlpha;\n" \
+    "  float uWaterT;\n" \
+    "  float uDigT;\n" \
+    "  float uNanoT;\n" \
+    "  vec3 uNanoC;\n" \
+    "  ivec2 uWireKi;\n" \
+    "  vec2 uWireKf;\n" \
+    "};\n"
+/* the draw kinds `uPass` names. The fragment stage takes the slant's hole as
+   MASK; only the vertex stage tells the two apart, by where it stands */
+#define TAGPU_GLSL_PASS_BODY   0    /* a body, a ghost, an effects model, the cast */
+#define TAGPU_GLSL_PASS_SHADOW 1    /* the Classic hard shadow                     */
+#define TAGPU_GLSL_PASS_WIRE   2    /* the nanoframe wire                          */
+#define TAGPU_GLSL_PASS_MASK   3    /* a nanoframe's whole model, stencil only     */
+#define TAGPU_GLSL_PASS_HOLE   4    /* the same, on the shadow's ground line       */
+#define TAGPU_GLSL_PASS_ABOVE  5    /* a nanoframe's erased-above fragments, stencil */
+/* THE NOTCH a nanoframe's wire is drawn nearer than the surface it traces
+   (tagpu_posedraw.c WVS), in md units, and the notch the wire's height-test
+   draws put the wire and the model that hides it at alike (tagpu_native.c
+   FS, TAGPU_HEIGHT_DEPTH), so that the two compare on their heights alone */
+#define TAGPU_GLSL_WIRE_NEAR   0.15
+/* The world units above the sea level over which the ground takes up its relief
+   in the light (tagpu_terr.c taShore, tagpu_feat.c ground_lambert): none at the
+   waterline, all of it this far above. A float literal in both languages. */
+#define TAGPU_LIGHT_SHORE 2.0
+
+/* a macro's value as shader text: TAGPU_GLSL_STR(TAGPU_GLSL_PASS_WIRE) is "2" */
+#define TAGPU_GLSL_STR2(x) #x
+#define TAGPU_GLSL_STR(x) TAGPU_GLSL_STR2(x)
 #define TAGPU_GLSL_FOG_FN \
     "float taFogCov(int m, vec2 f){\n" \
     "  float tl = float( m       & 1), tr = float((m >> 1) & 1);\n" \
     "  float bl = float((m >> 2) & 1), br = float((m >> 3) & 1);\n" \
     "  return mix(mix(tl, tr, f.x), mix(bl, br, f.x), f.y);\n" \
     "}\n" \
+    "int taFogCell(int x, int y){\n" \
+    "  if (x < 0 || y < 0 || x >= uFogSize.x || y >= uFogSize.y) return 0;\n" \
+    "  uint w = texelFetch(uFogSrc, ivec2(x >> 4, y), 0).r;\n" \
+    "  return int((w >> uint(2 * (x & 15))) & 3u);\n" \
+    "}\n" \
+    "int taFogEntry(ivec2 c){\n" \
+    "  if (uFogSize.x < 1 || uFogSize.y < 1) return 0;\n" \
+    "  c = clamp(c, ivec2(-1), uFogSize - 1);\n" \
+    "  int a = taFogCell(c.x, c.y),     b = taFogCell(c.x + 1, c.y);\n" \
+    "  int d = taFogCell(c.x, c.y + 1), e = taFogCell(c.x + 1, c.y + 1);\n" \
+    "  int m = (a & 1) | (b & 1) << 1 | (d & 1) << 2 | (e & 1) << 3 |\n" \
+    "          (a >> 1) << 4 | (b >> 1) << 5 | (d >> 1) << 6 | (e >> 1) << 7;\n" \
+    "  if (c.y == -1)             m |= (m >> 2) & 0x33;\n" \
+    "  if (c.y == uFogSize.y - 1) m |= (m << 2) & 0xCC;\n" \
+    "  if (c.x == -1)             m |= (m >> 1) & 0x55;\n" \
+    "  if (c.x == uFogSize.x - 1) m |= (m << 1) & 0xAA;\n" \
+    "  return m;\n" \
+    "}\n" \
     "vec2 taFog(vec2 w){\n" \
-    "  vec2 g = clamp((w - uFogOrg) * (1.0/32.0), vec2(0.0),\n" \
-    "                 max(uFogDim - 1.0, vec2(0.0)));\n" \
+    "  vec2 g = (w - 16.0) * (1.0/32.0);\n" \
     "  vec2 c = floor(g);\n" \
-    "  vec2 e = texelFetch(uFogGrid, ivec2(c), 0).rg * 255.0 + 0.5;\n" \
-    "  return vec2(taFogCov(int(e.x) & 15, g - c), taFogCov(int(e.y) & 15, g - c));\n" \
+    "  int m = taFogEntry(ivec2(c));\n" \
+    "  return vec2(taFogCov(m & 15, g - c), taFogCov((m >> 4) & 15, g - c));\n" \
     "}\n"
 /* early, before any colour work: what the engine would not have drawn at all */
 #define TAGPU_GLSL_FOG_DISCARD \
@@ -248,7 +349,7 @@
    that fragment to one of the two quads sharing the edge -- measured on this
    stack, to the upper/left one -- and its interpolated u (or v) is then
    exactly u1, which VK_FILTER_NEAREST resolves to the first texel of the NEXT
-   atlas cell. On terrain that is the unrelated tile 64 cells later (the blue
+   atlas cell. On terrain that is the unrelated tile one atlas row on (the blue
    hairlines along tile edges at zoom 0.25); on a GAF sprite it is the packer's
    gutter (the black hairline down the right of every tree).
 
@@ -265,12 +366,12 @@
    sampling cadence uniform. The value is in game-screen pixels, applied
    AFTER the zoom scale so it is the same sub-pixel distance at every zoom:
    1/32 px is ~300x the float noise in a coordinate that size and 1/8 of a
-   texel at the 0.25 zoom floor, so it cannot be lost.
+   texel at 0.25x (more below it: NUDGE/zoom world px), so it cannot be lost.
    IT SHIFTS THE PICTURE 1/32 PX AT EVERY ZOOM: a fragment reads the texel
    under its point plus NUDGE/zoom world px. On the dyadic zooms from 0.5x to
    8x no fragment centre lies that near before a texel boundary (with an even
    viewport width, whose zoom centre is a whole px), so none reads another
-   texel; at the floor every tie takes the texel after it; and at the wheel's
+   texel; at 0.25x every tie takes the texel after it; and at the wheel's
    other resting levels every fragment within NUDGE/zoom world px before a
    boundary reads the next texel. The feature pass takes the same nudge
    (tagpu_feat.c), so a sprite and the ground under it shift together. */
@@ -280,9 +381,9 @@
 
 /* ---- lines: DrawLine's walk on the line grid, decided per pixel ----------
    Every line the lane draws -- order lines, build sites, selection rects,
-   lasers and lightning, the nanoframe wire -- is two triangles over a BAND
-   around the segment, and the fragment stage keeps a fragment only when its
-   LINE-GRID pixel is one the rule of tagpu_line.h lights: `0x4CC7AB`'s walk
+   lasers and lightning -- is two triangles over a BAND around the segment,
+   and the fragment stage keeps a fragment only when its LINE-GRID pixel is
+   one the rule of tagpu_line.h lights: `0x4CC7AB`'s walk
    between the line's two ends, thickened to w pixels across its minor axis.
    Everything that decides a pixel is integer arithmetic on that grid: the
    ends arrive as whole line-grid pixels (tagpu_line.h says how they are
@@ -316,10 +417,10 @@
    surface) is not part of it: it moves the ends before the walk, on the CPU
    where a record is built (tagpu_line.h `tagpu_line_clip`), for the callers
    whose engine lines are DrawLine's -- the markers (tagpu_mark.c `put_line`)
-   and the effects (tagpu_fx.c `emit_line`). The nanoframe wire
-   (tagpu_native.c FS) reaches this walk unclipped: the engine draws it with
-   the polygon edge walk `0x4C0820`, which moves no end, and its ends are held
-   to the MAXC box instead. */
+   and the effects (tagpu_fx.c `emit_line`). The nanoframe wire is not this
+   walk: the engine draws it with the polygon edge walk `0x4C0820`, which
+   moves no end (TAGPU_GLSL_ROWS_FN below), and its ends are held to the
+   MAXC box instead. */
 #define TAGPU_GLSL_LINE_FN \
     "ivec2 taLinePx(vec2 fc, ivec4 grid) {\n" \
     "  ivec2 t = ivec2(fc);\n" \
@@ -353,6 +454,54 @@
     "                  taLineEnd(ends.zw, grid), grid.x >> 16);\n" \
     "}\n"
 
+/* THE NANOFRAME WIRE'S PIXELS: the polygon edge walk 0x4C0820, not DrawLine.
+   For each row an edge spans it lights ONE pixel, where the edge crosses the
+   row, and it spans [top, bottom): the top end's row is lit, the bottom end's
+   is not, and an edge with no rows -- a horizontal one -- lights nothing.
+   The crossing on the j-th row below the top end is the walk's own: its x
+   starts at (x << 16) + 0xFFFF and steps by (dx << 16) / dy TRUNCATED toward
+   zero by idiv (0x4C08FB, 0x4C09C9; engine/build-state.md has the loop), so a
+   leftward edge drifts right of the exact crossing as it descends.
+
+   IT WALKS THE GAME-PIXEL GRID, as the engine does at 1x, and lights the
+   whole ss x ss block of each game pixel it takes: the ends are the line-grid
+   ends floored to the game pixel that holds them (floor(ss * p) / ss is
+   floor(p)), and a fragment is kept when its line-grid pixel lies in such a
+   block. Walked on the line grid instead, a line's ss-wide run starts off a
+   game pixel's boundary wherever the walk's x is not a multiple of ss, and
+   comes out of the downsample as two half-coloured pixels. The ends are not the engine's
+   integer vertices (tagpu_line.h places the posed fractional ones), so
+   where an edge's first pixel falls can differ from the engine's by one.
+   The step is split into whole pixels and a 16-bit
+   fraction so no product passes 2^31: |dx| and dy are each at most
+   2 * TAGPU_LINE_MAXC = 32766, so |dx| << 16 and j * fraction + 0xFFFF both
+   stay under it. The engine's own walk does not see the apex rule: it lights
+   a row only where the polygon's two chains part (right - left > 0), so a
+   pointed top vertex and a face under a pixel wide draw nothing there, and an
+   edge drawn alone cannot know the other chain -- those pixels are lit. */
+#define TAGPU_GLSL_ROWS_FN \
+    "bool taOnRows(ivec2 g, ivec2 a, ivec2 b) {\n" \
+    "  if (a.y > b.y) { ivec2 s0 = a; a = b; b = s0; }\n" \
+    "  int dy = b.y - a.y, dx = b.x - a.x;\n" \
+    "  if (dy == 0 || g.y < a.y || g.y >= b.y) return false;\n" \
+    "  int j = g.y - a.y;\n" \
+    "  int sa = (abs(dx) << 16) / dy, st = dx >= 0 ? sa : -sa;\n" \
+    "  return g.x == a.x + j * (st >> 16) + ((0xFFFF + j * (st & 0xFFFF)) >> 16);\n" \
+    "}\n" \
+    /* floor(v / s) for s > 0, of either sign: an end off the target's left \
+       or top edge is negative */ \
+    "ivec2 taFloorDiv(ivec2 v, int s) {\n" \
+    "  return ivec2(v.x >= 0 ? v.x / s : -((s - 1 - v.x) / s),\n" \
+    "               v.y >= 0 ? v.y / s : -((s - 1 - v.y) / s));\n" \
+    "}\n" \
+    /* s is 0 on a grid tagpu_line_grid refused, which keeps no fragment */ \
+    "bool taRowKeeps(vec2 fc, vec4 ends, ivec4 grid) {\n" \
+    "  int s = grid.x >> 16;\n" \
+    "  if (s < 1) return false;\n" \
+    "  return taOnRows(taLinePx(fc, grid) / s, taFloorDiv(taLineEnd(ends.xy, grid), s),\n" \
+    "                  taFloorDiv(taLineEnd(ends.zw, grid), s));\n" \
+    "}\n"
+
 /* THE BAND a line is drawn over, in game units after the zoom: the segment
    between the two ends' line-grid pixel CENTRES (the values a record
    carries), widened by taBandR game pixels on each side and carried taBandR
@@ -374,18 +523,33 @@
    across and 1.06 past an end (w = 2; 0.71 at w = 1 and 3, 0.88 at 4). A
    band of 2 game pixels holds them with 0.79 to spare, and float error in
    placing the corners cannot reach that. Being wide costs fill only: the
-   fragment test decides the pixels. */
+   fragment test decides the pixels.
+
+   THE NANOFRAME WIRE'S BAND IS 3 (taWireBandR): its rows are walked on the
+   game grid (taOnRows), so a lit block's centre lies at most about one game
+   pixel from the segment between its end pixels' centres -- the walk keeps
+   the pixel whose left edge is the crossing's ceiling, so its centre stands
+   at most 1.5 right of the segment at the row's centre plus the step's
+   truncation drift, which is 1.5 / sqrt(1 + s^2) across it for a slope
+   s = dx/dy -- the block reaches 0.71 beyond its centre, and an
+   end pixel's centre lies within sqrt(2) (1/2 - 1/(2 ss)) <= 0.53 of the
+   line-grid end centre the band is drawn about: under 2.3, inside 3.
+   tools/line-band-check.py checks it over ss 1..4 on every kept pixel's
+   corners (2.07 at most). */
 #define TAGPU_GLSL_BAND_FN \
-    "const float taBandR = 2.0;\n" \
-    "vec2 taBand(vec2 ca, vec2 cb, int c, out float t) {\n" \
+    "const float taBandR = 2.0, taWireBandR = 3.0;\n" \
+    "vec2 taBandAt(vec2 ca, vec2 cb, int c, float r, out float t) {\n" \
     "  vec2 d = cb - ca;\n" \
     "  float len = length(d);\n" \
     "  vec2 u = len > 0.0 ? d / len : vec2(1.0, 0.0);\n" \
     "  vec2 n = vec2(-u.y, u.x);\n" \
     "  bool atB = c == 1 || c == 4 || c == 5;\n" \
     "  float side = (c == 2 || c == 3 || c == 5) ? 1.0 : -1.0;\n" \
-    "  if (len > 0.0) t = atB ? 1.0 + taBandR / len : -taBandR / len;\n" \
+    "  if (len > 0.0) t = atB ? 1.0 + r / len : -r / len;\n" \
     "  else t = atB ? 1.0 : 0.0;\n" \
-    "  return (atB ? cb + taBandR * u : ca - taBandR * u) + (taBandR * side) * n;\n" \
+    "  return (atB ? cb + r * u : ca - r * u) + (r * side) * n;\n" \
+    "}\n" \
+    "vec2 taBand(vec2 ca, vec2 cb, int c, out float t) {\n" \
+    "  return taBandAt(ca, cb, c, taBandR, t);\n" \
     "}\n"
 #endif

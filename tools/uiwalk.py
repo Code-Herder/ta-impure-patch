@@ -729,7 +729,7 @@ def main():
 
     tacli("stop", a.inst)
     if a.restore:
-        tacli("arm", a.inst, "gui.on=log", "classicpp.on", "restoredump.on", check=True)
+        tacli("arm", a.inst, "gui.on=log", "classicpp.on", "classicpp.cfg=assets=1", "restoredump.on", check=True)
     else:
         tacli("arm", a.inst, "gui.on=census log pgm trace", check=True)
     if not a.no_passes:

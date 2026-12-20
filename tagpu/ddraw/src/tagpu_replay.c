@@ -77,6 +77,12 @@
 #include "tagpu_recorder.h"
 #include "tagpu_replay_layout.h"
 #include "tagpu_puppet.h"
+#include "tagpu_impai.h"
+#include "tagpu_income.h"
+#include "tagpu_guard.h"
+#include "tagpu_scatter.h"
+#include "tagpu_pathfind.h"
+#include "tagpu_allysight.h"
 #include "tagpu_reclaim.h"
 #include "tagpu_refuse.h"
 #include "tagpu_limits.h"
@@ -92,7 +98,16 @@
 #include "tagpu_gaf.h"
 #include "tagpu_packet.h"
 #include "tagpu_hudinput.h"
+#include "tagpu_gui.h"
+#include "tagpu_packet_pub.h"
+#include "tagpu_skipstub.h"
+#include "tagpu_nodraw.h"
+#include "config.h"
+#include "tagpu_board.h"
+#include "tagpu_boardwire.h"
+#include "tagpu_recmp_players.h"
 #include "git.h"
+#include "tagpu_prof.h"
 
 #define TA_MAINPP      0x00511DE8u
 #define OFF_PLAYERS    0x1B63       /* the eleven player records, 0x14B apart                     */
@@ -251,8 +266,8 @@ static uint32_t   s_made[0x10000];  /* the capture point at which a slot's books
    image is read, their yard facts and keys, and the units placed at their turn. Game thread. */
 #define CO_NOKEY 0xFFFFFFFFu        /* an event of no key: no footprint event                     */
 static struct {
-    RecWorld  W;                    /* ev and nev only: the step's events, as events_put reads
-                                       them                                                       */
+    RecWorld  W;                    /* ev, nev and tick only: the step's events and GameTime, as
+                                       events_put and ev_yard's yard_applied read them            */
     RecEvent* ev;
     unsigned  cap;
     unsigned char* b;               /* their bodies, each at a dword                              */
@@ -275,6 +290,9 @@ static int32_t        s_apre[0x10000];      /* ... with this altitude argument  
 static unsigned short s_coplaced[0x10000];  /* ... these slots, to clear at the step's end      */
 static void co_end(void);
 static unsigned   s_frame_tick;     /* the GameTime the frame visit last wrote at                 */
+static unsigned   s_put_tick = ~0u; /* the GameTime this frame's visit put the recording at, ~0u
+                                       when it put none: cleared at each visit's start, so only the
+                                       draw after the put sees it (tagpu_replay_put_at)           */
 enum { SK_SEEK, SK_TAKEOVER, SK_REWIND, SK_NOW, SK_SWITCH };
 enum { RW_IDLE, RW_FLUSH, RW_OPEN, RW_PAST, RW_ENDING };
 static struct {
@@ -413,6 +431,22 @@ static struct {
     unsigned last_g, ticks;         /* its GameTime; the ticks between frames at k               */
 } s_turbo;
 static unsigned s_pause_at;         /* THE PAUSE AT T: the GameTime armed, 0 none; game thread    */
+/* ... and its `or units <s> <= <n>` clauses, armed and cleared with it; game thread */
+#define PAUSE_UNITS_MAX 4
+static struct { unsigned char seat; unsigned short n; } s_pause_units[PAUSE_UNITS_MAX];
+static unsigned s_pause_nunits;
+/* ... or its `or cells` clause, armed and cleared with it; game thread. A cell is one run of a
+   packed calibration batch: its two seats' ranges of block positions, each with its unit count n */
+#define PAUSE_CELLS_MAX 50          /* B / 30 at a unit limit of 1500: the packed lane's cells    */
+#define PAUSE_CELL_SPAN 30          /* positions a range, at most: a cell's capacity at 1500       */
+typedef struct {
+    unsigned start, end;            /* the cell's create and its last tick, GameTimes             */
+    unsigned char seat[2];
+    unsigned short lo[2], hi[2], n[2];
+    unsigned char decided;
+} PauseCell;
+static PauseCell s_pause_cells[PAUSE_CELLS_MAX];
+static unsigned s_pause_ncells;
 static int s_pause_taken;           /* the pause bit is set by THE PAUSE AT T or THE LAUNCH'S
                                        HOLD, not by the player: the hold keeper keeps it set     */
 /* THE LAUNCH'S HOLD: the state, from tagpu_hold.on read once at attach; then the game thread's
@@ -435,6 +469,7 @@ static struct {
     int             on;             /* ... and the reader stands in its multiplayer segment       */
     int             failed;
     RecMpLifecycle* life;
+    RecMpSeatMaps*  seats;          /* each origin's own roster, from its RECMP_SEATS (mp_mark)   */
     uint64_t        ordinal;        /* the last envelope the consumer was given                  */
     unsigned        slots;
     const struct Lv* L;             /* the step's level, for the action callback                 */
@@ -483,7 +518,8 @@ static int s_chat_hidden;           /* 1 = the HUD's Chat toggle is off (`chat h
 /* THE OVERLAYS' state (game thread only) */
 #define OV_RING 64                  /* the clicks held: the most recent, each with its tick      */
 static struct {
-    unsigned char    off[TAGPU_OV_CHAT];   /* a switched-off overlay, by TAGPU_OV_*: 0 is on      */
+    unsigned char    off[TAGPU_OV_N];      /* a switched-off overlay, by TAGPU_OV_*: 0 is on; the
+                                              chat's is s_chat_hidden                            */
     int              live;                 /* item, n and s_rsel are this playing's this frame   */
     int              col_ok;               /* col holds this playing's colours                   */
     unsigned char    col[TAGPU_PK_OV_PLAYERS];
@@ -803,6 +839,8 @@ static int validate_header(const RecHeader* h, char* why, unsigned cap, unsigned
                            Refusal* r)
 {
     unsigned i;
+    /* the lists' hashes as the reader parsed them, v0.5.1's already read as this build's
+       (tagpu_recreader.c, list_id): any other hash is a list whose rows differ in what they record */
     if (strcmp(h->layout, TAGPU_REPLAY_LAYOUT_SHA256)) {
         snprintf(why, cap, "it was recorded with another exclusion file (replay-layout.tsv)");
         r->code = TAGPU_REPLAY_REFUSED_LAYOUT;
@@ -822,6 +860,14 @@ static int validate_header(const RecHeader* h, char* why, unsigned cap, unsigned
     if (h->proj_cap != TAGPU_LIM_PROJ) {
         snprintf(why, cap, "it was recorded with a projectile pool of %u records, this build's "
                  "holds %u", h->proj_cap, (unsigned)TAGPU_LIM_PROJ);
+        return 0;
+    }
+    /* the cap decides which of the viewed seat's deaths leave their sight behind, so a playing
+       under another cap computes another world: the header carries the cap its game ran under
+       (RT_SIGHTCAP, written from the value the patch installed), and only an equal one plays */
+    if (h->sight_cap != tagpu_sightcap()) {
+        snprintf(why, cap, "it was recorded with a temporary sight records' cap of %u, this game "
+                 "runs %u (tagpu_sightcap.on)", h->sight_cap, tagpu_sightcap());
         return 0;
     }
     if (h->mode != MODE_SKIRMISH && h->mode != MODE_NETWORK) {
@@ -1093,8 +1139,9 @@ static void seat_level(char* ta, const RecHeader* h, unsigned view)
     /* V shows the side and colour of the recording's controlled player, or of its first seat when
        the controlled record is not seated. With full visibility V is the viewed record, and the
        interface takes the viewed record's side and colour: MAIN2 is loaded once from its side
-       (0x497B56..0x497BD8), the chrome and both bars read the side every frame
-       (0x467D98..0x467DB3), and the resource bar draws its colour (0x467C00 at 0x4690AB); the
+       (0x497B56..0x497BD8), the chrome reads the side once a level (0x467D98..0x467DB3, caller
+       0x49842A), the resource bar and the bottom bar read it every redraw (0x468FEF..0x468FF4,
+       0x46A8A6..0x46A8D5), and the resource bar draws its colour (0x467C00 at 0x4690AB); the
        side menus %sGEN and %sDL take the controlled record's, which is V too (0x41B2E0). What
        record 10 and its PlayerInfo held goes back after the teardown (tagpu_replay_level_after).
        V is no puppet seat: the puppet table has ten entries, and every gate keys on a unit's
@@ -1151,7 +1198,9 @@ static int viewer_buffers(char* ta)
 
 /* THE VIEWER'S BUFFERS: the level init's call 0x4919C8, in LoadGameData_Main 0x4917D0 on the
    LOADER thread (0x497581), its only call site, retargeted here. The engine's own init first,
-   then, on a level the seating armed, record 10's buffers. Three invariants:
+   then ImpAI's seat table (tagpu_impai.h), the income lever's rows (tagpu_income.h), the guard's
+   rows and plant types (tagpu_guard.h) and build scatter's rows (tagpu_scatter.h) on every
+   level, then, on a level the seating armed, record 10's buffers. Three invariants:
    - ORDERING. s_vbuf and s_vlowest are written on the game thread at the seating, before the load
      state creates the loader thread (0x4982C5..0x4982CA), and s_vbuf is cleared at the level's
      end, after the loader has exited, and at every fill before a seating, so a seating that never
@@ -1171,6 +1220,11 @@ static void __cdecl tagpu_replay_level_players(void)
     char* ta;
     int ok;
     E_PlayersInit();
+    tagpu_impai_level_init();
+    tagpu_income_level_init();
+    tagpu_guard_level_init();
+    tagpu_scatter_level_init();
+    tagpu_pathfind_level_init();
     if (!tagpu_puppet_on() ||
         InterlockedCompareExchange(&s_vbuf, VB_ARMED, VB_ARMED) != VB_ARMED) return;
     ta = ta_main();
@@ -1534,6 +1588,7 @@ static int first_checks(const char* ta, const RecHeader* h, char* why, unsigned 
 #define U_ATTACKER     0xF0
 #define U_OWNERIX      0xFF
 #define U_BUILT        0x104        /* the build left, a float: 0.0 when finished                  */
+#define U_STATEBYTE    0x10E        /* the state byte: the setter 0x48B090's                       */
 #define U_STATE        0x110
 #define U_SELECTED     0x10u        /* +0x110 bit 4: the viewer's own selection (a drop row)      */
 #define CONTACT_VIEWED 0x700u       /* +0x110 bits 8-10: the viewed record's contacts, which on a
@@ -2621,7 +2676,7 @@ static void yard_check(const Lv* L, const RecWorld* W, unsigned i, int made)
         memcpy(&jd, W->ev[j].b, 4);
         if (jd != id) continue;
         if (k == RK_EV_YARD && ev_yin(W, j)) {
-            want = W->ev[j].b[4];
+            want = rec_yard_open(W->ev[j].b[4]);
             held = 1;
         }
         break;
@@ -2656,6 +2711,398 @@ static unsigned ev_type_at(const RecWorld* W, unsigned i, unsigned slot)
     return img_type(W->unit + (size_t)slot * REC_UNIT_DWORDS);
 }
 
+/* THE SCRIPT'S YARD. A puppet's COB SET is inert (tagpu_puppet.c) and its yard is the recording's,
+   each RK_EV_YARD written at its place among the step's events (A RECORDED YARD_OPEN, above): after
+   the slice whose SET made it, since the host gives that slice in its unit tick or at its marker,
+   and the marker comes before the events the slice makes. On the recording machine the script's
+   next GET YARD_OPEN in that slice read the yard its SET had just written. ARMLAB's and CORLAB's
+   CloseYard is `set YARD_OPEN to 0; while (get YARD_OPEN) { set BUGGER_OFF to 1; sleep 1500;
+   set YARD_OPEN to 0; }`, so a puppet whose GET read the bit as it stood before the event slept
+   1500 ms the live lab never slept, and every later call of that script came late (MEASURED
+   2026-12-11, test group cob-verify: lab slot 0x5DF's Stop ran deactivatescr at GameTime 2287 on
+   the puppet, 2240 live).
+   So the playing gives the script the yard its own call wrote. At the capture point (yard_plan)
+   the step's numbered yards of live units are listed, each with the epoch of its slot -- the
+   creates and deaths of the slot before it in the step -- and the number of the SET that made it
+   (THE YARD'S NUMBER, tagpu_recfmt.h). SET's gate counts the puppet's own calls the same way
+   (tagpu_replay_yard_called): the n-th call of a slot in its epoch, when a listed yard has that
+   number and that epoch, sets the slot's view to that yard; GET YARD_OPEN answers from the view
+   while it stands (tagpu_replay_yard_view, through tagpu_puppet_script_get and the getters in
+   tagpu_patches.c). The world's bit is not touched here: it stays the recording's, at its place.
+   THE INVARIANT is an exact pairing, not a likely one. The recording machine numbered each call
+   before its refusal 0x47D970, so a refused call is counted, makes no event, and its number names
+   no yard: the puppet's call of that number sets no view, and its script reads on what the live
+   script read after it. Both counts start at the step's capture point and again at the record of
+   the slot's create or death (the recorder's yard_step; here yard_slot_reset, beside slice_created
+   and slice_died), so the two count the same calls whenever the puppet's scripts make the calls
+   the recording machine's made -- which is what the replay's COB counts check. A view is set only
+   when the yard the call asks for is the recorded one (else `differ` is counted and noted), never
+   from a yard its create opened (yard_in_create: yard_check's), nor from the number 0 (a file
+   before format 30) or REC_YARD_CALLS_PAST.
+   THE LIFETIME of a view: from its call to the playing's write of the slot's yard at that event or
+   a later one (yard_applied, in ev_yard: the world then holds what the script read, or what a
+   later call wrote), a create or death in the slot, or the step's end (slice_finish's disarm),
+   whichever comes first. A call given at the settle, after its yard was written, keeps its view to
+   the step's end.
+   THE BOUND: a slot is the gate's arithmetic against the level's array, checked here against the
+   plan's count; a view is an index into this step's list; the plan is armed only for the
+   iteration the host's step is (capture_put), and an event is matched only against its own
+   iteration's plan. */
+#define YP_MAX 4096
+static struct {
+    int armed;
+    uint32_t stamp;                  /* this plan's: never 0, never reused (wraps by clearing at) */
+    unsigned tick, nslots;           /* the iteration it lists, and the level's count            */
+    uint32_t at[0x10000];            /* a slot's entry belongs to the plan of this stamp         */
+    unsigned char calls[0x10000];    /* the slot's SET YARD_OPEN calls in its epoch              */
+    unsigned char epoch[0x10000];    /* the slot's creates and deaths played in the step         */
+    uint16_t view[0x10000];          /* 0, or 1 + the entry whose yard the slot's script reads   */
+    unsigned char bknown[0x10000];   /* THE SCRIPT'S BITS: the SB_ bits the slot's script set    */
+    unsigned char bval[0x10000];     /* their values, as the live SET wrote them                 */
+    uint32_t bimg[0x10000];          /* the image count they were set under (img)               */
+    uint32_t img;                    /* the images the playing has put, wrapping past 0 to 1    */
+    unsigned char scalls[0x10000];   /* THE SETTER'S STARTS: the slot's SET ACTIVATION and ARMORED
+                                        calls in its epoch                                       */
+    uint16_t sdone[0x10000];         /* the slot's state events of the step played, at their
+                                        place or at their SET                                    */
+    uint16_t sseen[0x10000];         /* the plan's walk: the slot's state events before here     */
+    struct { unsigned ev; uint16_t slot; unsigned char epoch, call, open; } e[YP_MAX];
+    unsigned ne;
+    struct { uint16_t slot, before; unsigned char epoch, call, byte, early; } s[YP_MAX];
+    unsigned ns;
+    struct { unsigned planned, paired, read, differ, over, bset, bread,
+                      splanned, sover, searly, sskipped, sdiffer; } c;
+} s_ys;
+
+/* a slot's entry, made this plan's */
+static void ys_take(unsigned slot)
+{
+    if (s_ys.at[slot] == s_ys.stamp) return;
+    s_ys.at[slot] = s_ys.stamp;
+    s_ys.calls[slot] = s_ys.epoch[slot] = 0;
+    s_ys.view[slot] = 0;
+    s_ys.bknown[slot] = 0;
+    s_ys.scalls[slot] = 0;
+    s_ys.sdone[slot] = 0;
+    s_ys.sseen[slot] = 0;
+}
+
+static void state_plan(unsigned slot, const unsigned char* b);
+
+/* THE PLAN of the iteration W, which is the host's step: at its capture point, while W holds
+   image T (yard_in_create reads it) */
+static void yard_plan(const Lv* L, const RecWorld* W)
+{
+    unsigned i;
+    s_ys.armed = 0;
+    if (++s_ys.stamp == 0) {
+        memset(s_ys.at, 0, sizeof s_ys.at);
+        s_ys.stamp = 1;
+    }
+    s_ys.ne = 0;
+    s_ys.ns = 0;
+    s_ys.tick = W->tick;
+    s_ys.nslots = L->nslots < 0x10000 ? L->nslots : 0x10000;
+    for (i = 0; i < W->nev; i++) {
+        unsigned k = W->ev[i].kind, call, slot;
+        uint32_t id;
+        if ((k != RK_EV_CREATE && k != RK_EV_DEATH && k != RK_EV_YARD && k != RK_EV_STATE) ||
+            W->ev[i].len < 8)
+            continue;
+        memcpy(&id, W->ev[i].b, 4);
+        slot = id - 1u;
+        if (slot < 1 || slot >= s_ys.nslots) continue;
+        ys_take(slot);
+        if (k == RK_EV_STATE) {         /* THE SETTER'S STARTS: the numbered state changes */
+            state_plan(slot, W->ev[i].b);
+            continue;
+        }
+        if (k != RK_EV_YARD) {
+            s_ys.epoch[slot]++;
+            continue;
+        }
+        call = rec_yard_call(W->ev[i].b[4]);
+        if (!call || call >= REC_YARD_CALLS_PAST || yard_in_create(W, i)) continue;
+        if (s_ys.ne == YP_MAX) {
+            s_ys.c.over++;
+            continue;
+        }
+        s_ys.e[s_ys.ne].ev = i;
+        s_ys.e[s_ys.ne].slot = (uint16_t)slot;
+        s_ys.e[s_ys.ne].epoch = s_ys.epoch[slot];
+        s_ys.e[s_ys.ne].call = (unsigned char)call;
+        s_ys.e[s_ys.ne++].open = (unsigned char)rec_yard_open(W->ev[i].b[4]);
+    }
+    for (i = 0; i < W->nev; i++) {     /* the walk's epochs out: the playing's count from 0 */
+        uint32_t id;
+        unsigned k = W->ev[i].kind;
+        if ((k != RK_EV_CREATE && k != RK_EV_DEATH) || W->ev[i].len < 8) continue;
+        memcpy(&id, W->ev[i].b, 4);
+        if (id - 1u >= 1 && id - 1u < s_ys.nslots) s_ys.epoch[id - 1u] = 0;
+    }
+    s_ys.c.planned += s_ys.ne;
+    s_ys.c.splanned += s_ys.ns;
+    s_ys.armed = 1;
+}
+
+/* a create or a death of the step played in `slot` (slice_created's and slice_died's callers) */
+static void yard_slot_reset(unsigned slot)
+{
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    s_ys.epoch[slot]++;
+    s_ys.calls[slot] = 0;
+    s_ys.view[slot] = 0;
+    s_ys.bknown[slot] = 0;
+    s_ys.scalls[slot] = 0;
+}
+
+void tagpu_replay_yard_called(unsigned slot, int value)
+{
+    unsigned i, n;
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    if (s_ys.calls[slot] < REC_YARD_CALLS_PAST) s_ys.calls[slot]++;
+    if ((n = s_ys.calls[slot]) >= REC_YARD_CALLS_PAST) return;
+    for (i = 0; i < s_ys.ne; i++) {
+        if (s_ys.e[i].slot != slot || s_ys.e[i].epoch != s_ys.epoch[slot] || s_ys.e[i].call != n)
+            continue;
+        if (s_ys.e[i].open != ((unsigned)value & 1u)) {
+            s_ys.c.differ++;
+            note("replay: GameTime %u: unit %u's SET YARD_OPEN %d is its call %u, whose recorded "
+                 "yard is %s: its script reads the yard as it stands", s_ys.tick, slot, value, n,
+                 s_ys.e[i].open ? "open" : "closed");
+            return;
+        }
+        s_ys.view[slot] = (uint16_t)(i + 1);
+        s_ys.c.paired++;
+        return;
+    }
+}
+
+int tagpu_replay_yard_view(unsigned slot, int* value)
+{
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots || s_ys.at[slot] != s_ys.stamp ||
+        !s_ys.view[slot])
+        return 0;
+    *value = s_ys.e[s_ys.view[slot] - 1].open;
+    s_ys.c.read++;
+    return 1;
+}
+
+/* RK_EV_YARD `i` of iteration `tick` played in `slot`: the world now holds that yard */
+static void yard_applied(unsigned tick, unsigned slot, unsigned i)
+{
+    if (!s_ys.armed || tick != s_ys.tick || slot < 1 || slot >= s_ys.nslots ||
+        s_ys.at[slot] != s_ys.stamp || !s_ys.view[slot])
+        return;
+    if (s_ys.e[s_ys.view[slot] - 1].ev <= i) s_ys.view[slot] = 0;
+}
+
+/* THE SCRIPT'S BITS. The same lag as the yard's, for the five other bits a script both SETs and
+   GETs: ACTIVATION (id 1) and ARMORED (id 20), the state byte +0x10E's bits 0 and 1, and
+   INBUILDSTANCE (5), BUSY (6) and BUGGER_OFF (19), +0x10F's bits 0, 1 and 3. A puppet's SET is
+   inert, the playing writes +0x10E at each RK_EV_STATE's place (ev_state) and +0x10F with the
+   next image (images_put), both after the slice whose SET changed them, so the script's own next
+   GET read the bit from before. No stock script reads one of the five (MEASURED 2026-12-11: none
+   of the stock scripts GETs any of them, while 49 SET INBUILDSTANCE, 23 BUGGER_OFF, 9 ACTIVATION,
+   5 ARMORED and 4 BUSY); a mod's can, and the test groups script-bits and stock-script-bits do.
+   So the playing gives the script the bit its own SET wrote, from SET's gate when it refuses the
+   call (tagpu_replay_bit_set), to GET (tagpu_replay_bit_view).
+   THE INVARIANT, without a number: none of the five SETs can be refused. SET's cases write
+   +0x10F's bit as value & 1 (0x480B62..0x480B7A, 0x480B84..0x480B9E, 0x480BBE..0x480BD9) and
+   send ACTIVATION and ARMORED to the setter 0x48B090(1 or 2, value), which sets the bit when the
+   value is not 0 and clears it when it is (0x48B09A..0x48B0D8), with no test before the write
+   [DISASSEMBLED]. And while a level plays, nothing else writes those bits but the setter and
+   the create's init (0x485B52 for +0x10F, 0x485B7F for +0x10E). The other stores to +0x10E or
+   +0x10F in .text are YARD_OPEN's 0x47DAF1, which writes back the byte it read with bit 2 alone
+   changed (0x47DAD5..0x47DAF1), the saved-game restore 0x487080 (0x4872D9..0x487346) and a
+   weapon parse's 0x42E788 ([ebp+0x10E]); the dword stores over +0x10C at 0x4309B8, 0x4309C0,
+   0x47B78C and 0x492905 are main+0x29A0's, not a unit's [DISASSEMBLED, a scan of every store to
+   +0x10C..+0x10F, 2026-12-11]. The recorder logs every setter call that
+   changes the byte (RK_EV_STATE, tagpu_recorder.c's ev_state), so on the recording machine a bit
+   the script set stayed as it set it until a later event of the slot or the step's end.
+   THE LIFETIME of a view: from the SET to the playing's next RK_EV_STATE in the slot for the two
+   state bits (bits_state_applied: the playing's setter call then holds what the live one did,
+   the SET's own change or a later one), the next image for all five (images_put, through `img`:
+   the image is the byte after the step), a create or death in the slot (yard_slot_reset), or the
+   step's end (the plan's disarm), whichever comes first. A view ended early is the bit as it
+   stands, which is what a puppet read before.
+   Where THE SETTER'S STARTS (below) makes a refused SET's recorded change at the call, the world
+   then holds the state bit and its view ends there.
+   THE BOUND: as the yard's -- a slot is the gate's arithmetic, checked against the plan's count,
+   and only an armed plan, the host's own iteration's, takes or answers a view. */
+#define SB_ACTIVATION    0x01u
+#define SB_ARMORED       0x02u
+#define SB_INBUILDSTANCE 0x04u
+#define SB_BUSY          0x08u
+#define SB_BUGGER_OFF    0x10u
+#define SB_STATE         (SB_ACTIVATION | SB_ARMORED)
+
+/* SET's and GET's id -> the bit; 0 for every other id */
+static unsigned sb_bit(int id)
+{
+    switch (id) {
+    case 1:  return SB_ACTIVATION;
+    case 5:  return SB_INBUILDSTANCE;
+    case 6:  return SB_BUSY;
+    case 19: return SB_BUGGER_OFF;
+    case 20: return SB_ARMORED;
+    default: return 0;
+    }
+}
+
+int tagpu_replay_script_bit(int id) { return sb_bit(id) != 0; }
+
+void tagpu_replay_bit_set(unsigned slot, int id, int value)
+{
+    unsigned m = sb_bit(id), on;
+    if (!m || !s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    if (s_ys.bimg[slot] != s_ys.img) {
+        s_ys.bimg[slot] = s_ys.img;
+        s_ys.bknown[slot] = 0;
+    }
+    on = (m & SB_STATE) ? value != 0 : ((unsigned)value & 1u);
+    s_ys.bknown[slot] |= (unsigned char)m;
+    s_ys.bval[slot] = (unsigned char)(on ? (s_ys.bval[slot] | m) : (s_ys.bval[slot] & ~m));
+    s_ys.c.bset++;
+}
+
+int tagpu_replay_bit_view(unsigned slot, int id, int* value)
+{
+    unsigned m = sb_bit(id);
+    if (!m || !s_ys.armed || slot < 1 || slot >= s_ys.nslots || s_ys.at[slot] != s_ys.stamp ||
+        s_ys.bimg[slot] != s_ys.img || !(s_ys.bknown[slot] & m))
+        return 0;
+    *value = (s_ys.bval[slot] & m) != 0;
+    s_ys.c.bread++;
+    return 1;
+}
+
+/* RK_EV_STATE played in `slot`: the state byte is now the recording's */
+static void bits_state_applied(unsigned slot)
+{
+    if (slot < 0x10000) s_ys.bknown[slot] &= (unsigned char)~SB_STATE;
+}
+
+/* THE SETTER'S STARTS. SET ACTIVATION and SET ARMORED go to the state setter 0x48B090, and a change
+   of bit 0 makes it start Activate or Deactivate through 0x4B0940 with run-now clear
+   (0x48B0F7..0x48B12B): the first free record of the unit's COB from 0 (0x4B08C0), where
+   DoScriptsNow (0x4B0D73..0x4B0D82) and the runner 0x4B0DA0, which gives record `i` its turn and
+   tests its status first (0x4B0DB9..0x4B0E49), run it in the same pass when its record comes after
+   the running one's, and before any record after its own in the next [DISASSEMBLED]. On a puppet
+   the SET is inert and ev_state made the change after the slice, so the started script took the
+   first record free then -- one the script's own later starts had taken live -- and ran a pass
+   late or after them (MEASURED 2026-12-11, test group setter-starts on main 717aaca37: a reader the
+   probe starts after its SET called its witness 26 times live, 0 on the puppet). Eight stock
+   structures' HitByWeapon sets ACTIVATION to 0 and then 1 (ARMSOLAR, ARMARAD, ARMASON, ARMMMKR,
+   ARMTARG, CORMMKR among them).
+   So the playing makes the recorded change at the SET that made it. At the capture point
+   (state_plan, from yard_plan's walk) the step's state changes that carry THE STATE'S NUMBER
+   (tagpu_recfmt.h) are listed with their slot's epoch; SET's gate counts the puppet's own calls
+   the same way (tagpu_replay_state_called) and, when it refuses the n-th call of a slot in its
+   epoch and a listed change has that number and that epoch, makes it there
+   (tagpu_replay_state_set): the setter's own call with the SET's mask and value, as the live SET
+   made it, so the started script takes the record it took live; ev_state then skips that event
+   at its place (state_played_early).
+   THE INVARIANT is an exact pairing, as THE SCRIPT'S YARD's: the two counts start at the same
+   points and count the same calls whenever the puppet's scripts make the recording machine's,
+   which the replay's COB counts check. And the change is made early only when (1) every state
+   event of the slot recorded before it in the step has been played, at its place or at its SET
+   (sdone against the entry's `before`), so none can be played after it and write an older byte
+   over it, and none already played is made again (a slice given at the settle, after its events,
+   pairs with nothing); and (2) the setter makes exactly the recorded byte from the byte the
+   puppet holds, a change, and the byte then holds it. Else `sdiffer` is counted and noted, or the
+   event simply keeps its place, as before.
+   THE LIFETIME: an early change stands in for its event to the step's end: at its place the event
+   is skipped. Every event before it has been played and every event after it writes its own
+   whole byte, which is the recording's. The plan is armed only for the iteration the
+   host's step is and is disarmed at its end (slice_disarm), and a multiplayer segment plays no
+   RK_EV_STATE (mp_owned_event), so neither pairs.
+   THE BOUND: a slot is the gate's arithmetic, checked against the plan's count; the unit is the
+   plan's array's (slice_unit: live in that slot); an entry is an index into this step's list. */
+static void state_plan(unsigned slot, const unsigned char* b)
+{
+    unsigned before = s_ys.sseen[slot];
+    if (s_ys.sseen[slot] < 0xFFFF) s_ys.sseen[slot]++;
+    if (!b[5] || b[5] >= REC_STATE_CALLS_PAST || before == 0xFFFF) return;
+    if (s_ys.ns == YP_MAX) {
+        s_ys.c.sover++;
+        return;
+    }
+    s_ys.s[s_ys.ns].slot = (uint16_t)slot;
+    s_ys.s[s_ys.ns].before = (uint16_t)before;
+    s_ys.s[s_ys.ns].epoch = s_ys.epoch[slot];
+    s_ys.s[s_ys.ns].call = b[5];
+    s_ys.s[s_ys.ns].byte = b[4];
+    s_ys.s[s_ys.ns++].early = 0;
+}
+
+/* the listed change of `slot`'s call `call` in its epoch as it stands: 1 + its entry, or 0 */
+static unsigned state_entry(unsigned slot, unsigned call)
+{
+    unsigned i;
+    for (i = 0; i < s_ys.ns; i++)
+        if (s_ys.s[i].slot == slot && s_ys.s[i].epoch == s_ys.epoch[slot] && s_ys.s[i].call == call)
+            return i + 1;
+    return 0;
+}
+
+void tagpu_replay_state_called(unsigned slot)
+{
+    if (!s_ys.armed || slot < 1 || slot >= s_ys.nslots) return;
+    ys_take(slot);
+    if (s_ys.scalls[slot] < REC_STATE_CALLS_PAST) s_ys.scalls[slot]++;
+}
+
+static char* slice_unit(unsigned slot);
+
+void tagpu_replay_state_set(unsigned slot, unsigned mask, int value)
+{
+    unsigned k, n;
+    char* u;
+    unsigned char was, now;
+    if (!s_ys.armed || s_mp.on || slot < 1 || slot >= s_ys.nslots || s_ys.at[slot] != s_ys.stamp)
+        return;
+    n = s_ys.scalls[slot];
+    if (!n || n >= REC_STATE_CALLS_PAST || !(k = state_entry(slot, n)) || !(u = slice_unit(slot)))
+        return;                         /* the live call changed nothing */
+    if (s_ys.s[k - 1].early || s_ys.sdone[slot] != s_ys.s[k - 1].before)
+        return;                         /* an event before it unplayed, or it played already */
+    was = (unsigned char)u[U_STATEBYTE];
+    now = value ? (unsigned char)(was | mask) : (unsigned char)(was & ~mask);
+    if (now == was || now != s_ys.s[k - 1].byte) {
+        s_ys.c.sdiffer++;
+        note("replay: GameTime %u: unit %u's SET of state bit %u to %d is its call %u, whose recorded "
+             "byte 0x%02X its byte 0x%02X does not make: the change keeps its place", s_ys.tick,
+             slot, mask, value, n, s_ys.s[k - 1].byte, was);
+        return;
+    }
+    E_SetState(u, mask, (unsigned)value);
+    if ((unsigned char)u[U_STATEBYTE] != now) return;   /* the setter refused it: keep the place */
+    s_ys.s[k - 1].early = 1;
+    s_ys.sdone[slot]++;
+    bits_state_applied(slot);
+    s_ys.c.searly++;
+}
+
+/* RK_EV_STATE of `slot`, numbered `call`, at its place in iteration `now`: 1 when its change was
+   made at its SET; else it is played here, and counted played */
+static int state_played_early(unsigned now, unsigned slot, unsigned call)
+{
+    unsigned k;
+    if (!s_ys.armed || now != s_ys.tick || slot < 1 || slot >= s_ys.nslots) return 0;
+    ys_take(slot);
+    k = call ? state_entry(slot, call) : 0;
+    if (k && s_ys.s[k - 1].early) {
+        s_ys.c.sskipped++;
+        return 1;
+    }
+    if (s_ys.sdone[slot] < 0xFFFF) s_ys.sdone[slot]++;
+    return 0;
+}
+
 /* RK_EV_YARD `i` of a unit live at its place: the yard there (A RECORDED YARD_OPEN), the body run
    whether or not the bit changes, as YARD_OPEN's re-claim runs either way, on a unit live in its
    slot and of the recording's type, as yard_put asks of an image's. 1 played. */
@@ -2665,6 +3112,7 @@ static int ev_yard(const Lv* L, const RecWorld* W, unsigned i)
     unsigned slot;
     memcpy(&id, W->ev[i].b, 4);
     slot = id - 1u;
+    yard_applied(W->tick, slot, i);
     if (slot < 1 || slot >= L->nslots || !host_live(L, slot) ||
         *(const unsigned short*)(unit_at(L, slot) + U_TYPEIX) != ev_ytype(W, i, slot)) {
         s_st.yrefused++;
@@ -2672,7 +3120,7 @@ static int ev_yard(const Lv* L, const RecWorld* W, unsigned i)
              L->now, (unsigned)id);
         return 0;
     }
-    return yard_set(L, slot, (unsigned char)(W->ev[i].b[4] ? 4u : 0u));
+    return yard_set(L, slot, (unsigned char)(rec_yard_open(W->ev[i].b[4]) ? 4u : 0u));
 }
 
 /* +0x110 as recorded, less the bits the engine functions own, for every unit once the placement
@@ -3131,6 +3579,7 @@ static int ev_create(const Lv* L, const unsigned char* b, unsigned len)
              "0x43DB50 stores: the host's stays", L->now, id - 1, water);
     }
     slice_created(L, id - 1);
+    yard_slot_reset(id - 1);
     return 1;
 }
 
@@ -3142,7 +3591,7 @@ static int ev_create(const Lv* L, const unsigned char* b, unsigned len)
    destructor reads it only at 0x486D55..0x486D69, to call the corpse helper 0x486360 at 0x486D6F
    (its only caller); its other reads of +0xA take the high nibble (0x4867DA, 0x486880, 0x486CA2,
    0x486D42), and the record reaches no callee (DISASSEMBLED 0x4866D0..0x486E60). So 0 removes
-   the corpse and its flare and nothing else. */
+   the corpse and its smoke 0x472630 and nothing else. */
 static int ev_death(const Lv* L, const unsigned char* b, unsigned len, int corpse)
 {
     uint32_t id, kid, netid = 0xFFFFFFFFu;
@@ -3177,6 +3626,7 @@ static int ev_death(const Lv* L, const unsigned char* b, unsigned len, int corps
        recording machine's own (THE KILLED SCRIPT OF A REPLAYED DEATH) */
     if (tagpu_tx_replay_death(rec, b[11], slice_own(slot))) {
         slice_died(slot);
+        yard_slot_reset(slot);
         s_placed[slot] = 0;             /* the slot's next unit is another (THE CONTEST ORDER) */
         return 1;
     }
@@ -3216,9 +3666,11 @@ static int ev_state(const Lv* L, const unsigned char* b, unsigned len)
     char* u;
     if (len != 8) return 0;
     memcpy(&id, b, 4);
+    if (state_played_early(L->now, id - 1u, b[5])) return 1;    /* THE SETTER'S STARTS */
     if (!(u = live_unit(L, id))) return 0;
     E_SetState(u, b[4], 1);
     E_SetState(u, (unsigned char)~b[4], 0);
+    bits_state_applied(id - 1u);        /* THE SCRIPT'S BITS */
     return 1;
 }
 
@@ -3306,9 +3758,12 @@ static struct {
                       unmade, twice, lost, late, remote; } c;
 } s_sl;
 
+/* THE SCRIPT'S YARD's plan goes with the slices': armed at the same capture point, disarmed at
+   every one of their disarms */
 static void slice_disarm(void)
 {
     s_sl.armed = 0;
+    s_ys.armed = 0;
 }
 
 /* the next playing's: disarmed, its counts zero */
@@ -3316,6 +3771,7 @@ static void slice_reset(void)
 {
     slice_disarm();
     memset(&s_sl.c, 0, sizeof s_sl.c);
+    memset(&s_ys.c, 0, sizeof s_ys.c);
 }
 
 /* a slot of the recording machine's own blocks; every slot outside a multiplayer segment */
@@ -3570,8 +4026,9 @@ static void slice_finish(unsigned now)
 
 /* RK_EV_START: the 0x10 case's call (0x455528..0x455551), made here rather than through the case,
    which scales the unit's u16 unbounded. 0x4B0B00 bounds the index itself (0x4B08C5..0x4B08D0)
-   but not argc: its thread's stack pointer becomes argc - 1 (0x4B0B76), so argc is at most the
-   four arguments there are. */
+   but not argc: the engine's thread's stack pointer becomes argc - 1 (0x4B0B76), so the
+   stock-limits build plays at most the four arguments there are; the raised build's entry
+   (tagpu_patches.c, cg_start_idx) refuses any other count as a full pool, as the owner's did. */
 static int ev_start(const Lv* L, const unsigned char* b, unsigned len)
 {
     uint32_t id;
@@ -3583,7 +4040,10 @@ static int ev_start(const Lv* L, const unsigned char* b, unsigned len)
     memcpy(&idx, b + 4, 4);
     memcpy(&argc, b + 8, 4);
     memcpy(a, b + 12, 16);
-    if (!(u = live_unit(L, id)) || argc < 0 || argc > 4 || !(cob = cob_of(u))) return 0;
+#ifdef TAGPU_LIMITS_STOCK
+    if (argc < 0 || argc > 4) return 0;
+#endif
+    if (!(u = live_unit(L, id)) || !(cob = cob_of(u))) return 0;
     E_StartIdx(cob, idx, NULL, 0, argc, a[0], a[1], a[2], a[3]);
     return 1;
 }
@@ -4159,10 +4619,11 @@ static int root_call(const Lv* L, unsigned root, const unsigned char* a, uint32_
            (0x486368, 0x486404), +0x76 and +0x78 (0x4863B7, 0x4863BB), the position +0x6A and the
            turn +0x64 by address (0x4863D0, 0x4863F1, 0x48642C), and +0xFF (0x4863EB, 0x486426).
            It writes none of them, and every callee copies what it takes: the spawn the position
-           and the turn (0x423E28..0x423E38, 0x423E9B..0x423EA6), the smoke's and the flare's
-           inits 12 bytes of the point (0x47515D..0x475178, 0x474D5D..0x474D7C). So nothing keeps
+           and the turn (0x423E28..0x423E38, 0x423E9B..0x423EA6), the two smoke inits (Smoke1's
+           0x475150, Smoke2's 0x474D50) 12 bytes of the point (0x47515D..0x475178,
+           0x474D5D..0x474D7C). So nothing keeps
            a pointer into the record past the call (DISASSEMBLED). The effect is the helper's
-           own: the spawn, the underwater velocity (0x486416) and the flare, as on the recording
+           own: the spawn, the underwater velocity (0x486416) and the smoke, as on the recording
            machine. Bounds: the type by the unit types' count (addr_of); the level 1..15 and the
            smoke 0..1, as 0x486D58..0x486D69 pass them; the corpse defs (corpse_def_ok); the cell
            by 0x481550 itself (0x481551..0x481593), the height by 0x485070 itself
@@ -4456,6 +4917,7 @@ static int co_take(const Lv* L, const RecWorld* W)
     if (!rec_turns_end(&t)) goto refused;
     s_co.W.ev = s_co.ev;
     s_co.W.nev = W->nev;
+    s_co.W.tick = W->tick;
     s_co.swept = 1;
     s_co.nplaced = 0;
     return 1;
@@ -4830,6 +5292,7 @@ static void mp_end(void)
     free(s_mp.s_unit);
     free(s_mp.s_list);
     if (s_mp.life) tagpu_recmp_lifecycle_end(s_mp.life);
+    if (s_mp.seats) tagpu_recmp_seats_end(s_mp.seats);
     free(s_mp.held);
     free(s_mp.live);
     free(s_mp.unit);
@@ -4882,6 +5345,8 @@ static int mp_begin(const Lv* L, const RecWorld* W)
     mp_end();
     s_mp.slots = W->slots;
     s_mp.life = tagpu_recmp_lifecycle_begin(&h->mp, &h->mp_seats, L->ndefs);
+    s_mp.seats = tagpu_recmp_seats_begin(&h->mp_seats);
+    tagpu_board_replay_clear();
     s_mp.held = calloc(W->slots, 1);
     s_mp.live = malloc(W->slots);
     s_mp.unit = malloc((size_t)W->slots * REC_UNIT_IMAGE);
@@ -4991,6 +5456,7 @@ static int mp_created(const Lv* L, const RecMpLifeAction* a)
     s_mp.create[(size_t)a->slot * MP_CREATE + 24] = (unsigned char)water;
     s_mp.create[(size_t)a->slot * MP_CREATE + 28] = 1;
     slice_created(L, a->slot);
+    yard_slot_reset(a->slot);
     return 1;
 }
 
@@ -5290,6 +5756,29 @@ static void mp_click(const MpHeld* e)
     ov_click_put(e->where.tick, &c);
 }
 
+/* THE BOARD'S MARKS, shown from their application tick as a click is. A body names its seat and
+   its markers' owners as its sender numbered the players, each peer its own record 0
+   (tagpu_boardwire.h); the sender's roster, which its RECMP_SEATS carried first, maps them to the
+   recording's (tagpu_recmp_seat_map), as the live game's mp_mark_apply maps them to its own. The
+   seat must be one that roster gives the envelope's origin. A body that is not one shows nothing:
+   the marks are display state, never a reason to stop the playing. */
+static void mp_mark(const MpHeld* e)
+{
+    static unsigned char body[RECMP_BODY_MAX];
+    const RecHeader* h = recr_header(s_rd);
+    RecMpRoster source;
+    uint8_t map[RECMP_ACTORS + 1];
+    unsigned seat, i, n;
+    if (!s_mp.seats || !tagpu_boardwire_check(e->body, e->bytes, &seat) ||
+        !tagpu_recmp_seats_get(s_mp.seats, e->packet.origin, &source, NULL) ||
+        !tagpu_recmp_seat_map(&source, &h->mp_seats, map))
+        return;
+    for (i = 0; i < source.count; i++)
+        if (source.actor[i].origin == e->packet.origin && source.actor[i].seat == seat) break;
+    if (i < source.count && (n = tagpu_boardwire_reseat(e->body, e->bytes, map, body, sizeof body)) != 0)
+        tagpu_board_replay_apply(body, n, e->where.tick);
+}
+
 /* a root batch the recorder's own unit tick made after its capture point */
 static int mp_post_capture(const MpHeld* e)
 {
@@ -5316,6 +5805,12 @@ static void mp_apply_held(const Lv* L, unsigned T, int image)
             mp_text(L, e);
         if (!s_mp.compose && e->where.phase != RECMP_RECORD_PROOF && e->packet.kind == RECMP_CLICK)
             mp_click(e);
+        /* the rosters and marks in a seek's composing too: a seek rebuilds the board's store
+           from the first envelope, as it does the world */
+        if (s_mp.seats && e->where.phase != RECMP_RECORD_PROOF && e->packet.kind == RECMP_SEATS)
+            tagpu_recmp_seats_put(s_mp.seats, &e->packet, e->body, e->bytes);
+        if (e->where.phase != RECMP_RECORD_PROOF && e->packet.kind == RECMP_MARK)
+            mp_mark(e);
     }
     memmove(s_mp.q, s_mp.q + i, (size_t)(s_mp.nq - i) * sizeof *s_mp.q);
     s_mp.nq -= i;
@@ -5495,6 +5990,9 @@ static int mp_rebuild(const Lv* L, unsigned T)
         mp_fail("no memory for the seek's owner consumer");
         return 0;
     }
+    if (s_mp.seats) tagpu_recmp_seats_end(s_mp.seats);
+    s_mp.seats = tagpu_recmp_seats_begin(&h->mp_seats);
+    tagpu_board_replay_clear();
     memcpy(s_mp.live, s_mp.s_live, s_mp.slots);
     memcpy(s_mp.unit, s_mp.s_unit, (size_t)s_mp.slots * REC_UNIT_IMAGE);
     memcpy(s_mp.player, s_mp.s_player, sizeof s_mp.player);
@@ -5576,6 +6074,10 @@ static int mp_follow(const Lv* L, unsigned T)
         return 0;
     }
     if (seg) locals_set(local, T, "the segment's own humans and AIs");
+    /* a takeover's skirmish segment carries no marks, and the store holds the previous playhead's:
+       emptied, or marks of another timeline or tick would stay drawn (a multiplayer segment's
+       mp_rebuild empties and recomposes it) */
+    if (!here) tagpu_board_replay_clear();
     s_mp.on = here;
     s_engine_cells = here || held;
     s_cells_held = held;
@@ -5704,6 +6206,10 @@ static void slots_put(const Lv* L, const RecWorld* W)
    the cells' unit slots */
 static void images_put(const Lv* L, const RecWorld* W, int defer)
 {
+    if (++s_ys.img == 0) {              /* THE SCRIPT'S BITS: every view ends with the image */
+        memset(s_ys.bimg, 0, sizeof s_ys.bimg);
+        s_ys.img = 1;
+    }
     links_put(L, W);
     units_put(L, W);
     yards_put(L, W);
@@ -5841,10 +6347,13 @@ static void wind_seed(const RecWorld* W)
 #define OFF_FOLLOW     0x142F7      /* the camera's followed projectile, or NULL: a pool record's
                                        position (+4) is all the camera reads (0x41CA3F..0x41CA49) */
 #define OFF_SIGHTRECS  0x1427B      /* the temporary sight records, SR_STRIDE bytes each          */
-#define OFF_NSIGHTRECS 0x14277      /* their count: the add refuses a 21st (0x48292C)             */
+#define OFF_NSIGHTRECS 0x14277      /* their count: the add refuses one past the cap in force
+                                       (0x48292C; tagpu_sightcap)                              */
 #define SR_STRIDE      0x24
 #define SR_EXPIRY      0x1C         /* the expiry removes it below this GameTime (0x482153..)     */
-#define SR_MAX         20
+#define SR_MAX         20           /* the seek's simulated cap (s_eye): the engine's stock one; a
+                                       death past it is counted (`capped`), and the engine's own
+                                       count is bounded by tagpu_sightcap, never by this      */
 #define DATA_BEGIN     0x00501000u  /* .data: the list's data rows are offsets from here          */
 #define LOS_REACT      0x7u         /* LosType bits 0-2: Mapping, true LOS, the ray fan           */
 #define LOS_MAPPING    0x1u
@@ -5862,7 +6371,7 @@ typedef void (__cdecl* PFN_SightExpire)(void);
 #define E_SightExpire ((PFN_SightExpire)0x00482130u)
 /* 0x482910(point, sight, height, duration): the temporary sight record's add, stdcall, `ret 0x10`
    (DISASSEMBLED 0x482910..0x482AAF). It refuses, touching nothing, when LosType bit 1 is clear
-   (0x482920) or the count is already SR_MAX (0x48292F); otherwise it makes the record for the
+   (0x482920) or the count is already the cap (0x48292F); otherwise it makes the record for the
    viewed record main+0x2A43 with its expiry GameTime + duration (0x4829C4), stamps it (0x4829F4,
    the ray fan; the circle after it) and counts it (0x482AA9). The destructor calls it for a
    viewed seat's live unit with the def's +0x202, +0x170 and 60 (0x48672C..0x486748). */
@@ -5921,8 +6430,10 @@ static void holds_put(char* ta, const RecWorld* W)
    being 1 or more wherever this runs: R0 (sk_bound) refuses a seek at GameTime 0. The records are the viewed
    player's death vision, made by the destructor under true LOS only; a record kept past a refill
    of the counters would later decrement counters the refill reset (an undercount, or 0 -> 255, a
-   cell seen for good), and the engine has no other way to drop one mid-level. The count is the
-   engine's, which its add keeps at SR_MAX or below; -1 when it is not, and nothing is touched. */
+   cell seen for good), and the engine has no other way to drop one mid-level. BOUNDED by the cap
+   in force, tagpu_sightcap: the level's block holds that many records and the add keeps the count
+   at or below it, so a count within it is dropped whole and every write is inside the block; -1
+   when the count is not within it, and nothing is touched. */
 static int sight_records_drop(char* ta)
 {
     int n;
@@ -5930,7 +6441,7 @@ static int sight_records_drop(char* ta)
     int i;
     memcpy(&n, ta + OFF_NSIGHTRECS, 4);
     memcpy(&recs, ta + OFF_SIGHTRECS, 4);
-    if (n < 0 || n > SR_MAX || (n && !recs)) return -1;
+    if (n < 0 || (unsigned)n > tagpu_sightcap() || (n && !recs)) return -1;
     for (i = 0; i < n; i++) memset(recs + (size_t)i * SR_STRIDE + SR_EXPIRY, 0, 4);
     if (n) E_SightExpire();
     return n;
@@ -5943,9 +6454,12 @@ static int sight_records_drop(char* ta)
    0x4816A0(0) otherwise. Under true LOS 0x4816A0 re-stamps the live units in-line, at the
    positions the host holds, iteration T's: where the recording machine's command found them,
    between the same two steps [INFERRED: a typed command runs between two ticks' unit passes].
-   One departure from the command: the temporary sight records are dropped first
+   The temporary sight records are dropped first, through the engine's expiry in the old mode
    (sight_records_drop), at the cost of at most 2 s of the viewed seat's death vision, under a
-   seat's view only. V's counters and map bit then go back (sight_fill), as at the first step. */
+   seat's view only; the command ends with none as well: with allied sight installed its 0x4816A0
+   empties their count main+0x14277 before the refill (tagpu_allysight.c, rebuild_hook), so this
+   reaches that hook with a count of 0. V's counters and map bit then go back (sight_fill), as at
+   the first step. */
 static void los_react(char* ta, const RecWorld* W)
 {
     const ReplayGlobalSlot* g = &tagpu_replay_globals[0];
@@ -6128,7 +6642,6 @@ static void mapped_put(char* ta, const RecWorld* W)
 #define U_LOSXZ        0x7A         /* the sight stamp: its cell or corner, i16 x and z ...        */
 #define U_LOSH         0xF8         /* ... and its height or circle radius index, u8              */
 #define U_OWNERREC     0x96         /* the owner's player record                                   */
-#define U_STATEBYTE    0x10E        /* the state byte: the setter 0x48B090's                       */
 #define FD_SIGHTDIST   0x202        /* a unit def's sight, u16 ...                                 */
 #define FD_SIGHTH      0x170        /* ... and its height, u8 (0x4820AE, 0x4820DB)                 */
 #define OFF_SEALEVEL   0x1427F      /* u8: a sight record's y is raised to (it + 1) << 16          */
@@ -6212,7 +6725,7 @@ static int book_state(char* u, const unsigned char* ib, Books* b)
 static int book_stamp(const Lv* L, char* u, const unsigned char* ib, uint16_t los,
                       const uint16_t* circles, unsigned char* rec, Books* b)
 {
-    if (!(los & LOS_FAN) && (!circles || ib[U_LOSH] >= *circles)) {
+    if ((los & LOS_TRUE) && !(los & LOS_FAN) && (!circles || ib[U_LOSH] >= *circles)) {
         b->refused++;
         return 0;
     }
@@ -6235,8 +6748,8 @@ static int book_stamp(const Lv* L, char* u, const unsigned char* ib, uint16_t lo
    the unit; the water state is the create's (ev_create) and, for a unit with a mover, each
    image's (unit_put), since a puppet never runs 0x43DB50. The recording machine makes a
    unit where its own code does: in the unit tick, or after the players phase, as the scenario
-   applier does at 0x4969D2, after the in-play draw, and as the SHARE dialog's give does in a stock
-   skirmish (its handler 0x4934B0 -> 0x4933E0 -> GiveUnit 0x488570, whose local create is the
+   applier does at 0x4969D2, after the in-play draw, and as the SHARE dialog's give does in a network
+   game, the only one whose TAB menu opens it (its handler 0x4934B0 -> 0x4933E0 -> GiveUnit 0x488570, whose local create is the
    call of 0x485F50 at 0x488700, from the GUI dispatch 0x4A9FD0 in IdleTick, between two steps;
    DISASSEMBLED). The
    recorder takes every create at the create's own exit, whoever called it, so each such unit is
@@ -6398,9 +6911,19 @@ static void capture_put(const Lv* L)
     recorded_put(L, W);
     contacts_put(L, W);
     slice_plan(L, W);                   /* THE SCRIPT SLICES: this step's markers */
+    yard_plan(L, W);                    /* THE SCRIPT'S YARD: its numbered yards */
 }
 
+static void replay_capture(void);
 void __cdecl tagpu_replay_capture(void)
+{
+    /* the frame profiler: Impure's work before the unit tick starts here and ends where the
+       recorder's capture, the stub's next call, says so (tagpu_recorder.c) */
+    tagpu_prof_mark(TAGPU_PROF_GAME, TAGPU_PG_TICK_OURS);
+    replay_capture();
+}
+
+static void replay_capture(void)
 {
     char* ta;
     Lv L;
@@ -6472,6 +6995,7 @@ void __cdecl tagpu_replay_capture(void)
 #define DEF_BORDER     0xFFFB       /* a cell def at or above this is no feature (0x4246EC)       */
 #define PL_RECORDS     11           /* the player records a SIM_ID_PLAYER may name                */
 #define PL_DISPLAY     0xF8         /* DisplayTimer, a GameTime deadline (0x464765)               */
+#define DISPLAY_TICKS  30           /* the DisplayTimer's step, DrawGameScreen's add (0x468F83)   */
 #define PASS_TICKS     30           /* the players phase's period (0x46507D..0x465092)            */
 
 /* 0x47CB00(unit): a bucket's unlink, thiscall on the bucket, `ret 4` (DISASSEMBLED
@@ -6517,7 +7041,8 @@ typedef void (__cdecl* PFN_RadarPass)(void);
    the same cull, so the draw reads a list built after the visit's last write to anything the cull
    reads.
    ORDERING: between that call and the draw's reads lie only the stub's jump to 0x468CF0 and its
-   entry observers, which write no unit; the zoom's apply there may move the eye, the one-draw
+   entry observers, which write no unit; the zoom's apply and a screen
+   size change there may move the eye, the one-draw
    skew exe-reverse-engineering.md names for the engine's own cull, and every unit it lists is
    live.
    THE CALL: cdecl, no argument, on the game thread, with the inputs of the engine's own call
@@ -6763,14 +7288,15 @@ static int sk_features_bound(const Lv* L, const RecWorld* W, char* why, unsigned
     return 1;
 }
 
-/* the engine's temporary sight records' count within what its add allows */
+/* the engine's temporary sight records' count within the cap in force (tagpu_sightcap): the
+   bound sight_records_drop takes */
 static int sight_records_bounded(const char* ta)
 {
     int n;
     const char* recs;
     memcpy(&n, ta + OFF_NSIGHTRECS, 4);
     memcpy(&recs, ta + OFF_SIGHTRECS, 4);
-    return n >= 0 && n <= SR_MAX && (!n || recs);
+    return n >= 0 && (unsigned)n <= tagpu_sightcap() && (!n || recs);
 }
 
 /* R0: every value of the world at T that the rebuild hands to the engine, bounded. */
@@ -6922,11 +7448,16 @@ static void sk_sight_reset(char* ta, const RecWorld* W)
      words and byte, the def's sight, the static sight grid and LosType bits 1-2. Without bit 1
      no counter carries a stamp (R5 filled them, and every removal is gated on bit 1: 0x48263C,
      0x482757, 0x486838..0x486842), so the three are written alone.
-     THE BOUND, first: in the circle the image's radius index must be below the frame table's
-     count, since 0x4B7F30 returns NULL past it and both the stamp and the removal dereference the
-     answer untested (0x4824ED..0x4824F1, 0x481FCD..0x481FD1); a NULL table refuses every unit in
-     the circle (OFF_CIRCLES). A refused unit keeps the three R8 left, which describe its own
-     stamp, and is counted. The walks bound the words themselves (0x4822F8/0x482304, 0x481DD8,
+     THE BOUND, first: with bit 1 in the circle the image's radius index must be below the frame
+     table's count, since 0x4B7F30 returns NULL past it and both the stamp and the removal
+     dereference the answer untested (0x4824ED..0x4824F1, 0x481FCD..0x481FD1); a NULL table
+     refuses every unit in the circle (OFF_CIRCLES). The bound is the image's alone: the emitter
+     clamps its own index below the count (0x4826CF..0x4826DE), and the recording names a byte the
+     host never computed. Without bit 1 no walk runs and nothing reads the byte, and a byte from
+     one mode never reaches a walk of another: every LosType change goes through the rebuild
+     0x4816A0 (los_react, sk_sight_reset), which with bit 1 set zeroes each unit's byte before it
+     stamps again (0x481808..0x48181A). A refused unit keeps the three R8 left, which describe its
+     own stamp, and is counted. The walks bound the words themselves (0x4822F8/0x482304, 0x481DD8,
      the circle's frame clipped at 0x4824F5..0x482547), and every byte is a height the emitter
      can store (0x4825EA..0x4825F2).
    The water, state and stamp halves are book_water, book_state and book_stamp. In playback,
@@ -7533,8 +8064,8 @@ static void poison_end(void)
 
 /* Every table the recording carries into the declaration it pairs with, or skipped (named once a
    playback, or by each seek); then each sim file that owns an invariant its layouts cannot express
-   re-establishes it, before anything runs. The air pool's lock is held over the writes
-   (tagpu_patches.h). THE TABLES: on a puppet host the recording is the only writer of every table
+   re-establishes it, before anything runs. The air pool's lock and allied sight's are held over the
+   writes (tagpu_patches.h, tagpu_allysight.c). THE TABLES: on a puppet host the recording is the only writer of every table
    it carries at every tick boundary -- at each capture point and each frame visit after a step,
    every recorded table this build pairs holds the recording's values for the iteration the host
    holds, less the fields its layout keeps. Host writers in between (a replayed death's credit, a
@@ -7547,6 +8078,7 @@ static void tables_put(const Lv* L, const RecWorld* W, TabCounts* c, int seek)
     unsigned i;
     int poison;
     tagpu_patches_restore_begin();
+    tagpu_allysight_restore_begin();
     poison = seek && s_seek.poison && poison_begin();
     if (poison) poison_fill();
     for (i = 0; i < h->ntab && i < W->ntab; i++) {
@@ -7565,6 +8097,11 @@ static void tables_put(const Lv* L, const RecWorld* W, TabCounts* c, int seek)
     if (poison) poison_check();
     c->repaired += tagpu_patches_restored();
     c->repaired += tagpu_weapons_restored();
+    /* the allies' shared sight: S is written here and only here on a puppet host, so the sight
+       counters move to the recording's S before anything stamps again (tagpu_allysight.c, THE
+       REPLAY'S TABLE WRITE). After the air pool's lock is released: the migration runs engine
+       code. */
+    c->repaired += tagpu_allysight_restored();
     if (poison) poison_end();
 }
 
@@ -7704,6 +8241,28 @@ static void eye_put(const Lv* L, unsigned T)
     }
 }
 
+/* The newly viewed record's DisplayTimer lowered to the last deadline of its own 30-tick phase
+   below GameTime `now`, so that the next draw re-reads the resource bar's rates once and leaves the
+   timer where the engine's own steps would have it: see the comment over the call in
+   sight_change. A timer already below `now` is left alone: the draw re-reads it anyway. `back`
+   is 1..30, so the lowered value is below `now` and at least now - 30, and one add of 30 takes it
+   to the first value at or above `now` congruent to the timer. When `now` is below `back` (only
+   in the first game second, under a timer a seek left at a GameTime not a multiple of 30) the
+   phase has no deadline at or above 0 below `now`: the timer goes to 0, still one re-read, and
+   the draw leaves it at 30, the phase of a record initialised at the load (0x464765). Every term
+   is bounded before it is subtracted, so nothing wraps whatever the timer holds. */
+static void bar_rates_due(char* ta, unsigned seat, unsigned now)
+{
+    char* rec = player_rec(ta, seat);
+    unsigned timer, back;
+    if (!now) return;
+    memcpy(&timer, rec + PL_DISPLAY, 4);
+    if (timer < now) return;
+    back = DISPLAY_TICKS - (timer - now) % DISPLAY_TICKS;
+    timer = now >= back ? now - back : 0;
+    memcpy(rec + PL_DISPLAY, &timer, 4);
+}
+
 /* Changing the viewed record leaves the units, their per-seat sight counters, the clock and
    the camera intact. Only death vision depends on which record was viewed during playback.
    Read that history with a separate reader, so a refused read cannot displace the next step's
@@ -7765,6 +8324,26 @@ static void sight_change(char* ta)
         goto refused;
     }
     ta[OFF_VIEWED] = (char)seat;
+    /* The resource bar's rates follow the new record from the next draw. DrawGameScreen
+       re-reads the bar's four rates (0x464AB0, 0x464AC0, 0x464AF0, 0x464B00: the record's
+       +0x90, +0x94, +0x9C, +0xA0) only while the viewed record's DisplayTimer +0xF8 is below
+       GameTime, adding 30 once per draw when it is (0x468F73..0x468FBF, DISASSEMBLED);
+       otherwise the bar keeps the rates of the last record it re-read. A record viewed earlier
+       in this game second, or any record after a seek (sk_deadlines), has its timer at or above
+       GameTime, so without this store a Sight change -- paused above all -- shows the previous
+       record's rates. INVARIANT: after the store the timer is below GameTime and at least
+       GameTime - 30, in the record's own phase (bar_rates_due), so the next draw re-reads exactly
+       once and leaves the timer at the first deadline at or above GameTime that the engine's
+       30-tick steps from the record's earlier value reach. ORDERING: this runs in the frame
+       visit, on the game thread, before the in-play draw call 0x4969CD; that draw forms the
+       viewed record from main+0x2A43 (0x468E4B), so the re-read is of the record now viewed.
+       BOUND: at GameTime 0 there is no value below it, so nothing is written and the first
+       tick's draw re-reads as for any record; seat <= REC_VIEWER was tested above, so the record
+       is one of main's eleven. The store is display state alone: the timer's readers are that
+       draw and the saver 0x4664EB, and replay-layout.tsv drops the field. The engine's own +View
+       0x416B50 writes only main+0x2A43 (0x416BC1); this is the one place a replay's view change
+       departs from it. */
+    bar_rates_due(ta, seat, L.now);
     s_cull_inputs++;
     eye_put(&L, L.now + 1);
     minimap_fog(ta);
@@ -7951,7 +8530,7 @@ static int tk_bound(const Lv* L, const RecWorld* W, unsigned P, int* D, int back
             return 0;
         }
         /* 0x40B320 indexes the ten-entry table with the record's +0x146, and index 10 would alias
-           the pathfinder's budget at 0x5119E8. R8's players_put then writes the image's byte over
+           the pathfinder's weights at 0x5119E8. R8's players_put then writes the image's byte over
            it (no row of replay-layout.tsv excludes it), and the teardown frees through
            0x5119C0[+0x146] (0x40B390, called at 0x464A4F). The level's slot setup 0x4854A0 copies
            it into each of the record's unit slots' +0xFF (0x485908..0x48590E), which the radar
@@ -7996,7 +8575,7 @@ static int tk_bound(const Lv* L, const RecWorld* W, unsigned P, int* D, int back
    lock, so a request no takeover can serve is refused while the playing -- or a rewind's live
    original -- still runs. A start that is its timeline's first iteration cannot start one: the
    iteration before it is the parent's, or none for the original (recr_append_point). The writer
-   makes every segment's second iteration a refresh (tagpu_reclossy.h, reclossy_is_refresh), so
+   makes every segment's second iteration a refresh (tagpu_recrules.h, reclossy_is_refresh), so
    only a request for a first iteration meets that, and the refusal names the next, which `next`
    (NULL allowed) is then given: the HUD's takeover snaps forward to it
    (tagpu_replay_takeover_plan); the trigger never does. R with `a` filled, or 0 (why). */
@@ -8181,9 +8760,11 @@ static void tk_seats(char* ta, unsigned P, unsigned D)
      where the forced 0x491D70(1) would pop that screen without clearing its bits and stall single
      player;
    - the objective armed, the exact inverse of E_Disarm (0x4904B0), which writes only +0x88. The
-     objective is made at the level's setup (0x435DA0) and only the next setup frees it, and the
-     end tests run only in a step's players phase (0x4650C9, 0x4650E1, 0x46516D, 0x46586F), so
-     none sees the half-built world. */
+     objective is made at the level's setup (0x435DA0), and freed either by the next setup or by
+     the gaming state's destructor 0x434FF0, which frees and nulls main+0x391ED (0x43500E,
+     0x43501C) at a game-mode change (called at 0x434AD6 and 0x434BCF), neither inside this
+     visit; and the end tests run only in a step's players phase (0x4650C9, 0x4650E1, 0x46516D,
+     0x46586F), so none sees the half-built world. */
 static void tk_live(char* ta, unsigned P)
 {
     LARGE_INTEGER a, b;
@@ -8197,17 +8778,59 @@ static void tk_live(char* ta, unsigned P)
     *(uint32_t*)(*(char**)(ta + OFF_OBJECTIVE) + OBJ_ARMED) = 1;
 }
 
+/* THE TAKEOVER STARTS THE LIVE GAME RUNNING. The pause the level stands in here is the playing's
+   -- the replay HUD's play button and Take over's own click (pick_act, tagpu_replay_pause), the
+   Pause key during the playing, a frame seek -- and the playing has ended, so its pause ends with
+   it, at the frame visit that ran the takeover, before the draw.
+   No step of the takeover needs the pause: R0..R17 and TK0..TK4b run inside this one frame visit;
+   the next frame's pause test 0x496920 passes, its step makes GameTime T, and that step's capture
+   point 0x4954ED starts the timeline tagpu_rec_fork_arm armed.
+   What it keeps: a pause the test pacing took (s_pause_taken), which `resume` ends. No other
+   writer of ours holds the bit to put it back later: the in-game wiki does not open while a
+   takeover is queued (pause_in_flight, tagpu_wiki.c), and Leave and Take over exclude each other
+   (tagpu_hudinput.c, s_leaveWant).
+   THE BOUND beside the write: a network game never reaches here -- a playing's level is single
+   player: the Start's and Watch's refusals, and play never sets main+0x2A44 bit 0 -- so the write
+   is the Pause key's flip 0x4960AA..0x4960BC without its message 0x19 (0x49609F..0x4960E0,
+   DISASSEMBLED), which has no peer to reach.
+   The first unpaused frame runs up to five ticks: the scheduler was not called while paused, so
+   its elapsed (0x495236..0x495255: clock - base, then base = clock) is the whole pause and its
+   due clamps to 5 (0x4953EF..0x4953FE, DISASSEMBLED), as after the Pause key.
+   A MENU OPENED BEFORE THIS VISIT HOLDS THE WORLD ITSELF. The in-game key handler 0x495E90 runs at
+   0x496971, before this visit at the draw call 0x4969CD; its menu case calls the in-game menu's
+   set-up 0x460CC0 (0x4961B7), which sets the pause (0x460E00), and then sets main+0x37EBE bit 0
+   (0x4961C1), as the menu button (0x49477E) and the options opener (0x45D002) do. Clearing the
+   pause here leaves that bit, and the next frame tests it at 0x496918 and jumps at 0x49691E to
+   0x49697B, past the pause test, the scheduler and the step, so the world stays held until the
+   menu's close clears both (0x460A33, 0x460A3F) [DISASSEMBLED]. Options opened directly close
+   through handlers that clear main+0x37EBE bit 0 alone (0x45D2B1 and five others, engine/sim.md
+   *The menus' pause*), so the game runs on at that close where without the takeover it would stay
+   paused: the running live game this run is for.
+   Returns the takeover line's tail, what the run did, so the line is true in every case. */
+static const char* tk_run(char* ta)
+{
+    unsigned short* pause = (unsigned short*)(ta + OFF_PAUSE);
+    if (s_pause_taken) return "; the test's pause holds it until resume";
+    if ((ta[OFF_NETWORK] & 1) || !(*pause & 1)) return "";
+    *pause &= (unsigned short)~1u;
+    return "; the playing's pause ended";
+}
+
 /* TK4b, last: the playing ends and the recorder is armed. THE ORDER: the line is formatted first,
    since the step-down clears the counts; the puppet table goes off, so every gate predicate is
-   false, the elimination's included; the step-down follows the seek's lines, which read the world
-   through s_rd, and frees the reader -- afterwards every entry point returns at its `!s_rd` test,
-   and s_opt and s_vinfo stay for the level's end; the arm comes last (tagpu_recorder.c,
-   tagpu_rec_fork_arm). */
-static void tk_end(unsigned T, unsigned P, unsigned D, unsigned ms, unsigned read,
+   false, the elimination's included; then ImpAI marks the fresh AI seats by the store
+   (tagpu_impai_takeover), after R13 has written the recording's ImpAI tables, which would otherwise
+   overwrite the marks, and before the arm, so the fork's first capture states them; the step-down
+   follows the seek's lines, which read the world through s_rd, and frees the reader -- afterwards every entry point returns at its `!s_rd` test,
+   and s_opt and s_vinfo stay for the level's end; then the arm (tagpu_recorder.c,
+   tagpu_rec_fork_arm), and last, for a playing's takeover, the end of its pause (tk_run); a
+   rewind's fork leaves the pause to rw_finish, which puts back the one the rewind found. */
+static void tk_end(char* ta, unsigned T, unsigned P, unsigned D, unsigned ms, unsigned read,
                    unsigned rebuild, unsigned built, LONGLONG hz)
 {
     const RecHeader* h = recr_header(s_rd);
     char line[700], seats[80], tail[96];
+    const char* run;
     unsigned i, n = 0, id = s_tk.fork.id, parent = s_tk.fork.parent;
     seats[0] = 0;
     for (i = 0; i < h->nseats && n < sizeof seats; i++)
@@ -8226,6 +8849,7 @@ static void tk_end(unsigned T, unsigned P, unsigned D, unsigned ms, unsigned rea
              s_sk.killed, s_sk.made, s_sk.refused, built, s_tk.adopted, s_tk.resumed,
              s_tk.bounded, s_tk.orphans, seats);
     tagpu_puppet_end();
+    if (!s_rw.state) tagpu_impai_takeover();  /* a rewind's fork keeps the saved present's marks */
     counts_log("the takeover", T - 1);
     pend_clear();
     replay_close();
@@ -8240,7 +8864,8 @@ static void tk_end(unsigned T, unsigned P, unsigned D, unsigned ms, unsigned rea
                    id);
         snprintf(tail, sizeof tail, "; timeline %u is not recorded", id);
     }
-    tagpu_logf("%s%s", line, tail);
+    run = s_rw.state ? "" : tk_run(ta);       /* a rewind's fork: rw_finish's pause */
+    tagpu_logf("%s%s%s", line, tail, run);
     s_tk.on = 0;
 }
 
@@ -8420,8 +9045,20 @@ static int seek_run(char* ta)
     if (convert) rw_seats(ta);
     /* R4: every temporary sight record dropped through the engine's own removal (the drop's
        comment): no temporary record outlives R5's refill, whose counters its later expiry would
-       otherwise decrement. R0 bounded the engine's count of them. */
-    s_sk.sdropped = (unsigned)sight_records_drop(ta);
+       otherwise decrement. The drop cannot refuse here: R0 found the count within the cap in
+       force (sight_records_bounded), and R3's kills add records only through the add 0x482910,
+       which refuses one past that cap (0x48292C..0x48292F), into the block LoadMap allocated for
+       the level, whose pointer R3 does not write. A refusal would mean engine memory broke that
+       rule; it is logged, never counted as records dropped. */
+    {
+        int dropped = sight_records_drop(ta);
+        if (dropped >= 0)
+            s_sk.sdropped = (unsigned)dropped;
+        else
+            tagpu_logf("replay: %s: seek to %u: R4 found %d temporary sight records, past the cap "
+                       "of %u: they outlive R5's refill", s_name, T,
+                       *(const int*)(ta + OFF_NSIGHTRECS), tagpu_sightcap());
+    }
     /* R5 */
     sk_sight_reset(ta, W);
     /* R6: the target's clock, before everything that stamps GameTime for it: the creates' mover
@@ -8494,11 +9131,11 @@ static int seek_run(char* ta)
        T where a playing shows those of P+1, until the next pass at P+30, which R15 schedules on
        both (O14); display state on a puppet host. In a seat's view, the recording's viewed
        record's included, the minimap fog R14 composited is T's where a playing shows that of
-       its last pass until the next (O14). In a takeover the bits are also its AIs' input: each
-       local seat's acquisition scan 0x40AA40 puts every non-allied unit with bit 8 on its radar
-       list (0x40AB3F..0x40AB5C), and the acquisition records TK1 makes start with +0xED 0
-       (0x40918B, 0x4092DC), so each scans in iteration T's players phase (0x40B2D6..0x40B2E5)
-       and reads the bits written here, as the recording's scans read them until its next pass.
+       its last pass until the next (O14). In a takeover too the bits are display state only: each
+       local seat's acquisition 0x40AA40 computes its own contacts from the world at the moment it
+       runs (tagpu_seatcontact.c) and reads none of bits 8-10, so the fork's AIs take nothing
+       from them; the acquisition records TK1 makes start with +0xED 0 (0x40918B, 0x4092DC), so
+       each scans in iteration T's players phase (0x40B2D6..0x40B2E5), on T's restored world.
        THE ORDERING: nothing after this writes bits 8-10 before the capture point of T -- R14c,
        TK4a (0x48BD00 clears bits 4, 6 and 7 only; 0x466DC0 reads) and the tick loop to 0x4954ED:
        one level of callees DISASSEMBLED, the rest MEASURED (2026-10-11, tenseat taken over at
@@ -8575,8 +9212,8 @@ static int seek_run(char* ta)
                "T: %u water states, %u state bytes, %u sight stamps, %u refused; tables: %u "
                "written, %u skipped, %u values left as the host holds them, %u repaired; the "
                "projectile pool %s, %u records; the effects %s; temporary sight records: %u made "
-               "again, %u refused, %u deaths past the engine's %u (the records may differ from a "
-               "playing's)", s_name, T, s_sk.left, s_sk.moved,
+               "again, %u refused, %u deaths past the seek's cap of %u (the records may differ "
+               "from a playing's)", s_name, T, s_sk.left, s_sk.moved,
                s_sk.carried, s_sk.outside, s_sk.frecs, s_sk.fcells, s_sk.fdropped, s_sk.freed,
                s_sk.models, s_sk.sdropped, s_sk.water, s_sk.states, s_sk.stamps, s_sk.brefused,
                s_sk.tab.written, s_sk.tab.skipped, s_sk.tab.kept, s_sk.tab.repaired,
@@ -8599,7 +9236,7 @@ static int seek_run(char* ta)
     /* TK4b (THE TAKEOVER, tk_end): s_rd is gone afterwards */
     if (back) rw_finish(ta, 1);
     else if (tk)
-        tk_end(T, P, (unsigned)D, sk_ms(t2.QuadPart - t0.QuadPart, hz.QuadPart),
+        tk_end(ta, T, P, (unsigned)D, sk_ms(t2.QuadPart - t0.QuadPart, hz.QuadPart),
                sk_ms(t1.QuadPart - t0.QuadPart, hz.QuadPart),
                sk_ms(t2.QuadPart - t1.QuadPart, hz.QuadPart), s_st.obuilt - built0, hz.QuadPart);
     if (tk && !back && s_rw.state) rw_finish(ta, 0);
@@ -9075,8 +9712,12 @@ static void rw_visit(void)
 }
 
 #define TRIGGER    SIM_TOOL_FILE("tagpu_replay.trigger")
-#define TRIGGER_MS 100              /* the most often the trigger is looked for: the engine draws
-                                       330 to 4900 times a second (tagpu_packet_pub.c)          */
+#define TRIGGER_MS 10               /* the most often the trigger is looked for: the engine draws
+                                       330 to 4900 times a second (tagpu_packet_pub.c), and a look
+                                       that finds none is one GetFileAttributesA (trigger_read).
+                                       Every trigger a harness writes waits for the next look:
+                                       a calibration run writes about 6.5 ([INFERRED] from its
+                                       holds, tools/tasim/engrun.py)                            */
 
 /* The trigger: one line, the file deleted whatever it held.
    - `dump <name>`: a dump armed for the recorder's next capture point (tagpu_rec_dump_arm), on any
@@ -9133,16 +9774,19 @@ static void rw_visit(void)
      pacing again.
    - `pause at <T>`, T a decimal u32 past the level's GameTime: in a test launch's skirmish level
      outside rewind, the game paused at the frame visit after step T (THE PAUSE AT T); one at a
-     time, a second replacing the first. `resume`: the pause bit cleared, as the Pause key clears
+     time, a second replacing the first; with up to four ` or units <s> <= <n>` clauses
+     (pause_words), or one ` or cells <cell>;...` clause (pause_cells_words), it may pause
+     earlier. `resume`: the pause bit cleared, as the Pause key clears
      it, when THE PAUSE AT T set it; refused with a line otherwise (pacing_refusal). */
-/* `p` is a decimal u32 and nothing after it: 1 with its value */
+#define U32_DIGITS 10               /* the digits a u32 word takes, at most */
+/* `p` is a decimal u32 of at most U32_DIGITS digits and nothing after it: 1 with its value */
 static int u32_word(const char* p, unsigned* v)
 {
     unsigned long long x = 0;
     unsigned k = 0;
     while (p[k] >= '0' && p[k] <= '9') {
         x = x * 10 + (unsigned)(p[k] - '0');
-        if (++k > 10 || x > 0xFFFFFFFFull) return 0;
+        if (++k > U32_DIGITS || x > 0xFFFFFFFFull) return 0;
     }
     if (!k || p[k]) return 0;
     *v = (unsigned)x;
@@ -9162,6 +9806,74 @@ static int u32_take(const char** p, unsigned* v)
     if (!u32_word(num, v)) return 0;
     *p += k;
     return 1;
+}
+
+/* `<T>` and 0..4 ` or units <s> <= <n>`, the whole of `p`, s below 10 and n at most 65535:
+   1 parsed, with the clauses in `seats`/`ns` and their count in *k */
+static int pause_words(const char* p, unsigned* T, unsigned char* seats, unsigned short* ns,
+                       unsigned* k)
+{
+    unsigned s, n;
+    *k = 0;
+    if (!u32_take(&p, T)) return 0;
+    while (*p) {
+        if (*k >= PAUSE_UNITS_MAX || strncmp(p, " or units ", 10)) return 0;
+        p += 10;
+        if (!u32_take(&p, &s) || s >= 10 || strncmp(p, " <= ", 4)) return 0;
+        p += 4;
+        if (!u32_take(&p, &n) || n > 65535) return 0;
+        seats[*k] = (unsigned char)s;
+        ns[*k] = (unsigned short)n;
+        (*k)++;
+    }
+    return 1;
+}
+
+/* `<s>:<lo>-<hi><=<n>` at *p, and *p moved past it: s below 10, lo <= hi < lo + PAUSE_CELL_SPAN,
+   hi and n at most 65535 */
+static int pause_range_take(const char** p, unsigned char* s, unsigned short* lo,
+                            unsigned short* hi, unsigned short* n)
+{
+    unsigned a, b, c, d;
+    if (!u32_take(p, &a) || a >= 10 || **p != ':') return 0;
+    (*p)++;
+    if (!u32_take(p, &b) || **p != '-') return 0;
+    (*p)++;
+    if (!u32_take(p, &c) || c > 65535 || c < b || c - b >= PAUSE_CELL_SPAN ||
+        strncmp(*p, "<=", 2)) return 0;
+    *p += 2;
+    if (!u32_take(p, &d) || d > 65535) return 0;
+    *s = (unsigned char)a;
+    *lo = (unsigned short)b;
+    *hi = (unsigned short)c;
+    *n = (unsigned short)d;
+    return 1;
+}
+
+/* `<T> or cells <cell>[;<cell>...]`, the whole of `p`, each cell
+   `<start>,<end>,<s>:<lo>-<hi><=<n>,<s>:<lo>-<hi><=<n>` with start below end: 1 parsed, with the
+   cells in `cells` and their count, 1..PAUSE_CELLS_MAX, in *k */
+static int pause_cells_words(const char* p, unsigned* T, PauseCell* cells, unsigned* k)
+{
+    *k = 0;
+    if (!u32_take(&p, T) || strncmp(p, " or cells ", 10)) return 0;
+    p += 10;
+    for (;;) {
+        PauseCell* c;
+        int r;
+        if (*k >= PAUSE_CELLS_MAX) return 0;
+        c = &cells[(*k)++];
+        memset(c, 0, sizeof *c);
+        if (!u32_take(&p, &c->start) || *p++ != ',' || !u32_take(&p, &c->end) ||
+            c->end <= c->start || *p++ != ',')
+            return 0;
+        for (r = 0; r < 2; r++) {
+            if (r && *p++ != ',') return 0;
+            if (!pause_range_take(&p, &c->seat[r], &c->lo[r], &c->hi[r], &c->n[r])) return 0;
+        }
+        if (!*p) return 1;
+        if (*p++ != ';') return 0;
+    }
 }
 
 /* `<P> at <T>[ difficulty <D>]`, the whole of `p`: 1 parsed, D -1 when absent */
@@ -9185,7 +9897,8 @@ static void turbo_on(void);
 static void turbo_off(void);
 static void pace_level_end(void);
 static const char* pacing_refusal(const char* ta);
-static void pause_at_arm(unsigned T);
+static void pause_at_arm(unsigned T, const unsigned char* seats, const unsigned short* ns,
+                         unsigned k, const PauseCell* cells, unsigned ncells);
 static void pause_resume(void);
 static void pause_at_visit(void);
 static void hold_visit(void);
@@ -9242,10 +9955,19 @@ static int forks_trigger(const char* line)
     return 1;
 }
 
+/* The longest line the parsers take: `pause at <T> or cells ` and PAUSE_CELLS_MAX cells joined by
+   `;`, each `<start>,<end>,<s>:<lo>-<hi><=<n>,<s>:<lo>-<hi><=<n>` -- ten numbers of at most
+   U32_DIGITS digits (u32_word) and eleven separator characters. A file that fills the buffer was
+   not read whole and is refused (trigger_read). */
+#define PAUSE_CELL_CHARS (10 * U32_DIGITS + 11)
+#define TRIGGER_LINE 8192
+_Static_assert(9 + U32_DIGITS + 10 + PAUSE_CELLS_MAX * (PAUSE_CELL_CHARS + 1) < TRIGGER_LINE,
+               "a full `or cells` line fits the trigger's");
+
 static void trigger_read(void)
 {
     static DWORD s_looked;
-    char line[384], name[40], dump[40];
+    char line[TRIGGER_LINE], name[40], dump[40];
     unsigned T, P;
     int D;
     DWORD now = GetTickCount();
@@ -9257,11 +9979,16 @@ static void trigger_read(void)
     if (GetFileAttributesA(TRIGGER) == INVALID_FILE_ATTRIBUTES) return;
     f = fopen(TRIGGER, "rb");
     if (f) {
-        n = fread(line, 1, sizeof line - 1, f);
+        n = fread(line, 1, sizeof line, f);
         fclose(f);
     }
-    line[n] = 0;
     DeleteFileA(TRIGGER);
+    if (n == sizeof line) {
+        tagpu_logf("replay: trigger refused: longer than the %u bytes a trigger line may hold",
+                   (unsigned)(sizeof line - 1));
+        return;
+    }
+    line[n] = 0;
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' '))
         line[--n] = 0;
     if (rw_trigger(line) || forks_trigger(line)) return;
@@ -9296,9 +10023,19 @@ static void trigger_read(void)
         turbo_off();
         return;
     }
-    if (!strncmp(line, "pause at ", 9) && u32_word(line + 9, &T)) {
-        pause_at_arm(T);
-        return;
+    if (!strncmp(line, "pause at ", 9)) {
+        unsigned char seats[PAUSE_UNITS_MAX];
+        unsigned short ns[PAUSE_UNITS_MAX];
+        PauseCell cells[PAUSE_CELLS_MAX];
+        unsigned k;
+        if (pause_words(line + 9, &T, seats, ns, &k)) {
+            pause_at_arm(T, seats, ns, k, NULL, 0);
+            return;
+        }
+        if (pause_cells_words(line + 9, &T, cells, &k)) {
+            pause_at_arm(T, NULL, NULL, 0, cells, k);
+            return;
+        }
     }
     if (!strcmp(line, "resume")) {
         pause_resume();
@@ -9888,6 +10625,7 @@ static void frame_visit(void)
         s_frame_tick = now;
         recorded_put(&L, W);
         contacts_put(&L, W);
+        s_put_tick = now;
         if (!s_rt.tsaved) {
             tagpu_simreg_transient_save();
             s_rt.tsaved = 1;
@@ -9901,11 +10639,16 @@ static void frame_visit(void)
 
 /* the frame visit, with the viewer's record's first fill before it and its viewed work and
    Follow's camera after it, whichever way the visit returns, and last the engine's cull when the
-   visit wrote anything it reads (THE DRAW'S UNIT LIST) */
+   visit wrote anything it reads (THE DRAW'S UNIT LIST); THE POSE CHECK first and NO DRAW's gate
+   last (tagpu_nodraw.h) */
 static void __cdecl tagpu_replay_frame(void)
 {
     char* ta = ta_main();
     const unsigned inputs = s_cull_inputs;
+    const unsigned g0 = ta ? *(const unsigned*)(ta + OFF_GAMETIME) : 0;
+    const int quiet = !s_seek.pending && !s_sw.pending && !s_rw.state;   /* before the visit */
+    s_put_tick = ~0u;
+    if (ta) tagpu_nodraw_posecheck(ta, g0);
     if (ta) viewer_init(ta);
     frame_visit();
     hold_visit();
@@ -9915,6 +10658,7 @@ static void __cdecl tagpu_replay_frame(void)
         follow_visit(ta);
         if (s_cull_inputs != inputs) E_HotUnitsCull();
     }
+    tagpu_nodraw_gate(ta, g0, quiet);
 }
 
 /* once a level: at the recording's end, or at the level's when that comes first */
@@ -9972,6 +10716,17 @@ static void counts_log(const char* when, unsigned now)
                s_sl.c.settled, s_sl.c.notgiven + s_sl.c.unreached + s_sl.c.unmade + s_sl.c.lost +
                s_sl.c.twice, s_sl.c.unreached, s_sl.c.unmade, s_sl.c.lost, s_sl.c.twice,
                s_sl.c.late, s_sl.c.remote);
+    tagpu_logf("replay: %s: the script's yard: %u numbered yards planned (%u past the list), %u "
+               "SET YARD_OPEN calls paired with one, %u GET YARD_OPEN answered from it, %u calls "
+               "whose recorded yard was the other", s_name, s_ys.c.planned, s_ys.c.over,
+               s_ys.c.paired, s_ys.c.read, s_ys.c.differ);
+    tagpu_logf("replay: %s: the script's bits: %u SETs of ACTIVATION, ARMORED, INBUILDSTANCE, BUSY or "
+               "BUGGER_OFF kept for their script, %u GETs answered from them", s_name, s_ys.c.bset,
+               s_ys.c.bread);
+    tagpu_logf("replay: %s: the setter's starts: %u numbered state changes planned (%u past the "
+               "list), %u made at their script's SET and %u of them skipped at their place, %u SETs "
+               "whose recorded byte their unit's did not make", s_name, s_ys.c.splanned,
+               s_ys.c.sover, s_ys.c.searly, s_ys.c.sskipped, s_ys.c.sdiffer);
     tagpu_logf("replay: %s: the owner's queries: %u made, %u not made (no live unit or no script)",
                s_name, s_q.made, s_q.unmade);
     tagpu_logf("replay: %s: %u steps played in the contest order, %u units placed at their turn, %u "
@@ -10201,8 +10956,10 @@ static void replay_step(void)
 void __cdecl tagpu_replay_step(void)
 {
     char* ta = ta_main();
+    tagpu_prof_enter(TAGPU_PROF_GAME, TAGPU_PG_TICK_OURS);
     replay_step();
     slice_finish(ta ? *(const unsigned*)(ta + OFF_GAMETIME) : 0);
+    tagpu_prof_leave(TAGPU_PROF_GAME);
 }
 
 /* ---- S-e: the teardown ---------------------------------------------------------------------- */
@@ -10613,12 +11370,19 @@ void tagpu_replay_rewind_state(TAGPU_REPLAY_RWSTATE* out)
        effect */
     out->available = !s_rw.state && s_rw_pause_in && ta && !s_rd && !tagpu_puppet_on() &&
                      !(ta[OFF_NETWORK] & 1) && tagpu_rec_rewind_ready();
+    /* the same conditions, with the arm in place of the recording */
+    out->armed = !s_rw.state && s_rw_pause_in && ta && !s_rd && !tagpu_puppet_on() &&
+                 !(ta[OFF_NETWORK] & 1) && tagpu_rec_fork_armed();
     if (s_rw.state >= RW_OPEN) {
         out->first = s_span.first;
         out->last = s_span.last;
     }
     out->G = s_rw.G;
     out->T = s_rw.T;
+    /* the frame visit's own gate (frame_visit): a takeover queued on a level whose first step
+       then failed (s_dead) is never run, so it is not queued */
+    out->tk_queued = tagpu_puppet_on() && s_rd && !s_dead && s_seek.pending &&
+                     s_seek.mode == SK_TAKEOVER;
 }
 
 void tagpu_replay_result(TAGPU_REPLAY_RESULT* out)
@@ -10729,7 +11493,7 @@ int tagpu_replay_seek_request(unsigned T)
    and only a palette index escapes. The engine reads the same sequence at 0x467C1E..0x467C24. */
 #define OV_GREY      59             /* a player with no colour                                */
 
-static unsigned logo_colour(unsigned logo)
+unsigned tagpu_replay_logo_colour(unsigned logo)
 {
     const char* ta = ta_main();
     const unsigned char *seq, *f;
@@ -10755,7 +11519,7 @@ static const unsigned char* seat_colours(void)
         memset(s_ov.col, OV_GREY, sizeof s_ov.col);
         for (i = 0; i < h->nseats && i < REC_PLAYERS; i++)
             if (h->seats[i].index < TAGPU_PK_OV_PLAYERS)
-                s_ov.col[h->seats[i].index] = (unsigned char)logo_colour(h->seats[i].logo);
+                s_ov.col[h->seats[i].index] = (unsigned char)tagpu_replay_logo_colour(h->seats[i].logo);
         s_ov.col_ok = 1;
     }
     return s_ov.col;
@@ -10835,6 +11599,8 @@ int tagpu_replay_players(TAGPU_REPLAY_PLAYER* out, int cap)
     }
     return n;
 }
+
+int tagpu_replay_put_at(unsigned now) { return s_put_tick == now; }
 
 /* The defs are the level's, which a load makes and only the teardown frees, and their count the
    engine's own, UNITINFOCount. A type's metal cost is the float def+0x18A (0x438650 takes
@@ -11021,7 +11787,8 @@ static void follow_visit(char* ta)
         s_fl.at.how = persp_sample(W->npov[s_fl.seat], W->pov[s_fl.seat], W->pov_tick[s_fl.seat],
                                    W->tick, &p);
         if (s_fl.at.how && persp_follow(&p, s_fl.at.vw, s_fl.at.vh, &s_fl.at.x, &s_fl.at.y,
-                                        &s_fl.at.level)) {
+                                        &s_fl.at.level,
+                                        rec_pov_zoom_min(recr_segment_format(s_rd)))) {
             if (tagpu_zoom_follow(ta, s_fl.at.x, s_fl.at.y, s_fl.at.level, s_fl.E, s_fl.once))
                 s_cull_inputs++;
             s_fl.handed = 1;
@@ -11070,12 +11837,12 @@ static void follow_visit(char* ta)
 
 #define BIRTHS_TABLE "src/tagpu_patches.c:s_hitStamp"   /* the births column's RT_TABLE name */
 
-static const char* const OV_NAME[TAGPU_OV_N] = { "cursors", "clicks", "selections", "chat" };
+static const char* const OV_NAME[TAGPU_OV_N] = { "cursors", "clicks", "selections", "chat", "marks" };
 
 int tagpu_replay_overlay(int which)
 {
     if (which == TAGPU_OV_CHAT) return !s_chat_hidden;
-    return which >= 0 && which < TAGPU_OV_CHAT && !s_ov.off[which];
+    return which >= 0 && which < TAGPU_OV_N && !s_ov.off[which];
 }
 
 void tagpu_replay_overlay_set(int which, int on)
@@ -11085,12 +11852,12 @@ void tagpu_replay_overlay_set(int which, int on)
         tagpu_logf("replay: chat %s", s_chat_hidden ? "hidden" : "shown");
         return;
     }
-    if (which < 0 || which >= TAGPU_OV_CHAT) return;
+    if (which < 0 || which >= TAGPU_OV_N) return;
     s_ov.off[which] = (unsigned char)!on;
     tagpu_logf("replay: overlay %s %s", OV_NAME[which], on ? "on" : "off");
 }
 
-/* `overlay <cursors|clicks|selections|chat> <on|off>` */
+/* `overlay <cursors|clicks|selections|chat|marks> <on|off>` */
 static int overlay_trigger(const char* line)
 {
     char name[16], state[8];
@@ -11468,6 +12235,11 @@ static unsigned guard_fnv(const Guard* g)
     return h;
 }
 
+int tagpu_replay_level_init_in(void)
+{
+    return s_sitesIn;
+}
+
 int tagpu_replay_watch_ready(char* why, unsigned cap)
 {
     unsigned i;
@@ -11726,6 +12498,18 @@ static unsigned char* before_call(unsigned engine, void (__cdecl* fn)(void))
     return s;
 }
 
+/* `fn` with every register and the flags kept, then `engine` or `alt` in its place as the byte at
+   `skip` says: entered by the site's call (inc/tagpu_skipstub.h) */
+static unsigned char* before_call_skippable(unsigned engine, void (__cdecl* fn)(void),
+                                            volatile unsigned char* skip, unsigned alt)
+{
+    unsigned char* s = tagpu_detour_stub();
+    if (!s) return NULL;
+    tagpu_skipstub_emit(s, (unsigned)(size_t)s, (unsigned)(size_t)fn,
+                        (unsigned)(size_t)skip, engine, alt);
+    return s;
+}
+
 /* DISASSEMBLED: 0x496920 tests main+0x38A51 bit 0 immediately before the branch
    around scheduler 0x495230 and step 0x495490 (0x496926 jumps to 0x496969, then 0x4969CD and
    0x4969D2: a paused frame still draws and reaches the frame visit). Both the rewind state and
@@ -11782,11 +12566,11 @@ static void rw_pause_init(void)
    the count test 0x496932 then skips the step, its tail included, so every batch is still k
    ticks and only when the batches run waits on the writer. A single batch that writes more than
    the rest of the ring still fills it, as it would at stock pacing.
-   What turbo does not make tick-exact is what stock pacing does not either: the readers of wall
-   time and the CRT rand draws of the frame -- the hover wave in the unit tick (0x48A66A), the
-   meteor tick's draws (0x437E37..0x437FB5) against the draw path's from the same stream, the
-   camera scroll by wall elapsed (0x41CEA2) -- each a function of the frames and the time between
-   two ticks (exe-reverse-engineering.md, the scheduler). */
+   What turbo does not make tick-exact is what stock pacing does not either: the CRT rand draws of
+   the frame -- the meteor tick's draws (0x437E37..0x437FB5) against the draw path's from the same
+   stream -- and the camera scroll by wall elapsed (0x41CEA2), each a function of the frames and the
+   time between two ticks (engine/sim.md, *The scheduler, the clock and the test pacing*). The hover
+   wave reads GameTime (tagpu_patches.c, fix_hover_clock). */
 static void turbo_due(char* ta)
 {
     DWORD now;
@@ -11868,7 +12652,8 @@ static void hold_bound(char* ta)
 
 /* The turbo first, then the bounds: a bound only lowers the count, so whatever the turbo set,
    an armed round trip still gets the frame after its T-1, a pause its frame after T and the
-   launch's hold its one tick. */
+   launch's hold its one tick. NO DRAW's mark last, on the count the step will run: the batch is
+   the turbo's when the turbo wrote it, as turbo_due does while it is live and no rewind runs. */
 static int __cdecl rt_pace_guard(void* entry_esp)
 {
     char* ta = ta_main();
@@ -11878,6 +12663,7 @@ static int __cdecl rt_pace_guard(void* entry_esp)
     rt_pace_bound(ta);
     pause_at_bound(ta);
     hold_bound(ta);
+    tagpu_nodraw_mark(ta, s_turbo.live && !s_rw.state);
     return 0;
 }
 
@@ -11886,12 +12672,26 @@ static int __cdecl rt_pace_guard(void* entry_esp)
    The bound above ends the batch at T; the frame visit after step T, on the same game thread,
    sets bit 0 of main+0x38A51, the bit the Pause key flips (0x4960AA..0x4960BC, DISASSEMBLED) and
    the frame callback tests at 0x496920 before the scheduler and the step. A GameTime a seek has
-   moved past is dropped with a line, never paused at. Nothing is paused without an armed T. */
-static void pause_at_arm(unsigned T)
+   moved past is dropped with a line, never paused at. Nothing is paused without an armed T.
+
+   `pause at <T> or units <s> <= <n> ...` also pauses at the first frame visit before T at which
+   one clause holds: seat s's live unit count, the u16 +0x144 of its record (incremented at
+   0x486187 and 0x486322, decremented in the destructor at 0x486DFC; DISASSEMBLED,
+   engine/units.md), is at most n. s is bounded below 10 at the parse, inside the ten records of
+   0x14B at main+0x1B63; the word is a value compared, never an index. With the turbo at k = 1 the
+   pause lands at the frame visit after the step in which the clause first held; a batch of more
+   steps ends where it ends, since no bound can end a batch on a condition. The clause is for
+   speed only: every measurement a test takes is read from the recording at its own tick.
+
+   `pause at <T> or cells <cell>;...` (pause_cells_words), the packed calibration lane's, instead
+   pauses at the first frame visit before T at which every cell is decided (pause_cells_visit). */
+static void pause_at_arm(unsigned T, const unsigned char* seats, const unsigned short* ns,
+                         unsigned k, const PauseCell* cells, unsigned ncells)
 {
     char* ta = ta_main();
     const char* why = pacing_refusal(ta);
-    unsigned now;
+    char clauses[PAUSE_UNITS_MAX * 32 + 1];
+    unsigned now, i, at = 0;
     if (why) {
         tagpu_logf("pause: at %u refused: %s", T, why);
         return;
@@ -11904,16 +12704,113 @@ static void pause_at_arm(unsigned T)
     if (s_pause_at)
         tagpu_logf("pause: at %u replaces the pause at %u", T, s_pause_at);
     s_pause_at = T;
-    tagpu_logf("pause: armed for GameTime %u", T);
+    s_pause_nunits = k;
+    s_pause_ncells = ncells;
+    clauses[0] = 0;
+    for (i = 0; i < k; i++) {
+        s_pause_units[i].seat = seats[i];
+        s_pause_units[i].n = ns[i];
+        at += (unsigned)snprintf(clauses + at, sizeof clauses - at, "%s units of seat %u <= %u",
+                                 i ? ", or" : " or", seats[i], ns[i]);
+    }
+    for (i = 0; i < ncells; i++) {
+        s_pause_cells[i] = cells[i];
+        s_pause_cells[i].decided = 0;
+    }
+    if (ncells)
+        snprintf(clauses, sizeof clauses, " or when its %u cells are decided", ncells);
+    tagpu_logf("pause: armed for GameTime %u%s", T, clauses);
+}
+
+/* The live units of seat s at positions lo..hi of its block: the unit array's slots from the
+   block's first (+0x67) on, each counted when its +0x110 has the alive bit. BOUNDED: the block's
+   first and last are DATA, used only when both are slots of the array (inside it, on its stride)
+   and the last below the slot count main+0x14351; hi is clamped to the block's last and to that
+   count, so a range reads at most PAUSE_CELL_SPAN records, every one of the array. -1 when the
+   block is not one, which decides nothing. */
+static int pause_range_live(char* ta, unsigned s, unsigned lo, unsigned hi)
+{
+    char* rec = player_rec(ta, s);
+    char* base = *(char**)(ta + OFF_BEGIN);
+    char* first = *(char**)(rec + PL_BLOCKFIRST);
+    char* last = *(char**)(rec + PL_BLOCKLAST);
+    unsigned nslots = *(const unsigned short*)(ta + OFF_NSLOTS);
+    size_t f, l, i;
+    int live = 0;
+    if (!base || first < base || last < first || (size_t)(first - base) % REC_UNIT_BYTES ||
+        (size_t)(last - base) % REC_UNIT_BYTES)
+        return -1;
+    f = (size_t)(first - base) / REC_UNIT_BYTES;
+    l = (size_t)(last - base) / REC_UNIT_BYTES;
+    if (l >= nslots) return -1;
+    if (f + hi < l) l = f + hi;
+    for (i = f + lo; i <= l; i++)
+        if (*(const uint32_t*)(base + i * REC_UNIT_BYTES + U_STATE) & U_ALIVE) live++;
+    return live;
+}
+
+/* THE `or cells` CLAUSE, at the frame visit where pause_at_visit runs: each undecided cell is
+   decided at its last tick (`limit`), or, after the tick of its create, when one of its two seats
+   has at most its n units alive in its range of positions (`units`); 1 when every cell is decided.
+   It is for SPEED ONLY: it ends a packed batch once nothing in it can still matter, and decides no
+   result. Each cell's end is read offline from the recording, and the packed lane's P5 check
+   fails the generation if this clause ever paused before that end. Its reads are bounded:
+   PAUSE_CELLS_MAX cells of two ranges of PAUSE_CELL_SPAN records each. */
+static int pause_cells_visit(char* ta, unsigned now)
+{
+    unsigned i, r, open = 0;
+    for (i = 0; i < s_pause_ncells; i++) {
+        PauseCell* c = &s_pause_cells[i];
+        const char* why = NULL;
+        if (c->decided) continue;
+        if (now >= c->end)
+            why = "limit";
+        else if (now > c->start)
+            for (r = 0; r < 2 && !why; r++) {
+                int live = pause_range_live(ta, c->seat[r], c->lo[r], c->hi[r]);
+                if (live >= 0 && live <= (int)c->n[r]) why = "units";
+            }
+        if (!why) {
+            open++;
+            continue;
+        }
+        c->decided = 1;
+        tagpu_logf("pause: cell %u decided at %u (%s)", i, now, why);
+    }
+    return !open;
 }
 
 static void pause_at_visit(void)
 {
     char* ta = ta_main();
-    unsigned now;
+    unsigned now, i;
     if (!s_pause_at || !ta) return;
     now = *(const unsigned*)(ta + OFF_GAMETIME);
-    if (now < s_pause_at) return;
+    if (now < s_pause_at && s_pause_ncells) {
+        if (pause_cells_visit(ta, now)) {
+            *(unsigned short*)(ta + OFF_PAUSE) |= 1;
+            s_pause_taken = 1;
+            tagpu_logf("pause: paused at GameTime %u (every cell decided)", now);
+            s_pause_at = 0;
+            s_pause_ncells = 0;
+        }
+        return;
+    }
+    if (now < s_pause_at) {
+        for (i = 0; i < s_pause_nunits; i++) {
+            unsigned s = s_pause_units[i].seat;
+            if (*(const unsigned short*)(player_rec(ta, s) + PL_LIVE) <= s_pause_units[i].n) {
+                *(unsigned short*)(ta + OFF_PAUSE) |= 1;
+                s_pause_taken = 1;
+                tagpu_logf("pause: paused at GameTime %u (units of seat %u <= %u)", now, s,
+                           s_pause_units[i].n);
+                s_pause_at = 0;
+                s_pause_nunits = 0;
+                return;
+            }
+        }
+        return;
+    }
     if (now == s_pause_at) {
         *(unsigned short*)(ta + OFF_PAUSE) |= 1;
         s_pause_taken = 1;
@@ -11922,6 +12819,8 @@ static void pause_at_visit(void)
         tagpu_logf("pause: at %u not taken: the level is at GameTime %u", s_pause_at, now);
     }
     s_pause_at = 0;
+    s_pause_nunits = 0;
+    s_pause_ncells = 0;
 }
 
 /* Clears only the pause THE PAUSE AT T took: a pause the player or a rewind set stays theirs.
@@ -12032,19 +12931,19 @@ static void pace_level_end(void)
                    s_turbo.ms ? (unsigned long)(s_turbo.ticks * 1000ull / s_turbo.ms) : 0ul,
                    s_turbo.lagged, s_turbo.held);
     memset(&s_turbo, 0, sizeof s_turbo);
+    tagpu_nodraw_level_end(g1);
     s_pause_at = 0;
+    s_pause_nunits = 0;
+    s_pause_ncells = 0;
     s_pause_taken = 0;
 }
 
-void tagpu_replay_pacing_init(void)
+/* the turbo's k from tagpu_turbo.on, or 0 with a line */
+static unsigned turbo_lever(void)
 {
     char b[16] = {0}, *end;
     unsigned long k;
-    if (tagpu_sim_lever("tagpu_hold.on")) {
-        if (tagpu_regstore_active()) s_lhold.state = LHOLD_ARMED;
-        else tagpu_logf("hold: tagpu_hold.on refused: not a test launch (tagpu_regstore.h)");
-    }
-    if (tagpu_sim_lever_read("tagpu_turbo.on", b, sizeof b) < 0) return;
+    if (tagpu_sim_lever_read("tagpu_turbo.on", b, sizeof b) < 0) return 0;
     k = strtoul(b, &end, 10);
     while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
     if (!*end && strspn(b, " \t\r\n") == strlen(b)) {
@@ -12057,7 +12956,18 @@ void tagpu_replay_pacing_init(void)
         tagpu_logf("turbo: tagpu_turbo.on refused: \"%s\" is not a k of 1 to 5, the "
                    "scheduler's own range (0x4953F5)", b);
     else
-        s_turbo_k = (unsigned)k;
+        return (unsigned)k;
+    return 0;
+}
+
+void tagpu_replay_pacing_init(void)
+{
+    if (tagpu_sim_lever("tagpu_hold.on")) {
+        if (tagpu_regstore_active()) s_lhold.state = LHOLD_ARMED;
+        else tagpu_logf("hold: tagpu_hold.on refused: not a test launch (tagpu_regstore.h)");
+    }
+    s_turbo_k = turbo_lever();
+    tagpu_nodraw_levers(s_turbo_k);
 }
 
 static void rt_pace_init(void)
@@ -12074,6 +12984,7 @@ static void rt_pace_init(void)
     tagpu_logf("replay: tick-batch guard %s", s_rt_pace_in ? "in" : "unavailable");
     if (s_turbo_k)
         tagpu_logf("turbo: k=%u %s", s_turbo_k, s_rt_pace_in ? "at 0x49692D" : "UNAVAILABLE");
+    tagpu_nodraw_guard(s_rt_pace_in);
     if (s_lhold.state == LHOLD_ARMED) {
         if (!s_rt_pace_in || !s_rw_pause_in) s_lhold.state = LHOLD_OFF;
         tagpu_logf("hold: the launch's hold %s", s_lhold.state ? "armed at 0x49692D and 0x496920"
@@ -12135,18 +13046,28 @@ static void mp_arena_init(void)
      falls through to 0x4969CD (DISASSEMBLED; tagpu_scenario.c rests on the same reading).
    The scenario applier's tick hook lands at the next instruction, 0x4969D2..0x4969D6: disjoint
    bytes. Installed on its own, before the play sites, since the trigger's `dump` serves live
-   recordings too. */
+   recordings too.
+   NO DRAW's stub is the same visit, then DrawGameScreen or, in its place, the undrawn frame
+   tagpu_nodraw_frame, as its flag says (tagpu_nodraw.c, THE SITES, for what the skip path rests on).
+   Only a launch whose lever passed and whose bytes match gets it (tagpu_nodraw_site_ok), so a
+   launch without the lever runs exactly the plain stub. ALL OR NOTHING: the frame stub goes in
+   first, and the composite's gate at 0x45AE73 only after it (tagpu_nodraw_site_in); until the gate
+   is in the flag is never set, so a stub with no gate behind it always jumps to DrawGameScreen,
+   and a frame stub that could not be written leaves no-draw nothing written at all. */
 static void frame_site_init(void)
 {
     enum { DRAW_SITE = 0x004969CDu, DRAW = 0x00468CF0u };
     unsigned char* stub;
-    int ok = 1;
+    int ok = 1, skippable;
     if (!call_is(DRAW_SITE, DRAW)) {
         tagpu_logf("replay: the frame visit at 0x4969CD holds other bytes: no trigger, so no dumps "
                    "and no seeks");
         return;
     }
-    stub = before_call(DRAW, tagpu_replay_frame);
+    skippable = tagpu_nodraw_site_ok();
+    stub = skippable ? before_call_skippable(DRAW, tagpu_replay_frame, tagpu_nodraw_skip(),
+                                             (unsigned)(size_t)tagpu_nodraw_frame)
+                     : before_call(DRAW, tagpu_replay_frame);
     if (stub) call_write(DRAW_SITE, stub, &ok);
     if (!stub || !ok) {
         tagpu_detour_stub_free(stub);
@@ -12154,7 +13075,8 @@ static void frame_site_init(void)
                    "trigger, so no dumps and no seeks");
         return;
     }
-    tagpu_logf("replay: the frame visit at 0x4969CD in");
+    tagpu_logf("replay: the frame visit at 0x4969CD in%s", skippable ? " (skippable)" : "");
+    tagpu_nodraw_site_in();
 }
 
 /* THE RESTART GATE. A level's RESTART runs the seat fill itself (0x4997A0: the teardown at

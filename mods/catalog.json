@@ -1,0 +1,903 @@
+{
+  "version": 1,
+  "mods": [
+    {
+      "id": "escalation",
+      "kind": "mod",
+      "name": "Escalation",
+      "author": "The Escalation team",
+      "version": "10.2.0",
+      "summary": "A large total conversion that extends both sides with many new units and tech levels.",
+      "homepage": "https://taesc.tauniverse.com/",
+      "permission": "the owner reports the authors' permission, 2026-10-31",
+      "packages": [
+        {
+          "url": "escalation/escalation-10.2.0.tar.zst",
+          "sha256": "901f0a5f643a86a2689fd46af2da9b5f20ebb0bd64fca1815df354da4cd488cd",
+          "size": 247766120,
+          "files": [
+            {
+              "path": "TAESC.ini",
+              "sha256": "f696313114cedba62cc34b0dbe095421032bf7c86c6663c175857b1f40dee6dc",
+              "size": 10574
+            },
+            {
+              "path": "escalation.hpi",
+              "sha256": "99aa9660b00ded8ed926f7fba9521054a6b50b438e7295defa3c5488694a3946",
+              "size": 255379367
+            },
+            {
+              "path": "escalation.originals.tsv",
+              "sha256": "2c676ecbe7a4b4b84647d8ac16f664081396fa9a63db532f4b3890052d414f12",
+              "size": 54936
+            }
+          ]
+        }
+      ],
+      "exe": "escalation",
+      "hide": [
+        "rev31.gp3"
+      ],
+      "memory": "4gb",
+      "options": {
+        "resource_snapping": {
+          "allowed": false,
+          "reason": "Escalation does not allow it",
+          "default": 0,
+          "max": 0
+        },
+        "quick_build": {
+          "allowed": false,
+          "reason": "Escalation does not allow it",
+          "default": false
+        },
+        "mega_map_wheel": {
+          "allowed": true,
+          "default": "ctrl+wheel"
+        }
+      },
+      "rules": {
+        "proportional_repair": true,
+        "share_guard": true,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
+      },
+      "base_url": "https://github.com/Code-Herder/ta-impure-mods/releases/download",
+      "show": {
+        "by": "By Wotan and the Escalation team",
+        "site": "https://taesc.tauniverse.com/",
+        "about": [
+          "How do you top the most successful edition of TA:Escalation ever (flaws and all) after a 13+ month run between releases? You just transcend the proverbial apex and literally go X...",
+          "v9.99 was truly a fantastic run for ESC by any measure. For the first time ever, we skipped over an entire year (2025), played over 1,400 recorded games online, finished the inaugural season of the ESC League (led by jnbrex and won by team Auner), celebrated a host of new players including the TAR, Polish, and Brazil crews, saw many great new maps by Diox, Sabertooth, Chrismor, and many others, and partnered with many talented folks new and old to bring you the latest and now the very best ESC version!",
+          {
+            "section": "What's new in ESC X"
+          },
+          {
+            "list": [
+              "New units including Stealth and Cloak Tanks, Floating Flakkers, VTOL Mine Layers, Ultra Construction Subs, and more!",
+              "Updated in game features, including epic new unit build art by Losparkeros",
+              "New ability for all carrier units to build planes and repair units",
+              "New veterancy levels by tier - higher level units have to get more kills to vet up",
+              "New construction unit control options to optimize build and assisting and wreck snapping",
+              "Finely tuned balance and bug-fixes thanks to all your feedback and online games played",
+              "And... Campaign Mission support (beta) is back!",
+              "There are even some Easter Eggs for the very observant - some more obvious than others ;)"
+            ]
+          },
+          {
+            "section": "Thanks"
+          },
+          "We have to thank several folks specifically for their help ensuring that this release was visually stunning, stable, and as well balanced as possible. First, Losparkeros deserves massive love for the new marketing materials, game box, intro video, and a ton of new awesome build pics. He also did a ton of quality checks and bug testing and tracking. Rampage and Exe did the heavy testing when possible and Lemmink\u00e4inen, Harald, Stag_Jr., and many others chipped in over the past year. We can't thank Axle enough also for all the great updates he made with TDRAW/TAESC.dll. In the end, ESC X was truly a community effort and for that I am very grateful and humbled.",
+          "Will we go for another year plus before the next version of ESC is out? I somehow doubt that, but the prior year really proved the resilience of ESC community in both seeking the golden vein of playable balance despite some challenging units (cough... Demolisher, Overlord, Condor... cough) and working through the long delay toward X. Cheers to all and to our continued support and pursuit of perfection for the greatest RTS game ever - TOTAL ANNIHILATION!",
+          "There is a lot more in this release, so be sure to check out the latest list of updates and join us on the ESC Discord!",
+          {
+            "link": [
+              "ESC Discord: ",
+              "https://discord.com/invite/W2ErD5H"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "mayhem",
+      "kind": "mod",
+      "name": "Total Mayhem",
+      "author": "The Total Mayhem team",
+      "version": "11.3.0",
+      "summary": "A total conversion with hundreds of new units across every tech level, reworked sounds and a harder AI.",
+      "homepage": "https://mayhem.tauniverse.com/",
+      "permission": "the owner reports the authors' permission, 2026-10-31",
+      "packages": [
+        {
+          "url": "mayhem/mayhem-11.3.0.tar.zst",
+          "sha256": "a16433ea8b130afe2aacf2005e7c3a9025b1b53861714b38c4d9775e8ef5d3e1",
+          "size": 18401755,
+          "files": [
+            {
+              "path": "Icon/AIRCONS.PCX",
+              "sha256": "e1ca1b5e4dc549a5a04285b410f8d938b54687bf85a40e2071e7bf6131efa3a3",
+              "size": 981
+            },
+            {
+              "path": "Icon/AIRCRAFTCOMBAT.PCX",
+              "sha256": "e1ca1b5e4dc549a5a04285b410f8d938b54687bf85a40e2071e7bf6131efa3a3",
+              "size": 981
+            },
+            {
+              "path": "Icon/ARM.pcx",
+              "sha256": "54ec126b5d3525a21e6f2f340db6e192347fec2bcdb6c0a101154983927b7e7e",
+              "size": 1095
+            },
+            {
+              "path": "Icon/BUILDING.PCX",
+              "sha256": "079e83b0bd5e431b4b447ce0381b0a2d72417ed22a6971f2677d555b5619a57a",
+              "size": 977
+            },
+            {
+              "path": "Icon/CONS.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/CORE.pcx",
+              "sha256": "de182a1e943152c69de0d0f916c5b12bb6ebfeff7c76e0bace5976c48d24f911",
+              "size": 1135
+            },
+            {
+              "path": "Icon/FACTORY.PCX",
+              "sha256": "221462dbcbbb3fee8b0ff8ad0a1e06e1d1fd08b8e1ecb3c9d2ecb02d482a7ee9",
+              "size": 1049
+            },
+            {
+              "path": "Icon/GOK.pcx",
+              "sha256": "e838e756547ec76af47501ccacf19fdcefa6756b315d70f06735fe886dadf663",
+              "size": 1129
+            },
+            {
+              "path": "Icon/MOBILECOMBAT.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/NONE.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/NUKEICON.pcx",
+              "sha256": "13dd0cc57f039b39db914fc93ae0ae88b252fabd8828f7a434fbd3ee8ed1ea0b",
+              "size": 1031
+            },
+            {
+              "path": "Icon/UNKNOWN.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/iconcfg.ini",
+              "sha256": "b6e4ea72195c5b11cfee515d4717e76b1d6d76fbd720eaac6849be21e74aab41",
+              "size": 1000
+            },
+            {
+              "path": "Icon/smallcircle.pcx",
+              "sha256": "1dcb2e3cd3e7eb0624ff95aebc40a629dd708e94baf00de7911579b4bbd7d059",
+              "size": 1433
+            },
+            {
+              "path": "mayhem.hpi",
+              "sha256": "b0eb43dbed7c6e061941b3ceeea07cb2e3cfe67be1b0a48c1b89cf83e41ef1f9",
+              "size": 18869827
+            },
+            {
+              "path": "mayhem.ini",
+              "sha256": "94edffcbb271e131e60cea0da344abf99b54483f88da39b8fd2689c2073a78de",
+              "size": 9299
+            },
+            {
+              "path": "mayhem.originals.tsv",
+              "sha256": "8063ccb0d9075c64892b5b152f03fafff46ba70d8d96d5d714ec15ceea80a525",
+              "size": 50890
+            }
+          ]
+        }
+      ],
+      "exe": "mayhem",
+      "hide": [
+        "rev31.gp3"
+      ],
+      "options": {
+        "resource_snapping": {
+          "allowed": true,
+          "default": 3,
+          "max": 3
+        },
+        "quick_build": {
+          "allowed": true,
+          "default": true
+        },
+        "mega_map_wheel": {
+          "allowed": true,
+          "default": "wheel"
+        }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
+      },
+      "base_url": "https://github.com/Code-Herder/ta-impure-mods/releases/download",
+      "show": {
+        "by": "By gamma",
+        "site": "https://mayhem.tauniverse.com/",
+        "about": [
+          "Mayhem, or Total Mayhem, is a mod for the game Total Annihilation.",
+          "Total Mayhem takes Total Annihilation, bugfixes and extends it the way Cavedog might have. All units are useful while retaining original TA gameplay. Many new units added (longtime players will recognise some 3rd-party units), including a whole new 3rd tech level tier.. Existing and added units have been bugfixed, rebalanced, re-modeled, re-textured and re-rendered to equal or exceed the standard of the original TA units",
+          {
+            "section": "TOTAL MAYHEM's features include:"
+          },
+          {
+            "list": [
+              "An extended builder interface with 12 buttons per page instead of the usual 6, with hotkey overlays",
+              "Lots of UX and ease-of-use improvements including hotkeys and shortcut keys",
+              "Loads of bugfixes that prevent lockups and crashes, improve unit AI and improve game performance, meaning more units ingame with less lag",
+              "endeavors to make all the units useful, open up more strategic options without removing any existing ones",
+              "LOADS of added units, including a complete Level 3 tier: experimental kbots, tanks, navy and air, mobile fortresses, nuke bombers, nuke cannons and more"
+            ]
+          },
+          {
+            "section": "gamma, @gammata, is the main author. Contributors include:"
+          },
+          {
+            "list": [
+              "thaldren (TA ddraw patch dev)",
+              "keeper, or mnhebi - colour mod and music player dev",
+              "m1garland - has contributed many 3D models",
+              "archdragon - has contributed a number of 3D models",
+              "plasmoidthunder - several unit pictures/build button art"
+            ]
+          },
+          "Credit also to many other unitmakers in the past whose creations many units are based on. The SYs, Xon, Rime and Xpoy for dev work on the TA recorder, the \"megamap\" and many other added features to TA, that thaldren has continued to build on (and rewrite). ProTA, Venom and the team for their balancing work that I have used as a reference point. The team who have helped playtest and give balance feedback on the Mayhem Gang Discord server",
+          {
+            "link": [
+              "See the #total-mayhem channel on the TA Universe Discord server: ",
+              "https://discord.gg/Z4hJpVbmyW"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "prota",
+      "kind": "mod",
+      "name": "ProTA",
+      "author": "The ProTA team",
+      "version": "4.8",
+      "summary": "Rebalanced multiplayer Total Annihilation, with new units and engine fixes.",
+      "homepage": "https://prota.tauniverse.com/",
+      "permission": "the owner reports the authors' permission, 2026-10-31",
+      "packages": [
+        {
+          "url": "prota/prota-4.8.tar.zst",
+          "sha256": "7a1647f7b970bd6e0cf37861aef636e9f9ef93d4eaf5ea7520bca230ccc24d51",
+          "size": 6347672,
+          "files": [
+            {
+              "path": "Icon/AIR.PCX",
+              "sha256": "7697bb10d281a24a27b320042d1b02720af9108702ae71be800df64062a51499",
+              "size": 993
+            },
+            {
+              "path": "Icon/AIRCONS.PCX",
+              "sha256": "a46dc0e803b8ad2e6219e4298554d54a9267c6c41e92bdfa50434e97696f72eb",
+              "size": 999
+            },
+            {
+              "path": "Icon/AIRCRAFTCOMBAT.PCX",
+              "sha256": "7697bb10d281a24a27b320042d1b02720af9108702ae71be800df64062a51499",
+              "size": 993
+            },
+            {
+              "path": "Icon/AIRFAC.PCX",
+              "sha256": "db320dd055e9af6e515b3eba03b0178637c5ecf23c759128833dda3a717b29df",
+              "size": 1081
+            },
+            {
+              "path": "Icon/ARM.pcx",
+              "sha256": "da083d9cc748a1d9f4d1d02e48f7fd47644fd1d4edebc5dd43b526df13b924a5",
+              "size": 1107
+            },
+            {
+              "path": "Icon/BUILDING.PCX",
+              "sha256": "172f0cd029960f6657fd7071c46b4c99e1792c8858060fdc9642b60e00871ae0",
+              "size": 993
+            },
+            {
+              "path": "Icon/CONS.PCX",
+              "sha256": "8ddbfb0d05693c7d33de0cc371c60aa8b2dd8cffd311e176424146588e11d6eb",
+              "size": 997
+            },
+            {
+              "path": "Icon/CORE.pcx",
+              "sha256": "e98248a396df060d71e11ff1645355795e58a798fb36d871171fe7971124b932",
+              "size": 1167
+            },
+            {
+              "path": "Icon/EXP.pcx",
+              "sha256": "ad51cc3769951dfcdd6934e9ccc9498f992cefc6365895f76ab0447e0ee4356a",
+              "size": 1061
+            },
+            {
+              "path": "Icon/EXPFAC.PCX",
+              "sha256": "8cbbae28c66b544d04c1c4bab6373a818a5c97c49558f077c8129eb8022f0ab6",
+              "size": 1157
+            },
+            {
+              "path": "Icon/FACTORY.PCX",
+              "sha256": "4900196065aabed6a06812b22a61feabdaf7d3489c6371f5f349b1d5573690bd",
+              "size": 1081
+            },
+            {
+              "path": "Icon/HOVCONS.pcx",
+              "sha256": "ebe6aed08540369430b2804bb0b26c22e48847c548c1a6ed206208acdcbddc87",
+              "size": 1013
+            },
+            {
+              "path": "Icon/HOVER.PCX",
+              "sha256": "0937ae2a35fef977b5ac8992895a36339dd85a61fc512e6a47fbdfd9397baf6f",
+              "size": 1005
+            },
+            {
+              "path": "Icon/HOVFAC.PCX",
+              "sha256": "0c49ddd88418df78b5c48198d8352045899158f793cdf5cf7934342315c894e2",
+              "size": 1077
+            },
+            {
+              "path": "Icon/KBOT.PCX",
+              "sha256": "12a1fd532e688706d28558ffe274a32e17ee589fd579ed1153264a837f3bcfe1",
+              "size": 989
+            },
+            {
+              "path": "Icon/KBOTCONS.pcx",
+              "sha256": "8ddbfb0d05693c7d33de0cc371c60aa8b2dd8cffd311e176424146588e11d6eb",
+              "size": 997
+            },
+            {
+              "path": "Icon/KBOTFAC.pcx",
+              "sha256": "5ee45c952c4dff28b247bef5d2f87c2ae31e80b18aaef6d42fe8e33b5688b385",
+              "size": 1045
+            },
+            {
+              "path": "Icon/MINE.PCX",
+              "sha256": "eda3c168c1ca413f2222eabaf92b0dabdd7acbdd2fa8ad06f9f7cb644f86e62b",
+              "size": 957
+            },
+            {
+              "path": "Icon/MOBILECOMBAT.PCX",
+              "sha256": "12a1fd532e688706d28558ffe274a32e17ee589fd579ed1153264a837f3bcfe1",
+              "size": 989
+            },
+            {
+              "path": "Icon/NONE.PCX",
+              "sha256": "12a1fd532e688706d28558ffe274a32e17ee589fd579ed1153264a837f3bcfe1",
+              "size": 989
+            },
+            {
+              "path": "Icon/NUKEICON.pcx",
+              "sha256": "d5d13d1fb278f4deb317364b842f464d49875348936f8c374a956c20fce67417",
+              "size": 1067
+            },
+            {
+              "path": "Icon/SHIP.PCX",
+              "sha256": "eb7e132babc1403de43caba52f595623cdf682a982248ec8543a2a19d4289a03",
+              "size": 995
+            },
+            {
+              "path": "Icon/SHIPCONS.pcx",
+              "sha256": "d72f5b81cd2d4f1d4682dfa25a42c88a8499ab599ad23e5bb3cc8067b39d1d08",
+              "size": 1003
+            },
+            {
+              "path": "Icon/SHIPFAC.PCX",
+              "sha256": "b516909b191b049ec2ae651d995e2cdde6ca35b4c79f9292d219a057859745ab",
+              "size": 1071
+            },
+            {
+              "path": "Icon/SUB.PCX",
+              "sha256": "431e459ce368b1a9db68e06bbe03dfdadad574fbe9467d889fd451437e343b70",
+              "size": 995
+            },
+            {
+              "path": "Icon/SUBCONS.pcx",
+              "sha256": "beebbb3dce96445931a393156a20a7253697654405058c75d4d5047139529556",
+              "size": 1003
+            },
+            {
+              "path": "Icon/UNKNOWN.PCX",
+              "sha256": "12a1fd532e688706d28558ffe274a32e17ee589fd579ed1153264a837f3bcfe1",
+              "size": 989
+            },
+            {
+              "path": "Icon/VEHCONS.pcx",
+              "sha256": "a8dee628b5373843734e9306f264d9edfc356a8113703fee64d5afac92d6fb36",
+              "size": 1029
+            },
+            {
+              "path": "Icon/VEHFAC.PCX",
+              "sha256": "77fcce5c12a7cdf3cc5213d68fb692e9379f2f99db5e9c15e33c1463849146e7",
+              "size": 1093
+            },
+            {
+              "path": "Icon/VEHICLE.PCX",
+              "sha256": "3890ca890ae05a28750d17023ecd3601e55899c6db3c23df1dc67e95c51b048c",
+              "size": 1021
+            },
+            {
+              "path": "Icon/iconcfg.ini",
+              "sha256": "d4a21a9279fd943a33e2aba743bd29032bbf1675b0952a1228a6611fb9daabf1",
+              "size": 1414
+            },
+            {
+              "path": "Icon/smallcircle.pcx",
+              "sha256": "c07c6dc5f4936266d842ff858304736f47dad72e99138f26b752074e2533c057",
+              "size": 1469
+            },
+            {
+              "path": "ProTA.ini",
+              "sha256": "31d43fbfa401a3da5f1edd3c37f7099c8544165081dc20fa078e4d5b91feb88a",
+              "size": 10257
+            },
+            {
+              "path": "prota.hpi",
+              "sha256": "919ef3cd05217b870a80b59f7ff2fad041e1a05003b7e4ab32e6c896c1e3ee62",
+              "size": 7393017
+            },
+            {
+              "path": "prota.originals.tsv",
+              "sha256": "a50d4c3159b6e69e8ebf81a68f2a8234cec923edb5c84d4524c0d512db89a0e7",
+              "size": 66120
+            }
+          ]
+        }
+      ],
+      "exe": "prota",
+      "hide": [
+        "rev31.gp3"
+      ],
+      "same_as": [
+        {
+          "path": "features/corpses/arm_corpses.tdf",
+          "here": "0e99d5a4856db355821bafa92431f5c829ec5cec04a78f8c4f83f8f1b34e09bb",
+          "dropin": "a3413a24d498dd3f2dbe9c622113c98099da07e8c613d8009edc36e2b66c5c3c"
+        }
+      ],
+      "options": {
+        "resource_snapping": {
+          "allowed": true,
+          "default": 3,
+          "max": 3
+        },
+        "quick_build": {
+          "allowed": true,
+          "default": true
+        },
+        "mega_map_wheel": {
+          "allowed": true,
+          "default": "wheel"
+        }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
+      },
+      "base_url": "https://github.com/Code-Herder/ta-impure-mods/releases/download",
+      "show": {
+        "by": "By TAG_Venom and the ProTA team",
+        "site": "https://prota.tauniverse.com/",
+        "about": [
+          "A veteran-led rebalance that makes more units matter while preserving the speed, asymmetry, and battlefield chaos that define classic TA.",
+          "ProTA sets out to give every unit a reason to be built without changing what Total Annihilation is. The two aims pull against each other, and the mod looks for the ground between them.",
+          {
+            "section": "Its eight aims:"
+          },
+          {
+            "list": [
+              "Every unit useful: each one gets a real job, widening the choices without diluting the game.",
+              "The original feel: the pace and the classic strategies stay.",
+              "Cheap and quick: a weak unit is made cheaper or stronger, almost never dearer, so armies stay replaceable and the fight over wreck fields stays at the centre.",
+              "Familiar units left alone: the units players use most change as little as possible.",
+              "Arm and Core asymmetric: the two sides differ, and both stay viable on every map.",
+              "Built on experience: balance rests on the games of long-time high-level players; anyone's feedback counts when it fits the mod's goals and comes with evidence or replays.",
+              "Games over spreadsheets: what a change does in live matches weighs more than numbers read from the game files.",
+              "A better interface: new hotkeys and a longer build menu, within what the engine allows."
+            ]
+          },
+          "The team hopes to make the TA mod that newcomers and veterans alike call their own.",
+          {
+            "link": [
+              "The full mission: ",
+              "https://prota.tauniverse.com/mission.html"
+            ]
+          },
+          {
+            "section": "Main Contributors:"
+          },
+          {
+            "list": [
+              "TAG_Venom",
+              "TAG_ROCK",
+              "PRO_rANDY",
+              "Tiptushi",
+              "TAG_Metn",
+              "timmyfred",
+              "TAG_Sensation",
+              "FFAxPostal",
+              "TAG_Dominator",
+              "Gnug215",
+              "OZ_coolnick",
+              "BTU_Natas",
+              "TAG_Mastah",
+              "Gnug115"
+            ],
+            "cols": 3
+          },
+          {
+            "link": [
+              "The full credits: ",
+              "https://prota.tauniverse.com/credits.html"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tazero",
+      "kind": "mod",
+      "name": "TA Zero",
+      "author": "The TA Zero team",
+      "version": "Alpha 5",
+      "summary": "A rebuild of the game's balance and art, played as TA Forever installs it.",
+      "homepage": "https://www.taforever.com/",
+      "permission": "the owner reports the authors' permission, 2026-10-31",
+      "packages": [
+        {
+          "url": "tazero/tazero-Alpha-5.tar.zst",
+          "sha256": "b5fa6f2a039a8835273776328bf0e0904af88758b45c05969d3958940776dc5e",
+          "size": 288482266,
+          "files": [
+            {
+              "path": "TAZero.ini",
+              "sha256": "33e48dbfbbbb51848fd3757a62de48b4fa5984fb29157c568a54b35880bcd57e",
+              "size": 8236
+            },
+            {
+              "path": "ZIcon/AIRCONS.PCX",
+              "sha256": "e1ca1b5e4dc549a5a04285b410f8d938b54687bf85a40e2071e7bf6131efa3a3",
+              "size": 981
+            },
+            {
+              "path": "ZIcon/AIRCRAFTCOMBAT.PCX",
+              "sha256": "e1ca1b5e4dc549a5a04285b410f8d938b54687bf85a40e2071e7bf6131efa3a3",
+              "size": 981
+            },
+            {
+              "path": "ZIcon/ARM.pcx",
+              "sha256": "54ec126b5d3525a21e6f2f340db6e192347fec2bcdb6c0a101154983927b7e7e",
+              "size": 1095
+            },
+            {
+              "path": "ZIcon/BUILDING.PCX",
+              "sha256": "079e83b0bd5e431b4b447ce0381b0a2d72417ed22a6971f2677d555b5619a57a",
+              "size": 977
+            },
+            {
+              "path": "ZIcon/CONS.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "ZIcon/CORE.pcx",
+              "sha256": "de182a1e943152c69de0d0f916c5b12bb6ebfeff7c76e0bace5976c48d24f911",
+              "size": 1135
+            },
+            {
+              "path": "ZIcon/FACTORY.PCX",
+              "sha256": "221462dbcbbb3fee8b0ff8ad0a1e06e1d1fd08b8e1ecb3c9d2ecb02d482a7ee9",
+              "size": 1049
+            },
+            {
+              "path": "ZIcon/GOK.pcx",
+              "sha256": "e838e756547ec76af47501ccacf19fdcefa6756b315d70f06735fe886dadf663",
+              "size": 1129
+            },
+            {
+              "path": "ZIcon/MOBILECOMBAT.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "ZIcon/NONE.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "ZIcon/NUKEICON.pcx",
+              "sha256": "f4575fbe54ed138b82ba3faa29017273faf8d390c0278346204fe80a84c57cce",
+              "size": 917
+            },
+            {
+              "path": "ZIcon/UNKNOWN.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "ZIcon/iconcfg.ini",
+              "sha256": "b6e4ea72195c5b11cfee515d4717e76b1d6d76fbd720eaac6849be21e74aab41",
+              "size": 1000
+            },
+            {
+              "path": "ZIcon/smallcircle.pcx",
+              "sha256": "bda832404331a49df62a2f4c0e1b18565c4eaa5a2686257a42223c57b3ce9759",
+              "size": 1541
+            },
+            {
+              "path": "tazero.hpi",
+              "sha256": "12fd2903d9d4a14357e4cc8293e526214e22c716acff68eb9867d5977f46fbb0",
+              "size": 291636280
+            },
+            {
+              "path": "tazero.originals.tsv",
+              "sha256": "1860fd98b050eb796d07b04630dd0a8e3e81b7f607558fb9a74e1e654ad8055e",
+              "size": 12601
+            }
+          ]
+        }
+      ],
+      "exe": "tazero",
+      "hide": [
+        "rev31.gp3"
+      ],
+      "same_as": [
+        {
+          "path": "features/!donotuse!/donotuse_watermetal1.tdf",
+          "here": "143ab4e06506ce8077d0af408000c9abb791873dae22ffb9ca63e44b362d2b6b",
+          "dropin": "82a4fd8726e616b7136e4a0e8f9f1267b4785d09c9c84cdbb5821b44cbf81faa"
+        },
+        {
+          "path": "features/corpses/corpsefix.tdf",
+          "here": "88922c96268847cee65c26ca816d469a30d258a58b6e2487e32b5b3f4611230f",
+          "dropin": "443cd931053cfd77e0743c166f6bd4b8b0b31d7a735b85346bcde82608d92c60"
+        },
+        {
+          "path": "features/green/greenmetalfix.tdf",
+          "here": "085140ddf3297d279b316e4b2ef62e2ea140f86cfce669f1c79f06de7608a249",
+          "dropin": "7a2c2bd70bbc88eb00f091d89d64a92c267cbf70b32c8934ebfe14c6a0a4526f"
+        }
+      ],
+      "options": {
+        "resource_snapping": {
+          "allowed": false,
+          "reason": "TA Zero does not allow it",
+          "default": 0,
+          "max": 0
+        },
+        "quick_build": {
+          "allowed": false,
+          "reason": "TA Zero does not allow it",
+          "default": false
+        },
+        "mega_map_wheel": {
+          "allowed": true,
+          "default": "ctrl+wheel"
+        }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
+      }
+    },
+    {
+      "id": "twilight",
+      "kind": "mod",
+      "name": "TA Twilight",
+      "author": "The TA Twilight team",
+      "version": "2.0 Beta 98",
+      "summary": "A total conversion, played as TA Forever installs it.",
+      "homepage": "https://www.taforever.com/",
+      "permission": "the owner reports the authors' permission, 2026-10-31",
+      "packages": [
+        {
+          "url": "twilight/twilight-2.0-Beta-98.tar.zst",
+          "sha256": "e07587c9146b097772c82003a460656e937627d92b61de12aec415c09f96f818",
+          "size": 76031605,
+          "files": [
+            {
+              "path": "Icon/AIRCONS.PCX",
+              "sha256": "e1ca1b5e4dc549a5a04285b410f8d938b54687bf85a40e2071e7bf6131efa3a3",
+              "size": 981
+            },
+            {
+              "path": "Icon/AIRCRAFTCOMBAT.PCX",
+              "sha256": "e1ca1b5e4dc549a5a04285b410f8d938b54687bf85a40e2071e7bf6131efa3a3",
+              "size": 981
+            },
+            {
+              "path": "Icon/ARM.pcx",
+              "sha256": "54ec126b5d3525a21e6f2f340db6e192347fec2bcdb6c0a101154983927b7e7e",
+              "size": 1095
+            },
+            {
+              "path": "Icon/BUILDING.PCX",
+              "sha256": "079e83b0bd5e431b4b447ce0381b0a2d72417ed22a6971f2677d555b5619a57a",
+              "size": 977
+            },
+            {
+              "path": "Icon/CONS.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/CORE.pcx",
+              "sha256": "de182a1e943152c69de0d0f916c5b12bb6ebfeff7c76e0bace5976c48d24f911",
+              "size": 1135
+            },
+            {
+              "path": "Icon/FACTORY.PCX",
+              "sha256": "221462dbcbbb3fee8b0ff8ad0a1e06e1d1fd08b8e1ecb3c9d2ecb02d482a7ee9",
+              "size": 1049
+            },
+            {
+              "path": "Icon/GOK.pcx",
+              "sha256": "e838e756547ec76af47501ccacf19fdcefa6756b315d70f06735fe886dadf663",
+              "size": 1129
+            },
+            {
+              "path": "Icon/MOBILECOMBAT.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/NONE.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/NUKEICON.pcx",
+              "sha256": "13dd0cc57f039b39db914fc93ae0ae88b252fabd8828f7a434fbd3ee8ed1ea0b",
+              "size": 1031
+            },
+            {
+              "path": "Icon/UNKNOWN.PCX",
+              "sha256": "277d74430e3e7d6759bc85ff790efe00833fa5ff936a2bd57cc40329086114e7",
+              "size": 977
+            },
+            {
+              "path": "Icon/iconcfg.ini",
+              "sha256": "b6e4ea72195c5b11cfee515d4717e76b1d6d76fbd720eaac6849be21e74aab41",
+              "size": 1000
+            },
+            {
+              "path": "Icon/smallcircle.pcx",
+              "sha256": "bda832404331a49df62a2f4c0e1b18565c4eaa5a2686257a42223c57b3ce9759",
+              "size": 1541
+            },
+            {
+              "path": "TA.ini",
+              "sha256": "6446b872119803f846ceb9a1fc7ab12cbb2c59d0c4395f4f70a648a2bac9113a",
+              "size": 8301
+            },
+            {
+              "path": "twilight.hpi",
+              "sha256": "ae2e39ae81d1102dfb46f27591247eec4522a767b7a9b5cd40a341915c5cfee4",
+              "size": 85138989
+            },
+            {
+              "path": "twilight.originals.tsv",
+              "sha256": "0be2b297779b6634817e8b44397889eb2f53045d9129aa957fa1bcd4f68326c8",
+              "size": 61836
+            }
+          ]
+        }
+      ],
+      "exe": "twilight",
+      "hide": [
+        "AFark.ufo",
+        "AFlea.ufo",
+        "AScarab.ufo",
+        "CorNecro.ufo",
+        "Cormabm.ufo",
+        "ccdata.ccx",
+        "corplas.ufo",
+        "rev31.gp3"
+      ],
+      "same_as": [
+        {
+          "path": "features/!donotuse!/donotuse_barrenscapestatues.tdf",
+          "here": "119b7a6d5643c2076fb01fd1e8cc18c5faf3fa149d090a242a6796c0fa954855",
+          "dropin": "dcbf3c77276a5830db0e2faf9fd5071f845f78ffe9186699b337b6ca52e900cd"
+        },
+        {
+          "path": "features/!donotuse!/donotuse_cemgate.tdf",
+          "here": "a36ac2bb5be201df9b21de673bf47cfffd5a55ea1b6bc7cff1f891925bafae65",
+          "dropin": "e7612ca6f7321c7e303e92ef397e10392b81dc89c8414ff5cb716ca5d53551f8"
+        },
+        {
+          "path": "features/!donotuse!/donotuse_watermetal1.tdf",
+          "here": "143ab4e06506ce8077d0af408000c9abb791873dae22ffb9ca63e44b362d2b6b",
+          "dropin": "82a4fd8726e616b7136e4a0e8f9f1267b4785d09c9c84cdbb5821b44cbf81faa"
+        },
+        {
+          "path": "features/corpses/arm_corpses.tdf",
+          "here": "027fc07081e66d5c3098c8429e90607458167b5fd42053e7abf65afd02c49556",
+          "dropin": "8b100448ec457f6f70de32a4e55ca861949d65390d80c83ecc4d2cb37a9d4c69"
+        },
+        {
+          "path": "features/corpses/arm_heaps.tdf",
+          "here": "d3e33884913bcef9c88044fa3f39f37e86521d912b911ee1eea70e1ddb6a6b6b",
+          "dropin": "df943b6ae75f52b5d93d2b2ccf1398cd9baa8c3f29a86a268e7c451fc2632351"
+        },
+        {
+          "path": "features/corpses/corpsefix.tdf",
+          "here": "7fcf24d78bec9edf8d6ba031cfb4ad6c35691128258fa011b2bd05840722b382",
+          "dropin": "443cd931053cfd77e0743c166f6bd4b8b0b31d7a735b85346bcde82608d92c60"
+        },
+        {
+          "path": "features/geistworlds/222logos.tdf",
+          "here": "fb4adb4d1eede77b79e09e18feefb69f503883f95b8e98e1da60b6588c9f99b0",
+          "dropin": "c595149d35ab081213d6dc19be4090df855caeac18b6052c3856cbb1d1b92e51"
+        },
+        {
+          "path": "features/green/greenmetalfix.tdf",
+          "here": "d226cb29d783f8ee18598fc6ef81429cf75109188e1122d13dcfacdc77096aea",
+          "dropin": "7a2c2bd70bbc88eb00f091d89d64a92c267cbf70b32c8934ebfe14c6a0a4526f"
+        },
+        {
+          "path": "features/spires/dunespires.tdf",
+          "here": "39148c3f58dd7df8109788a0fdf33a7fa05f0d6d3436fdd770d4c1790dae6a42",
+          "dropin": "a01752a7818048293073d511236d56865d11dca27b0c5263a918416026da841a"
+        },
+        {
+          "path": "features/structures/armwalls.tdf",
+          "here": "5b43216182b63ed0bc809e52015e1755a0db16f50c440f686f67f89923b1cf3f",
+          "dropin": "97cd46538ec7a44fd2d23ff203f37ab1c285ca51d3cf8b444d45adfa6347df69"
+        },
+        {
+          "path": "features/structures/corewalls.tdf",
+          "here": "cbb41fba1a4dad22e248f2d7bf3b73c0e55f49d0fe92f82b346ae434579f03c9",
+          "dropin": "948a954b10a3f751f8a1ef4a265519f2f9aaac55a03c4b539bbf3716a7920631"
+        },
+        {
+          "path": "features/structures/eiffel.tdf",
+          "here": "32e4ea9793400143846e4f574319c79b278ddac45ccbbe9dce12a03ccaf6c196",
+          "dropin": "8cb155f8c89acc00f3ee5740cef9e2f21f2eedd5b19026ab2357d9a747f41083"
+        }
+      ],
+      "options": {
+        "resource_snapping": {
+          "allowed": true,
+          "default": 3,
+          "max": 3
+        },
+        "quick_build": {
+          "allowed": true,
+          "default": true
+        },
+        "mega_map_wheel": {
+          "allowed": true,
+          "default": "ctrl+wheel"
+        }
+      },
+      "rules": {
+        "proportional_repair": false,
+        "share_guard": false,
+        "air_wrecks_fall": false,
+        "offmap_air_margin": 0
+      }
+    }
+  ]
+}

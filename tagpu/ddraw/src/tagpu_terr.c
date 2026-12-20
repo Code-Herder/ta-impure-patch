@@ -31,11 +31,17 @@
      except tagpu_terrown.c's key fill (TAGPU_GLSL_FOG_TERRAIN).
 
    The tile set is built by LoadMap and never changes after, so the atlas is
-   built ONCE per map — a single R8 texture of 32x32 cells on a 34-texel pitch,
-   64 per row (a 2D array image is not viable: 5062 tiles on Two Continents
-   against the usual 2048-layer cap). The spare texel on each side is a
-   replicated edge guard, not padding — see CELL_PITCH. A map change is the TILE_SET pointer or its
-   count moving. */
+   laid out ONCE per map — one tall R8 atlas of 32x32 cells on a 34-texel pitch,
+   as many a row as the device's 2D image limit allows and at most 256, which
+   the device holds as pages of whole rows, one layer each, so that every u16
+   tile index fits every conformant device (tagpu_terr.h,
+   tagpu_terr_atlas_layout). The spare texel on each side is a
+   replicated edge guard, not padding — see CELL_PITCH. A map change is a new
+   level (`ensure_atlas`, keyed on the packet's level generation), or the
+   TILE_SET pointer or its count moving.
+   THE ATLAS IS NEVER WHOLE IN RAM: the device's copy is filled a band of
+   rows at a time, each band cut out of the engine's tile set into one buffer
+   of a fixed size when the consumer asks for it (`terr_band`). */
 
 #include <windows.h>
 #include <stdio.h>
@@ -49,8 +55,8 @@
 #include "tagpu_classicpp.h"
 #include "tagpu_glsl.h"
 #include "tagpu_terrown.h"
+#include "tagpu_tilespool.h"
 #include "tagpu_native.h"
-#include "tagpu_zoom.h"
 #include "tagpu_vk.h"       /* tagpu_vk_armed(): whether to pay for the mirrors */
 #include "tagpu_log.h"
 
@@ -65,35 +71,20 @@
 
 #define TILE_PX      32
 #define TILE_BYTES   0x400
-#define ATLAS_COLS   64
 /* Cells are laid out one texel apart, and that texel is a COPY of the cell's
    last row/column — it is not padding, it is a guard rail. A fragment centre
    that lands exactly on a quad's far edge interpolates u (or v) to exactly u1,
    and a NEAREST sampler resolves that to floor(u1*W) = the FIRST texel of the next
    cell: at zoom 0.25 with ss=2 a tile is 16 target px, so a tile boundary lands
    on a pixel centre whenever the cell's game-space top edge is odd, and every
-   such row sampled the unrelated tile 64 cells later in the atlas — the blue
+   such row sampled the unrelated tile one atlas row later — the blue
    hairlines along tile edges. Duplicating the edge texel makes that sample the
    right colour instead. Nothing else changes: the quad still spans 32 texels,
    so sampling at 1:1 is bit-identical to the un-padded atlas. */
 #define CELL_BORDER  1
 #define CELL_PITCH   (TILE_PX + 2 * CELL_BORDER) /* 34                         */
-#define ATLAS_W      (ATLAS_COLS * CELL_PITCH)   /* 2176                       */
-#define MAX_TILES    65536                      /* the index is a u16          */
-#define ICOMP        TAGPU_TERR_ICOMP           /* the record, tagpu_terr.h    */
-/* THE STAGING CEILING IS A CELL COUNT, NOT A RESOLUTION. What one frame may
-   need is reserved from the live viewport at the zoom floor
-   (tagpu_terr_clamp_span), so it tracks the screen. MEASURED, from the
-   `terr: staging` line: 1024x768 reserves 10672 cells, 2560x1440 54208,
-   3840x2160 124488, 5120x2880 223568; 7680x4320 works out at 507592. This is
-   only the point past which a viewport is NOT BELIEVED — `vw`/`vh` are read
-   out of engine memory, and a garbage pair must not be allowed to ask for an
-   arbitrary allocation. 3 Mi cells is a viewport of about 14000 x 14000,
-   which is past any screen and well short of a wild value. A cell costs
-   EIGHT SHORTS (s_inst), 48 MB at the ceiling; as six vertices of six
-   floats it would be 432 MB. */
-#define INST_MAX_CELLS  (3 * 1024 * 1024)
-#define INST_MAX_BYTES  ((size_t)INST_MAX_CELLS * ICOMP * sizeof(short))
+#define MAX_TILES    TAGPU_TERR_MAX_TILES        /* the index is a u16          */
+typedef char terr_pitch_is_the_shared_one[CELL_PITCH == TAGPU_TERR_CELL_PITCH ? 1 : -1];
 #define TERR_ENC     0.10f                      /* under every other band      */
 #define DEFAULT_KEY  254                        /* see tagpu_terrown.c         */
 
@@ -111,26 +102,41 @@ static unsigned s_armCheck = 0;
 
 /* ---- the hand-over to the Vulkan edition, and the A/B lever ----
    `tagpu_terr.ab` claims ONE Vulkan capture of this pass; `s_abFrame` travels
-   to the Vulkan pass with the instances rather than being polled again on a
+   to the Vulkan pass with the hand-over rather than being polled again on a
    cadence of its own, so the capture is of the frame the claim was made on.
    See tagpu_terr.h and tagpu_vk_terr.c. */
 #define ABFILE   "tagpu_terr.ab"
 static int s_ab, s_abDone, s_abFrame;
 static int s_pubHave;                  /* this frame's hand-over is waiting   */
 static TAGPU_TERRHAND s_pub;
-/* THE CPU MIRRORS ARE ASKED FOR, ONCE, AND THEN KEPT. Unlike tagpu_gaf.c's
-   incremental atlas (gpu-status.md 2.29), both of this pass's big buffers --
-   the tile atlas and the height grid -- are built WHOLE in one pass out of a
-   buffer the build would otherwise free, so the whole of the mechanism here
-   is "do not free it", and a mirror is correct from the instant
-   it exists because it IS the buffer the build loop filled. What the flag has
-   to do instead is force ONE rebuild when the Vulkan lane arms after the
-   buffer was built: `ensure_atlas` and `ensure_height` both early-return on an
-   identity test, and the extra term below is what makes them fall through
-   exactly once. */
+/* THE VULKAN LANE'S TEXELS ARE ASKED FOR ONCE, AND THEN KEPT ASKED.
+   The height grid is built WHOLE in one pass out of a buffer the build would
+   otherwise free, so its mechanism is "do not free it", and its mirror is
+   correct from the instant it exists because it IS the buffer the build loop
+   filled. What the flag has to do is force ONE rebuild when the Vulkan lane
+   arms after the grid was built: `ensure_height` early-returns on an identity
+   test, and the flag's term in it makes it fall through exactly once.
+   The tile atlas has no mirror: its bands are cut on demand (`terr_band`),
+   into the band buffer this flag also allocates. */
 static int s_mirrorWant;               /* the Vulkan lane asked for mirrors   */
-static unsigned char* s_atlasMirror;   /* ATLAS_W x s_atlasH, or NULL         */
-static unsigned s_atlasMirrorSerial;
+/* THE BAND BUFFER, TAGPU_TERR_BAND_BYTES, allocated on the beat that latches
+   `s_mirrorWant` -- early in the process, before a map has cut the address
+   space up -- and never freed, so its size is the most this pass ever asks
+   for, whatever the map. NULL while the allocation is refused: the arm beat
+   asks again, and no band is cut meanwhile. */
+static unsigned char* s_band;
+static int s_bandSaid;                 /* the refusal is said once            */
+/* ONE ATLAS ROW OF THE SPOOL'S TILES, TAGPU_TERR_ATLAS_COLS of them: the tail of
+   the band buffer's allocation, so it exists exactly when the band buffer does */
+static unsigned char* s_spoolRow;
+#define SPOOL_ROW_BYTES ((size_t)TAGPU_TERR_ATLAS_COLS * 1024u)
+/* THE CONSUMER'S ASK (tagpu_terr_atlas_want): the atlas serial and the first
+   row of the next band; `s_wantRow` < 0 for none */
+static unsigned s_wantSerial;
+static int      s_wantRow = -1;
+/* THE ORACLE'S SAMPLE TILES (TAGPU_TERRHAND `samples`), cut with the layout */
+static unsigned char s_samples[TAGPU_TERR_SAMPLES * TILE_BYTES];
+static int      s_sampleCells;
 /* ---- THE RESTORE REQUEST, for a lane that restores on its own -----------
    Instead of restored pixels, hand the lane that restores the WORK.
    Latched on the arm beat exactly as `s_mirrorWant` is, and for the same
@@ -140,12 +146,9 @@ static unsigned s_atlasMirrorSerial;
    The list is `restore_publish`'s, retained rather than freed: see
    tagpu_terr.h, `restoreFrames`. Retaining it costs
    `s_atlasN * sizeof(TAGPU_RGLSL_FRAME)` -- 44 bytes a tile, so 217 KiB for
-   Two Continents' 5062 tiles, and 331 KiB at the 7680-tile ceiling a device
-   with the Vulkan floor of 4096 allows (`s_maxTex / CELL_PITCH` rows of
-   ATLAS_COLS). The largest stock map's 11,561 tiles cost 497 KiB, but only on
-   a device whose 2D limit is at least 6154 -- below that `ensure_atlas` clamps
-   and the rest of the map draws black, which is its own problem and not this
-   allocation's. It is the only copy of two facts a `_vk` file cannot re-derive,
+   Two Continents' 5062 tiles, 497 KiB for the largest stock map's 11,561, and
+   2.75 MiB at the u16 index's ceiling of 65536 (6P Wild Hunt has 65,029).
+   It is the only copy of two facts a `_vk` file cannot re-derive,
    the tileability flags and the centre-out order. */
 static int                s_rvkWant;   /* Classic++ `assets=`, latched        */
 static TAGPU_RGLSL_FRAME* s_rFrames;   /* s_rFrameN entries, restore order    */
@@ -156,13 +159,16 @@ static unsigned           s_rSerial;   /* bumped on every change, drop included 
    and one frame per key. Built with the list above, dropped with it, and
    published under its serial. `s_cellKey` is the key of map cell (x, y) at
    y * s_keyW + x; key k's cell in the neighbourhood atlas is column
-   k % s_nbCols, row k / s_nbCols, on the CELL_PITCH pitch. */
+   k % s_nbCols, row k / s_nbCols, on the CELL_PITCH pitch. `s_keySerial`
+   moves whenever `s_cellKey` is installed or freed, so the Vulkan lane
+   uploads the keys once per build and never names a freed buffer's bytes. */
 static int*               s_cellKey;
 static int                s_keyW, s_keyH;
+static unsigned           s_keySerial;
 static TAGPU_RNBFRAME*    s_nbFrames;  /* s_nbN entries, key order            */
 static int*               s_nbOrder;   /* the keys, centre-out                */
 static int                s_nbN, s_nbCols, s_nbW, s_nbH;
-static int                s_nbKeysOn;  /* this frame's records carry the keys */
+static int                s_nbKeysOn;  /* the keys are this map's, this frame */
 
 /* Forget the list. Every caller is a point where the ATLAS stopped being the
    one the list describes, so the serial moves even though nothing replaces it:
@@ -172,6 +178,7 @@ static void rlist_drop(void)
 {
     if (s_rFrames) { free(s_rFrames); s_rFrames = NULL; }
     s_rFrameN = 0;
+    if (s_cellKey) s_keySerial++;
     free(s_cellKey); s_cellKey = NULL; s_keyW = s_keyH = 0;
     free(s_nbFrames); s_nbFrames = NULL;
     free(s_nbOrder); s_nbOrder = NULL;
@@ -240,8 +247,9 @@ int tagpu_terr_armed(unsigned frame_counter)
        every frame would make them on every frame of ordinary play, where the
        answer is no and stays no.
        ASKED FOR HERE, AND THIS RUNS BEFORE THE GATHER, so the rebuild the flag
-       forces happens in the same frame's ensure_atlas / ensure_height and the
-       first hand-over that carries a mirror carries a COMPLETE one. Once asked
+       forces happens in the same frame's ensure_height and the first hand-over
+       that carries the height mirror carries a COMPLETE one; the band buffer
+       is had on the same beat. Once asked
        it stays asked for the process's life: the flag is what keeps the buffers
        off an ordinary play session, and un-asking it mid-session would only buy
        back memory a re-arm would immediately spend again. */
@@ -251,6 +259,23 @@ int tagpu_terr_armed(unsigned frame_counter)
     for the process's life. `tagpu_vk_owns_present()` is exactly "a Vulkan
     pass will run in this process", which is the question. */
     if (!s_mirrorWant && tagpu_vk_owns_present()) s_mirrorWant = 1;
+    /* THE BAND BUFFER, on the same latch: this beat first runs at the shell,
+       long before a map load takes its share of the address space, so the one
+       fixed buffer is taken while a gap for it certainly exists. A refusal is
+       said once with the address space beside it and asked again here. */
+    if (s_mirrorWant && !s_band) {
+        s_band = (unsigned char*)malloc(TAGPU_TERR_BAND_BYTES + SPOOL_ROW_BYTES);
+        if (s_band) s_spoolRow = s_band + TAGPU_TERR_BAND_BYTES;
+        if (!s_band && !s_bandSaid) {
+            char b[160];
+            s_bandSaid = 1;
+            _snprintf(b, sizeof b, "terr: the band buffer (%u KB) was refused - no terrain "
+                                   "until it is had; asked again every 30 frames",
+                      (unsigned)(TAGPU_TERR_BAND_BYTES >> 10));
+            flog(b);
+            tagpu_vk_va_map_log("at the band buffer's refusal");
+        }
+    }
     /* AND THE FRAME LIST THAT LANE RESTORES FROM. Latched on the same beat
        and read only when there is a lane to feed. */
     /* THE KNOB IS `assets=`, NOT A SECOND LEVER -- the same knob
@@ -275,22 +300,25 @@ int tagpu_terr_armed(unsigned frame_counter)
 }
 
 /* ---- the atlas -----------------------------------------------------------
-   THE ATLAS IS BUILT WHEN THIS SAYS SO, and nothing else answers that: an
-   already-built test that never came true would rebuild the whole atlas EVERY
-   FRAME -- a 5.9 MB calloc and free, the per-tile copy loop, an
-   `IsBadReadPtr` over the tile set, a log line a frame, and an
-   `s_atlasMirrorSerial++` that makes tagpu_vk_terr.c re-upload the entire
-   atlas image every frame. */
+   THE ATLAS IS LAID OUT WHEN THIS SAYS SO, and nothing else answers that: an
+   already-built test that never came true would lay it out again EVERY
+   FRAME -- an `IsBadReadPtr` over the tile set, a log line a frame, and an
+   `s_atlasSerial++` that makes tagpu_vk_terr.c ask for the whole atlas
+   again, band by band, every frame. */
 static int    s_atlasBuilt;
+static unsigned s_atlasSerial;         /* never 0 once laid out; see the hand-over */
 static int    s_atlasH, s_atlasN;      /* atlas rows*CELL_PITCH, tiles held   */
+static int    s_atlasCols, s_atlasW;   /* its columns, and cols*CELL_PITCH    */
+static int    s_atlasPageH;            /* a page's rows * CELL_PITCH          */
+static int    s_fitBadN, s_fitBadDim;  /* the count and limit last refused    */
 static const void* s_setPtr;           /* the TILE_SET we built from          */
 static int    s_setCount;
+static unsigned s_atlasLevel;          /* the packet's level_gen it was built under */
 static int    s_maxTex;
 /* THE 2D IMAGE LIMIT THIS PASS HAS ALREADY REFUSED, or 0. Latched on the VALUE
    rather than as a flag, so a device swap (the GPU picker re-picks) is asked
    again on its own merits and a re-picked identical limit is still refused
    without a second log line. See the refusal in tagpu_terr_gather. */
-static int    s_dimBad;
 /* Classic++ (tagpu_classicpp.on): the RESTORED copy of the atlas -- the same
    cells on the same pitch, true colour from the unditherer's model -- so the
    one set of UVs serves both looks. THE IMAGE IS NOT OURS. This side owns the
@@ -305,6 +333,12 @@ static int    s_dimBad;
    fragment shader's alpha test is the per-cell flag. */
 static int    s_rgbState = 0;      /* 0 none, 1 request published, -1 failed  */
 static const unsigned char* s_setPix;   /* the current set's tile pixels     */
+/* OR THE MAP'S TILES ARE THE SPOOL'S (tagpu_tilespool.h): the engine's set holds
+   none, and this is the reference the atlas was laid out from, with its serial.
+   RENDER THREAD. Exactly one of s_setPix and s_spool is non-NULL once an atlas
+   is laid out. */
+static TAGPU_TILESPOOL* s_spool;
+static unsigned s_spoolSerial;
 /* the last gathered rect, in 32-px cells: the GLSL job restores the tiles
    under it first (renderers.md 4c Q6), so it starts one frame after the atlas */
 static int    s_rectTx0, s_rectTy0, s_rectCols, s_rectRows, s_rectValid;
@@ -318,57 +352,78 @@ static int    s_rectTx0, s_rectTy0, s_rectCols, s_rectRows, s_rectValid;
 static int    s_hW, s_hH;              /* 0 while there is no usable grid    */
 static const void* s_hGrid;            /* the inputs the texture was built  */
 static const void* s_hSet;             /* from, or last attempted from      */
+static unsigned s_hLevel;              /* ...and the level it was, too      */
 static unsigned s_hFrame;              /* the frame of that attempt          */
 
-/* THIS FRAME'S CELLS, one record each: the cell's column and row in the
-   gather's own grid, then its tile's column and row in the atlas. Everything
-   six vertices would carry is rebuilt from these four shorts by the
-   vertex shader below, which is why a whole 4K view fits in a megabyte.
-   GROWN FROM THE VIEWPORT (terr_reserve, through tagpu_terr_clamp_span) and
-   never shrunk: a resolution change reserves once and every frame after it
-   costs nothing. */
-static short* s_inst;
-static int    s_instCells;             /* what s_inst can hold                */
-static int    s_ncell;                 /* what this frame put in it           */
-/* what the shader needs to rebuild them: the screen point grid cell (0,0)'s
-   top-left corner sits on, and the atlas's texel size. The map cell it is,
-   the other half of the rebuild, is s_rectTx0/s_rectTy0. */
+/* THE LEVEL'S TILE MAP, copied once a level (`ensure_tilemap`): `s_tmW` x
+   `s_tmH` u16 tile indices, the engine's own. The vertex shader derives every
+   cell's tile from it, so it is what the frame's draw reads instead of a
+   record per cell. `s_tmLevel` is the packet's level generation it was copied
+   under, `s_mapSerial` moves with every copy, and `s_tmJunk` counts its cells
+   whose tile is past the atlas (`s_atlasN` at the copy). */
+static unsigned short* s_tileMap;
+static int      s_tmW, s_tmH, s_tmJunk;
+static unsigned s_tmLevel, s_mapSerial;
+/* THIS FRAME'S GRID: `s_cols` x `s_rows` cells from map cell
+   (s_rectTx0, s_rectTy0), 0 when the gather drew nothing; and whether a cell
+   past the area mirrors (`v->mirror`) or is not drawn. */
+static int      s_cols, s_rows, s_mirror;
+/* what the shader needs besides the tile map: the screen point grid cell
+   (0,0)'s top-left corner sits on, and the atlas's texel size. The map cell
+   it is, the other half of the derivation, is s_rectTx0/s_rectTy0. */
 static float s_origX, s_origY, s_iw, s_ih;
 /* the engine's area on the tile grid, in 32-px cells (tagpu_edge_area): what
    the mirror reflects about (uMapPx, published) */
 static int   s_mapCellsW, s_mapCellsH;
 /* The shader spells CELL_PITCH, CELL_BORDER and TILE_PX as literals — GLSL
-   cannot see a C macro — so a change to any of the three must not silently
-   leave the UVs a texel out. This is that change refusing to compile. */
+   cannot see a C macro — so a change to any of them must not silently leave
+   the UVs a texel out. This is that change refusing to compile. The column
+   count is not one of them: it is `uAtlasCols`. */
 typedef char terr_atlas_consts_unchanged[
     (CELL_PITCH == 34 && CELL_BORDER == 1 && TILE_PX == 32) ? 1 : -1];
-/* ...and the mirror's four flags, which the vertex shader spells as 16384,
-   8192, 4096 and 2048, above the largest tile column and row an atlas can
-   hold. */
-typedef char terr_mirror_flags_unchanged[
-    (TAGPU_TERR_MIRROR == 8192 && TAGPU_TERR_FLIP == 16384 &&
-     TAGPU_TERR_FOLD_LO == 4096 && TAGPU_TERR_FOLD_HI == 2048 &&
-     ATLAS_COLS <= TAGPU_TERR_FOLD_HI && 65536 / ATLAS_COLS <= TAGPU_TERR_FOLD_HI) ? 1 : -1];
-/* ONE QUAD PER VISIBLE CELL, AND THE CELL IS AN INSTANCE. `aCorner` is the
-   unit quad's six corners in the engine's own vertex order — one static buffer
-   uploaded at init and never touched again — and `aCell` and `aKey` are this
-   frame's eight shorts for the cell, per instance (tagpu_terr.h).
+/* ONE QUAD PER CELL OF THE GRID, AND THE CELL IS AN INSTANCE. `aCorner` is
+   the unit quad's six corners in the engine's own vertex order -- one static
+   buffer uploaded at init and never touched again -- and the cell is
+   `gl_InstanceID`: column i % uCols and row i / uCols of the grid
+   `tagpu_terr_gather` sized, map cell uTile0 + (column, row).
 
-   The three values a per-vertex stream would carry are rebuilt here, and
-   rebuilt EXACTLY: every term is an integer far below 2^24 — a grid column is
-   at most 2052 (the 16384-px viewport tagpu_native.c will believe, at the
-   0.25x zoom floor, over 32), a map cell at most 2047 (`mapW16 <= 4096`, and
-   the tile map's stride is half that), an atlas column 63 and an atlas row
-   1023 — so each product and sum is exact in float and aPos, aUV and aWorld
-   are bit for bit the floats a CPU would write. Those same bounds are what
-   puts every field of aCell inside a signed short, and a key's column and row
-   are under the device's image limit over CELL_PITCH (nb_build bounds the
-   neighbourhood atlas by it; tagpu_vk_terr.c then refuses one past 16384):
-   963 at a 32768 limit. The atlas texel size arrives as the `uTexel`
+   THE CELL'S RECORD IS NOT STORED: the shader derives it, term by term, from
+   the level's tile map (uTileMap, `ensure_tilemap`) and the neighbourhood
+   keys (uKeys). Each term has its C original, and the two are one rule --
+   EDIT BOTH OR NEITHER:
+     * the grid and its origin: `tagpu_terr_gather` (tx0, ty0, cols, rows);
+     * the cell a cell past the area shows: `tagpu_edge_reflect` (tagpu_fx.h),
+       which stays the C definition -- the feature pass's mirror and the
+       restore feed (tagpu_vk_terr.c `nb_feed`) fold with it. taEdgeFold below
+       is the same triangle wave with its dividend made non-negative first,
+       because GLSL leaves `%` undefined on a negative operand: q = m + 2n k,
+       k = (-m) / 2n + 1, is a multiple of 2n away from m and >= 0;
+     * the folds of a turned-over cell, its low or high edge on the map's own
+       edge or a map's width further out (p % n is 0 or n - 1), where its
+       neighbour is NOT turned over and the nudge below changes side; they
+       are defined here alone;
+     * a cell past the area while the mirror is off, and a tile index at or
+       past the atlas's `s_atlasN`, are not drawn: all six corners go to one
+       point outside the clip volume, so the triangles have no area and no
+       fragment.
+
+   EVERY VALUE IS EXACT IN FLOAT, so aPos, aUV and aWorld are bit for bit the
+   floats a CPU would compute. A grid column or row is under
+   TAGPU_TERR_MAX_SIDE (2050: tagpu_vk_terr.c refuses a larger grid), a map
+   cell under 2048 (`mapW16 <= 4096`, and the tile map's stride is half that),
+   an atlas column 63 and an atlas row 1023 (a tile index is a u16) -- all
+   integers far below 2^24, as is every product and sum below. A key's column
+   and row are under the device's image limit over CELL_PITCH (nb_build bounds
+   the neighbourhood atlas by it; tagpu_vk_terr.c then refuses one past
+   16384): 963 at a 32768 limit. The atlas texel size arrives as the `uTexel`
    float a CPU would multiply by, so the UVs are the same product of the same
-   two operands. The cost is eight shorts a cell against six vertices of six
-   floats — and that is what lets one frame's budget cover a 3840x2160 view at
-   the zoom floor. */
+   two operands.
+
+   EVERY texelFetch IS INSIDE ITS IMAGE: (sx, sy) is the cell itself, on the
+   map inside the area, or tagpu_edge_reflect's answer, in [0, area); and the
+   area is inside the tile map, which tagpu_vk_terr.c refuses otherwise. The
+   keys image has the tile map's size (`terr_publish` hands keys over only
+   then), and uKeys is read only under uNbhd. */
 /* THIS PASS'S TWO SHADERS, AND NEITHER HAS A C REFERENCE. They are a
    BUILD INPUT, not dead code: `tools/spirv-gen.py` reads them out of the
    PREPROCESSED translation unit under the manifest names tagpu_terr::VS and
@@ -384,26 +439,77 @@ typedef char terr_mirror_flags_unchanged[
 static const char* VS =
     "#version 330 core\n"
     "layout(location=0) in vec2 aCorner;\n"   /* per vertex: 0/1 x 0/1        */
-    "layout(location=1) in vec4 aCell;\n"     /* per instance: col,row,cx,cy  */
-    "layout(location=2) in vec4 aKey;\n"      /* ...and the key's cell, 0, 0  */
     "uniform vec2 uGame;\n"
     "uniform float uZoom;\n"
     "uniform vec2 uZoomC;\n"
     "uniform float uDepthScale;\n"
     "uniform float uEnc;\n"
     "uniform vec2 uOrigin;\n"   /* screen px of grid cell (0,0)'s corner      */
-    "uniform vec2 uTile0;\n"    /* the map cell grid cell (0,0) IS            */
-    "uniform vec2 uTexel;\n"    /* 1/ATLAS_W, 1/atlas height                  */
+    "uniform ivec2 uTile0;\n"   /* the map cell grid cell (0,0) IS            */
+    "uniform vec2 uTexel;\n"    /* 1/atlas width, 1/a page's height           */
     "uniform int uNbhd;\n"      /* 1 = uAtlasRGB is the neighbourhood atlas   */
     "uniform vec2 uTexelN;\n"   /* ...and 1/its width, 1/its height           */
+    "uniform int uCols;\n"      /* the grid's columns, >= 1                   */
+    "uniform ivec2 uArea;\n"    /* the engine's area, 32-px cells (>= 1)      */
+    "uniform int uMirror;\n"    /* 1 = a cell past the area shows its fold    */
+    "uniform int uAtlasN;\n"    /* tiles the atlas holds                      */
+    "uniform int uNbCols;\n"    /* the neighbourhood atlas's columns          */
+    "uniform int uAtlasCols;\n" /* the tile atlas's columns, 1..256           */
+    "uniform int uPageRows;\n"  /* ...and a page's rows: row r is row r % this
+                                   of layer r / this (tagpu_terr.h)            */
+    "uniform usampler2D uTileMap;\n"  /* R16UI: the level's tile indices      */
+    "uniform usampler2D uKeys;\n"     /* R32UI: each map cell's key           */
     "out vec2 vUV; out vec2 vWorld; flat out float vMirror; out vec2 vUVR;\n"
+    /* THE LAYERS the two atlases hold this tile in: x the tile atlas's page
+       (the base atlas and its chain), y the restored atlas's -- the same page
+       in the per-tile layout, and 0 in the neighbourhood atlas, one image */
+    "flat out vec2 vLayers;\n"
+    /* the mip chains' inputs (taChain in the FS): the base atlas's cell and the
+       restored atlas's, carried as floats as vMirror is -- exact integers under
+       2^24, and no integer varying for the GL-330 transform or the lab's ES */
+    "flat out vec4 vCells; out vec2 vIn;\n"
+    /* tagpu_edge_reflect over a non-negative dividend, and the cell's folds */
+    "int taEdgeFold(int m, int n, out float flip, out float lo, out float hi){\n"
+    "  int n2 = 2 * n;\n"
+    "  int q = m < 0 ? m + n2 * ((-m) / n2 + 1) : m;\n"
+    "  int p = q % n2;\n"
+    "  int pm = p < n ? p : p - n;\n"
+    "  flip = p < n ? 0.0 : 1.0;\n"
+    "  lo = flip * (pm == 0 ? 1.0 : 0.0);\n"
+    "  hi = flip * (pm == n - 1 ? 1.0 : 0.0);\n"
+    "  return p < n ? p : n2 - 1 - p;\n"
+    "}\n"
+    /* a cell not drawn: one point outside the clip volume, no fragment */
+    "void taNoCell(){\n"
+    "  gl_Position = vec4(-2.0, -2.0, -2.0, 1.0);\n"
+    "  vUV = vec2(0.0); vWorld = vec2(0.0); vMirror = 0.0; vUVR = vec2(0.0); vLayers = vec2(0.0);\n"
+    "  vCells = vec4(0.0); vIn = vec2(0.0);\n"
+    "}\n"
     "void main(){\n"
+    "  int c = gl_InstanceID % uCols, r = gl_InstanceID / uCols;\n"
+    "  ivec2 mc = uTile0 + ivec2(c, r);\n"
+    "  bool offX = mc.x < 0 || mc.x >= uArea.x, offY = mc.y < 0 || mc.y >= uArea.y;\n"
+    "  if ((offX || offY) && uMirror == 0) { taNoCell(); return; }\n"
+    "  ivec2 s = mc;\n"
+    "  vec2 f = vec2(0.0), lo = vec2(0.0), hi = vec2(0.0);\n"
+    "  if (offX) s.x = taEdgeFold(mc.x, uArea.x, f.x, lo.x, hi.x);\n"
+    "  if (offY) s.y = taEdgeFold(mc.y, uArea.y, f.y, lo.y, hi.y);\n"
+    "  uint idx = texelFetch(uTileMap, s, 0).r;\n"
+    "  if (idx >= uint(uAtlasN)) { taNoCell(); return; }\n"
+    "  uint ac = uint(uAtlasCols), pr = uint(uPageRows), row = idx / ac;\n"
+    "  vec2 t = vec2(float(idx % ac), float(row % pr));\n"
+    "  float layer = float(row / pr);\n"
+    "  float m = (offX || offY) ? 1.0 : 0.0;\n"
+    "  vec2 aKey = vec2(0.0);\n"
+    "  if (uNbhd == 1) {\n"
+    "    uint key = texelFetch(uKeys, s, 0).r, nc = uint(uNbCols);\n"
+    "    aKey = vec2(float(key % nc), float(key / nc));\n"
+    "  }\n"
     /* CELL_PITCH 34, CELL_BORDER 1, TILE_PX 32 — held to those values by
-       terr_atlas_consts_unchanged in tagpu_terr.c. The tile's column and row
-       carry the mirror's flags above their values (tagpu_terr.h): each is one
-       power of two, taken off exactly, so an on-map cell's tile is aCell.zw
-       itself and every term below reduces to the map's own. A flipped axis
-       runs its corner the other way, which swaps the quad's two texel edges.
+       terr_atlas_consts_unchanged in tagpu_terr.c. An on-map cell has no flip
+       and no fold, so every term below reduces to the map's own. A flipped
+       axis runs its corner the other way, which swaps the quad's two texel
+       edges.
        THE NUDGE, REFLECTED. TAGPU_EDGE_NUDGE moves every map quad the same
        way on screen, so a sample reads the texel at its world point plus
        e = NUDGE/uZoom: at 0.25x, where every sample sits on a texel boundary,
@@ -417,36 +523,36 @@ static const char* VS =
        the cell's own span moved the OTHER way by e. So a flipped quad is
        nudged +NUDGE, not -NUDGE: every sample then lands in the quad that
        owns its texel, the seam between two flipped cells included. At a fold
-       (TAGPU_TERR_FOLD_LO/HI) the neighbour is the map or a copy the right
-       way round, nudged -NUDGE, and the shared edge keeps -NUDGE so the two
-       quads meet with no gap and no overlap; the corner's u there is the same
-       function's value, 32 + 2e or 2e, which reads the guard ring only for the
-       samples within 2e of the fold -- where r(w) + e is past the tile's last
-       texel, whose copy the guard ring is. On-map and unflipped axes are
-       -NUDGE and u = the corner, as before.
+       (lo/hi) the neighbour is the map or a copy the right way round, nudged
+       -NUDGE, and the shared edge keeps -NUDGE so the two quads meet with no
+       gap and no overlap; the corner's u there is the same function's value,
+       32 + 2e or 2e, which reads the guard ring only for the samples within
+       2e of the fold -- where r(w) + e is past the tile's last texel, whose
+       copy the guard ring is. On-map and unflipped axes are -NUDGE and u =
+       the corner.
        THE RESTORED COLOUR'S UV, vUVR, is the same function over the cell the
        restored atlas holds: the tile's own cell in the per-tile atlas, or the
        KEY's cell in the neighbourhood atlas (uNbhd), whose ring is the real
        neighbours' texels rather than a copy -- which is the seam fix. A
        mirrored cell takes the key of the cell it reflects to, turned over
        with it, so its ring is still the texels beside it in the reflection. */
-    "  vec2 f = step(16384.0, aCell.zw);\n"
-    "  vec2 t = aCell.zw - f * 16384.0;\n"
-    "  float m = step(8192.0, t.x);\n"
-    "  t.x -= m * 8192.0;\n"
-    "  vec2 lo = step(4096.0, t);\n"
-    "  t -= lo * 4096.0;\n"
-    "  vec2 hi = step(2048.0, t);\n"
-    "  t -= hi * 2048.0;\n"
     "  vec2 k = mix(aCorner, 1.0 - aCorner, f);\n"
     "  vec2 fold = mix(lo, hi, aCorner);\n"
     "  vec2 back = f * (1.0 - fold);\n"
-    "  vec2 g = aCell.xy + aCorner;\n"
+    "  vec2 g = vec2(float(c), float(r)) + aCorner;\n"
     "  vec2 aPos = uOrigin + g * 32.0;\n"
-    "  vec2 aWorld = (uTile0 + g) * 32.0;\n"
+    "  vec2 aWorld = (vec2(uTile0) + g) * 32.0;\n"
     "  vec2 e = f * fold * (2.0 * " TAGPU_EDGE_NUDGE " / uZoom);\n"
     "  vec2 aUV = (t * 34.0 + 1.0 + k * 32.0 + e) * uTexel;\n"
-    "  vUVR = uNbhd == 1 ? (aKey.xy * 34.0 + 1.0 + k * 32.0 + e) * uTexelN : aUV;\n"
+    "  vUVR = uNbhd == 1 ? (aKey * 34.0 + 1.0 + k * 32.0 + e) * uTexelN : aUV;\n"
+    /* THE CHAINS' CELLS AND THE IN-TILE COORDINATE: the cell each atlas holds
+       this tile in (the restored one's is the key's under uNbhd, as vUVR's),
+       and k * 32 + e, the very function both UVs are built on less the cell's
+       origin -- so where level 0 reads texel floor(vIn) of its cell, a chain
+       level reads the block that holds it, the nudge and the flip included. */
+    "  vCells = vec4(t, uNbhd == 1 ? aKey : t);\n"
+    "  vLayers = vec2(layer, uNbhd == 1 ? 0.0 : layer);\n"
+    "  vIn = k * 32.0 + e;\n"
     "  vec2 p = (aPos - uZoomC) * uZoom + uZoomC - (1.0 - 2.0 * back) * " TAGPU_EDGE_NUDGE ";\n"
     "  gl_Position = vec4(p.x/uGame.x*2.0-1.0, p.y/uGame.y*2.0-1.0,\n"
     "                     clamp(1.0 - uEnc/uDepthScale, 0.0, 1.0), 1.0);\n"
@@ -455,10 +561,11 @@ static const char* VS =
 static const char* FS =
     "#version 330 core\n"
     "in vec2 vUV; in vec2 vWorld; flat in float vMirror; in vec2 vUVR;\n"
+    "flat in vec4 vCells; in vec2 vIn; flat in vec2 vLayers;\n"
     "out vec4 frag;\n"
     "uniform sampler2D uPal;\n"        /* the engine's table: index 0 is the
                                           unexplored black (FOG_TERRAIN)    */
-    "uniform sampler2D uAtlasRGB;\n"   /* Classic++: the restored atlas, per
+    "uniform sampler2DArray uAtlasRGB;\n" /* Classic++: the restored atlas, per
                                           tile or per neighbourhood, at vUVR */
     "uniform int uRestored;\n"         /* 1 = a restore is running or done:
                                           sample it where its alpha says so */
@@ -468,14 +575,49 @@ static const char* FS =
     TAGPU_GLSL_FOG_FN
     TAGPU_GLSL_LIGHT_UNIFORMS
     TAGPU_GLSL_SHADOW_UNIFORMS
-    /* the base atlas: the tile atlas expanded through the engine's table
-       (tagpu_vk_terr.c) -- what every texel is drawn from */
-    "uniform sampler2D uBase;\n"
+    /* the base atlas: the tile atlas's palette indices, R8, a layer a page
+       (tagpu_vk_terr.c) -- what every texel is drawn from, through uPal
+       (taBase) */
+    "uniform sampler2DArray uBase;\n"
     /* declared LAST, so the block offsets every other uniform already has are
        the ones the generated header printed before it */
     TAGPU_GLSL_EDGE_UNIFORMS
+    /* THE MIP CHAINS, declared after everything above for the same reason:
+       the level this frame draws at (tagpu_chain_level, written at the pass's
+       `record`), whether the restored atlas's chain is current, and the two
+       chains (inc/tagpu_chain.h) */
+    "uniform int uLod;\n"
+    "uniform int uRestChain;\n"
+    "uniform sampler2DArray uChainBase;\n"
+    "uniform sampler2DArray uChainRest;\n"
+    "uniform float uSea;\n"           /* the map's sea level, world units; 0 = no water */
     TAGPU_GLSL_LIGHT_FN
     TAGPU_GLSL_EDGE_FN
+    /* A BASE TEXEL: the index at uv through the engine's table. The sampler is
+       NEAREST, so the index is one texel's, never a blend of two, and an
+       R8_UNORM texel reads back as k / 255, which the rounding returns as k --
+       the colour is the table's entry exactly, as an RGBA8 atlas expanded
+       through the same table would give it. */
+    "vec3 taBase(vec2 uv){\n"
+    "  return texelFetch(uPal, ivec2(int(texture(uBase, vec3(uv, vLayers.x)).r * 255.0 + 0.5), 0), 0).rgb;\n"
+    "}\n"
+    /* A CHAIN TEXEL. Tile level L is image level L-1, `32 >> L` texels a cell
+       side, and cell (cx, cy) is at (cx, cy) * (32 >> L) there.
+       THE BOUND: q is clamped into the cell's block, and the cell is inside
+       the atlas grid the chain has -- a tile index under uAtlasN (the vertex
+       stage culls the rest) or a key under the neighbourhood atlas's count --
+       so every fetch is inside image level L-1.
+       THE PROPERTY: for p in [0, 32) the block holds floor(p), the texel level
+       0 samples; the nudge is inside p, so ties break as they do at level 0.
+       `layer` is the page the cell is on, which the chain shares with its
+       atlas, so the cell's coordinates are the page's own.
+       THE C MIRROR is tagpu_chain_texel (src/tagpu_chain_ref.c): EDIT BOTH OR
+       NEITHER. */
+    "vec4 taChain(sampler2DArray s, vec2 cell, float layer, vec2 p){\n"
+    "  int n = 32 >> uLod;\n"
+    "  ivec2 q = clamp(ivec2(floor(p / float(1 << uLod))), ivec2(0), ivec2(n - 1));\n"
+    "  return texelFetch(s, ivec3(ivec2(cell) * n + q, int(layer)), uLod - 1);\n"
+    "}\n"
     /* the lab's normalAt (tascene-view.html): at a grid point, central
        differences of the height over 32 world units, coordinates clamped to
        the map; elevation and x/z are the same world units. The height is the
@@ -484,9 +626,14 @@ static const char* FS =
     "  p = clamp(p, ivec2(0), ivec2(uHDim) - 1);\n"
     "  return texelFetch(uHeight, p, 0).r * 255.0;\n"
     "}\n"
+    /* THE SURFACE THE LIGHT FALLS ON is the one the player sees: the ground,
+       or the water over it. So the normal is taken from max(height, sea) and
+       the seabed's relief never reaches the light. The C twin is tagpu_feat.c's
+       ground_lambert: EDIT BOTH OR NEITHER. */
+    "float taLitH(ivec2 p){ return max(taH(p), uSea); }\n"
     "vec3 taGridN(ivec2 p){\n"
-    "  float dx = (taH(p + ivec2(1, 0)) - taH(p - ivec2(1, 0))) * (1.0/32.0);\n"
-    "  float dz = (taH(p + ivec2(0, 1)) - taH(p - ivec2(0, 1))) * (1.0/32.0);\n"
+    "  float dx = (taLitH(p + ivec2(1, 0)) - taLitH(p - ivec2(1, 0))) * (1.0/32.0);\n"
+    "  float dz = (taLitH(p + ivec2(0, 1)) - taLitH(p - ivec2(0, 1))) * (1.0/32.0);\n"
     "  return normalize(vec3(-dx, 1.0, -dz));\n"
     "}\n"
     /* the lab's terrain normal AT THIS FRAGMENT: the four grid-point normals
@@ -502,6 +649,33 @@ static const char* FS =
     "  return t.x + t.y <= 1.0\n"
     "    ? n00 + t.x * (n10 - n00) + t.y * (n01 - n00)\n"
     "    : n11 + (1.0 - t.x) * (n01 - n11) + (1.0 - t.y) * (n10 - n11);\n"
+    "}\n"
+    /* HOW MUCH OF THE RELIEF THIS FRAGMENT TAKES, the lesser of two:
+       - its own height over the sea, 0 at the waterline and under it, 1 from
+         TAGPU_LIGHT_SHORE world units up. This is what makes water exactly
+         level ground's 1.0;
+       - the same of the cell's four grid points, interpolated and squared. The
+         grid places the waterline to a cell and no better, and a map's art can
+         miss it by several pixels (Anteer Strait's cliffs, 6 px), so a cliff's
+         relief comes in across a cell: without this term its shade stands in
+         the water as a hard dark rim.
+       A point at height h is painted h/2 rows above its own z, so the water
+       painted at row y is the water surface of z = y + sea/2, and that is where
+       the height is read. MEASURED 2026-12-18 over 45 stock maps
+       with a sea, against the water of the tile art in the band around each
+       shore: the contour read there agrees with the art on 94.7 % of it, the
+       best shift of each map on 95.1 %, and the contour read at y on 88.1 %. */
+    "float taShore(vec2 w){\n"
+    "  if (uSea < 0.5) return 1.0;\n"
+    "  vec2 g = vec2(w.x, w.y + 0.5 * uSea) * (1.0/16.0);\n"
+    "  vec2 f = floor(g), t = g - f;\n"
+    "  ivec2 c = ivec2(f);\n"
+    "  vec4 a = (vec4(taH(c), taH(c + ivec2(1, 0)), taH(c + ivec2(0, 1)), taH(c + ivec2(1, 1))) - uSea)\n"
+    "           * (1.0/" TAGPU_GLSL_STR(TAGPU_LIGHT_SHORE) ");\n"
+    "  vec4 k = clamp(a, 0.0, 1.0);\n"
+    "  float own  = mix(mix(a.x, a.y, t.x), mix(a.z, a.w, t.x), t.y);\n"
+    "  float cell = mix(mix(k.x, k.y, t.x), mix(k.z, k.w, t.x), t.y);\n"
+    "  return min(clamp(own, 0.0, 1.0), cell * cell);\n"
     "}\n"
     /* the world point THIS FRAGMENT depicts -- (x, h, z + h/2), the lab's
        terrain vertex (tascene-view.html buildTerrainLab), h the height at
@@ -540,10 +714,16 @@ static const char* FS =
     /* A CELL PAST THE MAP is the tile of the cell it mirrors, in the edge's
        tone and nothing else: no fog of war -- there is no ground out there to
        have explored -- and no light, for the reason at taEdge. The restored
-       colour where the reveal has painted it, as on the map. */
+       colour where the reveal has painted it, as on the map, and from the
+       chains below level 0 by the rule of the branch further down. */
     "  if (vMirror > 0.5) {\n"
-    "    vec4 e = uRestored == 1 ? texture(uAtlasRGB, vUVR) : vec4(0.0);\n"
-    "    frag = vec4(taEdge(e.a > 0.5 ? e.rgb : texture(uBase, vUV).rgb, vWorld), 1.0);\n"
+    "    if (uLod == 0) {\n"
+    "      vec4 e = uRestored == 1 ? texture(uAtlasRGB, vec3(vUVR, vLayers.y)) : vec4(0.0);\n"
+    "      frag = vec4(taEdge(e.a > 0.5 ? e.rgb : taBase(vUV), vWorld), 1.0);\n"
+    "    } else {\n"
+    "      vec4 e = uRestChain == 1 ? taChain(uChainRest, vCells.zw, vLayers.y, vIn) : vec4(0.0);\n"
+    "      frag = vec4(taEdge(e.a > 0.5 ? e.rgb : taChain(uChainBase, vCells.xy, vLayers.x, vIn).rgb, vWorld), 1.0);\n"
+    "    }\n"
     "    return;\n"
     "  }\n"
     /* terrain is the bottom layer: it paints the fog's black instead of
@@ -558,10 +738,25 @@ static const char* FS =
        and `uLambert` 0: the base atlas, NEAREST, as the engine's tiles. The
        quad spans exactly the tile's 32 texels, so no filtering to get wrong;
        a fragment landing exactly on the far edge reads the cell's replicated
-       guard texel rather than the next cell (CELL_PITCH). */
-    "  vec4 t = uRestored == 1 ? texture(uAtlasRGB, vUVR) : vec4(0.0);\n"
-    "  vec3 c = t.a > 0.5 ? t.rgb : texture(uBase, vUV).rgb;\n"
-    "  if (uHDim.x > 0.5) c *= taLambert(uLambert == 1 ? taTerrN(vWorld) : vec3(0.0, 1.0, 0.0),\n"
+       guard texel rather than the next cell (CELL_PITCH).
+       BELOW A TEXEL A TARGET PIXEL (uLod >= 1, tagpu_chain_level) the same
+       choice is made between the two atlases' chains at that level: the
+       restored chain's alpha is its level 0's painted mark reduced, so a cell
+       shows restored or base exactly as level 0 picks. uLod 0 is the atlases
+       exactly as at 1x -- the same statements on the same inputs -- and the
+       branch is on a uniform, so texture()'s implicit derivatives stay in
+       uniform control flow. */
+    "  vec3 c;\n"
+    "  if (uLod == 0) {\n"
+    "    vec4 t = uRestored == 1 ? texture(uAtlasRGB, vec3(vUVR, vLayers.y)) : vec4(0.0);\n"
+    "    c = t.a > 0.5 ? t.rgb : taBase(vUV);\n"
+    "  } else {\n"
+    "    vec4 t = uRestChain == 1 ? taChain(uChainRest, vCells.zw, vLayers.y, vIn) : vec4(0.0);\n"
+    "    c = t.a > 0.5 ? t.rgb : taChain(uChainBase, vCells.xy, vLayers.x, vIn).rgb;\n"
+    "  }\n"
+    "  if (uHDim.x > 0.5) c *= taLambert(uLambert == 1\n"
+    "                                     ? mix(vec3(0.0, 1.0, 0.0), taTerrN(vWorld), taShore(vWorld))\n"
+    "                                     : vec3(0.0, 1.0, 0.0),\n"
     "                                   taW, taWx, taWy);\n"
     TAGPU_GLSL_FOG_GREY_RGB("c")
     "  frag = vec4(c, 1.0);\n"
@@ -569,18 +764,19 @@ static const char* FS =
 #pragma GCC diagnostic pop
 
 /* ---- the height grid: one R8 texel per 16-px cell, once per map ----
-   Keyed on ITS OWN inputs -- the grid pointer, the dims, and the tile set the
-   atlas was built from (LoadMap could hand a same-sized map the same
-   allocation, and the set's identity is what this module already trusts to
-   say "new map") -- and re-checked every frame by ensure_height, because the
-   set can be ready a frame before the grid is. A build that fails leaves
+   Keyed on THE LEVEL (the packet's level generation, `ensure_atlas`'s key and
+   for the same reason: LoadMap can hand the next level's grid the previous
+   one's allocation, so no pointer says "new map") and on its own inputs --
+   the grid pointer, the dims, and the tile set the atlas was built from --
+   and re-checked every frame by ensure_height, because the set can be ready
+   a frame before the grid is. A build that fails leaves
    s_hW 0, which is what the hand-over gates the lambert on -- the dimensions,
    never a texture name, which a previous map's build would leave standing --
    and is retried every 60 frames
    until it succeeds or the inputs change. Without a grid Classic++ terrain
    draws UNLIT -- the restored colour and the grey rule stay, only the
    lambert is skipped (uHDim 0 in the shader). */
-static void build_height(const char* ta, unsigned frame)
+static void build_height(const char* ta, unsigned frame, unsigned level)
 {
     const char* grid = *(const char* const*)(ta + OFF_FEATMAP);
     int w = *(const int*)(ta + OFF_MAPW16), h = *(const int*)(ta + OFF_MAPH16);
@@ -593,7 +789,7 @@ static void build_height(const char* ta, unsigned frame)
        below this point either fails, leaving no mirror, or installs one at the
        size it also sets. */
     free(s_hMirror); s_hMirror = NULL;
-    s_hGrid = grid; s_hSet = s_setPtr; s_hFrame = frame;
+    s_hGrid = grid; s_hSet = s_setPtr; s_hLevel = level; s_hFrame = frame;
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || w > s_maxTex || h > s_maxTex) {
         flog("terr: height grid dims out of range -- Classic++ terrain draws unlit");
         return;
@@ -632,110 +828,278 @@ static void build_height(const char* ta, unsigned frame)
 
 /* once per frame after the atlas is known: (re)build when the inputs moved,
    or when the last attempt failed and 60 frames have passed */
-static void ensure_height(const char* ta, unsigned frame)
+static void ensure_height(const char* ta, unsigned frame, unsigned level)
 {
     const char* grid = *(const char* const*)(ta + OFF_FEATMAP);
     int w = *(const int*)(ta + OFF_MAPW16), h = *(const int*)(ta + OFF_MAPH16);
-    int same = s_hGrid == (const void*)grid && s_hSet == s_setPtr;
-    /* the mirror term is `ensure_atlas`'s, for the same reason: the only way to
-       obtain one for a grid that is already uploaded is to build it again, once */
+    int same = s_hGrid == (const void*)grid && s_hSet == s_setPtr && s_hLevel == level;
+    /* the mirror term: the only way to obtain one for a grid that is already
+       uploaded is to build it again, once */
     if (s_hW > 0 && same && s_hW == w && s_hH == h &&
         (!s_mirrorWant || s_hMirror)) return;
     if (s_hW == 0 && same && s_hFrame != 0 && frame - s_hFrame < 60) return;
-    build_height(ta, frame);
+    build_height(ta, frame, level);
 }
 
-/* ---- the atlas: built once per map, never per frame ---- */
-static int ensure_atlas(const char* ta)
+/* ---- the atlas: laid out once per map, never per frame ----
+   KEYED ON THE LEVEL. LoadMap 0x483610 allocates the tile set and stores its
+   pointer at 0x483B68, writes its count and pixels at 0x483B72..0x483BA4 and
+   nowhere else, and the map-free routine 0x483DD0 frees and nulls it
+   (0x483ECA) inside the level teardown: from LoadMap to the teardown the set
+   is immutable (DISASSEMBLED 2026-11-03, every store to and through
+   main+0x14283). But the next level's MEM_Alloc can return the same address
+   for a set of the same count -- the same map loaded twice, or two maps with
+   equal tile counts -- so pointer and count are not a level's identity, and
+   keyed on them alone the atlas, the height grid and the neighbourhood keys
+   would stay the previous level's. The packet's `level_gen` moves at every
+   level end, and the world passes run only on an in-play packet
+   (tagpu_native.c), so the generation the gather is handed is a live level's:
+   it is the key. The pointer and count tests stay beside it for what they
+   catch within a level -- a device-limit rebuild is the same set, and only a
+   new level or a new set drops the restore.
+
+   WHAT IS READ, AND WHEN. This function reads the set's header and probes its
+   pixels once a layout; `terr_band` reads the pixels a band at a time. Both
+   run inside the render thread's pass, which tagpu_reclaim's fence keeps the
+   level teardown out of, and both on a frame whose gather passed this
+   function for the packet's level. Why those reads are of live memory is a
+   bound and the lifetime above, not the probes: every index read is under a
+   count this frame held to the set's own block (`set_block_bytes`, below), and
+   the block's free is inside the fenced teardown (cross-thread-engine-reads.md
+   §2, §4, with the fence's residuals stated there). */
+
+/* One tile into its 34-texel cell, the guard ring copied from its edge.
+   `cell` is the cell's top-left texel in rows `pitch` texels apart. */
+static void cut_tile(unsigned char* cell, int pitch, const unsigned char* src)
 {
-    /* Per map: LoadMap 0x483610 builds the set and stores its pointer at
-       0x483B68, and the map-free routine 0x483DD0 nulls it (0x483ECA) inside
-       the teardown cascade tagpu_reclaim fences. That lifetime is the argument
-       for the two probes below; they are sanity nets, and the identity test
-       is what keeps the megabyte one off the per-frame path (cross-thread-
-       engine-reads.md §4). */
+    unsigned char* dst = cell + (size_t)CELL_BORDER * pitch + CELL_BORDER;
+    int r;
+    for (r = 0; r < TILE_PX; r++) {
+        unsigned char* row = dst + (size_t)r * pitch;
+        memcpy(row, src + (size_t)r * TILE_PX, TILE_PX);
+        row[-1] = row[0];                       /* left  border column */
+        row[TILE_PX] = row[TILE_PX - 1];        /* right border column */
+    }
+    memcpy(cell, dst - CELL_BORDER, CELL_PITCH);                    /* top    */
+    memcpy(cell + (size_t)(CELL_PITCH - 1) * pitch,                 /* bottom */
+           dst + (size_t)(TILE_PX - 1) * pitch - CELL_BORDER, CELL_PITCH);
+}
+
+/* THE SET'S BLOCK SIZE, the allocator's own answer: `MEM_Size 0x4D8360(p)`
+   (cdecl) under the allocator's section `0x528A28` (`0x4DA780`), the locks and
+   the order `0x4D85B0` takes around its own call at `0x4D85E7` -- the shape of
+   tagpu_gui_hook.c's `mem_block_size`, DISASSEMBLED there. The block is live
+   under the fence: the set pointer is the engine's, and its free (`0x483E5C`)
+   is inside the teardown the reclaim fence keeps out of this pass -- with the
+   fence's timeout and an unarmed reclaim as its residuals
+   (cross-thread-engine-reads.md §2 Hole 1, thread-safe-destruction.md §10b).
+   Nothing that holds that section waits on this thread. */
+typedef CRITICAL_SECTION* (__cdecl *terr_mem_lock_fn)(void);
+typedef unsigned (__cdecl *terr_mem_size_fn)(unsigned block);
+static unsigned set_block_bytes(const void* set)
+{
+    CRITICAL_SECTION* cs = ((terr_mem_lock_fn)(size_t)0x004DA780u)();
+    unsigned n;
+    EnterCriticalSection(cs);
+    n = ((terr_mem_size_fn)(size_t)0x004D8360u)((unsigned)(size_t)set);
+    LeaveCriticalSection(cs);
+    return n;
+}
+
+/* The spool's tiles [first, first + n) into `dst`, n <= TAGPU_TERR_ATLAS_COLS; a
+   read that fails leaves zeros, which the atlas then shows, and is said once a
+   spool. RENDER THREAD. */
+static void spool_tiles(int first, int n, unsigned char* dst)
+{
+    static unsigned s_badSaid;
+    if (tagpu_tilespool_read(s_spool, first, n, dst) || s_badSaid == s_spoolSerial) return;
+    s_badSaid = s_spoolSerial;
+    flog("terr: a read of the tile spool failed - those tiles show as index 0");
+}
+
+/* The spool LoadTNTFile filled for this map, when the engine's set holds no tiles:
+   1 with `*sp` a reference the caller keeps or drops, 0 for none. */
+static int spool_current(TAGPU_TILESPOOL** sp, unsigned* serial)
+{
+    *sp = tagpu_tilespool_take(serial);
+    return *sp != NULL;
+}
+
+static int ensure_atlas(const char* ta, unsigned level)
+{
     const int* set = *(const int* const*)(ta + OFF_TILESET);
     const unsigned char* pix;
-    unsigned char* buf;
-    int count, rows, h, i;
+    TAGPU_TILESPOOL* sp = NULL;
+    unsigned bytes, spSerial = 0, laidSerial;
+    int count, cols, pageRows, pages, w, rows, h, cells, j;
     char b[192];
 
     if (!ptr_ok(set) || IsBadReadPtr((void*)set, 8)) return 0;
     count = set[0];
     pix = (const unsigned char*)(size_t)(unsigned)set[1];
-    if (count <= 0 || count > MAX_TILES) return 0;
-    /* the identity test FIRST: the probe below walks megabytes of tile art and
-       this runs every frame.
-       THE MIRROR TERM IS WHAT LETS THE VULKAN LANE ARM LATE.
-       The mirror is the buffer this function is about to build and upload from,
-       so the only way to obtain one for an atlas that is already built is to
-       build it again -- once, on the first frame after the lane arms. Every
-       later frame takes the early return. */
-    if (s_atlasBuilt && s_setPtr == (const void*)set && s_setCount == count &&
-        (!s_mirrorWant || s_atlasMirror)) return 1;
-    if (!ptr_ok(pix) || IsBadReadPtr((void*)pix, (SIZE_T)count * TILE_BYTES)) return 0;
-
-    rows = (count + ATLAS_COLS - 1) / ATLAS_COLS;
-    h = rows * CELL_PITCH;
-    if (h > s_maxTex) {                 /* keep what fits; the rest draw black */
-        rows = s_maxTex / CELL_PITCH;
-        h = rows * CELL_PITCH;
-        _snprintf(b, sizeof b, "terr: tile set %d exceeds the atlas (%dx%d max) — %d kept",
-                  count, ATLAS_W, s_maxTex, rows * ATLAS_COLS);
-        flog(b);
+    if (count < 0 || count > MAX_TILES) return 0;
+    /* THE BOUND EVERY PIXEL READ RESTS ON, asked every frame before the
+       identity test: the pixels start 8 bytes into the set's own block
+       (below) and `count` tiles of them end inside it. So `terr_band`, which
+       reads only tiles under the count this frame's test passed, reads inside
+       the allocation the live pointer names -- whatever the count says,
+       including in the instructions between LoadMap's store of a new block's
+       pointer (0x483B68) and of its count (0x483B72), when the count is
+       whatever the block held before. */
+    bytes = set_block_bytes(set);
+    if (bytes < 8 || (unsigned)count > (bytes - 8) / TILE_BYTES) return 0;
+    /* A SET OF NO TILES IS A MAP WHOSE TILES ARE THE SPOOL'S, and the spool is
+       that map's or none, by two orderings. LoadTNTFile was replaced
+       (tagpu_terrown.c, THE TILE SPOOL): it publishes this map's spool, or none,
+       on the loader thread before LoadMap stores the set's pointer (0x483B68),
+       and this thread reads the pointer before it takes the spool. And the
+       previous map's set is freed (0x483E5C) and its pointer cleared (0x483ECA)
+       by the level teardown, which the reclaim fence keeps out of this pass, so
+       no pass sees an old set while a new spool stands. The residual is the
+       fence's own: a pass past its timeout can pair an old set with the next
+       map's spool for one layout (cross-thread-engine-reads.md §2 Hole 1); its
+       reads are still of the spool it holds. Every tile index this atlas reads is
+       under the spool's own count, and every read is of the spool's own section,
+       whatever the pairing. */
+    if (count == 0) {
+        if (!s_spoolRow || !spool_current(&sp, &spSerial)) return 0;
+        count = tagpu_tilespool_count(sp);
+        if (count <= 0 || count > MAX_TILES) { tagpu_tilespool_drop(sp); return 0; }
     }
-    buf = (unsigned char*)calloc((size_t)ATLAS_W * (size_t)h, 1);
-    if (!buf) { flog("terr: atlas alloc failed"); return 0; }
-    for (i = 0; i < count && i < rows * ATLAS_COLS; i++) {
-        const unsigned char* src = pix + (size_t)i * TILE_BYTES;
-        unsigned char* cell = buf + (size_t)(i / ATLAS_COLS) * CELL_PITCH * ATLAS_W
-                                  + (size_t)(i % ATLAS_COLS) * CELL_PITCH;
-        unsigned char* dst = cell + (size_t)CELL_BORDER * ATLAS_W + CELL_BORDER;
-        int r;
-        for (r = 0; r < TILE_PX; r++) {
-            unsigned char* row = dst + (size_t)r * ATLAS_W;
-            memcpy(row, src + (size_t)r * TILE_PX, TILE_PX);
-            row[-1] = row[0];                       /* left  border column */
-            row[TILE_PX] = row[TILE_PX - 1];        /* right border column */
+    /* THE LAYOUT IS THE DEVICE'S, decided before any tile is read: as many
+       columns as `s_maxTex` allows, at most 256, and pages of as many rows
+       (tagpu_terr.h). It refuses only a limit under Vulkan's floor, which no
+       conformant device reports -- said once, and the frame then draws no
+       terrain, because on this backend nothing of the engine's own frame
+       reaches the screen. The refusal is arithmetic, so it costs nothing a
+       frame. */
+    if (!tagpu_terr_atlas_layout(count, s_maxTex, &cols, &pageRows, &pages)) {
+        tagpu_tilespool_drop(sp);
+        if (s_fitBadN != count || s_fitBadDim != s_maxTex) {
+            s_fitBadN = count; s_fitBadDim = s_maxTex;
+            _snprintf(b, sizeof b, "terr: a 2D image limit of %d is under Vulkan's floor of %d - "
+                                   "no terrain atlas for %d tiles", s_maxTex, TAGPU_TERR_MIN_DIM, count);
+            flog(b);
         }
-        memcpy(cell, dst - CELL_BORDER, CELL_PITCH);                    /* top    */
-        memcpy(cell + (size_t)(CELL_PITCH - 1) * ATLAS_W,               /* bottom */
-               dst + (size_t)(TILE_PX - 1) * ATLAS_W - CELL_BORDER, CELL_PITCH);
+        return 0;
     }
-    /* THE MIRROR IS THE BUFFER, NOT A COPY OF IT. Keeping `buf` here rather
-       than freeing it is the whole of this pass's answer to "how does the
-       consumer get these texels" (tagpu_terr.h): it is correct from the instant
-       it exists, because it is the very memory the loop above filled, and
-       nothing writes it again -- the tile set is built by LoadMap and never
-       changes.
-       ~5.9 MB on Two Continents, paid for only while the Vulkan lane is armed.
-       The serial is bumped whether or not the bytes differ from the last
-       build's: a rebuild means a new allocation, and the Vulkan lane's upload
-       test is about the buffer it last read, not about its contents. */
-    if (s_mirrorWant) {
-        free(s_atlasMirror);
-        s_atlasMirror = buf;
-        s_atlasMirrorSerial++;
+    s_fitBadN = s_fitBadDim = 0;
+    /* THE PIXELS ARE INSIDE THE SET'S OWN BLOCK: LoadMap makes one MEM_Alloc of
+       count * 1024 + 8 (0x483B5A/0x483B63) and writes set[1] = set + 8
+       (0x483B7D/0x483B80), DISASSEMBLED. A set whose second word is anything
+       else is one LoadMap has stored the pointer of (0x483B68) and not yet
+       filled in (0x483B80): refused until it is. */
+    if (pix != (const unsigned char*)set + 8) { tagpu_tilespool_drop(sp); return 0; }
+    /* in the spool's case the pixels are not the set's */
+    if (sp) pix = NULL;
+    /* the identity test before the probe, which walks megabytes of tile art;
+       the probe is a sanity filter, the bound above is the argument */
+    if (s_atlasBuilt && s_atlasLevel == level && s_setPtr == (const void*)set &&
+        s_setCount == count && s_setPix == pix && s_spoolSerial == spSerial &&
+        s_atlasCols == cols && s_atlasPageH == pageRows * CELL_PITCH) {
+        tagpu_tilespool_drop(sp);
+        return 1;
+    }
+    if (!sp && (!ptr_ok(pix) || IsBadReadPtr((void*)pix, (SIZE_T)count * TILE_BYTES))) return 0;
+    /* THE SPOOL THE ATLAS IS CUT FROM is held from here until another layout:
+       the reference keeps its section alive whatever the loader publishes */
+    if (s_spool != sp) {
+        tagpu_tilespool_drop(s_spool);
+        s_spool = sp;
     } else {
-        free(s_atlasMirror);
-        s_atlasMirror = NULL;
-        free(buf);
+        tagpu_tilespool_drop(sp);
     }
+    laidSerial = s_spoolSerial;
+    s_spoolSerial = spSerial;
 
-    s_atlasH = h;
-    s_atlasN = count < rows * ATLAS_COLS ? count : rows * ATLAS_COLS;
-    /* a different set is a new map: drop a restore still running on the old
-       one and start over */
-    if (s_setPtr != (const void*)set || s_setCount != count || s_setPix != pix) {
+    /* EVERY TILE FITS: `w` and a page's height are both at most `s_maxTex`,
+       and the tall atlas is at most `pages` of them (tagpu_terr.h) */
+    w = cols * CELL_PITCH;
+    rows = (count + cols - 1) / cols;
+    h = rows * CELL_PITCH;
+
+    /* THE ORACLE'S TILES, the cells the consumer's check takes (tagpu_terr.h,
+       `samples`): copied now, while the set is known live, so the check never
+       needs the atlas whole */
+    cells = cols * rows;
+    for (j = 0; j < TAGPU_TERR_SAMPLES; j++) {
+        const int c = (int)((long long)j * cells / TAGPU_TERR_SAMPLES);
+        unsigned char* d = s_samples + (size_t)j * TILE_BYTES;
+        if (c >= count) memset(d, 0, TILE_BYTES);
+        else if (s_spool) spool_tiles(c, 1, d);
+        else memcpy(d, pix + (size_t)c * TILE_BYTES, TILE_BYTES);
+    }
+    s_sampleCells = cells;
+
+    /* a new level or a different set is a new map: drop a restore still
+       running on the old one -- its frame list and its neighbourhood keys --
+       and start over. A new column count or page height is a new layout of
+       the same map, and the restore's frames and neighbourhoods are
+       rectangles in the old one, so it is dropped too. */
+    if (s_atlasLevel != level || s_setPtr != (const void*)set || s_setCount != count ||
+        s_setPix != pix || laidSerial != spSerial || s_atlasCols != cols ||
+        s_atlasPageH != pageRows * CELL_PITCH) {
         s_rgbState = 0;
         rlist_drop();
     }
+    s_atlasCols = cols; s_atlasW = w;
+    s_atlasPageH = pageRows * CELL_PITCH;
+    s_atlasH = h;
+    s_atlasN = count;
     s_setPtr = (const void*)set; s_setCount = count; s_setPix = pix;
+    s_atlasLevel = level;
     s_atlasBuilt = 1;
-    _snprintf(b, sizeof b, "terr: atlas built %dx%d for %d tiles (set=%p pix=%p, %d KB)",
-              ATLAS_W, h, count, (void*)set, (void*)pix, (count * TILE_BYTES) >> 10);
+    /* A NEW SERIAL FOR EVERY LAYOUT, never 0: the consumer's image holds the
+       serial it was filled for, and a band is cut only for the serial asked */
+    if (++s_atlasSerial == 0) s_atlasSerial = 1;
+    _snprintf(b, sizeof b, "terr: atlas laid out %dx%d for %d tiles, %d page(s) of %d rows, "
+                           "%d band(s) of %d rows (set=%p pix=%p%s, %d KB)", w, h, count, pages,
+              pageRows, (rows + TAGPU_TERR_BAND_ROWS - 1) / TAGPU_TERR_BAND_ROWS,
+              TAGPU_TERR_BAND_ROWS, (void*)set, (void*)pix, s_spool ? " spool" : "",
+              (count * TILE_BYTES) >> 10);
     flog(b);
     return 1;
+}
+
+/* THE BAND: atlas rows [row, row + n) cut into `s_band`, `s_atlasW` texels a
+   row, from the set `ensure_atlas` laid out this frame. Returns n, 0 when there
+   is nothing to cut. n is clamped to the band buffer's rows and to the atlas,
+   and every tile index read is under `s_atlasN`, which `ensure_atlas` probed. A
+   cell past the last tile is zeros, as it is in the device's image. */
+static int terr_band(int row, int n)
+{
+    const int rows = s_atlasCols > 0 ? s_atlasH / CELL_PITCH : 0;
+    int r, c;
+    if (!s_band || (!s_setPix && !s_spool) || row < 0 || row >= rows) return 0;
+    if (n > TAGPU_TERR_BAND_ROWS) n = TAGPU_TERR_BAND_ROWS;
+    if (n > rows - row) n = rows - row;
+    for (r = 0; r < n; r++) {
+        unsigned char* line = s_band + (size_t)r * CELL_PITCH * s_atlasW;
+        const int t0 = (row + r) * s_atlasCols;
+        /* a row's tiles are consecutive in the spool: one read a row */
+        if (s_spool && t0 < s_atlasN)
+            spool_tiles(t0, s_atlasN - t0 < s_atlasCols ? s_atlasN - t0 : s_atlasCols, s_spoolRow);
+        for (c = 0; c < s_atlasCols; c++) {
+            const int t = t0 + c;
+            unsigned char* cell = line + (size_t)c * CELL_PITCH;
+            if (t < s_atlasN) {
+                cut_tile(cell, s_atlasW, s_spool ? s_spoolRow + (size_t)c * TILE_BYTES
+                                                 : s_setPix + (size_t)t * TILE_BYTES);
+            } else {
+                int y;
+                for (y = 0; y < CELL_PITCH; y++)
+                    memset(cell + (size_t)y * s_atlasW, 0, (size_t)(s_atlasCols - c) * CELL_PITCH);
+                break;
+            }
+        }
+    }
+    return n;
+}
+
+void tagpu_terr_atlas_want(unsigned serial, int row)
+{
+    s_wantSerial = serial;
+    s_wantRow = row;
 }
 
 /* ---- Classic++: the restore ORDER, which is this side's half of it ----
@@ -807,8 +1171,8 @@ static unsigned nb_org(void* ctx, int x, int y)
 {
     const NBMAP* m = (const NBMAP*)ctx;
     int t = m->ids[(size_t)y * m->w + x];
-    return (unsigned)((t % ATLAS_COLS) * CELL_PITCH + CELL_BORDER) |
-           (unsigned)((t / ATLAS_COLS) * CELL_PITCH + CELL_BORDER) << 16;
+    return (unsigned)((t % s_atlasCols) * CELL_PITCH + CELL_BORDER) |
+           (unsigned)((t / s_atlasCols) * CELL_PITCH + CELL_BORDER) << 16;
 }
 
 static unsigned nb_hash(const TAGPU_RNBFRAME* f)
@@ -935,12 +1299,12 @@ static int nb_build(const char* ta)
        atlas: every cell's tile and key, which tools/restore-dumpcheck.py
        --whole-map holds the painted cells to a restore of the whole map with.
        "TNB1", then W, H, the atlas's columns, CELL_PITCH, CELL_BORDER,
-       TILE_PX and ATLAS_COLS as int32, then W x H u16 tiles and W x H int32
+       TILE_PX and the tile atlas's columns as int32, then W x H u16 tiles and W x H int32
        keys. */
     if (GetFileAttributesA("tagpu_restoredump.on") != INVALID_FILE_ATTRIBUTES) {
         FILE* mf = fopen("tagpu_restore_terr_vk.map", "wb");
         if (mf) {
-            const int hd[7] = { w, h, cols, CELL_PITCH, CELL_BORDER, TILE_PX, ATLAS_COLS };
+            const int hd[7] = { w, h, cols, CELL_PITCH, CELL_BORDER, TILE_PX, s_atlasCols };
             fwrite("TNB1", 1, 4, mf);
             fwrite(hd, sizeof hd[0], 7, mf);
             fwrite(ids, sizeof *ids, (size_t)w * h, mf);
@@ -950,6 +1314,7 @@ static int nb_build(const char* ta)
     }
     s_cellKey = cellKey; cellKey = NULL;
     s_keyW = w; s_keyH = h;
+    s_keySerial++;
     s_nbFrames = frames; frames = NULL;
     s_nbOrder = order; order = NULL;
     s_nbN = n; s_nbCols = cols; s_nbW = cols * CELL_PITCH; s_nbH = rows * CELL_PITCH;
@@ -976,30 +1341,46 @@ static int restore_publish(const char* ta)
     const unsigned char* art = tagpu_pal_engine();
     int n = s_atlasN, i;
     int* order;
+    int* wrap;
     TAGPU_RGLSL_FRAME* frames;
     /* A REQUEST FOR NOTHING IS NOT A REQUEST. `malloc(0)` may hand back a
        non-NULL pointer, and `restored` below is keyed on `s_rFrames` being
        non-NULL -- so an atlas of zero tiles would publish "a restore stands"
        with a list of zero frames, and the consumer's own test is
        `restoreFrames && restoreN >= 1`. The two predicates would disagree
-       across the seam about the same fact. `ensure_atlas` refuses `count <= 0`,
-       but it can still reach `s_atlasN == 0` by clamping `rows` to
-       `s_maxTex / CELL_PITCH` on a device whose image bound is under 34, so
-       this is a BOUND rather than an argument about which devices exist. */
+       across the seam about the same fact. `ensure_atlas` refuses `count <= 0`
+       today; this is the BOUND that holds whatever it comes to accept. */
     if (n < 1) return 0;
     order = restore_order(ta, n);
     frames = (TAGPU_RGLSL_FRAME*)malloc((size_t)n * sizeof *frames);
-    if (!order || !frames) { free(order); free(frames); flog("terr: restore order alloc failed"); return 0; }
+    wrap = (int*)calloc((size_t)n, sizeof *wrap);
+    if (!order || !frames || !wrap) {
+        free(order); free(frames); free(wrap);
+        flog("terr: restore order alloc failed");
+        return 0;
+    }
+    /* EVERY TILE'S TILEABILITY, in tile order: the spool is read a row of tiles
+       at a time, the engine's set in place */
+    for (i = 0; art && i < n; i += TAGPU_TERR_ATLAS_COLS) {
+        const int k = n - i < TAGPU_TERR_ATLAS_COLS ? n - i : TAGPU_TERR_ATLAS_COLS;
+        const unsigned char* px = s_setPix ? s_setPix + (size_t)i * TILE_BYTES : s_spoolRow;
+        int j;
+        if (!s_setPix) spool_tiles(i, k, s_spoolRow);
+        for (j = 0; j < k; j++)
+            wrap[i + j] = tagpu_rglsl_tileable(px + (size_t)j * TILE_BYTES, TILE_PX, TILE_PX,
+                                               art, -1);
+    }
     for (i = 0; i < n; i++) {
         int t = order[i];
         TAGPU_RGLSL_FRAME* f = &frames[i];
-        f->ax = f->dx = (t % ATLAS_COLS) * CELL_PITCH + CELL_BORDER;
-        f->ay = f->dy = (t / ATLAS_COLS) * CELL_PITCH + CELL_BORDER;
+        f->ax = f->dx = (t % s_atlasCols) * CELL_PITCH + CELL_BORDER;
+        f->ay = f->dy = (t / s_atlasCols) * CELL_PITCH + CELL_BORDER;
         f->w = f->h = TILE_PX; f->border = CELL_BORDER; f->key = -1;   /* tiles are opaque */
         f->padR = f->padB = 0;                                          /* no alignment slack */
-        f->wrap = art ? tagpu_rglsl_tileable(s_setPix + (size_t)t * TILE_BYTES, TILE_PX, TILE_PX, art, -1) : 0;
+        f->wrap = wrap[t];
     }
     free(order);
+    free(wrap);
     /* THE LIST IS THE HAND-OVER, so it is retained rather than freed and the
        serial is bumped by the drop -- a DROP IS NEWS, it is how a consumer
        learns the atlas it was painting is not this map's. Ownership stays
@@ -1012,7 +1393,7 @@ static int restore_publish(const char* ta)
         char b[160];
         _snprintf(b, sizeof b, "terr: restore request published -- %d frames, "
                   "%dx%d atlas, %d neighbourhoods, serial %u",
-                  n, ATLAS_W, s_atlasH, s_nbN, s_rSerial);
+                  n, s_atlasW, s_atlasH, s_nbN, s_rSerial);
         flog(b);
     }
     return 1;
@@ -1032,7 +1413,7 @@ static void restore_step(const char* ta)
        the arm above takes there is no painter on this lane and the terrain
        draws its base atlas */
     if (!s_rvkWant) return;
-    if (!tagpu_classicpp_assets() || !s_atlasBuilt || !s_setPix) return;
+    if (!tagpu_classicpp_assets() || !s_atlasBuilt || (!s_setPix && !s_spool)) return;
     if (s_rgbState != 0) return;
     if (!s_rectValid) return;              /* the order wants a viewport: next frame */
     if (!tagpu_pal_engine()) return;       /* ...and the engine's table: next frame  */
@@ -1042,81 +1423,6 @@ static void restore_step(const char* ta)
         return;
     }
     s_rgbState = 1;
-}
-
-/* The cells a rect of `w` x `h` game px can cost the gather. The +2 is the
-   gather's own worst case: ceil32 of the size plus a fractional eye offset
-   costs one extra column and one extra row. */
-static int span_cells(int w, int h)
-{
-    long cols = (long)w / 32 + 2, rows = (long)h / 32 + 2;
-    long n = cols * rows;                    /* < 2^31 for any believed w,h */
-    return n > 0 ? (int)n : 0;
-}
-
-/* Grow the staging to hold `cells`, never shrink. Render thread, and in
-   practice once per resolution: the reservation is made for the widest rect
-   the VIEWPORT can produce, not for this frame's rect, so zooming never
-   allocates. A refusal — the memory guard, or a failed realloc — leaves the
-   old buffer intact and is not an error here: the caller trims the rect to
-   what is held, which costs a black margin and not a dropped frame. */
-static void terr_reserve(int cells)
-{
-    short* p;
-    size_t bytes;
-    if (cells <= s_instCells) return;
-    if (cells > INST_MAX_CELLS) cells = INST_MAX_CELLS;
-    if (cells <= s_instCells) return;
-    bytes = (size_t)cells * ICOMP * sizeof(short);
-    p = (short*)realloc(s_inst, bytes);
-    if (!p) {
-        char b[128];
-        _snprintf(b, sizeof b, "terr: could not reserve %d cells (%u KB) —"
-                               " the view is trimmed to the %d held",
-                  cells, (unsigned)(bytes / 1024), s_instCells);
-        flog(b);
-        return;
-    }
-    {
-        char b[128];
-        _snprintf(b, sizeof b, "terr: staging %d -> %d cells (%u KB)",
-                  s_instCells, cells, (unsigned)(bytes / 1024));
-        flog(b);
-    }
-    s_inst = p; s_instCells = cells;
-}
-
-/* The one budget every pass has to agree on — see tagpu_terr.h for the
-   contract. `tagpu_terr_gather` bails when the rect it is asked for needs more
-   cells than the staging holds, and a bail HANDS THE DRAW BACK: one frame of
-   the engine's own terrain under an inverted composite, which reads as a
-   flash. Bailing is the one behaviour that looks like a bug, so the rect is
-   trimmed to what can actually be drawn BEFORE any pass sizes itself from it
-   (tagpu_native.c), leaving terrain, units, wrecks and features one rect.
-
-   The reservation is made from the VIEWPORT at the zoom floor, so on any
-   screen whose viewport is believed the trim below finds nothing to do and no
-   view is ever drawn short. It runs anyway, because the reservation can be
-   refused and the gather's bail must never be what a player sees.
-
-   Shrink is proportional and iterated rather than solved: the rect keeps its
-   aspect, so the margin is even on all four sides, and no square root is needed
-   for a loop that converges in three passes at any sane viewport. */
-void tagpu_terr_clamp_span(int vw, int vh, int* w, int* h)
-{
-    int guard = 64;
-    if (*w < 32) *w = 32;
-    if (*h < 32) *h = 32;
-    /* the widest rect this viewport can ever ask for: itself at the zoom floor.
-       vw/vh are the true 1x viewport, already range-checked by the caller. */
-    if (vw > 0 && vh > 0)
-        terr_reserve(span_cells((int)((float)vw / TAGPU_ZOOM_MIN) + 64,
-                                (int)((float)vh / TAGPU_ZOOM_MIN) + 64));
-    while (guard-- > 0) {
-        if (span_cells(*w, *h) <= s_instCells) return;
-        *w -= *w / 32 + 1;
-        *h -= *h / 32 + 1;
-    }
 }
 
 /* The cell a coordinate lies in: a FLOOR. The engine's own arithmetic
@@ -1131,27 +1437,55 @@ void tagpu_terr_clamp_span(int vw, int vh, int* w, int* h)
 static int div32_floor(int v) { return v >= 0 ? v / 32 : -((-v + 31) / 32); }
 static int ceil32(int v)      { int q = div32_floor(v); return (v - q * 32) ? q + 1 : q; }
 
-/* one visible cell: where it is in this frame's grid, and where its tile is in
-   the atlas. The shader turns the pair into the six vertices. */
-/* WHICH EDGES OF A TURNED-OVER CELL LIE ON A FOLD (tagpu_terr.h): cell `m`
-   of an axis `n` cells long starts a map's width on a multiple of n and ends
-   one on the next, which is where the reflection turns and its neighbour is
-   the right way round. */
-static int edge_folds(int m, int n)
-{
-    int p = m % n;
-    if (p < 0) p += n;
-    return (p == 0 ? TAGPU_TERR_FOLD_LO : 0) | (p == n - 1 ? TAGPU_TERR_FOLD_HI : 0);
-}
+/* THE LEVEL'S TILE MAP, COPIED ONCE A LEVEL, on this thread under the same
+   fence as every other read of it here (tagpu_terr.h; thread-split.allow).
 
-static void put_cell(int col, int row, int cx, int cy, int key)
+   KEYED ON THE PACKET'S LEVEL GENERATION, NOT ON A POINTER. LoadMap 0x483610
+   allocates the map at 0x483969 and fills it with its one `rep movs`
+   (0x48397D), and the map-free routine 0x483DD0, inside the level teardown,
+   frees and nulls it (0x483EED); nothing else in the exe stores to the
+   pointer or through it, so between the two the map does not change.
+   DISASSEMBLED (2026-11-03: every displacement and base-register form of
+   main+0x1428B, every escape of the loaded pointer). Its identity is not a
+   level's, though: the next level's allocation can come back at the same
+   address, so a pointer compare could keep the previous level's tiles. The
+   packet's `level_gen` moves at every level end, whoever noticed it, so a
+   copy made under one generation is that level's.
+   Re-made too when the map's dimensions are not the copy's, which the facts
+   above say cannot happen within a level; it keeps "the copy is `s_tmW` x
+   `s_tmH`" a fact this function holds rather than one it argues.
+   Only while the Vulkan lane is armed (`s_mirrorWant`): nothing else reads
+   it. 1 when the copy is this level's. */
+static int ensure_tilemap(const unsigned short* tmap, int stride, int mrows, unsigned level)
 {
-    short* o = s_inst + (size_t)s_ncell * ICOMP;
-    o[0] = (short)col; o[1] = (short)row; o[2] = (short)cx; o[3] = (short)cy;
-    o[4] = (short)(key >= 0 ? key % s_nbCols : 0);
-    o[5] = (short)(key >= 0 ? key / s_nbCols : 0);
-    o[6] = 0; o[7] = 0;
-    s_ncell++;
+    unsigned short* m;
+    size_t n = (size_t)stride * (size_t)mrows, i;
+    int junk = 0;
+    if (!s_mirrorWant) return 1;
+    if (s_tileMap && s_tmLevel == level && s_tmW == stride && s_tmH == mrows) return 1;
+    m = (unsigned short*)malloc(n * sizeof *m);
+    if (!m) {
+        /* retried every frame, said once a level */
+        static unsigned saidFor;
+        if (saidFor != level + 1u) {
+            saidFor = level + 1u;
+            flog("terr: the tile map copy could not be allocated - no terrain drawn");
+        }
+        return 0;
+    }
+    memcpy(m, tmap, n * sizeof *m);
+    for (i = 0; i < n; i++) if (m[i] >= s_atlasN) junk++;
+    free(s_tileMap);
+    s_tileMap = m; s_tmW = stride; s_tmH = mrows; s_tmJunk = junk;
+    s_tmLevel = level;
+    s_mapSerial++;
+    {
+        char b[160];
+        _snprintf(b, sizeof b, "terr: tile map %dx%d copied for level %u (serial %u, %d cells past the atlas)",
+                  stride, mrows, level, s_mapSerial, junk);
+        flog(b);
+    }
+    return 1;
 }
 
 /* Every exit that draws nothing must hand the draw back: the skip byte is
@@ -1166,6 +1500,7 @@ static int terr_bail(void)
        have freed on the way past. The frame stamp bounds it either way; this
        makes the flag tell the truth as well. */
     s_pubHave = 0; s_abFrame = 0;
+    s_cols = s_rows = 0;
     tagpu_terrown_set_skip(0);
     return 0;
 }
@@ -1177,8 +1512,7 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
     const char* ta = *(const char* const*)TA_MAINPP;
     const unsigned short* tmap;
     int mapW16, mapH16, stride, mrows, areaC, areaR;
-    int tx0, ty0, fx, fy, cols, rows, r, c;
-    int skipped = 0, junk = 0, mirrored = 0, own, keysOn;
+    int tx0, ty0, fx, fy, cols, rows, own, keysOn;
     int eyeX, eyeY, vpL, vpT, evw, evh;
     float iw, ih;
 
@@ -1187,53 +1521,29 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
     /* THE ATLAS BOUND IS A DEVICE LIMIT, so it is asked of the device that will
        sample it. */
     if (s_maxTex <= 0 || s_maxTex != tagpu_vk_max_image_dim()) {
-        /* With `s_maxTex` 0, `ensure_atlas` keeps `s_maxTex / CELL_PITCH` = 0
-           rows and caches a zero-row atlas for the life of the process
-           (measured 2026-09-18: `terr: atlas built 2176x0 ... 0 kept`).
-           So it is REFUSED RATHER THAN GUESSED while the lane is still coming
+        /* `s_maxTex` also bounds the height grid and the neighbourhood atlas,
+           so it is REFUSED RATHER THAN GUESSED while the lane is still coming
            up: 0 from
            `tagpu_vk_max_image_dim` means "no device yet", the gather hands the
            draw back for those few frames exactly as it does for any other
            missing input, and the atlas is built once the real limit is known. */
         int m = tagpu_vk_max_image_dim();
         if (m <= 0) return terr_bail();
-        /* AND A CHANGED BOUND INVALIDATES THE ATLAS. The accessor re-asks when
-           the GPU picker re-picks a physical device; if the new one is smaller,
-           an atlas laid out against the old bound is one tagpu_vk_terr.c's
-           image creation will refuse, and `s_atlasBuilt` would otherwise keep it for
-           the session. */
+        /* AND A CHANGED BOUND REBUILDS THE ATLAS. The accessor re-asks when
+           the GPU picker re-picks a physical device, and the restore request
+           built with the atlas -- the neighbourhood atlas sized against the
+           old bound -- is rebuilt with it. */
         if (s_maxTex > 0 && m != s_maxTex) s_atlasBuilt = 0;
-        /* AND A DEVICE THAT CANNOT HOLD THE ATLAS AT ALL IS REFUSED ONCE,
-           rather than left to be refused downstream per frame. It lives here
-           because it is a property of the atlas, not of an API. Without it
-           `ensure_atlas` clamps `rows` to `m / CELL_PITCH` and builds a
-           2176-wide image the consumer's own creation then refuses, every
-           frame, with nothing saying why. Vulkan floors `maxImageDimension2D`
-           at 4096 and ATLAS_W is 2176, so no conformant device takes this arm
-           -- it is a BOUND, not a prediction about which devices exist. */
-        if (m < ATLAS_W) {
-            if (s_dimBad != m) {
-                char mb[128];
-                s_dimBad = m;
-                _snprintf(mb, sizeof mb, "terr: the device's 2D image limit %d is under "
-                                         "the atlas width %d - terrain stays the engine's",
-                          m, ATLAS_W);
-                flog(mb);
-            }
-            /* `s_maxTex` is deliberately NOT set: leaving it as it was keeps
-               this block's own condition true, so the refusal is re-asked and
-               re-applied on every frame instead of being skipped from the next
-               one onward. The log is what latches, not the refusal. */
-            return terr_bail();
-        }
-        s_dimBad = 0;
+        /* THE LIMIT DECIDES THE ATLAS'S LAYOUT, not whether there is one:
+           `ensure_atlas` takes as many columns and rows a page as it allows and
+           as many pages as the map needs, and refuses only a limit under
+           Vulkan's floor (tagpu_terr.h tagpu_terr_atlas_layout). */
         s_maxTex = m;
     }
-    if (!ensure_atlas(ta)) return terr_bail();
-    ensure_height(ta, v->frame_counter);
+    if (!ensure_atlas(ta, v->packet->level_gen)) return terr_bail();
+    ensure_height(ta, v->frame_counter, v->packet->level_gen);
     restore_step(ta);
 
-    s_ncell = 0;
     /* THE GATHER IS UNCONDITIONAL: it is NOT gated on owning the engine's
        draw. There is nothing under us -- the engine's frame reaches no pixel
        of the screen, so an opaque terrain can hide nothing that was going to
@@ -1252,6 +1562,7 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
     stride = mapW16 / 2;                       /* TILE_MAP width in 32-px cells */
     mrows  = mapH16 / 2;
     if (stride <= 0 || mrows <= 0) return terr_bail();
+    if (!ensure_tilemap(tmap, stride, mrows, v->packet->level_gen)) return terr_bail();
     /* THE MAP IS THE ENGINE'S AREA, not the tile map (tagpu_edge_area): a cell
        past it is past the map, mirrored or skipped like any other, and only
        the row stride stays the tile map's own. Read off the packet, the words
@@ -1274,14 +1585,16 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
     ty0 = div32_floor(eyeY); fy = eyeY - ty0 * 32;
     cols = ceil32(evw + fx);
     rows = ceil32(evh + fy);
-    if (cols <= 0 || rows <= 0) return terr_bail();
-    /* the staging holds what tagpu_terr_clamp_span reserved for this viewport,
-       and it trimmed the rect to fit — so this is the guard, not the policy */
-    if (!s_inst || (long)cols * rows > s_instCells) return terr_bail();
+    /* the native pass's rect is at most TAGPU_GATHER_SPAN_MAX (the gather span's cap), so a grid
+       past TAGPU_TERR_MAX_SIDE is a rect nothing should have asked for, and the Vulkan lane would
+       refuse it. The engine's terrain is no fallback there: Vulkan never presents the engine's
+       frame, so a refused grid is a frame with no terrain (terrain-depth.md §7.1). */
+    if (cols <= 0 || rows <= 0 || cols > TAGPU_TERR_MAX_SIDE || rows > TAGPU_TERR_MAX_SIDE)
+        return terr_bail();
     s_rectTx0 = tx0; s_rectTy0 = ty0; s_rectCols = cols; s_rectRows = rows; s_rectValid = 1;
 
-    iw = 1.0f / (float)ATLAS_W;
-    ih = 1.0f / (float)s_atlasH;
+    iw = 1.0f / (float)s_atlasW;
+    ih = 1.0f / (float)s_atlasPageH;          /* a page's: the shader's UVs are within a layer */
     /* what the vertex shader rebuilds the quads from: the screen point grid
        cell (0,0) starts at, and the atlas texel size. `vpL - fx` is the same
        integer `vpL + c * 32 - fx` was built on, so the positions are the same
@@ -1291,52 +1604,27 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
     s_mapCellsW = areaC; s_mapCellsH = areaR;
     /* THE KEYS ARE THIS MAP'S OR NOT USED: built over a map of these very
        dimensions, which the drop on a new tile set keeps true, and checked
-       here because the index below is a bound only while they are */
+       here because the vertex stage indexes them on the tile map's grid */
     keysOn = s_cellKey && s_nbFrames && s_keyW == stride && s_keyH == mrows;
     s_nbKeysOn = keysOn;
-    for (r = 0; r < rows; r++) {
-        int my = ty0 + r, sy = my, flipY = 0, offY = (my < 0 || my >= areaR), foldY = 0;
-        if (offY) {
-            if (!v->mirror) { skipped += cols; continue; }
-            sy = tagpu_edge_reflect(my, areaR, &flipY);
-            if (flipY) foldY = edge_folds(my, areaR);
-        }
-        for (c = 0; c < cols; c++) {
-            int mx = tx0 + c, sx = mx, flipX = 0, off = offY, foldX = 0;
-            int idx, key;
-            if (mx < 0 || mx >= areaC) {
-                if (!v->mirror) { skipped++; continue; }
-                sx = tagpu_edge_reflect(mx, areaC, &flipX);
-                if (flipX) foldX = edge_folds(mx, areaC);
-                off = 1;
-            }
-            idx = tmap[(size_t)sy * stride + sx];
-            if (idx >= s_atlasN) { junk++; continue; }
-            /* the quad still spans exactly TILE_PX texels, and its far edge
-               lands ON the guard column, which is a copy of the last real one.
-               Screen and world differ by a pure translation here, so the cell's
-               world rect is exactly (mx*32, my*32)..+32 — the space the
-               engine's fog grid is built in — and the shader reaches it as
-               uTile0 + (col,row), which is (tx0+c, ty0+r) = (mx, my). A cell
-               past the map keeps that rect -- the edge tone fades with its
-               distance from the map -- and takes the tile of (sx, sy), the
-               cell it mirrors (TAGPU_TERR_MIRROR, tagpu_terr.h). */
-            key = keysOn ? s_cellKey[(size_t)sy * stride + sx] : -1;
-            if (off) {
-                put_cell(c, r, (idx % ATLAS_COLS) | TAGPU_TERR_MIRROR | (flipX ? TAGPU_TERR_FLIP : 0) | foldX,
-                         (idx / ATLAS_COLS) | (flipY ? TAGPU_TERR_FLIP : 0) | foldY, key);
-                mirrored++;
-            } else {
-                put_cell(c, r, idx % ATLAS_COLS, idx / ATLAS_COLS, key);
-            }
-        }
-    }
+    /* THE GRID IS THE WHOLE RECT, every cell an instance: the vertex stage
+       derives each cell's tile, its mirror and its key (see the VS above), and
+       draws nothing for a cell past the area while the mirror is off or for a
+       tile past the atlas. */
+    s_cols = cols; s_rows = rows;
+    s_mirror = v->mirror ? 1 : 0;
 
-    /* we drew this frame: the engine's terrain pass may be skipped. Handing it
-       back here clears `filled`, so the composite stops inverting on the SAME
-       frame the quads above were emitted for — which is why the hand-back never
-       shows a frame of bare key fill. */
-    tagpu_terrown_set_skip(own && s_ncell > 0);
+    /* this frame has a grid -- `cols * rows > 0`, past the bail above -- so
+       the engine's terrain pass may be skipped. A frame that publishes does
+       not always draw: the Vulkan lane's prepare can still return without
+       drawing after the hand-over, while a resize of a shared image waits
+       for a retire to clear (shared_resize, one at a time) or when a staging
+       upload cannot begin or copy -- a level's first frames can skip the
+       terrain draw that way until the retire clears, and the next frame that
+       prepares draws it. Handing the pass back here clears `filled`, so the
+       composite stops inverting on the SAME frame the grid is published
+       for. */
+    tagpu_terrown_set_skip(own);
     tagpu_terrown_beat(v->frame_counter);
 
     {
@@ -1346,9 +1634,9 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
             last = v->frame_counter;
             _snprintf(b, sizeof b,
                 "terr: grid=%dx%d tile0=(%d,%d) frac=(%d,%d) map=%dx%d area=%dx%d cells=%d"
-                " zoomvp=%dx%d off-map=%d mirror=%d junk=%d atlas=%dx%d/%d%s%s",
-                cols, rows, tx0, ty0, fx, fy, stride, mrows, areaC, areaR, s_ncell, evw, evh,
-                skipped, mirrored, junk, ATLAS_W, s_atlasH, s_setCount,
+                " zoomvp=%dx%d mirror=%d junk=%d atlas=%dx%d/%d%s%s",
+                cols, rows, tx0, ty0, fx, fy, stride, mrows, areaC, areaR, cols * rows, evw, evh,
+                s_mirror, s_tileMap ? s_tmJunk : 0, s_atlasW, s_atlasH, s_setCount,
                 s_over ? " (over: engine still drawing)"
                        : (s_passive ? " (passive: engine still drawing)" : ""),
                 tagpu_terrown_installed() ? ""
@@ -1362,7 +1650,7 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
             flog(b);
         }
     }
-    if (s_log && s_ncell) {
+    if (s_log) {
         static unsigned lastl = 0;
         if (v->frame_counter - lastl >= 120) {
             char b[200];
@@ -1377,38 +1665,15 @@ int tagpu_terr_gather(const TAGPU_FXVIEW* v)
             flog(b);
         }
     }
-    return s_ncell;
+    return cols * rows;
 }
-
-/* Everything the draw below was made of, for the Vulkan edition of this pass
-   (tagpu_terr.h). Nothing is computed here that the draw did not already use:
-   each field is the value that went into a uniform, a pointer into the array
-   the upload took, or the buffer a texture was uploaded from. */
-/* THE FOG GRID IS COPIED, NOT ALIASED. `v->fogGrid` points INSIDE a frame-packet
-   slot, and tagpu_packet.h gives both packet pointers a lifetime that ends at
-   tagpu_packet_frame_end() -- which render_vk.c calls BEFORE it runs
-   `tagpu_vk_frame`, so a pointer handed on from here is read past its contract. An
-   alias would hold only because the give-back happens at the next acquire,
-   which is also where the `poison` lever fills the slot: the one stale read
-   that lever cannot see, and outside frame_end's tail==head check as well.
-   The atlas and the height grid are handed over as buffers this module owns;
-   the copy makes the fog grid the same, and makes the file header's "a pass
-   reads no engine state" true of the whole hand-over.
-
-   `cells * 2` is the grid's exact length: the packet's acquire refuses a grid
-   whose length is not `cols * rows * 2` (tagpu_packet.c), so the read is
-   bounded by that check; the 1024-a-side cap bounds the ALLOCATION, and the pass re-checks it (FOG_MAXDIM)
-   because a bound in one file is a bound only while both are read together. */
-#define FOG_COPY_MAXDIM 1024
-static unsigned short* s_fogCopy;
-static int             s_fogCopyCells;
 
 /* THIS FRAME'S HAND-OVER, filled and flagged. Everything the consumer draws
    the terrain from is named here and nowhere else, and `s_pubHave` is set on
    the last line so a half-filled struct is never visible as a ready one. */
 static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT* L)
 {
-    int fogBad = 0;                    /* fog wanted, no grid: publish nothing */
+    int keysOk;
     /* NOTHING IS PUBLISHED ON A SHIPPED FRAME. `s_mirrorWant` is the latch the
        arm beat sets when the Vulkan lane is up (see there); while it is 0 the
        lane is not armed, nothing will ever call the hand-over, and the memset
@@ -1417,17 +1682,30 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
        taken later. */
     if (!s_mirrorWant) { s_pubHave = 0; s_abFrame = 0; return; }
     memset(&s_pub, 0, sizeof s_pub);
-    s_pub.cells = s_inst; s_pub.ncell = s_ncell;
+    /* THE KEYS GO OUT ONLY ON THE TILE MAP'S GRID: the vertex stage fetches a
+       cell's key at the texel it fetches the cell's tile from, so a keys
+       buffer of any other size would be read past its image */
+    keysOk = s_nbKeysOn && s_tileMap && s_keyW == s_tmW && s_keyH == s_tmH;
+    s_pub.cols = s_cols; s_pub.rows = s_rows;
+    s_pub.tile0X = s_rectTx0; s_pub.tile0Y = s_rectTy0;
+    s_pub.areaW = s_mapCellsW; s_pub.areaH = s_mapCellsH;
+    s_pub.mirror = s_mirror;
+    s_pub.atlasN = s_atlasN;
+    s_pub.tileMap = s_tileMap; s_pub.mapW = s_tmW; s_pub.mapH = s_tmH;
+    s_pub.mapSerial = s_mapSerial;
+    if (keysOk) {
+        s_pub.keys = (const unsigned*)s_cellKey;       /* every key is >= 0 */
+        s_pub.keySerial = s_keySerial;
+    }
     s_pub.gw = (float)v->gw; s_pub.gh = (float)v->gh;
     s_pub.zoom = v->zoom > 0.0f ? v->zoom : 1.0f;
     s_pub.zoomCx = v->zoomCx; s_pub.zoomCy = v->zoomCy;
     s_pub.depthScale = v->depthScale > 1.0f ? v->depthScale : 512.0f;
     s_pub.enc = TERR_ENC;
     s_pub.origX = s_origX; s_pub.origY = s_origY;
-    s_pub.tile0X = (float)s_rectTx0; s_pub.tile0Y = (float)s_rectTy0;
     s_pub.texelW = s_iw; s_pub.texelH = s_ih;
     s_pub.restored = restored;
-    s_pub.nbOn = s_nbKeysOn;
+    s_pub.nbOn = keysOk;
     s_pub.lambert = tagpu_classicpp_lit() ? 1 : 0;
     s_pub.fog = v->fogMode & 1;
     /* THE CAST-SHADOW BLOCK: 0. The map is drawn by tagpu_vk_shadow.c into an
@@ -1438,16 +1716,31 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
        a grep checks. Reviving cast shadows means writing a producer; see
        `tagpu_vk_shadow.h` on TAGPU_SHADOWHAND. */
     s_pub.shadowOn = 0;
-    s_pub.fogOrgX = (float)v->fogOrgX; s_pub.fogOrgY = (float)v->fogOrgY;
-    s_pub.fogCols = (float)v->fogCols; s_pub.fogRows = (float)v->fogRows;
     s_pub.hDimW = (float)s_hW; s_pub.hDimH = (float)s_hH;
+    s_pub.sea = (float)v->packet->sea_level;
     s_pub.sun[0] = L->sun[0]; s_pub.sun[1] = L->sun[1]; s_pub.sun[2] = L->sun[2];
     s_pub.amb = L->amb;
     s_pub.norm = 1.0f / L->level;
     s_pub.mapPxW = (float)(s_mapCellsW * 32); s_pub.mapPxH = (float)(s_mapCellsH * 32);
-    s_pub.atlas = s_atlasMirror;
-    s_pub.atlasW = ATLAS_W; s_pub.atlasH = s_atlasH;
-    s_pub.atlasSerial = s_atlasMirrorSerial;
+    s_pub.atlasW = s_atlasW; s_pub.atlasH = s_atlasH; s_pub.atlasPageH = s_atlasPageH;
+    s_pub.atlasSerial = s_atlasSerial;
+    /* THE BAND ASKED FOR, cut here because this is still inside the pass the
+       fence covers and on a frame the gather laid this atlas out for (see
+       `ensure_atlas`); the consumer copies it out later in this iteration.
+       An ask for another serial is an earlier atlas's, and is not served.
+       AN ASK IS SERVED ONCE: the consumer asks again on every frame it reaches
+       its fill, so one that stops reaching it -- a refused pass, a lane down,
+       an early return -- stops the cutting too, and the engine's tile set is
+       read only on frames whose band someone takes. */
+    if (s_wantRow >= 0 && s_wantSerial == s_atlasSerial) {
+        const int n = terr_band(s_wantRow, TAGPU_TERR_BAND_ROWS);
+        if (n > 0) {
+            s_pub.band = s_band;
+            s_pub.bandRow = s_wantRow; s_pub.bandRows = n;
+        }
+    }
+    s_wantRow = -1;
+    s_pub.samples = s_samples; s_pub.sampleCells = s_sampleCells;
     /* THE REQUEST, AND NOTHING ELSE: the restored atlas is never read back.
        The serial goes out even with no list, because a DROP is news: it is how
        a consumer learns the atlas it was painting is not this map's. */
@@ -1455,8 +1748,8 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
         s_pub.restoreFrames  = s_rFrames;
         s_pub.restoreN       = s_rFrames ? s_rFrameN : 0;
         s_pub.restoreSerial  = s_rSerial;
-        /* the neighbourhoods only with the records that name their cells */
-        if (s_nbKeysOn) {
+        /* the neighbourhoods only with the keys that name their cells */
+        if (keysOk) {
             s_pub.nbFrames = s_nbFrames; s_pub.nbOrder = s_nbOrder;
             s_pub.nbN = s_nbN; s_pub.nbCols = s_nbCols;
             s_pub.nbW = s_nbW; s_pub.nbH = s_nbH;
@@ -1473,33 +1766,6 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
     /* THE ENGINE'S TABLE, unscaled: the world composite applies the Gamma
        factor once, to the finished image (tagpu_pal.h) */
     s_pub.pal = tagpu_pal_engine(); s_pub.palSerial = tagpu_pal_engine_serial();
-    /* the grid as the fragment shader will read it, and only when it will:
-       `uFog` 0 means taFog is never called and uFogGrid never sampled, so no
-       grid is published then. */
-    if (s_pub.fog && v->fogGrid && v->fogCols > 0 && v->fogRows > 0 &&
-        v->fogCols <= FOG_COPY_MAXDIM && v->fogRows <= FOG_COPY_MAXDIM) {
-        int cells = v->fogCols * v->fogRows;
-        if (cells > s_fogCopyCells) {
-            unsigned short* n = (unsigned short*)realloc(s_fogCopy, (size_t)cells * 2);
-            if (n) { s_fogCopy = n; s_fogCopyCells = cells; }
-        }
-        if (s_fogCopy && cells <= s_fogCopyCells) {
-            memcpy(s_fogCopy, v->fogGrid, (size_t)cells * 2);
-            s_pub.fogGrid = s_fogCopy;
-            s_pub.fogGridCols = v->fogCols; s_pub.fogGridRows = v->fogRows;
-        }
-    }
-    /* FOG ON WITH NO GRID IS NOT A FRAME THIS PASS MAY DRAW, so it publishes
-       NOTHING rather than a frame it cannot describe. The copy can fail -- a
-       refused `realloc`, which is precisely the address-space pressure this
-       phase exists to measure, or a grid past FOG_COPY_MAXDIM -- and publishing
-       `fog` 1 with a NULL grid would have the Vulkan lane sample a 1x1 image
-       while `uFogDim` carried the real size and draw wrong fog, silently.
-       Clearing `fog` instead would be just as silent a difference the other
-       way (unfogged ground where the engine's frame is fogged), so the answer
-       is the one this file already gives for the restored atlas and the shadow
-       map: stand down for the frame. */
-    fogBad = (s_pub.fog && !s_pub.fogGrid);
     s_pub.vpL = v->vpL; s_pub.vpT = v->vpT; s_pub.vw = v->vw; s_pub.vh = v->vh;
     /* WHETHER THE CLIP IS ACTUALLY ON, not whether a rect exists -- the feature
        pass's reasoning (tagpu_feat.c), and terrain covers the whole viewport,
@@ -1518,7 +1784,15 @@ static void terr_publish(const TAGPU_FXVIEW* v, int restored, const TAGPU_LIGHT*
        that is enforced, because the flag alone cannot be: a frame whose gather
        bailed never reaches this function to clear it. */
     s_pub.frame = v->frame_counter;
-    s_pubHave = s_ncell > 0 && !fogBad;
+    s_pubHave = s_cols > 0 && s_rows > 0 && s_tileMap;
+}
+
+/* The height grid for another reader on this thread (tagpu_terr.h). */
+int tagpu_terr_heights(unsigned level, const unsigned char** grid, int* w, int* h, unsigned* serial)
+{
+    if (!s_hMirror || s_hW <= 0 || s_hH <= 0 || s_hLevel != level) return 0;
+    *grid = s_hMirror; *w = s_hW; *h = s_hH; *serial = s_hMirrorSerial;
+    return 1;
 }
 
 /* Hand it over, ONCE (tagpu_terr.h). */
@@ -1526,9 +1800,8 @@ int tagpu_terr_handover(TAGPU_TERRHAND* out, unsigned now)
 {
     if (!s_pubHave || !out) return 0;
     /* NOT THIS FRAME'S, SO NOT ALIVE. Dropping it here rather than trusting the
-       flag is the point: `s_pub.atlas`
-       and `s_pub.height` are buffers `ensure_atlas`/`build_height` free on a
-       map change, and the flag survives any frame the gather bailed on. The
+       flag is the point: `s_pub.band`, `s_pub.height`, `s_pub.tileMap` and
+       `s_pub.keys` are buffers this file frees or replaces on a map change, and the flag survives any frame the gather bailed on. The
        stale hand-over is also CLEARED, so the next frame starts honest. */
     if (s_pub.frame != now) { s_pubHave = 0; s_abFrame = 0; return 0; }
     *out = s_pub;
@@ -1538,15 +1811,15 @@ int tagpu_terr_handover(TAGPU_TERRHAND* out, unsigned now)
 
 void tagpu_terr_render(const TAGPU_FXVIEW* v)
 {
-    /* THIS PASS DOES NOT DRAW; IT GATHERS AND HANDS OVER. The instances, the
+    /* THIS PASS DOES NOT DRAW; IT GATHERS AND HANDS OVER. The grid, the
        numbers and the texels below are the gather's; tagpu_vk_terr.c draws them.
        The scaffold (tagpu_scaffold.c) has the same shape. */
     int restored;
     /* A FRAME WITH NOTHING TO DRAW HANDS NOTHING OVER. Leaving the previous
        frame's hand-over standing would have the Vulkan lane draw last frame's
        terrain over this frame's -- and on the frame a level is torn down, over
-       nothing at all. `s_ncell` -- the gather's own -- is the whole refusal. */
-    if (s_ncell == 0) { s_pubHave = 0; s_abFrame = 0; return; }
+       nothing at all. The gather's grid is the whole refusal. */
+    if (s_cols <= 0 || s_rows <= 0) { s_pubHave = 0; s_abFrame = 0; return; }
 
     /* THE FIELD, NOT A STATE MACHINE'S WORD FOR IT. This says exactly "a
        restore request STANDS for this atlas" -- no more, and in particular not
@@ -1577,7 +1850,7 @@ void tagpu_terr_render(const TAGPU_FXVIEW* v)
             s_abFrame = tagpu_vk_ab_arm("terr");
         }
 
-        /* PUBLISHED AFTER THE GATHER: these are the instances, the numbers and
+        /* PUBLISHED AFTER THE GATHER: these are the grid, the numbers and
            the texels this frame built, and the Vulkan lane is about to draw the
            same ones. */
         terr_publish(v, restored, L);

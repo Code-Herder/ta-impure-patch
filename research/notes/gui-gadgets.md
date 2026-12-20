@@ -70,7 +70,7 @@ GUI0IDControl*  ctrl = top->ControlsAry;                 /* top + 0x04 */
 | `+0x04` | `ControlsAry` → panel record, gadgets follow | [BINARY-VERIFIED] `0x4AB06B`, `0x49FE7D` |
 | `+0x08` | `OnCommand` — `__stdcall void(GUIInfo*)`; reads the actuated index from `gi->UIChange_f`, **not** an argument, **and writes its answer back to the same field** (clear it to `-1` or the pump pops the screen — see §1.3) | [BINARY-VERIFIED] `0x4A967F`, `0x4AA790` |
 | `+0x10` | flags (bit `0x800` re-runs a stage on pop) | [BINARY-VERIFIED] `0x4A96B7` |
-| `+0x14` | `Active_b` — set to 1 on the GUI newly exposed by a pop | [BINARY-VERIFIED] `0x4A96A7` |
+| `+0x14` | `Active_b` — 1 asks `0x4AB0B0` to blit the screen's surface into the frame at the next compose, which clears it (`0x4AB111`, `0x4AB13F`). Set on the GUI newly exposed by a pop (`0x4A96A7`), on the top screen at a gadget draw (`0x4A5F5E`), and on the screen a load with flag `0x800` covers, after its modal dim (`0x4AA975`); Impure's in-game panel sets it on the screens under it at its reopen after a size change (`tagpu_menu.c`, `reblit_under`) | [BINARY-VERIFIED] `0x4A96A7`, `0x4A5F5E`, `0x4AA975`, `0x4AB111` |
 | `+0x20` | focused gadget index | [BINARY-VERIFIED] `0x4A9BA6`, chat opener and textfield click write it |
 | `+0x24` | **background surface** — `GUI_StageUpdateDraw`'s `0x40` redraw repaints the WHOLE panel surface from it, `0x4C6B70(panel+0xBC, this, 0, 0)`, before it draws a single gadget; NULL falls back to the picture handler `0x4B0230(gi, 0, panel+0xC4)` | [BINARY-VERIFIED 2026-09-18] `0x4A90FE`, `0x4A9105` |
 | `+0x4F` | `GUIName[16]` | [CORPUS] |
@@ -480,6 +480,19 @@ the value live: `FXVOL`'s (`0x45BDE0`) writes `main+0x37F0C` and reprograms the 
 `GAME` (`0x45C070`) writes `main+0x38A4B`. Confirmed live: `ui set FXVOL 48` then
 `ui set FXVOL 7` leaves `main+0x37F0C` reading 48 and then 7. [LIVE]
 
+**`SPEEDS`' `SCREEN` is the scroll speed** [DISASSEMBLED]. Its callback `0x45C170` (installed
+at `0x45EF2E` by the page's set-up `0x45ED50`) stores `max(1, pos·thick/(range−1))` into the
+byte `main+0x1434D` (`ScrollSpeed`, `0x45C20C`) and calls `0x49FA90` (`0x45C212`). Its `thick`
+is **0x41 = 65** (`0x45EEBB..0x45EEC2`) and the knob shows `min(byte, 65)` (`0x45EECE`,
+`0x45EED4`), so the slider writes 1..65 and only the typed command `ScrollSpeed` reaches
+66..255 ([input](engine/input.html), *Fields this module owns*). The byte is snapshotted
+into `0x512F71` by `0x460160` (at `0x4602B6`; called from ARMOPT's handler `0x4609B0` at
+`0x460ABD` and from four shell sites, [INFERRED] as `PREFS` opens) and at `0x45CE48`. `SPEEDS`' `UNDO` (`0x45EBA7`) puts the snapshot
+back at `0x45EC0A`; its `RESTORE` (`0x45EC65`) writes the default 0x20 at `0x45ECC2`, with the
+speed ceiling and the live speed at 10 and the interface defaults; `SPEEDS`' handler `0x45EAD0`
+saves nothing. `PREFS`' `PREV` (labelled OK, `0x45FD45`) saves every setting through `0x430F00`
+at `0x45FD5F`; its `Cancel` (`0x45FD73`) restores the byte from the snapshot at `0x45FECB`.
+
 **A slider bound to a listbox is not a value.** `0x4A3EF0` scans the panel for the
 `id 2` gadget sharing the slider's `assoc`; when it finds one the slider becomes that
 list's scrollbar and `Gadget_PropagateAssoc 0x4A2BE0` recomputes it from `top` — so
@@ -532,7 +545,11 @@ stop when the running ordinal equals the *consuming* gadget's `+0x28`
 (`0x4A1839`, `0x4A1C9B`, `0x4A25D7`, `0x4A2ED8`, `0x4A3110`, `0x4A3864`, `0x4A3F98`,
 `0x4A4DA4`, `0x4A5402`, `0x4A56F9`, `0x4A5FEF`, `0x4A71F2` — all the same loop).
 So `+0x28` is not a font *number* in any absolute sense: it is an index into the
-screen's own list of `id 7` gadgets. [BINARY-VERIFIED] In the stock corpus they are
+screen's own list of `id 7` gadgets. [BINARY-VERIFIED] **For a label** (`0x4A56F1..0x4A577D`,
+DISASSEMBLED 2026-12-11), a match draws the text with that record's font `+0xD6` through `0x4C14F0`
+in the palette index `+0x1F`, and no match draws it in the GUI font; `+0xD6` is the `.FNT` stage 1
+loaded from the record's `filename` (`0x4A8EF3`, NULL when the file is missing) and the painter
+takes it unchecked. Stage 1 zeroes a label's `+0x1F` (`0x4A903D`), so an ink is written after it. In the stock corpus they are
 named `FONT` / `ARMFONT` / `CORFONT` and `ARMBUTT` / `CORBUTT` — 68 of them, the
 third most common type. [CORPUS]
 
@@ -648,6 +665,9 @@ surface. [BINARY-VERIFIED, strings]
 **In game:** `%sMAIN2.GUI` (`0x509570`, used at `0x497BA4`) · `%sGEN.GUI` (`0x50282C`) ·
 `BUILDER.GUI` (`0x502844`) · `TABMENU` · `UNITINFOx`
 
+SKIRMISH's handler, its seat button `Player<N>` and its Difficulty gadget are mapped in
+[the GUI](engine/ui.html), *The SKIRMISH screen's handler `0x47AE60`*.
+
 **Build pages are `<UNITNAME><page>.GUI`** — `sprintf` at `0x41B286` with the format
 `%s%d.GUI` (`0x502838`), the `%s` being a unit-name buffer built immediately above. So a
 builder's menu is per-unit and paged, and page *n+1*'s gadgets live in a **file that is
@@ -655,7 +675,7 @@ not loaded** while page *n* is up. [BINARY-VERIFIED]
 
 ---
 
-## 7. `help` is parsed and then wiped
+## 7. `help` is parsed and then wiped, and what shows it
 
 `help` really is `char[128] @ +0x33` — both the reader (`0x4AD485`) and TA's own
 serializer (`0x4AD30A`) name that offset — but **the value from the `.GUI` never
@@ -693,9 +713,16 @@ So a reader should keep reporting `help`: it is empty far more often than not, b
 it is populated it is real. Note `StartLocation`'s help describes the *other* stage —
 observed, not explained.
 
-No tooltip appeared on screen when the pointer was parked over a build button with the
-in-game panel up, and with `help` empty on every build gadget there is nothing for a
-tooltip to show. Whether TA's tooltip renderer is the consumer of `+0x33` is [INFERRED].
+**What shows it: the gadget named `HELPTEXT`** [DISASSEMBLED 2026-12-11, `0x4AA573..0x4AA654`;
+MEASURED on the in-game panel]. Whenever the hovered gadget (`gi+0x68`, the last active one in
+file order holding the pointer) changes, the pump looks on the top screen for a gadget whose name is
+exactly `HELPTEXT` (16 bytes, the string at `0x5098C4`) and copies the hovered gadget's `+0x33`,
+through Translate, into its text `+0xB6`, or the empty string (`0x5119B8`) with nothing hovered, and
+sets `gi+0xCCA` for the redraw. The copy is the string's own length (`0x4AA632..0x4AA648`), so a help
+string written at run time must end inside its 128 bytes. A screen without that gadget shows nothing, which is
+every in-game stock panel. The Impure options panel has one ([settings](modules/settings.html), *The
+in-game panel*) and writes every record's `+0x33` after the load, since the `.GUI`'s value does not
+survive it.
 
 ## 7.1 `grayedout` is used, and is not the same as `active`
 
@@ -943,13 +970,13 @@ art drawn for it. `tools/guiart.py` splices a seven-recess panel out of `visuals
 pixels so the lab can show the layout, but that output is a derivative of the game's art
 and exists only to be looked at.
 
-**How G18 resolved it, and what shipped** [BUILT 2026-09-09]. `RENDER.GUI` carries its own
-`anims/render.gaf` in a `.ufo` the DLL writes, holding one **uncompressed** 304×212 frame
-drawn from nothing in palette indices — the ramp 55..63, which is where `tools/guipanel.py`'s
-colours already sat. At screen-load the DLL composes `frontend.gaf`'s `back*` nine-slice from
-the **player's own install** and repaints that frame's plane in place through `+0x10
-PtrFrameBits`; uncompressed is what makes the repaint one copy. So the shipped art is ours,
-the art on screen is theirs, and a missing `frontend.gaf` leaves the drawn frame standing.
+**How a screen of ours does it.** The in-game panel's records get frames and sequences of the DLL's
+own after stage 1, which no archive holds: `+0xB8` of an `id=12`, `+0x2F`, `+0x13B`, `+0x17` and
+`+0x19` of an `id=1` ([settings](modules/settings.html), *The in-game panel*). Stage 1 writes those
+fields from the art it finds and the teardown frees none of them, so the write stands until the
+next stage 1. The frames are raw 8bpp (`+9 == 0`) with a real pointer at `+0x10`, composed from the
+player's own install, so nothing of the game's ships. The two front-end screens still carry a drawn
+frame each in their own GAF.
 A panel with no `id=12` at all gets the engine's own composed dialog ground instead — which
 is what `MSGBOX`/`YESORNO`/`EXITMENU` are, and what the screen looked like before its `id=12`
 existed.

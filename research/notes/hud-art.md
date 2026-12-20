@@ -33,7 +33,15 @@ this page gives a reason or a number, `pixel-forge.md` gives the step.
   and `win_one`;
 - every 9-slice plate, strip and button, each with its pressed version where it has one.
 
-The 28 icons, the marker badge, the playhead and the timeline fill come from the earlier method
+**The top bar's three buttons are emblems**, not buttons on a plate: the wiki's book, the
+rewind arrow (turning counter-clockwise) and the Impure Config cog, raised khaki steel with a dark
+rim, each with a pressed take, painted together on one sheet so they match (pixel-forge
+`topbar-icons`, Nano Banana Pro at 4K; the sheet, its prompts and the cutter that boxes all six in
+one common square are under `.data/hud-art/work/topbar/`). Each part is the whole button, drawn
+`whole` over the 28-bar-pixel square: `rewind_emblem` in `art/hud/`, `wiki_emblem` and
+`config_emblem` in `art/wiki/kit/`.
+
+The 27 icons, the marker badge, the playhead and the timeline fill come from the earlier method
 and were not repainted (*Gaps*). That method painted with Codex in a "distressed gunmetal" look
 and tried several looks for the whole HUD. Its record, prompts included, is in this page's git
 history (`git log -- research/notes/hud-art.md`).
@@ -435,10 +443,15 @@ filed design against the spec:
 |---|---|---|
 | `row_one` | 250 × 27.49 | 250 × 27 |
 | `head_one` | 250 × 23.29 | 250 × 23 |
-| `foot_one` | 204 × 36.48 | 204 × 36 |
+| `foot_one` | 204 × 36.48 | 204 × 36 (five bays; the sixth is spliced, below) |
 | `tp_one` | 284 × 46.6 | 284 × 46 |
 | `rail_forks` | 456 × 43.99 | 456 × 44 |
 | `win_one` | 428 × 274.1 | 428 × 272 |
+
+`foot_one` holds six bays at 244.078 × 36.48 units: the painted plate's second bay with the gap
+after it (x 41.28..81.36 units, cut at the middle of the gaps on either side) is copied once more
+after it, the seam crossfaded over 25 px of the filed image in premultiplied colour, and the kit's
+`xs` bands and `wells` follow the copy (`bay_marks` is the fifth well). No art was repainted.
 
 `rail_one` was painted 420 × 46.51 against 420 × 46. It is now 338.88 units long (*Seamless
 middles*).
@@ -634,7 +647,8 @@ DLL emits textured quads.
     - **For a grid part,** the painted band length is the band's design length.
     - **For a 9-slice,** it is the middle's painted width at its row's edge scale: the top and
       middle rows at the top edge's drawn width over its slice, the bottom row at the bottom
-      edge's. This is how CSS `border-image-repeat: round` sizes the tile.
+      edge's. This is how CSS `border-image-repeat: round` sizes the tile. A middle shorter than half
+      its tile is not drawn, unlike CSS: the two edges meet, sharing the box in their own proportion.
     - In the DLL each copy is one more quad with the band's own texture coordinates.
 - **The mockup composes every part itself,** on a canvas of the snapped box's size
   (`composeGrid`, `composeNine`, `composeTile`, and `composePiece` for a whole part or an icon),
@@ -764,7 +778,7 @@ as it was before the fit: `fit.py` resamples down only.
 ## Gaps
 
 - **The icons, the marker badge, the playhead and the timeline fill were not repainted.** These
-  31 parts were cut from Codex paintings of the earlier method, by `iconcut.py`, `cut.py` and
+  30 parts were cut from Codex paintings of the earlier method, by `iconcut.py`, `cut.py` and
   `tile.py`: the icons in khaki stencil, the rest in that method's gunmetal and green. They were
   not repainted in worn painted steel.
 - **`rail_forks` keeps a 94-unit period.** It was banded before `seamband.py` learned to compact a

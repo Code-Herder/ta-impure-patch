@@ -42,30 +42,37 @@ void tagpu_vk_terr_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t sl
    `prepare`. */
 int  tagpu_vk_terr_ab_frame(void);
 
+/* THE HEIGHT GRID THIS SLOT'S SET NAMES, for a pass that samples it in the
+   same submission (tagpu_vk_range.c): the R8 image of the map's height byte
+   per 16-px cell, and its size in cells. VK_NULL_HANDLE unless this slot's set
+   names this pass's own height image and a copy has been recorded into it.
+   `serial` is the mirror serial the image holds: it changes whenever the grid does.
+   The view lives as long as this slot's set names it -- the retire of item 3
+   destroys a replaced image only once no slot's set does -- so a pass that
+   asks after this slot's `prepare`, and binds what it is told for this slot
+   alone, is covered by the same proof. */
+VkImageView tagpu_vk_terr_height(uint32_t slot, int* w, int* h, unsigned* serial);
+
 /* Give everything back. Called by the seam from `vk_down`, after its
    vkDeviceWaitIdle and before the device is destroyed. Safe when nothing was
    ever built. */
 void tagpu_vk_terr_down(const TAGPU_VKPASS* d);
+/* The same, but the base atlas's image and its fill are kept: for a swapchain rebuild the seam
+   has waited the device idle for, and only by a pass that owes no teardown -- a lost device or a
+   refused pass gives everything back. */
+void tagpu_vk_terr_down_keep_atlas(const TAGPU_VKPASS* d);
 
 /* 1 while the pass has stopped drawing mid-frame because the device would not
-   give it this frame's resources, and is waiting for the seam to tear it down.
-   THE SEAM MUST vkDeviceWaitIdle BEFORE CALLING `_down` FOR THIS: the pass
-   cannot destroy anything itself at the moment it finds out, because only its
-   own slot's fence has been waited on and the command buffer of the frame in
-   hand already names its objects. Checked at the top of a frame, before
-   anything is recorded.
-
-   PAIR IT WITH `_down_paid`, AND DO NOT LET AN ORDINARY TEARDOWN SETTLE IT.
-   `vk_down` and `vk_resize` call `_down` for their own reasons and would
-   otherwise consume an outstanding debt -- leaving the pass latched at
-   ST_REFUSED, which `prepare` treats as terminal, so a transient refusal
-   followed by a window drag would kill the pass for the life of the PROCESS.
-   The seam calls `_down_paid` after its drain; every other caller of `_down`
-   leaves the debt standing and the pass comes back ST_UNBUILT. */
+   give it this frame's resources. The game's picture has a hole without this pass, so
+   the seam brings the whole lane down at the top of the next frame and the retry
+   rebuilds it (render_vk.c's budget, then GDI); the wiki's copy only loses its stage
+   (`_down_refused`). The pass destroys nothing itself:
+   only its own slot's fence has been waited on, and the command buffer of the
+   frame in hand already names its objects. */
 int  tagpu_vk_terr_down_owed(void);
-/* The seam, after its vkDeviceWaitIdle: tear the pass down AND settle the
-   debt, so `_down`'s ST_REFUSED latch applies to this teardown only. */
-void tagpu_vk_terr_down_paid(const TAGPU_VKPASS* d);
+#ifdef TAGPU_SCENE_WIKI
+void tagpu_vk_terr_down_refused(const TAGPU_VKPASS* d);
+#endif
 
 
 

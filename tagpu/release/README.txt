@@ -11,7 +11,8 @@ WHAT IT IS
     - every unit, wreck, feature, effect and the terrain drawn by the patch,
       at the screen's resolution, instead of the 1997 software renderer
     - Classic++: the game's art restored to true colour, lit, with cast shadows
-    - a strategic zoom on the mouse wheel
+    - a strategic zoom on the mouse wheel, out to a Mega map of the whole map
+      with strategic icons for the units
     - 0 to N weapons per unit, for units built for it
     - the game's own UI drawn by the patch too
     - every game recorded, with a Replays browser, replay controls, taking
@@ -27,7 +28,8 @@ WHAT IT IS
   TA Twilight and TA: Escalation. For a mod, copy it into the mod's folder and
   leave the mod's files as they are, TADR's included. TADR's own code does not
   run while the patch is installed: no TADR demo recording (the patch records
-  games itself, see REPLAYS), no TADR mega map or overlays.
+  games itself, see REPLAYS), no TADR overlays, and the patch's own Mega map and
+  strategic icons stand in for TADR's.
   gammata's drop-in package is not supported yet.
 
   Needs a GPU and driver with Vulkan (1.0 or later). Runs under Wine too;
@@ -61,8 +63,9 @@ OPTIONS -- UNTIL THE GAME HAS A MENU FOR THEM
 
   The Visuals rows "Resource snapping" and "Quick mex/geo" are kept per mod.
   They start on in stock TA, Total Mayhem, ProTA and TA Twilight, and locked
-  off in TA: Escalation, TA Zero and any other mod. The per-mod rules are the
-  files in profiles\, which the patch creates when they are missing.
+  off in TA: Escalation, TA Zero and any other mod. What you change in them is
+  kept in profiles\, one file per mod; delete a line to go back to the mod's
+  default. Older rule files there are renamed .migrated and no longer read.
 
   Everything is ON by default. A pass is turned off by an empty file next to
   TotalA.exe named tagpu_<pass>.off, and back on by deleting that file. The
@@ -130,8 +133,8 @@ WHAT IT WRITES
   the oldest recordings beyond the newest 50, never a favourite, a bookmarked
   one or one with a taken-over branch.
 
-  profiles\ in the game folder: the per-mod rules for resource snapping and
-  Quick Build, created at start when missing.
+  profiles\ in the game folder: your changes to resource snapping and Quick
+  Build, one file per mod, written when you change one.
 
   impure-patch.ufo next to TotalA.exe: the patch's own menu screens, written at
   every start.

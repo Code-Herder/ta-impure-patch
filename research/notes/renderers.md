@@ -19,9 +19,9 @@ date; **[OPEN]** = not settled.
 |---|---|---|
 | What it is | **a preset of the Classic++ pipeline**, `assets=0 light=0`, in full colour — what tagpu draws with Classic++ off; the lab's `lane=classic` | the lab's `lane=classicpp` at its current defaults |
 | Claim | **pixel parity** with itself: it must not move by a pixel, and the lab's parity ritual is the proof | none against the engine; it is judged by eye and measured against the lab |
-| Textures | the engine's GAF frames and tiles expanded through the engine's own palette into **RGBA8 base atlases** (alpha 0 at a frame's key), `NEAREST`, nothing restored. A palette index reaches a world shader only as a flat colour — a flat face, an effect's line, a marker — or the unexplored black, and is looked up in the same unscaled table | **restored true colour for all three atlases** — terrain tiles, feature sprites and unit textures — through the `unditherer` full model. Units: 4-texel padded atlas, trilinear to mip level 2, 4× anisotropic. Tiles and sprites: 1:1, `NEAREST`. *In the game: the terrain (G14c), the feature and effect sprites (G14e) and the unit textures (G14g, 2026-09-05) — the sprites and the units lazily on first draw; the unit atlas padded, aligned and mipped as this row says (§5 step 2).* |
+| Textures | the engine's GAF frames expanded through the engine's own palette into **RGBA8 base atlases** (alpha 0 at a frame's key), and the terrain's tiles kept as an R8 atlas of indices each texel of which is looked up in the same palette, `NEAREST`, nothing restored; below a texel a target pixel the terrain's tiles and the feature frames read their mip chains instead ([terrain & depth](terrain-depth.html) §7.1; in the game only, the lab draws level 0). A palette index reaches a world shader only as a flat colour — a flat face, an effect's line, a marker — or the unexplored black, and is looked up in the same unscaled table | with *Undithered assets* on (`assets=1`; off by default, and then the base atlases as Classic draws them), **restored true colour for all three atlases** — terrain tiles, feature sprites and unit textures — through the `unditherer` full model. Units: 4-texel padded atlas, trilinear to mip level 2, 4× anisotropic. Tiles and sprites: 1:1, `NEAREST`; below a texel a target pixel the tiles and the feature sprites read the restored atlas's mip chain (the base atlas's where that chain does not fit or is not current). *In the game: the terrain (G14c), the feature and effect sprites (G14e) and the unit textures (G14g, 2026-09-05) — the sprites and the units lazily on first draw; the unit atlas padded, aligned and mipped as this row says (§5 step 2).* |
 | Terrain | the engine's 32-px tile blit, no height, no light | the same tiles in restored colour, per-pixel lambert from the heightfield normal, **normalised so level ground is exactly 1.0** (the art is already lit). *In the game since G14f (2026-09-05): the engine's height grid as an R8 texture per map, the lab's 16-px grid normals evaluated per fragment; feature sprites take the ground's lambert at their anchor as the lab's do* |
-| Units | the engine's lit-rasteriser row for a **structure** under the Shading option (per vertex, interpolated, `ftol(5·N·L) & 0x1F`, `L = (−0.8, 1.0, 0.25)`) and the neutral row for every other unit, applied as an **RGB multiplier** `k[row]` fitted to the engine's `PALETTE.SHD` ([GPU status](gpu-status.html) §2.88, §2.106) | the same face shade, then a per-pixel lambert in map space from the posed face normal, same level normalisation — **in the lab**. *In the game the units take the face shade `k[row]` (G20c, both presets) and the lambert of the LEVEL normal only: `tagpu_posedraw.c` publishes `uLambert = 0` (`inc/tagpu_posedraw.h`), so the posed normal is never used and slope shading on a unit does not exist in the game; the shadow term inside `taLambert` stays. Pieces the engine draws unshaded take the neutral row, `k = 1.0`. The lab lights every face from its own `SH_L` (`−0.35, 0.80, −0.49`) and does not shade like the engine's lit rasteriser* |
+| Units | the engine's lit-rasteriser row for a **structure** or a 3D wreck under the Shading option (per vertex, interpolated, `ftol(5·N·L) & 0x1F`, `L = (−0.8, 1.0, 0.25)`) and the neutral row for every other unit, applied as an **RGB multiplier** `k[row]` fitted to the engine's `PALETTE.SHD` ([GPU status](gpu-status.html) §2.88, §2.106) | the same face shade, then a per-pixel lambert in map space from the posed face normal, same level normalisation — **in the lab**. *In the game the units take the face shade `k[row]` (G20c, both presets) and the lambert of the LEVEL normal only: `tagpu_posedraw.c` publishes `uLambert = 0` (`inc/tagpu_posedraw.h`), so the posed normal is never used and slope shading on a unit does not exist in the game; the shadow term inside `taLambert` stays. Pieces the engine draws unshaded take the neutral row, `k = 1.0`. The lab lights every face from its own `SH_L` (`−0.35, 0.80, −0.49`) and does not shade like the engine's lit rasteriser* |
 | Shadows | the engine's rules. **In the game**: the 5-px silhouette drop for mobiles and the cached slant for structures, each blended once per silhouette pixel (G13n). **In the lab**: both since G14j (2026-09-07) — the silhouette for a mobile unit and, for a structure, the slant from the pack's caster mesh (every face of every visible, cached piece), projected and blended the way `tagpu_native.c`'s `emit_slant` does it. The silhouette only from 2026-09-04 to then; this row claimed the lab had both before that, when it had neither | a depth map along `shadowsun`, PCSS-lite (the blocker search: the receiver's own texel and the 16 Poisson taps since G14i, 8 ring taps before; 16-tap Poisson PCF), receiver-plane bias, per-caster length `14 + 0.25·height`; hills cast and receive; an airborne caster follows `airshadow` (§2.2). *In the game since G14i (2026-09-06): `tagpu_shadow.c`'s map-anchored depth map, the read-back in the terrain and unit shaders, the hills from a static mesh, the replacement meshes casting, the two Classic sub-passes off under the switch; measured against the lab in §5 step 5* |
 | Suns | one, the engine's `L = (−0.8, 1.0, 0.25)` in model space, applied to structures only | **three** knobs: `sun=324.5,53.1` (terrain), `unitsun=215.5,53.1` (= `SH_L` in map space), `shadowsun=225,40` |
 | Fog of war | one RGB rule after lighting (§2.6): the R+G+B mean, never snapped to a palette entry | the same |
@@ -79,7 +79,7 @@ on `feat-forest` at zoom 1 and 0.25, and trees on a slope sit in the slope's lig
 on beside sun off). Metal Heck (r +0.659, the art painted from the engine's own azimuth)
 barely changes: the sun adds a little relief to what the art already carries, no fight. Coast
 to Coast (peak az 195, the art's light from the opposite side) shows nothing wrong on the
-*land* at its steepest viewport — what it shows is the seabed, §2.3. No map has yet read wrong
+*land* at its steepest viewport (its water is §2.3's). No map has yet read wrong
 because of the azimuth; the per-map option stays on the shelf.
 
 ### 2.2 Aircraft: prototyped, and what the viewer showed  [MEASURED 2026-09-04]
@@ -114,21 +114,49 @@ defers to the game can be made in the game, live. `drop` is the one thing that k
 silhouette alive under the switch: an air unit under `drop` is left out of the depth pass and
 gets the stencil silhouette from the per-unit loop instead, exactly as the lab's `drawUnits` does.
 
-### 2.3 Water: the seabed stays shaded and shadowed
-The viewer lights and shadows underwater cells by the seabed, and never reads the sea level
-in its lighting or shadow receivers **[SOURCE `tools/tascene-view.html`]**. **Decided: keep
-it** — it is part of the approved look. Boats go into the same viewer prototype as aircraft,
-so the shadow of a hull on the seabed is seen before it is built.
+### 2.3 Water is level; the seabed is not lit
+**Decided by the owner, 2026-12-18**, after seeing it in play: the ocean takes no relief. The
+light falls on the surface the player sees, so where the ground is under the sea the rule gets
+level ground's normal and is exactly 1.0.
 
-**What it looks like in the game, and the owner has not seen it** **[MEASURED 2026-09-05,
-by eye — OPEN]**: Two Continents' sea is flat, so the decision never showed there. On Coast
-to Coast, whose seabed has relief, the lit water carries large dark patches where the seabed
-slopes away from the sun — the shore's own gradient continued under the surface
-([classicpp-light-coast-to-coast.png](assets/shots/classicpp-light-coast-to-coast.png), sun
-on beside sun off, eye 2176,1152). The water tiles are painted flat, so the lambert is the only
-thing shaping them, and it reads as stains rather than as depth. Whether that is the look or
-whether the seabed should take level ground's 1.0 (the lab knows the sea level as
-`scene.map.sealevel`; where the engine keeps it has not been located) is the owner's call.
+Before that the terrain was lit by the seabed under the water. The water tiles are painted flat,
+so the lambert was the only thing shaping them, and any sloped seabed read as dark stains
+([classicpp-light-water.png](assets/shots/classicpp-light-water.png), Two Continents, the seabed
+lit beside the rule below).
+
+**The rule** (`tagpu_terr.c` `taLitH` and `taShore`; `tagpu_feat.c` `ground_lambert` is its C twin
+for the sprites):
+
+- the normal is taken from `max(height, sea)`, so the seabed's relief never reaches the light, on
+  the land beside the water either;
+- the relief is weighted by `taShore`: 0 at the waterline and under it, all of it
+  `TAGPU_LIGHT_SHORE` (2) world units above it, and no more than the square of the same weight
+  interpolated over the cell's four grid points;
+- the sea level is the packet's `sea_level` (`main+0x1427F`), read every frame (`uSea`); 0 is a map
+  with no water, and the rule is then the plain one.
+
+**Where the waterline is on screen** **[MEASURED 2026-12-18]**: a point at height h is painted h/2
+rows above its own z, so the water painted at row y is the surface of z = y + sea/2, and that is
+where `taShore` reads the height. Over the first 45 stock maps with a sea (not over 256 × 260
+cells), in the band around each shore, the contour read there agrees with the water of the tile
+art on 94.7 % of the pixels, the contour read at y on 88.1 %, and the best single shift of each
+map on 95.1 %. A finer fit over 12 maps puts the remaining offset under 4 px in both axes: there is
+no systematic one. One map's art can still miss its own grid (Anteer Strait's cliffs, 6 px), which
+is what the squared term is for: without it the cliff's shade stood in the water as a hard dark
+rim.
+
+**Checked** **[MEASURED 2026-12-18]**: the terrain pass captured with `light=1` and `light=0`, at zoom 1
+with `shadows=0`. Pixels whose ground is under the sea that the light moves, before and after:
+Coast to Coast 1 319 087 → 0 and 360 186 → 0 (two views), Two Continents 1 550 135 → 0, Anteer
+Strait 1 574 768 → 0, Etorrep Glacier 1 605 139 → 0. Metal Heck, whose ground is all above its sea, moves by
+2 pixels in 2.5 million between the two builds. Of 24 sprites standing under water on Dire Straits,
+23 took the slope's light before; the 2 sample boxes that still move hold a land sprite's pixels.
+
+**What it does not do.** The land's normal is still read at the fragment's own row, not at the
+z it depicts, so a hill's light sits h/2 rows off the hill's art; only the waterline is corrected.
+The browser lab (`tools/tascene-view.html`) still lights the seabed, so a comparison
+against it differs over water. Cast shadows are unchanged: they are received on the seabed's
+height, as before.
 
 **And the water does not move, so a restored atlas may be a still snapshot** **[MEASURED
 2026-09-05]**. This was raised as a hazard: Classic++ samples an RGBA atlas baked once per map
@@ -385,8 +413,8 @@ every pass, compute the lit and shadowed colour, then in the grey band replace i
 R+G+B mean, without palette quantisation** — and since G20d that is every world pass of both
 presets, the markers included (`tagpu_glsl.h` `TAGPU_GLSL_FOG_GREY_RGB`); nothing of ours reads
 the engine's remap table. Shadows and relief survive as darker
-grey; unexplored stays palette-0 black; the unit and effect discards in the band stay as
-they are. One rule, one place.
+grey; unexplored stays palette-0 black; the effects' discard in the band stays as it is, and a
+unit the engine's draw list holds is greyed like the rest. One rule, one place.
 
 ### 2.7 The shadow map is anchored to the map
 Bounds rebuilt every frame from the eye and the visible height range, with no texel snapping,
@@ -400,7 +428,7 @@ range plus the caster allowance, held constant — so the per-frame height scan 
 The blocker search and the PCF kernel stay in world units as the lab has them.
 
 **The texel rule, refined 2026-09-06 (§2.12).** The zoom is continuous and eased
-(`tagpu_zoom.c`: 10 % geometric notches, 0.25..8, eased over frames), so a texel that is a
+(`tagpu_zoom.c`: 10 % geometric notches, the floor..8, eased over frames), so a texel that is a
 smooth function of zoom would re-anchor the grid every frame of an ease. **Decided: octaves.**
 The *base* texel is the lab's density at 1× — the light-space extent of the 1× window plus the
 caster margins, over `shadowres`; the texel is `base·2^k` with the smallest integer `k`
@@ -760,11 +788,11 @@ feature pass already reads (§3), drawn once per frame in the depth pass. Two Co
 672 × 800 cells. It joins the GL reset protocol like every other object.
 
 ### 2.9 Classic++ applies at every zoom
-Under `vpwide` the view reaches 16× the area at the 0.25 floor. **Decided: all zooms.** The
+Under `vpwide` the view reaches 16× the area at 0.25×, and more below it where the zoom floor follows a large map. **Decided: all zooms.** The
 shadow map's world-per-texel follows the zoom: ~~2048² at zoom ≥ 0.5, 4096² below~~ **2048² at
 zoom ≥ 1, 4096² below, the texel by octave (§2.7, refined 2026-09-06)**; the PCF minimum
 radius follows the texel. Restored textures are mipmapped to level 2, which covers
-0.25 at `ss=2`. The unit vertex cap is unchanged because the depth pass reuses the frame's
+0.25 at `ss=2`; below 0.25× the atlas aliases (the mega map plan's mipmaps landing). The unit vertex cap is unchanged because the depth pass reuses the frame's
 one vertex buffer. The softer shadows at the floor are judged in play — the lab's Classic++
 lane runs at zoom 1 by construction and cannot show them (§4).
 
@@ -782,43 +810,43 @@ game's is tracked). Interviewed with the owner 2026-09-08/09.
 
 **The two rules the owner set.**
 
-*The count has been six, seven, eight and nine, and the changes are unrelated: mouse-wheel zoom
-was cut as a seventh row (below), the **FPS readout** was added as one on 2026-09-09, the **Map
-edge** as the eighth on 2026-09-24 (G20b), and **Vsync** as the ninth on 2026-09-25 (G21e,
-§2.10c). The row table and every geometry number here are the current **nine**.*
-
 1. **The menu never offers the unmodified original engine.** No row has an "off, let the
    1997 code draw it" position — we own the draw, and the only question a row asks is which
    of *our* two renderers owns it.
-2. **Simplify.** Nine gadgets, and everything else demoted to the cfg. (Six when the rules
-   were set; the additions are the readout, a diagnostic rather than a render option, vsync and
-   the map edge — see the row table.)
+2. **Simplify.** The rows of the table below, and everything else demoted to the cfg.
 
-**The screen — a drop-down, not a stock rect** [SHAPE DECIDED 2026-09-09]. `RENDER.GUI`,
-panel `id=0` at `(w−16−304, 32) 304×296` — right-aligned by `MARGIN = 16`, hanging from the
-top bar's underside, over the world. Background gadget `id=12` naming its panel frame. Nine
-`id=1` buttons at `x=166 w=120 h=20` on a **28 px** pitch, each with an `id=5` label at
-`x=14 w=144` **on the same line**:
+**The screen — a window of its own, not a stock rect.** `RENDER.GUI` is a window in the middle of
+the view, four tabs of rows, over the world. Its tabs, its two sizes, its help line and its art:
+[settings](modules/settings.html), *The in-game panel*. Each row is an `id=5` label with an `id=1`
+stage button beside it, on a 24 px pitch.
 
-*The height is **296**, and the arithmetic is why: nine rows on the 28 px pitch put the last
-row's end at `34 + 28×8 + 20 = 278`, the bottom rule (`DIV_BOT`) sits 8 px under it at 286, and
-the panel ends 10 px under the rule. **`tools/guipanel.py` is not the source of truth for this
-number** — it says `W,H = 304,212` — and `PANEL_H` in `tagpu_menu.c` is the one define the
-screen is actually built from (the panel is composed at runtime from the player's install, so
-nothing is regenerated when it changes).*
-
-| y | row | stages | what drives it |
+| tab | row | stages | what drives it |
 |---|---|---|---|
-| 9 | *(the caption, `Render options`)* | — | an `id=5` label above the rule at y=30 |
-| 34 | **Renderer Style** | Classic \| Classic++ \| Custom | sets every row below it |
-| 62 | **Undithered assets** | Off \| On | `assets=` — done, G18a |
-| 90 | **Dynamic lighting** | Off \| On | `light=` — done, G18a |
-| 118 | **Shadows** | Off \| Hard | `shadows=` — G18b; **Soft was the third stage and was dropped 2026-09-22**, because the soft map has no producer and the stage was Off under another name ([GPU status](gpu-status.html) §2.83). Hard is the Classic++ preset |
-| 146 | **Shadow quality** | Low \| Med \| High \| Ultra | `shadowres=` — it sizes the soft map and nothing else, so with no soft map the row is **greyed unconditionally**. It is kept rather than removed: one line un-greys it the day the map's producer is written |
-| 174 | **Supersampling** | Off \| 2× | `ss=` in the store (§2.10b); `tagpu_ss.off` is its lever |
-| 202 | **FPS counter** | Off \| On | `fps=` in the store; `tagpu_fps.on` is its lever — the readout, [GPU status](gpu-status.html) §2.14 |
-| 230 | **Vsync** | Off \| On | `vsync=` in the store (§2.10c) — FIFO present and the limiter's backstop, on by default. Never greyed with the lane; greyed under `tagpu_defaults.off`, where the harness owns it |
-| 258 | **Map edge** | Black \| Mirror | `edge=` in the store (§2.10b); `tagpu_mirror.on`/`.off` are its levers — what the view shows past the map, [GPU status](gpu-status.html) §2.90. Never greyed with the lane: the mirror is drawn under either preset |
+| Graphics | **Renderer Style** | Classic \| Classic++ \| Custom | sets the three rows under it |
+| Graphics | **Undithered assets** | Off \| On \| Off (driver) | `assets=`, off by default and in the Classic++ preset — done, G18a; the third stage is On as chosen and off because the restorer turned itself off on this driver, and a click on it is the retry |
+| Graphics | **Dynamic lighting** | Off \| On | `light=` — done, G18a |
+| Graphics | **Shadows** | Off \| Hard | `shadows=` — G18b; **Soft was the third stage and was dropped 2026-09-22**, because the soft map has no producer and the stage was Off under another name ([GPU status](gpu-status.html) §2.83). Hard is the Classic++ preset |
+| Graphics | **Shadow quality** | Low \| Med \| High \| Ultra | `shadowres=` — it sizes the soft map and nothing else, so with no soft map the row is **greyed unconditionally**. It is kept rather than removed: one line un-greys it the day the map's producer is written |
+| Graphics | **Supersampling** | Off \| 2× | `ss=` in the store (§2.10b); `tagpu_ss.off` is its lever |
+| Graphics | **FPS counter** | Off \| On | `fps=` in the store; `tagpu_fps.on` is its lever — the readout, [GPU status](gpu-status.html) §2.14 |
+| Graphics | **Vsync** | Off \| On | `vsync=` in the store (§2.10c) — FIFO present and the limiter's backstop, on by default. Never greyed with the lane; greyed under `tagpu_defaults.off`, where the harness owns it |
+| Graphics | **Map edge** | Black \| Mirror | `edge=` in the store (§2.10b); `tagpu_mirror.on`/`.off` are its levers — what the view shows past the map, [GPU status](gpu-status.html) §2.90. Never greyed with the lane: the mirror is drawn under either preset |
+| Controls | **Resource snapping** | Off \| 1..8 | the snapping radius ([resource snapping](modules/resource-snapping.html)); held while resource input is not live or the mod's rules (`tagpu_profiles_policy`) give no manual radius |
+| Controls | **Quick mex/geo** | Off \| On | Quick Build; held while resource input is not live or the mod's rules do not offer it |
+| Controls | **Build time left** | Off \| On | `buildtime=` in the store (§2.10b) — the time left over everything being built ([build time](modules/build-time.html)). Never greyed with the lane; in-game only |
+| Controls | **Formation move** | Off \| On | `formation=` in the store (§2.10b); `tagpu_formation.on`/`.off` are its levers — a drag lays the selection out along a line ([formation](modules/formation.html)). Never greyed with the lane; in-game only |
+| Controls | **Smart select** | Off \| On | `smartselect=` in the store (§2.10b); `tagpu_smartsel.on`/`.off` are its levers — a box takes the army before builders and buildings ([smart select](modules/smart-select.html)). Never greyed with the lane; in-game only |
+| Map | **Mega map wheel** | Ctrl+wheel \| Wheel | `mega_map_wheel=` in the mod's `profiles\<id>.ini`, a play option ([camera and zoom](modules/camera-zoom.html) §2.3m) |
+| Map | **Mega map zoom in** | Zoom to mouse \| TADR default | `megazoom=` in the store (§2.10b); in-game only |
+| Map | **Radar dots** | Zoomed out \| Always | `radardots=` in the store (§2.10b) — a radar contact's dot in the world view only where the strategic icons come in, or at every level ([strategic icons](modules/icons.html), *Radar dots*). Never greyed with the lane; in-game only |
+| Map | **Board marks** | Fade 60 s \| Until erased | `marklife=` in the store: how long the [drawing board](modules/board.html)'s lines and markers stay; in-game only |
+| Map | **Draw key** | the key's name | `drawkey=` in the store: a click arms the drawing board's binding and the next key pressed is its key; in-game only |
+| Ranges | **Range rings** | Off \| On | `ranges=` in the store (§2.10b): the weapon range rings ([range rings](modules/range-rings.html)); Off brings the engine's `ShowRanges` circles back and leaves the sensors. Never greyed; in-game only |
+| Ranges | **Attack rings** | Always \| Shift held | `rangeshift=`; greyed while Range rings is Off, as are *Cursor range* and the five class rows; in-game only |
+| Ranges | **Cursor range** | Off \| On | `rangecursor=`: the rings of the unit under the cursor; in-game only |
+| Ranges | **Sensor ranges** | Off \| On | `sensorview=`: the radar, sonar and jammer coverage of the viewed player and its allies, always ([range rings](modules/range-rings.html)). Never greyed with Range rings; in-game only |
+| Ranges | **Sensor preview** | Off \| On | `rangesensor=`: the radar, sonar and jammer coverage of a building being placed, merged into the outline of the existing own and allied coverage of its kinds with the arcs it adds wider (a jammer's brighter), whether or not *Sensor ranges* is on ([range rings](modules/range-rings.html)). Never greyed with Range rings; in-game only |
+| Ranges | **Ground / Air / Nuke / Cannon / LRPC defense** | None \| Enemy \| Allied \| Both | one row a defense class: stage bit 1 is the class's bit of `rangeenemy=`, bit 2 its bit of `rangeally=`; a click writes both masks whole from the five rows; in-game only |
 
 **Every row is live, and that is a rule the menu keeps** [DECIDED 2026-09-09]. Mouse-wheel zoom
 was the seventh row and was **cut**: `tagpu_zoom_init()` runs *once* from `dllmain.c:130` and
@@ -865,8 +893,8 @@ puts the label above, which seven rows have no room for.*
 behaviour prototyped the same day]. The panel opens on the sprocket and closes on the sprocket;
 clicks anywhere else go to the game untouched. Two things forced it, and both are measurements:
 **every row is live**, so a menu you must dismiss to see the effect of is the wrong shape —
-you would click, close, look, reopen; and the panel is 304×296 in a corner, covering ~10 % of a
-1024×768 frame and none of the side panel. It also removes the only place our input code would
+you would click, close, look, reopen; and the panel covers about a third of a 1024×768 frame and
+none of the side panel. It also removes the only place our input code would
 have had to arbitrate with the game's, and makes the earlier *"not measured: whether a `.GUI`
 dispatcher reports a click outside its `id=0` rect"* moot — nothing needs that answer now.
 
@@ -879,10 +907,8 @@ at `main+0x38A47`, and the notes record the seconds *stopping* with TA's own men
 
 **No Apply button** [DECIDED 2026-09-09]. A stage button **is** the setting — there is no
 edit buffer for an Apply to commit — so `OnCommand` writes the row's key on the click and
-the panel is dismissed by the trigger or by clicking away, the way a drop-down is. Not only
-a visual choice: it removes a gadget from the `.GUI` and means no code ever has to
-gather every gadget's state at once. It also takes 40 px off the panel, which is why the
-height is 296 and not 336.
+the panel is closed by the trigger or by its Done button, which commits nothing: no code ever
+has to gather every gadget's state at once.
 
 **The ground is `frontend.gaf`'s own `back*` nine-slice** [DECIDED 2026-09-09] — the shell's
 mottled panelling, 64×64, composed at the panel's size (`tools/guipanel.py --nine back` is the
@@ -890,22 +916,15 @@ lab's copy of it). Three were
 built and looked at: `dia` (TA's dialog exactly — `diatile` is *one colour*, flat black, in a
 grey bevel), `back`, and a `hybrid` putting the back texture inside the dia frame. `back`
 was chosen. **Use `backtile` frame 4, not 0** — frame 0 carries a lit bottom edge that puts
-seams through a tiled centre. Only the eight recesses are drawn over it; `text16*` is a
-*blue* text-field well, not a neutral recess, which is why they cannot come from the kit.
+seams through a tiled centre. Over it go only the help line's well (commongui's `lightbar`) and the
+rules of the section headings.
 
 **What opens it: a frameless sprocket on the top bar** [DECIDED 2026-09-09]. 28×28 in the
-32 px bar, right-inset by **`MARGIN = 16`** — the *same* margin the panel is right-aligned
-by, so the icon's right edge and the drop-down's right edge land on one line and the menu
-visibly drops from the icon. Both are anchored to the frame's **right edge**, never to a
-fixed coordinate: `trigger_at(w) = (w − 16 − 28, 2)` and `panel_at(w) = (w − 16 − 304, 32)`,
-which is 980 and 704 at 1024, 1876 and 1600 at 1920. `tools/guipanel.py --trigger` generates
+32 px bar, right-inset by **`MARGIN = 16`** and anchored to the frame's **right edge**, never to a
+fixed coordinate: `(w − 16 − 28, 2)`, at 980 at 1024 and 1876 at 1920. `tools/guipanel.py --trigger` generates
 the icon; nothing of the game's art is in it. **The DLL draws it and hit-tests it** — see the
 resolved *who hosts the trigger* gate below — so it never enters the `.ufo` and stays generated
 geometry plus nine palette indices.
-
-*The inset was 36 for a day — the position picked by eye from the prototype, which was not
-derived from anything. `MARGIN` is the only non-arbitrary number available, and using it for
-both rects is what turns the placement into a rule.*
 
 - **The engine already ships the idea of a frameless icon button.** `mainmenu.gui` GADGET5
   `Credits` — the Cavedog logo — is an ordinary `id=1` button with `text=` empty and
@@ -990,21 +1009,19 @@ is **use TA's gadget/UI mechanism as much as possible**, and every choice below 
    `impure/`, a folder no stock or mod archive has, and GUI_Load is pointed there for our names
    ([GPU status](gpu-status.html) §2.12), so a mod that renames its gui folder cannot hide them.
    New names go in
-   a `.ufo` and overrides go loose — measured, `file-formats.md` §5 — and `RENDER.GUI` plus our
-   GAF are new names, so a `.ufo` is the engine's own answer. The DLL writes it rather than CI
+   a `.ufo` and overrides go loose — measured, `file-formats.md` §5 — and our screens
+   are new names, so a `.ufo` is the engine's own answer. The DLL writes it rather than CI
    shipping it, so distribution stays **one `ddraw.dll`** and the archive can never drift out of
    step with the DLL that expects it. The writer is cheap because a **literal-only SQSH method-1
    stream is a valid uncompressed encoding** (`file-formats.md` §5), so there is no compressor.
    ○ **If the asset set ever grows much beyond these two files, revisit and let CI build it
    instead** — the single-file property stops being worth a hand-rolled archive writer at some
    size, and that trade should be re-taken rather than inherited.
-2. **The frame in the `.ufo` is our *drawn* panel** (`guipanel.py`'s `draw_panel()`, nothing
-   sampled), because Cavedog's pixels can never ship. At screen-load time the DLL composes the
-   chosen `back*` ground from the **player's own install** — read through the engine's loader,
-   long after HAPI is up — and repaints the frame's pixel buffer in place (`+0x10
-   PtrFrameBits`). Ship the frame **uncompressed** and that is a flat `w*h` copy. If the
-   composition ever fails the drawn frame is still there, so the failure mode is a plainer
-   panel, not no panel.
+2. **The panel's art is never in the `.ufo`**, because Cavedog's pixels can never ship. At each
+   open, after stage 1, the DLL gives the loaded records frames of its own in memory, composed from
+   the **player's own install** through the engine's loader ([settings](modules/settings.html), *The
+   in-game panel*). If the ground's composition fails, a face drawn in palette indices stands in
+   for it, so the failure mode is a plainer panel, not no panel.
 3. **The screen is pushed with `0x495207`'s idiom**, transcribed: save `main+0x37EA0`, write
    `"RENDER.GUI"`, `GUI_Load(gi, main+0x37EA0, flags)`, set `+0x08` to our `OnCommand` and
    `+0x0C` to `main`. Closing restores the saved name and pops our screen with `GUI_Pop` when it
@@ -1237,10 +1254,8 @@ small "Options" button at the top right over the engine's top bar, opening a **D
 panel of buttons and steppers for every Classic++ knob; three shapes were prototyped against
 it (a drop-down, a full panel, an edge rail; the full panel won).
 
-**The placement came back; only the drawing moved.** The 2026-09-09 design is again a small
-icon at the top right of the bar opening a drop-down — what changed is that the panel is the
-engine's own gadgets on its own GAF art instead of pixels the DLL paints, and that the
-drop-down beat the full panel this time round. So the old reasoning is not moot, it is the
+**The trigger is there; the drawing is the engine's.** A small icon at the top right of the bar
+opens a panel of the engine's own gadgets, instead of pixels the DLL paints. So the old reasoning is not moot, it is the
 **fallback**, and it still holds where the overlay is concerned: the composite draws our
 non-empty pixels over the engine's frame outside the viewport, the top-right ~400 px of the
 1024-wide frame are bare panelling, the DLL sees every window message before the game and
@@ -1325,7 +1340,7 @@ exception: nothing but the menu ever wrote it and it was never released, so it i
 | key | default | note |
 |---|---|---|
 | `style` | `classic++` | `classic`, `classic++` or `custom` — see *the preset* below |
-| `assets` | 1 | undithered |
+| `assets` | 0 | the game's own dithered art; 1 is undithered (*Undithered assets* on, which makes the style Custom) |
 | `light` | 1 | |
 | `shadows` | `hard` | also drives the engine's shadow bits; **not part of the preset** (below) |
 | `shadowres` | 2048 | greyed until the soft map has a producer; stored anyway |
@@ -1342,13 +1357,28 @@ exception: nothing but the menu ever wrote it and it was never released, so it i
 | `mixingbuffers` | 32 | 8, 16, 24 or 32: the sounds the engine plays at once. No row; not a Visuals value, but the same loader reads it |
 | `vsync` | 1 | on: the present waits for the vertical blank, and the frame limiter keeps a backstop just above the monitor's rate; off: nothing holds the frame rate. The only pacing there is (§2.10c) |
 | `placespacing` | none | `NAME:n,NAME:n`: the multi-building placement's spacing per building type, by its unit name (`ARMSOLAR:2`), `n` 1..16 empty cells between neighbouring sites; a type at 0 has no entry, at most 64 types, a name of `[A-Za-z0-9_-]` only. No row: Alt+Z / Alt+X with a building armed step it ([quality of life](tadr-port/quality-of-life.html#what-impure-does)) |
+| `megazoom` | `mouse` | `mouse` or `tadr`: where leaving the mega map lands. `mouse` holds the point under the pointer, as the zoom does; `tadr` puts that point at the view's centre. The in-game panel's *Mega map zoom in* row (Zoom to mouse / TADR default); read at every notch. |
 | `replayhud` | 100 | 75, 100, 125 or 150: the replay HUD's own scale, in percent; one HUD unit is the screen height / 720 times it, whatever `hudscale` is ([The replay HUD in game](hud-in-game.html)). No settings row: the HUD's own scale button writes it, cycling the four |
+| `iconscale` | 100 | 75, 100, 125, 150 or 200: the strategic icons' size, percent of BAR's (`UnitIconScaleUI` 1.05) ([strategic icons](modules/icons.html)) |
+| `icondist` | 100 | 50, 75, 100, 150 or 200: the distance the icons take over at, percent of BAR's 3000 elmos; 200 = icons only from twice as far |
+| `iconfade` | 33 | 0, 33 or 67: the fade band, percent; 0 = BAR's hard switch, 67 = Recoil's own. 33 keeps 1× the stock frame on every frame up to about 2600 px tall. The three icon keys have no row ([settings](modules/settings.html) §2.12), are read live by both threads, and under `tagpu_defaults.off` take these defaults |
+| `formation` | `on` | `on` or `off` (`1`/`0` also read): formation move — a drag with the order button lays the selection out along the drawn line ([formation](modules/formation.html)). The in-game panel's *Formation move* row; read at each press, so a change applies from the next one. Its levers `tagpu_formation.on`/`.off` win over the key; under `tagpu_defaults.off` the store is ignored and the move is off |
+| `shading` | `on` | `on` or `off` (`1`/`0` also read): the engine's Shading option, option word bit 5 — a structure's faces on the lit rasteriser's rows, in the GDI lane and in ours alike. No row; the render check turns it off, so the two lanes are compared unshaded. Read at the store's push, as the other engine bits are; under `tagpu_defaults.off` the store is ignored and the registry's `Shading` applies, which the engine's saver has set to the last value pushed |
+| `antialias` | `on` | `on` or `off` (`1`/`0` also read): the engine's Anti-alias option, option word bit 1 — the engine bakes a structure, a 3D wreck included, at 2× into a scratch filled with the key, palette 1 (dark red), and halves it through its blend table (`0x4B95A0`), so a hole averaged with a texel beside it becomes a colour that is not the key: a red fringe. The GDI lane alone presents that bake; Impure's own antialiasing is `ss`. No row; the render check turns it off with `ss=1`, so both lanes take one sample a pixel. Read at the store's push; under `tagpu_defaults.off` the registry's `Anti-Alias` applies, which the engine's saver has set to the last value pushed |
+| `buildtime` | `on` | `on` or `off` (`1`/`0` also read): the time left over everything being built, above its health bar ([build time](modules/build-time.html)). The in-game panel's *Build time left* row; read every frame; under `tagpu_defaults.off` it is off |
+| `smartselect` | `on` | `on` or `off` (`1`/`0` also read): smart box select — a left box takes the army in it before its builders and its buildings, with BAR's keys held at the release ([smart select](modules/smart-select.html)). The in-game panel's *Smart select* row; read at each release. Its levers `tagpu_smartsel.on`/`.off` win over the key; under `tagpu_defaults.off` the store is ignored and the box is stock's |
+| `ranges`, `rangeshift`, `rangecursor`, `sensorview`, `rangesensor` | `on`, `off`, `on`, `on`, `on` | `on` or `off` (`1`/`0` also read): the weapon range rings, the attack rings only under Shift, the rings of the unit under the cursor, the own and allied sensor coverage always, the sensor preview while a building is placed ([range rings](modules/range-rings.html)). The in-game panel's *Range rings*, *Attack rings*, *Cursor range*, *Sensor ranges* and *Sensor preview* rows; read every frame by the game thread. `ranges=off` brings the engine's `ShowRanges` circles back; the two sensor keys are independent of it |
+| `rangeally`, `rangeenemy` | `nuke`, `ground,air,nuke,cannon` | the defense rings' classes per side, a comma list of `ground`, `air`, `nuke`, `cannon`, `lrpc`, or `none`; a word that is not a class keeps the default. The in-game panel's five class rows (None / Enemy / Allied / Both), one a class, over both masks |
+| `rangetoggle` | none | `NAME:n:ally:enemy,...`: the range rings' per-type choice that Alt+. / Alt+, cycle, by unit name, `n` the type's ring count (1..16) and two bitmaps inside 2ⁿ − 1; at most 64 types, a type with every ring on both sides has no entry. No row |
+| `radardots` | `always` | `always` or `zoomed` (`1`/`0` also read): a radar contact's dot in the world view at every level, or only where the strategic icons come in, which keeps 1× stock ([strategic icons](modules/icons.html), *Radar dots*). The in-game panel's *Radar dots* row (Zoomed out / Always); read every frame by the render thread and every hover query by the game thread. Under `tagpu_defaults.off` the store is ignored and it reads `zoomed` |
 
 **The preset is derived, so Classic++ can improve under a player.** While `style` is `classic`
 or `classic++`, the render keys (`assets`, `light`, `shadowres`) are **rewritten from the DLL's
 current preset on every load**: a player on Classic++ always gets today's Classic++, and the day
 its shadow quality moves up they get it without touching anything. Only `style=custom` pins those
-three. **`shadows` is not one of them**: it also switches the engine's own shadows, so it is a
+three. The preset is `assets=0 light=1 shadowres=2048` (`tagpu_settings_preset`, which the menu's
+rows ask too), so a store that says `style=classic++` and `assets=1` comes up dithered and is
+rewritten so at its next write, and choosing Undithered assets is Custom. **`shadows` is not one of them**: it also switches the engine's own shadows, so it is a
 switch a Classic player needs too — the preset leaves it alone, the row never greys with the lane,
 and changing it never makes Renderer read Custom. The window and system keys default to values that follow the
 hardware (`native`, `auto`), so writing them out freezes nothing; `gamma` and `fps`
@@ -1430,11 +1460,11 @@ What each value does:
   2–4 together, as the stock `BSHADOWS` click did, and re-bakes (`0x437C80`) when it changes the
   word in game. Our hard shadows were already gated on those bits (`tagpu_native.c`, and bit 4 in
   `tagpu_feat.c`), so there were two switches for one thing.
-- **Shading (bit 5) and Anti-aliasing (bit 1) left the screen, pinned on.** Their only readers
-  are the engine's own unit bake, and the A/B — both toggles, both looks, a paused game —
-  changed **0 world pixels** with the bits verified to flip (`0x3E` → `0x1E` → `0x1C`). Pinned to
-  on, the stock default, because the GDI lane presents that bake: its behaviour there is the
-  stock game's by construction. GDI was not A/B'd.
+- **Shading (bit 5) and Anti-aliasing (bit 1) left the screen.** Anti-aliasing follows the
+  store's `antialias` (on, no row): its only reader that draws is the engine's own unit bake,
+  which the GDI lane presents, and on is the stock default there; the render check sets it off. Shading follows the store's `shading` (on, no row): it sends a structure
+  through the engine's lit rasteriser, and the unit pass reads the same bit, so `shading=off`
+  draws every unit unshaded in both lanes. The render check sets it off (`tools/rendercheck`).
 - **`gamma=`** is bounded to 0..20 and applied through `SetGamma 0x4BA590`. `+gamma N` is
   session-only: stock saves it to the registry (`0x4172CE`), and so does this build, but the store
   never records it and the next launch pushes the store over it. A CANCEL after it puts the
@@ -1578,7 +1608,7 @@ gives the refresh rate on a 60 Hz screen.
 **The key and the rows.** `vsync` in `impure.cfg`, 1 by default, written `1`/`0` (`on`/`off`
 also read). It is answered under `tagpu_defaults.off` too, like the placement, and the render
 thread reads it every frame (`tagpu_settings_vsync`), so a click is live on the next frame. It is
-a row of the in-game panel (nine rows, `PANEL_H` 296) and of the shell's Visuals screen, where
+a row of the in-game panel (§2.10) and of the shell's Visuals screen, where
 it sits in the Window column in the slot between the two sliders (caption 276). Restore Default
 puts it on. It is not greyed under the GDI backend, whose frames it paces too (below).
 
@@ -1761,8 +1791,9 @@ Grilled with the owner before any code, one branch at a time; the ones above (§
   **Done in G14i**: the request is 3.3 core, `tagpu.log` reads `shadow: GL ready (GL_VERSION
   3.3.0 NVIDIA 595.84, max texture 32768)`, and the shadow map's two sampler objects run on it
   **[MEASURED 2026-09-06]**.
-- **Fog cannot leak through shadows.** The unit gather drops units whose anchor tile is
-  unexplored or unseen, and cloaked enemies, before anything is emitted; its rect has 256 px
+- **Fog cannot leak through shadows.** The unit gather drops every foreign unit the engine's
+  draw list leaves out (`0x465AC0`, as HotUnits asks it), and cloaked enemies, before anything is
+  emitted; its rect has 256 px
   of slack on every side, more than the lab's 192-unit caster margin **[SOURCE
   `tagpu_native.c` gather]**. The depth pass draws the gathered set and nothing else.
 - **The frame order needs no restructuring.** Terrain, features and units are gathered before
@@ -2125,7 +2156,7 @@ not isolated.
 | **Q5 — sharing the render thread** | **Slice**: `restore_step()` in `tagpu_terr.c` issues batches with a budget in **milliseconds (~8 ms/frame)**, not cells — `GL_TIMESTAMP` queries (3.3) or a conservative wall clock. **No second GL context** (an unmeasured Wine risk of the second-DLL class) and **no CPU path** — the GPU is the only engine; a slow one restores slower, without stalling | A load-time event of a few seconds at 50 fps, on one thread where GL errors are attributable |
 | **Q6 — what the player sees** | ~~**One flip** when the whole set is done~~ — **the trigger fired** (4.2 s on the biggest map) and the reveal is **progressive since 2026-09-05 (G14e)**: cells show as they land, centre-out, the flag being the restored atlas's own alpha (above). The one-flip behaviour survives as the alpha being 1 everywhere at completion | No random scatter: the order radiates from the screen centre; the biggest map's viewport is complete in 1.9 s of a 4.6 s restore |
 | **Q7 — the ONNX path** | **Done 2026-09-05.** If GLSL passes, **delete it** as its own landing: `tagpu_restore.c`'s runtime half, `fetch_onnxruntime.sh`, `tacli`'s `vkd3d_proton_dir()` and `WINEDLLOVERRIDES`, `tagpu_restorecpu.on`, `onnxruntime.dll`/`full.onnx`/the d3d12 pair in gamedirs. §2.5's measurements stay as the superseded baseline. The reference oracle survives in the lab (`unditherer` on onnxruntime, `tascene build --undither`) | One engine; a fallback slower than the primary is dead code with a bill |
-| **Q8 — in-game proof** | A **dump trigger**, `tagpu_restoredump.on`: the finished atlas written once as raw RGBA, diffed by a `tascene` verb against the pack with the Q2 bar — same tiles, same 2176 × 34-pitch layout, same order. It is the restorer's **only disk write, and only under the trigger**, so "no cache" stays literally true. `tascene ab` remains the whole-frame ritual, not the restore's proof | Checks the bytes the game samples, in the context that matters, with a pass/fail number |
+| **Q8 — in-game proof** | A **dump trigger**, `tagpu_restoredump.on`: the finished atlas written once as raw RGBA, diffed by a `tascene` verb against the pack with the Q2 bar — same tiles, same 34-pitch cells, same order, each tile read where its own atlas puts it (the DLL's 256 a row, the pack's 64). It is the restorer's **only disk write, and only under the trigger**, so "no cache" stays literally true. `tascene ab` remains the whole-frame ritual, not the restore's proof | Checks the bytes the game samples, in the context that matters, with a pass/fail number |
 | **Q9 — scope** | **Terrain only** for the prototype, with the per-layer mask taking a per-cell **rect** (x, y, w, h) so a GAF frame is a driver change and not a shader change. **Done 2026-09-05 (G14e)**: the driver change (size classes, the slot grid) and the colour-key stand-in landed with the lazy GAF work, proven on the pack's 51 non-square keyed feature frames rather than one debug cell | The go/no-go with the largest N and the only matched reference |
 | **Q10 — order of work** | GLSL **before** the lazy GAF atlases (the only step built *on* the engine); unit shading, terrain lighting and shadows proceed **alongside** in their own worktree — they sample an atlas and do not care what filled it | The engine question idles nothing but the one step that depends on it |
 | **Q11 — landings** | **Three.** (1) *Lab*: bench, weights verb, shader text, this section's numbers measured — lands whether or not the DLL half passes; no review. (2) *Engine*: the sliced restorer behind `restore_step()`, the dump trigger, in-game time and diff; ONNX stays compiled and reachable only through `tagpu_restoreonnx.on` for the same-map A/B; review at medium. (3) *Deletion*, per Q7; review at medium. If full misses the bound, **tiny is judged by eye in the lab before landing 2 is written** | A negative result has somewhere to land; the engine review reads shader work, not `tacli` plumbing |
@@ -2159,8 +2190,6 @@ the graph itself is that stable.
   the menu replaces the GL context (`tagpu: GL CONTEXT CHANGED`), so the atlas is rebuilt from
   nothing and the exposure does not arise there; a map change that kept the context would
   carry it.
-- **The seabed under open water** — the lit look of §2.3 on a map with a sloped seabed
-  (Coast to Coast) has not been judged by the owner; the shot is in §2.3.
 - **The whole-frame Classic++ residual against the lab is unexplained in one number.** With
   every sun off on both sides, the game and the lab differ on 130,997 of 630,784 viewport
   pixels (mean 0.22 levels; 94,631 of them by one level, 18,564 by two), where Classic's

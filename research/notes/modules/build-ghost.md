@@ -40,6 +40,12 @@ and the COB length (`0x4B6BA0`) for the `Create()` mask.
   will look like. An earlier cut tinted
   it green/red (`uGhostTint`); the owner dropped the tint (2026-09-12): translucency alone, the
   existing `uAlpha` blend the cloak already rides.
+- **The model's selection plate is not drawn.** A 3DO carries a flat quad the size of its footprint
+  for the engine's selection box, black and facing down in stock models, and no engine rasteriser
+  draws it ([render](../engine/render.html), *The unit bake's face walk*). The bake leaves it out
+  (`tagpu_posebake.c` `pb_walk`). The ghost depends on that where a unit does not: its pipeline
+  culls no back face, so a plate in the bake is a dark square under every preview, at the cursor
+  and in the queue.
 - **THE PIECES THE FINISHED BUILDING HIDES, THE GHOST HIDES** (TADR section C, landing C1,
   [data keys](../tadr-port/data-keys.html)). A structure's COB `Create()` hides pieces the moment the
   unit exists — muzzle flares, a radar dish, a moho's rotary — and no script runs for a preview, so

@@ -31,13 +31,69 @@ regenerated.**
 |---|---|
 | `tagpu_native.c` | **the policy**. `pk->gfx_opt` (the frame packet's copy of `main+0x37F06`) and the Classic++ `shadows=` key decide, per unit, one of `TAGPU_PDSH_NONE` / `_SIL` / `_SLANT`, plus `shOffY = gy - ay`, the shift onto the ground line under the unit |
 | `tagpu_posedraw.c` | **the range**. `pd_record` turns the kind into a `first`/`count` — the BODY range for a silhouette, the bake's SLANT range for a structure — and hands it over. A ghost casts nothing |
-| `tagpu_vk_unit.c` | **the draw**. A third record stage, before the bodies, two pipelines and two more uniform windows a unit |
+| `tagpu_vk_unit.c` | **the draw**. A third record stage, before the bodies, and two pipelines. A unit's shadow draw binds the unit's one `Unit` block; the stage knows it is the hard shadow from `uPass` ([units](units.html), *A unit's block, and the frame's*) |
 
 **The engine's option word is read from the packet, not across the threads.** `pk->gfx_opt` is
 `RDU8(ta, OFF_GFXOPT)` in the publisher, on the game thread, exactly as the marker pass reads
 `damagebars` (bit0) out of the same byte. Bit2 gates both kinds; bit3 gates the SILHOUETTE alone,
 because the engine tests it only on the completed-unit branch (`0x459324`) and never on the
-structure one. Bit4 is the feature pass's and is untouched.
+structure one -- nor on path B's digger branch, below. Bit4 is the feature pass's and is untouched.
+
+**A moving `digger` casts its silhouette whatever `canhover` and `floater` say.** On path B the
+blit tests `digger` first (`0x4594D0`) and its inline branch (`0x4594D8..0x45951D`) draws the
+silhouette with the ground clip `0x7D` alone: no TShadow bit, no `canhover`/`floater` test, no
+waterline erase. `tagpu_native.c` marks such a unit `digSil` -- shadow under bit2 and `!noshadow`,
+drawn without bit3, its shadow cut at `digT` and never at `waterT`. It is how a mod gives its
+hovercraft a shadow: every hovercraft of Escalation (51 types) and TA Zero (23) sets `digger=1`,
+and its documentation says so ("All hovercraft now cast shadows on land"). **On land only**: their
+scripts' `setSFXoccupy` marks every piece `dont-cache` at water states 1 and 2 and `cache` again
+at any other, and a dont-cache piece casts no hard shadow (below), so an Escalation hovercraft on
+the water casts none. The digger branch itself has no water test: stock ARMSH with `digger=1`
+added, whose script never dont-caches, casts on the water (onto the seabed) and across the shore
+too. MEASURED 2026-12-10 on Two Continents, GDI against Vulkan, each frame diffed against the same
+unit with `NoShadow=1` at the same spot: Escalation's Anaconda (its FBI, script and model) darkens
+251 px on land and 1 on the water on GDI, and the ARMSH clones (`digger=1`, and `digger=1` +
+`Upright=1`) cast on land, water and shore on both; ARMSH casts none on either. Over water the
+engine's shadow is teal and ours navy at the same darkness: the engine blends through the palette
+table `PALETTE.ALP`, we blend 50 % black ([shadows and cloak](../shadows-cloak.html) §1), as for
+every shadow on water.
+
+**A dont-cache piece casts no hard shadow, of either kind.** The slant takes `(P_FLAGS & 3) == 3`
+pieces (`0x45A610`); the silhouette `0x45A470` is cut from the composite, which the builder bakes
+from the cached pieces alone for a finished unit (its filter `0x459963`, mode 1; an unfinished
+unit's composite bakes them all, `0x459971..0x459985`), and the dont-cache pieces are drawn
+live after the shadow is blitted (path A `0x4593D4..0x4593FF` after `0x459353`, path B
+`0x45962F..0x459641` after `0x4595E9`). The unit vertex shader (`tagpu_posedraw.c`) applies the
+same `vis >= 3` test to both kinds in the shadow pass, so a wind generator's mast, a walking unit's
+dont-cache limbs and a hovercraft whose script dont-caches it on the water cast nothing, here as on
+GDI. **Not covered:** an unfinished unit's silhouette, which the engine casts from its dont-cache
+pieces too; ours drops them (it draws no shadow at all for a unit the nanoframe pass shows, which
+is the play default, so only `nano.off` shows the difference). And the wiki's browser mockup (`tascene-render.js`, `silhouettes`) still casts a
+silhouette from every visible piece, so it differs from the DLL for a mobile unit whose `Create()`
+dont-caches a visible piece.
+
+**Path B on Vulkan comes from the engine's rule, not from its composite.** Which path a unit takes
+is whether its composite has a depth plane (`0x45927E`), and a Vulkan launch never builds a
+composite: DllMain removes the draw `0x458810`, and every call of the builder `0x4586A0`
+(`0x45890C`, `0x45936E`, `0x4595FC`, `0x459670`) is in that draw or in the blit `0x459200` it
+calls, whose only other caller `0x458430` has no caller [DISASSEMBLED 2026-12-10]. So the publisher (`tagpu_packet_pub.c`) sets
+`TAGPU_PK_U_DEPTHPLANE` from the composite when there is one (GDI) and otherwise from the
+builder's own choice (`0x4586A0`, `0x4586D6..0x4586F0`): unit `+0x114` bit 0 -- the type's
+`zbuffer` key, copied at create -- or a build fraction that is not 0.0. The digger branch, the
+waterline tint and erase and the digger clip of the body all hang on it; before this rule none of
+them ran on Vulkan. A carried unit takes neither from its own flag: the engine blits the parent's
+shadow before it walks the cargo (path A `0x459319`/`0x459353` before `0x459415`, path B `0x4595E9`
+before `0x459646`) and clips the merged sprite by the parent's waterline and digger test after it
+(`0x4596EB..`), so the native pass gives cargo no shadow and the parent's thresholds, moved into
+the cargo's frame by the two altitudes' difference and the two depth bases' (`0x32`, `0x7D` for a
+digger: a cargo pixel is merged on its own base, the threshold is built on the parent's,
+`0x45971C..0x459722`). A finished unit's path is its type's, as on GDI: the finish `0x41B8D0` clears the composite
+(`0x41B923`) and the next draw rebuilds it from the finished state [DISASSEMBLED 2026-12-12].
+Accepted, not modelled: a finish `0x41B8D0` refuses (the builder's type has no build list,
+`0x41B8F1..0x41B8FF`), after which GDI keeps the nanoframe's plane and draws path B; and a
+finished mobile unit without `ZBuffer`, which GDI draws piece by piece with no composite and so
+no shadow (`0x45895A..0x4589AA`) until `Object3do+4` is next cleared, where the native pass casts
+one. The animated faces' class has the same two gaps ([units](units.html)).
 
 **Two pipelines, because one 50 % blend per silhouette PIXEL is not one per surface.** This is the
 GL twin's stencil dance restored: mark the silhouette into the stencil with colour writes off,
@@ -71,11 +127,10 @@ read; it draws nothing and the row then shows `Off`, which is what the player is
 `Shadow quality` (`shadowres=`) sizes that map and nothing else, so it is greyed unconditionally
 instead of being left looking live.
 
-**The structure-shadow gate has a painter again.** `s_ssSuppress` had had no writer since 11-3 and
-is deleted; the gate now reads `tagpu_posedraw_slant_take()`, which `tagpu_vk_unit_record` sets
-after it has recorded a slant. That is the "observed, not predicted" the gate's own comment asks
-for — the report comes from the code that drew, one render-loop iteration before the read, which
-is the one-frame cost in both directions the gate is built for.
+**No gate stands between the engine's slant and ours.** A Vulkan launch removes the engine's unit
+draw at `0x45AE73` ([units](units.html), *The engine draws no unit on a Vulkan launch*), so its
+cached structure shadow is never blitted and every slant on the screen is `tagpu_vk_unit.c`'s.
+Under `tagpu_gdi.on` the engine draws every shadow as stock and none of ours.
 
 **Measured, 2026-09-22, `pose-inventory` at the play defaults, 1024x768, paused.**
 

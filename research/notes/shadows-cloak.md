@@ -38,9 +38,9 @@ cross-checked. **[INFERRED]** = my reading, not yet runtime-confirmed.
    for completed units, bit3 ("TShadow"), minus `noshadow`/`canhover`/`floater`
    unit types. Structures — state bit `0x20000000`, nanoframe or completed —
    instead get a **true slant-projected, RLE-compressed shadow cached at
-   `Object3do+0x14`** (`0x45A790`). *Since G13k that branch is redirected under
-   `owndraw all` and the native pass draws the slant projection itself — see
-   "Structure shadows, owned" below.*
+   `Object3do+0x14`** (`0x45A790`). *On a Vulkan launch the engine's unit draw is
+   removed at `0x45AE73`, so no branch of the blit runs, and the native pass draws
+   the slant projection itself — see "Structure shadows, owned" below.*
 5. **Cloak changes only the final blit**: `unit+0x10E & 4` (actively cloaked) →
    the body goes through `0x4B8500` (50 % blend with the background) instead of
    the plain `CopyGafToContext`; enemies never see it at all
@@ -228,13 +228,27 @@ if (TA+0x37F06 & 4)                        ; option "Shadow"
 tree used to call `UnitID` is `unit+0xA6`, the u16 model index the native pass
 reads as `U_MODELID` — corrected 2026-09-03 off the disassembly at `0x4592D5`.)
 The `je` that enters the STRUCTURE branch — `0x4592C6` (path A) and `0x45952C`
-(path B) — is what `owndraw all` flips to a `jmp` (G13k), so every structure then
-takes the COMPLETED branch and its blank composite blits nothing. Two path
+(path B) — is what `owndraw all` flipped to a `jmp` (G13k), so every structure then
+took the COMPLETED branch and its blank composite blitted nothing. Two path
 asymmetries the tree above flattens: path A tests the structure bit *before*
 `digger` and sends a digger structure to COMPLETED (with the TShadow and
 `canhover`/`floater` tests); path B tests `digger` *first* (`0x4594D0`) and
 takes an inline branch (`0x4594D8..0x45951D`: silhouette, ground clip
-`0x7D`, straight to the shared blit) that applies neither test.
+`0x7D`, straight to the shared blit) that applies neither test. That is the
+mods' hovercraft shadow: Escalation and TA Zero set `digger=1` on every
+hovercraft, which keeps `canhover` (its movement) and still casts the
+silhouette ([shadows](modules/shadows.html)) -- every one of them also sets
+`zbuffer` -- on land: their scripts dont-cache every piece on the water, and the
+silhouette is cut from the composite, which holds only the cached pieces (the
+builder's filter `0x459963`, for a finished unit), so a dont-cache piece casts
+no silhouette, as it casts no slant. Path B is a unit whose type sets `zbuffer` (unit `+0x114` bit 0) or
+one that is unfinished: the draw's builder call (`0x4586A0` from `0x45890C`,
+second argument 0) gives only those a depth plane (`0x4586D2..0x4586F0`). A
+caller can ask for one outright with a nonzero second argument: path B's cargo
+walk does (`0x459670`), so a carried unit merged there always has one. A
+carried unit casts no shadow of its own in either path: the parent's shadow is
+blitted before its cargo is walked (path A `0x459319`/`0x459353` before
+`0x459415`, path B `0x4595E9` before `0x459646`).
 
 ### `0x45A470` + `0x4B96A0` — the completed-unit shadow builder
 `0x45A470` copies the unit's composite (header W/H/Hot/ColorKey + colour plane +
@@ -429,7 +443,8 @@ failed to coincide.
 
 1. **Shadows exist — reproduce them.** For every drawn unit whose def lacks
    `noshadow` (mask bit25), when the Shadow option is on:
-   - *Completed units* (+ TShadow option, not `canhover`/`floater`): draw the
+   - *Completed units* (+ TShadow option, not `canhover`/`floater` -- except a
+     path-B `digger`, which takes neither test nor the TShadow bit): draw the
      unit's silhouette (its own sprite alpha-mask) in **black at 50 % opacity**,
      at `(sx+5, groundY)` where `groundY` uses the terrain height under the
      unit (`bodyY` uses the unit's altitude) — aircraft automatically get a
@@ -474,9 +489,10 @@ failed to coincide.
    `0x45958C`, `0x4594DB`), so the guarantee was an instruction rather than an
    inheritance: `exe-reverse-engineering.md` §"The completed-unit shadow's three
    emit sites", and `gpu-status.md` §2.1.]
-   **Neither wipe runs on a unit today:** the classifier skips no unit's rasterise, so every
-   unit's composite is filled, and the three emit sites keep the engine's bytes (the detour's
-   gate had become the constant 0 with the OpenGL strip, and it is deleted).
+   **Neither wipe exists today:** a Vulkan launch removes the engine's unit draw at
+   `0x45AE73`, so no composite, blit or shadow site runs, and under `tagpu_gdi.on` the
+   engine draws every unit and its shadow as stock; the three emit sites keep the engine's
+   bytes.
    **AND ON THE SHIPPED LANE THIS IS `tagpu_vk_unit.c`'s, not a GL pass's** [2026-09-22]. The
    GL twin described above is deleted; the same stencil pair, the same 5-px shift, the same
    `(gy - ay)` ground shift and the same 50 % blend are two Vulkan pipelines recorded before the
@@ -486,8 +502,7 @@ failed to coincide.
    11-2 and then — `gpu-status.md` §2.83 has the whole measurement and the gap's history.
 
    The `0x20000000`-path shadow (structures: the cached slant projection at
-   `Object3do+0x14`, built from the posed prims) and the `FShadow` feature
-   shadow of a 3D wreck survive the wipe and keep drawing — the native pass
+   `Object3do+0x14`, built from the posed prims), a 3D wreck's included, survive the wipe and keep drawing — the native pass
    drew **no** shadow for those, and honours `noshadow`/`canhover`/`floater`
    (`UnitDefStruct+0x241`) exactly as the engine does (an ARM Skimmer had been
    getting a shadow from us). Rule in `tagpu_native.c` at the time: `shadow =
@@ -500,10 +515,11 @@ failed to coincide.
    teal silhouette** (`(0,128,128)`, cyan halved) over our terrain — and, being
    in the engine's frame, at the **1× position whatever the zoom**, so zoomed
    out it sat detached beside the body (reported from play on Two Continents:
-   *"metal extractors casting strange shadows"*). Now: `owndraw all` flips the
+   *"metal extractors casting strange shadows"*). The G13k fix: `owndraw all` flipped the
    two `je`s that enter the STRUCTURE branch (`0x4592C6`, `0x45952C`) to `jmp`,
-   so a building takes the COMPLETED branch, whose composite is blank under
-   `all` and blits nothing; the native pass emits the slant projection itself
+   so a building took the COMPLETED branch, whose composite was blank under
+   `all` and blitted nothing (a Vulkan launch now removes the whole unit draw at
+   `0x45AE73`); the native pass emits the slant projection itself
    from the live posed prims — `(x + y/4, −z − y/4)`, pieces with flags
    bit0|bit1 only, 5 px right, 50 % black, gated by the Shadow option bit alone
    (the engine's cached branch never tests TShadow), `noshadow`, and the
@@ -522,21 +538,15 @@ failed to coincide.
    body; the strip is not in that day's toggle masks either, and its cause is
    open — [exe-reverse-engineering](exe-reverse-engineering.html) §"The slant
    builders".) Not closed: a replacement (glTF) structure casts every piece (no per-piece
-   bit1 on that side). **A nanoframe casting nothing is now the correct
-   behaviour for most of a build** — measured 2026-09-03 against the stock
-   renderer on one solar at one spot with only the build state varying: over the
-   pixels the completed unit darkens by half, the lobe reads 1.00 of bare terrain
-   at 25 % built, 0.87 at 89 %, 0.70 at 95 % and 0.48 complete. So the engine
-   draws no shadow for a unit under construction until the last few per cent,
-   where something partial appears — and the fixture back-dates a completed unit
-   rather than lathing one, so that tail is not trustworthy
-   ([build-state](build-state.html) §7). The native pass suppresses it on `Nanoframe != 0`
-   (G13l), which it has to: the scaffold's erased parts would otherwise show
-   our slant projection through as a black silhouette. Why the engine's own
-   structure branch — which has no nanoframe test and does blit
-   `Object3do+0x14` — ends up drawing nothing is NOT settled; see
-   [exe-reverse-engineering](exe-reverse-engineering.html) §"The unit blit's
-   shadow branches". Fixture: `scenarios/shadow-struct.json`.
+   bit1 on that side). **A nanoframe casts its whole model's shadow**: the
+   structure branch has no nanoframe test, and its slant `0x45A790` punches the
+   full bake's footprint out (`0x4B9D70`), so for a nanoframe — whose body the
+   recolour erases — the ground inside the footprint shows bare and the lobe
+   outside it ([render](engine/render.html), *A unit under construction casts
+   its whole model's shadow*). The unit pass cuts that footprint out of a
+   nanoframe's slant with a stencil draw of its whole model; a mobile
+   nanoframe's silhouette is the engine's full bake blackened with no punch,
+   and shows through its erased body in both ([build-state](build-state.html) §7). Fixture: `scenarios/shadow-struct.json`.
    **Factory-built check (2026-09-02):** a Peewee rolled out of an ARMLAB reads
    state `0x90242321` with nano = 0 — bit `0x20000000` CLEAR — while a
    commander-built ARMSOLAR reads `0x30282321` after completion — bit SET. So
@@ -575,7 +585,9 @@ failed to coincide.
 
    **Waterline / digger clipping, implemented 2026-09-02** in the native
    pass, mirroring the rules above: per-vertex model height in the vertex
-   stream; per unit, only when the composite has a depth plane (path B),
+   stream; per unit, only when the composite has a depth plane (path B; on a
+   Vulkan launch, which builds no composite, the builder's own rule --
+   `zbuffer` or unfinished, [shadows](modules/shadows.html)),
    `sub = seaLevel(TA+0x1427F) − altitude`; if `sub > 0`, fragments with
    `vy <= sub` are erased for enemies without state bit `0x200` (the compare
    byte is `TA+0x2A43`) and tinted `r/2, g/2, b/2+0x32` for own / sonar-seen
@@ -584,7 +596,8 @@ failed to coincide.
    and 55 — the stock engine tints shins/feet navy and cuts the shadow at the
    same height ours now does (panel `assets/shots/g12c-waterline-ab.png`).
    Not exercised: the enemy-erase branch (the AI walks its units out of the
-   water; a kbot cannot be created in it) and 3D wrecks (left unclipped).
+   water; a kbot cannot be created in it). A 3D wreck is tinted as an own unit
+   is ([units](modules/units.html)).
 2. **Cloak = 50 % blend, owner-only.** If `unit+0x10E & 4`: blend the unit's
    colour output with the destination at 50 % (the engine's ALP table is
    exactly `nearest(pal[src]/2 + pal[dst]/2)`); in GL just use

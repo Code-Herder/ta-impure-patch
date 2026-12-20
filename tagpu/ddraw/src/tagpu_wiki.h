@@ -56,6 +56,9 @@ void tagpu_wiki_cancel(void);
    GetCursorPos the frozen point, which tagpu_wiki_frozen gives as one pair, under the cursor lock
    the open and the close store under. */
 LONG tagpu_wiki_holds_input(void);
+/* The capture without the window, for the Mods screen (tagpu_modsui.h): on, the engine keeps its pointer where it is now
+   and reads every key up. Off lets it go. */
+void tagpu_wiki_capture(int on);
 void tagpu_wiki_frozen(LONG* x, LONG* y);
 
 /* ANY THREAD: GetCursorPos's store of the live engine point (x, y) in g_ddraw.cursor, tested
@@ -91,6 +94,18 @@ uint32_t tagpu_wiki_head_only(TAGPU_PK_WIKI* w);
 /* After the fill's record is placed: `carried` the bytes of it the packet holds, 0 for none. It
    answers the trigger tagpu_wiki.dump with the record as placed. */
 void tagpu_wiki_carried(const TAGPU_PK_WIKI* w, uint32_t carried);
+
+/* GAME THREAD: 1 while the last published packet carried a wiki record -- its last fill returned 1
+   and its placement fit. 0 before the session's first such packet, after a fill that refused (the
+   HUD's pass off or the wiki's layout refused) and after a packet that could not carry it. The
+   Config sprocket is left to the wiki's layer only while this holds (tagpu_menu.c, draw_trigger),
+   so no state that keeps the record off the screen keeps the sprocket off it for more than the
+   frame it begins on. */
+int  tagpu_wiki_shown(void);
+
+/* The wiki button as the last frame drew it: its left edge and its vertical middle, client pixels,
+   and 1; 0 when that frame drew no wiki button. Game thread. */
+int  tagpu_wiki_button_at(int* cx, int* cy);
 
 /* The command record's take: the hit map, the scrolls and the scrollbars of the last frame the
    wiki was drawn on, copied and bounded as data, so a press between two takes reads this thread's

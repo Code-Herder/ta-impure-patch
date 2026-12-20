@@ -43,7 +43,8 @@ skirmish segment of the multiplayer file:
   (the first iteration past one that a gap skips; `reclossy_is_refresh`). The two calls name the
   same segment (one chain walk, `chain_hold`). The trigger logs `a takeover asked for at GameTime
   T takes over at R` when they differ, the taken-over line names R, and tacli reports it (`at` in
-  `--json`); the level holds at R − 1. A live rewind's fork rounds the same way. At a refresh the
+  `--json`); a `tacli replay takeover` launch's level holds at R − 1 (the launch's hold). A live
+  rewind's fork rounds the same way. At a refresh the
   stream's world is the writer's exact copy, and between two the stream may hold weapon targets
   that owner code resolves with no alive test (R0 below).
 - **Every GameTime after a timeline's first iteration can be taken over.** The fork is appended
@@ -74,6 +75,21 @@ skirmish segment of the multiplayer file:
   live rewind's fork reports through the rewind's own outcome
   ([live rewind](demo-recorder-s4-rewind.md#live-rewind-protocol)). The trigger's `hud state`
   prints it, with the timelines and the rewind's state (`tagpu_replay.c`, the trigger's comment).
+- **The live game runs from the takeover.** The takeover ends the playing's pause at the frame
+  visit that ran it, before the draw (`tk_run`), so the first step after it makes GameTime R and
+  starts the fork's recording with no input. The takeover's line, `replay: <name>: taken over at
+  GameTime R as player P, ...; timeline N (parent M) is recorded from GameTime R`, says what the
+  run did in a tail: `; the playing's pause ended` when the playing stood paused (the HUD's Take
+  over's case: its click paused the playback), `; the test's pause holds it until resume` while
+  the test pacing's pause stands (a `pause at` taken, the launch's hold), and nothing when the
+  playing was running. A `tacli replay takeover` launch requests `play <name> <P>` with no `at`
+  and writes the takeover trigger only after the `replay: playing` verdict (`tools/tacli`,
+  `_replay_start`). With the launch's hold (`tagpu_hold.on`, a test launch) the hold is taken at
+  the frame visit after the playing's first batch, whose first step logs the verdict
+  (`hold_visit`, after that visit's trigger read), so a takeover read at any later visit runs held
+  (`s_pause_taken`), its line carries `; the test's pause holds it until resume`, and the level
+  stays at R − 1 until `resume`; without the hold the playing runs and the line has no tail. A
+  live rewind's fork leaves the pause to the rewind, which puts back the one it found.
 - `tacli replay play` and `replay seek --recording` take `--timeline N`, which the request file
   carries as `timeline N`.
 - `tools/replay/tarec.py segments FILE` lists a file's timelines (so does `info`),
@@ -180,6 +196,11 @@ parent's chain at the fork point less this list, and nothing else:
   controller the two headers give differently;
 - (d) the contact bits by the puppet view's rule: bit 12 always, and bits 8 to 10 too unless the two
   worlds view the same player.
+- (e) at the fork's first capture only, ImpAI's rows of each seat the takeover newly gave ImpAI -- the
+  seats the fork's header marks ImpAI's (`RT_PLAYER` byte 15) and the parent segment's header does not:
+  its rows of `s_seat`, `s_brain` and `s_mil` and the `s_job` rows of its unit block, which `seat_fresh`
+  starts as a level start does (decided by the owner 2026-11-13, [ImpAI's decisions](../impai/decisions.html)).
+  Every later capture is compared in full.
 
 ## The file: segments
 
@@ -245,6 +266,13 @@ segment with no complete iteration with its header, and never a complete iterati
 ## Residuals
 
 - **COB state** (O4, every seek's class), including the adopted builders' pose.
+- **A seat whose AI was switched off becomes a computer seat again.** TK1 types every seat but P 2, so a seat
+  the console's AI toggle (`0x463C60(rec, 1)`, the scenario's `ai: "off"`) left type 1 plays on as an AI in the
+  fork. MEASURED 2026-11-16 with two such seats in the `income-mult` test group: `tarec compare-fork` found
+  their player images differing from the recording at `+0x1E0`, 01 recorded and 02 in the fork, and the
+  takeover's AI check, which counts every seat the recording's header names a computer, found no orders
+  from them in the fork's window [391, 2191). The fix is to keep a recorded type-1 seat at 1; until then no test group with an `ai: "off"` seat
+  asks for a takeover (`income-stall` asks for none).
 - **VTOL_MobileBuild's orphaned frame**, above.
 - **A seat's control-group order inside its vectors** is the rebuild's, not the recording's.
 - **The contact bits as another player.** When P is not the recording's viewed record the recorded

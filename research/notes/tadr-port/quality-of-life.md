@@ -1,8 +1,9 @@
 # D. Quality-of-life coverage in supported mods
 
-Several conveniences enabled by native supported mods remain missing from Impure: placement and
-reclaim snapping, editing queued orders, build spacing, construction behavior controls,
-and allied information. Other gaps require a preference change, or belong to newer TADR builds
+Several conveniences enabled by native supported mods remain missing from Impure: reclaim
+snapping, editing queued orders, construction behavior controls, and allied information in a live
+game. Mex/geo placement snapping, line/rectangle/ring placement with spacing, and replay camera
+follow are covered. Other gaps require a preference change, or belong to newer TADR builds
 that none of those mods bundles. **Rotation support ships with Escalation and Twilight, but no
 checked mod enables rotation in its unit definitions.**
 
@@ -10,7 +11,9 @@ Checked **2026-10-04** against Impure source, native DLLs, public release assets
 and mod archives. This is an availability/defaults audit, not player-usage telemetry or a new
 gameplay test. The [compatibility setups](../compat/setups.md) define the supported installations;
 `tools/compat/fixtures.json` pins their files and `tools/compat/setups.json` defines their layers.
-An optional player-installed TADR upgrade is a different installation.
+An optional player-installed TADR upgrade is a different installation. The evidence is in three
+passes: [what Impure has](quality-of-life-impure.md), [the TADR the mods bundle](quality-of-life-bundles.md)
+and [newer TADR builds](quality-of-life-newer.md).
 
 **Mod enabled = Yes** means at least one supported native distribution enables the feature
 through shipped content/settings or fresh defaults. A normal keypress or gesture counts as
@@ -45,12 +48,13 @@ not claimed identical to the generic upstream DLL. Measured DLL SHA-256 values:
 
 **All** means E/M/P/Z/T. Existing Impure build ghosts, `PreviewPieces=`, health/group/order/range
 markers, wheel world zoom, HUD scaling and replay playback/seeking are already implemented and
-are excluded. The preview row names only the unsupported extensions. The separate megamap is
-listed as a deliberate port exclusion, not planned work.
+are excluded. The preview row names only the unsupported extensions. The megamap is not ported as
+TADR's separate view: Impure's mega map is the world zoom repurposed as a strategic zoom
+([the plan](../mega-map-plan.html), *Why not TADR's design*), and its row says what that covers.
 
-| Feature missing from Impure | Mod enabled? | Enabled mods / condition | Included in bundled TADR? |
+| Feature missing from Impure, unless its row says otherwise | Mod enabled? | Enabled mods / condition | Included in bundled TADR? |
 |---|---|---|---|
-| Metal/geo placement snapping | **Yes** | M/P/T | Code present in M/P/Z/T; Z's gate disables it; E build disables support |
+| Metal/geo placement snapping — **covered**: manual mex/geo snapping and contextual Quick Build ([resource snapping](resource-snapping.md)) | **Yes** | M/P/T | Code present in M/P/Z/T; Z's gate disables it; E build disables support |
 | Reclaim cursor snapping to wrecks/features | **Yes** | E/M/P/T | Code present in all five; Z's gate disables it |
 | Drag queued build/move orders to edit positions | **Yes** | All | All |
 | Line/ring building — **partial**: optimized DT rows and Build Split; lines, rectangles, rings and spacing [are built](#what-impure-does) | **Yes** | All; TA Hook placement gesture | All |
@@ -58,15 +62,15 @@ listed as a deliberate port exclusion, not planned work.
 | Configurable assist-only construction patrol | **No by default** | E/P/T offer it; defaults are reclaim-only or both | E/P/T; absent M/Z |
 | Constructors stay put/scatter while guarding factories | **No by default** | E/P/T offer choices; defaults remain Cavedog behavior | E/P/T; absent M/Z |
 | Build beneath own mobile units; automatically move blockers | **Yes** | E/P/T | E/P/T; absent M/Z |
-| Live game-time clock and wind/tidal HUD | **Yes** † | All, by code/defaults; older rendering caveat below | All; bundled Z predates later wind/tidal removal |
+| Live game-time clock and wind/tidal HUD — **covered**: the top bar's weather report, in TADR's look and place, with the lines a mod has generators for ([top bar](../modules/topbar.md)) | **Yes** † | All, by code/defaults; older rendering caveat below | All; bundled Z predates later wind/tidal removal |
 | Map-owned DTs/fort walls visible independently of LOS | **Yes** | P only; loader supplies required owner markers | All contain the hook; only P's bundle makes it effective |
 | Shared whiteboard drawings and labelled map markers | **Yes** | All, with allies | All, including the bundled recorder transport |
 | Allies' minimap camera rectangles / camera sharing | **Yes** | All; `.sharemappos` defaults on | All, including the bundled recorder transport |
-| Follow another player's recorded camera during replay (`.lockon <name>`) | **Yes** | All; choose a player whose camera data exists in the recording | All native recorder/TADR pairings |
-| Allies' live resource/income panel | **Yes** | All, in multiplayer with allies | All, including the bundled recorder transport |
+| Follow another player's recorded camera during replay (`.lockon <name>`) — **covered**: Jump and Follow on the replay HUD's player rows play the recorded camera, and a seat without one says "Camera was not recorded" ([the replay's players](demo-recorder-player-cards.md)) | **Yes** | All; choose a player whose camera data exists in the recording | All native recorder/TADR pairings |
+| Allies' live resource/income panel — **replay only**: the replay HUD's stats window shows each recorded player's resources; a live game shows none ([The replay HUD in game](../hud-in-game.md)) | **Yes** | All, in multiplayer with allies | All, including the bundled recorder transport |
 | Enhanced idle/category selection hotkeys and same-type double click | **Yes** | All; TADR enhancements to stock selection | All |
 | F11 configurable sharing/command macro | **Yes** | All; nonempty default macro runs on F11 | All |
-| Separate strategic megamap view — intentionally excluded from the port | **Yes** | All; Impure already has wheel world zoom | All; E alone has the later fixed-feature/dithering enhancements |
+| Megamap — **covered differently**: no separate 2D view; Impure's mega map is the world zoomed out to the whole map, engaged by Ctrl+wheel (the *Mega map wheel* play option swaps it with the plain wheel as TADR binds it; Total Mayhem and ProTA start that way), with units drawn as strategic icons by BAR's rule and the mod's TADR icon set (`iconcfg.ini`) read from its install ([the plan](../mega-map-plan.html), *Why not TADR's design*) | **Yes** | All | All; E alone has the later fixed-feature/dithering enhancements |
 | Building/factory placement rotation and directional build-menu choices | **No** | No mod has active `Rotations=` definitions | E/T; absent M/P/Z |
 | Extra build-preview keys — **partial**: `PreviewObject3D`, `PreviewPiecesS/E/N/W`, `PreviewFaceOpponent` | **Yes** | E uses `PreviewFaceOpponent=1` in 12 units; ordinary ghosts and `PreviewPieces=` already work in Impure | E/T contain the preview extensions; absent M/P/Z |
 | Accessible Chat backdrop and legible chat font | **No by default** | E has the option, default off; no shipped override | E only |
@@ -164,9 +168,8 @@ plus the BAR widgets named in the table.
 #### What Impure does
 
 `tagpu_place.c`, with the shapes in `tagpu_placegeo.c`; the hooks are in
-[gpu-status §2.109](../gpu-status.md), the engine side in the [engine
-map](../exe-reverse-engineering.md), *The placement's mouse path, and several buildings in one
-gesture*. With a building armed, a left press that carries Shift starts a gesture instead of
+[the placement module](../modules/placement.md), the engine side in the [engine
+map](../engine/input.md#the-placements-mouse-path-and-several-buildings-in-one-gesture-disassembled-measured-2026-10-25). With a building armed, a left press that carries Shift starts a gesture instead of
 placing; the shape follows the cursor while the button is held, with the modifiers read live; the
 release with Shift held orders it.
 
@@ -198,7 +201,7 @@ site's action, and both the colours and the commit read its result, so for the s
 preview shows what the release does. That function, `place_take_offs_one` in `tagpu_placegeo.c`,
 reads only its arguments (one builder's orders and the sites, each with its order position), and
 the in-game wiki's simulation calls the same one, so the wiki in the DLL plays the game's own
-rule; the browser mockup's `sim.js` ports it, and `tools/wiki/simparity.mjs` holds the port to it. With Shift released mid-drag
+rule, and so does the browser mockup, which runs the same C through its simulation host. With Shift released mid-drag
 nothing previews, since the release then orders nothing. A site the engine's own test refuses is red and skipped: the module calls the
 call the build cursor judges its site with, so a gesture's site is refused exactly when a single
 click there would be, queued sites included. One stock *ok* sound plays per gesture that changed a
@@ -395,7 +398,8 @@ The development downloads were not gameplay-tested in this audit.
 ## What Impure already covers, and the remaining boundaries
 
 The checked source is Impure `faabb488`, with feature readers, handlers, settings and draw paths
-examined together rather than inferring absence from module names:
+examined together rather than inferring absence from module names; the rows later landings changed
+were re-read at `2b40c748` on 2026-11-08 ([what Impure has](quality-of-life-impure.md)):
 
 - `tagpu_datakeys.c` reads `PreviewPieces`; `tagpu_native.c` renders the masked ghost and default
   heading. It does not read `Rotations`, alternate preview models, per-facing lists or
@@ -405,7 +409,7 @@ examined together rather than inferring absence from module names:
   manual mex/geo snapping and contextual Quick Build; `tagpu_place.c` (2026-10-25) lays lines,
   rectangles and rings ([What Impure does](#what-impure-does)); `tagpu_sweep.c` (2026-10-28) is an
   area reclaim by kind — with RECLAIM armed a dragged ring orders the selected reclaimers to take
-  its wrecks, trees or both, split nearest-first ([gpu-status §2.110](../gpu-status.md)). Build spacing is
+  its wrecks, trees or both, split nearest-first ([the reclaim sweep](../modules/reclaim-sweep.md)). Build spacing is
   `placespacing=` (Alt+Z / Alt+X). Reclaim snapping, blocker kickout and other construction
   behavior controls remain unimplemented.
 - `tagpu_mark.c` draws health/group markers, without reload bars or stockpile/transport counters.

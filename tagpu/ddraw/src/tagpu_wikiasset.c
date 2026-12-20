@@ -19,10 +19,12 @@
 #include "tagpu_vfs.h"
 #include "tagpu_wikiworld.h"
 #include "tagpu_wikiasset.h"
+#include "tagpu_limits.h"
 
 #ifdef _WIN32
 #include <windows.h>
 #include "tagpu_log.h"
+#include "tagpu_modload.h"
 #include "tagpu_model3do.h"
 #include "tagpu_wikisound.h"
 #define LOG tagpu_logf
@@ -60,7 +62,7 @@
 #define MISS_COLOR  0xD1u       /* what 0x42A207 writes into a face whose texture no bank has */
 #define MAXPIECE    256         /* TAGPU_PBMAXPIECE: the readers' piece bound                  */
 #define MAXNODEV    4096        /* tagpu_posebake.c's PB_MAXNODEV                              */
-#define MAXFACE     512         /* the bake's face bound per piece                             */
+#define MAXFACE     4096        /* TAGPU_PBMAXFACE: the bake's face bound per piece            */
 #define NAMEMAX     256         /* a piece or texture name in a 3DO, with its terminator      */
 /* THE GAF FILE: a sequence {u16 frames, u8 @2, ..., char name[32] @8, {frame, u32} @0x28 stride 8}
    and a frame {u16 w, h, i16 hotspot, u8 key @8, u8 compressed @9, u8 sub-frames @0x0A, ...,
@@ -82,7 +84,7 @@ typedef char check_node[(N_VCOUNT == O_NVERT && N_FCOUNT == O_NFACE && N_SELPRIM
                          N_CHILD == O_CHILD && FACE_STRIDE == PR_SIZE && F_VCOUNT == PR_NIDX &&
                          F_INDICES == PR_IDX && F_TEXFRAME == PR_TEX && F_FLAGS == PR_FLAGS &&
                          FF_FLAT == PF_FLAT && FF_ANIM == PF_ANIM && FF_TEAM == PF_TEAM &&
-                         TAGPU_PBMAXPIECE == MAXPIECE && WIKI3D_MAXPIECE == MAXPIECE) ? 1 : -1];
+                         TAGPU_PBMAXPIECE == MAXPIECE && TAGPU_PBMAXFACE == MAXFACE && WIKI3D_MAXPIECE == MAXPIECE) ? 1 : -1];
 #endif
 
 /* size caps on whole reads, a sanity bound per kind of file; the stock files' largest are far
@@ -1357,6 +1359,7 @@ typedef struct {
     char        why[200];
     int         has_sndcat;     /* the FBI's SoundCategory, cut to 0x42CC5A's 100 bytes        */
     char        sndcat[100];
+    char        explode[0x80];  /* the FBI's ExplodeAs, read into 0x80 bytes; "" when absent    */
 } UNITREC;
 
 /* THE TWO PIECE ORDERS the mask joins, over a model of this arena: tagpu_model3do.h's
@@ -1569,7 +1572,7 @@ static void unit_load(LOADER* L, const char* type, WIKI3DUNIT* u, UNITREC* r)
     unsigned char* text;
     TAGPU_TDF* t = NULL;
     int sec;
-    strncpy(u->name, type, sizeof u->name - 1);
+    snprintf(u->name, sizeof u->name, "%.*s", (int)sizeof u->name - 1, type);
     /* a level's rule (0x42D709): units\<UnitName>.FBI by path, the language's folder first */
     if (!tagpu_vfs_find_built(L->vfs, L->in->names.units, type, "FBI", &r->f)) {
         snprintf(r->why, sizeof r->why, "no source holds %s\\%s.fbi", L->in->names.units, type);
@@ -1584,21 +1587,27 @@ static void unit_load(LOADER* L, const char* type, WIKI3DUNIT* u, UNITREC* r)
             /* 0x42BF40 reads UnitName and Objectname into 0x20 bytes each; a missing Objectname is
                the UnitName (0x42C0D1) */
             const char* sc = tagpu_tdf_get(t, sec, "SoundCategory");
+            const char* ea = tagpu_tdf_get(t, sec, "ExplodeAs");
+            snprintf(r->explode, sizeof r->explode, "%s", ea ? ea : "");
             un = tagpu_tdf_get(t, sec, "UnitName");
             on = tagpu_tdf_get(t, sec, "Objectname");
             if (sc) {
                 r->has_sndcat = 1;
                 snprintf(r->sndcat, sizeof r->sndcat, "%s", sc);
             }
-            strncpy(r->unitname, un ? un : "", sizeof r->unitname - 1);
-            strncpy(r->object, on ? on : r->unitname, sizeof r->object - 1);
+            snprintf(r->unitname, sizeof r->unitname, "%.*s", (int)sizeof r->unitname - 1, un ? un : "");
+            snprintf(r->object, sizeof r->object, "%.*s", (int)sizeof r->object - 1, on ? on : r->unitname);
             /* the facts the stage draws it by (WIKI3DUNIT) */
             r->info = 1;
             u->mobile = tagpu_tdf_int(t, sec, "BMcode", 1) != 0;
             u->slant = !u->mobile && tagpu_tdf_int(t, sec, "Digger", 0) == 0;
+            u->digger = tagpu_tdf_int(t, sec, "Digger", 0) != 0;
+            u->zbuffer = tagpu_tdf_int(t, sec, "ZBuffer", 0) != 0;
+            u->digsil = u->digger && u->zbuffer;
             u->shadow = tagpu_tdf_int(t, sec, "NoShadow", 0) == 0 &&
-                        (u->slant || (tagpu_tdf_int(t, sec, "CanHover", 0) == 0 &&
-                                      tagpu_tdf_int(t, sec, "Floater", 0) == 0));
+                        (u->slant || u->digsil ||
+                         (tagpu_tdf_int(t, sec, "CanHover", 0) == 0 &&
+                          tagpu_tdf_int(t, sec, "Floater", 0) == 0));
             if (tagpu_hpi_stricmp(type, r->unitname, sizeof r->unitname))
                 snprintf(r->why, sizeof r->why, "%s names the UnitName %s, not %s", r->f.path, r->unitname, type);
             else if (model_load(L, &r->md, L->in->names.objects3d, r->object)) {
@@ -1725,6 +1734,83 @@ static TAGPU_GUIFILE* gamedata_tdf(LOADER* L, const char* name)
     return t;
 }
 
+/* THE WEAPON TABLE as the weapon load 0x42E310 fills it: every section of every weapons\*.tdf in
+   the listing's order (0x42E371) goes to the slot its ID names (0x42E440, read at 0x42E463 as the
+   engine reads a TDF number; absent -1), a later section of the same ID overwriting an earlier one;
+   an ID outside the slots fills none [INFERRED]. The slots are the running build's weapon array,
+   TAGPU_LIM_WEAPONS (4096 with the raised limits, stock's 256 under LIMITS=stock), so a mod's
+   weapon of a raised ID is found as the game finds it. Each slot keeps the section's name
+   (0x42E490) and its soundhit. The folder is the literal the load lists: WIKI3DNAMES holds no copy
+   of it. A file the parser refuses holds no section. gfx.py `weapon_table` is the twin. */
+#define WEAPON_SLOTS TAGPU_LIM_WEAPONS
+typedef struct {
+    int  used, has_hit;
+    char name[WIKI3D_CLIPNAME];
+    char hit[WIKI3D_CLIPNAME];
+} WEAPONSLOT;
+typedef struct {
+    LOADER*     L;
+    WEAPONSLOT* slot;
+} WEAPONWALK;
+
+static int weapon_each(void* ctx, const TAGPU_VFILE* f)
+{
+    WEAPONWALK* w = (WEAPONWALK*)ctx;
+    char why[200] = "";
+    unsigned char* text = load(w->L, f, CAP_TEXT, why, sizeof why);
+    TAGPU_GUIFILE* t = text ? tagpu_guifile_parse(text, f->size, why, sizeof why) : NULL;
+    int i, n;
+    free(text);
+    if (!t) {
+        LOG("wiki3d: %s holds no weapon - %s", f->path, why);
+        return 1;
+    }
+    n = tagpu_guifile_count(t, 0);
+    for (i = 0; i < n; i++) {
+        const int sec = tagpu_guifile_child(t, 0, i);
+        const char *id = tagpu_guifile_get(t, sec, "ID"), *hit = tagpu_guifile_get(t, sec, "soundhit");
+        long long k = -1;
+        WEAPONSLOT* s;
+        if (id) tagpu_guifile_num(id, &k, NULL);
+        if (k < 0 || k >= WEAPON_SLOTS) continue;
+        s = &w->slot[k];
+        s->used = 1;
+        snprintf(s->name, sizeof s->name, "%s", tagpu_guifile_name(t, sec));
+        s->has_hit = hit != NULL;
+        snprintf(s->hit, sizeof s->hit, "%s", hit ? hit : "");
+    }
+    tagpu_guifile_free(t);
+    return 1;
+}
+
+/* THE DEATH SOUND of each resolved unit (WIKI3DUNIT.death_sound): the destructor explodes a finished
+   unit with its ExplodeAs weapon (def+0x220) through 0x49B000 and 0x499EB0, which on dry ground plays
+   the weapon's soundhit (+0xF6, read at 0x499FE9). ExplodeAs names the first slot whose name equals
+   it without case (0x49E5B0, _stricmp 0x4F8A70); an empty or unknown name takes slot 0, the
+   loader's fallback (0x42CEAD..0x42CEB7) -- DISASSEMBLED. The slot's soundhit is the WAV,
+   sounds\<value>.WAV (0x42EF2A), a clip as the categories' are; no key, an empty value or an empty
+   slot, none [INFERRED: what an empty slot 0 holds at +0xF6]. */
+static void death_load(LOADER* L, SNDLOAD* S, WIKI3DUNIT* unit, const UNITREC* rec, int nunit)
+{
+    WEAPONWALK w;
+    int i, k;
+    w.L = L;
+    if (!(w.slot = (WEAPONSLOT*)calloc(WEAPON_SLOTS, sizeof *w.slot))) {
+        LOG("wiki3d: no death sound - out of memory");
+        return;
+    }
+    tagpu_vfs_enum(L->vfs, L->in->names.weapons, "*.tdf", 0, weapon_each, &w);
+    for (i = 0; i < nunit; i++) {
+        const WEAPONSLOT* s;
+        if (!unit[i].ok) continue;
+        for (k = 0; rec[i].explode[0] && k < WEAPON_SLOTS; k++)
+            if (w.slot[k].used && !tagpu_hpi_stricmp(w.slot[k].name, rec[i].explode, sizeof w.slot[k].name)) break;
+        s = &w.slot[rec[i].explode[0] && k < WEAPON_SLOTS ? k : 0];
+        if (s->used && s->has_hit && s->hit[0]) unit[i].death_sound = clip_get(S, s->hit);
+    }
+    free(w.slot);
+}
+
 /* THE SOUND of the resolved units (WIKI3DSOUND), after them: each one's category and counts from its
    FBI's SoundCategory (`sndcat`, has_sndcat 0 when absent) over <gamedata>\sound.TDF (0x42F580),
    then the clips of every used category's variants for the wiki's kinds, then the button sounds'
@@ -1749,6 +1835,7 @@ static void sound_load(LOADER* L, WIKI3DUNIT* unit, const UNITREC* rec, int nuni
     for (i = 0; i < nunit; i++) {
         WIKI3DUNIT* u = &unit[i];
         u->sound_cat = -1;
+        u->death_sound = -1;
         if (!u->ok) continue;
         {
             /* absent: 0 (0x42CC61); every answer, that one too, is then bounded by the sections */
@@ -1837,6 +1924,8 @@ static void sound_load(LOADER* L, WIKI3DUNIT* unit, const UNITREC* rec, int nuni
         }
         tagpu_guifile_free(all);
     }
+    /* the deaths' clips after the categories' and the button sounds', as gfx.py numbers them */
+    death_load(L, &S, unit, rec, nunit);
     out->cat = cat;
     out->var = var;
     out->nclip = S.nclip;
@@ -1905,8 +1994,10 @@ static void unit_report(SB* b, const LOADER* L, const WIKI3DUNIT* u, const UNITR
     sb_raw(b, ",\"posed\":");
     unit_posed_report(b, L, u, r);
     if (r->info)
-        sb_raw(b, ",\"facts\":{\"mobile\":%s,\"slant\":%s,\"shadow\":%s}", u->mobile ? "true" : "false",
-               u->slant ? "true" : "false", u->shadow ? "true" : "false");
+        sb_raw(b, ",\"facts\":{\"mobile\":%s,\"slant\":%s,\"shadow\":%s,\"digsil\":%s,\"digger\":%s,\"zbuffer\":%s}",
+               u->mobile ? "true" : "false", u->slant ? "true" : "false", u->shadow ? "true" : "false",
+               u->digsil ? "true" : "false", u->digger ? "true" : "false",
+               u->zbuffer ? "true" : "false");
     else
         sb_raw(b, ",\"facts\":null");
     if (u->ok) {
@@ -1959,25 +2050,51 @@ static void unit_report(SB* b, const LOADER* L, const WIKI3DUNIT* u, const UNITR
    fractional figures as strtod over the first decimal number (fbi_strtod), a missing key 0. */
 typedef struct {
     char      name[SNAME];              /* the UnitName as its FBI spells it                     */
-    int       canstop, canreclamate, activate_when_built, src, order;
+    int       canstop, canreclamate, activate_when_built, armed, src, order;
     char      path[TAGPU_VFS_PATHMAX];
     long long bmcode, canfly, fx, fz;
     uint32_t  builder;
     double    workertime, maxvelocity, mwd, extracts, energymake, energyuse, buildtime, builddistance;
+    double    buildcostmetal, buildcostenergy, metalmake, metalstorage, energystorage;
+    char      corpse[SNAME];            /* the wreck's feature section as spelled, cut to SNAME-1 */
+    size_t    ncorpse;                  /* its length uncut: one past 31 is no corpse             */
     int       has_mwd;                  /* MinWaterDepth given: a unit without it is a land unit  */
     int       weapon1, fort;            /* Weapon1 not blank; TEDClass FORT without case          */
     int       has_g;                    /* the yard holds a G cell (yard_g)                       */
+    int       sight, radar, sonar;      /* SightDistance, RadarDistance, SonarDistance: fbi_word   */
+    char      object[SNAME];            /* Objectname, a missing one the UnitName, 31 bytes at most */
     uint16_t  g[WIKI_FP_MAX];           /* its G rows, when the footprint is within WIKI_FP_MAX   */
     unsigned char title[TITLE_RAW];     /* the display name's code-page bytes; ntitle 0: the name */
     int       ntitle;
+    /* THE TECH TREE'S KEYS (gfx.py `tech_fbi`), each trimmed: Description's code-page bytes (cut
+       at WIKITECH_DESC - 1, `desc_cut` set), MaxDamage, the category's first LEVELn (-1 none),
+       init_cloaked, stealth and hidedamage `and 1`, Weapon1..3's names (empty: none); the weapon
+       cards' keys: ExplodeAs and SelfDestructAs (empty: none), BadTargetCategory and
+       WPri_/WSec_/WTer_BadTargetCategory (each cut at WIKITECH_CATS - 1, `cats_cut` set), and
+       DamageModifier by fbi_strtod */
+    unsigned char desc[WIKITECH_DESC];
+    int       ndesc, desc_cut;
+    long long maxdamage;
+    int       level, cloaked, stealth, hidedamage;
+    char      weapon[WIKITECH_WEAPONS][WIKITECH_NAME];
+    char      death[2][WIKITECH_NAME];
+    char      badtarget[4][WIKITECH_CATS];
+    int       cats_cut;
+    double    armour;
 } SUNIT;
 typedef struct { char unitmenu[SNAME], unitname[SNAME]; uint32_t menu; long long button; int file; } SENTRY;
-typedef struct { char name[SNAME], prefix[SNAME], intgaf[SNAME], commander[SNAME]; } SSIDE;
-
-/* a GAF of <anims>, opened once per name asked and read by the page (bank_get); `ok` 0 when
-   absent or refused */
+/* a [SIDEn] of sidedata: the layout's names, and the resource bar's raw values (read with the
+   engine's atoi; has_rect[r] 0 for a rect the section lacks) */
 typedef struct {
-    char            ask[SNAME];
+    char      name[SNAME], prefix[SNAME], intgaf[SNAME], commander[SNAME], font[SNAME];
+    long long ecol, mcol, rect[WB_N][4];
+    int       has_rect[WB_N];
+} SSIDE;
+
+/* a GAF of <anims> (or <textures>, the badge's), opened once per folder and name asked and read
+   by the page (bank_get); `ok` 0 when absent or refused */
+typedef struct {
+    char            ask[SNAME], dir[WIKI3D_NAMEMAX];
     TAGPU_VFILE     f;
     uint32_t        n, nseq, npage;
     unsigned char** page;               /* npage pages, NULL until read                         */
@@ -2202,17 +2319,18 @@ static void bank_free(SBANK* k)
     free(k->page);
 }
 
-static int side_bank(SIDE* S, const char* name)
+static int side_bank_in(SIDE* S, const char* dir, const char* name)
 {
     SBANK* k;
     int i;
     for (i = 0; i < S->nbank; i++)
-        if (ieq(S->bank[i].ask, name)) return S->bank[i].ok ? i : -1;
+        if (ieq(S->bank[i].ask, name) && ieq(S->bank[i].dir, dir)) return S->bank[i].ok ? i : -1;
     if (!side_grow(S, (void**)&S->bank, &S->cbank, S->nbank + 1, sizeof *S->bank)) return -1;
     k = &S->bank[S->nbank++];
     memset(k, 0, sizeof *k);
     scopy(k->ask, name, sizeof k->ask);
-    if (!side_find(S, S->in->names.anims, name, "GAF", &k->f)) return -1;
+    scopy(k->dir, dir, sizeof k->dir);
+    if (!side_find(S, dir, name, "GAF", &k->f)) return -1;
     memcpy(k->path, k->f.path, sizeof k->path);
     k->src = k->f.src;
     k->n = k->f.size;
@@ -2230,6 +2348,16 @@ static int side_bank(SIDE* S, const char* name)
     }
     k->ok = 1;
     return S->nbank - 1;
+}
+
+static int side_bank(SIDE* S, const char* name) { return side_bank_in(S, S->in->names.anims, name); }
+
+/* the frame count of bank `bk`'s first sequence named `name` without case, 0 when there is none */
+static uint32_t side_seq_frames(SIDE* S, int bk, const char* name)
+{
+    uint32_t so, nf;
+    if (bk < 0 || !name || !name[0] || !(so = gaf_seq_at(S, &S->bank[bk], name)) || !bank_u16(S, &S->bank[bk], so, &nf)) return 0;
+    return nf;
 }
 
 /* gfx.py's ta3do.gaf_frame over a leaf: the frame's pixels decoded into w x h, its transparent
@@ -2437,10 +2565,10 @@ static int frame_add(SIDE* S, const char* key, int w, int h, int hx, int hy, int
     return S->nfr++;
 }
 
-/* SideArt.seq: every frame of sequence `name` of bank `bk`, registered under
-   <path>:<source>:<NAME>:<k>; 0 when the bank or the sequence is absent, or a frame is refused (a
-   frame of no pixels too, which no picture can show) */
-static int side_seq(SIDE* S, int bk, const char* name, SSEQ* q)
+/* SideArt.seq: the first `count` frames of sequence `name` of bank `bk` (every frame for 0),
+   registered under <path>:<source>:<NAME>:<k>; 0 when the bank or the sequence is absent, or a
+   frame is refused (a frame of no pixels too, which no picture can show) */
+static int side_seq_n(SIDE* S, int bk, const char* name, uint32_t count, SSEQ* q)
 {
     SBANK* k;
     uint32_t so, nf, i;
@@ -2450,6 +2578,7 @@ static int side_seq(SIDE* S, int bk, const char* name, SSEQ* q)
     if (bk < 0 || !name || !name[0]) return 0;
     k = &S->bank[bk];
     if (!(so = gaf_seq_at(S, k, name)) || !bank_u16(S, k, so, &nf) || !nf) return 0;
+    if (count && count < nf) nf = count;
     if (!(q->f = (int*)malloc(nf * sizeof *q->f))) { S->failed = 1; return 0; }
     lowcpy(lp, k->path, sizeof lp);
     upcpy(up, name, sizeof up);
@@ -2477,6 +2606,8 @@ static int side_seq(SIDE* S, int bk, const char* name, SSEQ* q)
     }
     return 1;
 }
+
+static int side_seq(SIDE* S, int bk, const char* name, SSEQ* q) { return side_seq_n(S, bk, name, 0, q); }
 
 /* ---- the files ---- */
 
@@ -2563,6 +2694,91 @@ static void yard_g(SUNIT* u, const char* yard)
 
 typedef struct { SIDE* S; } FBIWALK;
 
+/* `LEVEL` followed by a digit, without case, at its first place in `v` (techtree.js's
+   /LEVEL(\d)/i): the digit, or -1 */
+static int category_level(const char* v)
+{
+    static const char L[] = "level";
+    size_t i, k;
+    for (i = 0; v && v[i]; i++) {
+        for (k = 0; k < 5 && v[i + k] && (v[i + k] | 0x20) == L[k]; k++) {}
+        if (k == 5 && v[i + 5] >= '0' && v[i + 5] <= '9') return v[i + 5] - '0';
+    }
+    return -1;
+}
+
+/* gfx.py `tech_fbi`: the keys the tech tree reads beyond the cast rule's */
+static void tech_keys(const TAGPU_GUIFILE* g, int sec, SUNIT* u)
+{
+    static const char* const WKEY[WIKITECH_WEAPONS] = { "weapon1", "weapon2", "weapon3" };
+    static const char* const DKEY[2] = { "explodeas", "selfdestructas" };
+    static const char* const BKEY[4] = { "badtargetcategory", "wpri_badtargetcategory", "wsec_badtargetcategory",
+                                         "wter_badtargetcategory" };
+    const char* t = tagpu_guifile_get(g, sec, "description");
+    uint32_t bits;
+    size_t nn;
+    int k;
+    py_strip(&t, &nn);
+    u->desc_cut = nn > WIKITECH_DESC - 1;
+    u->ndesc = (int)(u->desc_cut ? WIKITECH_DESC - 1 : nn);
+    memcpy(u->desc, t, (size_t)u->ndesc);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "maxdamage"), &u->maxdamage, NULL);
+    u->level = category_level(tagpu_guifile_get(g, sec, "category"));
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "init_cloaked"), NULL, &bits);
+    u->cloaked = (int)(bits & 1u);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "stealth"), NULL, &bits);
+    u->stealth = (int)(bits & 1u);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "hidedamage"), NULL, &bits);
+    u->hidedamage = (int)(bits & 1u);
+    for (k = 0; k < WIKITECH_WEAPONS; k++) {
+        t = tagpu_guifile_get(g, sec, WKEY[k]);
+        py_strip(&t, &nn);
+        snprintf(u->weapon[k], WIKITECH_NAME, "%.*s", (int)(nn < WIKITECH_NAME ? nn : WIKITECH_NAME - 1), t);
+    }
+    for (k = 0; k < 2; k++) {
+        t = tagpu_guifile_get(g, sec, DKEY[k]);
+        py_strip(&t, &nn);
+        snprintf(u->death[k], WIKITECH_NAME, "%.*s", (int)(nn < WIKITECH_NAME ? nn : WIKITECH_NAME - 1), t);
+    }
+    u->cats_cut = 0;
+    for (k = 0; k < 4; k++) {
+        t = tagpu_guifile_get(g, sec, BKEY[k]);
+        py_strip(&t, &nn);
+        if (nn > WIKITECH_CATS - 1) { u->cats_cut = 1; nn = WIKITECH_CATS - 1; }
+        snprintf(u->badtarget[k], WIKITECH_CATS, "%.*s", (int)nn, t);
+    }
+    u->armour = fbi_strtod(tagpu_guifile_get(g, sec, "damagemodifier"));
+}
+
+/* a TDF number stored in a 16-bit field and read back signed: atoi's low 16 bits, sign-extended
+   (gfx.py `word`) */
+static int fbi_word(const char* v)
+{
+    uint32_t bits;
+    tagpu_guifile_num(v, NULL, &bits);
+    return (int)(int16_t)(uint16_t)bits;
+}
+
+/* gfx.py `armed`: the UNITINFO names a weapon in some slot -- weapon1..weapon3, the engine's, and
+   weapon4 and up to Impure's 16, the extra weapons' (tagpu_weapons.c, WPN_CAP) -- a value that is
+   not blank once stripped. [INFERRED] the name is one the weapon table holds: the engine resolves
+   it at load and an unknown name leaves the slot empty, which no stock unit does. */
+#define FBI_WEAPON_SLOTS 16
+static int fbi_armed(const TAGPU_GUIFILE* g, int sec)
+{
+    char key[16];
+    int i;
+    for (i = 1; i <= FBI_WEAPON_SLOTS; i++) {
+        const char* v;
+        size_t n;
+        snprintf(key, sizeof key, "weapon%d", i);
+        v = tagpu_guifile_get(g, sec, key);
+        py_strip(&v, &n);
+        if (n) return 1;
+    }
+    return 0;
+}
+
 static int fbi_each(void* ctx, const TAGPU_VFILE* f)
 {
     SIDE* S = ((FBIWALK*)ctx)->S;
@@ -2590,9 +2806,23 @@ static int fbi_each(void* ctx, const TAGPU_VFILE* f)
         /* canreclamate is def+0x245 bit 0x400, the key's `and 1` (0x42C9EF..0x42CA1A) */
         tagpu_guifile_num(tagpu_guifile_get(g, sec, "canreclamate"), NULL, &bits);
         u->canreclamate = (int)(bits & 1u);
+        u->armed = fbi_armed(g, sec);
         /* activatewhenbuilt is def+0x241 bit 18, the key's `and 1` (0x42C6B9..0x42C6DE) */
         tagpu_guifile_num(tagpu_guifile_get(g, sec, "activatewhenbuilt"), NULL, &bits);
         u->activate_when_built = (int)(bits & 1u);
+        /* SightDistance, RadarDistance and SonarDistance: the def's words +0x202, +0x204 and +0x206,
+           the number's low 16 bits (0x42C3B3), which every reader takes signed (movsx at 0x48230D,
+           0x467565..0x467576) */
+        u->sight = fbi_word(tagpu_guifile_get(g, sec, "sightdistance"));
+        u->radar = fbi_word(tagpu_guifile_get(g, sec, "radardistance"));
+        u->sonar = fbi_word(tagpu_guifile_get(g, sec, "sonardistance"));
+        /* the model: Objectname, read into 0x20 bytes, and a missing one the UnitName (0x42BF40,
+           0x42C0D1) */
+        t = tagpu_guifile_get(g, sec, "objectname");
+        if (t) {
+            py_strip(&t, &nn);
+            snprintf(u->object, sizeof u->object, "%.*s", (int)(nn < 31 ? nn : 31), t);
+        } else snprintf(u->object, sizeof u->object, "%.31s", u->name);
         /* BMcode: a missing key reads 0, a structure: esi, zeroed at 0x42C0F0, is pushed as the
            default at 0x42C401 with no write to it between (DISASSEMBLED) */
         tagpu_guifile_num(tagpu_guifile_get(g, sec, "bmcode"), &u->bmcode, NULL);
@@ -2608,9 +2838,22 @@ static int fbi_each(void* ctx, const TAGPU_VFILE* f)
         u->energyuse = fbi_strtod(tagpu_guifile_get(g, sec, "energyuse"));
         u->buildtime = fbi_strtod(tagpu_guifile_get(g, sec, "buildtime"));
         u->builddistance = fbi_strtod(tagpu_guifile_get(g, sec, "builddistance"));
+        /* the economy's figures: build costs, metal made a second, the storages (def +0x1E6 metal
+           and +0x1E2 energy, which the economy pass re-sums at 0x4017A1..0x4017C5, DISASSEMBLED;
+           the others' offsets are not mapped) */
+        u->buildcostmetal = fbi_strtod(tagpu_guifile_get(g, sec, "buildcostmetal"));
+        u->buildcostenergy = fbi_strtod(tagpu_guifile_get(g, sec, "buildcostenergy"));
+        u->metalmake = fbi_strtod(tagpu_guifile_get(g, sec, "metalmake"));
+        u->metalstorage = fbi_strtod(tagpu_guifile_get(g, sec, "metalstorage"));
+        u->energystorage = fbi_strtod(tagpu_guifile_get(g, sec, "energystorage"));
+        t = tagpu_guifile_get(g, sec, "corpse");
+        py_strip(&t, &nn);
+        u->ncorpse = nn;
+        snprintf(u->corpse, sizeof u->corpse, "%.*s", (int)(nn < SNAME ? nn : SNAME - 1), t);
         t = tagpu_guifile_get(g, sec, "weapon1");
         py_strip(&t, &nn);
         u->weapon1 = nn > 0;
+        tech_keys(g, sec, u);
         t = tagpu_guifile_get(g, sec, "tedclass");
         py_strip(&t, &nn);
         u->fort = nn == 4 && !tagpu_hpi_stricmp(t, "FORT", 4);
@@ -2664,6 +2907,28 @@ static const SUNIT* unit_get(const SIDE* S, const char* name)
     return NULL;
 }
 
+/* The resource bar's fields of a [SIDEn] as 0x431A60 reads them into RaceSideData (DISASSEMBLED,
+   0x431C0F..0x431C39 the colours, 0x431C82..0x4324B9 the rects): `font`,
+   `energycolor` and `metalcolor`, and the {x1; y1; x2; y2} of each rect sub-section, the first of
+   a name winning (0x4C3410), every number C's atoi. gfx.py `read_sides` and `bar_rects` read the
+   same. */
+static const char* const BAR_RECT[WB_N] = { "LOGO", "ENERGYBAR", "ENERGYNUM", "ENERGYMAX", "ENERGY0", "METALBAR",
+    "METALNUM", "METALMAX", "METAL0", "TOTALUNITS", "TOTALTIME", "ENERGYPRODUCED", "ENERGYCONSUMED", "METALPRODUCED",
+    "METALCONSUMED" };
+static void bar_fields(const TAGPU_GUIFILE* g, int sec, SSIDE* sd)
+{
+    static const char* const corner[4] = { "x1", "y1", "x2", "y2" };
+    int r, c;
+    scopy(sd->font, tagpu_guifile_get(g, sec, "font"), SNAME);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "energycolor"), &sd->ecol, NULL);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "metalcolor"), &sd->mcol, NULL);
+    for (r = 0; r < WB_N; r++) {
+        const int sub = tagpu_guifile_find(g, sec, BAR_RECT[r]);
+        if ((sd->has_rect[r] = sub >= 0) != 0)
+            for (c = 0; c < 4; c++) tagpu_guifile_num(tagpu_guifile_get(g, sub, corner[c]), &sd->rect[r][c], NULL);
+    }
+}
+
 /* <gamedata>\sidedata.TDF's [SIDE0], [SIDE1], ... up to the first missing one (0x431A60), the first
    section of a name winning as the engine's lookup 0x4C3410 does; 0 with the reason reported */
 static int sides_read(SIDE* S)
@@ -2697,6 +2962,7 @@ static int sides_read(SIDE* S)
             py_strip(&c, &cn);
             snprintf(S->side[S->nside].commander, SNAME, "%.*s", (int)cn, c);
         }
+        bar_fields(g, sec, &S->side[S->nside]);
         S->nside++;
     }
     tagpu_guifile_free(g);
@@ -3310,7 +3576,7 @@ static int type_pages(SIDE* S, const char* tname, const int* mine, int nmine, in
    throughout, so a name the layout cannot hold still has its place. */
 
 static const char* const CAST_NAME[WIKI_NCAST] = { "builder", "advbuilder", "mex", "moho", "geo", "walker", "tower", "wall",
-                                                   "solar" };
+                                                   "solar", "commander" };
 
 static int is_mobile(const SUNIT* u) { return u->bmcode != 0 && u->maxvelocity > 0; }
 static int is_structure(const SUNIT* u) { return !u->bmcode && u->fx > 0 && u->fz > 0; }
@@ -3416,18 +3682,30 @@ static int menu_holds(SWALK* W, int t, int (*pred)(const SUNIT*))
     return 0;
 }
 
-/* a pick and its reason */
-typedef struct { int pick[WIKI_NCAST]; char why[WIKI_NCAST][200]; } SCASTING;
+/* a pick and its reason; its wreck (corpse_record): sought while `want`, the record when `has`,
+   and the report's line on it */
+typedef struct {
+    int         pick[WIKI_NCAST];
+    char        why[WIKI_NCAST][200];
+    int         want[WIKI_NCAST], has[WIKI_NCAST];
+    WIKIFEATDEF corpse[WIKI_NCAST];
+    char        corpse_why[WIKI_NCAST][200];
+} SCASTING;
 
 /* A cast WIKICASTDEF cannot hold (tagpu_wikiasset.h, where this departs from gfx.py), or NULL:
-   tagpu_wikidata_casting's bounds, which the simulation's binding rests on */
+   tagpu_wikidata_casting's bounds, which the simulation's binding rests on. The economy's figures
+   need only be finite: a game, the only reader of them, holds them to its bounds where it binds
+   (tagpu_wikidata_cast_economy), so a mod's unit outside them still plays every page entry */
 static const char* cast_unfit(const SUNIT* u)
 {
-    const double f[6] = { u->buildtime, u->workertime, u->builddistance, u->maxvelocity, u->extracts, u->energymake };
+    const double world[6] = { u->buildtime, u->workertime, u->builddistance, u->maxvelocity, u->extracts, u->energymake };
+    const double econ[6] = { u->buildcostmetal, u->buildcostenergy, u->metalmake, u->metalstorage, u->energystorage,
+                             u->energyuse };
     const size_t n = strlen(u->name);
     int i;
     if (n >= WIKI_ID_MAX || strspn(u->name, "0123456789") == n) return "a UnitName the casting cannot hold";
-    for (i = 0; i < 6; i++) if (!(f[i] >= 0 && f[i] < INFINITY)) return "a figure that is not a finite number >= 0";
+    for (i = 0; i < 6; i++) if (!(world[i] >= 0 && world[i] < INFINITY)) return "a figure that is not a finite number >= 0";
+    for (i = 0; i < 6; i++) if (!isfinite(econ[i])) return "an economy figure that is not a finite number";
     if (!(u->buildtime > 0)) return "a BuildTime that is not above 0";
     return NULL;
 }
@@ -3474,7 +3752,7 @@ static void side_casting(SWALK* W, const char* commander, int* order, int* depth
     C->pick[WIKI_CAST_BUILDER] = b;
     if (b < 0) {
         snprintf(C->why[WIKI_CAST_BUILDER], 200, "no mobile land builder below the commander has a land extractor on its menu");
-        for (c = 1; c < WIKI_NCAST; c++) snprintf(C->why[c], 200, "no builder");
+        for (c = 1; c < WIKI_CAST_COMMANDER; c++) snprintf(C->why[c], 200, "no builder");
     } else {
         const SMENU* mb = menu(W, b);
         int geo = -1, maker = -1, w = -1, mo = -1;
@@ -3542,6 +3820,11 @@ static void side_casting(SWALK* W, const char* commander, int* order, int* depth
             }
         }
     }
+    /* the commander is the walk's root itself, so no other cast can take it */
+    if (is_mobile(root)) {
+        C->pick[WIKI_CAST_COMMANDER] = order[0];
+        snprintf(C->why[WIKI_CAST_COMMANDER], 200, "the side's commander");
+    } else snprintf(C->why[WIKI_CAST_COMMANDER], 200, "the side's commander %s is not mobile", root->name);
     /* every cast's unit distinct whatever the tests: a pick repeating an earlier cast's is unbound */
     for (c = 1; c < WIKI_NCAST; c++) {
         int d;
@@ -3588,10 +3871,366 @@ static int title_points(const SUNIT* u, unsigned* cp)
     return n;
 }
 
-/* the cast's WIKICASTDEF from its unit, whose fit cast_unfit and the footprint bound have passed.
+/* ---- THE CASTS' WRECKS, gfx.py `corpse_record`: the section the FBI's `corpse` names, found as
+   the 3D loader finds a feature (the first features\**\*.tdf holding it, feat_each), read into
+   the loader's feature record (tagpu_wikidata.c). footprintx/z are taken as 16 bits and height as 8 (FeatureDef
+   +0x94/+0x96 and +0xFA, as feature_resolve reads them), metal and energy by fbi_strtod (+0xF0,
+   +0xEC) [INFERRED: LoadFeature 0x4224B0's reader of those two keys is not mapped], blocking and
+   reclaimable as != 0 (+0xFE bits 6 and 7). The name and the object are lower-cased and must be
+   printable ASCII of 1..31 bytes, the record's bounds, so the two producers write them alike; a
+   section outside checkFeature's bounds leaves no corpse. ---- */
+
+/* 1 when `s`, `n` bytes, can be a record's name: 1..WIKI_FEAT_NAME - 1 printable ASCII bytes. A
+   byte is read only once `n` is within that bound, so a name SUNIT cut to SNAME - 1 is never read
+   past its copy. */
+static int corpse_ascii(const char* s, size_t n)
+{
+    size_t i;
+    if (n < 1 || n >= WIKI_FEAT_NAME) return 0;
+    for (i = 0; i < n; i++) if (s[i] < ' ' || s[i] > '~') return 0;
+    return 1;
+}
+
+static void lower_ascii(char* d, const char* s, size_t n)
+{
+    size_t i;
+    for (i = 0; i + 1 < n && s[i]; i++) d[i] = (char)(s[i] >= 'A' && s[i] <= 'Z' ? s[i] - 'A' + 'a' : s[i]);
+    d[i] = 0;
+}
+
+/* cast c of `C`, whose unit is `u`: whether its wreck is to be sought in the folder `features`,
+   the reason when it is not */
+static void corpse_want(SCASTING* C, int c, const SUNIT* u, const char* features)
+{
+    if (!u->ncorpse) snprintf(C->corpse_why[c], 200, "its FBI names no corpse");
+    else if (!corpse_ascii(u->corpse, u->ncorpse))
+        snprintf(C->corpse_why[c], 200, "its corpse %s is not 1..%d printable ASCII bytes", u->corpse, WIKI_FEAT_NAME - 1);
+    else {
+        C->want[c] = 1;
+        snprintf(C->corpse_why[c], 200, "no %s\\**\\*.tdf holds the section %s", features, u->corpse);
+    }
+}
+
+/* the record of section `sec` of `t`, the TDF at `path` in source `where`, for cast c of `C`
+   whose unit is `u` */
+static void corpse_read(SCASTING* C, int c, const SUNIT* u, const TAGPU_TDF* t, int sec, const char* path, const char* where)
+{
+    WIKIFEATDEF* d = &C->corpse[c];
+    const char* object = tagpu_tdf_get(t, sec, "object");
+    const double metal = fbi_strtod(tagpu_tdf_get(t, sec, "metal")), energy = fbi_strtod(tagpu_tdf_get(t, sec, "energy"));
+    memset(d, 0, sizeof *d);
+    d->fx = (int)(tagpu_tdf_int(t, sec, "footprintx", 0) & 0xFFFF);
+    d->fz = (int)(tagpu_tdf_int(t, sec, "footprintz", 0) & 0xFFFF);
+    if (!(d->fx >= 1 && d->fx <= WIKI_FEAT_FOOT && d->fz >= 1 && d->fz <= WIKI_FEAT_FOOT)) {
+        snprintf(C->corpse_why[c], 200, "%s's footprint %d x %d is not within 1..%d a side", u->corpse, d->fx, d->fz, WIKI_FEAT_FOOT);
+        return;
+    }
+    if (!(metal >= 0 && metal < WIKI_FEAT_AMOUNT && energy >= 0 && energy < WIKI_FEAT_AMOUNT)) {
+        snprintf(C->corpse_why[c], 200, "%s's metal or energy is not within 0..1e+07", u->corpse);
+        return;
+    }
+    if (object && !corpse_ascii(object, strlen(object))) {
+        snprintf(C->corpse_why[c], 200, "%s's object is not 1..%d printable ASCII bytes", u->corpse, WIKI_FEAT_NAME - 1);
+        return;
+    }
+    lower_ascii(d->name, u->corpse, sizeof d->name);
+    d->metal = metal;
+    d->energy = energy;
+    d->height = (int)(tagpu_tdf_int(t, sec, "height", 0) & 0xFF);
+    d->blocking = tagpu_tdf_int(t, sec, "blocking", 0) != 0;
+    d->reclaimable = tagpu_tdf_int(t, sec, "reclaimable", 0) != 0;
+    if (object) lower_ascii(d->object, object, sizeof d->object);
+    C->has[c] = 1;
+    snprintf(C->corpse_why[c], 200, "%s from %s (%s)", d->name, path, where);
+}
+
+typedef struct { SIDE* S; SCASTING* C; int nside, left; } CORPSEWALK;
+
+/* one feature TDF: every wreck still sought whose section it holds is read from it, so each takes
+   the first file listed that holds its section, as LoadFeature does */
+static int corpse_each(void* ctx, const TAGPU_VFILE* f)
+{
+    CORPSEWALK* w = (CORPSEWALK*)ctx;
+    char why[200];
+    unsigned char* text = tagpu_vfs_load(w->S->vfs, f, CAP_TEXT, why, sizeof why);
+    TAGPU_TDF* t;
+    int k, c;
+    if (!text) return 1;
+    t = tagpu_tdf_parse((const char*)text, f->size);
+    free(text);
+    if (!t) return 1;
+    for (k = 0; k < w->nside; k++)
+        for (c = 0; c < WIKI_NCAST; c++) {
+            SCASTING* C = &w->C[k];
+            const SUNIT* u;
+            int sec;
+            if (!C->want[c]) continue;
+            u = &w->S->unit[C->pick[c]];
+            if ((sec = tagpu_tdf_section(t, 0, u->corpse)) < 0) continue;
+            C->want[c] = 0;
+            w->left--;
+            corpse_read(C, c, u, t, sec, f->path, tagpu_vfs_source(w->S->vfs, f->src));
+        }
+    tagpu_tdf_free(t);
+    return w->left > 0;
+}
+
+/* every bound cast's wreck of the `nside` castings in `C`: one walk of the feature TDFs, and only
+   when some cast names a corpse */
+static void corpses_find(SIDE* S, SCASTING* C, int nside)
+{
+    CORPSEWALK w;
+    int k, c;
+    w.S = S;
+    w.C = C;
+    w.nside = nside;
+    w.left = 0;
+    for (k = 0; k < nside; k++)
+        for (c = 0; c < WIKI_NCAST; c++)
+            if (C[k].pick[c] >= 0) {
+                corpse_want(&C[k], c, &S->unit[C[k].pick[c]], S->in->names.features);
+                w.left += C[k].want[c];
+            }
+    if (w.left) tagpu_vfs_enum(S->vfs, S->in->names.features, "*.tdf", 1, corpse_each, &w);
+}
+
+/* THE MODEL'S HEIGHT, def+0x170 (WIKICASTDEF model_height), of a type whose model is the 3DO `b`
+   of `n` bytes, read from the file's own pieces (gfx.py `model_height`, the same rule): 0x4CB5F0's
+   height over the sibling chain from `off` -- the most of 0 and, for each piece, its vertices' y
+   and its child chain's height, each plus the piece's y offset, in 16.16 with wrapping adds -- into
+   *top. THE BOUNDS: a piece's header inside the file and of version 1, its vertex count at most
+   MAXNODEV and its vertices inside the file, no piece reached twice and at most MAXPIECE of them,
+   which bounds the recursion too; 0 with `why` past one. */
+typedef struct { const unsigned char* b; uint32_t n; uint32_t seen[MAXPIECE]; int nseen; char why[120]; } HWALK;
+static int height_chain(HWALK* w, uint32_t off, int32_t* top)
+{
+    int32_t m = 0;
+    /* the root's chain starts at offset 0: a link of 0 ends a chain, so only a link is tested */
+    do {
+        const unsigned char* o;
+        uint32_t nvert, vo, child, i;
+        int32_t y;
+        int k;
+        for (k = 0; k < w->nseen; k++)
+            if (w->seen[k] == off) { snprintf(w->why, sizeof w->why, "the piece at 0x%lx is reached twice", (unsigned long)off); return 0; }
+        if (w->nseen >= MAXPIECE) { snprintf(w->why, sizeof w->why, "more than %d pieces", MAXPIECE); return 0; }
+        w->seen[w->nseen++] = off;
+        if (!inside(w->n, off, O_SIZE)) { snprintf(w->why, sizeof w->why, "a piece at 0x%lx lies past the file", (unsigned long)off); return 0; }
+        o = w->b + off;
+        nvert = rd32(o + O_NVERT);
+        vo = rd32(o + O_VERTS);
+        if (rd32(o + O_VERSION) != 1) { snprintf(w->why, sizeof w->why, "a piece of version %lu, not 1", (unsigned long)rd32(o)); return 0; }
+        if (nvert > MAXNODEV || !inside(w->n, vo, (uint64_t)nvert * 12)) {
+            snprintf(w->why, sizeof w->why, "a piece's vertices pass %d or lie past the file", MAXNODEV);
+            return 0;
+        }
+        for (i = 0; i < nvert; i++)
+            if ((y = (int32_t)(rd32(w->b + vo + 12 * i + 4) + rd32(o + O_X + 4))) > m) m = y;
+        if ((child = rd32(o + O_CHILD)) != 0) {
+            int32_t c;
+            if (!height_chain(w, child, &c)) return 0;
+            if ((y = (int32_t)((uint32_t)c + rd32(o + O_X + 4))) > m) m = y;
+        }
+        off = rd32(o + O_SIB);
+    } while (off);
+    *top = m;
+    return 1;
+}
+
+/* a type's model height from <objects3d>\<Objectname>.3DO (gfx.py `unit_height`): the byte, or 0
+   with a report line when there is no model or height_chain refuses it */
+static int unit_height(SIDE* S, const SUNIT* u)
+{
+    TAGPU_VFILE f;
+    HWALK* w;
+    int32_t top;
+    int h = 0;
+    char el[SNAME + 8];
+    snprintf(el, sizeof el, "model %s", u->name);
+    if (!side_find(S, S->in->names.objects3d, u->object, "3DO", &f)) {
+        side_rep(S, "refused", "no %s\\%s.3DO", el, S->in->names.objects3d, u->object);
+        return 0;
+    }
+    if (!(w = (HWALK*)calloc(1, sizeof *w))) { S->failed = 1; return 0; }
+    if ((w->b = side_read(S, &f, CAP_3DO, el)) != NULL) {
+        w->n = f.size;
+        if (height_chain(w, 0, &top)) h = (int)(((uint32_t)top >> 16) & 0xFFu);
+        else side_rep(S, "refused", "%s: %s", el, f.path, w->why);
+        free((void*)w->b);
+    }
+    free(w);
+    return h;
+}
+
+/* THE SIGHT TABLE (tagpu_wikidata.h WIKISIGHT; gfx.py `sight_table`, the same rule) of
+   <gamedata>\los.tdf into `t`, for the radius indices the setup's types reach and no other: the
+   sight of every cast `casting` binds over its `nside` sides and of every type a players entry of
+   `data` defines (gfx.py `entry_sights`), each at least WIKI_SIGHT_MIN, as idx = min(trunc(sight /
+   32), numtables - 1). numtables from [TABLEINFO]; for each idx, TABLE<idx>'s numlines lines, each
+   value cut at SIGHT_LINE bytes (0x4C48C0 reads it into a 0x200-byte buffer) and split on ", "
+   (strtok, 0x504A00), its count and its numbers the TDF number's low 16 bits, signed; each pair
+   (x, y) counted at the offsets (x, -y), (y, x), (-x, y), (-y, -x), each a 16-bit word. A count of
+   0 or less, a missing line or a missing section adds nothing, and a table no sight reaches is
+   never read. numtables 0, with a report line, when the file is missing, passes CAP_LOS bytes,
+   does not parse or breaks a bound of WIKISIGHT's. */
+#define CAP_LOS     (8u << 20)  /* the largest measured, Twilight's, is 2 718 022 bytes */
+#define SIGHT_LINE  511
+#define SIGHT_SIDE  (2 * WIKI_SIGHT_REACH + 1)
+
+/* strtok's next token of `*p` on the delimiters ", ", NUL-terminated in place, or NULL; reentrant,
+   since the side load may run beside another thread's strtok */
+static char* sight_token(char** p)
+{
+    char *s = *p, *e;
+    while (*s == ',' || *s == ' ') s++;
+    if (!*s) { *p = s; return NULL; }
+    for (e = s; *e && *e != ',' && *e != ' '; e++) {}
+    *p = *e ? e + 1 : e;
+    *e = 0;
+    return s;
+}
+
+/* the radius indices `sight` reaches over numtables `nt`, added to the increasing set idx[0..*n);
+   0 when the set would pass WIKI_SIGHT_IDX */
+static int sight_reach(int* idx, int* n, int nt, int sight)
+{
+    int k, i;
+    if (sight < WIKI_SIGHT_MIN) return 1;
+    i = sight / 32 < nt - 1 ? sight / 32 : nt - 1;
+    for (k = 0; k < *n && idx[k] < i; k++) {}
+    if (k < *n && idx[k] == i) return 1;
+    if (*n == WIKI_SIGHT_IDX) return 0;
+    memmove(&idx[k + 1], &idx[k], (size_t)(*n - k) * sizeof *idx);
+    idx[k] = i;
+    (*n)++;
+    return 1;
+}
+
+static void sight_read(SIDE* S, WIKISIGHT* t, const WIKICASTING* casting, int nside)
+{
+    static const char EL[] = "sight table";
+    const WIKIDATA* data = S->in->data;
+    TAGPU_VFILE f;
+    TAGPU_GUIFILE* g = NULL;
+    unsigned char* b;
+    uint16_t* grid = NULL;
+    char why[200];
+    int nt, q, i, j, ok = 1, ncell = 0;
+    memset(t, 0, sizeof *t);
+    if (!side_find(S, S->in->names.gamedata, "los", "TDF", &f)) {
+        side_rep(S, "refused", "no %s\\los.tdf: Sight lights every block", EL, S->in->names.gamedata);
+        return;
+    }
+    if (!(b = side_read(S, &f, CAP_LOS, EL))) return;
+    g = tagpu_guifile_parse(b, f.size, why, sizeof why);
+    free(b);
+    if (!g) { side_rep(S, "refused", "%s: the engine's parser refuses it: %s", EL, f.path, why); return; }
+    nt = fbi_word(tagpu_guifile_get(g, tagpu_guifile_find(g, 0, "TABLEINFO"), "numtables"));
+    if (nt < 2) {
+        snprintf(why, sizeof why, "numtables %d is below 2", nt);
+        goto no;
+    }
+    for (i = 0; i < nside; i++)
+        for (q = 0; q < WIKI_NCAST; q++)
+            if (casting[i].cast[q].bound) ok &= sight_reach(t->idx, &t->nidx, nt, casting[i].cast[q].sight_distance);
+    for (i = 0; data && i < data->nentry; i++)
+        for (j = 0; data->entry[i].players && j < data->entry[i].ndef; j++)
+            ok &= sight_reach(t->idx, &t->nidx, nt, data->entry[i].def[j].sight_distance);
+    if (!ok) {
+        snprintf(why, sizeof why, "the types reach more than %d tables", WIKI_SIGHT_IDX);
+        goto no;
+    }
+    if (!(grid = (uint16_t*)malloc(SIGHT_SIDE * SIGHT_SIDE * sizeof *grid))) { S->failed = 1; goto out; }
+    for (q = 0; q < t->nidx; q++) {
+        char nm[24], line[SIGHT_LINE + 1];
+        const int idx = t->idx[q];
+        int sec, nl, k, dc, dr;
+        snprintf(nm, sizeof nm, "TABLE%d", idx);
+        sec = tagpu_guifile_find(g, 0, nm);
+        nl = fbi_word(tagpu_guifile_get(g, sec, "numlines"));
+        memset(grid, 0, SIGHT_SIDE * SIGHT_SIDE * sizeof *grid);
+        for (k = 1; k <= nl; k++) {
+            const char* v;
+            char *tok, *at = line;
+            int c, j2;
+            snprintf(nm, sizeof nm, "line%d", k);
+            if (!(v = tagpu_guifile_get(g, sec, nm))) continue;
+            snprintf(line, sizeof line, "%s", v);
+            if (!(tok = sight_token(&at)) || (c = fbi_word(tok)) <= 0) continue;
+            for (j2 = 0; j2 < c; j2++) {
+                const char *tx = sight_token(&at), *ty = tx ? sight_token(&at) : NULL;
+                int x, y, r;
+                if (!ty) {
+                    snprintf(why, sizeof why, "TABLE%d line%d has fewer than its %d points", idx, k, c);
+                    goto no;
+                }
+                x = fbi_word(tx);
+                y = fbi_word(ty);
+                for (r = 0; r < 4; r++) {
+                    const int a = r == 0 ? x : r == 1 ? y : r == 2 ? -x : -y, e = r == 0 ? -y : r == 1 ? x : r == 2 ? y : -x;
+                    dc = (int)(int16_t)(uint16_t)a;
+                    dr = (int)(int16_t)(uint16_t)e;
+                    if (dc < -WIKI_SIGHT_REACH || dc > WIKI_SIGHT_REACH || dr < -WIKI_SIGHT_REACH || dr > WIKI_SIGHT_REACH) {
+                        snprintf(why, sizeof why, "TABLE%d line%d reaches past %d blocks", idx, k, WIKI_SIGHT_REACH);
+                        goto no;
+                    }
+                    /* a cell past 255 is refused below, so one held at 256 says so */
+                    if (grid[(dr + WIKI_SIGHT_REACH) * SIGHT_SIDE + dc + WIKI_SIGHT_REACH] < 256)
+                        grid[(dr + WIKI_SIGHT_REACH) * SIGHT_SIDE + dc + WIKI_SIGHT_REACH]++;
+                }
+            }
+        }
+        /* in (dr, dc) order: rows first, as WIKISIGHT holds them */
+        for (dr = -WIKI_SIGHT_REACH; dr <= WIKI_SIGHT_REACH; dr++)
+            for (dc = -WIKI_SIGHT_REACH; dc <= WIKI_SIGHT_REACH; dc++) {
+                const unsigned n = grid[(dr + WIKI_SIGHT_REACH) * SIGHT_SIDE + dc + WIKI_SIGHT_REACH];
+                if (!n) continue;
+                if (n > 255) {
+                    snprintf(why, sizeof why, "TABLE%d counts a block past 255 times", idx);
+                    goto no;
+                }
+                if (ncell == WIKI_SIGHT_CELLS) {
+                    snprintf(why, sizeof why, "the stored tables pass %d cells", WIKI_SIGHT_CELLS);
+                    goto no;
+                }
+                t->cell[ncell].dc = (int8_t)dc;
+                t->cell[ncell].dr = (int8_t)dr;
+                t->cell[ncell++].n = (uint8_t)n;
+            }
+        t->first[q + 1] = ncell;
+    }
+    t->numtables = nt;
+    side_rep(S, "numtables", "%d", EL, nt);
+    side_rep(S, "stored", "%d tables, %d cells", EL, t->nidx, ncell);
+    goto out;
+no:
+    memset(t, 0, sizeof *t);
+    side_rep(S, "refused", "%s: %s: Sight lights every block", EL, f.path, why);
+out:
+    free(grid);
+    tagpu_guifile_free(g);
+}
+
+/* a layout's sight table in the pack's form (gfx.py `sight_table`): null, or {numtables, tables} */
+static void sight_json(SB* b, const WIKISIGHT* t)
+{
+    int i, k;
+    if (!t->numtables) { sb_raw(b, "null"); return; }
+    sb_raw(b, "{\"numtables\":%d,\"tables\":[", t->numtables);
+    for (i = 0; i < t->nidx; i++) {
+        sb_raw(b, "%s{\"idx\":%d,\"cells\":[", i ? "," : "", t->idx[i]);
+        for (k = t->first[i]; k < t->first[i + 1]; k++)
+            sb_raw(b, "%s[%d,%d,%d]", k > t->first[i] ? "," : "", t->cell[k].dc, t->cell[k].dr, t->cell[k].n);
+        sb_raw(b, "]}");
+    }
+    sb_raw(b, "]}");
+}
+
+/* the cast's WIKICASTDEF from its unit, whose fit cast_unfit and the footprint bound have passed,
+   and its wreck, NULL for none.
    BOUND: the title is at most 31 code points of at most 3 UTF-8 bytes (U+20AC and U+2122 are the
    widest), 93 bytes and the terminator, WIKI_TITLE_MAX. */
-static void cast_fill(const SUNIT* u, uint16_t builds, WIKICASTDEF* k)
+static void cast_fill(const SUNIT* u, uint16_t builds, const WIKIFEATDEF* corpse, WIKICASTDEF* k)
 {
     unsigned cp[SNAME];
     int n = title_points(u, cp), i;
@@ -3618,12 +4257,26 @@ static void cast_fill(const SUNIT* u, uint16_t builds, WIKICASTDEF* k)
     k->max_velocity = u->maxvelocity;
     k->extracts = u->extracts;
     k->energy_make = u->energymake;
+    k->energy_use = u->energyuse;
+    k->build_cost_metal = u->buildcostmetal;
+    k->build_cost_energy = u->buildcostenergy;
+    k->metal_make = u->metalmake;
+    k->metal_storage = u->metalstorage;
+    k->energy_storage = u->energystorage;
     k->canstop = u->canstop;
     k->canreclamate = u->canreclamate;
+    k->armed = u->armed;
     k->activate_when_built = u->activate_when_built;
+    k->sight_distance = u->sight;
+    k->radar_distance = u->radar;
+    k->sonar_distance = u->sonar;
     k->vent = u->has_g;
     memcpy(k->g, u->g, sizeof k->g);
     k->builds = builds;
+    if (corpse) {
+        k->has_corpse = 1;
+        k->corpse = *corpse;
+    }
 }
 
 /* a double as JSON, the shortest text that reads back as the same double */
@@ -3672,17 +4325,49 @@ static void casting_json(SB* b, const SIDE* S, const SSIDE* sd, const SCASTING* 
         sb_num(b, k->build_distance);
         sb_raw(b, ",\"maxVelocity\":");
         sb_num(b, k->max_velocity);
-        sb_raw(b, ",\"canstop\":%d,\"canreclamate\":%d,\"activatewhenbuilt\":%d,\"extracts\":", k->canstop, k->canreclamate,
-               k->activate_when_built);
+        sb_raw(b, ",\"canstop\":%d,\"canreclamate\":%d,\"armed\":%d,\"activatewhenbuilt\":%d,\"extracts\":", k->canstop,
+               k->canreclamate, k->armed, k->activate_when_built);
         sb_num(b, k->extracts);
         sb_raw(b, ",\"energyMake\":");
         sb_num(b, k->energy_make);
+        sb_raw(b, ",\"energyUse\":");
+        sb_num(b, k->energy_use);
+        sb_raw(b, ",\"buildCostMetal\":");
+        sb_num(b, k->build_cost_metal);
+        sb_raw(b, ",\"buildCostEnergy\":");
+        sb_num(b, k->build_cost_energy);
+        sb_raw(b, ",\"metalMake\":");
+        sb_num(b, k->metal_make);
+        sb_raw(b, ",\"metalStorage\":");
+        sb_num(b, k->metal_storage);
+        sb_raw(b, ",\"energyStorage\":");
+        sb_num(b, k->energy_storage);
+        sb_raw(b, ",\"sightDistance\":%d,\"radarDistance\":%d,\"sonarDistance\":%d,\"modelHeight\":%d", k->sight_distance,
+               k->radar_distance, k->sonar_distance, k->model_height);
         sb_raw(b, ",\"vent\":%s,\"g\":[", k->vent ? "true" : "false");
         for (n = 0, i = 0; i < k->fx * k->fz; i++)
             if (k->g[i / k->fx] >> (i % k->fx) & 1u) sb_raw(b, "%s[%d,%d]", n++ ? "," : "", i % k->fx, i / k->fx);
         sb_raw(b, "],\"builds\":[");
         for (n = 0, d = 0; d < WIKI_NCAST; d++) if (k->builds >> d & 1u) sb_raw(b, "%s\"%s\"", n++ ? "," : "", CAST_NAME[d]);
-        sb_raw(b, "]}");
+        sb_raw(b, "],\"corpse\":");
+        if (!k->has_corpse) sb_raw(b, "null");
+        else {
+            const WIKIFEATDEF* f = &k->corpse;
+            sb_raw(b, "{\"name\":");
+            sb_q(b, f->name, 0);
+            sb_raw(b, ",\"footprint\":[%d,%d],\"metal\":", f->fx, f->fz);
+            sb_num(b, f->metal);
+            sb_raw(b, ",\"energy\":");
+            sb_num(b, f->energy);
+            sb_raw(b, ",\"height\":%d,\"blocking\":%s,\"reclaimable\":%s", f->height, f->blocking ? "true" : "false",
+                   f->reclaimable ? "true" : "false");
+            if (f->object[0]) {
+                sb_raw(b, ",\"object\":");
+                sb_q(b, f->object, 0);
+            }
+            sb_raw(b, "}");
+        }
+        sb_raw(b, "}");
     }
     sb_raw(b, "},\"report\":[");
     for (c = 0; c < WIKI_NCAST; c++) {
@@ -3690,6 +4375,8 @@ static void casting_json(SB* b, const SIDE* S, const SSIDE* sd, const SCASTING* 
         sb_q(b, K->cast[c].bound ? K->cast[c].type : NULL, 0);
         sb_raw(b, ",\"why\":");
         sb_q(b, C->why[c], 0);
+        sb_raw(b, ",\"corpse\":");
+        sb_q(b, K->cast[c].bound ? C->corpse_why[c] : NULL, 0);
         sb_raw(b, "}");
     }
     sb_raw(b, "]}");
@@ -3785,10 +4472,52 @@ static int frame_inside(const WIKISIDE* w, const WIKISIDEFRAME* q)
     return q->sx >= 0 && q->sy >= 0 && q->w >= 1 && q->h >= 1 && q->sx <= w->sheet_w - q->w && q->sy <= w->sheet_h - q->h;
 }
 
+/* 1 when the `n` bytes at `b` are a font the bars' text may be drawn with, else 0 with the reason
+   in `why`. The format is the engine's .FNT: the rows at byte 0, the signed row offset at 2,
+   the first code at 3, then a u16 offset per code; a glyph is its width, then rows x width bits,
+   MSB-first across row boundaries (DrawTextCustomFont 0x4C14F0, DISASSEMBLED). The first code must
+   be 0, so the table has 256 entries, as tagpu_packet_pub.c holds the engine's own copy to; every
+   glyph's bits lie inside the file. These are the bounds tagpu_wikibar.c's every glyph read rests
+   on; gfx.py `fnt_problem` and side.js `fntProblem` hold the same. */
+static int fnt_ok(const unsigned char* b, uint32_t n, char* why, size_t nwhy)
+{
+    uint32_t c;
+    if (n < 4 + 2 * 256) { snprintf(why, nwhy, "%lu bytes, short of the 256-code table", (unsigned long)n); return 0; }
+    if (b[0] < 1 || b[0] > WIKI_FNT_ROWS) { snprintf(why, nwhy, "%u rows", b[0]); return 0; }
+    if (b[3]) { snprintf(why, nwhy, "first code %u, not 0", b[3]); return 0; }
+    for (c = 0; c < 256; c++) {
+        const uint32_t o = rd16(b + 4 + 2 * c);
+        if (!o) continue;
+        if (o >= n) { snprintf(why, nwhy, "glyph %lu at %lu, past the file", (unsigned long)c, (unsigned long)o); return 0; }
+        if (b[o] < 1 || b[o] > WIKI_FNT_ROWS) { snprintf(why, nwhy, "glyph %lu is %u wide", (unsigned long)c, b[o]); return 0; }
+        if (o + 1 + (b[o] * b[0] + 7) / 8 > n) { snprintf(why, nwhy, "glyph %lu's bits run past the file", (unsigned long)c); return 0; }
+    }
+    return 1;
+}
+
 static int side_frames_inside(const WIKISIDE* w)
 {
     int s, k, i;
+    char why[100];
     for (k = 0; k < WIKI_SIDE_SIDES; k++) if (w->has_panelside[k] && !frame_inside(w, &w->panelside[k])) return 0;
+    /* the bars: a side's only below the layout's count, its frames in the sheet, its font a whole
+       .FNT inside `fnt`; the badge's frames at most WIKI_LOGOS, each in the sheet */
+    for (k = 0; k < WIKI_SIDE_SIDES; k++) {
+        const WIKIBARART* b = &w->bar[k];
+        if (!w->has_bar[k]) continue;
+        if (k >= w->layout.nside || !frame_inside(w, &b->top) || !frame_inside(w, &b->bot) ||
+            b->font_off > WIKI_FNT_BYTES || b->font_len > WIKI_FNT_BYTES - b->font_off ||
+            !fnt_ok(w->fnt + b->font_off, b->font_len, why, sizeof why))
+            return 0;
+        for (i = 0; i < WB_N; i++) {
+            const WIKIBARRECT* r = &b->rect[i];
+            if (r->x1 < WIKIBAR_COORD_LO || r->y1 < WIKIBAR_COORD_LO || r->x2 > WIKIBAR_COORD_HI ||
+                r->y2 > WIKIBAR_COORD_HI || r->x1 > r->x2 || r->y1 > r->y2)
+                return 0;
+        }
+    }
+    if (w->nlogo < 0 || w->nlogo > WIKI_LOGOS) return 0;
+    for (k = 0; k < w->nlogo; k++) if (!frame_inside(w, &w->logo[k])) return 0;
     if (w->has_high && !frame_inside(w, &w->high)) return 0;
     for (k = 0; k < w->nradlogo; k++) if (!frame_inside(w, &w->radlogo[k])) return 0;
     for (s = 0; s < w->layout.nscreen; s++) {
@@ -3860,6 +4589,132 @@ static void casting_notes(SIDE* S, const SSIDE* sd, const WIKICASTING* K, const 
     }
 }
 
+/* THE RESOURCE BARS' ART of a layout side, before the block holds it: its frames as registry
+   indices, and its font's place in the fonts read so far */
+typedef struct {
+    int         ok, top, bot, font_src;
+    WIKIBARRECT rect[WB_N];
+    uint8_t     ecol, mcol;
+    uint32_t    font_off, font_len;
+    char        font_path[TAGPU_VFS_PATHMAX];
+} SBAR;
+
+/* the fonts every side's bar reads, each file once (by its path and source, as gfx.py keeps one
+   pack file a source): WIKI_FNT_BYTES at `b`, `n` in use */
+typedef struct {
+    unsigned char* b;
+    uint32_t       n;
+    int            nfont;
+    struct { char path[TAGPU_VFS_PATHMAX]; int src; uint32_t off, len; } font[WIKI_SIDE_SIDES];
+} SFONTS;
+
+/* gfx.py `bar_art`: side `sd`'s bar, checked in gfx.py's order -- PANELTOP and PANELBOT in its
+   <intgaf>.GAF, the fifteen rects present and inside WIKIBAR_COORD_*, the colours palette indices,
+   the font present and a whole .FNT (fnt_ok) -- and only then its two frames registered, so a
+   refused side adds nothing to the sheet. A refusal leaves `b->ok` 0 with a report line. */
+static void bar_read(SIDE* S, const SSIDE* sd, SFONTS* F, SBAR* b)
+{
+    const WIKI3DNAMES* nm = &S->in->names;
+    const int bk = sd->intgaf[0] ? side_bank(S, sd->intgaf) : -1;
+    char el[SNAME + 8], why[200];
+    TAGPU_VFILE f;
+    SSEQ qt, qb;
+    int r, c, j;
+    memset(b, 0, sizeof *b);
+    snprintf(el, sizeof el, "bar %s", sd->name);
+    if (!side_seq_frames(S, bk, "PANELTOP") || !side_seq_frames(S, bk, "PANELBOT")) {
+        side_rep(S, "refused", "no PANELTOP and PANELBOT in %s\\%s.GAF", el, nm->anims, sd->intgaf);
+        return;
+    }
+    for (r = 0; r < WB_N; r++) {
+        const long long* q = sd->rect[r];
+        if (!sd->has_rect[r]) { side_rep(S, "refused", "[SIDE] has no %s", el, BAR_RECT[r]); return; }
+        for (c = 0; c < 4; c++)
+            if (q[c] < WIKIBAR_COORD_LO || q[c] > WIKIBAR_COORD_HI) break;
+        if (c < 4 || q[0] > q[2] || q[1] > q[3]) {
+            side_rep(S, "refused", "%s not x1 <= x2, y1 <= y2 inside %d..%d", el, BAR_RECT[r], WIKIBAR_COORD_LO, WIKIBAR_COORD_HI);
+            return;
+        }
+        b->rect[r].x1 = (int16_t)q[0]; b->rect[r].y1 = (int16_t)q[1];
+        b->rect[r].x2 = (int16_t)q[2]; b->rect[r].y2 = (int16_t)q[3];
+    }
+    if (sd->ecol < 0 || sd->ecol > 255 || sd->mcol < 0 || sd->mcol > 255) {
+        side_rep(S, "refused", "energycolor %lld or metalcolor %lld is not a palette index", el, sd->ecol, sd->mcol);
+        return;
+    }
+    b->ecol = (uint8_t)sd->ecol;
+    b->mcol = (uint8_t)sd->mcol;
+    if (!sd->font[0] || !side_find(S, nm->fonts, sd->font, nm->fnt_ext, &f)) {
+        side_rep(S, "refused", "no %s\\%s.%s", el, nm->fonts, sd->font, nm->fnt_ext);
+        return;
+    }
+    for (j = 0; j < F->nfont && !(ieq(F->font[j].path, f.path) && F->font[j].src == f.src); j++) {}
+    if (j == F->nfont) {
+        /* BOUND: the fonts of every side within WIKI_FNT_BYTES, each read once */
+        if (f.size > WIKI_FNT_BYTES - F->n || F->nfont == WIKI_SIDE_SIDES) {
+            side_rep(S, "refused", "%s: %lu bytes, past the fonts' %u", el, f.path, (unsigned long)f.size, WIKI_FNT_BYTES);
+            return;
+        }
+        if (!tagpu_vfs_read(S->vfs, &f, 0, f.size, F->b + F->n, why, sizeof why)) {
+            side_rep(S, "refused", "%s: %s", el, f.path, why);
+            return;
+        }
+        if (!fnt_ok(F->b + F->n, f.size, why, sizeof why)) { side_rep(S, "refused", "%s: %s", el, f.path, why); return; }
+        scopy(F->font[j].path, f.path, sizeof F->font[j].path);
+        F->font[j].src = f.src;
+        F->font[j].off = F->n;
+        F->font[j].len = f.size;
+        F->n += f.size;
+        F->nfont++;
+    }
+    b->font_off = F->font[j].off;
+    b->font_len = F->font[j].len;
+    b->font_src = F->font[j].src;
+    scopy(b->font_path, F->font[j].path, sizeof b->font_path);
+    if (!side_seq_n(S, bk, "PANELTOP", 1, &qt)) return;
+    b->top = qt.f[0];
+    free(qt.f);
+    if (!side_seq_n(S, bk, "PANELBOT", 1, &qb)) return;
+    b->bot = qb.f[0];
+    free(qb.f);
+    b->ok = 1;
+}
+
+/* the bars' art of one side in the report, in gfx.py's pack shape (tools/wiki/assetcheck.py
+   compares the two): the frames, the rects by their lower-case names, the colours and the font */
+static void bar_json(SB* rep, const SIDE* S, const SBAR* b, const unsigned char* fonts)
+{
+    int r;
+    char low[24];
+    if (!b->ok) { sb_raw(rep, "null"); return; }
+    sb_raw(rep, "{\"top\":{\"frame\":");
+    frame_json(rep, &S->fr[b->top], S->fr[b->top].hx, S->fr[b->top].hy);
+    sb_raw(rep, ",\"key\":%d},\"bot\":{\"frame\":", S->fr[b->top].tkey);
+    frame_json(rep, &S->fr[b->bot], S->fr[b->bot].hx, S->fr[b->bot].hy);
+    sb_raw(rep, ",\"key\":%d},\"rects\":{", S->fr[b->bot].tkey);
+    for (r = 0; r < WB_N; r++) {
+        lowcpy(low, BAR_RECT[r], sizeof low);
+        sb_raw(rep, "%s\"%s\":[%d,%d,%d,%d]", r ? "," : "", low, b->rect[r].x1, b->rect[r].y1, b->rect[r].x2, b->rect[r].y2);
+    }
+    sb_raw(rep, "},\"ecol\":%d,\"mcol\":%d,\"font\":{\"path\":", b->ecol, b->mcol);
+    sb_q(rep, b->font_path, 1);
+    sb_raw(rep, ",\"where\":");
+    sb_q(rep, tagpu_vfs_source(S->vfs, b->font_src), 1);
+    sb_raw(rep, ",\"bytes\":%lu,\"fnv\":\"%08lx\"}}", (unsigned long)b->font_len,
+           (unsigned long)fnv(FNV0, fonts + b->font_off, b->font_len));
+}
+
+/* the game's files as this game finds them, a managed mod's closed loose step included */
+static TAGPU_VFS* asset_vfs(const WIKI3DIN* in)
+{
+    TAGPU_VFS* v = tagpu_vfs_open(in->cwd, (const char (*)[TAGPU_VFS_PATHMAX])in->arc, in->narc, in->names.language);
+#ifdef _WIN32
+    tagpu_vfs_close_loose(v, tagpu_modload_loose_closed);
+    tagpu_modload_each_gone(tagpu_vfs_forget, v);
+#endif
+    return v;
+}
+
 const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** report)
 {
     SIDE S;
@@ -3877,8 +4732,12 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
     SCASTING* picks = NULL;
     WIKICASTING* casting = NULL;
     STYPE* types = NULL;
+    SBAR bars[WIKI_SIDE_SIDES];
+    SFONTS F;
     memset(&S, 0, sizeof S);
     memset(cache, 0, sizeof cache);
+    memset(bars, 0, sizeof bars);
+    memset(&F, 0, sizeof F);
     S.in = in;
     S.vfs = vfs;
     S.common = -1;
@@ -3928,7 +4787,7 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
     for (k = 0; k < nlay_side && !S.failed; k++) {
         const SSIDE* sd = &S.side[kept[k]];
         SWALK W;
-        int c, d, j;
+        int j;
         for (j = 0; j < k && tagpu_hpi_stricmp(S.side[kept[j]].prefix, sd->prefix, (size_t)-1); j++) {}
         if (j < k) cache[k] = cache[j];
         else if (!(cache[k] = (SMENU*)calloc((size_t)(S.nunit ? S.nunit : 1), sizeof *cache[k]))) { S.failed = 1; break; }
@@ -3937,16 +4796,26 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
         W.prefix = sd->prefix;
         W.mine = mine;
         side_casting(&W, sd->commander, walk, depth, &picks[k]);
+    }
+    if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
+    corpses_find(&S, picks, nlay_side);
+    for (k = 0; k < nlay_side; k++) {
+        SWALK W;
+        int c, d;
+        W.S = &S;
+        W.cache = cache[k];
+        W.prefix = S.side[kept[k]].prefix;
+        W.mine = mine;
         for (c = 0; c < WIKI_NCAST; c++) {
             uint16_t builds = 0;
             const int t = picks[k].pick[c];
             if (t < 0) continue;
             for (d = 0; d < WIKI_NCAST; d++)
                 if (picks[k].pick[d] >= 0 && menu_has(menu(&W, t), picks[k].pick[d])) builds |= (uint16_t)(1u << d);
-            cast_fill(&S.unit[t], builds, &casting[k].cast[c]);
+            cast_fill(&S.unit[t], builds, picks[k].has[c] ? &picks[k].corpse[c] : NULL, &casting[k].cast[c]);
+            casting[k].cast[c].model_height = unit_height(&S, &S.unit[t]);
         }
     }
-    if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
 
     /* EACH SIDE'S TYPES: its bound casts' types that have a page, read with that side's prefix (the
        <prefix>DL page follows the player's side, 0x41AD6C, and the tutorial plays the player's) */
@@ -4078,6 +4947,8 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
         }
         free(remap);
     }
+    sight_read(&S, &lay->sight, casting, nlay_side);
+    if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
     if (!tagpu_wikilayout_check(lay, why, sizeof why)) { snprintf(err, sizeof err, "the layout is refused: %s", why); goto done; }
 
     /* PANELSIDE of every layout side, then the dots: registered after the screens, as the pack
@@ -4085,7 +4956,8 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
     {
         SSEQ q;
         int panelside[WIKI_SIDE_SIDES], fx, nrad = 0, high = -1, rad[WIKISIDE_DOTS], dot_key = 0, have_q = 0;
-        SSEQ qr, qh;
+        int nfr_core, npack, nlogo = 0, logo_f[WIKI_LOGOS];
+        SSEQ qr, qh, ql;
         for (k = 0; k < nlay_side; k++) {
             const SSIDE* sd = &S.side[kept[k]];
             const int bk = sd->intgaf[0] ? side_bank(&S, sd->intgaf) : -1;
@@ -4110,6 +4982,23 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
             high = qh.f[0];
             if (!have_q) dot_key = S.fr[qh.f[0]].tkey;
             free(qh.f);
+        }
+        if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
+
+        /* THE RESOURCE BARS of every layout side, then the badge's frames, registered last, as the
+           pack registers them: the sheet holds `nfr_core` frames before them */
+        nfr_core = S.nfr;
+        if (!(F.b = (unsigned char*)malloc(WIKI_FNT_BYTES))) { snprintf(err, sizeof err, "out of memory"); goto done; }
+        for (k = 0; k < nlay_side; k++) bar_read(&S, &S.side[kept[k]], &F, &bars[k]);
+        {
+            const int lb = side_bank_in(&S, in->names.textures, in->names.logos);
+            const uint32_t nl = side_seq_frames(&S, lb, in->names.logos_seq);
+            if (nl >= 1 && nl <= WIKI_LOGOS && side_seq(&S, lb, in->names.logos_seq, &ql)) {
+                for (k = 0; k < ql.n; k++) logo_f[k] = ql.f[k];
+                nlogo = ql.n;
+                free(ql.f);
+            } else side_rep(&S, "refused", "no %s of 1..%d frames in %s\\%s.GAF: no badge", "logos", in->names.logos_seq,
+                            WIKI_LOGOS, in->names.textures, in->names.logos);
         }
         if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
 
@@ -4155,13 +5044,15 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
         } else side_rep(&S, "refused", "no %s\\%s.SHD of 32 rows: greyed buttons are drawn untinted", "greyed tint",
                         in->names.palettes, in->names.palette);
 
-        /* THE SHEET: every frame placed in shelves 1024 wide, tallest first */
+        /* THE SHEET: every frame placed in shelves 1024 wide, tallest first. When the bars' and the
+           badge's frames take it past WIKISIDE_SHEET_MAXH it is packed again without them, and the
+           bars are the whitebox strips; past it without them the sidebar is refused. */
         if (!(order = (SFRAME**)malloc((size_t)(S.nfr ? S.nfr : 1) * sizeof *order))) { snprintf(err, sizeof err, "out of memory"); goto done; }
-        for (i = 0; i < S.nfr; i++) order[i] = &S.fr[i];
-        qsort(order, (size_t)S.nfr, sizeof *order, frame_taller);
-        {
+        for (npack = S.nfr;; npack = nfr_core) {
             int x = 0, y = 0, shelf = 0;
-            for (i = 0; i < S.nfr; i++) {
+            for (i = 0; i < npack; i++) order[i] = &S.fr[i];
+            qsort(order, (size_t)npack, sizeof *order, frame_taller);
+            for (i = 0; i < npack; i++) {
                 SFRAME* fr = order[i];
                 if (x + fr->w > WIKISIDE_SHEET_W) { x = 0; y += shelf; shelf = 0; }
                 fr->x = x;
@@ -4170,10 +5061,20 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
                 if (fr->h > shelf) shelf = fr->h;
             }
             sh = y + shelf > 1 ? y + shelf : 1;
+            if (sh <= WIKISIDE_SHEET_MAXH || npack == nfr_core) break;
+            for (k = 0; k < nlay_side; k++)
+                if (bars[k].ok) {
+                    char el[SNAME + 8];
+                    snprintf(el, sizeof el, "bar %s", S.side[kept[k]].name);
+                    side_rep(&S, "refused", "with the bars' frames the sheet is %d rows, past %d", el, sh, WIKISIDE_SHEET_MAXH);
+                    bars[k].ok = 0;
+                }
+            if (nlogo) side_rep(&S, "refused", "with the bars' frames the sheet is %d rows, past %d", "logos", sh, WIKISIDE_SHEET_MAXH);
+            nlogo = 0;
         }
         if (sh > WIKISIDE_SHEET_MAXH) { snprintf(err, sizeof err, "a sheet of %d rows, past %d", sh, WIKISIDE_SHEET_MAXH); goto done; }
         if (!(sheet = (unsigned char*)calloc((size_t)WIKISIDE_SHEET_W * (size_t)sh, 1))) { snprintf(err, sizeof err, "out of memory"); goto done; }
-        for (i = 0; i < S.nfr; i++) {
+        for (i = 0; i < npack; i++) {
             const SFRAME* fr = &S.fr[i];
             int r;
             for (r = 0; r < fr->h; r++)
@@ -4250,7 +5151,9 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
                 }
                 sb_raw(&S.rep, "]}");
             }
-            sb_raw(&S.rep, "}},\"casting\":[");
+            sb_raw(&S.rep, "},\"sight\":");
+            sight_json(&S.rep, &lay->sight);
+            sb_raw(&S.rep, "},\"casting\":[");
             for (k = 0; k < nlay_side; k++) {
                 sb_raw(&S.rep, "%s", k ? "," : "");
                 casting_json(&S.rep, &S, &S.side[kept[k]], &picks[k], &casting[k]);
@@ -4346,7 +5249,24 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
             sb_q(&S.rep, alp_from[0] ? alp_from : NULL, 1);
             sb_raw(&S.rep, "}},\"greyed\":");
             if (has_greyed) sb_raw(&S.rep, "\"%08lx\"", (unsigned long)fnv(FNV0, greyed, 256)); else sb_raw(&S.rep, "null");
-            sb_raw(&S.rep, "}}\n");
+            sb_raw(&S.rep, ",\"bar\":[");
+            for (k = 0; k < nlay_side; k++) {
+                sb_raw(&S.rep, "%s", k ? "," : "");
+                bar_json(&S.rep, &S, &bars[k], F.b);
+            }
+            sb_raw(&S.rep, "],\"logos\":");
+            if (nlogo) {
+                for (k = 0; k < nlogo; k++) {
+                    sb_raw(&S.rep, "%s{\"frame\":", k ? "," : "[");
+                    frame_json(&S.rep, &S.fr[logo_f[k]], S.fr[logo_f[k]].hx, S.fr[logo_f[k]].hy);
+                    sb_raw(&S.rep, ",\"key\":%d}", S.fr[logo_f[k]].tkey);
+                }
+                sb_raw(&S.rep, "]");
+            } else sb_raw(&S.rep, "null");
+            sb_raw(&S.rep, ",\"gui\":");
+            if (has_gui)
+                for (k = 0; k < 256; k++) sb_raw(&S.rep, "%s%d", k ? "," : "[", gui[k]);
+            sb_raw(&S.rep, "%s}}\n", has_gui ? "]" : "null");
             closed = 1;
             if (S.rep.oom || !S.rep.s) { snprintf(err, sizeof err, "out of memory for the report"); goto done; }
             rep_at = head + sheet_n;
@@ -4398,6 +5318,27 @@ const WIKISIDE* tagpu_wikiside_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** r
                 memcpy(o->label, c->label, sizeof o->label);
             }
             memcpy(w->casting, casting, (size_t)nlay_side * sizeof *casting);
+            for (k = 0; k < nlay_side; k++) {
+                const SBAR* b = &bars[k];
+                WIKIBARART* o = &w->bar[k];
+                if (!(w->has_bar[k] = b->ok)) continue;
+                o->top = sheet_rect(&S.fr[b->top], S.fr[b->top].hx, S.fr[b->top].hy);
+                o->bot = sheet_rect(&S.fr[b->bot], S.fr[b->bot].hx, S.fr[b->bot].hy);
+                o->top_key = S.fr[b->top].tkey;
+                o->bot_key = S.fr[b->bot].tkey;
+                memcpy(o->rect, b->rect, sizeof o->rect);
+                o->ecol = b->ecol;
+                o->mcol = b->mcol;
+                o->font_off = b->font_off;
+                o->font_len = b->font_len;
+            }
+            memcpy(w->fnt, F.b, F.n);
+            w->nlogo = nlogo;
+            for (k = 0; k < nlogo; k++) {
+                w->logo[k] = sheet_rect(&S.fr[logo_f[k]], S.fr[logo_f[k]].hx, S.fr[logo_f[k]].hy);
+                w->logo_key[k] = S.fr[logo_f[k]].tkey;
+            }
+            if ((w->has_gui = has_gui) != 0) memcpy(w->gui, gui, 256);
             for (i = 0; i < WIKI_SIDE_SIDES; i++) w->side_of_engine[i] = side_map[i];
             memcpy(blk + rep_at, S.rep.s, S.rep.n + 1);
             w->report = (const char*)blk + rep_at;
@@ -4455,8 +5396,588 @@ done:
     free(shd);
     free(order);
     free(sheet);
+    free(F.b);
     return out;
 }
+
+/* ---- THE TECH TREE'S LOAD (tagpu_wikiasset.h, THE TECH TREE'S DATA; gfx.py `tech_pack`) ---- */
+
+/* a weapons\*.tdf section, by its name lowered: the cards' figures (`fig`, its `vs` unset), and its
+   [DAMAGE] entries other than `default` at vs[vs .. vs + nvs), each name lowered */
+typedef struct { char key[WIKITECH_NAME]; WIKITECHWEAP fig; int order, vs, nvs; } TWEAPON;
+typedef struct { char key[WIKITECH_NAME]; int32_t damage; } TVS;
+typedef struct { SIDE* S; TWEAPON* w; int n, cap; TVS* vs; int nvs, cvs; } TWEAPONS;
+
+static int32_t sat32(long long v) { return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v; }
+
+/* weapons.js TRAITS' keys in its order, then the turret, each the WTW_ bit of its index */
+static const char* const WTW_KEY[WIKITECH_TRAITS + 1] = {
+    "interceptor", "paralyzer", "commandfire", "stockpile", "toairweapon", "waterweapon", "dropped", "vlaunch",
+    "beamweapon", "ballistic", "selfprop", "guidance", "tracks", "noexplode", "unitsonly", "burnblow", "targetable",
+    "turret" };
+
+/* weapons.js `read`'s inputs of section `sec`, its [DAMAGE] sub-section `dmg` (-1 none) */
+static void tech_weapon_figures(const TAGPU_GUIFILE* g, int sec, int dmg, WIKITECHWEAP* x)
+{
+    const char *label = tagpu_guifile_get(g, sec, "name"), *v;
+    long long n;
+    size_t nn;
+    int k;
+#define NUM(key) fbi_strtod(tagpu_guifile_get(g, sec, key))
+    /* gfx.py: the name= key when the section has one, else the section's own name; py_strip makes
+       a missing key "", so the test comes first */
+    if (label) {
+        py_strip(&label, &nn);
+        snprintf(x->name, sizeof x->name, "%.*s", (int)nn, label);
+    } else scopy(x->name, tagpu_guifile_name(g, sec), sizeof x->name);
+    tagpu_guifile_num(tagpu_guifile_get(g, sec, "range"), &n, NULL);
+    x->range = sat32(n);
+    tagpu_guifile_num(dmg >= 0 ? tagpu_guifile_get(g, dmg, "default") : NULL, &n, NULL);
+    x->damage = sat32(n);
+    for (k = 0; k <= WIKITECH_TRAITS; k++)
+        if (NUM(WTW_KEY[k]) != 0) x->flags |= 1u << k;
+    if ((v = tagpu_guifile_get(g, sec, "edgeeffectiveness")) != NULL) { x->flags |= WTW_HAS_EDGE; x->edge = fbi_strtod(v); }
+    if ((v = tagpu_guifile_get(g, sec, "tolerance")) != NULL) { x->flags |= WTW_HAS_TOLERANCE; x->tolerance = fbi_strtod(v); }
+    if ((v = tagpu_guifile_get(g, sec, "accuracy")) != NULL) { x->flags |= WTW_HAS_ACCURACY; x->accuracy = fbi_strtod(v); }
+    if ((v = tagpu_guifile_get(g, sec, "sprayangle")) != NULL) { x->flags |= WTW_HAS_SPRAY; x->spray = fbi_strtod(v); }
+    x->burst = NUM("burst");
+    x->burstrate = NUM("burstrate");
+    x->reload = NUM("reloadtime");
+    x->aoe = NUM("areaofeffect");
+    x->velocity = NUM("weaponvelocity");
+    x->turnrate = NUM("turnrate");
+    x->flight = NUM("flighttime");
+    x->eshot = NUM("energypershot");
+    x->mshot = NUM("metalpershot");
+    x->metal = NUM("metal");
+    x->energy = NUM("energy");
+    x->coverage = NUM("coverage");
+    x->fire = NUM("firestarter");
+#undef NUM
+}
+
+/* gfx.py `tech_weapons`: every top-level section of every `<weapons>\*.tdf`, the first listed
+   winning a name; `damage` its first [DAMAGE] sub-section's `default`, the sub-section's other keys
+   the damage dealt to the unit each names. The folder is the running process's name for it (the
+   load's `names.weapons`, 0x50392C: tagpu_replays_asset_names), so a mod that renames it is
+   followed. A name of WIKITECH_NAME bytes or more is one no FBI's weapon id, nor a unit, can match. */
+static int tech_weapon_each(void* ctx, const TAGPU_VFILE* f)
+{
+    TWEAPONS* W = (TWEAPONS*)ctx;
+    SIDE* S = W->S;
+    char why[200];
+    unsigned char* b;
+    TAGPU_GUIFILE* g;
+    int i, n;
+    if (!f->size || !(b = tagpu_vfs_load(S->vfs, f, CAP_SIDE, why, sizeof why))) return 1;
+    g = tagpu_guifile_parse(b, f->size, why, sizeof why);
+    free(b);
+    if (!g) { side_rep(S, "refused", "the engine's parser refuses it: %s", f->path, why); return 1; }
+    n = tagpu_guifile_count(g, 0);
+    for (i = 0; i < n && !S->failed; i++) {
+        const int sec = tagpu_guifile_child(g, 0, i), dmg = tagpu_guifile_find(g, sec, "DAMAGE");
+        const char *nm = tagpu_guifile_name(g, sec), *dk;
+        long long v;
+        TWEAPON* x;
+        int q;
+        if (sec < 0 || !nm[0] || strlen(nm) >= WIKITECH_NAME) continue;
+        if (!side_grow(S, (void**)&W->w, &W->cap, W->n + 1, sizeof *W->w)) break;
+        x = &W->w[W->n];
+        memset(x, 0, sizeof *x);
+        lowcpy(x->key, nm, sizeof x->key);
+        tech_weapon_figures(g, sec, dmg, &x->fig);
+        x->vs = W->nvs;
+        for (q = 0; dmg >= 0 && (dk = tagpu_guifile_key(g, dmg, q)) != NULL && !S->failed; q++) {
+            TVS* e;
+            if (!tagpu_hpi_stricmp(dk, "default", (size_t)-1) || strlen(dk) >= WIKITECH_NAME) continue;
+            if (!side_grow(S, (void**)&W->vs, &W->cvs, W->nvs + 1, sizeof *W->vs)) break;
+            e = &W->vs[W->nvs++];
+            lowcpy(e->key, dk, sizeof e->key);
+            tagpu_guifile_num(tagpu_guifile_get(g, dmg, dk), &v, NULL);
+            e->damage = sat32(v);
+        }
+        x->nvs = W->nvs - x->vs;
+        x->order = W->n++;
+    }
+    tagpu_guifile_free(g);
+    return !S->failed;
+}
+
+static int tech_weapon_cmp(const void* a, const void* b)
+{
+    const TWEAPON *x = (const TWEAPON*)a, *y = (const TWEAPON*)b;
+    const int c = strcmp(x->key, y->key);
+    return c ? c : x->order - y->order;
+}
+
+static const TWEAPON* tech_weapon_get(const TWEAPONS* W, const char* id)
+{
+    char key[WIKITECH_NAME];
+    int lo = 0, hi = W->n - 1;
+    lowcpy(key, id, sizeof key);
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2, c = strcmp(key, W->w[mid].key);
+        if (!c) return &W->w[mid];
+        if (c < 0) hi = mid - 1; else lo = mid + 1;
+    }
+    return NULL;
+}
+
+/* gfx.py `cob_names` and AIM_SCRIPTS: which of AimPrimary, AimSecondary and AimTertiary the script
+   of unit `name` (<scripts>\<name>.COB, the UnitName: 0x42D8E5) names, bit i for slot i, matched as
+   the engine's lookup matches a name (0x4B0A8E..0x4B0AB4, an exact byte compare to the NUL); -1 when
+   there is no file, or it is no version-4 COB, or its name table runs outside it. A slot of a turret
+   or vlaunch weapon whose aim script is missing never fires (gfx.py AIM_SCRIPTS gives the
+   addresses), which the unit panel shows. */
+static int8_t tech_aims(SIDE* S, const char* name)
+{
+    static const char* const AIM[WIKITECH_WEAPONS] = { "AimPrimary", "AimSecondary", "AimTertiary" };
+    TAGPU_VFILE f;
+    unsigned char* b;
+    int32_t h[11], o;
+    uint32_t i, n;
+    int8_t r = -1;
+    int k;
+    if (!side_find(S, S->in->names.scripts, name, "COB", &f) || !(b = side_read(S, &f, CAP_COB, name))) return -1;
+    if (f.size >= sizeof h) {
+        memcpy(h, b, sizeof h);                     /* the header's eleven words, little-endian */
+        n = (uint32_t)h[1];
+        /* BOUND: the count below 4096 and the table's every word inside the file, its offset not
+           negative; each name's first byte inside it */
+        if (h[0] == 4 && h[1] > 0 && h[1] < 4096 && h[7] >= 0 && (uint64_t)(uint32_t)h[7] + 4ull * n <= f.size) {
+            r = 0;
+            for (i = 0; i < n; i++) {
+                memcpy(&o, b + (uint32_t)h[7] + 4u * i, 4);
+                if (o < 0 || (uint32_t)o >= f.size) { r = -1; break; }
+                for (k = 0; k < WIKITECH_WEAPONS; k++) {
+                    const size_t L = strlen(AIM[k]);
+                    if ((uint32_t)o + L <= f.size && !memcmp(b + o, AIM[k], L) && ((uint32_t)o + L == f.size || !b[o + L]))
+                        r = (int8_t)(r | (1 << k));
+                }
+            }
+        }
+    }
+    free(b);
+    return r;
+}
+
+/* weapons.js `read` `vs` of section `x`, the units no side walks left out (`row_of` -1): its
+   [DAMAGE] entries whose damage is not its default's, as walked units, most damage first, one
+   damage's in the section's order. Written at `out` when it is not NULL; returns the count. */
+static uint32_t tech_vs(const SIDE* S, const TWEAPONS* W, const TWEAPON* x, const int* row_of, WIKITECHVS* out)
+{
+    uint32_t n = 0, i, j;
+    int q;
+    for (q = x->vs; q < x->vs + x->nvs; q++) {
+        const SUNIT* u;
+        if (W->vs[q].damage == x->fig.damage || !(u = unit_get(S, W->vs[q].key)) || row_of[u - S->unit] < 0) continue;
+        if (out) {
+            /* a stable insertion: past every entry of as much damage or more */
+            for (i = n; i > 0 && out[i - 1].damage < W->vs[q].damage; i--) {}
+            for (j = n; j > i; j--) out[j] = out[j - 1];
+            out[i].unit = (uint16_t)row_of[u - S->unit];
+            out[i].damage = W->vs[q].damage;
+        }
+        n++;
+    }
+    return n;
+}
+
+/* gfx.py `side_walk`: breadth-first from `root` over the menus, each unit where it is first met;
+   `seen` one slot a unit. Returns the walk's length. */
+static int tech_walk(SWALK* W, int root, int* order, unsigned char* seen)
+{
+    int n = 0, i, k;
+    memset(seen, 0, (size_t)W->S->nunit);
+    order[n++] = root;
+    seen[root] = 1;
+    for (i = 0; i < n && !W->S->failed; i++) {
+        const SMENU* m = menu(W, order[i]);
+        for (k = 0; k < m->n; k++)
+            if (!seen[m->u[k]]) { seen[m->u[k]] = 1; order[n++] = m->u[k]; }
+    }
+    return n;
+}
+
+/* gfx.py `tech_pictures`: each build button's picture on T's numbered pages as menu_of reads them,
+   a unit's first button winning; `pic` one frame index a unit, -1 unset, set only where unset. A
+   page the layout would refuse is passed over. */
+static void tech_pictures(SWALK* W, int t, int* pic)
+{
+    SIDE* S = W->S;
+    const SUNIT* u = &S->unit[t];
+    int nmine, zero, last, p;
+    S->quiet++;
+    nmine = dl_mine(S, u, W->mine);
+    last = type_pages(S, u->name, W->mine, nmine, &zero);
+    for (p = 1; p <= last && !S->failed; p++) {
+        TAGPU_VFILE f;
+        char file[SNAME + 8];
+        SREC* r;
+        int n = 0, i;
+        snprintf(file, sizeof file, "%s%d", u->name, p);
+        if (!side_find(S, S->in->names.gui, file, "GUI", &f)) snprintf(file, sizeof file, "%sDL", W->prefix);
+        if (!(r = screen_read(S, file, &n, &f))) continue;
+        if (!(r[0].w >= 1 && r[0].w <= WIKI_SIDE_W && r[0].h >= 1 && r[0].y >= 0 && r[0].y + r[0].h <= WIKI_SIDE_ROWS)) {
+            free(r);
+            continue;
+        }
+        fill_downloads(S, r, n, p, W->mine, nmine, file);
+        for (i = 1; i < n; i++) {
+            char unit[WIKI_SIDE_NAME];
+            const SUNIT* x;
+            long long rect[4];
+            SPIC pc;
+            if (!r[i].ok || r[i].id != 1 || !r[i].active || button_grey(S, &r[i], p, n) ||
+                gadget_role(S, &r[i], unit, sizeof unit) != WIKI_ROLE_BUILD || !unit[0] || !(x = unit_get(S, unit)) ||
+                pic[x - S->unit] >= 0)
+                continue;
+            rect[0] = r[i].x; rect[1] = r[i].y; rect[2] = r[i].w; rect[3] = r[i].h;
+            gadget_picture(S, &r[i], WIKI_ROLE_BUILD, unit, file, &pc, rect);
+            if (pc.nf && pc.f[0] >= 0) pic[x - S->unit] = pc.f[0];
+        }
+        free(r);
+    }
+    S->quiet--;
+}
+
+const WIKITECH* tagpu_wikitech_load(const WIKI3DIN* in, TAGPU_VFS* vfs, char** report)
+{
+    SIDE S;
+    TWEAPONS WP;
+    TAGPU_VFILE f;
+    WIKITECH* out = NULL;
+    SMENU* cache[WIKI_SIDE_SIDES];
+    char why[200], err[200];
+    unsigned char pal[1024], *seen = NULL, **own = NULL;
+    int *mine = NULL, *walk = NULL, *row_of = NULL, *pic = NULL, *rows = NULL, *orders = NULL, *pcx_w = NULL,
+        *pcx_h = NULL;
+    int *wmap = NULL, *wfrom = NULL;
+    int8_t* aims = NULL;
+    int nrow = 0, norder = 0, i, k, nside = 0, closed = 0, kept[WIKITECH_SIDES];
+    uint32_t nmenu = 0, npx = 0, nvs = 0;
+    int32_t npic = 0, nweap = 0;
+    WIKITECHSIDE sides[WIKITECH_SIDES];
+    memset(&S, 0, sizeof S);
+    memset(&WP, 0, sizeof WP);
+    memset(cache, 0, sizeof cache);
+    memset(sides, 0, sizeof sides);
+    S.in = in;
+    S.vfs = vfs;
+    S.common = -1;
+    WP.S = &S;
+    *report = NULL;
+    err[0] = 0;
+    sb_raw(&S.rep, "{\"format\":1,\"report\":[");
+    if (!vfs) { snprintf(err, sizeof err, "the sources did not open"); goto done; }
+    if (!tagpu_vfs_find_built(vfs, in->names.palettes, in->names.palette, "PAL", &f) || f.size < 1024 ||
+        !tagpu_vfs_read(vfs, &f, 0, 1024, pal, why, sizeof why)) {
+        snprintf(err, sizeof err, "no %s\\%s.PAL of 256 colours", in->names.palettes, in->names.palette);
+        goto done;
+    }
+    for (i = 0; i < 256; i++) pal[4 * i + 3] = 255;
+    units_index(&S);
+    if (!sides_read(&S)) { snprintf(err, sizeof err, "no sides: sidedata.tdf is missing, refused or empty"); goto done; }
+    tagpu_vfs_enum(vfs, in->names.download, "*.tdf", 0, dl_each, &S);
+    tagpu_vfs_enum(vfs, in->names.weapons, "*.tdf", 0, tech_weapon_each, &WP);
+    if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
+    qsort(WP.w, (size_t)WP.n, sizeof *WP.w, tech_weapon_cmp);
+    for (i = k = 0; i < WP.n; i++) if (!k || strcmp(WP.w[k - 1].key, WP.w[i].key)) WP.w[k++] = WP.w[i];
+    WP.n = k;
+    S.common = side_bank(&S, in->names.commongui);
+    /* BOUND: a walk, a row map, a picture slot and the PCX pixels one slot a unit; every side's walk
+       together at most WIKITECH_SIDES x nunit entries */
+    if (S.nunit > WIKITECH_UNITS) { snprintf(err, sizeof err, "%d units pass %d", S.nunit, WIKITECH_UNITS); goto done; }
+    {
+        const size_t nu = (size_t)(S.nunit ? S.nunit : 1);
+        if (!(mine = (int*)malloc((size_t)(S.ndl ? S.ndl : 1) * sizeof *mine)) || !(walk = (int*)malloc(nu * sizeof *walk)) ||
+            !(seen = (unsigned char*)malloc(nu)) || !(row_of = (int*)malloc(nu * sizeof *row_of)) ||
+            !(pic = (int*)malloc(nu * sizeof *pic)) || !(rows = (int*)malloc(nu * sizeof *rows)) ||
+            !(orders = (int*)malloc(nu * WIKITECH_SIDES * sizeof *orders)) ||
+            !(own = (unsigned char**)calloc(nu, sizeof *own)) || !(pcx_w = (int*)calloc(nu, sizeof *pcx_w)) ||
+            !(pcx_h = (int*)calloc(nu, sizeof *pcx_h))) {
+            snprintf(err, sizeof err, "out of memory");
+            goto done;
+        }
+    }
+    for (i = 0; i < S.nunit; i++) { row_of[i] = -1; pic[i] = -1; }
+    for (k = 0; k < S.nside && nside < WIKITECH_SIDES && !S.failed; k++) {
+        const SSIDE* sd = &S.side[k];
+        const SUNIT* root = unit_get(&S, sd->commander);
+        SWALK W;
+        int j, n;
+        if (!root) {
+            side_rep(&S, "refused", "no %s\\%s.FBI", sd->name, in->names.units, sd->commander[0] ? sd->commander : "(none)");
+            continue;
+        }
+        for (j = 0; j < k && tagpu_hpi_stricmp(S.side[j].prefix, sd->prefix, (size_t)-1); j++) {}
+        if (j < k && cache[j]) cache[k] = cache[j];
+        else if (!(cache[k] = (SMENU*)calloc((size_t)(S.nunit ? S.nunit : 1), sizeof *cache[k]))) { S.failed = 1; break; }
+        W.S = &S;
+        W.cache = cache[k];
+        W.prefix = sd->prefix;
+        W.mine = mine;
+        n = tech_walk(&W, (int)(root - S.unit), walk, seen);
+        /* THE PICTURE a unit's card and chips show: its build button's on the first menu of the walk
+           that holds it */
+        for (j = 0; j < n && !S.failed; j++) if (menu(&W, walk[j])->n) tech_pictures(&W, walk[j], pic);
+        kept[nside] = k;
+        scopy(sides[nside].name, sd->name, sizeof sides[nside].name);
+        scopy(sides[nside].prefix, sd->prefix, sizeof sides[nside].prefix);
+        sides[nside].first = (uint32_t)norder;
+        sides[nside].norder = (uint32_t)n;
+        for (j = 0; j < n; j++) {
+            const int t = walk[j];
+            orders[norder++] = t;
+            nmenu += (uint32_t)menu(&W, t)->n;
+            if (row_of[t] < 0) { row_of[t] = nrow; rows[nrow++] = t; }
+        }
+        sides[nside].commander = row_of[walk[0]];
+        nside++;
+    }
+    if (S.failed) { snprintf(err, sizeof err, "out of memory"); goto done; }
+    if (!nside) { snprintf(err, sizeof err, "no side's commander has an FBI"); goto done; }
+    /* the pictures: a frame of the sidebar's registry, else the PCX of a unit on no button */
+    for (i = 0; i < nrow; i++) {
+        const int t = rows[i];
+        int w = 0, h = 0;
+        if (S.unit[t].desc_cut) side_rep(&S, "note", "its description is cut at %d bytes", S.unit[t].name, WIKITECH_DESC - 1);
+        if (pic[t] >= 0) { w = S.fr[pic[t]].w; h = S.fr[pic[t]].h; }
+        else {
+            TAGPU_VFILE pf;
+            unsigned char* b;
+            if (side_find(&S, in->names.unitpics, S.unit[t].name, "PCX", &pf) && (b = side_read(&S, &pf, CAP_PCX, S.unit[t].name))) {
+                if (!pcx_read(b, pf.size, &pcx_w[t], &pcx_h[t], &own[t]))
+                    side_rep(&S, "note", "%s: not an 8-bit one-plane RLE PCX", S.unit[t].name, pf.path);
+                free(b);
+            }
+            w = pcx_w[t]; h = pcx_h[t];
+            if (!own[t]) continue;
+        }
+        if (w < 1 || h < 1 || w > WIKITECH_PIC || h > WIKITECH_PIC) {
+            side_rep(&S, "refused", "its %d x %d picture passes %d a side", S.unit[t].name, w, h, WIKITECH_PIC);
+            pic[t] = -1;
+            free(own[t]);
+            own[t] = NULL;
+            continue;
+        }
+        npic++;
+        npx += (uint32_t)(w * h);
+    }
+    /* THE WEAPONS the walked units name, in slot and death order of the rows: `wmap` the table's
+       index of each section, -1 unnamed; `wfrom` the section of each of the table's; and each row's
+       aim scripts, read while the report is open */
+    if (!(wmap = (int*)malloc((size_t)(WP.n ? WP.n : 1) * sizeof *wmap)) ||
+        !(wfrom = (int*)malloc((size_t)(WP.n ? WP.n : 1) * sizeof *wfrom)) ||
+        !(aims = (int8_t*)malloc((size_t)(nrow ? nrow : 1)))) {
+        snprintf(err, sizeof err, "out of memory");
+        goto done;
+    }
+    for (i = 0; i < WP.n; i++) wmap[i] = -1;
+    for (i = 0; i < nrow; i++) {
+        const SUNIT* u = &S.unit[rows[i]];
+        const char* id[WIKITECH_WEAPONS + 2];
+        int q;
+        if (u->cats_cut) side_rep(&S, "note", "a BadTargetCategory is cut at %d bytes", u->name, WIKITECH_CATS - 1);
+        aims[i] = tech_aims(&S, u->name);
+        for (q = 0; q < WIKITECH_WEAPONS; q++) id[q] = u->weapon[q];
+        id[WIKITECH_WEAPONS] = u->death[0];
+        id[WIKITECH_WEAPONS + 1] = u->death[1];
+        for (q = 0; q < WIKITECH_WEAPONS + 2; q++) {
+            const TWEAPON* d = id[q][0] ? tech_weapon_get(&WP, id[q]) : NULL;
+            if (d && wmap[d - WP.w] < 0) {
+                wfrom[nweap] = (int)(d - WP.w);
+                wmap[d - WP.w] = nweap++;
+                nvs += tech_vs(&S, &WP, d, row_of, NULL);
+            }
+        }
+    }
+    sb_raw(&S.rep, "]");
+    closed = 1;
+    {
+        /* ONE BLOCK: the header, the units, weapons and pictures, the 32-bit and 16-bit arrays, the
+           pixels and the report, each array at its own alignment */
+        const size_t o_unit = (sizeof(WIKITECH) + 7) & ~(size_t)7, o_weap = o_unit + (size_t)nrow * sizeof(WIKITECHUNIT),
+                     o_vs = o_weap + (size_t)nweap * sizeof(WIKITECHWEAP), o_pic = o_vs + (size_t)nvs * sizeof(WIKITECHVS),
+                     o_mfirst = o_pic + (size_t)npic * sizeof(WIKITECHPIC), o_order = o_mfirst + (size_t)norder * 4,
+                     o_mcount = o_order + (size_t)norder * 2, o_menu = o_mcount + (size_t)norder * 2,
+                     o_px = o_menu + (size_t)nmenu * 2, o_rep = o_px + npx;
+        unsigned char* blk;
+        WIKITECHUNIT* U;
+        WIKITECHWEAP* WT;
+        WIKITECHVS* VS;
+        WIKITECHPIC* P;
+        uint32_t* mf;
+        uint16_t *od, *mc, *mn;
+        unsigned char* px;
+        uint32_t at_px = 0, at_menu = 0;
+        int32_t at_pic = 0;
+        if (S.rep.oom) { snprintf(err, sizeof err, "out of memory"); goto done; }
+        sb_raw(&S.rep, ",\"sides\":%d,\"units\":%d,\"pictures\":%d}\n", nside, nrow, npic);
+        if (S.rep.oom || !(blk = (unsigned char*)calloc(1, o_rep + S.rep.n + 1))) { snprintf(err, sizeof err, "out of memory"); goto done; }
+        out = (WIKITECH*)blk;
+        U = (WIKITECHUNIT*)(blk + o_unit);
+        WT = (WIKITECHWEAP*)(blk + o_weap);
+        VS = (WIKITECHVS*)(blk + o_vs);
+        P = (WIKITECHPIC*)(blk + o_pic);
+        {
+            uint32_t at_vs = 0;
+            for (k = 0; k < nweap; k++) {
+                const TWEAPON* d = &WP.w[wfrom[k]];
+                WT[k] = d->fig;
+                WT[k].vs = at_vs;
+                WT[k].nvs = tech_vs(&S, &WP, d, row_of, VS + at_vs);
+                at_vs += WT[k].nvs;
+            }
+        }
+        mf = (uint32_t*)(blk + o_mfirst);
+        od = (uint16_t*)(blk + o_order);
+        mc = (uint16_t*)(blk + o_mcount);
+        mn = (uint16_t*)(blk + o_menu);
+        px = blk + o_px;
+        out->nside = nside;
+        /* the player's side by the engine's index, which is the side's in sidedata.tdf */
+        for (k = 0; k < WIKITECH_SIDES; k++) out->of_engine[k] = -1;
+        for (k = 0; k < nside; k++)
+            if (kept[k] >= 0 && kept[k] < WIKITECH_SIDES) out->of_engine[kept[k]] = (int8_t)k;
+        memcpy(out->side, sides, sizeof sides);
+        memcpy(out->pal, pal, sizeof out->pal);
+        for (i = 0; i < nrow; i++) {
+            const SUNIT* u = &S.unit[rows[i]];
+            WIKITECHUNIT* x = &U[i];
+            int w;
+            scopy(x->name, u->name, sizeof x->name);
+            memcpy(x->title, u->title, (size_t)(u->ntitle < WIKITECH_TITLE - 1 ? u->ntitle : WIKITECH_TITLE - 1));
+            memcpy(x->desc, u->desc, (size_t)u->ndesc);
+            x->structure = (uint8_t)is_structure(u);
+            x->mobile = (uint8_t)is_mobile(u);
+            x->builder = (uint8_t)is_builder(u);
+            x->canfly = (uint8_t)(u->canfly != 0);
+            x->water = (uint8_t)(u->has_mwd && u->mwd > 0);
+            x->cloaked = (uint8_t)u->cloaked;
+            x->stealth = (uint8_t)u->stealth;
+            x->hidedamage = (uint8_t)u->hidedamage;
+            x->level = (int8_t)u->level;
+            x->fx = sat32(u->fx);
+            x->fz = sat32(u->fz);
+            x->health = sat32(u->maxdamage);
+            x->sight = u->sight;
+            x->radar = u->radar;
+            x->metal = u->buildcostmetal;
+            x->energy = u->buildcostenergy;
+            x->buildtime = u->buildtime;
+            x->speed = u->maxvelocity;
+            x->workertime = u->workertime;
+            x->energymake = net_energy(u);
+            x->metalmake = u->metalmake;
+            x->extracts = u->extracts;
+            x->mstore = u->metalstorage;
+            x->estore = u->energystorage;
+            for (w = 0; w < WIKITECH_WEAPONS + 2; w++) {
+                const char* id = w < WIKITECH_WEAPONS ? u->weapon[w] : u->death[w - WIKITECH_WEAPONS];
+                const TWEAPON* d;
+                WIKITECHWEAPON* y;
+                if (!id[0]) continue;
+                y = w < WIKITECH_WEAPONS ? &x->weapon[x->nweapon++] : &x->death[w - WIKITECH_WEAPONS];
+                scopy(y->id, id, sizeof y->id);
+                y->slot = (int8_t)(w < WIKITECH_WEAPONS ? w : -1);
+                y->weap = (d = tech_weapon_get(&WP, id)) != NULL ? wmap[d - WP.w] : -1;
+            }
+            for (w = 0; w < 4; w++) scopy(x->badtarget[w], u->badtarget[w], sizeof x->badtarget[w]);
+            x->armour = u->armour;
+            x->aims = aims[i];
+            x->pic = -1;
+            if (pic[rows[i]] >= 0 || own[rows[i]]) {
+                const SFRAME* fr = pic[rows[i]] >= 0 ? &S.fr[pic[rows[i]]] : NULL;
+                const int pw = fr ? fr->w : pcx_w[rows[i]], ph = fr ? fr->h : pcx_h[rows[i]];
+                P[at_pic].w = pw;
+                P[at_pic].h = ph;
+                P[at_pic].tkey = fr ? fr->tkey : -1;
+                P[at_pic].off = at_px;
+                memcpy(px + at_px, fr ? fr->px : own[rows[i]], (size_t)(pw * ph));
+                at_px += (uint32_t)(pw * ph);
+                x->pic = at_pic++;
+            }
+        }
+        for (k = 0; k < nside; k++) {
+            SWALK W;
+            uint32_t j;
+            W.S = &S;
+            W.cache = cache[kept[k]];
+            W.prefix = sides[k].prefix;
+            W.mine = mine;
+            for (j = sides[k].first; j < sides[k].first + sides[k].norder; j++) {
+                const SMENU* m = menu(&W, orders[j]);
+                int q;
+                od[j] = (uint16_t)row_of[orders[j]];
+                mf[j] = at_menu;
+                mc[j] = (uint16_t)m->n;
+                for (q = 0; q < m->n; q++) mn[at_menu++] = (uint16_t)row_of[m->u[q]];
+            }
+        }
+        out->norder = (uint32_t)norder;
+        out->nmenu = nmenu;
+        out->order = od;
+        out->mfirst = mf;
+        out->mcount = mc;
+        out->menu = mn;
+        out->nunit = nrow;
+        out->unit = U;
+        out->nweap = nweap;
+        out->weap = WT;
+        out->nvs = nvs;
+        out->vs = VS;
+        out->npic = npic;
+        out->pic = P;
+        out->npx = npx;
+        out->px = px;
+        memcpy(blk + o_rep, S.rep.s, S.rep.n);
+        out->report = (const char*)(blk + o_rep);
+    }
+
+done:
+    if (!out) {
+        LOG("wikitech: no tech tree - %s", err[0] ? err : "?");
+        sb_raw(&S.rep, closed ? ",\"refused\":" : "],\"refused\":");
+        sb_q(&S.rep, err[0] ? err : "?", 0);
+        sb_raw(&S.rep, "}\n");
+    }
+    if (!S.rep.oom && S.rep.s) { *report = S.rep.s; S.rep.s = NULL; }
+    free(S.rep.s);
+    free(S.unit);
+    free(S.dl);
+    free(S.dlfile);
+    for (i = 0; i < S.nbank; i++) bank_free(&S.bank[i]);
+    free(S.bank);
+    for (i = 0; i < S.nfr; i++) { free(S.fr[i].key); free(S.fr[i].px); }
+    free(S.fr);
+    free(S.scr);
+    for (k = 0; k < WIKI_SIDE_SIDES; k++) {
+        int j;
+        if (!cache[k]) continue;
+        for (j = k + 1; j < WIKI_SIDE_SIDES; j++) if (cache[j] == cache[k]) cache[j] = NULL;
+        for (j = 0; j < S.nunit; j++) free(cache[k][j].u);
+        free(cache[k]);
+    }
+    for (i = 0; own && i < S.nunit; i++) free(own[i]);
+    free(own);
+    free(pcx_w);
+    free(pcx_h);
+    free(WP.w);
+    free(WP.vs);
+    free(wmap);
+    free(wfrom);
+    free(aims);
+    free(mine);
+    free(walk);
+    free(seen);
+    free(row_of);
+    free(pic);
+    free(rows);
+    free(orders);
+    return out;
+}
+
 
 int tagpu_wikiside_minimap(const WIKI3DSTAGE* st, int rows, const unsigned char* alp, unsigned char* out,
                            int* w, int* h, int* offx, int* offy)
@@ -4564,7 +6085,7 @@ const WIKI3D* tagpu_wiki3d_load(const WIKI3DIN* in, TAGPU_VFS* vfs, const WIKISI
     if (nunit && (!(un_at = alloc(&L.a, (uint32_t)(nunit * sizeof(WIKI3DUNIT)))) ||
                   !(urec = (UNITREC*)calloc((size_t)nunit, sizeof *urec))))
         nunit = 0;
-    L.vfs = vfs ? vfs : tagpu_vfs_open(in->cwd, (const char (*)[TAGPU_VFS_PATHMAX])in->arc, in->narc, in->names.language);
+    L.vfs = vfs ? vfs : asset_vfs(in);
     if (L.vfs) {
         for (i = 0, j = 0; nstage && i < d->nentry; i++)
             for (k = 0; k < d->entry[i].nscene; k++, j++) {
@@ -4680,6 +6201,85 @@ const WIKI3D* tagpu_wiki3d_load(const WIKI3DIN* in, TAGPU_VFS* vfs, const WIKISI
     return w;
 }
 
+/* THE TECH TREE'S MODELS (tagpu_wikiasset.h): tagpu_wiki3d_load's unit pass over every unit of the
+   tree, into an arena of its own. A loader of its own too: the textures every pointer reaches are
+   copied into THIS arena, so the bank is searched again for the names these models hold. */
+const WIKI3D* tagpu_wikitech3d_load(const WIKI3DIN* in, TAGPU_VFS* vfs, const WIKITECH* t, unsigned char* base,
+                                    uint32_t base32, uint32_t cap, uint32_t (*commit)(unsigned char* base, uint32_t upto))
+{
+    LOADER L;
+    SB b;
+    WIKI3D* w;
+    UNITREC* urec = NULL;
+    uint32_t w_at, un_at = 0, rep_at, assets;
+    int i, k, nunit = t ? t->nunit : 0;
+    if (!t) return NULL;
+    memset(&L, 0, sizeof L);
+    memset(&b, 0, sizeof b);
+    L.in = in;
+    L.a.base = base;
+    L.a.base32 = base32;
+    L.a.cap = cap > REPORT_RESERVE ? cap - REPORT_RESERVE : 0;
+    L.a.used = 8;
+    L.a.commit = commit;
+    L.a.committed = commit ? 0 : cap;
+    if (!(w_at = alloc(&L.a, sizeof *w))) return NULL;
+    if (nunit < 0 || nunit > WIKITECH_UNITS) nunit = 0;
+    if (nunit && (!(un_at = alloc(&L.a, (uint32_t)(nunit * sizeof(WIKI3DUNIT)))) ||
+                  !(urec = (UNITREC*)calloc((size_t)nunit, sizeof *urec))))
+        nunit = 0;
+    L.vfs = vfs ? vfs : asset_vfs(in);
+    if (L.vfs) {
+        for (i = 0; i < nunit; i++) {
+            WIKI3DUNIT* u = (WIKI3DUNIT*)AT(&L.a, un_at) + i;
+            unit_load(&L, t->unit[i].name, u, &urec[i]);
+            /* no sound pass: the block's sound table is empty, so no unit names a clip in it */
+            u->sound_cat = -1;
+            u->death_sound = -1;
+        }
+        bank_all(&L);
+        bind_all(&L);
+    }
+    assets = L.a.used;
+    sb_raw(&b, "{\"format\":1,\"bank\":[");
+    for (i = 0; i < L.nbank; i++) {
+        sb_raw(&b, "%s{\"gaf\":", i ? "," : "");
+        sb_q(&b, L.bank[i].path, 1);
+        sb_raw(&b, ",\"refused\":");
+        sb_q(&b, L.bank[i].why[0] ? L.bank[i].why : NULL, 0);
+        sb_raw(&b, "}");
+    }
+    sb_raw(&b, "],\"units\":[");
+    for (i = 0; i < nunit; i++) {
+        if (i) sb_raw(&b, ",");
+        unit_report(&b, &L, (const WIKI3DUNIT*)AT(&L.a, un_at) + i, &urec[i]);
+    }
+    sb_raw(&b, "],\"arena_bytes\":%lu}\n", (unsigned long)assets);
+    L.a.cap = cap;
+    L.a.full = 0;
+    w = NULL;
+    if (!b.oom && b.s && (rep_at = put_str(&L.a, b.s, b.n)) != 0) {
+        w = (WIKI3D*)AT(&L.a, w_at);
+        w->nstage = 0;
+        w->stage = NULL;
+        w->nunit = nunit;
+        w->unit = nunit ? (const WIKI3DUNIT*)AT(&L.a, un_at) : NULL;
+        w->report = (const char*)AT(&L.a, rep_at);
+        for (k = 0; k < WIKI_CURSOR_N; k++) w->cursor[k] = NULL;
+        memset(&w->sound, 0, sizeof w->sound);
+        for (k = 0; k < WIKI_NSNDNAME; k++) w->sound.named[k] = -1;
+        w->base = base32;
+        w->bytes = L.a.used;
+    }
+    free(urec);
+    free(b.s);
+    free(L.tex);
+    free(L.bind);
+    free(L.bank);
+    if (!vfs) tagpu_vfs_close(L.vfs);
+    return w;
+}
+
 /* ---- the DLL's thread, publish and trigger --------------------------------------------------------- */
 
 #ifdef _WIN32
@@ -4689,6 +6289,7 @@ const WIKI3D* tagpu_wiki3d_load(const WIKI3DIN* in, TAGPU_VFS* vfs, const WIKISI
 #define DUMP_ASK    "tagpu_wiki3d.dump"
 #define DUMP_OUT    "tagpu_wiki3d.json"
 #define SIDE_OUT    "tagpu_wikiside.json"
+#define TECH_OUT    "tagpu_wikitech.json"
 
 static volatile LONG s_started;
 /* THE LOAD'S ANSWER, once: NULL while the loader runs, then for good the WIKI3D or &s_3d_refused,
@@ -4713,13 +6314,85 @@ static void side_publish(const WIKISIDE* side)
     InterlockedExchangePointer((PVOID*)&s_side, side ? (PVOID)side : (PVOID)&s_side_refused);
 }
 
-static uint32_t commit_pages(unsigned char* base, uint32_t upto)
+/* THE TECH TREE'S ANSWER, once: NULL while the loader has not reached it, then for good the
+   WIKITECH or &s_tech_refused, by one interlocked store (tagpu_wikitech_get) */
+static PVOID volatile s_tech;
+static const char s_tech_refused = 0;
+
+/* THE TECH TREE'S MODELS' ANSWER, once, as the tech tree's: NULL while the loader has not reached
+   it, then for good the WIKI3D or &s_tech3d_refused (tagpu_wikitech3d_get) */
+static PVOID volatile s_tech3d;
+static const char s_tech3d_refused = 0;
+
+#define TECH3D_CAP  (64u << 20)     /* the models' arena: reserved whole, committed as it grows    */
+
+static uint32_t commit_pages_tech3d(unsigned char* base, uint32_t upto);
+
+/* The tech tree's models, after the tree: an arena of their own, reserved and checked as the 3D
+   load's is, published by one interlocked store (ORDERING as side_publish's), or refused. A block
+   that did not load is released before anyone could see it. */
+static void tech3d_run(const WIKI3DIN* in, TAGPU_VFS* vfs, const WIKITECH* t)
+{
+    LARGE_INTEGER f, t0, t1;
+    unsigned char* base;
+    const WIKI3D* w = NULL;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    if (!t || !vfs) {
+        InterlockedExchangePointer((PVOID*)&s_tech3d, (PVOID)&s_tech3d_refused);
+        return;
+    }
+    if (!(base = (unsigned char*)VirtualAlloc(NULL, TECH3D_CAP, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE))) {
+        LOG("wikitech3d: NOT loaded - %lu MB of address space could not be reserved (%lu)",
+            (unsigned long)(TECH3D_CAP >> 20), (unsigned long)GetLastError());
+    } else if (!tagpu_m3_ptr_ok(base) || !tagpu_m3_ptr_ok(base + TECH3D_CAP - 1)) {
+        LOG("wikitech3d: NOT loaded - the arena at %p lies outside the readers' range", (void*)base);
+        VirtualFree(base, 0, MEM_RELEASE);
+    } else if (!(w = tagpu_wikitech3d_load(in, vfs, t, base, (uint32_t)(uintptr_t)base, TECH3D_CAP, commit_pages_tech3d))) {
+        LOG("wikitech3d: NOT loaded - the arena could not hold the report");
+        VirtualFree(base, 0, MEM_RELEASE);      /* never published, so no reader holds it */
+    } else {
+        int i, ok = 0;
+        QueryPerformanceCounter(&t1);
+        for (i = 0; i < w->nunit; i++) ok += w->unit[i].ok;
+        LOG("wikitech3d: loaded in %.1f ms - arena %lu bytes at %p; %d of %d unit types resolved",
+            (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart, (unsigned long)w->bytes, (void*)base, ok,
+            w->nunit);
+    }
+    InterlockedExchangePointer((PVOID*)&s_tech3d, w ? (PVOID)w : (PVOID)&s_tech3d_refused);
+}
+
+/* The tech tree's load and its publication, last on the loader's thread: the sidebar and the 3D
+   assets are published before it, so no demo waits for it. ORDERING as side_publish's: the block is
+   written whole by tagpu_wikitech_load before the one interlocked store. Then its models. */
+static void tech_run(const WIKI3DIN* in, TAGPU_VFS* vfs)
+{
+    LARGE_INTEGER f, t0, t1;
+    const WIKITECH* t;
+    char* report = NULL;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    t = vfs ? tagpu_wikitech_load(in, vfs, &report) : NULL;
+    free(report);                           /* the block keeps its own copy */
+    QueryPerformanceCounter(&t1);
+    if (t)
+        LOG("wikitech: loaded in %.1f ms - %d sides, %d units, %d pictures (%lu bytes of pixels)",
+            (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart, t->nside, t->nunit, t->npic,
+            (unsigned long)t->npx);
+    InterlockedExchangePointer((PVOID*)&s_tech, t ? (PVOID)t : (PVOID)&s_tech_refused);
+    tech3d_run(in, vfs, t);
+}
+
+static uint32_t commit_to(unsigned char* base, uint32_t upto, uint32_t cap)
 {
     uint32_t to = (upto + COMMIT_STEP - 1) & ~(COMMIT_STEP - 1);
-    if (to > ARENA_CAP) to = ARENA_CAP;
+    if (to > cap) to = cap;
     /* committing a page already committed leaves it as it is, so the prefix is asked again whole */
     return VirtualAlloc(base, to, MEM_COMMIT, PAGE_READWRITE) ? to : 0;
 }
+
+static uint32_t commit_pages(unsigned char* base, uint32_t upto) { return commit_to(base, upto, ARENA_CAP); }
+static uint32_t commit_pages_tech3d(unsigned char* base, uint32_t upto) { return commit_to(base, upto, TECH3D_CAP); }
 
 static DWORD WINAPI loader(LPVOID p)
 {
@@ -4734,7 +6407,7 @@ static DWORD WINAPI loader(LPVOID p)
     QueryPerformanceCounter(&t0);
     /* THE SIDEBAR FIRST, published before the 3D load starts, refused or not: the wiki starts no
        demo before it has this answer (tagpu_wikiside_get) */
-    vfs = tagpu_vfs_open(in->cwd, (const char (*)[TAGPU_VFS_PATHMAX])in->arc, in->narc, in->names.language);
+    vfs = asset_vfs(in);
     side = tagpu_wikiside_load(in, vfs, &side_report);
     free(side_report);                      /* the block keeps its own copy */
     QueryPerformanceCounter(&ts);
@@ -4749,26 +6422,29 @@ static DWORD WINAPI loader(LPVOID p)
     if (!(base = (unsigned char*)VirtualAlloc(NULL, ARENA_CAP, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE))) {
         LOG("wiki3d: NOT loaded - %lu MB of address space could not be reserved (%lu)", (unsigned long)(ARENA_CAP >> 20),
             (unsigned long)GetLastError());
-        tagpu_vfs_close(vfs);
         publish_3d(NULL);
+        tech_run(in, vfs);
+        tagpu_vfs_close(vfs);
         free(in);
         return 0;
     }
     if (!tagpu_m3_ptr_ok(base) || !tagpu_m3_ptr_ok(base + ARENA_CAP - 1)) {
         LOG("wiki3d: NOT loaded - the arena at %p lies outside the readers' range", (void*)base);
         VirtualFree(base, 0, MEM_RELEASE);
-        tagpu_vfs_close(vfs);
         publish_3d(NULL);
+        tech_run(in, vfs);
+        tagpu_vfs_close(vfs);
         free(in);
         return 0;
     }
     w = tagpu_wiki3d_load(in, vfs, side, base, (uint32_t)(uintptr_t)base, ARENA_CAP, commit_pages);
-    tagpu_vfs_close(vfs);
     QueryPerformanceCounter(&t1);
     if (!w) {
         LOG("wiki3d: NOT loaded - the arena could not hold the report");
         VirtualFree(base, 0, MEM_RELEASE);      /* never published, so no reader holds it */
         publish_3d(NULL);
+        tech_run(in, vfs);
+        tagpu_vfs_close(vfs);
         free(in);
         return 0;
     }
@@ -4784,6 +6460,8 @@ static DWORD WINAPI loader(LPVOID p)
        WIKI3D is published, so the first sound finds it whole */
     if (!in->sound_off) tagpu_wikisound_make(&w->sound, in->hwnd);
     publish_3d(w);
+    tech_run(in, vfs);
+    tagpu_vfs_close(vfs);
     free(in);
     return 0;
 }
@@ -4796,6 +6474,8 @@ void tagpu_wikiasset_start(WIKI3DIN* in)
         LOG("wiki3d: NOT loaded - CreateThread failed (%lu)", (unsigned long)GetLastError());
         side_publish(NULL);
         publish_3d(NULL);
+        InterlockedExchangePointer((PVOID*)&s_tech, (PVOID)&s_tech_refused);
+        InterlockedExchangePointer((PVOID*)&s_tech3d, (PVOID)&s_tech3d_refused);
         free(in);
         return;
     }
@@ -4812,9 +6492,14 @@ const WIKI3D* tagpu_wiki3d_get(void)
 
 const WIKI3DSTAGE* tagpu_wiki3d_stage(const WIKI3D* w, const WIKIENTRY* e, int demo)
 {
-    /* `on` is an index tagpu_wikidata_entry bounded by nscene */
-    const char* scene = e->scenes[demo >= 0 && demo < e->ndemo ? e->demo[demo].on : 0].name;
+    const char* scene;
     int i;
+    /* an entry with no scenes (a text entry) has no stage: the bound is the loader's nscene. No
+       caller asks for one, since a text entry draws no `stage` hit; this is the bound a later
+       caller cannot step past */
+    if (!e || e->nscene <= 0) return NULL;
+    /* `on` is an index tagpu_wikidata_entry bounded by nscene */
+    scene = e->scenes[demo >= 0 && demo < e->ndemo ? e->demo[demo].on : 0].name;
     for (i = 0; w && i < w->nstage; i++)
         if (!strcmp(w->stage[i].entry, e->id) && !strcmp(w->stage[i].scene, scene)) return &w->stage[i];
     return NULL;
@@ -4828,6 +6513,35 @@ int tagpu_wiki3d_answer(const WIKI3D** out)
     *out = NULL;
     if (!v) return WIKISIDE_PENDING;
     if (v == (PVOID)&s_3d_refused) return WIKISIDE_REFUSED;
+    *out = (const WIKI3D*)v;
+    return WIKISIDE_READY;
+}
+
+/* ORDERING: an interlocked read, a full barrier, pairs with tech_run's store (or the refusal's);
+   the block is never written after it (tagpu_wikiasset.h, THE TECH TREE'S PUBLICATION) */
+int tagpu_wikitech_get(const WIKITECH** out)
+{
+    const PVOID v = InterlockedCompareExchangePointer((PVOID*)&s_tech, NULL, NULL);
+    *out = NULL;
+    if (!v) return WIKISIDE_PENDING;
+    if (v == (PVOID)&s_tech_refused) return WIKISIDE_REFUSED;
+    *out = (const WIKITECH*)v;
+    return WIKISIDE_READY;
+}
+
+void tagpu_wikitech_refuse(void)
+{
+    InterlockedCompareExchangePointer((PVOID*)&s_tech, (PVOID)&s_tech_refused, NULL);
+    InterlockedCompareExchangePointer((PVOID*)&s_tech3d, (PVOID)&s_tech3d_refused, NULL);
+}
+
+/* ORDERING as tagpu_wikitech_get's */
+int tagpu_wikitech3d_get(const WIKI3D** out)
+{
+    const PVOID v = InterlockedCompareExchangePointer((PVOID*)&s_tech3d, NULL, NULL);
+    *out = NULL;
+    if (!v) return WIKISIDE_PENDING;
+    if (v == (PVOID)&s_tech3d_refused) return WIKISIDE_REFUSED;
     *out = (const WIKI3D*)v;
     return WIKISIDE_READY;
 }
@@ -4863,10 +6577,12 @@ void tagpu_wikiasset_poll(void)
 {
     const WIKI3D* w;
     const WIKISIDE* side;
+    const WIKITECH* tech;
     if (GetFileAttributesA(DUMP_ASK) == INVALID_FILE_ATTRIBUTES || !(w = tagpu_wiki3d_get())) return;
     DeleteFileA(DUMP_ASK);
     dump_write(DUMP_OUT, w->report);
     if (tagpu_wikiside_get(&side) == WIKISIDE_READY) dump_write(SIDE_OUT, side->report);
+    if (tagpu_wikitech_get(&tech) == WIKISIDE_READY) dump_write(TECH_OUT, tech->report);
 }
 
 #endif

@@ -9,9 +9,13 @@ For each mod it lays out the setup's game folder as tools/compat/tacompat.py's `
 install's files, then the setup's on top, a later name replacing an earlier one without case -- as symlinks in a
 temporary folder, and runs `gfx.py --side-only --stages` on it, which writes tools/wiki/mockup/gfx/side/<mod>/ and
 the mod's entry stage packs in its stage/ (gitignored: they are derived from the game's files). Then it loads each
-pack's layout into tools/wiki/mockup/sim.js's checkLayout under node, the bound the mockup applies before it uses
-one, and on the stock pack checks the cast rule's stock identity (`stock_identity`): the rule is general, and this is
+pack's layout into the wiki's simulation host (serve.py's SimRelay: tagpu_wikidata_layout_json, the DLL's own
+loader), the bound the mockup applies before it uses one, and on the stock pack checks the cast rule's stock identity (`stock_identity`): the rule is general, and this is
 what pins it.
+
+From the stock pack it also writes the fixture layouts' `sight` (art/wiki/side/fixture.json and fixture-tall.json),
+the stock game's sight table as gfx.py reduces it to count grids -- the tables the stock castings and the tree's players
+entries reach -- so that the wiki's fallback layout lights what the stock game lights (`fixture_sight`).
 
 This mapping is test tooling; the picture rule and the cast rule in gfx.py name no mod. `unknown`
 has no pack: the mockup gives it the fixture layout.
@@ -19,6 +23,7 @@ has no pack: the mockup gives it the fixture layout.
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -29,11 +34,15 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 OUT = HERE / "mockup" / "gfx"
 ENTRIES = REPO / "art" / "wiki" / "entries"
-SIM = HERE / "mockup" / "sim.js"
+FIXTURES = [REPO / "art" / "wiki" / "side" / f for f in ("fixture.json", "fixture-tall.json")]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "tools" / "compat"))
 import tavfs  # noqa: E402
 import tacompat  # noqa: E402
+from tacompat import child, setup_tree  # noqa: E402  the setup's folder; cobcorpus.py and assetcheck.py reach them here
+from serve import SimRelay  # noqa: E402
+
+RELAY = SimRelay()                  # its host starts at the first request
 
 # wiki.js MODS -> tools/compat/setups.json
 SETUPS = {"stock": "retail", "mayhem": "mayhem-11.3.0", "prota": "prota-4.8", "twilight": "twilight-2.0b98",
@@ -51,7 +60,9 @@ RECORDS = {
     "mayhem": {
         "folders": {"gui": "guiM",              # [00100E23] patch=4D: 0x502823, "guis" -> "guiM"
                     "unitpics": "unitpicM",     # [001045EB] patch=4D: 0x505FEB, "unitpics" -> "unitpicM"
-                    "download": "downloadsM"},  # [Settings] DownloadPath=downloadsM, written to 0x503730
+                    "download": "downloadsM",   # [Settings] DownloadPath=downloadsM, written to 0x503730
+                    "weapons": "WeaponM"},      # [00101F32] patch=4D: 0x503932, "Weapons" -> "WeaponM" (its pattern
+                                                # at 0x503934 the same, [00101F3A])
         # [Settings] Gp3FileName=may%s.GP3 at 0x5028CC, and [00100ED8] patch=68 65 6D turns its "31" into "hem"
         "archive": "mayhem.GP3",
     },
@@ -59,85 +70,55 @@ RECORDS = {
         "folders": {"gui": "guiP",              # [00100E20] patch=67 75 69 50: 0x502820 "guiP"
                     "unitpics": "unitpicsP",    # [001045E4] patch=75 6E 69 74 70 69 63 73 50: 0x505FE4 "unitpicsP"
                     "gamedata": "gamedatP",     # [00101960] patch=67 61 6D 65 64 61 74 50: 0x503360 "gamedatP"
-                    "download": "downloadP"},   # [Settings] DownloadPath=downloadP, written to 0x503730
+                    "download": "downloadP",    # [Settings] DownloadPath=downloadP, written to 0x503730
+                    "weapons": "weaponP"},      # [00101F2C] patch=77 65 61 70 6F 6E 50: 0x50392C "weaponP" (its
+                                                # pattern at 0x503934 the same, [00101F34])
         "archive": "ProTA.gp3",                 # [Settings] Gp3FileName=ProTA.gp3, written to 0x5028CC
     },
 }
 
 
-def child(folder: Path, name: str):
-    """The entry of `folder` named `name` without case, or None."""
-    low = name.lower()
-    return next((c for c in folder.iterdir() if c.name.lower() == low), None)
-
-
-def mirror(src: Path, dst: Path):
-    """`src`'s tree under `dst`: real folders, every file a symlink to the original."""
-    dst.mkdir(parents=True, exist_ok=True)
-    for e in src.iterdir():
-        if e.is_dir():
-            mirror(e, dst / e.name)
-        else:
-            (dst / e.name).symlink_to(e.resolve())
-
-
-def place(tree: Path, dest: str, src: Path):
-    """The setup's file at `dest` (a path in the game folder), each component matched without case as Windows does;
-    an existing file of that name is replaced."""
-    parts = [p for p in dest.replace("\\", "/").split("/") if p]
-    cur = tree
-    for part in parts[:-1]:
-        hit = child(cur, part)
-        if hit is None or not hit.is_dir():
-            hit = cur / part
-            hit.mkdir()
-        cur = hit
-    old = child(cur, parts[-1])
-    if old is not None:
-        if old.is_dir() and not old.is_symlink():
-            shutil.rmtree(old)
-        else:
-            old.unlink()
-    (cur / parts[-1]).symlink_to(src.resolve())
-
-
-def setup_tree(setup, retail: Path, tree: Path):
-    mirror(retail, tree)
-    for dest, src in tacompat.overlay(setup):
-        place(tree, dest, src)
-
-
 def check_layout(pack: Path):
-    """sim.js's checkLayout on the pack's layout under node: (ok, message)."""
-    node = shutil.which("node")
-    if node is None:
-        return False, "node is not installed: the layout was not checked"
-    js = ("const S = require(process.argv[1]); const p = JSON.parse(require('fs').readFileSync(process.argv[2]));"
-          "try { S.checkLayout(p.layout); console.log('checkLayout: ok'); }"
-          "catch (e) { console.log(e.message); process.exit(1); }")
-    r = subprocess.run([node, "-e", js, str(SIM), str(pack)], capture_output=True, text=True)
-    return r.returncode == 0, (r.stdout + r.stderr).strip()
+    """The host's `layout` on the pack's layout, as the mockup's checkLayout reads it: (ok, message)."""
+    if shutil.which("node") is None:
+        return False, "node is not installed: the host was not built, the layout not checked"
+    layout = json.loads(pack.read_text())["layout"]
+    try:
+        got = json.loads(RELAY.answer(json.dumps({"op": "layout", "json": layout})))
+    except (OSError, subprocess.CalledProcessError) as e:
+        return False, f"the simulation host did not start: {e}"
+    return "error" not in got, got.get("error", "checkLayout: ok")
 
 
 # An entry unit's figure and the value an absent key stands for: what the bound entry takes from the casting. The
 # casting carries every FBI's EnergyMake (a construction kbot's 8 among them), and the sims read energyMake only as a
-# geothermal plant's strength, so it is compared where the entry states it and nowhere else.
+# geothermal plant's strength, so it is compared where the entry states it and nowhere else; so are the economy's
+# figures, which only a game entry's economy reads.
 FIGURES = (("footprint", None), ("buildTime", 0), ("workerTime", 0), ("buildDistance", 0), ("maxVelocity", 0),
-           ("canstop", 0), ("canreclamate", 0), ("activatewhenbuilt", 0), ("extracts", 0), ("vent", False))
+           ("canstop", 0), ("canreclamate", 0), ("armed", 0), ("activatewhenbuilt", 0), ("extracts", 0), ("vent", False))
+STATED = ("energyMake", "energyUse", "buildCostMetal", "buildCostEnergy", "metalMake", "metalStorage", "energyStorage",
+          "sightDistance", "radarDistance", "sonarDistance", "modelHeight")
 
 
 def stock_identity(pack):
-    """The stock pack's first side ([SIDE0], whose units the wiki's entries author) cast for cast: every entry unit's
-    `cast` is bound to that unit's own type, with the entry's figures and name, and builds the casts the entry says it
-    builds. Binding stock's entries to stock's casting then changes nothing, which is the check that keeps the
-    general rule honest (gfx.py `side_casting`). Returns the differences."""
-    casting = pack["casting"][0]["casts"]
+    """The stock pack's first side ([SIDE0], whose units the wiki's entries author) cast for cast, and its second
+    ([SIDE1]) for a game entry's rival units: every entry unit's `cast` is bound to that unit's own type, with the
+    entry's figures and name, builds the casts the entry says it builds among its own side's units, and leaves the
+    wreck the entry's features table gives it. Binding stock's entries to stock's casting then changes nothing, which
+    is the check that keeps the general rule honest (gfx.py `side_casting`). Each side's commander is its own
+    (sidedata's `commander`). Returns the differences."""
     bad = []
+    for side in pack["casting"][:2]:
+        cmd = side["casts"].get("commander")
+        if not cmd or cmd["type"].lower() != side["commander"].lower():
+            bad.append(f"the stock {side['side']} commander is {cmd and cmd['type']}, sidedata names {side['commander']}")
     for f in sorted(ENTRIES.glob("*.json")):
         e = json.loads(f.read_text())
-        units = e["units"]
-        used = {v.get("cast") for v in units.values()}
+        units, feats = e.get("units") or {}, e.get("features") or {}
         for t, u in units.items():
+            rival = u.get("rival") is True
+            casting = pack["casting"][1 if rival else 0]["casts"]
+            used = {v.get("cast") for v in units.values() if (v.get("rival") is True) == rival}
             at, c = f"{e['id']} {t}", u.get("cast")
             if c not in casting:
                 bad.append(f"{at}: its cast {c!r} is none of {', '.join(casting)}")
@@ -149,7 +130,7 @@ def stock_identity(pack):
             if got["type"].lower() != t.lower():
                 bad.append(f"{at}: the stock {c} is {got['type']}")
                 continue
-            figures = FIGURES + ((("energyMake", None),) if "energyMake" in u else ())
+            figures = FIGURES + tuple((k, None) for k in STATED if k in u)
             for key, absent in figures:
                 if got[key] != u.get(key, absent):
                     bad.append(f"{at}: {key} {got[key]!r} in the casting, {u.get(key, absent)!r} in the entry")
@@ -165,7 +146,34 @@ def stock_identity(pack):
             want = sorted(units[b]["cast"] for b in u.get("builds", []) if b in units and "cast" in units[b])
             if have != want:
                 bad.append(f"{at}: builds {have} of the entry's casts in the casting, {want} in the entry")
+            if "corpse" in u:
+                wreck, row = got.get("corpse"), feats.get(u["corpse"], {})
+                mine = {"name": u["corpse"], "footprint": row.get("footprint"), "metal": row.get("metal", 0),
+                        "energy": row.get("energy", 0), "height": row.get("height", 0),
+                        "blocking": row.get("blocking", False), "reclaimable": row.get("reclaimable", False),
+                        "object": row.get("object")}
+                if wreck != mine:
+                    bad.append(f"{at}: the wreck {wreck} in the casting, {mine} in the entry")
     return bad
+
+
+def fixture_sight(pack):
+    """The stock pack's sight table written into each fixture layout as its `sight`, in place of the one it holds, one
+    stored table ({idx, cells}) a line before `screens`. Returns the files it changed."""
+    sight = pack["layout"].get("sight")
+    if sight is None:
+        return []
+    block = '  "sight": {"numtables": %d, "tables": [\n%s\n  ]},\n' % (
+        sight["numtables"], ",\n".join("    " + json.dumps(t, separators=(",", ":")) for t in sight["tables"]))
+    changed = []
+    for f in FIXTURES:
+        text = f.read_text()
+        new = re.sub(r'  "sight": .*?\n(?=  "screens": )', lambda m: block, text, flags=re.S) if '  "sight": ' in text else \
+            text.replace('  "screens": ', block + '  "screens": ', 1)
+        if new != text:
+            f.write_text(new)
+            changed.append(f.name)
+    return changed
 
 
 def main(argv=None):
@@ -210,9 +218,19 @@ def main(argv=None):
         print(f"  {msg}")
         failed += not ok
         if mod == "stock":
-            bad = stock_identity(json.loads((out_root / "side" / mod / "side.json").read_text()))
+            pack = json.loads((out_root / "side" / mod / "side.json").read_text())
+            bad = stock_identity(pack)
             print("  stock identity: " + ("ok" if not bad else "FAILED\n    " + "\n    ".join(bad)))
             failed += bool(bad)
+            # the fixtures are written only from the packs the mockup reads, never from a scratch --out
+            if pack["layout"].get("sight") is None:
+                print("  fixture sight: FAILED, the stock pack has no sight table")
+                failed += 1
+            elif args.out:
+                print("  fixture sight: not written (--out)")
+            else:
+                changed = fixture_sight(pack)
+                print("  fixture sight: " + (f"{', '.join(changed)} written" if changed else "unchanged"))
     return 1 if failed else 0
 
 

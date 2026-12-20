@@ -229,10 +229,11 @@ observed by a frame that then drops the caches **and refills them from templates
 not freed yet** — stamping the new generation onto stale entries, which are then never dropped
 again. The first draft of this landing did exactly that; the landing review caught it.
 
-Its first client is `tagpu_native.c`'s three template caches — `s_aabb` (the whole-tree AABB the
-shadow height rule reads), `s_sbox` (the select box's bounds) and `s_pmap` (glTF piece → engine
-primitive). None of them was dropped by anything before this. Measured on a real teardown
-(surrender → main menu, Two Continents, one ARMCOM selected):
+Its client in `tagpu_native.c` is `s_sbox`, the select box's bounds, indexed by model id with each
+slot checking the template node it was taken from (`cache_gen_check` clears it). The measurement
+below is from when the pass also held two other template caches, `s_aabb` and `s_pmap`, since
+removed; its log line is no longer printed. Measured on a real teardown (surrender → main menu,
+Two Continents, one ARMCOM selected):
 
 ```
 reclaim: level teardown (gen 0 -> 1): flushed 1 queued object(s), reader idle; the cascade frees synchronously
@@ -545,8 +546,12 @@ five ways not to be: its own lever `tagpu_reclaim.off`, a byte mismatch at the p
 a land failure, and an exe this project has not seen. In any of those,
 `tagpu_reclaim_teardown_active()` is 0 for the life of the process, nothing sits a frame out, and
 the game thread runs the whole cascade while the render thread is inside a pass. The reads at
-stake are the three above: a model template through `MODEL_PTRS`, a FeatureDef record, a wreck
-record.
+stake are the three above — a model template through `MODEL_PTRS`, a FeatureDef record, a wreck
+record — and the tile set: `ensure_atlas` reads its header and asks the allocator its block size
+(`MEM_Size 0x4D8360`) on every gathered frame, and the band cut reads its pixels on every frame of
+an atlas fill (a new map, a lost device, a refused pass). Unfenced, the size can be a freed block's
+answer, so it bounds nothing new; the pixel reads stay under the count of the block they were laid
+out from, so like the three it is one freed block at worst.
 
 What landing 3's review changed is the **second** line of defence, not the first. Each of those
 three bases is read live at every use and the teardown NULLS it after freeing it

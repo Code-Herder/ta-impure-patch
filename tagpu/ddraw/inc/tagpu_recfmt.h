@@ -37,8 +37,25 @@
 #include "tagpu_replay_globals.h"
 #include "tagpu_recpov.h"
 #include "tagpu_reclanes.h"
+#include "tagpu_recrules.h"
 
-/* 26: format 25 with the contest order's keys (RK_EV_TURN), the carry links at their place
+/* 31: format 30 with an RK_EV_STATE a COB SET made numbered: its +5 carries which of its unit's
+   SET ACTIVATION and SET ARMORED calls in the step made it (THE STATE'S NUMBER), so that a playing
+   can make the change at its own script's call; the events frame's scheme 3 carries it
+   (tagpu_recframe_events.c), and a reader takes scheme 2 as well. A reader takes 26 to 31; only
+   31's carry the number.
+   30: format 29 with each RK_EV_YARD numbered: its +4 carries, above the yard bit, which of its
+   unit's SET YARD_OPEN calls in the step made it (rec_yard_call), so that a playing knows which of
+   its own script's calls the live game refused. A reader takes 26 to 30; only 30's carry the
+   number.
+   29: format 28 with the drawing board's operations: RECMP_MARK in a network game's contributions
+   (tagpu_boardwire.h). A reader takes 26 to 29; only 29's carry them.
+   28: format 27 with REC_POV_CUT in a RecPov's flags: the mega map's cut, which a Follow does
+   not blend into. A reader takes 26, 27 and 28; only 28's samples carry the bit.
+   27: format 26 with the camera's zoom down to 1/64 (RecPov's zoom at least REC_POV_ZOOM_MIN,
+   1024): the zoom floor follows the map. Every block is format 26's, so a reader takes both, each
+   sample bounded by its file's own minimum (rec_pov_zoom_min). 26 was format 25 with the contest
+   order's keys (RK_EV_TURN), the carry links at their place
    (RK_EV_LINK) and Teleport's moves at theirs (RK_EV_PLACE). 25 was format 24 with
    RT_WALLCLOCK's start carrying the local time's offset from UTC at that instant beside it. 24
    was format 23 with the unit frame's listing, lane masks and residuals as one binary range
@@ -76,16 +93,18 @@
    carries the masks). 13 was format 12 with the stream written by the lossy filter
    (tagpu_reclossy.c): a skirmish header's RT_HOLD names the bytes the stream holds between
    refreshes, a refresh iteration ends its stream block (RBF_REFRESH), and a test launch may write
-   the exact records beside the stream (RB_EXACT). A reader takes this format alone. The bytes: a
+   the exact records beside the stream (RB_EXACT). A reader takes formats 26 to 31, a closed
+   list (rec_format_supported). The bytes: a
    stream block may be a sectioned container whose unit frame carries the unit deltas, whose pool
    frame carries the projectile pool coded by identity, and whose four record frames -- the cells,
    the orders, the events and the state -- carry the rest but RCS_OTHER's (THE SECTIONED CONTAINER
    below). */
-#define REC_FORMAT        26
+#define REC_FORMAT        31
 
 static __inline int rec_format_supported(unsigned format)
 {
-    return format == REC_FORMAT;
+    return format == 26 || format == 27 || format == 28 || format == 29 || format == 30 ||
+           format == REC_FORMAT;
 }
 
 #define REC_UNIT_BYTES    0x118   /* a unit record                                           */
@@ -249,7 +268,8 @@ enum RecKind {
                           most REC_NAME_MAX bytes, no NUL): a start only the owner's machine
                           makes (0x4B0A70, 0x4B0940); the second argument is 0 at every site     */
     RK_EV_BUILT,       /* u32 builder's ID, u32 built unit's ID: 0x41B8D0 was called           */
-    RK_EV_STATE,       /* u32 unit ID, u8 the new +0x10E, u8 0 x3: 0x48B090 changed it         */
+    RK_EV_STATE,       /* u32 unit ID, u8 the new +0x10E, u8 THE STATE'S NUMBER, u8 0 x2:
+                          0x48B090 changed it                                                  */
     RK_EV_REPLY,       /* u32 unit ID, u32 kind, u8 root (0 0x47F780, 1 0x47F850), u8 text given,
                           u16 0, then the text (at most REC_TEXT_MAX bytes, no NUL)             */
     RK_EV_SPRAY,       /* u32 unit ID, u32 reverse (0 0x4720D0, 1 0x472200), i32 point x, y, z,
@@ -376,7 +396,8 @@ enum RecKind {
                           VTOL_Landing's QueryLandingPad -- whose own slice can come later. A
                           top-level event of the step, like RK_EV_SLICE. A playing makes the same
                           query at this place (tagpu_replay.c, THE OWNER'S QUERIES)               */
-    RK_EV_YARD,        /* u32 unit ID, u8 the yard (1 open, 0 closed), u8 0 x3: YARD_OPEN 0x47DAC0
+    RK_EV_YARD,        /* u32 unit ID, u8 the yard (bit 0: 1 open, 0 closed) and from format 30
+                          the call's number above it (rec_yard_call), u8 0 x3: YARD_OPEN 0x47DAC0
                           passed its refusal 0x47D970 and wrote the structure's +0x10F bit 2
                           (0x47DAF1), then re-claimed its footprint (0x47DAFD). Wherever the
                           setter runs, and where it stands is THE YARD RULE (below): the yard of a
@@ -403,6 +424,11 @@ enum RecKind {
                           (0x406B9F) -- a playing makes both there (tagpu_replay.c, ev_place). A
                           skirmish stream's only, in one that holds its cells; a footprint event of
                           THE CONTEST ORDER; in RCS_OTHER                                         */
+    RK_SIGHTW,         /* dump only: u8 the player record, u8 0, u16 0, u32 the first cell, then at
+                          most REC_IMAGE_CHUNK / 4 of the record's wide sight counters from there,
+                          u32 each (tagpu_allysight.h): after the record's RK_SIGHT, for each record
+                          whose counters allied sight keeps, its counters whole in order; for every
+                          cell the record's RK_SIGHT byte is min(W, 255)                          */
     RK_KINDS
 };
 
@@ -419,8 +445,9 @@ _Static_assert(sizeof(RecNetCreate) == 32, "network create event span");
 _Static_assert(RK_EV_NET_CREATE == 51 && RK_POV == 52 && RK_CLICK == 53 && RK_SELECT == 54 &&
                RK_POV_AT == 55 && RK_SPRAY_SESSION == 56, "existing record kinds retain their values");
 _Static_assert(RK_EV_SLICE == 57 && RK_EV_QUERY == 58 && RK_EV_YARD == 59 && RK_EV_TURN == 60 &&
-               RK_EV_LINK == 61 && RK_EV_PLACE == 62 && RK_KINDS == 63,
-               "the slice's, the query's, the yard's, the key's, the link's and the place's kinds");
+               RK_EV_LINK == 61 && RK_EV_PLACE == 62 && RK_SIGHTW == 63 && RK_KINDS == 64,
+               "the slice's, the query's, the yard's, the key's, the link's, the place's and the wide "
+               "sight's kinds");
 
 /* RK_EV_QUERY's query: the script's name and the values its arguments point to going in, as the
    engine's calls pass them, an argument it passes NULL marked - (the engine map, *The owner's COB
@@ -567,6 +594,34 @@ static __inline int rec_yard_take(RecYardStep* y, unsigned kind, const unsigned 
     }
     return 1;
 }
+
+/* THE YARD'S NUMBER (format 30): RK_EV_YARD's +4 is the yard in bit 0 and, in bits 1..7, n: the
+   event came from the n-th SET YARD_OPEN its unit's scripts made in the step, counted from the
+   step's capture point and from the record of its slot's last create or death. The count is taken
+   at SET's entry 0x480B26, before the refusal 0x47D970 can refuse the call (YARD_OPEN is SET's
+   id 18, which its jump table sends to 0x480BA8 and so to 0x47DAC0 on every call), so a refused
+   call is counted and makes no event. 0 is no number: a file before format 30, or a recording
+   machine whose SET gate is not in (tagpu_puppet.c). REC_YARD_CALLS_PAST is a call at or past the
+   127th, which names none. [DISASSEMBLED: 0x480B26..0x480BAE is straight-line, and 0x47DAC0's eight
+   functions reach no COB entry and make no indirect call, so no other SET of the unit runs between
+   the count and the event.] */
+#define REC_YARD_CALLS_PAST 127u
+static __inline unsigned rec_yard_open(unsigned char v) { return v & 1u; }
+static __inline unsigned rec_yard_call(unsigned char v) { return v >> 1; }
+static __inline int rec_yard_byte_ok(unsigned format, unsigned char v) { return format >= 30 || v <= 1; }
+
+/* THE STATE'S NUMBER (format 31): RK_EV_STATE's +5 is n when the setter's call came from COB SET
+   (ACTIVATION or ARMORED, 0x480B52 or 0x480BEC) and the event from the n-th SET ACTIVATION or SET
+   ARMORED its unit's scripts made in the step, counted as THE YARD'S NUMBER counts, from the step's
+   capture point and from the record of its slot's last create or death, at SET's entry 0x480B26.
+   Neither call can be refused, and a call that leaves the byte as it was makes no event, so its
+   number names none. 0 is no number: a file before format 31, a call of the setter from elsewhere,
+   or a network game's recording; REC_STATE_CALLS_PAST (255), which a call at or past it carries,
+   names none either. [DISASSEMBLED: SET's
+   cases 1 and 20 are 0x480B49..0x480B5E and 0x480BE3..0x480BF8, straight to the setter, whose
+   starts are run-now clear (0x48B0FD..0x48B12B), so no other SET of the unit runs between the
+   count and the event.] */
+#define REC_STATE_CALLS_PAST 255u
 
 /* The step's end: 1 when every held yard met its create. The state goes back to the images'. */
 static __inline int rec_yard_end(RecYardStep* y)
@@ -832,7 +887,8 @@ enum RecBlockKind {
                           snapshot that carries more wreck records than differ reads the same.
                           A dump is one of these, stored, with every cell and no base -- its
                           RK_WRECK per record that is not all zero, read over a zero pool -- and
-                          the players' sight counters (RK_SIGHT) and the two images whole
+                          the players' sight counters (RK_SIGHT, and RK_SIGHTW where allied
+                          sight keeps them wide) and the two images whole
                           (RK_IMAGE) after the rest. A snapshot follows the stream block that ends
                           with the events of the step after `last`, so a reader that starts from
                           it takes those from the block before                                  */
@@ -1030,11 +1086,16 @@ enum RecTag {
     RT_UNITS_EACH,     /* u32: the units a player may have, main+0x37EE6                         */
     RT_UNITDEFS,       /* u32 count, u32 FNV-1a of every UnitName (def+0x20), in index order     */
     RT_PLAYER,         /* u8 index, u8 controller (+0x73), u8 side, u8 logo (PlayerInfo +0x95,
-                          +0x96), u8 alliances (+0x108, 11 bytes), u8 0, PlayerInfo
-                          (REC_INFO_BYTES, 0xFF bytes when the record has none), then the name
+                          +0x96), u8 alliances (+0x108, 11 bytes), u8 the seat's AI (1 when
+                          ImpAI plays it: an active record of controller 2 that ImpAI's seat
+                          table marks; 0 for the stock AI and every other record, and in a
+                          recording made before ImpAI's seat choice, which is what played),
+                          PlayerInfo (REC_INFO_BYTES, 0xFF bytes when the record has none), then
+                          the name
                           at +0x2B: a seat at the start                                           */
     RT_LEVER,          /* u8 present, u8 text read, u16 name bytes, the name, then its text       */
-    RT_LAYOUT,         /* string: replay-layout.tsv's SHA-256, TAGPU_REPLAY_LAYOUT_SHA256        */
+    RT_LAYOUT,         /* string: replay-layout.tsv's hash, TAGPU_REPLAY_LAYOUT_SHA256: the
+                          SHA-256 of its semantic columns (v0.5.1's: of the whole file)           */
     RT_TABLE,          /* u16 index, u8 class, u8 key, u32 row bytes, u16 flags, u16 0, u32 the
                           layout hash (tagpu_simreg_layout_hash: 0 for a table of plain values),
                           string name: a declared table the records name by index. The header
@@ -1052,7 +1113,8 @@ enum RecTag {
     RT_FEATURES,       /* u32 the grid's columns (main+0x14233), u32 its rows (+0x14237), u32 the
                           wreck pool's records, u32 the feature defs (+0x14253), u32 FNV-1a of
                           every def's name (0x20 bytes at +0), in index order                     */
-    RT_GLOBALS,        /* string: replay-globals.tsv's SHA-256, TAGPU_REPLAY_GLOBALS_SHA256       */
+    RT_GLOBALS,        /* string: replay-globals.tsv's hash, TAGPU_REPLAY_GLOBALS_SHA256: the
+                          SHA-256 of its semantic columns (v0.5.1's: of the whole file)           */
     RT_PROJECTILES,    /* u32: the projectile pool's records, TAGPU_LIM_PROJ                      */
     RT_FRAME,          /* u32, a dump's only: taken at a frame visit between two steps, at this
                           GameTime (tagpu_rec_dump_now). The records hold step GameTime's result,
@@ -1129,10 +1191,15 @@ enum RecTag {
                           leaves clear is exact at every iteration; a held byte is exact at every
                           refresh and keeps, between two, a value the stream wrote for the same
                           unit or list since the last (tagpu_reclossy.c, THE INVARIANTS)        */
-    RT_TYPES           /* u32 n, u8 the ground speed's slope table (11 bytes, the executable's at
+    RT_TYPES,          /* u32 n, u8 the ground speed's slope table (11 bytes, the executable's at
                           0x505200), u8 0, then n RecTypeRow, types strictly ascending and below
                           RT_UNITDEFS' count: the unit types the unit frame's per-type rules
                           predict; a type without a row has those rules off                      */
+    RT_MUTATORS,       /* the mutators the game ran, "name version, name version" in mount order; none at all:
+                          no record (tagpu_modload_mutators, research/notes/modules/mods.md)   */
+    RT_SIGHTCAP        /* u32: the temporary sight records' cap the game ran under, when it is not
+                          the engine's 20 -- a test launch's tagpu_sightcap.on (tagpu_sightcap);
+                          absent: 20. A playing refuses a recording whose cap is not its own    */
 };
 /* The end block's tags are RT_END_REASON..RT_CODEC_MISMATCH; a header's are the others. */
 _Static_assert(RT_AIR < RT_END_REASON && RT_HOLD > RT_CODEC_MISMATCH,
@@ -1140,13 +1207,11 @@ _Static_assert(RT_AIR < RT_END_REASON && RT_HOLD > RT_CODEC_MISMATCH,
 _Static_assert(RT_CODEC == 29 && RT_AIR == 31 && RT_CODEC_DECLINED == 44 && RT_HOLD == 46 &&
                RT_TYPES == 47, "the codec's and the filter's tags");
 
-/* RT_HOLD. A refresh iteration is a segment's first or second, one whose GameTime is 1 modulo
-   the interval (the first after it where an iteration skips that GameTime), and every snapshot's
-   (tagpu_reclossy.h, reclossy_is_refresh): on the grid, every refresh is also 1 modulo the
-   radar pass's step of 30 ticks, and the grid is the same in every recording. A file without
-   RT_HOLD, a multiplayer recording, is written on REC_REFRESH_TICKS's grid. */
-#define REC_REFRESH_TICKS 300   /* the interval a recording is written with                     */
-#define REC_REFRESH_MIN   30    /* the least a test launch may ask for (tagpu_rec.refresh)       */
+/* the temporary sight records' cap a header without RT_SIGHTCAP stands for: the engine's own
+   (`cmp eax,0x14` at 0x48292C) */
+#define REC_SIGHTCAP_ABSENT 20u
+
+/* RT_HOLD's flags and bytes; its interval's bounds and the refresh grid are tagpu_recrules.h's */
 #define RECL_CELLS        1u    /* the cells' unit slots and yard bit are held: a playing keeps
                                    the engine's own (tagpu_puppet.c, THE FOOTPRINT WRITERS)      */
 #define RECL_SPRAYS       2u    /* the nano sprays are written as sessions (RK_SPRAY_SESSION)    */

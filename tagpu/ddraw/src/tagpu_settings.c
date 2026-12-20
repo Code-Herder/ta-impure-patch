@@ -8,6 +8,7 @@
 #include "tagpu_log.h"
 
 #include "tagpu_settings.h"
+#include "tagpu_vkcap.h"         /* tagpu_vkcap_mib_ok: the caps gpumem= may name */
 
 #define STORE      "impure.cfg"
 #define STORE_TMP  "impure.cfg.tmp"
@@ -22,7 +23,7 @@
 
 static void slog(const char* fmt, ...)
 {
-    char b[700];
+    char b[1024];
     va_list ap;
     va_start(ap, fmt);
     _vsnprintf(b, sizeof b, fmt, ap);
@@ -52,11 +53,6 @@ typedef struct {
 static const Opt O_STYLE[]   = { {"classic++", TS_STYLE_PP}, {"classic", TS_STYLE_CLASSIC},
                                  {"custom", TS_STYLE_CUSTOM} };
 static const Opt O_BOOL[]    = { {"1", 1}, {"0", 0}, {"on", 1}, {"off", 0} };
-static const Opt O_RESOURCE_RADIUS[] = {
-    {"auto", -1}, {"0", 0}, {"1", 1}, {"2", 2}, {"3", 3},
-    {"4", 4}, {"5", 5}, {"6", 6}, {"7", 7}, {"8", 8}
-};
-static const Opt O_RESOURCE_QUICK[] = { {"auto", -1}, {"1", 1}, {"0", 0}, {"on", 1}, {"off", 0} };
 /* `soft` and 1 are READ as hard: the soft map has no producer on this lane, so
    honouring them would draw nothing (tagpu_classicpp.c's `shadow_defaults`). */
 static const Opt O_SHADOWS[] = { {"hard", 2}, {"off", 0}, {"2", 2}, {"0", 0},
@@ -88,6 +84,39 @@ static const Opt O_EDGE[]    = { {"mirror", 1}, {"black", 0}, {"1", 1}, {"0", 0}
    HUD unit is the screen height / 720 times this, whatever the game's HUD scale. */
 static const Opt O_REPLAYHUD[] = { {"100", 100}, {"75", 75}, {"125", 125}, {"150", 150} };
 
+/* Where leaving the mega map lands: `mouse` holds the point under the pointer as
+   the zoom does, `tadr` puts that point at the view's centre (mega-map-plan.md). */
+static const Opt O_MEGAZOOM[] = { {"mouse", 0}, {"tadr", 1} };
+
+/* THE STRATEGIC ICONS (inc/tagpu_icon_rule.h), percents of BAR's own: the icon size (its
+   UnitIconScaleUI 1.05), the distance they take over at (its 3000 elmos; 200 = icons only from
+   twice as far) and the fade band (0 = BAR's hard switch, 67 = Recoil's own 1000/3000). 33 keeps
+   1x the stock frame on every display up to 4K native; 67 fades icons in at 1x there. Read live
+   by both threads, so no value needs a restart. */
+static const Opt O_ICONSCALE[] = { {"100", 100}, {"75", 75}, {"125", 125}, {"150", 150}, {"200", 200} };
+static const Opt O_ICONDIST[]  = { {"100", 100}, {"50", 50}, {"75", 75}, {"150", 150}, {"200", 200} };
+static const Opt O_ICONFADE[]  = { {"33", 33}, {"0", 0}, {"67", 67} };
+
+/* Formation move: a drag that lays the selection out along the drawn line
+   (tagpu_formation.c). Read at each press, so no value needs a restart. */
+static const Opt O_FORMATION[] = { {"on", 1}, {"off", 0}, {"1", 1}, {"0", 0} };
+
+/* A radar contact's dot in the world view: at every level, or only where the icon distance rule
+   brings the icons in, which keeps 1x the stock frame (tagpu_icon.c). Read live by both threads:
+   the render thread's dot and the game thread's pick ask the same value. */
+static const Opt O_RADARDOTS[] = { {"always", 1}, {"zoomed", 0}, {"1", 1}, {"0", 0} };
+/* The weapon range rings (tagpu_rangeown.c): on, the attack rings only under Shift, the rings of
+   the unit under the cursor -- BAR's gui_attackrange_gl4 options -- and the defense widget's
+   classes per side, a list of class names (`rangeclass`, below). Read every frame by the game
+   thread, so no value needs a restart. */
+static const Opt O_ONOFF[] = { {"on", 1}, {"off", 0}, {"1", 1}, {"0", 0} };
+static const char* const RC_NAME[5] = { "ground", "air", "nuke", "cannon", "lrpc" };
+/* What plays a computer seat this peer adds in a network game's battle room (tagpu_impai.c). */
+static const Opt O_NETAI[] = { {"ota", 0}, {"impai", 1} };
+/* The drawing board's marks: faded after 60 s of game time, or kept until erased (the owner's
+   choice of 2026-11-15; drawing-board-plan.md). Read every frame, so no value needs a restart. */
+static const Opt O_MARKLIFE[] = { {"60", 60}, {"erased", 0} };
+
 #define N(a) (int)(sizeof a / sizeof a[0])
 
 /* TS_MONITOR and TS_RESOLUTION have no option list: the monitor is stored by
@@ -95,7 +124,7 @@ static const Opt O_REPLAYHUD[] = { {"100", 100}, {"75", 75}, {"125", 125}, {"150
    (`tagpu_settings_monitors`), the resolution as `native` or `WxH`. */
 static const Key s_key[TS_NKEYS] = {
     { "style",     O_STYLE,   N(O_STYLE),   TS_STYLE_PP },
-    { "assets",    O_BOOL,    N(O_BOOL),    1 },
+    { "assets",    O_BOOL,    N(O_BOOL),    0 },
     { "light",     O_BOOL,    N(O_BOOL),    1 },
     { "shadows",   O_SHADOWS, N(O_SHADOWS), 2 },
     { "shadowres", O_RES,     N(O_RES),     2048 },
@@ -117,20 +146,32 @@ static const Key s_key[TS_NKEYS] = {
        (renderers.md 2.10b). */
     { "vsync",     O_BOOL,    N(O_BOOL),    1 },
     { "replayhud", O_REPLAYHUD, N(O_REPLAYHUD), 100 },
-    { "resource_radius.unknown", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.unknown", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
-    { "resource_radius.retail", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.retail", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
-    { "resource_radius.escalation", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.escalation", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
-    { "resource_radius.mayhem", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.mayhem", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
-    { "resource_radius.prota", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.prota", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
-    { "resource_radius.tazero", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.tazero", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
-    { "resource_radius.twilight", O_RESOURCE_RADIUS, N(O_RESOURCE_RADIUS), -1 },
-    { "quick_build.twilight", O_RESOURCE_QUICK, N(O_RESOURCE_QUICK), -1 },
+    { "megazoom",  O_MEGAZOOM, N(O_MEGAZOOM), 0 },
+    { "iconscale", O_ICONSCALE, N(O_ICONSCALE), 100 },
+    { "icondist",  O_ICONDIST,  N(O_ICONDIST),  100 },
+    { "iconfade",  O_ICONFADE,  N(O_ICONFADE),  33 },
+    { "formation", O_FORMATION, N(O_FORMATION), 1 },
+    { "radardots", O_RADARDOTS, N(O_RADARDOTS), 1 },
+    { "ranges",      O_ONOFF, N(O_ONOFF), 1 },
+    { "rangeshift",  O_ONOFF, N(O_ONOFF), 0 },
+    { "rangecursor", O_ONOFF, N(O_ONOFF), 1 },
+    { "rangesensor", O_ONOFF, N(O_ONOFF), 1 },
+    { "sensorview",  O_ONOFF, N(O_ONOFF), 1 },
+    { "rangeally",   NULL,    0,          TS_RC_NUKE },
+    { "rangeenemy",  NULL,    0,          TS_RC_GROUND | TS_RC_AIR | TS_RC_NUKE | TS_RC_CANNON },
+    /* every seat ImpAI's: a skirmish's computer seats play ImpAI, OTA AI one click on (the seat
+       button, tagpu_skirmish.c); a campaign mission's stay OTA AI (tagpu_impai.c, THE SEAT CHOICE) */
+    { "seatai",      NULL,    0,          0x3FF },
+    /* ImpAI's first step is ImpAI:Economy, as the seat button gives it */
+    { "seatrush",    NULL,    0,          0 },
+    /* ImpAI first in the battle room, as `seatai`'s default is */
+    { "netai",       O_NETAI, N(O_NETAI), 1 },
+    { "marklife",    O_MARKLIFE, N(O_MARKLIFE), 60 },
+    { "drawkey",     NULL,       0,             0xDC },
+    { "smartselect", O_ONOFF,    N(O_ONOFF),    1 },
+    { "buildtime",   O_ONOFF,    N(O_ONOFF),    1 },
+    { "shading",     O_ONOFF,    N(O_ONOFF),    1 },
+    { "antialias",   O_ONOFF,    N(O_ONOFF),    1 },
 };
 
 static volatile LONG s_val[TS_NKEYS];
@@ -151,6 +192,7 @@ static volatile LONG s_detaching;       /* process detach: see tagpu_settings_de
    also takes -- so no half-written name is ever serialised. */
 static CRITICAL_SECTION s_io;
 static char s_gpu[GPU_LEN];
+static char s_mod[33];                 /* mod=, "" for the folder's own setup */
 static char s_restoreOff[GPU_LEN];     /* tagpu_restore_guard.h's record      */
 static char s_restoreOffDisk[GPU_LEN]; /* ...as the file on disk has it        */
 static char s_monName[MON_MAX][MON_LEN];
@@ -164,10 +206,17 @@ static char s_extra[EXTRA_LEN];
    types stepped above 0, in the order first stepped. Under s_io like the strings above. */
 static TsSpacing s_spacing[TS_SPACING_SAVED];
 static int s_nspacing;
-/* The reclaim sweep's kind, 0..2, and whether the store carries it: only a kind the file named
+/* The reclaim sweep's kind, 0..3, and whether the store carries it: only a kind the file named
    or the player chose is written. Under s_io like the spacing. */
-static const char* const s_rkindName[3] = { "metal", "energy", "all" };
+#define RKINDS 4
+static const char* const s_rkindName[RKINDS] = { "metal", "energy", "all", "structures" };
 static int s_rkind = 2, s_rkindSet;
+/* The range rings' per-type choice, `rangetoggle=`: under s_io like the spacing. */
+static TsRangeToggle s_rtoggle[TS_RTOGGLE_SAVED];
+static int s_nrtoggle;
+/* `gpumem=`, MiB, 0 for none (tagpu_settings_gpumem). Set at attach, before any other thread
+   exists, and never again. */
+static int s_gpumem;
 static int  s_extraLen;
 
 /* A windowed frame: a position, and a client size that is either 0,0 -- the
@@ -195,6 +244,9 @@ static int valid(TagpuSetting k, int v)
     int i;
     if (k == TS_MONITOR) return v == -1 || (v >= 0 && v < s_monCount);
     if (k == TS_RESOLUTION) return res_ok(v);
+    if (k == TS_RANGEALLY || k == TS_RANGEENEMY) return v >= 0 && v <= TS_RC_ALL;
+    if (k == TS_SEATAI || k == TS_SEATRUSH) return v >= 0 && v < 1024;
+    if (k == TS_DRAWKEY) return tagpu_settings_drawkey_ok(v);
     for (i = 0; i < s_key[k].nopts; i++)
         if (s_key[k].opts[i].value == v) return 1;
     return 0;
@@ -211,7 +263,7 @@ static const char* spelling(TagpuSetting k, int v)
 int tagpu_settings_preset(TagpuSetting key)
 {
     switch (key) {
-    case TS_ASSETS:    return 1;
+    case TS_ASSETS:    return 0;           /* the game's own dithered art */
     case TS_LIGHT:     return 1;
     case TS_SHADOWRES: return 2048;
     default:           return s_key[key].def;
@@ -252,6 +304,32 @@ int tagpu_settings_placement(TagpuSetting key, int* out)
     return 1;
 }
 
+int tagpu_settings_seatai(void)
+{
+    return s_attached ? read_val(TS_SEATAI) : 0;
+}
+
+int tagpu_settings_netai(void)
+{
+    return s_attached ? read_val(TS_NETAI) : 0;
+}
+
+int tagpu_settings_seatrush(void)
+{
+    return s_attached ? read_val(TS_SEATRUSH) : 0;
+}
+
+static void set_seats(TagpuSetting key, int mask)
+{
+    if (!s_attached || mask < 0 || mask >= 1024 || (int)s_val[key] == mask) return;
+    InterlockedExchange(&s_val[key], mask);
+    InterlockedIncrement(&s_gen);
+    InterlockedIncrement(&s_dirty);
+}
+
+void tagpu_settings_set_seatai(int mask) { set_seats(TS_SEATAI, mask); }
+void tagpu_settings_set_seatrush(int mask) { set_seats(TS_SEATRUSH, mask); }
+
 long tagpu_settings_gen(void) { return (long)s_gen; }
 
 void tagpu_settings_set(TagpuSetting key, int value)
@@ -291,6 +369,32 @@ static int serialise(char* b, int cap)
             int v = read_val(TS_RESOLUTION);
             k = v ? _snprintf(b + at, cap - at, "resolution=%dx%d\r\n", TS_RES_W(v), TS_RES_H(v))
                   : _snprintf(b + at, cap - at, "resolution=native\r\n");
+        } else if (i == TS_DRAWKEY) {
+            k = _snprintf(b + at, cap - at, "drawkey=0x%02X\r\n", (unsigned)read_val(TS_DRAWKEY));
+        } else if (i == TS_RANGEALLY || i == TS_RANGEENEMY) {
+            int v = read_val((TagpuSetting)i), c, n = 0;
+            k = _snprintf(b + at, cap - at, "%s=", s_key[i].name);
+            if (k < 0 || k >= cap - at) return -1;
+            at += k;
+            for (c = 0; c < 5; c++) {
+                if (!(v & (1 << c))) continue;
+                k = _snprintf(b + at, cap - at, "%s%s", n++ ? "," : "", RC_NAME[c]);
+                if (k < 0 || k >= cap - at) return -1;
+                at += k;
+            }
+            k = _snprintf(b + at, cap - at, "%s\r\n", n ? "" : "none");
+        } else if (i == TS_SEATAI || i == TS_SEATRUSH) {
+            int v = read_val((TagpuSetting)i), c, n = 0;
+            k = _snprintf(b + at, cap - at, "%s=", s_key[i].name);
+            if (k < 0 || k >= cap - at) return -1;
+            at += k;
+            for (c = 0; c < 10; c++) {
+                if (!(v & (1 << c))) continue;
+                k = _snprintf(b + at, cap - at, "%s%d", n++ ? "," : "", c);
+                if (k < 0 || k >= cap - at) return -1;
+                at += k;
+            }
+            k = _snprintf(b + at, cap - at, "%s\r\n", n ? "" : "none");
         } else {
             /* the value IN FORCE: under Classic or Classic++ a render key is the
                preset's, whatever a custom session left in the slot */
@@ -327,14 +431,40 @@ static int serialise(char* b, int cap)
         if (k < 0 || k >= cap - at) return -1;
         at += k;
     }
+    /* only while a harness launch set it: a player's store never carries the key */
+    if (s_gpumem) {
+        k = _snprintf(b + at, cap - at, "gpumem=%d\r\n", s_gpumem);
+        if (k < 0 || k >= cap - at) return -1;
+        at += k;
+    }
     if (s_rkindSet) {
         k = _snprintf(b + at, cap - at, "reclaimkind=%s\r\n", s_rkindName[s_rkind]);
+        if (k < 0 || k >= cap - at) return -1;
+        at += k;
+    }
+    if (s_nrtoggle) {
+        int i;
+        k = _snprintf(b + at, cap - at, "rangetoggle=");
+        if (k < 0 || k >= cap - at) return -1;
+        at += k;
+        for (i = 0; i < s_nrtoggle; i++) {
+            k = _snprintf(b + at, cap - at, "%s%s:%d:%d:%d", i ? "," : "", s_rtoggle[i].name,
+                          s_rtoggle[i].n, s_rtoggle[i].ally, s_rtoggle[i].enemy);
+            if (k < 0 || k >= cap - at) return -1;
+            at += k;
+        }
+        k = _snprintf(b + at, cap - at, "\r\n");
         if (k < 0 || k >= cap - at) return -1;
         at += k;
     }
     if (s_winSet) {
         k = _snprintf(b + at, cap - at, "window=%d,%d,%d,%d\r\n",
                       s_win[0], s_win[1], s_win[2], s_win[3]);
+        if (k < 0 || k >= cap - at) return -1;
+        at += k;
+    }
+    if (s_mod[0]) {
+        k = _snprintf(b + at, cap - at, "mod=%s\r\n", s_mod);
         if (k < 0 || k >= cap - at) return -1;
         at += k;
     }
@@ -423,7 +553,75 @@ static void flush(int final)
     LeaveCriticalSection(&s_io);
 }
 
+int tagpu_settings_mod(char* out, int cap)
+{
+    int found = 0;
+    if (!s_attached || s_ignored || cap < 1) return 0;
+    EnterCriticalSection(&s_io);
+    if (s_mod[0]) {
+        lstrcpynA(out, s_mod, cap);
+        found = 1;
+    }
+    LeaveCriticalSection(&s_io);
+    return found;
+}
+
+void tagpu_settings_set_mod(const char* id)
+{
+    if (!s_attached || s_ignored) return;
+    EnterCriticalSection(&s_io);
+    lstrcpynA(s_mod, id, sizeof s_mod);
+    LeaveCriticalSection(&s_io);
+    InterlockedIncrement(&s_dirty);
+}
+
+static char* extra_find(const char* key)
+{
+    size_t n = strlen(key);
+    char* p = s_extra;
+    while (*p) {
+        char* e = strchr(p, '\n');
+        if (!_strnicmp(p, key, n) && p[n] == '=') return p;
+        if (!e) break;
+        p = e + 1;
+    }
+    return NULL;
+}
+
+int tagpu_settings_extra(const char* key, char* value, int cap)
+{
+    char* p;
+    int found = 0;
+    if (!s_attached || cap < 1) return 0;
+    EnterCriticalSection(&s_io);
+    if ((p = extra_find(key))) {
+        const char* v = p + strlen(key) + 1;
+        int n = 0;
+        while (v[n] && v[n] != '\r' && v[n] != '\n' && n < cap - 1) { value[n] = v[n]; n++; }
+        value[n] = 0;
+        found = 1;
+    }
+    LeaveCriticalSection(&s_io);
+    return found;
+}
+
+void tagpu_settings_extra_drop(const char* key)
+{
+    char* p;
+    if (!s_attached) return;
+    EnterCriticalSection(&s_io);
+    if ((p = extra_find(key))) {
+        char* e = strchr(p, '\n');
+        char* after = e ? e + 1 : p + strlen(p);
+        memmove(p, after, strlen(after) + 1);
+        s_extraLen = (int)strlen(s_extra);
+        InterlockedIncrement(&s_dirty);
+    }
+    LeaveCriticalSection(&s_io);
+}
+
 void tagpu_settings_flush(void) { flush(0); }
+int tagpu_settings_saved(void) { return !s_ignored && !s_unreadable && !s_dirty; }
 void tagpu_settings_final(void) { flush(1); }
 void tagpu_settings_detaching(void) { InterlockedExchange(&s_detaching, 1); }
 
@@ -449,6 +647,81 @@ int tagpu_settings_spacing_name_ok(const char* n, size_t len)
               c == '_' || c == '-')) return 0;
     }
     return 1;
+}
+
+/* One range-toggle entry's numbers: a ring count 1..TS_RTOGGLE_RINGS and two masks inside it. */
+static int rtoggle_ok(int n, int ally, int enemy)
+{
+    int lim = n >= 1 && n <= TS_RTOGGLE_RINGS ? (1 << n) - 1 : -1;
+    return lim > 0 && ally >= 0 && ally <= lim && enemy >= 0 && enemy <= lim;
+}
+
+/* `ground,air,...` or `none` into TS_RC_* bits; -1 when a word is not a class */
+static int parse_rclass(const char* v)
+{
+    char b[96];
+    char* w;
+    char* e;
+    int m = 0, c;
+    lstrcpynA(b, v, sizeof b);
+    if (!lstrcmpiA(trim(b), "none")) return 0;
+    for (w = b; w && *w; w = e) {
+        e = strchr(w, ',');
+        if (e) *e++ = 0;
+        w = trim(w);
+        for (c = 0; c < 5 && lstrcmpiA(w, RC_NAME[c]); c++) {}
+        if (c == 5) return -1;
+        m |= 1 << c;
+    }
+    return m;
+}
+
+/* `none`, or seats 0-9 separated by commas (`1,3`), into a bit per seat; -1 for anything else */
+static int parse_seats(const char* v)
+{
+    char b[64];
+    char* w;
+    char* e;
+    int m = 0;
+    lstrcpynA(b, v, sizeof b);
+    if (!lstrcmpiA(trim(b), "none")) return 0;
+    for (w = b; w; w = e) {
+        e = strchr(w, ',');
+        if (e) *e++ = 0;
+        w = trim(w);
+        if (w[0] < '0' || w[0] > '9' || w[1]) return -1;
+        m |= 1 << (w[0] - '0');
+    }
+    return m;
+}
+
+/* `NAME:n:ally:enemy,...`, skipped entry by entry as the spacing's are */
+static void parse_rtoggle(char* v)
+{
+    char* e;
+    for (; v && *v; v = e) {
+        char* colon;
+        int n = 0, a = 0, en = 0, j;
+        e = strchr(v, ',');
+        if (e) *e++ = 0;
+        v = trim(v);
+        colon = strchr(v, ':');
+        if (!colon || !tagpu_settings_spacing_name_ok(v, (size_t)(colon - v)) ||
+            sscanf(colon + 1, "%d:%d:%d", &n, &a, &en) != 3 || !rtoggle_ok(n, a, en) ||
+            s_nrtoggle >= TS_RTOGGLE_SAVED) {
+            slog("rangetoggle entry \"%s\" skipped", v);
+            continue;
+        }
+        *colon = 0;
+        for (j = 0; j < s_nrtoggle && lstrcmpiA(s_rtoggle[j].name, v); j++) {}
+        if (j < s_nrtoggle) { slog("rangetoggle names %s twice: the first stands", v); continue; }
+        memset(&s_rtoggle[s_nrtoggle], 0, sizeof s_rtoggle[s_nrtoggle]);
+        lstrcpynA(s_rtoggle[s_nrtoggle].name, v, TS_SPACING_NAME);
+        s_rtoggle[s_nrtoggle].n = n;
+        s_rtoggle[s_nrtoggle].ally = a;
+        s_rtoggle[s_nrtoggle].enemy = en;
+        s_nrtoggle++;
+    }
 }
 
 /* `NAME:n,NAME:n`: each entry that is not a name and a spacing 1..TS_SPACING_MAX is skipped and
@@ -502,11 +775,53 @@ static void parse_line(char* line)
         return;
     }
     if (!lstrcmpiA(k, "monitor")) { lstrcpynA(s_monStored, v, sizeof s_monStored); return; }
+    if (!lstrcmpiA(k, "mod")) { lstrcpynA(s_mod, v, sizeof s_mod); return; }
     if (!lstrcmpiA(k, "placespacing")) { parse_spacing(v); return; }
+    if (!lstrcmpiA(k, "rangetoggle")) { parse_rtoggle(v); return; }
+    if (!lstrcmpiA(k, "rangeally") || !lstrcmpiA(k, "rangeenemy")) {
+        TagpuSetting t = !lstrcmpiA(k, "rangeally") ? TS_RANGEALLY : TS_RANGEENEMY;
+        int m = parse_rclass(v);
+        if (m >= 0) s_val[t] = m;
+        else slog("%s=%s is not a list of ground, air, nuke, cannon, lrpc or none - "
+                  "the default stands", s_key[t].name, v);
+        return;
+    }
+    if (!lstrcmpiA(k, "seatai") || !lstrcmpiA(k, "seatrush")) {
+        TagpuSetting t = !lstrcmpiA(k, "seatai") ? TS_SEATAI : TS_SEATRUSH;
+        int m = parse_seats(v);
+        if (m >= 0) s_val[t] = m;
+        else {
+            s_val[t] = 0;
+            slog("%s: %s not understood - %s", s_key[t].name, v,
+                 t == TS_SEATAI ? "no seat plays ImpAI" : "every ImpAI seat plays ECONOMY");
+        }
+        return;
+    }
+    if (!lstrcmpiA(k, "gpumem")) {
+        char* end;
+        long mib = strtol(v, &end, 10);
+        if (end != v && !*end && tagpu_vkcap_mib_ok(mib)) s_gpumem = (int)mib;
+        else {
+            s_gpumem = 0;
+            slog("gpumem=%s is not a cap of %d..%ld MiB - the GPU memory is not capped", v,
+                 TAGPU_VKCAP_MIN_MIB, TAGPU_VKCAP_MAX_MIB);
+        }
+        return;
+    }
+    if (!lstrcmpiA(k, "drawkey")) {
+        int vk, n;
+        char end;
+        /* a virtual key as a number, 0xDC or 220; a leading 0 is not octal */
+        n = (v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) ? sscanf(v + 2, "%x%c", (unsigned*)&vk, &end)
+                                                          : sscanf(v, "%d%c", &vk, &end);
+        if (n == 1 && tagpu_settings_drawkey_ok(vk)) s_val[TS_DRAWKEY] = vk;
+        else slog("drawkey=%s is not a key the drawing board can take - the default 0xDC stands", v);
+        return;
+    }
     if (!lstrcmpiA(k, "reclaimkind")) {
-        for (i = 0; i < 3 && lstrcmpiA(v, s_rkindName[i]); i++) {}
-        if (i < 3) { s_rkind = i; s_rkindSet = 1; }
-        else slog("reclaimkind=%s is not metal, energy or all: the sweep starts at all", v);
+        for (i = 0; i < RKINDS && lstrcmpiA(v, s_rkindName[i]); i++) {}
+        if (i < RKINDS) { s_rkind = i; s_rkindSet = 1; }
+        else slog("reclaimkind=%s is not metal, energy, all or structures: the sweep starts at all", v);
         return;
     }
     if (!lstrcmpiA(k, "window")) {
@@ -739,7 +1054,9 @@ static void migrate(void)
 void tagpu_settings_attach(void)
 {
     int i, first;
-    char b[512];
+    /* the attach line names every key: about 500 characters with a 4K resolution and a monitor
+       name, and 175 more for the tagpu_defaults.off preamble */
+    char b[768];
     int at;
 
     if (s_attached) return;
@@ -760,7 +1077,7 @@ void tagpu_settings_attach(void)
     if (first && !s_ignored) flush(0);
 
     at = _snprintf(b, sizeof b, "%s%s:", STORE,
-                   s_ignored ? " IGNORED but for display, vsync and window (" MASTER_OFF
+                   s_ignored ? " IGNORED but for display, vsync, window, seatai, seatrush, netai and gpumem (" MASTER_OFF
                                " present: every other setting is the lever's or the compiled "
                                "default)" : "");
     for (i = 0; i < TS_NKEYS && at > 0 && at < (int)sizeof b; i++) {
@@ -771,14 +1088,19 @@ void tagpu_settings_attach(void)
             int v = read_val(TS_RESOLUTION);
             k = v ? _snprintf(b + at, sizeof b - at, " resolution=%dx%d", TS_RES_W(v), TS_RES_H(v))
                   : _snprintf(b + at, sizeof b - at, " resolution=native");
-        } else
+        } else if (i == TS_RANGEALLY || i == TS_RANGEENEMY || i == TS_SEATAI || i == TS_SEATRUSH ||
+                   i == TS_DRAWKEY)
+            k = _snprintf(b + at, sizeof b - at, " %s=0x%x", s_key[i].name,
+                          (unsigned)read_val((TagpuSetting)i));
+        else
             k = _snprintf(b + at, sizeof b - at, " %s=%s", s_key[i].name,
                           spelling((TagpuSetting)i, read_val((TagpuSetting)i)));
         if (k < 0) break;
         at += k;
     }
     b[sizeof b - 1] = 0;
-    slog("%s gpu=%s window=%s", b, s_gpu[0] ? s_gpu : "auto", s_winSet ? "set" : "-");
+    slog("%s gpu=%s window=%s gpumem=%d", b, s_gpu[0] ? s_gpu : "auto", s_winSet ? "set" : "-",
+         s_gpumem);
 }
 
 /* ---- the monitors, the GPU and the window -------------------------------- */
@@ -886,6 +1208,47 @@ int tagpu_settings_put_spacing(const TsSpacing* table, int n, int wait)
     return 1;
 }
 
+int tagpu_settings_rtoggle_load(TsRangeToggle* out, int max)
+{
+    int n;
+    if (!s_attached || s_ignored || !out || max <= 0) return 0;
+    EnterCriticalSection(&s_io);
+    n = s_nrtoggle < max ? s_nrtoggle : max;
+    memcpy(out, s_rtoggle, (size_t)n * sizeof *out);
+    LeaveCriticalSection(&s_io);
+    return n;
+}
+
+int tagpu_settings_put_rtoggle(const TsRangeToggle* table, int n, int wait)
+{
+    TsRangeToggle kept[TS_RTOGGLE_SAVED];
+    int i, k = 0;
+    if (!s_attached || s_ignored) return 1;            /* no say, nothing to hand over */
+    for (i = 0; i < n && k < TS_RTOGGLE_SAVED; i++) {
+        const char* end = memchr(table[i].name, 0, TS_SPACING_NAME);
+        size_t len = end ? (size_t)(end - table[i].name) : TS_SPACING_NAME;
+        if (len < TS_SPACING_NAME && tagpu_settings_spacing_name_ok(table[i].name, len) &&
+            rtoggle_ok(table[i].n, table[i].ally, table[i].enemy)) {
+            memset(&kept[k], 0, sizeof kept[k]);
+            memcpy(kept[k].name, table[i].name, len);
+            kept[k].n = table[i].n;
+            kept[k].ally = table[i].ally;
+            kept[k].enemy = table[i].enemy;
+            k++;
+        }
+    }
+    if (wait) EnterCriticalSection(&s_io);
+    else if (!TryEnterCriticalSection(&s_io)) return 0;
+    if (k != s_nrtoggle || memcmp(kept, s_rtoggle, (size_t)k * sizeof *kept)) {
+        memset(s_rtoggle, 0, sizeof s_rtoggle);
+        memcpy(s_rtoggle, kept, (size_t)k * sizeof *kept);
+        s_nrtoggle = k;
+        InterlockedIncrement(&s_dirty);
+    }
+    LeaveCriticalSection(&s_io);
+    return 1;
+}
+
 int tagpu_settings_reclaim_kind(void)
 {
     int k;
@@ -893,12 +1256,12 @@ int tagpu_settings_reclaim_kind(void)
     EnterCriticalSection(&s_io);
     k = s_rkind;
     LeaveCriticalSection(&s_io);
-    return k >= 0 && k <= 2 ? k : 2;
+    return k >= 0 && k < RKINDS ? k : 2;
 }
 
 int tagpu_settings_put_reclaim_kind(int kind, int wait)
 {
-    if (!s_attached || s_ignored || kind < 0 || kind > 2) return 1;  /* no say, nothing to hand over */
+    if (!s_attached || s_ignored || kind < 0 || kind >= RKINDS) return 1;  /* no say, nothing to hand over */
     if (wait) EnterCriticalSection(&s_io);
     else if (!TryEnterCriticalSection(&s_io)) return 0;
     if (!s_rkindSet || s_rkind != kind) {
@@ -948,6 +1311,53 @@ int tagpu_settings_ss(void)
     return tagpu_settings_get(TS_SS, &v) ? v : 2;
 }
 
+void tagpu_settings_icons(int* scale, int* dist, int* fade)
+{
+    if (!tagpu_settings_get(TS_ICONSCALE, scale)) *scale = 100;
+    if (!tagpu_settings_get(TS_ICONDIST, dist)) *dist = 100;
+    if (!tagpu_settings_get(TS_ICONFADE, fade)) *fade = 33;
+}
+
+int tagpu_settings_radardots(void)
+{
+    int v;
+    if (s_ignored) return 0;
+    return tagpu_settings_get(TS_RADARDOTS, &v) ? v : s_key[TS_RADARDOTS].def;
+}
+
+int tagpu_settings_buildtime(void)
+{
+    int v;
+    if (s_ignored) return 0;
+    return tagpu_settings_get(TS_BUILDTIME, &v) ? v : s_key[TS_BUILDTIME].def;
+}
+
+int tagpu_settings_marklife(void)
+{
+    int v;
+    return tagpu_settings_get(TS_MARKLIFE, &v) ? v : s_key[TS_MARKLIFE].def;
+}
+
+int tagpu_settings_drawkey(void)
+{
+    int v;
+    return tagpu_settings_get(TS_DRAWKEY, &v) ? v : s_key[TS_DRAWKEY].def;
+}
+
+int tagpu_settings_drawkey_ok(int vk)
+{
+    if (vk < 0x08 || vk > 0xFE) return 0;
+    switch (vk) {
+    case VK_ESCAPE: case VK_TAB: case VK_RETURN: case VK_BACK:
+    case VK_SHIFT: case VK_CONTROL: case VK_MENU: case VK_LSHIFT: case VK_RSHIFT:
+    case VK_LCONTROL: case VK_RCONTROL: case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN:
+    case VK_CAPITAL: case VK_NUMLOCK: case VK_SCROLL:
+    case VK_F10: case VK_SNAPSHOT:
+        return 0;
+    }
+    return 1;
+}
+
 int tagpu_settings_fps(void)
 {
     int v;
@@ -959,4 +1369,9 @@ int tagpu_settings_vsync(void)
 {
     int v;
     return tagpu_settings_placement(TS_VSYNC, &v) ? v : s_key[TS_VSYNC].def;
+}
+
+int tagpu_settings_gpumem(void)
+{
+    return s_attached ? s_gpumem : 0;
 }

@@ -34,7 +34,8 @@
 #include <stdint.h>
 
 #define TAGPU_VFS_PATHMAX 0x104         /* the engine's own path buffers (OpenHAPIFile 0x4BDD70) */
-#define TAGPU_VFS_ARCMAX  256           /* archives taken from the mount list                    */
+#define TAGPU_VFS_ARCSANE 4096          /* the most any list here opens: the recorder's sanity bound on the engine's, which has none */
+#define TAGPU_VFS_ARCMAX  256           /* archives the wiki's loader takes from the mount list                    */
 
 typedef struct TAGPU_VFS TAGPU_VFS;
 
@@ -51,6 +52,11 @@ typedef struct {
    memory runs out; an archive that does not open is kept as a refusal. */
 TAGPU_VFS*  tagpu_vfs_open(const char* cwd, const char (*arc)[TAGPU_VFS_PATHMAX], int narc, const char* language);
 void        tagpu_vfs_close(TAGPU_VFS* v);
+/* A managed mod's rule (tagpu_modload.h): no path `closed` answers 1 for is found or listed loose. */
+void        tagpu_vfs_close_loose(TAGPU_VFS* v, int (*closed)(const char* path));
+/* A file this game's directory no longer holds in the archive of that file name (tagpu_modload_each_gone): it is neither found
+   nor listed there, and a later source answers it. */
+void        tagpu_vfs_forget(void* v, const char* archive, const char* path);
 
 int         tagpu_vfs_narc(const TAGPU_VFS* v);
 const char* tagpu_vfs_arc_name(const TAGPU_VFS* v, int i);      /* its file name, no folder     */
@@ -75,6 +81,10 @@ unsigned char* tagpu_vfs_load(TAGPU_VFS* v, const TAGPU_VFILE* f, uint32_t max, 
    place (0x4BCB50). `each` answers 0 to stop. */
 typedef int (*TAGPU_VFSEACH)(void* ctx, const TAGPU_VFILE* f);
 void tagpu_vfs_enum(TAGPU_VFS* v, const char* dir, const char* pattern, int recursive, TAGPU_VFSEACH each, void* ctx);
+
+/* Every file under each folder at an archive's root, loose ones there included. So a folder no archive has, log\\ or mods\\ say, the files beside the exe
+   and a file at an archive's own root are never listed. 0 when memory ran out and the list is short. */
+int tagpu_vfs_enum_game(TAGPU_VFS* v, TAGPU_VFSEACH each, void* ctx);
 
 /* 0x4BC370's match of `name` against `pattern`. */
 int tagpu_vfs_match(const char* name, const char* pattern);

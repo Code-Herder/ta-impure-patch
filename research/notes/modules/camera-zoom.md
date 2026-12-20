@@ -12,7 +12,7 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 |---|---|---|
 | `0x41C426` | `call 0x466B70` — minimap view rect, eye clamped at top | call-site redirect; the engine fills the rect, we rescale it by 1/z |
 | `0x41C442` | `call 0x466B70` — ...and at bottom | call-site redirect |
-| `0x430FAE` | `call 0x4B6A50` — the one site that persists `ScrollSpeed` | call-site redirect; substitutes the player's own value so our scaling can never reach the registry |
+| `0x41CEAA` | the scroll poll `0x41CE90`'s cap on its step: `cmp ebx,0x80; push edi; jle; mov ebx,0x80` (14 bytes, up to `test ebx,ebx` at `0x41CEB8`) | **byte patch** `push edi; call stub; nop×8`, on its own 48-byte match of `0x41CE90..0x41CEBF` at process attach, outside the list the rest of this table is matched by all-or-nothing; the stub (`pushad`, `zoom_scroll_step(ebx)`, the result into pushad's EBX slot, `popad`, `ret`) returns the engine's signed cap divided by the game thread's level, so EBX alone changes |
 | `0x41C3C0` | the eye clamp — `eye = clamp(eye, 0, extent − W)`, `extent` the scroll extent `main+0x1422B`/`+0x1422F` (§2.3c), plus the minimap rect as its last act | **`leaf_call` detour, 5 stolen**, on a flag that is up whenever the module is installed; the replacement clamps to the range in force (§2.3c) and calls the same minimap wrapper |
 | `0x41C808`, `0x41C93B` | the inline target clamps of the smooth arms of centre-on-point `0x41C7C0` and centre-on-object `0x41C8E0` | **block replacement**: the block's first instruction (5 bytes) becomes a jump to a stub that clamps the scroll target into the range in force and resumes at the function's tail (`0x41C8BF`, `0x41C9F3`). `SetCamera 0x41C4C0`'s smooth arm (`0x41C4EC`) has the same shape and is **not** patched: no caller reaches it (engine map, row `0x41C4C0`) |
 | `0x41CAF7` | the per-frame camera follow's inline target clamp, inside the stepper `0x41CA10` | **block replacement** (6 bytes), resuming at `0x41CB44`; clamps the target into the range in force and clears fog bit 3, as the block's own tail did |
@@ -43,17 +43,79 @@ reads the head, then the slots, then publishes the tail) — and the level itsel
 exactly one place, `tagpu_zoom_read_lever()` on the render thread, which takes the slots in order.
 **The notch is BAR's**: each one multiplies the target *distance* `iz = 1/z` by
 `max(0.1, 1 − 0.14 n)`, `n` = delta / `WHEEL_DELTA` (Recoil's `ScrollWheelSpeed −20 × 0.007`), so
-×1.163 in and ×0.877 out, and the target is clamped to `[1/8, 4]` in `iz` — 0.25..8 in `z` —
-after each message, as the lab does.
+×1.163 in and ×0.877 out, and the target is clamped to `[1/8, 1/floor]` in `iz` — the floor..8
+in `z` (below) — after each message, as the lab does.
 **The ease is BAR's too**: a 250 ms tween on the QPC clock from the level currently drawn to the
 target, `g = 1 − (1 − f)⁴` applied to `iz`, starting at the notch's own timestamp, so its length
 is the same at any frame rate; a notch mid-tween retargets from the drawn level toward the
 previous target × the new factor. A target inside `(0.999, 1.001)` **snaps to exactly `1.0f`**,
-so 1× stays the byte-identical identity the transform, the minimap rect and the scroll rate all
+so 1× stays the byte-identical identity the transform, the minimap rect and the scroll step all
 test for by equality. At the end of a gesture, once the tween has landed, the log says
 `zoom: wheel +120 -> 1.163, landed 251.7 ms after the last notch`. While the file is in force
 the wheel is *pinned* to it, which is what makes deleting the file a handover rather than a
 jump.
+
+**The floor follows the map.** The lowest level is not a constant: it is `min(0.25, fit)`,
+computed on the **game thread** by `floor_compute` in `tagpu_zoom.c`, from the zoom apply at the
+top of every in-play draw, before the level is set. Two terms, each a property of the level:
+
+* **fit** — `min(W / spanX, H / spanY)`, W×H the true viewport and the spans the centre range
+  the camera moves in (`camera_range` with the centre on: the scroll extent bounded by the tile
+  map, §2.3c), so at the fit level the view spans the whole extent. It is the lower end of the
+  search, not a predicate.
+* **lparam** — the widened rect at the level has all four edges in `[−32768, 32767]`, which is
+  what a button `lParam` can carry (`tagpu_vpwide_rect_at`, §2.3b). vpwide's refusal calls the same
+  function, so the floor and the refusal are one predicate with two callers.
+
+The search runs on Q16 levels `q / 65536` from `ceil(max(fit, 1/64) × 65536)` up to 16384 (0.25):
+the lowest when it passes the lparam test, else the smallest passing one by bisection (the rect only
+grows as the level falls, so the test is monotone), else 0.25. So the floor is a multiple of 1/65536,
+every float compare against it is exact, and it is never above `TAGPU_ZOOM_FLOOR_HI` (0.25), which
+is the floor of every map the screen covers at 0.25×. It **fails closed** to 0.25 where the
+viewport (outside 64..16384) or the map cannot be read, and at the level end until the next level's
+first apply. It is recomputed only when one of its inputs moved — the true rect, the extent, the
+PLOT size — and logged then, naming the term that bound it:
+`zoom: floor F (fit G) on WxH, extent WxH, map WxH - bound by fit|lparam|0.25|1/64` (`0.25 (the
+rect is not int16 even there)` and `no viewport or map to fit` are the two fail-closed forms). By
+the arithmetic, Seven Islands (extent 20448 × 20352) gives 0.0346 at 1024×768 and 0.1030 at
+3840×2160, both bound by fit; at 640×480 (a 512 × 416 viewport) a map whose extent is taller
+than 26 624 px stops at 1/64, and at 5120×1440 (4992 × 1376) Seven Islands stops at about 0.083,
+where the rect's right edge reaches 32 767, bound by lparam [arithmetic from the code's formulas;
+not yet read off a `zoom: floor` line in game].
+
+**Every reader takes the floor from one place a thread.** The game thread clamps the record's
+level to its own floor before any game-thread reader sees it (`tagpu_zoom_apply`: the rect, the
+minimap box, the scroll step, the recorder), so a render-thread floor a frame old cannot reach the
+engine. The packet carries it (`zoom_floor`), and the render thread takes it once a frame at the
+top of `tagpu_zoom_read_lever` (`tagpu_zoom_floor()`, validated into `[1/64, 0.25]`, 0.25 for a
+packet without one), before any pass runs: the wheel clamps at it, the mega notch engages at it
+(§2.3m), the reach ladder and the native gather size their slabs with it. When it moves (a level
+load, a resize, a map's extent) an engaged mega map's target moves with it along a tween (at once
+during a cut's hold), and a
+wheel target it leaves below it rests at it (`floor_moved`). **The other two levers**:
+`tagpu_zoom.txt` parses a level in `[1/64, 8]` and is drawn no lower than the floor; a Follow's
+recorded level below this viewer's floor is drawn at the floor and is still the Follow's level for
+"seen". `TAGPU_ZOOM_FLOOR_LO` (1/64, Q16 1024) is the sanity bound on every level *value* — a
+packet's, a file's, a recording's, a command's — and these eight guards take it: the gather span (`tagpu_zoom_gather_span`), the scroll step, the minimap
+box, the cursor transform's `view()`, vpwide's apply and `tagpu_vpwide_rect_at`, `cmd_valid` and
+the sweep's level. `tagpu_zoom_gather_span(v, z, floor)` takes a level below the floor at the
+floor's span (never the 1× one, which would cull a visible ring) and caps the span at
+`TAGPU_GATHER_SPAN_MAX`, 65 536 world px (`tagpu_terr.h`), whatever floor its caller holds.
+**The scroll step is divided by the level, in its register, after the engine's cap.** The scroll
+poll `0x41CE90` steps the eye by `ScrollSpeed main+0x1434D × main+0x38A3F` (the 30-Hz ticks since
+the scheduler's last call), capped at 0x80, and edge scroll and the arrow keys share that one step
+in EBX (engine map, [input](../engine/input.html), row `0x41CE90…0x41D060`). `zoom_scroll_step`
+divides the capped step by the game thread's level (`min(a, b)/z = min(a/z, b/z)`, so this equals
+scaling the byte and the cap together): the picture scrolls at the 1× screen rate at every level,
+with nothing saturating, and a positive step stays in `[1, 0x80 / (1/64)] = [1, 8192]` world px. At
+`z == 1.0f`, and for a step of 0, it is the engine's own. **Nothing of ours writes
+`main+0x1434D`**, so the options screen, its snapshot and restores, the camera reset and the
+save see the player's own value, and nothing has to keep a scaled value out of the registry.
+**Gaps**: a player whose registry already holds a value the old byte scaling doubled keeps it
+(the options screen snapshots the byte, which while zoomed was the scaled one, and a `Cancel` or
+`UNDO` put that back where the scaling took it as the player's own and the save kept it) — nothing can tell it
+from a chosen one, and the slider or SPEEDS' `RESTORE` resets it; and at z > 1 the step rounds
+per poll, ±0.5 world px, up to ±4 screen px at 8×.
 
 A notch at the viewport centre moves no eye at all, and **a notch out adds no displacement
 wherever it is aimed**: zoom-out pulls straight back from the view centre, as BAR's does
@@ -153,8 +215,8 @@ level does not move; once the menu is closed the same notch zooms again.
 **What the dead gate was also holding down**, all of it restored by the one line, because each
 reads `live` off the command record `tagpu_zoom_frame_end` posts:
 
-* **`vpwide`** never widened the addressable rect — `tagpu_vpwide_apply` takes `z = (c && c->live)
-  ? c->zoom : 1.0f` — so every click and band box in the outer ring at zoom < 1 was dropped, the
+* **`vpwide`** never widened the addressable rect — `tagpu_vpwide_apply` takes the zoom apply's
+  level (the record's, clamped to the floor) only when the record is `live`, and 1.0 otherwise — so every click and band box in the outer ring at zoom < 1 was dropped, the
   feature §2.3b exists for. Verified after: at `z = 0.513`, clicks on `armsolar` and `armrad`
   (1x screen x = 1110 and 1370, both off the window) select 1 unit each, the gap between them
   selects 0, and a band box over the ring takes the 2 units inside it.
@@ -164,10 +226,8 @@ reads `live` off the command record `tagpu_zoom_frame_end` posts:
   `9824 + (W/2)(1 − 1/z)` gives 10063.00.
 * **`ScrollSpeed`** was never scaled, so scrolling at 0.25x crawled.
 
-The **fog** is the one item that never depended on it: `tagpu_fogwide.c` builds every tick from
-the screen size, and its oracle (`tagpu_fogwide_check.on`) reads `differ=0 engine-nonzero=300` of
-720 cells at `z = 0.564` on an unmapped Two Continents — byte-identical to the grid the engine
-built over its own window.
+The **fog** is the one item that never depended on it: the packet carries the whole map's fog
+source, which no eye or level can outrun (§2.3, "The fog needs no bound").
 
 **Past the map's edge.** The camera's range keeps only the view **centre** on the map (§2.3c), so
 at any zoom the view can reach up to half its own width past an edge; off-map there is the
@@ -206,6 +266,169 @@ with no model was "owed nothing" (`ui-markers.md` §1 carries the correction and
 **The general rule this is an instance of:** anything the game thread reads to decide whether we
 own a draw must never have a "not yet" state that the render thread publishes on its way to an
 answer. A poll that tears is a poll that hands the engine back the frame.
+
+### 2.3m The mega map binding (`tagpu_zoom.c`, the mod's `mega_map_wheel` play option)
+
+**The mega map is a state of the wheel, not a second view.** A notch back on the mega map's wheel
+**engages** it: the target level becomes the floor (`tagpu_zoom_floor()`, this frame's floor and
+the lowest level the wheel can reach, §2.3 *The floor follows the map*; while engaged the target
+follows the floor when it moves), the view centre moves onto the map's centre, and the target it
+left is kept (`s_megaBack`). While it is engaged, **any notch forward leaves it** — TADR's gesture — back to the
+kept target, holding the world point under the pointer (or centring it, below). A mega notch with
+nothing to do (back while engaged or already at the floor, forward while not) moves nothing, as
+TADR's does — engaging at the floor would keep the floor as the level to return to, so the eye would
+move to the map's centre and the next notch forward would bring no level back; a zoom notch
+back while engaged is already at the floor and leaves it engaged. The design: [mega map plan](../mega-map-plan.html); the strategic
+icons the zoomed-out levels show, and their pick: [strategic icons](icons.html).
+
+**Which wheel is the mega map's** is decided on the message thread, per notch, by
+`wheel_is_mega`: Ctrl picks the action the plain wheel does not do, and `tagpu_profiles_wheel()`
+says which that is — Ctrl+wheel (the wheel zooms, Ctrl+wheel is the mega map) or the plain wheel
+(TADR's binding). The binding is a mod's play option, `mega_map_wheel`, in the same three layers as
+Quick Build ([resource snapping](../tadr-port/resource-snapping.html), *Mod rules and personal preferences*): the built-in default
+Ctrl+wheel for the stock game and an unidentified folder, the mod's catalog entry (`"wheel"` for
+Total Mayhem and ProTA, `"ctrl+wheel"` for the others, every one allowing the player's choice), and
+the player's choice in `profiles\<id>.ini`. A mod that does not allow the choice holds the player
+to its default. `tagpu_profiles.c` resolves the three on the game thread whenever the policy or a
+choice changes and publishes the answer as one `LONG`; the message thread reads it per notch and
+takes bit 0. Both doors carry the modifier keys in `wparam`'s low word (the hardware message in
+`wndproc.c`, the injected one built in `tagpu_shield.c`), so the slot records the answer
+(`NOTCH.mega`) and the render thread never reads the binding. The row is *Mega map wheel*
+(Ctrl+wheel / Wheel) in both panels ([settings](settings.html) §2.12), greyed where the mod does not
+allow the choice; under `tagpu_defaults.off` neither the mod nor the player has a say and Ctrl+wheel
+is the mega map.
+
+**Engaging shows the whole map from wherever it is engaged.** The floor is the level at which
+the centre range's rectangle fits the viewport (§2.3), but the range keeps only the view centre on
+the map (§2.3c), so a pull-back about the view centre from a corner would leave most of the map off
+screen. Engaging therefore also moves the eye to the middle of the centre range (`mega_eye`):
+the view centre on the middle of `[0, min(extent, tile map)]` on each axis — the same rectangle the
+floor's `fit` is computed from, taken from the packet's copies of the floor's own inputs (`vp`,
+`map_pxw/h`, `map_w16/h16`), so the render thread reads nothing new. The displacement is the
+target eye less the eye the gesture lands at as of that notch — this frame's eye (the packet's plus
+what is posted and not yet acknowledged), the carry, what the tween being cut still owes, and the
+terms of the frame's earlier notches (`mega_centre_shift`) — and it is paid through `R` like a
+notch's term, so the cut below posts it with the level and `anchor_step` clamps it per axis. With
+no packet in play or no range to take the centre from, the
+level still falls, about the view centre. A map whose scroll extent is narrower than the viewport
+at 1× is the one case the first frames' clamp can cut: while the packet still carries the engine's
+range (`cam_centre` 0, a draw whose ground is not ours) its `[0, extent − W]` holds the eye at 0, and an
+axis the clamp cuts drops what it owes (§2.3e).
+
+**Leaving is the zoom-in anchor by default.** Any notch in holds the point under the pointer by
+moving the target centre `(a − c)(iz_prev − iz_new)`, and leaving is such a notch from the floor to
+the kept level, through the same owed displacement `R`, so the point stays under the pointer at any
+frame rate, away from the clamp. A map edge's range can cut the step per axis, as for any notch.
+`megazoom=tadr` (the *Mega map zoom in* row, stage *TADR default*) moves the target centre onto the
+point instead, `(a − c) · iz_prev`, so its new view is not inside the old one; the step is up to half
+a viewport times `1/floor`. The notch's slot carries the setting (`NOTCH.tadr`), as it does the
+binding, so the render thread never reads the store.
+
+**Entering and leaving are a cut: the frame before is the old view and the next is the new one, with
+nothing drawn between** (`s_cutHold`). The wheel's 250 ms tween is for the zoom; these two skip it.
+A cut could not simply draw its target at once, because the game thread answers a frame or two
+later: the ladder would hold the level at a rung and the reach bound would clamp the eye short of
+a step this long, an in-between view for those frames. So the notch's frame sets the target and
+posts the whole of `R` (`g = 1`), and that frame's command record carries the eye step, the new
+level (`rec.zoom`, the target rather than the level drawn) and its reach rung together, which the
+game thread takes in one apply. `predict` keeps drawing the last frame's level and eye, through
+the reach bound, and counting `paused=`, against packets that still describe them, until a packet
+acknowledges the whole step and the ladder no longer raises the level; that frame draws the new
+view. The release also fires 250 ms after the notch (`CUT_HOLD_US`), or at once on a view the
+ladder no longer allows or with no drawn view to hold; that deadline is not a safety argument,
+since the ladder and the bound hold on every frame after it, and it only keeps a stalled game
+thread from freezing the picture, at the cost of the in-between view. The log line's `landed` is
+the notch to the frame of the cut.
+
+**A spin is one gesture.** A wheel sends many notches, so what follows a cut matters as much as the
+cut. The same-way notches behind it, with no pause over 200 ms (`SPIN_GAP_US`, the gesture's feel
+and nothing else), are dropped, so a spin out of the mega map lands on the kept level and not past
+it. A mega notch with nothing to do is dropped too, so it starts no tween. A batch that does reach
+the wheel during a hold joins the cut, posted whole, and does not extend the deadline; a tween
+started there would run from the held view, the level the cut is leaving. A reversal is a new
+gesture: a mega notch cuts and a plain notch zooms, joining the cut if it lands in the hold, so a
+plain forward spin out of the mega map followed by a plain notch back is the plain wheel's tween.
+
+**A mouse record is handled through one view.** A button's point is mapped at the door through a
+level, and the engine adds its own eye when it handles the record, and the left button's release
+decides the click or the box from the world points at the press and the release
+([input](../engine/input.html)). The door, the ring's pop and the apply all run on the game thread:
+the main loop dispatches every queued message, IdleTick pops and handles one record, and the frame's
+apply follows ([sim](../engine/sim.html)). So a record can meet another pair than it was mapped with
+in three ways, each closed by an ordering and none by a time:
+
+- **It is still in the ring when the cut applies.** The record naming a new cut (`cut_gen`) waits at
+  `tagpu_zoom_cut_gate` until the ring is empty; the draw takes the last record again, whose fields
+  are absolute, so the cut's `cmd_seq` stays unacknowledged. IdleTick pops one record each time it
+  runs, so the wait ends, and the message-box loop that runs the pump without that pop runs no apply.
+- **A press arrives between the apply and the picture.** `s_cutOwed` stands from before the cut's
+  record is posted until a frame of the new view has gone to present (`tagpu_zoom_presented`, so a
+  frame that did not present does not count), and the door drops a press on the world with its
+  release. The flag falls after `s_zoom` is written, and a deadline release leaves it up until the
+  step is acknowledged. **What is left is the display's own latency:** a frame handed to present and
+  not yet scanned out, a vblank or two [INFERRED], which no ordering here can see. A press on a panel, the minimap or a GUI screen is mapped 1:1 and
+  passes. A frame that publishes no view clears `s_live`, which opens the door.
+- **A button is already down on the world.** A mega notch with a world button held is dropped, and the
+  map stays where it is. The notch is stamped with `s_worldHeld` when it is taken, in message order on
+  the game thread, so a button let go and not yet dispatched still counts. A press after the notch is
+  the two-flag case: `cut_may_start` raises `s_cutOwed` and reads `s_worldHeld`, and the door raises
+  `s_worldHeld` and reads `s_cutOwed`, each through a full fence, so at least one sees the other. A
+  release lost outside the window clears at the apply after one that read every button up: that
+  state and the queue change together [INFERRED], and the pump runs between two applies.
+
+While `s_cutOwed` stands, what still reads the door — hover, a move — is mapped through the game
+thread's own level (`s_gLevel`), which changes with its eye.
+
+**A recorded cut is a cut.** The apply that takes a cut latches it, and the next recorded camera
+sample carries `REC_POV_CUT` (format 28), which `persp_sample` never blends into: a Follow holds the
+earlier sample until the tick the sample is due and then shows it. The level and eye the sample
+reads changed in one apply. The picture is one frame because a Follow's packet carries the tables
+for its own level: the apply takes the lower of the record's rung and the Follow level's rung into
+`s_gReach`, the eye and the level are in that packet, and a Follow's frame drops the rungs in flight
+above its level. The game thread keeps that rung as a cap after the Follow ends, until a record from
+a frame that holds a packet past that Follow and is not following (`follow_free`), so those rungs
+cannot raise a later packet's reach and a Follow's end pops nothing. A recording of format 26 or 27 has no such samples and blends as it
+always did.
+
+MEASURED 2026-11-04 (Two Continents, floor 1/18, a battle of 401 units, 1024×768 on a private
+display, 60 fps video, stock TA, injected input; the click cases with temporary log lines since
+removed). Live: each of 22 cuts changes exactly one video frame. A press behind a leaving notch was
+dropped, a press on the side panel behind an engaging one was not, and a Ctrl+wheel back with `ddown`
+held did not cut. Forcing the gate to defer five draws of each of 6 cuts left each one frame. Clicks
+right before a notch never found the ring busy at the apply under injection, so forcing was the only
+way there. MEASURED 2026-11-05 (X button events on a private display, a throwaway logging build): the
+ring deferred the cut's gate 120 times without a crash, a notch with a button held made no zoom line,
+and a release lost outside the window was cleared once, after which the notch cut. A physical mouse
+is the owner's check. Leaving at five pointer positions from the floor to 1×: the world point under the pointer
+differs by 0 px at four, and by 148 px on x at the fifth, where the eye stands at the range's end
+(10272). Under `megazoom=tadr`, set by clicking the row in a running game, that point is exactly the
+view's centre at three pointers away from the range's end. Follow of the recording: 22 cuts, 22 flagged samples, each one frame; a control build
+without the flag's test and the Follow's rung blended cuts over 3 to 5 changed frames (`f44`: 4 over
+9 frames, `f606`: 3 over 6).
+
+**Nothing else can leave a stale "engaged".** The file lever, a replay's Follow and the
+mouse-world pin each set the level through `wheel_rest`, which disengages, so a later notch forward
+can never send the camera back to a level from before them.
+
+**MEASURED 2026-11-02** (Two Continents, 1024×768, viewport `(128,32 896×704)`, the play arm set,
+on a build whose floor was a fixed 0.25 and whose engage left the eye where it was; the floor that
+follows the map puts Two Continents' at about 0.056 there [arithmetic], so the engaged level now
+reads that, and the engaged eye is the map's centre, `(10720/2 − 448, 12672/2 − 352)` =
+`(4912, 5984)` [arithmetic, not yet read off the game], and leaving centred the point, now
+`megazoom=tadr` — the rows below are that build's):
+
+| gesture | level | eye |
+|---|---|---|
+| two plain notches back at `(900,600)`, from 1× | 0.769 | `(2376,726)` |
+| Ctrl+wheel back at `(900,600)` | **0.250** (a plain notch gives 0.674) | `(2376,726)`, unmoved |
+| Ctrl+wheel back again | 0.250 | unmoved |
+| plain notch forward at `(300,200)` | **0.769**, the kept target | **`(1272,−10)`** = `(2376,726) + (−276,−184) × 4` |
+| plain notch forward at the centre, not engaged | 0.895 (×1.163) | unmoved |
+| Ctrl+wheel forward, not engaged | 0.895 | unmoved |
+
+The same sequence under `--defaults` with the plain wheel as the binding gives the same levels and
+eyes with the roles swapped, and a click on the in-game row changes the next notch's meaning without
+a relaunch.
 
 ### 2.3e Zoom to the cursor (`tagpu_zoom.c`, no arm file)
 
@@ -379,7 +602,7 @@ pointer). Pointer parked on an ARMPW drawn at `(664,186)`, +6 notches: **still u
 the cursor** anchored, and unit **68** under it centre-anchored. That is the feature, read out
 of the engine rather than off a screenshot.
 
-**Fog:** `bare=0` on every `fogwide` heartbeat of the run and the replication oracle
+**Fog** (on the window builder of the time): `bare=0` on every `fogwide` heartbeat of the run and the replication oracle
 `differ=0` (1972 of 1972 cells). A frame-by-frame scan of a lossless 60 fps capture at the
 units, on G13s's green-dominance criterion, put the worst single-frame excursion of the
 anchored run at **33 396 px against the eye-fixed control's 45 431** — the control cannot have
@@ -401,62 +624,72 @@ frame than `read_lever()` runs, leaving a bump nobody would ever ack. It now ask
 Two claims the review disproved, corrected above and in
 [exe reverse engineering](../exe-reverse-engineering.html): the lowest level a single ease step can
 cross 1.0 from is **0.5 exactly**, not 0.489, and the engine grid's slack collapses to the bare
-32 px at 1×, not to zero. `tagpu_fogwide.c`'s coverage derivation holds for a gesture that only
-zooms in; one that reverses is held by the fog bound (below).
+32 px at 1×, not to zero. A gesture that reverses is held by the reach bound (below).
 
-**The fog bound on the drawn eye [2026-09-24].** *The invariant:* every fog sample a frame takes
-from a grid lies inside that grid's fully written cells — every drawn pixel's (`taFog`, at the
-world point under it) and, on the wide grid, every CPU sample (`tagpu_fog_at`): the unit and wreck
-gathers test the very point they sample against the gathers' slab, and the feature, effect and
-particle gate (`tagpu_fx_tile_visible`) moves a point in the grid's unwritten last column or row onto
-that band's written edge and answers every other point where it lies, so a laser gated on a head far
-outside the view reads the fog the grid gives there — for any gesture, reversal or lag. *The bound:* `predict()` in `tagpu_zoom.c` chooses the grid together with the eye
-the frame is drawn from, from the packet's own numbers. Both grids span `[org, org + 32·(cols −
-1)]`: the builder fills entry `gx` from cells `gx` and `gx + 1`, so the last column is short its
-right corners. The engine's grid is taken where it spans the view: level ≥ 1, its own window no
-more than one cell past the map (`engine_grid_misplaced`, judged on the grid's origin and size, not
-on the packet's eye — past that its border completions land off the map — and against the map's
-PLOT grid halved into fog cells, `map_w16/2 × map_h16/2`, not the scroll extent, which is 32 px
-narrower and 128 px shorter and would refuse the grid the engine builds at the bottom of its own
-range), and the 1× rect about the
-drawn eye inside its span. That holds for the eye it was built at, for every view: the builder
-sizes the grid `view/32 + 2` cells, `+ 3` when the view is not a multiple of 32
-(`0x483C1E..0x483C79`), and places it at the eye rounded to a half cell, so its span reaches
-1..32 px past the far edge of the 1× rect for a multiple of 32 — at 1024x768 the grid is 30 × 24
-cells for a 896 × 704 view (MEASURED, the descriptor at `*(main+0x1421F)`) — and `33 − m .. 64 − m`
-px for a view `m` px past one: 34 rows and 9..40 px for the 1016 rows at 1080p, 68 rows and
-17..48 px for the 2096 at 4K. A frame at rest therefore samples the engine's grid (`fog=engine` on
-every run at 1080p and 4K), and an anchor step past that slack takes the wide grid. Otherwise the
-wide grid, and the drawn eye `e` is clamped per axis until
-the slab `[e + (vw − S)/2 − M, e + (vw − S)/2 + S + M]` (S = `tagpu_zoom_gather_span(vw, z)`, M =
-`TAGPU_GATHER_MARGIN`, 256) lies inside its span. The window is that slab at the floor about the
-eye it was built at, grown by **the lead**, a quarter of the viewport on each side
-(`TAGPU_LEAD_DIV`), through `tagpu_zoom_pub_window`.
+**The fog needs no bound: it is the whole map's.** The packet carries the fog source — two bits a
+32-px cell for the whole map (`inc/tagpu_fogsrc.h`, [terrain & depth](../terrain-depth.html) §8) —
+and every reader expands it as the engine's builder `0x4843C0` would, so every drawn pixel and every
+CPU gate (`tagpu_fog_at`) has its fog at any level, from any eye, on or off the map. What a frame
+still needs bounded is its gather: the packet's tables only cover a rect.
 
-**The tables cover the fog reach, taken from the grids the packet carries and from no eye**
-(`fog_reach` in `tagpu_packet_pub.c`). Per axis it is the union of what each way the bound can draw
-a frame lets it reach: on the wide grid, its written span `[org, org + 32·(n − 1)]`, into which the
-bound clamps the whole slab; on the engine's, taken only at level ≥ 1 where the slab is the 1× rect
-plus M and only with that rect inside the span, `[org − M, org + 32·(n − 1) + M]`; and bare —
-neither grid qualifies (no wide grid reached the render thread, and a level below 1 or a misplaced
-engine grid), so no bound holds the eye, which is the packet's plus the steps not yet applied —
-the window published about the packet's eye. Every slab the bound fits into a grid therefore lies
-inside it, whatever moved the camera between the grids' builds and the publish. The units carried
-with their pieces are those whose projected anchor (`wy − wz/2`, the pass's own test, so no bound
-on altitude is needed) lies in the reach (`TAGPU_PK_U_INRECT`); one carried outside it that the
-native pass finds inside its slab is not drawn and is counted, **`nopieces=`** on the `native:`
-line — only a bare frame whose steps outran the lead, or a frame the bound could only centre
-(`out=`), can make one. The feature anchors cover the reach plus 16 cells, scanned in whole rows
+**The reach bound on the drawn eye.** *The invariant:* every unit, wreck, ghost and feature anchor a
+frame gathers lies inside the rect the packet's tables were built over — its **reach**,
+`reach_lo/hi` — so a unit inside it carries its pieces, the anchor table holds its rows and the
+effects models were culled against it. *The bound:* `predict()` in `tagpu_zoom.c` clamps the eye
+the frame is drawn from, per axis, until the slab `[e + (vw − S)/2 − M, e + (vw − S)/2 + S + M]`
+(S = `tagpu_zoom_gather_span(vw, z, floor)`, M = `TAGPU_GATHER_MARGIN`, 256) lies inside the
+reach (`reach_bound`), at every level, 1× included. It reads only the packet's numbers, so it holds
+for any gesture, reversal or lag.
+
+**The reach is a window about the packet's eye** (`table_reach` in `tagpu_packet_pub.c`):
+`tagpu_zoom_pub_window` per axis — the slab at the packet's **reach level** (`reach_level`) about
+that eye, grown by **the lead**, a quarter of the viewport on each side (`TAGPU_LEAD_DIV`). The
+anchor table and the effects models' cull are built over it. The frame is drawn at no level below
+the reach level (the reach ladder, below), so S never exceeds the reach's slab and the interval
+holds every eye within the lead of the packet's: the clamp is the identity for a gesture that only
+zooms in and for an unapplied displacement inside the lead, and what it holds back is a larger one,
+for as long as that lasts. At z ≥ 1 the slab is the 1× one and the reach at least the 0.25× one,
+so the clamp could bind only on a step of 1.75 viewports.
+
+**The reach follows the level, through a ladder and a ring** (`tagpu_zoom.c`, "the reach ladder").
+A reach taken at the floor would be the whole map at every level on a large map — every unit's
+pieces copied and the whole map's anchors scanned on every draw at 1× — so the window is taken at
+a level the render thread asks for instead. Every command record carries **`reach_zoom`**: the
+rung of the ladder (0.25, 0.125, 0.0625, 0.03125, 1/64, `tagpu_zoom_rung`, clamped to
+`[floor, 0.25]`) at or below the lowest level the view may draw before its next record is applied
+— the level drawn, the wheel's target (so a notch out asks for its target's rung on the frame it
+arrives) and the level the levers named. `cmd_valid` refuses one outside `[1/64, 0.25]`. The game
+thread takes the reach at it, clamped to its own floor and to 0.25, and at the floor when there
+is no record (`s_gReach`, published as `p->reach_level` beside `reach_lo/hi`). The ladder rather
+than the level itself because the publisher's anchor scan is cached per rect within a tick
+(`s_aRect`/`s_aTick`): a continuous level would move the rect on every draw of a gesture and
+rescan per draw instead of per tick. *The invariant:* every packet the game thread can still
+publish carries tables taken at a rung of a request the render thread posted — the current
+packet's `reach_level`, or one of the requests still **in flight** (posted, and not yet reached by a
+packet's `cmd_ack_seq`) — and the frame is drawn at no level below the floor, the packet's reach
+level or any rung in flight (`reach_ladder`). So the slab at the drawn level lies inside the reach
+of every packet that can arrive, and a newer packet never asks for a higher level than the one last
+drawn: a zoom-out waits at a rung for the game thread instead of popping back, counted as
+**`reachheld=`** on the `native:` line. The ring holds eight requests; a full ring merges its two
+oldest into one with the later seq and the larger rung, which only holds the level higher for
+longer. **A new epoch does not empty the ring**: the game thread applies a record's reach whatever
+its epoch (the epoch gates only the eye delta), so a request of the old level still decides a new
+packet's reach, and it leaves the ring only when `cmd_ack_seq` reaches it. The interval is empty only for a packet whose reach
+was not taken for its own viewport; the slab is then centred on the reach and the frame counted
+(`out=`). The units carried with their pieces are those whose projected anchor (`wy − wz/2`, the
+pass's own test, so no bound on altitude is needed) lies in the reach (`TAGPU_PK_U_INRECT`); one
+carried outside it that the native pass finds inside its slab is not drawn and is counted,
+**`nopieces=`** on the `native:` line — only a frame the bound could only centre (`out=`) can make
+one. The feature anchors cover the reach plus 16 cells, scanned in whole rows
 outward from `mid`, the centre row of the view about the packet's eye clamped into the rect, in
 the order `mid, mid+1, mid−1, mid+2, …`: the scan stops at the first row
 that does not fit in the room the table has left, and that row and every later one in the order
 are dropped, the row at the same distance on the other side among them. An overflow of the
 65 536-entry table therefore keeps a band `[mid − a, mid + b]`, `b − a ∈ {0, 1}`, and says so once
 per scan (`trunc=` on the `feat:` line). A frame is drawn from the packet's eye plus the steps the
-game thread has not applied yet, as far as the bound lets them through — on the wide grid at the
-floor at most the lead (`vh/4`, 33 rows at 4K) and the lattice's rounding, since that grid is built
-about the packet's eye. A frame loses nothing while the band holds its own slab at that offset
-from `mid`, 560 rows at the floor at 4K. The scan is reused within
+game thread has not applied yet, as far as the bound lets them through — at most the lead
+(`vh/4`, 33 rows at 4K). A frame loses nothing while the band holds its own slab at that offset
+from `mid`: 560 rows at 0.25× at 4K, the whole map at a floor that fits it. The scan is reused within
 a tick only when the tick, the rect and `mid` all match. The densest stock map, Canal Crossing, puts 12 633 anchors in one rect at 4K
 with the lead — every feature it has, 19 % of the table; next are Cavedog Links CC at 10 289 and
 Plains and Passes at 9 603, each also whole; at 1080p Canal Crossing's worst rect holds 9 740
@@ -466,159 +699,90 @@ the eye held at three places at 1×, 0.5× and 0.25×, against a diagnostic buil
 1 500: where the rect held more (1 494 and 1 499 kept of rects 393 rows tall), the scan kept rows
 42..413 about centre row 219 and 117..505 about 294 — only the bottom rows, the farthest from the
 view — and the frame's `anchors=` read 41, 89, 561 and 0, 38, 598, exactly the committed build's,
-with `outside=0` on all 193 heartbeats and `trunc=` counting 1 081 frames. The interval
-therefore holds every eye within the lead
-of the build eye; the clamp is the identity for a gesture that only zooms in and for an unapplied
-displacement inside the lead, and what it holds back is a larger one, for as long as that lasts.
-The clamp reads the grid's own origin and size, never the lead. It is empty only for a
-grid trimmed by a failed allocation, where the slab is centred and the frame counted. With no wide
-grid in the packet a frame on a qualifying engine grid is held into it; any other is drawn bare —
-unclamped over the engine's grid — and counted.
+with `outside=0` on all 193 heartbeats and `trunc=` counting 1 081 frames.
 
-**The engine grid's origin is its build record.** The builder `0x4843C0` derives the origin from
-the eye it reads (`32·col0 + 16`, `col0` the eye's half-cell-rounded `>> 5`) and stores it nowhere,
-so the publisher keeps a record of the eye each build read, taken off LosType bit 3
-(`main+0x14281`): only a build sets it — `0x484904` right after the lazy test `0x4848F2` and the
-build `0x4848FA` inside the fog function `0x4848E0`, and `terr_fogtick` right after its own call —
-every other store to the word either clears it or writes it back unchanged, and nothing
-`DrawGameScreen` reaches through direct calls, branches or jump tables clears it or stores the eye
-(engine map, "who sets `main+0x14281` bit 3", with the walk's method and what it leaves out). The bit is
-read after the command apply, just before the draw, and again right after it: clear then set is a
-build inside the draw at the eye it was drawn at, which the publisher records; set before is no
-build, and the record stands however the eye has moved since — the camera shake `0x41C6F0` moves
-it without clearing the bit; set before and clear after is not expected and drops the record
-(**`recodd=`** on the publisher's `fog:` segment, must read 0). A draw the observer does not track
-(the screenshot sweep, a nested draw, a draw past the return-stack depth) and a new level drop the
-record, and while there is none the apply clears the bit, as every engine eye writer does, so the
-draw rebuilds and makes one; the engine grid is not carried until it has (**`norec=`**, publishes
-without a record). This holds with the fog site handed back to the engine as well — the record
-comes from the bit, not from inside our replica — which is what the fog-site latch it replaced
-could not do: that latch was void on a level's first draws and after a hand-back, and the fallback
-was the packet's eye. MEASURED 2026-09-24 on Two Continents at 1920×1080 on Xvfb, the play set, a
-72-unit fight in view with the screen shake on, then the commander followed (`Ctrl+C`) on a long
-move so the stepper moved the eye every frame — from (−441, 7025) to (1483, 5384) — while the fog
-site was handed back (`terr.on=passive`) and retaken at 1×, and `terr.on` dropped and re-armed at
-0.5× (where a wide rect keeps the site ours): `nopieces`, `norec` and `recodd` 0 on every heartbeat
-from the level's first, `fog=engine` at rest and during the hand-back, `wide` while the followed
-eye stood past the map's west edge (where the engine grid is misplaced) and at 0.5×, and `bare`,
-`out` 0. A diagnostic build (not committed) checksummed
-the engine grid between records and compared each record with `terr_fogtick`'s own eye: 3 639
-records, 2 947 of them at our rebuilds and every one at the eye that rebuild read, 692 from the
-engine's own fog draw during the hand-back, and the grid's bytes unchanged across all 28 641
-draws between records — no build went unrecorded. With the sim paused under `ARMOPT`, one
-`tacli eye` jump made exactly one record: the apply's clear rebuilds the grid at the new eye. A
-second level in the same process, entered through the menu below 1× on Seven Islands, read
-`norec` 0 and `nopieces` 0 across the boundary, with `bare` and `out` at 18 from its first frames
-(a level that starts below 1×, below) and flat after.
+**The engine grid's build record.** Our renderer does not read the engine's grid, but two things
+still need to know when its builder ran: the source's packer, whose `rebuilt` is "the LOS state
+moved in this draw", and the fog oracle, whose premise is that the engine's grid was built at the
+eye the draw reads. The publisher takes it off LosType bit 3 (`main+0x14281`): only a build sets
+it — `0x484904` right after the lazy test `0x4848F2` and the build `0x4848FA` inside the fog
+function `0x4848E0`, and `terr_fogtick` right after its own call — every other store to the word
+either clears it or writes it back unchanged, and nothing `DrawGameScreen` reaches through direct
+calls, branches or jump tables clears it or stores the eye (engine map, "who sets `main+0x14281`
+bit 3", with the walk's method and what it leaves out). The bit is read after the command apply,
+just before the draw, and again right after it: clear then set is a build inside the draw at the
+eye it was drawn at; set before is no build, however the eye has moved since — the camera shake
+`0x41C6F0` moves it without clearing the bit; set before and clear after is not expected and drops
+the record (**`recodd=`** on the publisher's `fog:` segment, must read 0). A draw the observer does
+not track (the screenshot sweep, a nested draw, a draw past the return-stack depth) and a new level
+drop the record, and while there is none the apply clears the bit, as every engine eye writer does,
+so the draw rebuilds and makes one. MEASURED 2026-09-24 against a diagnostic build (not committed)
+that checksummed the engine grid between records and compared each record with `terr_fogtick`'s own
+eye, on Two Continents at 1920×1080 on Xvfb, a 72-unit fight in view with the shake on, the
+commander followed on a long move and the fog site handed back and retaken: 3 639 records, 2 947 of
+them at our rebuilds and every one at the eye that rebuild read, 692 from the engine's own fog draw
+during the hand-back, and the grid's bytes unchanged across all 28 641 draws between records — no
+build went unrecorded. With the sim paused under `ARMOPT`, one `tacli eye` jump made exactly one
+record: the apply's clear rebuilds the grid at the new eye.
 
-*The drawn view never moves against the gesture.* The clamp's upper end `org + 32·(cols − 1) −
-(vw + S)/2 − M` falls as the level falls, so a zoom-out that cuts a zoom-in whose displacement the
-game thread has not applied walked a held eye backward frame by frame and snapped it forward when a
-packet landed — a sawtooth, one tooth per packet. When the bound would step the eye away from where
-the gesture puts it, on either axis, the frame is drawn at the last frame's level instead: the zoom
-pauses with the eye, and the eye moves only toward the gesture. The bound itself chooses the grid
-and clamps the eye at that level, so the fog invariant is untouched. It is enough because, for one
-packet, last frame's eye is inside that level's interval by construction, and a newer packet's wide
-interval is non-decreasing in the eye it was built about (its window is that eye's floor slab
-snapped down to the lattice, its size fixed by the viewport) — so it fails only when the grid's own
-eye moved against the gesture (a step of another gesture, the engine's own camera writers) or the
-grid was trimmed; then the step is taken, because the fog invariant is the one that cannot give,
-and counted as `back`. The tween restarts from the level actually drawn, so a notch taken during a
-pause does not jump.
+*The drawn view never moves against the gesture.* The clamp's upper end `reach_hi − (vw + S)/2 −
+M` falls as the level falls, so a zoom-out that cuts a zoom-in whose displacement the game thread
+has not applied would walk a held eye backward frame by frame and snap it forward when a packet
+landed — a sawtooth, one tooth per packet. When the bound would step the eye away from where the
+gesture puts it, on either axis, the frame is drawn at the last frame's level instead: the zoom
+pauses with the eye, and the eye moves only toward the gesture. The bound itself clamps the eye at
+that level, so the invariant is untouched. It is enough because, for one packet, last frame's eye
+is inside that level's interval by construction, and a newer packet's interval is non-decreasing in
+the eye it was built about (its reach is that eye's slab at the packet's reach level, its size fixed
+by the viewport and that level, which is at most the level last drawn: the reach ladder) — so it
+fails only when the packet's own eye moved against the gesture (a step of another gesture,
+the engine's own camera writers); then the step is taken, because the invariant is the one that
+cannot give, and counted as `back`. The rule applies only when the bound fitted the eye into a
+non-empty interval (`fit` out of `reach_bound`), and the retry is taken only when it fitted too: a
+centred eye is not a step the gesture asked for in either direction, and pausing on it would hold
+the last level for as long as the centring lasted. The retry draws at the last frame's level only
+while that level is at or above the reach ladder's for this frame: below it the slab could leave
+the reach of this packet or of one still to come. The tween restarts from the level actually
+drawn, so a notch taken during a pause does not jump.
 
-*The rule needs an interval.* Where the one at this level is empty — a grid trimmed narrower than
-the slab — the bound centres the domain on the grid, and a centred eye is not a step the gesture
-asked for in either direction; pausing on it would hold the last level for as long as the trim
-lasted. So the rule applies only when the bound fitted the eye into a non-empty interval (`fit` out
-of `fog_bound`), and the retry is taken only when it fitted too; a centred frame is drawn as the
-bound left it and counted in `out`. MEASURED 2026-09-24 on a diagnostic build whose wide grid was
-sized at 60 % of the window (163 × 98 cells), Seven Islands at 1920×1080 on Xvfb, twelve notches
-out at the view centre from 1× and twelve back: the level reached the floor, 0.25, with `paused`
-0, `back` 0 and `out` 1 116 — the centred frames, held 16 px — and came back to 1.53 on the
-engine's grid; with the rule applied regardless of `fit` (the build before) the level stopped at
-0.4556 and `paused` grew by one every frame, 1 120 in two heartbeats, until the zoom-in released it.
-
-The native heartbeat carries the witnesses — `fog=wide|engine|none bare=N out=N held=N/Mpx
-paused=N back=N nopieces=N`: `fog` is the grid the last frame actually sampled; `bare` counts
-presented frames that needed the wide grid and whose packet carried none, and must read 0 outside
-`tagpu_fogwide.off`; `out` counts presented frames whose
-domain is not inside the grid they took, checked on the pass's own numbers, and must read 0; `held`
-counts frames the bound held back and the largest hold; `paused` the frames drawn at the last
-frame's level; `back` the frames that moved against the gesture anyway, and must read 0;
-`nopieces` the units inside a frame's slab that the packet carried outside its fog reach, and so
-without their pieces, which were not drawn, and must read 0. `bare`, `out` and `nopieces` count
-only frames that reached the screen: the pass gathers on every iteration of the render loop,
-through the lane's bring-up, a swapchain rebuild and a skipped acquire, when nothing is presented,
-so each frame's share is held until `tagpu_vk_frame` says it presented that frame
+The native heartbeat carries the witnesses — `fog=WxH out=N held=N/Mpx paused=N back=N
+reachheld=N floor=F nopieces=N`: `reachheld` counts the frames whose level the reach ladder raised
+(a zoom-out waiting at a rung for the game thread), and `floor` is this frame's floor; `fog` is the source the last frame drew with (`0x0` for a packet that carried none, on which
+the native pass draws no unit but the watched player's own and no wreck); `out` counts presented frames whose slab is not inside the
+packet's reach, and must read 0; `held` counts frames the bound held back and the largest hold;
+`paused` the frames drawn at the last frame's level; `back` the frames that moved against the
+gesture anyway, and must read 0; `nopieces` the units inside a frame's slab that the packet carried
+outside its reach, and so without their pieces, which were not drawn, and must read 0. `out` and
+`nopieces` count only frames that reached the screen: the pass gathers on every iteration of the
+render loop, through the lane's bring-up, a swapchain rebuild and a skipped acquire, when nothing
+is presented, so each frame's share is held until `tagpu_vk_frame` says it presented that frame
 (`tagpu_native_presented`, from `render_vk.c`) and dropped by the next gather otherwise. The
-publisher's `fog:` segment carries the build record's two: `norec` and `recodd` (above).
+publisher's `fog:` segment reads `fog: WxH/serial recodd=N`.
 
-*Why a bound on the eye and not a bigger grid.* A grid spanning the whole reachable range is the
-map plus half a view each side: on Seven Islands, the largest stock map (20480² px), ~547 k cells
-and ~1.1 MB a packet at 1024x768, ~663 k and ~1.3 MB at 1080p, ~1 M and ~2 MB at 4K, rebuilt at
-~2.5 ns a cell — 1.4, 1.65 and 2.5 ms of game-thread time per rebuild, at the sim tick rate
-whenever anything moves. A window sized for the largest unapplied displacement is about four
-times the floor's area, ~0.35 ms and ~280 KB at 1080p, ~1.4 ms at 4K. The bound costs a few integer
-operations per frame and no byte of the packet; the lead below covers the one posted step the
-prediction runs ahead by for 23–25 % more cells.
+*Why a bound on the eye for the tables and none for the fog.* The fog source is two bits a cell —
+Seven Islands, the largest stock map (640 × 640 cells), is 100 KB, and the packet reserves the
+2048 × 2048-cell cap, 1 MiB a slot — so carrying the whole map costs less than the window builder
+it replaced did at 4K. The tables are not: the unit pieces, the anchors and the models' cull are
+per object and grow with the area they cover, and a bound on the eye costs a few integer
+operations per frame and no byte of the packet. The lead covers the one posted step the prediction
+runs ahead by.
 
-*Measured 2026-09-24* on Two Continents at 1024x768, aimed at the viewport corner facing the
-interior, at the NW and SE corners of the camera's range and mid-map (5000, 6000). **The strip.**
-`+3` then `−3` and `−3` then `+3` notches in one tween (one `keys` call), from 1× and from the
-floor, with the game thread's apply forced 200 ms behind (a diagnostic build, not committed):
-**before** — the old choice with no bound — `out` 7, 12 and 17 frames on the three `+3 −3`
-gestures from the floor, the slab past the grid by up to 432, 514 and 427 world px (up to 226 px of
-drawn view on the leading side, 57 screen px at 0.265×); **after** `out` 0 on every gesture, the
-eye held for 15, 11 and 7 frames by up to 259, 515 and 457 world px. **The sawtooth.** A
-per-frame log of the level, the unheld eye and the drawn eye over 36 gestures — the three places,
-from 1×, from the floor and from 0.35×, `+3 −3`, `−3 +3`, `+3 −6` in one call and `+3` then `−6`
-in two — counting a frame against the gesture when the drawn eye steps away from where the gesture
-puts it: under the 200-ms lag, **before** 30 frames of 641, all on `+3 −6` from 0.35× (8, 11 and
-11 at the three places), up to 55 world px back before the snap forward; **after** 0 of 631, with
-32 frames paused (7, 11 and 14) and `back` 0. Without the forced lag (the shipped behaviour) 0
-frames against the gesture before and after, and 0 paused: the game thread applies each step
-before the next frame, and a grid built at the eye the last frame was drawn toward always covers
-it. Without the lag, and before the lead below, the gestures below 1× still held the eye — 50
-frames in all, by up to 263 world px (~66 screen px at 0.25×): the prediction runs one posted step
-ahead of the game thread by design, and at the floor the slab had no slack beyond the grid's own
-rounding, so the first steps of a tween waited a frame for the grid. On a held frame a click is
-mapped through the eye the game thread applies, up to the hold from where it is drawn.
+**The lead — built on the owner's call.** MEASURED 2026-09-24 on Seven Islands with the play set,
+36 gestures at NW, SE and mid (10240, 10240), on the window the fog grid then shared with the
+tables: at 1080p on the reference GPU, 53 held frames with a largest hold of 509 world px before
+the lead and 4 and 61 px with it; on Xvfb 24 and 949 px before, 11 and 474 px with it (33, 11 of
+them paused, and 779 px with the apply forced 200 ms behind); at 4K on Xvfb 13 and 2511 px before,
+8 and 1578 px with it. On Xvfb llvmpipe draws a handful of frames a second, so each held frame there
+spans several posted steps and its hold counts compare only with each other. Every run read `back`
+and `out` 0. **Not re-measured since the reach replaced the fog bound, nor since it follows the
+level** (the mega-map plan's V1a-1 and 1c's checks): at 0.25× and above the window is the same
+`tagpu_zoom_pub_window` at the same level, so the holds there are expected to be unchanged; below
+0.25× neither the holds nor `reachheld=` have been measured.
 
-**The lead — built on the owner's call.** The published window grows by `vw/4` and `vh/4` on
-each side, so that posted step no longer waits for the grid. MEASURED 2026-09-24 on Seven Islands
-with the play set, the same 36 gestures at NW, SE and mid (10240, 10240), counted from the
-heartbeat's `held`:
-
-| | cells (bytes a packet) | build, mean / max per rebuild | held frames, largest hold |
-|---|---|---|---|
-| 1080p, reference GPU, before | 36 260 (72.5 KB) | 72 / 206 µs over 533 rebuilds | 53, 509 world px |
-| 1080p, reference GPU, with the lead | 44 772 (89.5 KB), +23 % | 91 / 261 µs | 4, 61 world px |
-| 1080p, Xvfb, before | 36 260 | 104 / 320 µs over 220 rebuilds | 24, 949 world px |
-| 1080p, Xvfb, with the lead | 44 772 | 99 / 249 µs over 257 | 11, 474 world px |
-| 1080p, Xvfb, with the lead, apply forced 200 ms behind | 44 772 | 105 / 280 µs over 107 | 33 (11 paused), 779 world px |
-| 4K, Xvfb, before | 137 255 (274.5 KB) | 313 / 720 µs over 62 rebuilds | 13, 2511 world px |
-| 4K, Xvfb, with the lead | 171 588 (343.2 KB), +25 % | 386 / 840 µs | 8, 1578 world px |
-
-The reference-GPU rows are a diagnostic build that grew the fog window alone, the same window the
-committed build publishes; the Xvfb rows at 1080p are the committed build and the one before it.
-On Xvfb llvmpipe draws a handful of frames a second, so each held frame there spans several posted
-steps: its cells, bytes and build times hold, its hold counts compare only with each other. Every
-run read `back`, `out` and `bare` 0, and the feature pass's `outside=` 0 on every heartbeat (371
-and 369 of them on the committed build and the one before). Re-run on Xvfb at 1080p after the
-tables moved to the fog eye and the pause rule learned to need an interval: 13 held frames, the
-largest 497 world px; with the apply forced 200 ms behind, 42 (9 paused), 779 px; `back`, `out`,
-`bare` 0 and `outside=` 0 on 372 and 371 heartbeats. Re-run again after the tables moved to the
-fog reach and the engine grid's origin to its build record: 15 held frames, the largest 511 world
-px; under the lag, 28 (5 paused), 740 px; `back`, `out`, `bare`, `nopieces`, `norec`, `recodd` 0
-and `outside=` 0 on 372 heartbeats each. The rebuild rate is ~2.8/s during the
-gestures, so the lead adds ~50 µs of game-thread time a second at 1080p. The units' piece-cull
-rect and the anchor rect are the fog reach, which holds the wide grid's span, so both grow with the
-lead; the anchor rect's margin is 16 cells past the reach.
-
-**The wide grid is built on every tracked in-play draw of a Vulkan session**, whoever owns the
+**The source is packed on every tracked in-play draw of a Vulkan session**, whoever owns the
 fog site. `terr_fogtick` ticks it at the engine's fog call `0x469D8E` on a draw latched to our
 terrain; on any other draw the engine's own `0x4848E0` runs there, and the publisher ticks the
-grid in that draw's `after` (`wide_tick`), before the fill copies it, telling it `rebuilt` when
+packer in that draw's `after` (`wide_tick`), before the fill copies it, telling it `rebuilt` when
 the LOS state moved in the draw: bit 3 clear at the apply (the engine grid was not current as
 the draw began; the engine's fog function, run on every in-play draw, then rebuilds), or set at
 the apply and clear at the draw's end (a stamp inside the draw, `recodd`). The maps it reads
@@ -633,59 +797,27 @@ draws without our site are a level's first
 ones, until our terrain pass has gathered a frame and the game thread has latched its request
 (the rect widens only on the request, `tagpu_zoom_apply`); every draw under `terr.on=off` or
 `passive`; every draw of a session without `tagpu_terrown` (`terrown.off`); and every draw on
-the GDI lane. On the GDI lane nothing reads the wide grid, so nothing builds it: `wide_tick`
+the GDI lane. On the GDI lane nothing reads the source, so nothing packs it: `wide_tick`
 runs only while the session's renderer is Vulkan (`g_ddraw.renderer`, stored on the game thread
-at DirectDraw creation before the first draw and moved later only by the Vulkan backend's
-hand-over to GDI). That is a property of the session, not the per-frame zoom gate the tick rules
-out (`tagpu_fogwide.c`: a producer gated on the level the render thread publishes builds one
-frame late at the start of every zoom-out). MEASURED 2026-09-24 on `big-battle` at 1920×1080 on
-Xvfb with the play set and `tagpu_gdi.on`: the build before allocated the 273×164 grid (87 KB)
-and ticked it on every draw (3 086 ticks in its first five-second heartbeat); this one logs no `fogwide:`
-line. With `terrown.off` on the Vulkan lane, Two Continents six notches out (0.456): `fog=wide`,
-`bare`, `out`, `back`, `nopieces` 0, the grid rebuilt 29.7 times a second. MEASURED 2026-09-24 at 1920×1080 on Xvfb with the play set, Two
-Continents zoomed out six notches (0.456), the level ended through the menu (EXITMENU →
-MAINMENU) and a skirmish started, the zoom still below 1 (the second level's heartbeat reads
-`fog=wide`): before, `bare=17 out=17` on the second level; with only the presented-frame rule
-below, 2 — the frames that reached the screen; with the tick, 0, and `back`, `nopieces`, `norec`,
-`recodd` 0. The world A/B fixture, which holds `terr.on=off native.on=all` at 0.5× for five
-seconds, read `bare=283 out=283` before and 0 after, on the reference setup's GPU at 1024x768.
+at DirectDraw creation before the first draw and never moved). That is a property of the session, not a per-frame zoom gate: a producer gated
+on the level the render thread publishes would pack one frame late at the start of every zoom-out.
+MEASURED 2026-09-24 on `big-battle` at 1920×1080 on Xvfb with `tagpu_gdi.on`, on the window
+builder that ran there then: no `fogwide:` line.
 
-**A packet cut at a level's start was drawn with no fog.** MEASURED 2026-09-24 on `big-battle` at
-1920×1080 on Xvfb, a fresh instance with the play set and no input: one frame counted `bare` at
-the level's start, the first heartbeat reading `fog=engine bare=1` and the publisher `norec=0
-recodd=0`. A diagnostic build (not committed) logged it: frame 995, tick 42, level 0, a packet
-published with `truncated = 0xfc6d` — the font, units, pieces, anchors, shade, particle, light,
-both fog grids, fog shade and minimap all cut — because the scenario's units arrived and the fill
-outgrew the write slot's committed pages. The frame packet exchange published the cut fill and
-grew the slot for the next one, so the native pass drew that frame without its units and with no
-fog grid (`fog=none`): a wrong frame, not an empty one. It had nothing to do with the camera; any
-level whose tables outgrow the slots does it. The exchange now grows the slot and fills it again
-before publishing, and the fill reports its whole size (§2.16, the primitive), so no frame is
-published without the tables it asked for while the slot can grow. After, on the same run:
-`bare=0 out=0 back=0 nopieces=0`, `norec=0 recodd=0`, packet `trunc=0 refill=3 grow=15`. Two
-Continents, the fight / follow / hand-back run above: `bare`, `out`, `nopieces`, `norec` and
-`recodd` 0 at every stage, `back=0` on every heartbeat, `trunc=0 refill=3`. Re-run with the wide
-grid ticked on every draw and the per-publish counts: `big-battle` `bare=0 out=0 back=0
-nopieces=0`, `trunc=0 refill=4`, the world segment's `trunc=0/0/0/0`; Two Continents 0 on every
-stage, `trunc=0 refill=2`. **Past the reserve** (a diagnostic build with a 512 KB frame reserve,
-not committed, `big-battle`): with the loop that stopped on `slot_commit`'s answer, one frame
-refused by the consumer (`viol=1`, `cap_bytes != the slot's capacity`); with the loop that stops
-on what it committed, `viol=0`, every publish past the reserve counted (`trunc=432`), the units
-kept (`units=948`) and the fog grids the layer cut, so 247 frames were drawn bare. **The fog grids
-and the shade table now go down ahead of the world tables**, the reserve holding them at the
-design point, so an overflow cuts what follows: at the same 512 KB, which cannot hold the grids
-and `big-battle`'s world tables together (about 600 KB), both grids are carried and `bare=0`, and
-the unit table is what is cut; at 640 KB, which holds those but not the whole fill (683 KB), the
-grids and every world table are carried (`units=959 pieces=14254 wrecks=13`), the cut lands on
-the light layer and the minimap (`truncated = 0x8800`, 428 publishes), and `bare=0 viol=0`. Re-run
-on that build: `big-battle` `bare=0 out=0 back=0 nopieces=0`, `trunc=0 refill=4`; Two Continents
-0 on every stage; the second level below 1× 0; `big-battle` under
-`check` + `stress`, where every in-play draw publishes into one-page slots that must grow:
-`trunc=0 refill=12 grow=43 viol=0 pviol=0 crcbad=0` (after the fill order, `trunc=0 refill=5
-viol=0 pviol=0 crcbad=0`). Merged with main's full-colour Classic and run on the reference
-setup's GPU at 1024x768, the world A/B with the eye pinned (terrain at 1×, 2× and 0.5×, units at
-1× and 2×) read main's own build's md5 on all five captures, main, this branch and main again on
-one instance.
+**A packet cut at a level's start is grown and filled again, never published cut.** MEASURED
+2026-09-24 on `big-battle` at 1920×1080 on Xvfb: a packet published with `truncated = 0xfc6d` — the
+font, units, pieces, anchors, shade, particle, light, the fog, fog shade and minimap all cut —
+because the scenario's units arrived and the fill outgrew the write slot's committed pages; the
+native pass drew that frame without its units and with no fog: a wrong frame, not an empty one.
+The exchange now grows the slot and fills it again before publishing, and the fill reports its
+whole size (§2.16, the primitive), so no frame is published without the tables it asked for while
+the slot can grow. **The fog source and the shade table go down ahead of the world tables**, the
+reserve holding them at the design point (`TAGPU_PK_RESERVE`, sized for a 2048 × 2048-cell
+source), so an overflow past the reserve cuts what follows them. MEASURED 2026-09-24 with the
+grids then carried, on a diagnostic build with a 512 KB frame reserve (not committed,
+`big-battle`): every publish past the reserve counted (`trunc=432`), the fog carried on every
+frame, and the unit table what was cut; at 640 KB the cut landed on the light layer and the
+minimap (`truncated = 0x8800`, 428 publishes) with every world table carried, `viol=0`.
 
 **The minimap's dirty bit is set now, and the box never lagged.** Nine of the engine's eleven eye
 writers store the eye, set bit 1 of `main+0x142F1` (`orb $2`, e.g. `0x41C598`, `0x41D04D`), call
@@ -716,7 +848,7 @@ a lag was seen.
 
 **Named gaps.** The eye is an integer in world px, so the anchor can sit up to `z/2` screen px
 from the pointer while a gesture is in flight — 0.5 px at 1×, 4 px at 8×; holding it exactly
-would need an off-centre scale centre, which vpwide's addressable rect, fogwide's window and
+would need an off-centre scale centre, which vpwide's addressable rect, the tables' reach and
 the ring test all assume away. A smooth centring (`SetCamera`'s smooth arm, centre-on-point,
 centre-on-object; `SetCamera`'s smooth arm has no caller) issued after a notch sets the scroll target from its own point, without the
 anchor's step, and the stepper eases the eye to it, so the centring wins; a notch that lands
@@ -731,10 +863,7 @@ racing the game thread's own stepper, and the landing accepts it: every value th
 through `clamp_pair()` so nothing can address memory the engine does not own, but a lost update
 **discards** a camera move rather than delaying it — a minimap click landing inside the window is
 simply gone — and this change raises the write rate from "only when a clamp fires" to every frame
-of every gesture. A camera hold that is *moving* (a scripted pan through `tagpu_eye.txt`) now
-bumps the fog sequence every frame, so such a pan draws on the wide grid throughout even at 1×;
-the replication oracle reads `differ=0`, so the picture is the same, but the fog texture is
-re-uploaded on each switch. And `s_eyeHold` is polled every 15 frames, so the hold gate is up to
+of every gesture. And `s_eyeHold` is polled every 15 frames, so the hold gate is up to
 a quarter-second late in both directions.
 
 ### 2.3b The addressable viewport at zoom < 1 (`tagpu_vpwide.c`, `vpwide.on`)
@@ -748,6 +877,74 @@ the zoom on and no `tagpu_vpwide.off` — the true rect verified, *and* a zoomed
 | `0x468D85` / `0x46964F` / `0x469F95` | `call 0x4C6B10` — the three sites in `DrawGameScreen` that copy the viewport rect into the offscreen surface's clip rect (`+0x1C..+0x28`) | call-site redirect; **clamped to the surface AND to the TRUE viewport rect** (2026-09-09, below), because `0x4C6B10` is a bare four-dword store with no clamping: the surface clamp keeps a wide rect from licensing a write outside the allocation, the viewport clamp keeps one from licensing a write outside the rect our key fill erases |
 | `0x499221` | `call 0x498DA0` — the mouse → world / map cell / hovered feature conversion, and the ONE reader that uses L and T as the screen→world **origin** (`world = eye + clamp(pos, L, R) − L`) | call-site redirect; redone with the TRUE origin and the WIDE clamp, a straight pass-through whenever the rect is not ours |
 | `0x4B5E5F` / `0x4B5EC0` / `0x4B5F0C` | the three arms of TA's own window procedure's `0x200..0x206` jump table, each unpacking the mouse `lParam` with `AND 0xffff` + `SHR 0x10` | **byte patch** → `MOVSX ECX,CX` + `SAR EAX,0x10`. `LOWORD`/`HIWORD` is zero-extending, so a client x of −20 arrived as 65516 and the event was lost; this is Microsoft's own `GET_X_LPARAM`, and for any position a real mouse can report it is bit-for-bit identical |
+| `0x48CE15` | `call 0x48C6A0` (`E8 86 F8 FF FF`) — the unit hit test's one call, inside `GetUnitAtMouse 0x48CD80` | call-site redirect to `tagpu_zoom_hit_guard` (`tagpu_zoom.c`), stdcall `(unit, point)`, `ret 8` like the original; a unit drawn as a strategic icon it answers by the icon's circle, any other it passes to `0x48C6A0` when the unit's narrowing cannot wrap and answers "not hit" otherwise (below). Installed with the rest of the widening half and byte-matched with it, so at every level, 1× included |
+
+**The rect's bound is its four edges, not its width.** `tagpu_vpwide_rect_at` is the rect at a
+level for the true viewport: exactly the range the cursor transform `u = (s − c)/z + c` produces
+about the true viewport's centre, computed with the same formula, plus one pixel of slack each way.
+The button `lParam` carries `u` as two int16s (`MAKELPARAM`, unpacked with `MOVSX` by the patched
+arms above), so a rect whose four edges lie in `[−32768, 32767]` is one in which every click is
+delivered exactly, and the rect may be up to 65 535 px wide; every engine reader of the rect
+compares in 32 bits (`0x48BAE0`, `0x4B6720`, `0x4B67D0`, `0x4C1320`; engine map, *Who reads the
+eye*). The apply refuses any other rect (it restores the true one), and the zoom floor's lparam
+term is the same function (§2.3, *The floor follows the map*), so the refusal fires only on a level
+the floor did not produce. The level the apply widens from is the zoom apply's, already clamped to
+the floor on the same thread.
+
+**The unit hit test narrows to int16, so its one call is guarded.** `0x48C6A0(unit, point)` takes
+the model's root box from `0x4CB650(MODEL_PTRS[unit+0xA6], &min, &max, 0)`, builds four corners at
+`min.y`, rotates each by the unit's turn (`0x4B6CC0`) and forms `x − (eyeX << 16) + c.x`,
+`alt + c.y` and `z − (eyeY << 16) − c.z` in 32 bits, keeping bits 16..31 of each (`sar 0x10`,
+`movsx`, `0x48C73C..0x48C7A3`); then `0x4C1320` tests the pointer against the quad with two signed
+32-bit products an edge (engine map, the `0x48C6A0` row of *Who reads the eye*). Nothing the engine
+keeps bounds the position it narrows — aircraft off the map or climbing, carried units, the network
+record's raw positions, Teleport ([units](../engine/units.html), *What bounds a unit's position*)
+— and the widened rect lets a far unit into HotUnits. A wrapped corner makes a self-intersecting
+quad that `0x4C1320` can accept for a pointer elsewhere on the screen: a mis-pick or a wrong hover.
+So `tagpu_zoom_hit_guard` runs the engine's test only when (1) the model id `WORD [unit+0xA6]` is
+not 0 and is below `UNITINFOCount` (`main+0x1438F`), and `MODEL_PTRS` (`main+0x14377`) and its
+entry pass the pointer filter — the bound `model_root` uses. Id 0 is no model: the load's fill loop
+starts at 1 (`mov esi,1` at `0x42D69E`, bounded at `0x42D6B6`) over a block `0x4D83B0` does not
+clear, so entry 0 is whatever the heap left there, and `GetUnitAtMouse` skips id 0 before its call
+(`0x48CE05`) [DISASSEMBLED]; (2) `R`, the ceiling of the largest corner norm of
+that root box in px plus 2, is at most 8191; (3) in 64-bit arithmetic, with px the 16.16 value
+shifted down 16 as the engine's `sar` does, `|x − eyeX| + R`, `|z − eyeY| + R` and `|alt| + R` are
+each at most 32 767. *Why it is a bound by construction* (the comment beside the guard carries the
+whole argument): two's-complement sums are exact modulo 2³², so each kept value is the true one
+whenever the true sum lies in int32, whatever the intermediates did; condition 3 puts every true
+sum inside int16 on all three axes, and with the pointer inside the int16 rect and `R ≤ 8191` each
+of `0x4C1320`'s products stays under 1.7 × 10⁹ < 2³¹. "Not hit" is the only answer that names no
+wrong unit. `R` is cached per model id in a game-thread table built at a level's first in-play
+apply while the `0x48CE15` redirect is in, and stamped with the publisher's level serial
+(`tagpu_packet_pub_level_gen`), which moves at every level end whichever thread noticed it — a
+teardown seen off the game thread returns before `tagpu_zoom_level_end` runs, so the serial, not
+that call, is what retires a table. The guard reads the table only while its stamp is the current
+serial (`MODEL_PTRS` is written at the level load, `0x42D6AA`, and nulled only by the teardown,
+`0x42DCD8`); any other call is measured on the spot with the same `0x4CB650` call. The zoom floor's
+cache is keyed on the same serial. `GetUnitAtMouse` runs on the game thread, the table's. *What it costs*: at 1×
+nothing — every HotUnit is on a screen at most 16 384 px wide; below 1× a unit is unpickable (no
+hover, no click) only while it is more than about `32 767 − R` px from the eye or flying above about
+that, which the widened rect reaches only when the floor is bound by lparam (a super-ultrawide
+screen) or for an aircraft tens of thousands of px up. A refusal is counted in the log, at most once
+a second: `zoom: hit guard - N unit hit test(s) answered "not hit" so far, whose int16 narrowing
+could wrap (the last: model M, R R)`. No run has read that count yet.
+
+**A unit drawn as a strategic icon is answered by its icon, before all of that** (`icon_hit`;
+[strategic icons](icons.html), *The pick*). At the game thread's applied level and with the class
+table the packet's publisher built on this thread, a unit whose model the icon rule hides, and
+which the picture draws, is hit when it is the nearest such icon whose circle holds the point, the
+circle being `0.45 × edge / z` world px about the anchor `0x48C6A0` projects —
+`((x − (eyeX << 16)) >> 16) + 0x80`, `((z − (eyeY << 16)) >> 16) − ((alt >> 16) >> 1) + 0x20` —
+computed in 64 bits, without the corner offsets and without calling `0x48C6A0`, so its int16
+narrowing is never met for such a unit. A unit carried — through any chain of carriers the native
+pass draws, up to 64 hops — by one whose model is hidden answers "not hit", a nanoframe on a hidden
+factory's pad included: the picture draws neither (*What an icon hides* in [strategic
+icons](icons.html)). Every other unit — a model, an unhidden nanoframe, a dead one, a type row past
+the table, a unit `tagpu_native_owns_unit` refuses — takes the guarded engine test above, so at 1×,
+where no model is hidden, the pick is the engine's. Each carrier `+0x86` counts only as a
+stride-aligned record below the unit array's slot count (`main+0x14357`, `main+0x14351`), and the
+walk stops at one the native pass does not draw. Answered picks are counted at
+most once a second: `zoom: icon pick - N hit(s), M miss(es) so far`.
 
 **The clip guard needs BOTH bounds, and the second one is the picture's [MEASURED 2026-09-09].**
 Clamping the widened rect to the surface allocation is a memory-safety bound and nothing more: it
@@ -827,10 +1024,10 @@ the draw, but the fog stub at `0x469D8E` comes after the whole world draw. The n
 callers of `DrawGameScreen` (`0x495C76` and `0x495E66` in the screenshot routine, `0x4962C2` the
 movie recorder) never latch and keep the last in-play value until the level end. So after the
 render thread withdraws, the key fill and the fog tick can still run for the rest of that draw.
-`tagpu_terrown_filled()` and the structure-shadow gate follow the request, which is already
-down, so no such frame is inverted. Handing the site back leaves nothing to void: the engine
-grid's origin is its build record, read off LosType bit 3 whoever builds it (§2.3e), and the
-wide grid is refused unless it was ticked in the same draw, at our fog site or by the publisher.
+`tagpu_terrown_filled()` follows the request, which is already down, so no such frame is
+inverted. Handing the site back leaves nothing to void: the engine
+grid's build record is read off LosType bit 3 whoever builds it (§2.3), and the fog source is
+packed on every tracked draw, at our fog site or by the publisher.
 
 **The cursor is not a reader of this rect and no longer needs to be** — §2.3d is why. Until
 G13m it was: the engine drew its sprite wherever `GetCursorPos` reported, so widening what it
@@ -991,17 +1188,10 @@ pointer's reach stops where the view centre does, 32 px short of the tile map's 
 
 **The fog.** The engine's grid builder places its four border completions on the grid's literal
 first and last-but-one rows and columns, which straddle the map edge only while its window
-overshoots the map by at most one cell — `col0 ≥ −1` and `col0 + cols ≤ PLOT_C/2 + 1` per axis,
-which an eye in `[0, extent − W]` guarantees (engine map, "The four border completions"). The
-native pass therefore draws from `fogwide`'s grid on any frame whose engine grid breaks that —
-tested on the grid's own origin and size, since the packet's eye need not be the eye it was built
-at, and against the map's PLOT grid, not the scroll extent — as well as below 1× and on a frame
-whose drawn eye the engine's grid does not span: the fog bound (§2.3, "The fog bound on the drawn
-eye"). MEASURED 2026-09-24, Seven Islands at 3840×2160 on Xvfb with `fogwide.off`, the eye held at
-1× at the engine range's SE corner (extent − view = 16736, 18256), at (0, 0), at the SE corner
-again and 20 px inside it: `fog=engine bare=0` at every stop. The build that judged the grid
-against the extent refused the grid the engine builds there and drew those frames bare — `bare`
-585 at the first SE stop, 1 195 by the end.
+overshoots the map by at most one cell (engine map, "The four border completions"); past the
+engine's own range they land off the map. Our renderer never samples that grid: the whole map's
+fog source is expanded with its completions on the map's own edge entries, at every eye in the
+centre range ([terrain & depth](../terrain-depth.html) §8).
 
 **The scroll poll's right edge at zoom > 1** fires because the poll reads the true pointer
 (§2.3d): TA's poll (`0x41CE90`) fires on an **equality on the outermost pixel** — `x == 0`,
@@ -1049,15 +1239,18 @@ range's:
   clamps it into the range in force (the last apply's, the one the terrain latch holds; the
   engine's own where it cannot be computed) and hands it to the command apply at the top of the
   next in-play draw, which writes the eye and the scroll target before that draw reads the eye or
-  builds either fog grid, then recomputes the minimap box, sets its dirty bit and clears bit 3 of
-  `main+0x14281`, whether or not the sim ticks. The first packet carrying the new eye therefore
-  carries both grids built at it. Measured 2026-09-24, `camonly.json` (a camera line and nothing
-  else) applied at rest after the eye was parked at (6000, 6000): the first frame drawn from the
-  new eye (2376, 726) was not held, sampled the engine's grid, and its packet's wide grid had the
-  new eye's origin (720, −624); the fog oracle read `differ=0` from then on and the heartbeat's
-  `held` did not move. Written from the flip observer instead, as it was until then, the eye
-  reached a packet whose grids were built at the old eye, and the fog bound drew that frame short
-  of the target — by the landing review's arithmetic up to ~1376 px at 1× and a 896-px view.
+  builds the engine's fog grid, then recomputes the minimap box, sets its dirty bit and clears
+  bit 3 of `main+0x14281`, whether or not the sim ticks. It releases nothing. A jump the player
+  asks for — the drawing board's edge arrow, `Ctrl`+`\` and the allies' ribbon's Last marker —
+  goes through `tagpu_zoom_jump_eye`, the same hand-over with the unit follow released
+  (`release_follow`) where the apply writes the eye, as the replay's Jump releases it, so an
+  earlier `Ctrl`+`C` does not have the stepper pull the camera back. The first packet carrying the new eye
+  therefore carries tables whose reach is about it. Measured 2026-09-24, `camonly.json` (a camera
+  line and nothing else) applied at rest after the eye was parked at (6000, 6000): the first frame
+  drawn from the new eye (2376, 726) was not held, the fog oracle read `differ=0` from then on and
+  the heartbeat's `held` did not move. Written from the flip observer instead, the eye would reach
+  a packet built about the old eye, and the bound would draw that frame short of the target — by
+  the landing review's arithmetic up to ~1376 px at 1× and a 896-px view.
   Where no apply runs (the packet publisher
   count-only, when nothing of ours draws the world) the eye is written on the spot, the same way.
   A fixture that asks for a view past the engine's range frames where it asked while our terrain
@@ -1071,10 +1264,11 @@ range's:
   held 17 applied deltas that would have left the eye 2–10 px past 11968; after it, 6. Every one
   was clamped back on the same draw, every round ended with eye and target at `(3000, 11968)`, and
   since `step_axis` no step posts a pull-back (a step against the gesture's own direction).
-* **The fog oracle** (`tagpu_fogwide_check.on`, 30×24 at 1024x768) reads `differ=0` at every eye:
-  `compared=720 … skipped=0` at `(3000,3000)`, and `compared=616 … skipped=104` at both the NW
-  corner `(−448,−352)` and the SE corner `(10304,12448)`, where two rows and two columns straddle
-  the map's edge (the engine map, "The four border completions").
+* **The fog oracle** (`tagpu_fogwide_check.on`, 30×24 at 1024x768) read `differ=0` at every eye
+  on the window builder it then checked: `compared=720 … skipped=0` at `(3000,3000)`, and
+  `compared=616 … skipped=104` at both the NW corner `(−448,−352)` and the SE corner
+  `(10304,12448)`, where two rows and two columns straddle the map's edge (the engine map, "The four
+  border completions"). Not yet repeated on the fog source's window build.
 
 ### 2.3d The cursor, and where `u` is allowed to reach the engine (`zoom.on`, G13m)
 
@@ -1130,7 +1324,7 @@ at least its timestamp. *(Found by the landing review, not by the change.)*
 §2.8), and WITHOUT EITHER THERE IS NO ZOOM.**
 The repair is not optional once the engine is told the truth — and the zoom's own levers,
 `tagpu_zoom.txt` and the wheel, are gated by no arm file at all (`zoom.on` installs the
-minimap/`ScrollSpeed`/camera-range patches and nothing more; the lever is read by
+minimap/scroll-step/camera-range patches and nothing more; the lever is read by
 `tagpu_zoom_read_lever()` and the view published by the native pass, neither of which consults an
 arm file). A build with `native.on` and `terr.on` but no `zoom.on` could therefore be wheeled to
 0.5× into exactly the state this section exists to prevent: clicks landing correctly, because the

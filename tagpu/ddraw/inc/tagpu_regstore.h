@@ -23,9 +23,9 @@
    (tacli seeds it: a remote instance's by reading the player's key, a local instance's by
    reading the template prefix's user.reg; `launch` puts its test values in it). A signal
    alone, a store that is missing, a folder, unreadable or not loaded whole, no memory, an
-   exe path that cannot be read, a registry import these hooks do not answer, or a
-   win32.dll not loaded at attach (it is a static import of TotalA.exe) ends the process at
-   attach, with a log line first and before the game's first instruction: a test launch
+   exe path that cannot be read, a registry import these hooks do not answer in the exe or
+   in any DLL loaded from its folder, or a loader that will not notify of later loads ends
+   the process, at attach or at that DLL's load, with a log line first: a test launch
    never runs against the real registry. The line names the module whose attach it ends
    (`entered by the tacli-state folder beside <module>`), so a cnc-ddraw config tool opened
    in a test folder is refused in words about itself, not about TotalA.exe.
@@ -33,16 +33,35 @@
    The decision (tagpu_regstore_decide) comes before DllMain's return for cnc-ddraw's config
    tool, so an inherited cnc_ddraw_config_init cannot skip test mode.
 
-   WHAT IT ANSWERS. TotalA.exe's nine ADVAPI32 imports (RegOpenKeyExA, RegOpenKeyA,
+   WHAT IT ANSWERS. These in the exe and in every DLL of its folder: TotalA.exe's nine ADVAPI32 imports (RegOpenKeyExA, RegOpenKeyA,
    RegCreateKeyA, RegCreateKeyExA, RegQueryValueExA, RegQueryValueA, RegSetValueExA,
    RegFlushKey, RegCloseKey -- the exe resolves no registry function by name) and the two of
    the `win32.dll` the Steam install loads (RegOpenKeyExA, RegQueryValueExA: it reads the
    music volume from TA's key) are replaced in their import tables at attach, before
-   TotalA.exe's entry point runs. By the key's full path:
+   TotalA.exe's entry point runs -- by name in a system DLL's descriptor, by value in every
+   other slot, so kernel32's and KernelBase's exports of the same functions are answered too.
+   So is each one's GetProcAddress: a registry function that code of the folder looks up, by
+   name or by ordinal, is answered by the same hook, GetProcAddress itself by the store's, and
+   a registry function the store does not answer ends the run, as such an import does
+   (tagpu_regstore_proc; DDGetProcAddress, Impure's own export, ends in it too). A
+   packed DLL's stub imports one function of each DLL and looks up the rest (basscd.dll,
+   Petite-packed, imports RegCloseKey and GetProcAddress, and its unpacked code, in memory of
+   no module, looks up RegOpenKeyExA, RegQueryValueExA, RegEnumKeyA and RegCloseKey [MEASURED 2026-11-08,
+   Windows 10, Total Mayhem and ProTA]); RegEnumKeyA is answered for it. By the key's full path:
 
      HKCU\Software\Cavedog Entertainment and below   the store: every open, create, read
                                                      and write is served from memory, and
                                                      the file follows each change
+     HKCU\Software\<R> and below, R the root the     the same store, as though the path named
+       running exe's settings accessor names at      HKCU\Software\Cavedog Entertainment:
+       0x509EB8 (an exe's own, or the one its        TA's settings key is the store whatever
+       Patch Loader writes there)                    root the exe or its loader names, so a
+                                                     moved root reads the values tacli wrote
+                                                     and its writes go to the file; R is read
+                                                     only from a stock accessor at 0x400000
+                                                     (tagpu_regstore.c, TA'S KEY WHEREVER THE
+                                                     RUNNING EXE NAMES IT), else the path is
+                                                     another key, below
      HKCU, HKCU\Software                             a store handle that holds no values;
                                                      a value read through it goes to the
                                                      real key, read-only
@@ -53,24 +72,27 @@
                                                      a query and a close go to the real
                                                      registry
 
-   So no call from TotalA.exe or win32.dll reaches a registry function that writes: the hooks
-   call only RegOpenKeyExA with read rights, RegQueryValueExA, RegQueryValueA and
-   RegCloseKey. RegFlushKey on a real key returns success without a call, since nothing in
+   So no call through those imports reaches a registry function that writes: the hooks
+   call only RegOpenKeyExA with read rights, RegQueryValueExA, RegQueryValueA, RegEnumKeyA
+   and RegCloseKey. A store key's subkeys are the store's keys one level below it, sorted
+   by name without case. RegFlushKey on a real key returns success without a call, since nothing in
    test mode has changed one.
 
    The one registry write of TotalA.exe's own code outside those imports, the `-r` switch's
    DirectPlay registration through dsetup.dll, is closed in test mode by tagpu_patches.c
    (close_register_switch), under the same rule: an exe that differs there is not run.
 
-   THE GUARANTEE, AND ITS EDGE. TA's settings key is never written in test mode: the registry
-   imports of TotalA.exe and win32.dll are served from the file, and `-r` is closed. Nothing
-   here reaches:
+   THE GUARANTEE, AND ITS EDGE. TA's settings key is never written in test mode, wherever the
+   exe or its loader roots it: the registry imports of TotalA.exe and of every DLL loaded from
+   its folder, and the registry functions their code looks up through GetProcAddress, are served
+   from the file -- the key under a moved root as the store, the real key under that root never
+   reached -- and `-r` is closed.
+   Nothing here reaches:
+     - a folder DLL's entry point that ran before Impure's (the attach line names them);
+     - a registry function found without GetProcAddress (a walk of ADVAPI32's export table,
+       ntdll's LdrGetProcedureAddress), or looked up through a system DLL on the folder's behalf;
      - the system DLLs the game uses (DirectPlay, DirectSound) and loads by name
        (IMAGEHLP.DLL, psapi.dll);
-     - the other DLLs it loads at run time: online.dll, the extension DLLs online.dll loads
-       into the game's process (tamplayx, takalix, taheatx, tawirepx, tadwngox, tatenx; the
-       Steam install's import no registry function but RegOpenKeyExA, RegQueryValueExA and
-       RegCloseKey), and reporter.dll and DebugHelper.dll (neither is in the Steam install);
      - the programs the game starts: what ShellExecuteA opens, and what online.dll starts;
      - Windows' own records: the Task Scheduler's of the instance's task while it exists,
        and those of the programs it runs.
@@ -99,10 +121,13 @@
    file or the new one, whole.
 
    THREADS. One critical section covers the store, its file and the first-seen log; any
-   thread may call the hooks (win32.dll's music thread among them). Under it run this
+   thread may call the hooks (win32.dll's music thread among them). The loader's notification
+   runs on whichever thread loads a DLL, under the loader lock, and takes only the log's lock. Under it run this
    module's code, kernel32 file calls and tagpu_log, whose own lock is a leaf; nothing under
    it calls back into the engine or takes another lock of ours. Real registry calls run
-   outside it.
+   outside it. tagpu_regstore_proc takes no lock of ours but the log's, and asks the loader
+   which module holds the caller (which may take the loader lock) before it logs, never
+   while holding the log's lock.
 
    EXIT. tagpu_regstore_final logs the counters, taking the lock with TryEnter: the loader
    has killed every other thread by then, possibly one inside it. The file is whole either
@@ -111,10 +136,20 @@
 /* DllMain, DLL_PROCESS_ATTACH, first: whether this is a test launch (1) or not (0), from
    the command line and the exe's folder. Logs nothing and installs nothing. */
 int tagpu_regstore_decide(void);
+/* 1 when `fn` is a slot the store wrote, not a binding: one of its registry answers, or its
+   GetProcAddress, which every module of the folder imports, the exe among them. */
+int tagpu_regstore_is_hook(unsigned long fn);
 
 /* DllMain, DLL_PROCESS_ATTACH, right after tagpu_log_init: logs the mode; in test mode
    loads the store and installs the hooks, or ends the process. */
 void tagpu_regstore_init(void);
+
+/* What a GetProcAddress call that returned `proc` returns instead, `caller` being its return
+   address: in test mode, the store's hook for a registry function the game folder's code looked
+   up; `proc` itself otherwise. Ends the run for a registry function the store does not answer.
+   Any thread. fake_GetProcAddress, which the fork installs over the store's own in the folder's
+   modules, ends in it too. */
+void* tagpu_regstore_proc(void* proc, const void* caller);
 
 /* 1 in test mode, from tagpu_regstore_init on. */
 int tagpu_regstore_active(void);

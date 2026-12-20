@@ -11,12 +11,11 @@
 
    ---- WHAT THIS PASS HAS TO ANSWER, AND WHERE EACH ANSWER IS ----
 
-   1. THREE PIPELINES, TWO PROGRAMS. The gather fills four buckets:
+   1. THREE PIPELINES, TWO PROGRAMS. The gather fills three buckets:
 
-        B_UNDER    TRIANGLES, blend ONE / ONE_MINUS_SRC_ALPHA
-        B_LINES    line records, the same blend, the LVS/LFS program
+        B_LINES    line records, blend ONE / ONE_MINUS_SRC_ALPHA, the LVS/LFS program
         B_FLASH    TRIANGLES, blend ONE / ONE -- pure additive light
-        B_SPRITES  TRIANGLES, back to the first blend
+        B_SPRITES  TRIANGLES, back to the first blend, the VS/FS program
 
       Program, vertex rate and blend are all baked into a VkPipeline, so that
       is three objects off one layout: `s_pipeTri`, `s_pipeLine`,
@@ -108,12 +107,14 @@
 #include "tagpu_posedraw.h"   /* TAGPU_PD_MAXFX, the models' bound */
 #include "tagpu_fx.h"
 #include "tagpu_line.h"       /* tagpu_line_grid, the line test's uGrid */
+#include "tagpu_vk_fog.h"     /* the slot's fog image, binding 43 */
+#include "tagpu_vk_world.h"   /* the ordered pass the ALP sprites draw in */
 #include "tagpu_gaf.h"                     /* tagpu_gaf_rects_due              */
 #include "tagpu_pal.h"                     /* tagpu_pal_expand                 */
 #include "spirv/tagpu_fx.spv.h"
 
 #define VST    TAGPU_FX_VST                /* floats per vertex, the gather's  */
-#define UBLK_VS 32                         /* std140 bytes, the generated header */
+#define UBLK_VS 112                        /* std140 bytes: NVS's, which begins with VS's 32 */
 #define UBLK_FS 80                         /* LFS's: FS's 64, then uGrid */
 
 /* ---- the entry points ----------------------------------------------------
@@ -161,9 +162,50 @@ static int s_saidRestored;                 /* the Classic++ refusal, said once  
 static int s_saidNoMirror;                 /* ...and the mirror's, likewise     */
 static int s_saidLht;                      /* ...the light table's              */
 
+/* ---- THE ALP BLEND ---------------------------------------------------------
+   The engine draws its translucent sprites (fire, the teleport flare, both smokes, a
+   projectile's ALP sprites and ground shadow: mode 2 of FS, modes 2 and 3 of NFS) through
+   `0x4B8500`, which writes `T[src << 8 | dst]` -- a table lookup on the sprite's palette index
+   and the destination's (effects.md §3, §7.6). On a device with the ordered pixel interlock
+   (tagpu_vk_pass.h `pixlock`) the pass draws in the world's ORDERED render pass
+   (tagpu_vk_world.c `build_ordered`, depth alone) with the ordered editions FSO, LFSO and
+   NFSO, which read the pixel under the fragment, apply the table to an ALP texel or the fixed
+   function's blend to any other, and write it back, inside the interlock (tagpu_fx.c
+   TAGPU_FX_ALP_FN); an explosion's flash goes through the engine's light table the same way
+   (`0x4B8EC0`, `LHT[level << 8 | dst]`). They read the sprite's index from `s_iImg` (binding
+   46: the base atlas's texels, unexpanded), both tables and the sorted palette from `s_tImg`
+   (binding 47) and read and write the pixel through the world target's colour view (binding
+   48, a storage image in GENERAL). On any other frame -- a device without the interlock, no
+   table yet, the world drawn straight into the swapchain image -- the ALP sprites keep FS's
+   and NFS's 50 % mix in RGB and a flash adds its level's mean colour (FS mode 3). */
+static VkPipeline     s_pipeOTri, s_pipeOLine, s_pipeOFlash, s_pipeOEvt;
+static int            s_ordBuilt;           /* the ordered pipelines and bindings exist */
+static VkImage        s_iImg, s_tImg;
+static VkDeviceMemory s_iMem, s_tMem;
+static VkImageView    s_iView, s_tView;
+static int            s_iHave, s_tHave;
+/* `s_iImg` has been written once, so it is in SHADER_READ_ONLY_OPTIMAL and earlier frames may
+   be sampling it: a whole re-upload then comes in from that layout, its barrier's first scope
+   every fragment read submitted before it on the queue (tagpu_vk_stage.c `barrier_in`), so it
+   cannot overwrite texels a frame in flight still reads. No frame recorded while `s_iHave` is 0
+   samples it: `s_ordThis` asks for `s_iHave`. Cleared only where the image is made. */
+static int            s_iWritten;
+/* THE PASS'S STAGING HOLDS ONE FRAME'S WHOLE SHARE, so the rects chosen and the staging they need
+   agree by construction: the base atlas's tiles due, at most the allowance's TAGPU_VK_STAGE_CAP
+   (TAGPU_GAF_BUDGET's tiles at 4 bytes a texel), the index atlas's same rects at a byte a texel
+   with each rect's bytes on four (a quarter of that, 4 bytes a rect and the first rect's own
+   alignment at most), and the ALP table with its alignment. A partial upload the allowance
+   admitted therefore always fits, and the frame is never skipped for it. */
+#define FX_STAGE_CAP (TAGPU_VK_STAGE_CAP + TAGPU_VK_STAGE_CAP / 4 +                       \
+                      (VkDeviceSize)TAGPU_VK_STAGE_MAXRECT * 4 + 4 +                      \
+                      (VkDeviceSize)TAGPU_FX_ALPT_W * TAGPU_FX_ALPT_H * 4 + 16)
+static unsigned       s_tSerial;
+static int            s_ordThis;            /* `prepare` left an ordered draw    */
+static unsigned       s_cOrd, s_cMix;       /* frames drawn each way, for the log */
+
 static VkDescriptorSetLayout s_dsl;
 static VkPipelineLayout      s_plo;
-static VkPipeline            s_pipeTri, s_pipeLine, s_pipeFlash;
+static VkPipeline            s_pipeTri, s_pipeLine, s_pipeFlash, s_pipeEvt;
 static VkDescriptorPool      s_dpool;
 static VkSampler             s_samp;
 
@@ -222,8 +264,10 @@ static int            s_rjTried;           /* the device refused; do not ask aga
 static unsigned       s_rjEpoch;           /* ...in this restorer epoch            */
 static VkImageView    s_rjSrcView;
 
-/* what `record` was left to draw: the four buckets, in bucket order */
+/* what `record` was left to draw: the three buckets, in bucket order, and the particle events --
+   those of layers 0..6 first in the slot's event buffer, then those of 7..9 */
 static int s_n[TAGPU_FXB_N];
+static int s_nEvtUnder, s_nEvtOver;
 static int s_scX, s_scY, s_scW, s_scH;     /* the scissor, in Vulkan framebuffer px */
 /* The scissor's INPUTS, kept as numbers rather than as a copy of the hand-over.
    TAGPU_FXHAND is full of pointers into the gather's own frame memory, and a
@@ -241,35 +285,38 @@ typedef struct {
 
     TAGPU_VKSTAGE   stage;                 /* the base atlas's upload, when due */
 
-    VkImage         pal, lht, fog;         /* the three small per-slot images  */
-    VkDeviceMemory  palMem, lhtMem, fogMem;
-    VkImageView     palView, lhtView, fogView;
-    VkBuffer        smallStage;
+    VkBuffer        ebuf;                  /* the frame table and events, binding 1 */
+    VkDeviceMemory  emem;
+    unsigned char*  emap;
+    VkDeviceSize    ecap;
+
+    VkImage         pal, lht;              /* the two small per-slot images    */
+    VkDeviceMemory  palMem, lhtMem;
+    VkImageView     palView, lhtView;
+    VkBuffer        smallStage;            /* their staging                    */
     VkDeviceMemory  smallMem;
     unsigned char*  smallMap;
-    int             fogW, fogH;            /* what the fog image is sized for  */
+    unsigned        fogGen;                /* the fog image binding 43 names
+                                              (tagpu_vk_fog_view's generation);
+                                              0 = none written                 */
+    unsigned        ordGen;                /* the world view binding 48 names
+                                              (tagpu_vk_world_order_view's
+                                              generation); 0 = none written    */
 
     VkDescriptorSet dset;
     int             built;                 /* the fixed-size half is made      */
 } SLOT;
 static SLOT s_slot[TAGPU_VK_SLOTS];
 
-/* the fog grid is RG8 and the widest the wide-fog builder produces is well
-   inside this; a bound here is what keeps a handed-over number from sizing an
-   allocation (the scaffold's rule), and tagpu_fx.c's own FOG_COPY_MAXDIM is
-   the same number at the other end -- checked in both places on purpose. */
-#define FOG_MAXDIM 1024
-/* ONE STAGING BUFFER CARRIES ALL THREE SMALL UPLOADS: the palette, the flash
-   light table and the fog grid. One allocation, three vkCmdCopyBufferToImage
-   regions at three offsets -- and it is rebuilt with the fog image, by the same
-   call, so the buffer and the image it feeds can never disagree about the
-   size. */
+/* ONE STAGING BUFFER CARRIES BOTH SMALL UPLOADS: the palette and the flash
+   light table, two vkCmdCopyBufferToImage regions at two offsets, made with the
+   slot's fixed half. The fog image is the slot's in tagpu_vk_fog.c, shared
+   with every world pass. */
 #define SMALL_PALOFF 0                     /* 256 x RGBA8                      */
 #define SMALL_LHTOFF (256 * 4)             /* 32 x RGBA8, expanded from RGB    */
 #define SMALL_FIXED  (256 * 4 + 32 * 4)
-#define SMALL_FOGOFF SMALL_FIXED           /* the grid, cols x rows RG8        */
-/* Every one of those three is a multiple of 4 and of its own texel block size,
-   which is what vkCmdCopyBufferToImage requires of a bufferOffset. */
+/* Both offsets are a multiple of 4 and of their own texel block size, which is
+   what vkCmdCopyBufferToImage requires of a bufferOffset. */
 
 static void plog(const TAGPU_VKPASS* d, const char* fmt, ...)
 {
@@ -453,19 +500,24 @@ static void slot_free(const TAGPU_VKPASS* d, SLOT* s)
     if (s->vbuf)  { vkDestroyBuffer(dev, s->vbuf, NULL); s->vbuf = VK_NULL_HANDLE; }
     if (s->vmem)  { vkFreeMemory(dev, s->vmem, NULL); s->vmem = VK_NULL_HANDLE; }
     s->vcap = 0;
+    if (s->emap)  { vkUnmapMemory(dev, s->emem); s->emap = NULL; }
+    if (s->ebuf)  { vkDestroyBuffer(dev, s->ebuf, NULL); s->ebuf = VK_NULL_HANDLE; }
+    if (s->emem)  { vkFreeMemory(dev, s->emem, NULL); s->emem = VK_NULL_HANDLE; }
+    s->ecap = 0;
     tagpu_vk_stage_drop(d, &s->stage);
     if (s->smallMap) { vkUnmapMemory(dev, s->smallMem); s->smallMap = NULL; }
     if (s->smallStage) { vkDestroyBuffer(dev, s->smallStage, NULL); s->smallStage = VK_NULL_HANDLE; }
     if (s->smallMem) { vkFreeMemory(dev, s->smallMem, NULL); s->smallMem = VK_NULL_HANDLE; }
     kill_image(d, &s->pal, &s->palMem, &s->palView);
     kill_image(d, &s->lht, &s->lhtMem, &s->lhtView);
-    kill_image(d, &s->fog, &s->fogMem, &s->fogView);
-    s->fogW = s->fogH = 0;
+    s->fogGen = 0;
     s->built = 0;
 }
 
-/* The fixed-size half of a slot: the palette and light-table images and the
-   descriptor writes that never change again. */
+static int slot_evts(const TAGPU_VKPASS* d, SLOT* s, VkDeviceSize bytes);
+
+/* The fixed-size half of a slot: the palette and light-table images, their
+   staging, the descriptor writes that never change again, and the first event buffer. */
 static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
 {
     VkDescriptorImageInfo ii[2];
@@ -475,6 +527,9 @@ static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
     if (!mk_image(d, 256, 1, VK_FORMAT_R8G8B8A8_UNORM, IMG_SAMPLED, &s->pal, &s->palMem, &s->palView)) return 0;
     /* RGBA8 AND NOT RGB8 -- see item 3 of the file header. */
     if (!mk_image(d, 32, 1, VK_FORMAT_R8G8B8A8_UNORM, IMG_SAMPLED, &s->lht, &s->lhtMem, &s->lhtView)) return 0;
+    if (!mk_buffer(d, (VkDeviceSize)SMALL_FIXED, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &s->smallStage, &s->smallMem, &s->smallMap)) return 0;
 
     memset(ii, 0, sizeof ii); memset(wr, 0, sizeof wr);
     ii[0].sampler = s_samp; ii[0].imageView = s->palView;
@@ -486,38 +541,32 @@ static int slot_build(const TAGPU_VKPASS* d, SLOT* s)
     wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[0].pImageInfo = &ii[0];
     wr[1] = wr[0]; wr[1].dstBinding = 41; wr[1].pImageInfo = &ii[1];   /* uLht    */
     vkUpdateDescriptorSets(d->dev, 2, wr, 0, NULL);
+    if (!slot_evts(d, s, 1)) return 0;
     s->built = 1;
     return 1;
 }
 
-/* This slot's fog-grid image at `w` x `h`, rebuilt when the dimensions move --
-   which they do whenever the view walks far enough for the grid to be re-laid.
-   Free because the slot is ours: see the file header. */
-static int slot_fog(const TAGPU_VKPASS* d, SLOT* s, int w, int h)
+/* Binding 43, the slot's fog image (tagpu_vk_fog.h), rewritten when the image
+   it names is not the one the slot holds now -- legal here because this is
+   the slot's own `prepare`, after the seam's wait on its fence and after
+   tagpu_vk_fog_prepare for the same slot. Through `s_samp`, NEAREST: the image
+   is R32_UINT and the shader only texelFetches it. 0 when there is no image. */
+static int fog_bind(const TAGPU_VKPASS* d, SLOT* s, uint32_t slot)
 {
     VkDescriptorImageInfo ii;
     VkWriteDescriptorSet wr;
-    if (s->fogW == w && s->fogH == h && s->fog && s->smallStage) return 1;
-    kill_image(d, &s->fog, &s->fogMem, &s->fogView);
-    s->fogW = s->fogH = 0;
-    if (!mk_image(d, w, h, VK_FORMAT_R8G8_UNORM, IMG_SAMPLED, &s->fog, &s->fogMem, &s->fogView)) return 0;
-    /* the staging buffer goes with it: the fog grid's bytes are its tail, so
-       its size follows the grid's and the two are made in one place */
-    if (s->smallMap) { vkUnmapMemory(d->dev, s->smallMem); s->smallMap = NULL; }
-    if (s->smallStage) { vkDestroyBuffer(d->dev, s->smallStage, NULL); s->smallStage = VK_NULL_HANDLE; }
-    if (s->smallMem) { vkFreeMemory(d->dev, s->smallMem, NULL); s->smallMem = VK_NULL_HANDLE; }
-    if (!mk_buffer(d, (VkDeviceSize)SMALL_FIXED + (VkDeviceSize)w * h * 2,
-                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                   &s->smallStage, &s->smallMem, &s->smallMap)) return 0;
+    unsigned gen;
+    VkImageView v = tagpu_vk_fog_view((int)slot, &gen);
+    if (!v) return 0;
+    if (s->fogGen == gen) return 1;
     memset(&ii, 0, sizeof ii); memset(&wr, 0, sizeof wr);
-    ii.sampler = s_samp; ii.imageView = s->fogView;
+    ii.sampler = s_samp; ii.imageView = v;
     ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     wr.dstSet = s->dset; wr.dstBinding = 43; wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
     vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
-    s->fogW = w; s->fogH = h;
+    s->fogGen = gen;
     return 1;
 }
 
@@ -539,6 +588,35 @@ static int slot_verts(const TAGPU_VKPASS* d, SLOT* s, VkDeviceSize bytes)
     return 1;
 }
 
+/* Room for `bytes` of the sprite frame table and the particle events in this slot, grown by
+   doubling, and binding 1 naming the buffer -- written here because this is the slot's own
+   `prepare`, after the seam's wait on its fence, the same ownership `fog_bind` writes binding 43
+   under. Made with the slot's fixed half
+   too (`slot_build`), so the binding names a buffer on every frame the set is bound. */
+static int slot_evts(const TAGPU_VKPASS* d, SLOT* s, VkDeviceSize bytes)
+{
+    VkDeviceSize want = 65536;
+    VkDescriptorBufferInfo bi;
+    VkWriteDescriptorSet wr;
+    if (s->ecap >= bytes && s->ebuf) return 1;
+    while (want < bytes) want *= 2;
+    if (s->emap) { vkUnmapMemory(d->dev, s->emem); s->emap = NULL; }
+    if (s->ebuf) { vkDestroyBuffer(d->dev, s->ebuf, NULL); s->ebuf = VK_NULL_HANDLE; }
+    if (s->emem) { vkFreeMemory(d->dev, s->emem, NULL); s->emem = VK_NULL_HANDLE; }
+    s->ecap = 0;
+    if (!mk_buffer(d, want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &s->ebuf, &s->emem, &s->emap)) return 0;
+    s->ecap = want;
+    memset(&bi, 0, sizeof bi); memset(&wr, 0, sizeof wr);
+    bi.buffer = s->ebuf; bi.offset = 0; bi.range = VK_WHOLE_SIZE;
+    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr.dstSet = s->dset; wr.dstBinding = 1; wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; wr.pBufferInfo = &bi;
+    vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
+    return 1;
+}
+
 /* ---- building ----------------------------------------------------------- */
 
 static int build_sampler(const TAGPU_VKPASS* d)
@@ -546,12 +624,13 @@ static int build_sampler(const TAGPU_VKPASS* d)
     VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     VkFormatProperties fp;
     int i;
-    /* the two formats this pass samples, asked for rather than assumed --
-       and R8G8B8_UNORM is deliberately NOT among them: the light table is
+    /* the format this pass samples, asked for rather than assumed -- and
+       R8G8B8_UNORM is deliberately NOT among them: the light table is
        expanded to RGBA8 on the way in (item 3 of the file header). R8 is the
-       placeholder scaffold's, which names the base atlas instead. */
-    static const VkFormat need[2] = { VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
-    for (i = 0; i < 2; i++) {
+       placeholder scaffold's, which names the base atlas instead, and the fog
+       image's is tagpu_vk_fog.c's to ask. */
+    static const VkFormat need[1] = { VK_FORMAT_R8G8B8A8_UNORM };
+    for (i = 0; i < 1; i++) {
         vkGetPhysicalDeviceFormatProperties(d->pd, need[i], &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
             plog(d, "fx: this device cannot sample format %d - the pass stays down",
@@ -562,8 +641,8 @@ static int build_sampler(const TAGPU_VKPASS* d)
     /* NEAREST AND CLAMP_TO_EDGE. The base atlas is sampled as the engine
        blits a sprite, one texel per pixel -- and its alpha is a hole flag and
        a light level, which interpolating two texels would turn into a number
-       that means neither; the palette, the light table and the fog corner
-       masks are all fetched by index. */
+       that means neither; the palette, the light table and the fog source
+       are all fetched by index. */
     sci.magFilter = VK_FILTER_NEAREST;
     sci.minFilter = VK_FILTER_NEAREST;
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -579,7 +658,7 @@ static int build_sampler(const TAGPU_VKPASS* d)
 static int build_pipelines(const TAGPU_VKPASS* d)
 {
     static const struct { int loc, n, off; } at[TAGPU_FX_NATTR] = TAGPU_FX_ATTRS;
-    VkDescriptorSetLayoutBinding b[8];
+    VkDescriptorSetLayoutBinding b[12];
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkPipelineShaderStageCreateInfo st[2];
@@ -598,13 +677,15 @@ static int build_pipelines(const TAGPU_VKPASS* d)
     VkGraphicsPipelineCreateInfo gp = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
     VkShaderModule lvs = VK_NULL_HANDLE, lfs = VK_NULL_HANDLE;
+    VkShaderModule nvs = VK_NULL_HANDLE, nfs = VK_NULL_HANDLE;
+    VkPipelineVertexInputStateCreateInfo vin = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     VkResult r;
     int i, ok = 0;
 
     /* THE BINDINGS ARE THE GENERATOR'S, NOT THIS FILE'S: tools/spirv-gen.py
        allocates them BY STAGE, so set 0 binding 0 is the vertex stage's uniform
        block, 32 the fragment stage's, and 40.. its samplers in declaration
-       order -- uPal, uLht, uAtlasRGB, uFogGrid, uScaf, uBase. The std140
+       order -- uPal, uLht, uAtlasRGB, uFogSrc, uScaf, uBase. The std140
        offsets are printed in the generated header and are the contract for
        what goes into those buffers. */
     memset(b, 0, sizeof b);
@@ -618,7 +699,25 @@ static int build_pipelines(const TAGPU_VKPASS* d)
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
-    dli.bindingCount = 8; dli.pBindings = b;
+    /* binding 1, NVS's storage block: the sprite frame table and the particle events (tagpu_fx.c) */
+    b[8].binding = 1; b[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[8].descriptorCount = 1; b[8].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    dli.bindingCount = 9; dli.pBindings = b;
+    /* THE ORDERED EDITIONS' THREE (FSO, LFSO, NFSO): 46 the index atlas and 47 the ALP table,
+       both samplers, and 48 the world target's colour as a storage image. Only where they can
+       be drawn: no other pipeline names them. */
+    s_ordBuilt = 0;
+    if (d->pixlock && tagpu_vk_world_order_rp()) {
+        for (i = 9; i < 11; i++) {
+            b[i].binding = (uint32_t)(46 + (i - 9));
+            b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        b[11].binding = 48; b[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        b[11].descriptorCount = 1; b[11].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        dli.bindingCount = 12;
+    }
     if (vkCreateDescriptorSetLayout(d->dev, &dli, NULL, &s_dsl) != VK_SUCCESS) return 0;
 
     pli.setLayoutCount = 1; pli.pSetLayouts = &s_dsl;
@@ -632,7 +731,11 @@ static int build_pipelines(const TAGPU_VKPASS* d)
                     sizeof tagpu_spv_tagpu_fx_LVS / sizeof(uint32_t));
     lfs = mk_module(d, tagpu_spv_tagpu_fx_LFS,
                     sizeof tagpu_spv_tagpu_fx_LFS / sizeof(uint32_t));
-    if (!vs || !fs || !lvs || !lfs) { plog(d, "fx: a shader module was refused"); goto out; }
+    nvs = mk_module(d, tagpu_spv_tagpu_fx_NVS,
+                    sizeof tagpu_spv_tagpu_fx_NVS / sizeof(uint32_t));
+    nfs = mk_module(d, tagpu_spv_tagpu_fx_NFS,
+                    sizeof tagpu_spv_tagpu_fx_NFS / sizeof(uint32_t));
+    if (!vs || !fs || !lvs || !lfs || !nvs || !nfs) { plog(d, "fx: a shader module was refused"); goto out; }
 
     memset(st, 0, sizeof st);
     st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -726,6 +829,15 @@ static int build_pipelines(const TAGPU_VKPASS* d)
     st[0].module = vs; st[1].module = fs;
     if (r != VK_SUCCESS) { plog(d, "fx: the line pipeline was refused (%d)", (int)r); goto out; }
 
+    /* THE PARTICLE EVENTS: no vertex input at all -- NVS computes each vertex from gl_VertexIndex
+       and the storage block -- with the triangle pipeline's blend, depth and dynamic state */
+    gp.pVertexInputState = &vin;
+    st[0].module = nvs; st[1].module = nfs;
+    r = vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL, &s_pipeEvt);
+    gp.pVertexInputState = &vi;
+    st[0].module = vs; st[1].module = fs;
+    if (r != VK_SUCCESS) { plog(d, "fx: the particle event pipeline was refused (%d)", (int)r); goto out; }
+
     /* THE FLASHES ARE PURE ADDITIVE LIGHT: ONE / ONE, and the shader gives
        them alpha 0 so the target keeps its own. */
     cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -734,17 +846,60 @@ static int build_pipelines(const TAGPU_VKPASS* d)
     if (r != VK_SUCCESS) { plog(d, "fx: the flash pipeline was refused (%d)", (int)r); goto out; }
     ok = 1;
 
+    /* THE ORDERED SET: the same four against the world's ordered pass, every program in its
+       ordered edition. That pass has no colour attachment -- each fragment reads and writes the
+       pixel itself, the blend included (TAGPU_FX_ALP_STORE) -- so there is no blend state to
+       give, and the flash and triangle pipelines are the same state twice, kept as two so
+       `record` picks by bucket as it does on the other path. A refusal here costs the ordered
+       path, not the pass. */
+    if (dli.bindingCount == 12) {
+        VkShaderModule fso = mk_module(d, tagpu_spv_tagpu_fx_FSO,
+                                       sizeof tagpu_spv_tagpu_fx_FSO / sizeof(uint32_t));
+        VkShaderModule nfso = mk_module(d, tagpu_spv_tagpu_fx_NFSO,
+                                        sizeof tagpu_spv_tagpu_fx_NFSO / sizeof(uint32_t));
+        VkShaderModule lfso = mk_module(d, tagpu_spv_tagpu_fx_LFSO,
+                                        sizeof tagpu_spv_tagpu_fx_LFSO / sizeof(uint32_t));
+        int got = fso && nfso && lfso;
+        gp.renderPass = tagpu_vk_world_order_rp();
+        cb.attachmentCount = 0;
+        cb.pAttachments = NULL;
+        st[0].module = vs; st[1].module = fso;
+        if (got)
+            got = vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL, &s_pipeOFlash) == VK_SUCCESS;
+        if (got)
+            got = vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL, &s_pipeOTri) == VK_SUCCESS;
+        if (got) {
+            gp.pVertexInputState = &vin;
+            st[0].module = nvs; st[1].module = nfso;
+            got = vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL, &s_pipeOEvt) == VK_SUCCESS;
+            gp.pVertexInputState = &vi;
+        }
+        if (got) {
+            vb.inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+            st[0].module = lvs; st[1].module = lfso;
+            got = vkCreateGraphicsPipelines(d->dev, VK_NULL_HANDLE, 1, &gp, NULL, &s_pipeOLine) == VK_SUCCESS;
+            vb.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        }
+        if (fso) vkDestroyShaderModule(d->dev, fso, NULL);
+        if (nfso) vkDestroyShaderModule(d->dev, nfso, NULL);
+        if (lfso) vkDestroyShaderModule(d->dev, lfso, NULL);
+        s_ordBuilt = got;
+        if (!got) plog(d, "fx: the ordered pipelines were refused - the ALP sprites keep a 50 %% mix");
+    }
+
 out:
     if (vs) vkDestroyShaderModule(d->dev, vs, NULL);
     if (fs) vkDestroyShaderModule(d->dev, fs, NULL);
     if (lvs) vkDestroyShaderModule(d->dev, lvs, NULL);
     if (lfs) vkDestroyShaderModule(d->dev, lfs, NULL);
+    if (nvs) vkDestroyShaderModule(d->dev, nvs, NULL);
+    if (nfs) vkDestroyShaderModule(d->dev, nfs, NULL);
     return ok;
 }
 
 static int build_descriptors(const TAGPU_VKPASS* d)
 {
-    VkDescriptorPoolSize ps[2];
+    VkDescriptorPoolSize ps[4];
     VkDescriptorPoolCreateInfo dpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     VkDescriptorSetLayout lay[TAGPU_VK_SLOTS];
     VkDescriptorSet sets[TAGPU_VK_SLOTS];
@@ -753,9 +908,11 @@ static int build_descriptors(const TAGPU_VKPASS* d)
 
     memset(ps, 0, sizeof ps);
     ps[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         ps[0].descriptorCount = d->slots * 2;
-    ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[1].descriptorCount = d->slots * 6;
+    ps[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[1].descriptorCount = d->slots * 8;
+    ps[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         ps[2].descriptorCount = d->slots;
+    ps[3].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;       ps[3].descriptorCount = d->slots;
     dpi.maxSets = d->slots;
-    dpi.poolSizeCount = 2; dpi.pPoolSizes = ps;
+    dpi.poolSizeCount = 4; dpi.pPoolSizes = ps;
     if (vkCreateDescriptorPool(d->dev, &dpi, NULL, &s_dpool) != VK_SUCCESS) return 0;
 
     for (i = 0; i < d->slots; i++) lay[i] = s_dsl;
@@ -767,11 +924,13 @@ static int build_descriptors(const TAGPU_VKPASS* d)
     /* The two uniform blocks are written now and never again -- they name a
        fixed range of a buffer whose CONTENTS change per frame. The samplers are
        written when there is an image to name: 42, 44 and 45 by
-       `atlas_build`, 40 and 41 by `slot_build`, 43 by `slot_fog`. */
+       `atlas_build`, 40 and 41 by `slot_build`, 43 by `fog_bind`. */
     for (i = 0; i < d->slots; i++) {
         VkDescriptorBufferInfo bi[2];
         VkWriteDescriptorSet w[2];
         s_slot[i].dset = sets[i];
+        s_slot[i].fogGen = 0;                 /* a new set names no fog image */
+        s_slot[i].ordGen = 0;                 /* ...and no world view          */
         memset(bi, 0, sizeof bi); memset(w, 0, sizeof w);
         bi[0].buffer = s_ubuf; bi[0].offset = i * s_ustride;            bi[0].range = UBLK_VS;
         bi[1].buffer = s_ubuf; bi[1].offset = i * s_ustride + s_ublock; bi[1].range = UBLK_FS;
@@ -781,6 +940,75 @@ static int build_descriptors(const TAGPU_VKPASS* d)
         w[1] = w[0]; w[1].dstBinding = 32; w[1].pBufferInfo = &bi[1];
         vkUpdateDescriptorSets(d->dev, 2, w, 0, NULL);
     }
+    return 1;
+}
+
+/* THE ORDERED EDITIONS' TWO IMAGES (*The ALP blend*), with the atlas and for its square: the
+   index atlas (R8_UINT, the base atlas's texels as palette indices, uploaded beside it by
+   `base_upload`) and the ALP and light tables with the sorted palette (R32_UINT,
+   TAGPU_FX_ALPT_W x TAGPU_FX_ALPT_H, `alp_upload`), and bindings 46 and 47 naming them. Either
+   refused, the ordered path stays off: the ALP sprites keep their 50 % mix and the flashes
+   their added colour. */
+static void ord_images(const TAGPU_VKPASS* d, int dim)
+{
+    uint32_t i;
+    kill_image(d, &s_iImg, &s_iMem, &s_iView);
+    kill_image(d, &s_tImg, &s_tMem, &s_tView);
+    s_iHave = 0; s_iWritten = 0; s_tHave = 0; s_tSerial = 0;
+    if (!mk_image(d, dim, dim, VK_FORMAT_R8_UINT, IMG_SAMPLED, &s_iImg, &s_iMem, &s_iView) ||
+        !mk_image(d, TAGPU_FX_ALPT_W, TAGPU_FX_ALPT_H, VK_FORMAT_R32_UINT, IMG_SAMPLED,
+                  &s_tImg, &s_tMem, &s_tView)) {
+        kill_image(d, &s_iImg, &s_iMem, &s_iView);
+        kill_image(d, &s_tImg, &s_tMem, &s_tView);
+        s_ordBuilt = 0;
+        plog(d, "fx: no device images for the ALP table and the index atlas - the ALP "
+                "sprites keep a 50 %% mix");
+        return;
+    }
+    for (i = 0; i < TAGPU_VK_SLOTS; i++) {
+        VkDescriptorImageInfo ii[2];
+        VkWriteDescriptorSet wr[2];
+        if (!s_slot[i].dset) continue;
+        memset(ii, 0, sizeof ii); memset(wr, 0, sizeof wr);
+        ii[0].sampler = s_samp; ii[0].imageView = s_iView;
+        ii[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ii[1] = ii[0]; ii[1].imageView = s_tView;
+        wr[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[0].dstSet = s_slot[i].dset; wr[0].dstBinding = 46; wr[0].descriptorCount = 1;
+        wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        wr[0].pImageInfo = &ii[0];
+        wr[1] = wr[0]; wr[1].dstBinding = 47; wr[1].pImageInfo = &ii[1];
+        vkUpdateDescriptorSets(d->dev, 2, wr, 0, NULL);
+    }
+}
+
+/* THE BLEND TABLES, when the gather's moved (tagpu_fx.c `s_alpT`): through the slot's staging
+   after `base_upload`'s copies -- a buffer this frame has not begun is begun here, one it has
+   is added to -- and only whole. 1 the image holds the hand-over's table, 0 not this frame. */
+static int alp_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s, const TAGPU_FXHAND* h)
+{
+    const VkDeviceSize bytes = (VkDeviceSize)TAGPU_FX_ALPT_W * TAGPU_FX_ALPT_H * 4;
+    VkDeviceSize off;
+    unsigned char* m;
+    if (!h->alpT || !s_tImg) return 0;
+    if (s_tHave && s_tSerial == h->alpSerial) return 1;
+    if ((!s->stage.buf || s->stage.used == 0) &&
+        !tagpu_vk_stage_begin(d, &s->stage, bytes, bytes)) return 0;
+    m = tagpu_vk_stage_take(&s->stage, bytes, 16, &off);
+    if (!m) return 0;
+    memcpy(m, h->alpT, (size_t)bytes);
+    /* the earlier frames that sample it are before this write (the barrier's first scope is
+       every command submitted before it on the queue) */
+    img_barrier(cb, s_tImg, s_tHave ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, s_tHave ? VK_ACCESS_SHADER_READ_BIT : 0,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    copy_rect(cb, s->stage.buf, off, s_tImg, TAGPU_FX_ALPT_W, TAGPU_FX_ALPT_H);
+    img_barrier(cb, s_tImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    s_tHave = 1; s_tSerial = h->alpSerial;
     return 1;
 }
 
@@ -846,6 +1074,7 @@ static int atlas_build(const TAGPU_VKPASS* d, int dim)
         wr[2] = wr[0]; wr[2].dstBinding = 44;
         vkUpdateDescriptorSets(d->dev, 3, wr, 0, NULL);
     }
+    if (s_ordBuilt) ord_images(d, dim);
     return 1;
 }
 
@@ -871,13 +1100,12 @@ static int build(const TAGPU_VKPASS* d)
     /* TWO BLOCKS PER SLOT, EACH AT AN OFFSET THE DEVICE ACCEPTS.
        `minUniformBufferOffsetAlignment` is 16 on some devices and 256 on
        others, and a bound buffer offset that is not a multiple of it is
-       undefined behaviour rather than a slow path. The larger block is the
-       fragment stage's, so each block takes that size ROUNDED UP to the
-       alignment -- 80 bytes is a multiple of 16 but not of 64 -- and the
-       stride is two of them. */
+       undefined behaviour rather than a slow path. Each block takes the larger
+       of the two stages' sizes ROUNDED UP to the alignment -- 112 bytes is a
+       multiple of 16 but not of 64 -- and the stride is two of them. */
     ualign = props.limits.minUniformBufferOffsetAlignment;
     if (ualign < 1) ualign = 1;
-    s_ublock = ((UBLK_FS + ualign - 1) / ualign) * ualign;
+    s_ublock = (((UBLK_VS > UBLK_FS ? UBLK_VS : UBLK_FS) + ualign - 1) / ualign) * ualign;
     s_ustride = s_ublock * 2;
 
     if (!mk_buffer(d, s_ustride * d->slots, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -888,8 +1116,10 @@ static int build(const TAGPU_VKPASS* d)
     if (!build_descriptors(d)) return 0;
 
     plog(d, "fx: the Vulkan edition is up - %u frame slots, uniform stride %u, "
-            "three pipelines (tri, line, flash)",
-         (unsigned)d->slots, (unsigned)s_ustride);
+            "four pipelines (tri, line, flash, particle events)%s",
+         (unsigned)d->slots, (unsigned)s_ustride,
+         s_ordBuilt ? " and their ordered set (the ALP blend by the engine's table)"
+                    : " (the ALP blend a 50 % mix)");
     return 1;
 }
 
@@ -1049,7 +1279,7 @@ static void refuse_job(const TAGPU_VKPASS* d)
    (`s_flashAlpha`). This atlas never repacks, so there is no move. */
 static int s_rect[TAGPU_VK_STAGE_MAXRECT][4];      /* render thread only */
 static unsigned s_upFrame;                         /* the frame base_upload last ran in */
-static unsigned s_saidSkip;                        /* the skip's line, once a 300 frames */
+static unsigned s_saidSkip;                        /* the staging's line, once a 300 frames */
 static int base_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s,
                        const TAGPU_FXHAND* h)
 {
@@ -1068,7 +1298,7 @@ static int base_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s,
                 "flight are using", s_atDim, h->atlasDim);
         return -1;
     }
-    if (s_bHave && s_bSerial == h->atlasSerial && s_bPal == h->palSerial) {
+    if (s_bHave && s_bSerial == h->atlasSerial && s_bPal == h->palSerial && (!s_iImg || s_iHave)) {
         tagpu_vk_stage_drop(d, &s->stage);
         tagpu_fx_atlas_ack(s_bSerial, 1);
         return 1;
@@ -1083,31 +1313,71 @@ static int base_upload(const TAGPU_VKPASS* d, VkCommandBuffer cb, SLOT* s,
     n = tagpu_gaf_rects_due(h->atlasDirty, h->atlasSerial, s_bSerial, keep,
                             h->atlasDim, rows, s_rect, TAGPU_VK_STAGE_MAXRECT);
     bytes = (VkDeviceSize)tagpu_gaf_rects_area((const int (*)[4])s_rect, n) * 4;
+    /* PAST WHAT ONE FRAME SENDS, which the allowance rules out while this pass is the atlas's one
+       consumer: the page goes whole (banded), never a partial upload no staging can hold */
+    if (keep && bytes > TAGPU_VK_STAGE_CAP) {
+        keep = 0;
+        why = "the tiles due since this copy pass what one frame sends";
+        n = tagpu_gaf_rects_due(h->atlasDirty, h->atlasSerial, s_bSerial, 0,
+                                h->atlasDim, rows, s_rect, TAGPU_VK_STAGE_MAXRECT);
+        bytes = (VkDeviceSize)tagpu_gaf_rects_area((const int (*)[4])s_rect, n) * 4;
+    }
+    /* THE INDEX ATLAS RIDES WITH IT (*The ALP blend*): the same rects at a byte a texel, each
+       rect's bytes on four, or the whole when it holds nothing yet */
+    if (s_iImg && keep && s_iHave) bytes += bytes / 4 + (VkDeviceSize)n * 4 + 4;
+    /* NO STAGING THAT HOLDS THEM -- the device refused FX_STAGE_CAP and `begin_to` settled for
+       less: the page goes whole through the bands, which need one row's staging, so a refusal
+       costs this frame a wait rather than every frame its effects. Not even a row mapped, the
+       banded path answers 0 and the frame is skipped; that is the one residual case, a device
+       that will not map `atlasDim * 4` bytes (8 KB at 2048) of host-visible memory. */
+    if (keep && n > 0 &&
+        (!tagpu_vk_stage_begin_to(d, &s->stage,
+                                  bytes + (VkDeviceSize)TAGPU_FX_ALPT_W * TAGPU_FX_ALPT_H * 4 + 16,
+                                  (VkDeviceSize)h->atlasDim * 4, FX_STAGE_CAP) ||
+         !tagpu_vk_stage_fits(&s->stage, bytes))) {
+        keep = 0;
+        why = "no staging holds this frame's tiles";
+        n = tagpu_gaf_rects_due(h->atlasDirty, h->atlasSerial, s_bSerial, 0,
+                                h->atlasDim, rows, s_rect, TAGPU_VK_STAGE_MAXRECT);
+        bytes = (VkDeviceSize)tagpu_gaf_rects_area((const int (*)[4])s_rect, n) * 4;
+    }
     if (keep) {
-        if (n > 0 && (!tagpu_vk_stage_begin(d, &s->stage, bytes, (VkDeviceSize)h->atlasDim * 4) ||
-                      !tagpu_vk_stage_fits(&s->stage, bytes))) {
-            if (!s_saidSkip || d->frame - s_saidSkip >= 300u) {
-                s_saidSkip = d->frame ? d->frame : 1u;
-                plog(d, "fx: %u KB of tiles due and no staging that holds them - the "
-                        "frame is skipped and they go on the next; nothing waited on",
-                     (unsigned)(bytes >> 10));
-            }
-            return 0;
-        }
         if (n > 0 &&
             !tagpu_vk_stage_expand_rects(d, cb, &s->stage, s_bImg, s_bHave, h->atlas, h->atlasKey,
                                          h->atlasDim, (const int (*)[4])s_rect, n, h->pal,
                                          s_flashAlpha))
             return 0;
+        if (s_iImg && n > 0 && s_iHave &&
+            !tagpu_vk_stage_copy_rects(d, cb, &s->stage, s_iImg, 1, h->atlas, h->atlasDim,
+                                       (const int (*)[4])s_rect, n, 1))
+            s_iHave = 0;                   /* the whole goes next frame */
         if (n == 0) tagpu_vk_stage_drop(d, &s->stage);
     } else {
-        plog(d, "fx: the whole base atlas, %u KB, through the banded path - %s",
-             (unsigned)(bytes >> 10), why);
+        if (!s_saidSkip || d->frame - s_saidSkip >= 300u) {
+            s_saidSkip = d->frame ? d->frame : 1u;
+            plog(d, "fx: the whole base atlas, %u KB, through the banded path - %s",
+                 (unsigned)(bytes >> 10), why);
+        }
         if (!tagpu_vk_stage_begin(d, &s->stage, bytes, (VkDeviceSize)h->atlasDim * 4))
             return 0;
         rc = tagpu_vk_stage_expand(d, cb, &s->stage, s_bImg, s_bHave, h->atlas, h->atlasKey,
                                    h->atlasDim, 0, 0, h->atlasDim, rows, h->pal, s_flashAlpha);
         if (rc <= 0) return rc;
+        if (s_iImg) s_iHave = 0;
+    }
+    /* THE INDEX ATLAS WHOLE when it holds nothing of this atlas yet: the used rows, a byte a
+       texel, in-frame or banded as the base's whole page goes. A device failure mid-band is the
+       base's answer too: the pass comes down. */
+    if (s_iImg && !s_iHave) {
+        if (!s->stage.buf && !tagpu_vk_stage_begin(d, &s->stage, (VkDeviceSize)h->atlasDim * rows,
+                                                   (VkDeviceSize)h->atlasDim))
+            rc = 0;
+        else
+            rc = tagpu_vk_stage_copy(d, cb, &s->stage, s_iImg, s_iWritten, h->atlas, h->atlasDim,
+                                     h->atlasDim, rows, 1);
+        if (rc < 0) return rc;
+        s_iHave = rc > 0;
+        if (s_iHave) s_iWritten = 1;
     }
     s_bSerial = h->atlasSerial; s_bPal = h->palSerial;
     s_bHave = 1;
@@ -1174,8 +1444,8 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
        writing an int through a float array is the aliasing rule broken at -O2,
        which is not a place to find out that the fog branch took a garbage
        uFog. */
-    union { float f[UBLK_FS / 4]; int i[UBLK_FS / 4]; } ub;
-    int fogW = 1, fogH = 1;
+    union { float f[UBLK_VS / 4]; int i[UBLK_VS / 4]; } ub;
+    int fogW = 0, fogH = 0;
     int b, total = 0;
     size_t off;
 
@@ -1256,9 +1526,16 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
         return 0;
     }
     s_saidModels = 0;
+    /* THE PARTICLE EVENTS' COUNT, BOUNDED BY THE PACKET'S OWN CAP: it sizes the event buffer and
+       the copy into it, and the acquire held the table to it (tagpu_packet.c) */
+    if (h.npevt < 0 || h.npevt > (int)TAGPU_PK_MAX_PEVT || (h.npevt > 0 && !h.pevt)) {
+        plog(d, "fx: the hand-over reports %d particle events, outside 0..%u - nothing drawn",
+             h.npevt, TAGPU_PK_MAX_PEVT);
+        return 0;
+    }
     /* nothing of this pass's own to draw, and nothing against the models:
        they are drawn */
-    if (total < 1) { s_modelsFrame = d->frame; return 0; }
+    if (total < 1 && h.npevt < 1) { s_modelsFrame = d->frame; return 0; }
 
     /* A FLASH WITHOUT ITS LIGHT TABLE has nothing to be lit from -- the
        producer has never built the table -- so the pass stands down rather
@@ -1272,15 +1549,12 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
         return 0;
     }
 
-    if (h.fogGrid) {
-        if (h.fogGridCols < 1 || h.fogGridRows < 1 ||
-            h.fogGridCols > FOG_MAXDIM || h.fogGridRows > FOG_MAXDIM) {
-            plog(d, "fx: a %dx%d fog grid is outside what this pass carries - nothing drawn",
-                 h.fogGridCols, h.fogGridRows);
-            return 0;
-        }
-        fogW = h.fogGridCols; fogH = h.fogGridRows;
-    }
+    /* FOG ON WITH NO SOURCE IS NOT A FRAME THIS PASS MAY DRAW: an effect
+       drawn where the engine hides it would be a silent difference. The size
+       is the slot's own image's, so uFogSize and the image the shader fetches
+       from are one source (tagpu_vk_fog.c). */
+    tagpu_vk_fog_size((int)slot, &fogW, &fogH);
+    if ((h.fog & 1) && (fogW < 1 || fogH < 1)) return 0;
 
     s = &s_slot[slot];
     /* THIS SLOT IS OURS -- the seam waited on fence[slot] at the top of this
@@ -1288,17 +1562,53 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
        descriptor set has completed. That is what makes every write below safe
        with no device-wide wait. */
     if (!slot_build(d, s)) goto refuse;
-    if (!slot_fog(d, s, fogW, fogH)) goto refuse;
+    if (!fog_bind(d, s, slot)) goto refuse;
 
     vbytes = (VkDeviceSize)total * VST * sizeof(float);
     if (!slot_verts(d, s, vbytes)) goto refuse;
-    /* the four buckets, contiguous and in bucket order -- which is also the
+    /* the three buckets, contiguous and in bucket order -- which is also the
        order `record` draws them in, walking `first` across them */
     off = 0;
     for (b = 0; b < TAGPU_FXB_N; b++) {
         if (!h.n[b]) continue;
         memcpy(s->vmap + off, h.vert[b], (size_t)h.n[b] * VST * sizeof(float));
         off += (size_t)h.n[b] * VST * sizeof(float);
+    }
+
+    /* THE PARTICLE EVENTS, after the sprites' frame table and the wind's rows (NVS reads an event
+       at word TAGPU_PEVT_EVT_AT + 20 e: tagpu_pevt.h), in layer order and in emission order
+       inside a layer, which is the engine's painter order: it draws layer by layer, each in its
+       vector's order, and appends every emission (no effect writes depth, so the blend order is
+       the draw order). The layers it draws before its projectiles (0..6) form the first run and
+       the rest the second, so `record` draws each run at its own place in the bucket order with
+       one pipeline: NVS finds its event by gl_VertexIndex, which counts from the run's
+       firstVertex. The packet's acquire bounds every event's layer below TAGPU_PK_NLAYER. */
+    s_nEvtUnder = s_nEvtOver = 0;
+    if (h.npevt > 0) {
+        TAGPU_PEVT* o;
+        int i;
+        unsigned layer;
+        const size_t frameB = sizeof(TAGPU_PEVT_FRAME) * TAGPU_PEVT_NSEQ * TAGPU_PEVT_NFRAME;
+        uint32_t* wind;
+        if (!slot_evts(d, s, (VkDeviceSize)TAGPU_PEVT_EVT_AT * 4u +
+                             (VkDeviceSize)h.npevt * sizeof(TAGPU_PEVT)))
+            goto refuse;
+        if (h.pevtFrame) memcpy(s->emap, h.pevtFrame, frameB);
+        else memset(s->emap, 0, frameB);
+        /* the header and this frame's rows; a row past them is never read (NVS tests t - base
+           against n) */
+        wind = (uint32_t*)(void*)(s->emap + (size_t)TAGPU_PEVT_WIND_AT * 4u);
+        if (h.pevtWind && h.pevtWind[1] <= TAGPU_PEVT_WIND)
+            memcpy(wind, h.pevtWind, (4u + 4u * (size_t)h.pevtWind[1]) * 4u);
+        else
+            memset(wind, 0, 16u);
+        o = (TAGPU_PEVT*)(void*)(s->emap + (size_t)TAGPU_PEVT_EVT_AT * 4u);
+        for (layer = 0; layer < TAGPU_PK_NLAYER; layer++)
+            for (i = 0; i < h.npevt; i++) {
+                if (TAGPU_PEVT_LAYER(h.pevt[i].flags) != layer) continue;
+                *o++ = h.pevt[i];
+                if (layer <= 6u) s_nEvtUnder++; else s_nEvtOver++;
+            }
     }
 
     /* A FRAME WITH NO STAGING IS SKIPPED, NOT REFUSED: the atlas this frame
@@ -1308,6 +1618,10 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
     case 0:  return 0;
     default: break;
     }
+    /* THE ALP BLEND'S PATH FOR THIS FRAME (*The ALP blend*): ordered when its pipelines, its
+       index atlas and the engine's table are all on the device; otherwise the 50 % mix. The
+       world's own half -- whether its target is open to be suspended -- is `record`'s. */
+    s_ordThis = s_ordBuilt && s_iHave && alp_upload(d, cb, s, &h);
 
     /* THE RESTORE, AFTER THE UPLOAD IT READS AND BEFORE ANY DRAW THAT SAMPLES
        WHAT IT PAINTS. The draws themselves are issued by the seam, from
@@ -1344,7 +1658,7 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
     } else s_saidRestored = 0;
     twin_bind(d, s);
 
-    /* THE THREE SMALL IMAGES, per slot, so the one-line invariant covers them:
+    /* THE TWO SMALL IMAGES, per slot, so the one-line invariant covers them:
        UNDEFINED in, because the whole of each is re-sent every frame and there
        are therefore no contents to preserve and no layout to carry. */
     memcpy(s->smallMap + SMALL_PALOFF, h.pal, 256 * 4);
@@ -1368,13 +1682,6 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
             memset(o, 0, 32 * 4);
         }
     }
-    /* The grid is one `unsigned short` a cell and the image is RG8: the same
-       two bytes in the same order.
-       With no grid this frame the image is one zero cell, which the shader
-       never reads -- taFog is called only on the `uFog & 1` branch. */
-    if (h.fogGrid) memcpy(s->smallMap + SMALL_FOGOFF, h.fogGrid,
-                          (size_t)fogW * fogH * 2);
-    else           memset(s->smallMap + SMALL_FOGOFF, 0, 2);
 
     img_barrier(cb, s->pal, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
@@ -1382,21 +1689,13 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
     img_barrier(cb, s->lht, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    img_barrier(cb, s->fog, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     copy_rect(cb, s->smallStage, SMALL_PALOFF, s->pal, 256, 1);
     copy_rect(cb, s->smallStage, SMALL_LHTOFF, s->lht, 32, 1);
-    copy_rect(cb, s->smallStage, SMALL_FOGOFF, s->fog, fogW, fogH);
     img_barrier(cb, s->pal, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     img_barrier(cb, s->lht, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    img_barrier(cb, s->fog, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -1408,17 +1707,18 @@ static int prepare_draw(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
     ub.f[2] = h.zoom;                                  /* uZoom      float @8  */
     ub.f[4] = h.zoomCx; ub.f[5] = h.zoomCy;            /* uZoomC      vec2 @16 */
     ub.f[6] = h.depthScale;                            /* uDepthScale float @24 */
+    ub.i[8] = h.eyeX; ub.i[9] = h.eyeY;                /* uEye       ivec4 @32 */
+    ub.i[10] = h.vpL; ub.i[11] = h.vpT;
+    ub.i[12] = (int)h.pevtTick;                        /* uTick        int @48 */
+    memcpy(&ub.f[16], h.encLayer, sizeof h.encLayer);  /* uEncA/B/C        @64 */
     memcpy(s_umap + (size_t)slot * s_ustride, ub.f, UBLK_VS);
     memset(&ub, 0, sizeof ub);
     ub.i[0] = h.restored;                              /* uRestored    int @0  */
-    ub.f[2] = h.fogOrgX; ub.f[3] = h.fogOrgY;          /* uFogOrg     vec2 @8  */
-    ub.f[4] = h.fogCols; ub.f[5] = h.fogRows;          /* uFogDim     vec2 @16 */
-    ub.i[6] = h.fog;                                   /* uFog         int @24 */
-    /* uScafOn @28 IS ALWAYS 0: the scaffold test is not run by this pass (see
-       the file header). Running it would need the B_UNDER draw's own block --
-       a second offset in this buffer and a second descriptor -- because the
-       test applies to that one draw of the frame only. */
-    ub.i[7] = 0;                                       /* uScafOn      int @28 */
+    ub.i[2] = fogW; ub.i[3] = fogH;                    /* uFogSize   ivec2 @8  */
+    ub.i[4] = h.fog;                                   /* uFog         int @16 */
+    /* uScafOn @20 IS ALWAYS 0: the scaffold test is not run by this pass (see
+       the file header). */
+    ub.i[5] = 0;                                       /* uScafOn      int @20 */
     ub.f[8]  = h.scafP[0]; ub.f[9]  = h.scafP[1];      /* uScafP      vec4 @32 */
     ub.f[10] = h.scafP[2]; ub.f[11] = h.scafP[3];
     ub.f[12] = h.uss;                                  /* uSS        float @48 */
@@ -1499,9 +1799,43 @@ void tagpu_vk_fx_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
     uint32_t first = 0;
     int b;
 
-    (void)d;
+    VkPipeline pTri = s_pipeTri, pLine = s_pipeLine, pFlash = s_pipeFlash, pEvt = s_pipeEvt;
+    int ord = 0;
+
     if (s_state != ST_READY || !s_drawThis) return;
     s_drawThis = 0;
+
+    /* THE ORDERED PASS, when `prepare` left an ordered draw and the world is in its target
+       (*The ALP blend*). Binding 48 names the world's colour view of this generation: written
+       here, before this frame binds the set, which no submit still pending uses (the seam
+       waited on this slot's fence). Then the world pass is suspended for the ordered one, which
+       `tagpu_vk_world_order_close` below ends. */
+    if (s_ordBuilt) {
+        VkImageView wv;
+        unsigned gen;
+        if (tagpu_vk_world_order_view(&wv, &gen) && gen) {
+            if (s_slot[slot].ordGen != gen) {
+                VkDescriptorImageInfo ii;
+                VkWriteDescriptorSet wr;
+                memset(&ii, 0, sizeof ii); memset(&wr, 0, sizeof wr);
+                ii.imageView = wv;
+                ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                wr.dstSet = s_slot[slot].dset; wr.dstBinding = 48; wr.descriptorCount = 1;
+                wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                wr.pImageInfo = &ii;
+                vkUpdateDescriptorSets(d->dev, 1, &wr, 0, NULL);
+                s_slot[slot].ordGen = gen;
+            }
+            ord = s_ordThis && tagpu_vk_world_order_open(d, cb);
+        }
+    }
+    if (ord) { pTri = s_pipeOTri; pLine = s_pipeOLine; pFlash = s_pipeOFlash; pEvt = s_pipeOEvt; s_cOrd++; }
+    else s_cMix++;
+    if ((s_cOrd + s_cMix) % 600u == 1u)
+        plog(d, "fx: the ALP blend: %u frame(s) by the engine's table in the pixel interlock, %u by "
+                "the 50 %% mix%s", s_cOrd, s_cMix,
+             s_ordBuilt ? "" : " (no ordered pipelines on this device)");
 
     /* NO Y FLIP, AND THE DEPTH RANGE, AND THEY ARE TWO SEPARATE QUESTIONS.
        This pass writes `gl_Position.y = p.y/uGame.y*2 - 1` on the engine's
@@ -1541,23 +1875,34 @@ void tagpu_vk_fx_record(const TAGPU_VKPASS* d, VkCommandBuffer cb, uint32_t slot
                             &s_slot[slot].dset, 0, NULL);
     vkCmdBindVertexBuffers(cb, 0, 1, &s_slot[slot].vbuf, &off);
 
-    /* THE FOUR BUCKETS IN BUCKET ORDER, each with the pipeline its
-       fixed-function state lives in. Two of them share one: the particle
-       layers under everything and the sprites over it differ only in WHERE
-       they are in this sequence, which is what makes the engine's own layering
-       survive (smoke under weapon sprites, explosions over their flash). */
+    /* THE PARTICLE EVENTS OF LAYERS 0..6 FIRST, where the engine draws those layers, before its
+       projectile pass; then THE THREE BUCKETS IN BUCKET ORDER, each with the pipeline its
+       fixed-function state lives in; then the events of layers 7..9 after the sprites. Where
+       they are in this sequence is what makes the engine's own layering survive (smoke under
+       weapon sprites, explosions over their flash). Sixty vertices an event, ten particles of
+       two triangles. */
+    if (s_nEvtUnder) {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pEvt);
+        vkCmdDraw(cb, 60u * (uint32_t)s_nEvtUnder, 1, 0, 0);
+    }
     for (b = 0; b < TAGPU_FXB_N; b++) {
         VkPipeline pipe;
-        if (!s_n[b]) continue;
-        pipe = (b == TAGPU_FXB_LINES) ? s_pipeLine
-             : (b == TAGPU_FXB_FLASH) ? s_pipeFlash : s_pipeTri;
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        /* the lines bucket holds records, one six-vertex band an instance,
-           at the same stride as every other bucket's vertices */
-        if (b == TAGPU_FXB_LINES) vkCmdDraw(cb, 6, (uint32_t)s_n[b], 0, first);
-        else                      vkCmdDraw(cb, (uint32_t)s_n[b], 1, first, 0);
-        first += (uint32_t)s_n[b];
+        if (s_n[b]) {
+            pipe = (b == TAGPU_FXB_LINES) ? pLine
+                 : (b == TAGPU_FXB_FLASH) ? pFlash : pTri;
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            /* the lines bucket holds records, one six-vertex band an instance,
+               at the same stride as every other bucket's vertices */
+            if (b == TAGPU_FXB_LINES) vkCmdDraw(cb, 6, (uint32_t)s_n[b], 0, first);
+            else                      vkCmdDraw(cb, (uint32_t)s_n[b], 1, first, 0);
+            first += (uint32_t)s_n[b];
+        }
+        if (b == TAGPU_FXB_SPRITES && s_nEvtOver) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pEvt);
+            vkCmdDraw(cb, 60u * (uint32_t)s_nEvtOver, 1, 60u * (uint32_t)s_nEvtUnder, 0);
+        }
     }
+    if (ord) tagpu_vk_world_order_close(d, cb);
 }
 
 /* READY as well as stamped: `atlas_owed` runs after `prepare_draw` in the same
@@ -1616,6 +1961,14 @@ void tagpu_vk_fx_down(const TAGPU_VKPASS* d)
     if (s_pipeTri)   { vkDestroyPipeline(dev, s_pipeTri, NULL);   s_pipeTri = VK_NULL_HANDLE; }
     if (s_pipeLine)  { vkDestroyPipeline(dev, s_pipeLine, NULL);  s_pipeLine = VK_NULL_HANDLE; }
     if (s_pipeFlash) { vkDestroyPipeline(dev, s_pipeFlash, NULL); s_pipeFlash = VK_NULL_HANDLE; }
+    if (s_pipeEvt) { vkDestroyPipeline(dev, s_pipeEvt, NULL); s_pipeEvt = VK_NULL_HANDLE; }
+    if (s_pipeOTri)   { vkDestroyPipeline(dev, s_pipeOTri, NULL);   s_pipeOTri = VK_NULL_HANDLE; }
+    if (s_pipeOLine)  { vkDestroyPipeline(dev, s_pipeOLine, NULL);  s_pipeOLine = VK_NULL_HANDLE; }
+    if (s_pipeOFlash) { vkDestroyPipeline(dev, s_pipeOFlash, NULL); s_pipeOFlash = VK_NULL_HANDLE; }
+    if (s_pipeOEvt)   { vkDestroyPipeline(dev, s_pipeOEvt, NULL);   s_pipeOEvt = VK_NULL_HANDLE; }
+    kill_image(d, &s_iImg, &s_iMem, &s_iView);
+    kill_image(d, &s_tImg, &s_tMem, &s_tView);
+    s_iHave = 0; s_iWritten = 0; s_tHave = 0; s_tSerial = 0; s_ordBuilt = 0; s_ordThis = 0;
     if (s_plo)   { vkDestroyPipelineLayout(dev, s_plo, NULL); s_plo = VK_NULL_HANDLE; }
     if (s_dpool) { vkDestroyDescriptorPool(dev, s_dpool, NULL); s_dpool = VK_NULL_HANDLE; }
     if (s_dsl)   { vkDestroyDescriptorSetLayout(dev, s_dsl, NULL); s_dsl = VK_NULL_HANDLE; }

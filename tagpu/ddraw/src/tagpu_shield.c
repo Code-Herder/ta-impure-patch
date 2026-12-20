@@ -16,14 +16,18 @@
 #include "hook.h"
 #include "tagpu_shield.h"
 #include "tagpu_menu.h"
+#include "tagpu_sharetick.h"
 #include "tagpu_hudinput.h"
 #include "tagpu_wiki.h"
 #include "mouse.h"
 #include "tagpu_zoom.h"
 #include "tagpu_place.h"
+#include "tagpu_rangeown.h"
 #include "tagpu_sweep.h"
+#include "tagpu_board.h"
 #include "tagpu_gui.h"
 #include "tagpu_input.h"
+#include "tagpu_route.h"
 #include "tagpu_log.h"
 
 #define SHIELD_TRIGGER  "tagpu_shield.on"
@@ -200,9 +204,33 @@ static void deliver_key(HWND hwnd, int vk, BOOL up)
 
     set_key(vk, !up);
 
+    /* The drawing board's key, and every key while its text box is open, reach the game no
+       further, as on the real path below; the box's characters are made here as the game's
+       would be and handed to the board */
+    {
+        int board = tagpu_board_key((unsigned)vk, up);
+        if (board)
+        {
+            if (board == 2 && !up)
+            {
+                BYTE keys[256];
+                WORD ch = 0;
+                for (int i = 0; i < 256; i++)
+                    keys[i] = (BYTE)((s_down[i] ? 0x80 : 0) | (s_toggle[i] ? 1 : 0));
+                if (ToAscii((UINT)vk, scan, keys, &ch, 0) == 1)
+                    tagpu_board_char(ch & 0xFF);
+            }
+            return;
+        }
+    }
+
     /* Alt+Z / Alt+X with a building armed step the placement's spacing and reach the game no
        further, as on the real path below; Alt is virtual here, so the module asks for it */
     if (!up && tagpu_place_key((unsigned)vk, 0))
+        return;
+    /* Alt+. / Alt+, in play cycle the selected unit's range rings (tagpu_rangeown.h); TA would
+       page the build menu with them */
+    if (!up && tagpu_rangeown_key((unsigned)vk, 0))
         return;
 
     to_game(hwnd, up ? WM_KEYUP : WM_KEYDOWN, (WPARAM)vk, lparam);
@@ -218,8 +246,10 @@ static void deliver_key(HWND hwnd, int vk, BOOL up)
         for (int i = 0; i < 256; i++)
             keys[i] = (BYTE)((s_down[i] ? 0x80 : 0) | (s_toggle[i] ? 1 : 0));
 
-        /* the reclaim sweep's keys reach the game no further, as on the real path below */
-        if (ToAscii((UINT)vk, scan, keys, &ch, 0) == 1 && !tagpu_sweep_char(ch & 0xFF))
+        /* the board's and the reclaim sweep's keys reach the game no further, as on the real
+           path below */
+        if (ToAscii((UINT)vk, scan, keys, &ch, 0) == 1 && !tagpu_board_char(ch & 0xFF) &&
+            !tagpu_sweep_char(ch & 0xFF))
             to_game(hwnd, WM_CHAR, (WPARAM)(ch & 0xFF), lparam);
     }
 }
@@ -288,7 +318,8 @@ static int deliver_mouse(HWND hwnd, int code, int gx, int gy)
        (tagpu_wiki.c). Closed, it takes a press on its button and the release of a press it took.
        The release of a button the engine holds, made while it is open, goes on at the frozen
        point, which g_ddraw.cursor already holds, with no client point. */
-    switch (tagpu_wiki_mouse(code, dev_x, dev_y, gx, gy))
+    /* a double-click is a press to the wiki, as on the real path */
+    switch (tagpu_wiki_mouse(code == TAGPU_M_LDBL ? TAGPU_M_LDOWN : code, dev_x, dev_y, gx, gy))
     {
     case 0:
         break;
@@ -322,6 +353,7 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
     switch (code)
     {
     case TAGPU_M_LDOWN: msg = WM_LBUTTONDOWN; vk = VK_LBUTTON; down = 1; break;
+    case TAGPU_M_LDBL:  msg = WM_LBUTTONDBLCLK; vk = VK_LBUTTON; down = 1; break;
     case TAGPU_M_LUP:   msg = WM_LBUTTONUP;   vk = VK_LBUTTON;           break;
     case TAGPU_M_RDOWN: msg = WM_RBUTTONDOWN; vk = VK_RBUTTON; down = 1; break;
     case TAGPU_M_RUP:   msg = WM_RBUTTONUP;   vk = VK_RBUTTON;           break;
@@ -338,18 +370,23 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
     }
 
     /* The render-options sprocket owns its own 28x28 of the top bar, the
-       replay HUD its controls, and the reclaim sweep a right press during its
-       drag and a left press on its popup; all three are hit-tested HERE as well as on the real-message path
+       replay HUD its controls, the drawing board every press while its key is held, and the
+       reclaim sweep a right press during its drag and a left press on its popup; all four are
+       hit-tested HERE as well as on the real-message path
        below: with the shield armed this is the ONLY path a tacli instance's
        clicks take, and with it disarmed it is the only path a player's do not.
        A press one consumes is dropped whole -- no message and
        no virtual key state, which the engine polls -- and its release is
        dropped too, but always clears the key so the engine is never left
-       holding a button. The HUD is hit in client pixels, so only a device
+       holding a button. A double-click goes to the share tick alone, not through the
+       sprocket's test, as on the real path below. The HUD
+       is hit in client pixels, so only a device
        injection can reach it; a click in the engine's own space passes under
        it to the engine. */
-    if ((vk == VK_LBUTTON && tagpu_menu_click(gx, gy, down)) ||
+    if ((vk == VK_LBUTTON && (msg == WM_LBUTTONDBLCLK ? tagpu_sharetick_click(gx, gy, 1)
+                                                      : tagpu_menu_click(gx, gy, down))) ||
         ((vk == VK_LBUTTON || vk == VK_RBUTTON) && tagpu_hudinput_button(dev_x, dev_y, gx, gy, down, vk == VK_RBUTTON)) ||
+        (vk && tagpu_board_mouse(msg)) ||
         ((vk == VK_LBUTTON || vk == VK_RBUTTON) && tagpu_sweep_mouse(gx, gy, down, vk == VK_RBUTTON)))
     {
         if (!down) set_key(vk, FALSE);
@@ -386,8 +423,31 @@ static int deliver_engine(HWND hwnd, int code, int gx, int gy, int dev_x, int de
     return TAGPU_DELIVER_ENGINE;
 }
 
+/* the capture a share-tick press took, until its release or until another window takes it */
+static BOOL s_tickCapture;
+
+/* A press of any button, real or injected: the window's press stream, which the mouse ring's tags
+   pair a double-click against (tagpu_route.h, THE PRESS A RECORD IS). */
+static int is_window_press(UINT msg, WPARAM wparam)
+{
+    unsigned code;
+    switch (msg) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+        return 1;
+    case WM_TAGPU_MOUSE:
+        code = (unsigned)(wparam & TAGPU_M_CODE) & ~(unsigned)TAGPU_M_DEV;
+        return code == TAGPU_M_LDOWN || code == TAGPU_M_LDBL || code == TAGPU_M_RDOWN ||
+               code == TAGPU_M_MDOWN;
+    }
+    return 0;
+}
+
 BOOL tagpu_shield_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT* result)
 {
+    /* first, before anything below can take the press: fake_WndProc calls this for every message */
+    if (is_window_press(msg, wparam)) tagpu_route_window_press();
+
     /* Each tagged message reports its sequence number once its delivery has returned: TA's
        window procedure has pushed whatever the message pushes into the engine's rings by then,
        which is the half of consumption tagpu_input.c cannot read from the rings themselves. */
@@ -406,7 +466,7 @@ BOOL tagpu_shield_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRE
             *result = 0;
             return TRUE;
         }
-        if (!tagpu_sweep_char((unsigned)(wparam & 0xFF)))
+        if (!tagpu_board_char((unsigned)(wparam & 0xFF)) && !tagpu_sweep_char((unsigned)(wparam & 0xFF)))
             to_game(hwnd, WM_CHAR, wparam, 1);
         tagpu_input_delivered((unsigned)lparam, TAGPU_DELIVER_ENGINE);
         *result = 0;
@@ -456,6 +516,15 @@ BOOL tagpu_shield_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRE
        client point, and it tests the panel at the sprocket's point, so the two
        split the screen on one conversion. A double click is a press to the
        HUD: the window's class may turn a second press into one. */
+    /* The drawing board's middle button: neither the engine (its mouse table ends at 0x206,
+       0x4B5E3B..0x4B5E4A) nor any client above reads it, so it is offered here alone. */
+    if ((msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_MBUTTONDBLCLK) &&
+        !tagpu_shield_on() && tagpu_board_mouse(msg))
+    {
+        *result = 0;
+        return TRUE;
+    }
+
     if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
         msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDBLCLK)
     {
@@ -467,8 +536,24 @@ BOOL tagpu_shield_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRE
            player's buttons never reach the engine, so they neither end its drag nor pick a row
            of its popup */
         int took = (!right && msg != WM_LBUTTONDBLCLK && tagpu_menu_click(cx, cy, down)) ||
+                   (msg == WM_LBUTTONDBLCLK && tagpu_sharetick_click(cx, cy, 1)) ||
                    tagpu_hudinput_button(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), cx, cy, down, right) ||
+                   (!tagpu_shield_on() && tagpu_board_mouse(msg)) ||
                    (!tagpu_shield_on() && tagpu_sweep_mouse(cx, cy, down, right));
+
+        /* A share-tick drag holds the mouse: with the capture, Windows sends this window the
+           release wherever it happens, or WM_CAPTURECHANGED (below) when another window takes
+           the mouse, so the drag cannot outlive the button. */
+        if (took && !right && down && tagpu_sharetick_dragging())
+        {
+            SetCapture(hwnd);
+            s_tickCapture = TRUE;
+        }
+        else if (msg == WM_LBUTTONUP && s_tickCapture)
+        {
+            s_tickCapture = FALSE;
+            ReleaseCapture();
+        }
 
         if (took)
         {
@@ -481,17 +566,51 @@ BOOL tagpu_shield_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRE
        messages go on as before. */
     if (msg == WM_KILLFOCUS || msg == WM_CAPTURECHANGED || (msg == WM_ACTIVATEAPP && !wparam))
     {
+        if (msg == WM_CAPTURECHANGED) s_tickCapture = FALSE;
         tagpu_hudinput_cancel();
+        tagpu_sharetick_cancel();
         tagpu_wiki_cancel();
         tagpu_sweep_cancel();
+        tagpu_board_cancel();
     }
 
     if (!tagpu_shield_on())
     {
+        /* the drawing board's key, every key while its text box is open, and every character
+           while either holds: the engine sees none of them */
+        if (msg == WM_KEYDOWN || msg == WM_KEYUP)
+        {
+            int board = tagpu_board_key((unsigned)wparam, msg == WM_KEYUP);
+            if (board == 1 && msg == WM_KEYDOWN)
+            {
+                /* the draw key's own character must not reach an open text box. TranslateMessage
+                   posted it before this key-down was dispatched, and posted messages are taken
+                   before input ones, so the one WM_CHAR waiting now is this key's */
+                MSG m;
+                PeekMessageA(&m, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE);
+            }
+            if (board)
+            {
+                *result = 0;
+                return TRUE;
+            }
+        }
+        if (msg == WM_CHAR && tagpu_board_char((unsigned)(wparam & 0xFF)))
+        {
+            *result = 0;
+            return TRUE;
+        }
         /* Alt+Z / Alt+X with a building armed: the placement's spacing, the player's keys only
            while the shield lets them through. A letter under Alt is WM_SYSKEYDOWN. */
         if ((msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) &&
             tagpu_place_key((unsigned)wparam, msg == WM_SYSKEYDOWN))
+        {
+            *result = 0;
+            return TRUE;
+        }
+        /* Alt+. / Alt+, in play: the selected unit's range rings, not TA's build-menu pages */
+        if ((msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) &&
+            tagpu_rangeown_key((unsigned)wparam, msg == WM_SYSKEYDOWN))
         {
             *result = 0;
             return TRUE;

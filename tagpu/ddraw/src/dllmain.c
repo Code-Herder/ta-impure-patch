@@ -11,6 +11,8 @@
 #include "hook.h"
 #include "indeo.h"
 #include "tagpu_wiki.h"
+#include "tagpu_modsui.h"
+#include "tagpu_perpetual.h"
 #include "tagpu_takeover.h"
 #include "tagpu_patches.h"
 #include "tagpu_limits.h"
@@ -24,17 +26,34 @@
 #include "tagpu_gui.h"
 #include "tagpu_markown.h"
 #include "tagpu_settings.h"
+#include "tagpu_profiles.h"
+#include "tagpu_modinst.h"
+#include "tagpu_modmem.h"
+#include "tagpu_modload.h"
 #include "tagpu_zoom.h"
 #include "tagpu_vpwide.h"
 #include "tagpu_resource.h"
 #include "tagpu_place.h"
+#include "tagpu_worldq.h"
 #include "tagpu_route.h"
 #include "tagpu_sweep.h"
+#include "tagpu_board.h"
+#include "tagpu_factoryq.h"
+#include "tagpu_formation.h"
 #include "tagpu_datakeys.h"
 #include "tagpu_reclaim.h"
 #include "tagpu_recorder.h"
 #include "tagpu_replay.h"
 #include "tagpu_puppet.h"
+#include "tagpu_allysight.h"
+#include "tagpu_allypanel.h"
+#include "tagpu_seatcontact.h"
+#include "tagpu_impai.h"
+#include "tagpu_income.h"
+#include "tagpu_guard.h"
+#include "tagpu_scatter.h"
+#include "tagpu_pathfind.h"
+#include "tagpu_skirmish.h"
 #include "tagpu_cobtrace.h"
 #include "tagpu_opt.h"
 #include "tagpu_menu.h"
@@ -105,6 +124,8 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
         /* tagpu: the in-game wiki's cursor lock (tagpu_wiki.h), which fake_GetCursorPos takes
            once a DirectDraw object exists -- long after this. */
         tagpu_wiki_init();
+        tagpu_modsui_init();
+        tagpu_perpetual_init();
 
         /* tagpu: in a tacli test launch, TotalA.exe's registry is a file (tagpu_regstore.h).
            Before anything else of ours, and long before TotalA.exe's entry point: the
@@ -127,6 +148,13 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
 #endif
 
         cfg_load();
+
+        /* tagpu: what the last run's mod install left, settled before anything looks in mods\ (tagpu_modinst.h). */
+        tagpu_modinst_sweep_at_start();
+        tagpu_modmem_sweep();
+
+        /* tagpu: a mod chosen by mod= (tagpu_modload.h): its image in place before Impure's first patch */
+        tagpu_modload_begin();
 
         /* tagpu: apply our engine byte-patches to the loaded exe before TA runs
            (e.g. skip the DirectX startup warning). Exe on disk stays pristine. */
@@ -160,25 +188,20 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
            exists next to the exe; all detours are byte-match guarded. */
         tagpu_tracer_init();
 
-        /* tagpu: Phase B own-the-draw — skip the engine's software rasterise of
-           the per-unit composite for chosen types (GPU thread paints instead).
-           No-op unless "tagpu_owndraw.on" exists; byte-match guarded. Five sites,
-           all disjoint from the suppress/tracer detours: the two rasterisers
-           0x459830/0x459C70, the build-state effect 0x458DD0, and the two
-           structure-shadow branches 0x4592BF/0x459522. EVERY ONE OF THEM
-           DECIDES PER DRAW against a flag a live lane sets — installing them
-           suppresses nothing. */
+        /* tagpu: on a Vulkan launch the engine draws no unit -- DrawUnit's call
+           of the composite at 0x45AE73 is removed, byte-match guarded; after
+           cfg_load, whose tagpu_gdi.on decides the backend. Disjoint from the
+           suppress/tracer detours on DrawUnit's entry 0x45AC20. */
         tagpu_owndraw_init();
 
-        /* tagpu: own the effects draw — redirect the two effects-pass call sites
-           in DrawGameScreen and detour four draw leaves (0x46BAE0/0x4B8EC0/
-           0x4211D0/0x4B7F90), all disjoint from the detours above. No-op unless
-           "tagpu_fxown.on" exists; byte-match guarded, all-or-nothing. */
+        /* tagpu: on a Vulkan launch the engine draws no effect -- the two
+           effects-pass call sites in DrawGameScreen redirected and five draw
+           leaves (0x46BAE0/0x4B8EC0/0x4211D0/0x4B7F90/0x471F90) detoured, all
+           disjoint from the detours above; byte-match guarded. */
         tagpu_fxown_init();
 
-        /* tagpu: own the engine's feature draw. No-op unless
-           "tagpu_featown.on" exists; byte-match guarded; one leaf,
-           0x46A610, disjoint from every other detour. */
+        /* tagpu: on a Vulkan launch the engine draws no feature -- one leaf,
+           0x46A610, disjoint from every other detour; byte-match guarded. */
         tagpu_featown_init();
 
         /* tagpu: own the engine's terrain draw and, with it, the fog overlay.
@@ -189,12 +212,18 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
            lazy rebuild. */
         tagpu_terrown_init();
 
-        /* fogwide: the fog grid over the ZOOMED-OUT view (tagpu_fogwide.h).
-           No engine patch of its own: it is ticked on the game thread, at
-           terrown's fog-overlay call site when that is ours and otherwise, on
-           the Vulkan renderer, in the packet publisher's `after`; the tick
-           does nothing until this has run. It builds at every zoom;
-           `tagpu_fogwide.off` turns it off. */
+        /* tagpu: on a Vulkan launch the engine holds no map tile: LoadTNTFile
+           0x429660 replaced, byte-match guarded, only when the terrain window
+           bound 0x484057 that tagpu_apply_patches installs is in. */
+        tagpu_terrown_tiles_init();
+
+        /* fogwide: the fog of war's source bits for the whole map
+           (tagpu_fogwide.h). No engine patch of its own: it is ticked on the
+           game thread, at terrown's fog-overlay call site when that is ours
+           and otherwise, on the Vulkan renderer, in the packet publisher's
+           `after`; the tick does nothing until this has run. There is no
+           switch: a frame without the source hides every unit the watched
+           player does not own (tagpu_native.c), so fog has no off. */
         tagpu_fogwide_init();
 
         /* tagpu: own the engine's world-space UI markers — health bars
@@ -213,8 +242,9 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
         /* tagpu: the flip observer AND the UI renderer's leaves (Phase E,
            tagpu_gui.h). TWO INSTALLS: the observer of the flip 0x4C63A0 goes
            in whenever the engine's bytes match there, with NO trigger, because
-           it is the only host of the on-demand trigger family and therefore of
-           every `tacli` verb and of the key/click injection. "tagpu_gui.on"
+           it hosts the on-demand trigger family and therefore every `tacli`
+           verb and the key/click injection (a no-draw test's undrawn frames
+           reach the family through tagpu_gui_nodraw_frame instead). "tagpu_gui.on"
            gates the 17 LEAVES, the arena and the census, and those are still
            byte-matched all-or-nothing. Every detour calls the original, so the
            engine draws exactly as before — we only watch. The leaves it
@@ -276,6 +306,28 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
            0x48AAC0), installed whole or not at all. */
         tagpu_puppet_init();
 
+        /* tagpu: allied sight (tagpu_allysight.h): allies share their sight, their death vision,
+           their explored map and their radar and sonar contacts, their jammers spare each other
+           and their cloaked and submerged units stay visible, and the sight counters never wrap.
+           Prologue detours on the stamp 0x482270, the removal 0x481D50, the explored map's stamp
+           0x481930, the sight rebuild 0x4816A0 and the players init 0x464990, three call stubs
+           in the stamp's body and redirects of the calls 0x49555F and 0x486845; then the radar
+           pass's four sites with the minimap's dot test, and UnitInPlayerLOS's owner test, each
+           set byte-matched and all-or-nothing, disjoint from every detour above. */
+        tagpu_allysight_init();
+
+        /* tagpu: the unit panel shows an ally's unit as the player's own (tagpu_allypanel.h):
+           the panel 0x46A860's five owner tests 0x46AC85, 0x46B013, 0x46B10E, 0x46B457 and
+           0x46B611 also pass for an owner tagpu_allysight_shares names, byte-matched and all or
+           none, disjoint from every site above; a remote ally's resource numbers stay hidden. */
+        tagpu_allypanel_init();
+
+        /* tagpu: every seat targets with its own and its allies' contacts (tagpu_seatcontact.h):
+           the acquisition 0x40AA40's two calls 0x40AD3E and 0x40B2E9 redirected, its radar read
+           0x40AB3F and UnitInPlayerLOS's sonar gate 0x465B30, byte-matched and all or none,
+           disjoint from every site above. */
+        tagpu_seatcontact_init();
+
         /* tagpu: the COB script-call oracle. No-op unless
            "tagpu_cobtrace.on" exists; five sites inside the COB engine
            (0x4B08C0, 0x4B0DA0, 0x4B19D0, 0x4B1A99 and the RNG call at
@@ -291,6 +343,37 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
         /* tagpu: the demo recorder's test lever tagpu_rec.decline (tagpu_recorder.h), read
            before the registry closes its lever list for the same reason. */
         tagpu_rec_lever_init();
+
+        /* tagpu: ImpAI's test levers (tagpu_impai.h), read before the registry closes its lever list
+           for the same reason; the install below acts on them. */
+        tagpu_impai_levers();
+
+        /* tagpu: the handicap ladder's income lever (tagpu_income.h): reads tagpu_impai_income.on before the
+           registry closes its lever list, and redirects the economy pass's call 0x46555A, byte-matched,
+           disjoint from every site above; with no lever every seat's pass runs as stock. */
+        tagpu_income_init();
+
+        /* tagpu: builders guarding a factory (tagpu_guard.h): the guard handler's assist 0x40654B,
+           byte-matched, disjoint from every site above; a guard that is not a ground builder's of a
+           finished plant runs as stock. */
+        tagpu_guard_init();
+
+        /* tagpu: clearing a build site (tagpu_scatter.h): MobileBuild's blocked-site branch 0x403CD0 and
+           its VTOL twin 0x41400D, byte-matched, disjoint from every site above; a site with none of
+           the builder's idle units on it is waited on and abandoned as stock. */
+        tagpu_scatter_init();
+
+        /* tagpu: the ground units' pathfinder (tagpu_pathfind.h): the players phase's call of the
+           engine's scheduler 0x464F92 sent to ours, the step's call 0x4955E5 sent to the join that
+           applies a tick's results, and set goal 0x44F2A0 observed -- the join and the observer
+           inert unless the scheduler is ours -- byte-matched with the three engine functions ours
+           calls; a failure is refused at the first DirectDraw call (tagpu_pathfind_report). It
+           then makes up to three threads that search beside the game thread; made under
+           the loader lock, they start when this attach returns and wait until the scheduler wakes
+           them. With "tagpu_pathverify.on" the
+           engine's scheduler stays and four observers at 0x40EB70, 0x40D900, 0x40E050 and 0x440BE0
+           run our search beside it, reading only. Disjoint from every site above. */
+        tagpu_pathfind_init();
 
         /* tagpu: the simulation-state registry (tagpu_simreg.h) -- after the last simulation
            module above has installed, so its line counts every declaration and every lever
@@ -329,6 +412,17 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
            tagpu_replay.play asked for the level; the replay's step rides B2's stub. */
         tagpu_replay_init();
 
+        /* tagpu: ImpAI's seam (tagpu_impai.h), only once replay's sites went in, the level
+           init's PLAYERS call among them, which runs ImpAI's level init, and the teardown wrap
+           (tagpu_reclaim_init above), which runs its level end: the players phase's call of the
+           stock AI tick, 0x465031, is byte-matched and redirected to a wrapper that always calls
+           the stock tick, so the recorder's observer on that tick's entry 0x408C40 still runs. */
+        tagpu_impai_init();
+
+        /* tagpu: the SKIRMISH seat button's ImpAI step (tagpu_skirmish.h), after the seam, whose
+           availability it reads: two call-site redirects in the screen's handler and init. */
+        tagpu_skirmish_init();
+
         /* tagpu: HUD scale (Phase F, gui-renderer.md 22) -- the in-game HUD
            magnified inside the player's Screen Size, with the world viewport
            shrunk by exactly as much. One observer on the background loader
@@ -351,11 +445,18 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
            disjoint from every detour above; `tagpu_menu.off` disables it. */
         tagpu_menu_init();
         tagpu_resource_init();
-        /* the in-play handler's shared hooks, before both of their clients (tagpu_route.h) */
+        /* the in-play handler's shared hooks, before every one of their clients (tagpu_route.h) */
         tagpu_route_init();
+        /* the build cursor's site-test call decoded, once the patches have written it (tagpu_worldq.h) */
+        tagpu_worldq_init();
         /* after the resource module: its observer on 0x4197D0 must come first (tagpu_place.h) */
         tagpu_place_init();
         tagpu_sweep_init();
+        tagpu_board_init();
+        /* after tagpu_rec_init: it decodes the clicks' call sites the recorder rewrites */
+        tagpu_formation_init();
+        /* the build menu's queue call (tagpu_factoryq.h); no ordering need */
+        tagpu_factoryq_init();
 
         /* tagpu: the frame packet's publisher (tagpu_packet_pub.h): ONE more
            observer on DrawGameScreen 0x468CF0, chained AFTER the menu's -- its
@@ -463,6 +564,10 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
             indeo_enable();
         timeBeginPeriod(1);
         hook_init();
+        tagpu_modinst_lever();
+        /* tagpu: last, so its snapshot holds all of Impure's attach (tagpu_modload.h) */
+        tagpu_modload_end();
+
         break;
     }
     case DLL_PROCESS_DETACH:
@@ -479,13 +584,18 @@ BOOL WINAPI DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
         tagpu_settings_detaching();
         cfg_save();
         tagpu_settings_final();
+        tagpu_profiles_final();
 
         if (!tagpu_regstore_active())
             indeo_disable();
         timeEndPeriod(1);
         keyboard_hook_exit();
         dinput_hook_exit();
-        hook_exit();
+        /* tagpu: in a test launch the module is pinned (tagpu_regstore.c), so no slot can outlive
+           it, and putting the real GetProcAddress back would hand a folder DLL's last lookups
+           ADVAPI32's own registry functions */
+        if (!tagpu_regstore_active())
+            hook_exit();
 
         SetThreadExecutionState(ES_CONTINUOUS);
 
@@ -535,7 +645,10 @@ FARPROC WINAPI DDGetProcAddress(HMODULE hModule, LPCSTR lpProcName)
 {
     TRACE("%s [%p]\n", __FUNCTION__, _ReturnAddress());
 
-    return real_GetProcAddress(hModule, lpProcName);
+    /* tagpu: the store answers a registry function looked up here as it does through the
+       kernel32 import (tagpu_regstore.h) */
+    return (FARPROC)tagpu_regstore_proc((void*)real_GetProcAddress(hModule, lpProcName),
+                                        __builtin_return_address(0));
 }
 
 HRESULT WINAPI DirectDrawCreate(GUID FAR* lpGUID, LPDIRECTDRAW FAR* lplpDD, IUnknown FAR* pUnkOuter)
@@ -543,6 +656,8 @@ HRESULT WINAPI DirectDrawCreate(GUID FAR* lpGUID, LPDIRECTDRAW FAR* lplpDD, IUnk
     TRACE("-> %s(lpGUID=%p, lplpDD=%p, pUnkOuter=%p) [%p]\n", __FUNCTION__, lpGUID, lplpDD, pUnkOuter, _ReturnAddress());
 
     tagpu_limits_report();
+    tagpu_pathfind_report();
+    tagpu_modload_check();
     tagpu_takeover_verify_image();
 
     HRESULT ret;
@@ -591,6 +706,8 @@ HRESULT WINAPI DirectDrawCreateEx(GUID* lpGuid, LPVOID* lplpDD, REFIID iid, IUnk
         _ReturnAddress());
 
     tagpu_limits_report();
+    tagpu_pathfind_report();
+    tagpu_modload_check();
     tagpu_takeover_verify_image();
 
     HRESULT ret;

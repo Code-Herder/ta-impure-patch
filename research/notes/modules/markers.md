@@ -13,7 +13,7 @@ Addresses are VAs for our pristine build (ImageBase `0x400000`, md5 `8e74a1dffa1
 | `0x4699EB` | `call 0x46A530` — selection rect, ground sweep | call-site redirect, **per-unit** test |
 | `0x469B8A` | `call 0x46A530` — selection rect, air sweep | call-site redirect, per-unit test |
 | `0x469BD7` | `call 0x471F90(ctx,8)` — hook 8, the marker block's start | call-site redirect; since G13p it opens no capture — it brackets the order arena's block and **latches `[globals+0x204]`/`+0x208`**, the font and text colour the block's own text would use |
-| `0x469D2C` | `call 0x471F90(ctx,9)` — hook 9, the block's end | call-site redirect; closes the order arena's block |
+| `0x469D2C` | `call 0x471F90(ctx,9)` — hook 9, the block's end | call-site redirect; closes the order arena's block, then, while this pass does not draw the cursor layer (`g_cursor` clear: GDI, `mark.on=nocursor`/`passive`, or `mark` unarmed), blits the formation move's dots into the engine's frame (`tagpu_formation_gdi`, `0x4B8500`), before the layer-9 particles |
 | `0x469CF9` | `call 0x4C14F0` — the group digit | call-site redirect; the engine's call is **skipped** and the digit re-drawn out of our text atlas (G13p) |
 | `0x469EC5` | `call 0x4BF8C0` — build-cursor rect | call-site redirect; the engine's call is **skipped** and the rect re-drawn (G13n) |
 | `0x469F1E` | `call 0x4BF8C0` — drag band box | call-site redirect, same — one rect, one gate, both re-drawn |
@@ -67,8 +67,9 @@ and then teleported 4 px while the body glided underneath it, which is what the 
 as a diagonal twitch at max zoom-in. (The selection rect never showed it because it does not
 actually floor in these units — `tagpu_native.c` snaps its corners *forward through the zoom*,
 floors there and comes back. The glyph atlas has done the same since G15.) `tagpu_mark.c`'s
-`snap_device()` is now that rule, shared by the bar, the group digit and the text, so the step
+`snap_device()` is now that rule, shared by the bar and the anchor of the group digit, so the step
 is **1/ss of a displayed pixel at every zoom** and the bound does not grow with the zoom at all.
+Bitmaps go one step coarser, to a whole game pixel (`snap_game_px`), for the reason given where the glyph atlas is described below.
 
 **Measured** on a walking commander, 1920x1080, camera pinned, TA's normal game speed, at 4x —
 the separation between the bar and the body it sits over, in *displayed* pixels
@@ -162,6 +163,29 @@ OFFSCREEN's own width and height, and the offscreen is screen-sized while `vpwid
 projection run far outside it, so at zoom < 1 the engine's own clipper threw the outer ring's
 markers away before our buffer saw them.
 
+**The engine's `ShowRanges` set gives way to the weapon range rings.** The snapshot takes the
+toggle `main+0x391BF` as on only while the rings are off (`tagpu_order_snapshot`:
+`showRanges = flag && !tagpu_rangeown_on()`), and that one value gates both limbs that draw it —
+`draw_ranges`' labelled per-unit circles (`0x4390A0`'s `ShowRanges` branch) and `draw_sprite`'s
+AoE and coverage circles at an order's target (`0x439740`'s `0x439811..0x439948`). So with
+`ranges` on (the default) the rings replace them, and `ranges=off` brings them back as the engine
+draws them. The normal-play limb does not read it: a cloaked unit's `mincloak` circle and a
+kamikaze's two circles are drawn either way ([range rings](range-rings.html)).
+
+**The formation move's dots draw with the order art** ([formation](formation.html), *The
+preview*). While a formation drag is held the frame packet carries its slots by value
+(`PK_FORMDOT`, at most 1500, bounded at the acquire), and `tagpu_mark_gather` hands them to
+`tagpu_order_formation_gather` right after the placement's sites, under the same gate
+(`tagpu_mark_cursor_ours`: the cursor layer is ours). Each dot is the move waypoint sprite,
+`cursor_ary[14]`, drawn as `draw_sprite` draws an order's — the engine's frame rule, 0.70
+opacity, one texel a screen pixel at every zoom — into the order art's bucket (`MAXORDA`, 6000
+quads shared with the order markers, a refusal ending the dots for the frame), so the dots are
+fogged as the order sprites are. The atlas is the order module's: without `order.on` there are no
+dots on this lane, and with it the packet's fill builds the atlas the first time a dot rides
+(`tagpu_order_art_ensure`), since the order snapshot builds it only behind the engine's Shift
+gate. `mark: … form=` counts the dots drawn and `order: … form= formover=` the dots drawn and
+refused.
+
 **And the text went the same way in G13p.** The bound on a string is not even a clip:
 `DrawTextCustomFont 0x4C14F0` measures the whole box, tests it for CONTAINMENT in the
 context's clip rect (`0x4C6AE0` + `0x4B6750`) and draws nothing at all if it does not fit. So
@@ -170,8 +194,22 @@ stopping short. `tagpu_text.c` calls the blitter underneath, `0x4CCF60`, which t
 and a pitch directly and has no bound of any kind, with `(fg,bg,transparent) = (255,0,0)` —
 that turns it into a 1-bit coverage mask, so one raster per string serves every colour it is
 drawn in. Each string lands once in a shelf-packed 512×256 atlas; the quads are constant
-SCREEN size and snapped to the device pixel grid by pre-image, because a bitmap glyph at a
-fractional anchor resolves each 1-px stroke across two device pixels.
+SCREEN size and snapped by pre-image to a whole **game pixel** (`snap_game_px`), not the 1/ss
+target pixel: the target is box-resolved to the game resolution, so a bitmap on an odd target pixel
+at ss 2 comes out half-covered over two game pixels, each 1-px stroke a grey smear. Every bitmap in
+the pass takes this snap: the labels, the group digits, the reclaim sweep's readout, the order art
+and the strategic icons. Under `devres` nothing resolves, a texel is `ss` target pixels wide and
+whole on any target pixel, so the snap falls back to the target grid (`snap_device`) and the bitmap
+keeps the finer step.
+
+**The strategic icons are a draw of this pass** ([strategic icons](icons.html), *The draw*): one
+blended, unfogged, untested quad an icon, constant screen size and snapped like the text, the
+first draw of the pass's top-layer record (the selection rects are recorded on their own, before
+the effects) — under the orders, the bars, the digits and every UI layer —
+with its own texture kind (`TAGPU_MK_TEX_ICON`), its own atlas and the FS branch `uText == 2`. The
+health-bar loop and the group digits skip a unit whose model an icon hides, and the draw list's
+cap `TAGPU_MK_MAXDRAW` is 24, room above the 22 draws a full frame can record (23 draw sites; the placement and the sweep never draw on one frame) (a draw past it drops the
+whole marker layer for the frame).
 
 **Window A is retired, and the identity blend LUT with it.** `0x439740` is the only
 alpha-composited marker: it reads the destination pixel through `tab[(src<<8)|dst]`, and while
@@ -197,10 +235,10 @@ in short:
 
 | where | what |
 |---|---|
-| `tagpu_native.c` `selbox_emit`, `selbox_aabb` | the GL pass's geometry, unchanged: root-piece bounds (cached per template node, dropped in `cache_gen_check`), `0x4B6CC0`'s angle triple, `0x467A50`'s truncating projection, zoom snap; emitted in the unit hand-over loop at key `enc − 0.5`, ahead of every skip |
+| `tagpu_native.c` `selbox_emit`, `selbox_aabb` | the GL pass's geometry, unchanged: root-piece bounds (cached per model id in a table sized to `udef_count`, one slot per unit type; dropped in `cache_gen_check`), `0x4B6CC0`'s angle triple, `0x467A50`'s truncating projection, zoom snap; emitted in the unit hand-over loop at key `enc − 0.5`, ahead of every skip |
 | `tagpu_mark.c` `tagpu_mark_emit_selbox` | the bucket and the ownership gate (armed, not `passive`, not `noselbox`); the rects are the first draw of the list and its only `depth` draw; the vertex grows to 8 floats (clip z, 0 for every other marker) |
 | `tagpu_mark.c` `SVS`/`SFS` | a program of its own: the line is a band extended along the segment and `ceil(3·scale) + 2` target px wide, and the fragment stage keeps a sample only when its GAME pixel is on `DrawLine`'s Bresenham (`0x4CC7AB`) |
-| `tagpu_vk_mark.c` `s_pipeLineZ` | that program, Bresenham line mode, depth test `LESS`, writes off; `uPx` written at record time from the target's real extent (`FS_SZ` 48, `FS_PX` 32) |
+| `tagpu_vk_mark.c` `s_pipeLineZ` | that program, Bresenham line mode, depth test `LESS`, depth written, recorded alone between the units and the effects (`tagpu_vk_mark_record_rects`; [UI markers](../ui-markers.html) §1 has why); `uPx` written at record time from the target's real extent (`FS_SZ` 48, `FS_PX` 32) |
 
 **Why a fragment test rather than a line.** The first cut drew the rect with the pass's own
 Bresenham line pipeline at `ss` width. In the `ss×` target a diagonal steps half a game pixel at

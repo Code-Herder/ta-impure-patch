@@ -92,11 +92,16 @@ THE TRANSFORM, in full. Each item is mechanical and applies to every shader:
   6. FRAGMENT OUTPUTS take locations in declaration order, unless the source
      already gives one a `layout(location=)`.
   7. `gl_VertexID` / `gl_InstanceID` become `gl_VertexIndex` /
-     `gl_InstanceIndex`. `firstVertex` is 0 in every draw that reads
-     `gl_VertexID`, so the two names mean the same value there. The line draws
-     (tagpu_vk_mark.c, tagpu_vk_fx.c) pass a nonzero `firstInstance`, which only
-     moves the fetch of their per-instance attributes; no shader reads
-     `gl_InstanceID`, and one that did would be offset by it under Vulkan.
+     `gl_InstanceIndex`. `gl_VertexIndex` counts from the draw's `firstVertex`
+     as GL's `gl_VertexID` counts from `first`, so the two mean the same value
+     in every draw: the effects pass's event draws (tagpu_vk_fx.c) pass a
+     nonzero `firstVertex` and read the index as a place in the whole event
+     buffer. `firstInstance` is 0 in the one draw whose shader reads
+     `gl_InstanceID` (the terrain, tagpu_vk_terr.c), where GL's does not count
+     from it and Vulkan's does, so the two names mean the same value there. The line draws (tagpu_vk_mark.c, tagpu_vk_fx.c) pass a
+     nonzero `firstInstance`, which only moves the fetch of their per-instance
+     attributes; their shaders do not read `gl_InstanceID`, and one that did
+     would be offset by it under Vulkan.
   8. Vertex `in` declarations are NOT touched: every vertex stage in the fork
      already carries `layout(location=)` on each attribute. One that does not
      is an error here.
@@ -118,11 +123,12 @@ than source ones -- they belong to the pass being ported, not here:
     A flipped viewport puts it back, but a pass that reads it (the GUI sharp
     layer, the restorer) should say so where it sets its viewport up.
 
-THE RESTORER'S COMPUTE SHADERS are the one set that is not translated.
-`tagpu_restore_comp.h` holds them as macros written in Vulkan GLSL, since
-nothing ever compiled them for GL; the transform below does not apply to them,
+THE COMPUTE SHADERS are the one set that is not translated. Two headers hold
+them as macros written in Vulkan GLSL, since nothing ever compiled them for GL:
+`tagpu_restore_comp.h`, the restorer's, and `tagpu_chain_comp.h`, the mip
+chains' reducer (`COMPUTE_HDRS`). The transform below does not apply to them,
 glslang preprocesses them itself, and each is its own program (a compute
-pipeline has one stage). The conv shader is compiled once per LAYER SHAPE, and
+pipeline has one stage). The restorer's conv shader is compiled once per LAYER SHAPE, and
 the shapes are READ OUT OF THE SHIPPED WEIGHT FILES (`restore_shapes`) rather
 than written down, so the weights are part of what the headers are generated
 from: a model with a shape no variant covers fails the build until it is
@@ -203,6 +209,10 @@ PROGRAMS = [
     ("pose_fx",      "tagpu_posedraw::FXVS",    "tagpu_native::FS"),
     # ...and the nanoframe wire: line records posed on the CPU, drawn as bands
     ("pose_wire",    "tagpu_posedraw::WVS",     "tagpu_native::FS"),
+    # ...and the wire's stencil draws, which write the engine's whole-height
+    # key (VARIANTS): the wire's mark and draw, and the model that hides it
+    ("pose_wire_h",  "tagpu_posedraw::WVS",     "tagpu_native::WFS"),
+    ("pose_hide",    "tagpu_posedraw::VS",      "tagpu_native::WFS"),
     # one pass each
     ("fps",          "tagpu_fps::VS",           "tagpu_fps::FS"),
     # tagpu_huddraw.c (paired in tagpu_vk_hud.c) -- the replay HUD: parts, fills and glyphs
@@ -215,21 +225,48 @@ PROGRAMS = [
     ("fx",           "tagpu_fx::VS",            "tagpu_fx::FS"),
     # ...and the effects lines (lasers, lightning) the same way
     ("fx_line",      "tagpu_fx::LVS",           "tagpu_fx::LFS"),
+    # ...and the nano spray, computed from its emitter events (inc/tagpu_pevt.h)
+    ("fx_evt",       "tagpu_fx::NVS",           "tagpu_fx::NFS"),
+    # ...and their ordered editions, which read and write the pixel underneath inside the pixel
+    # interlock (tagpu_vk_fx.c, *The ALP blend*)
+    ("fx_o",         "tagpu_fx::VS",            "tagpu_fx::FSO"),
+    ("fx_line_o",    "tagpu_fx::LVS",           "tagpu_fx::LFSO"),
+    ("fx_evt_o",     "tagpu_fx::NVS",           "tagpu_fx::NFSO"),
     ("feat",         "tagpu_feat::VS",          "tagpu_feat::FS"),
+    # tagpu_range.c (paired in tagpu_vk_range.c) -- the weapon range rings: the
+    # union's discs and the rings' bands share one fragment stage; the sensor
+    # outlines are paths, with stages of their own
+    ("range_disc",   "tagpu_range::DVS",        "tagpu_range::FS"),
+    ("range_line",   "tagpu_range::LVS",        "tagpu_range::FS"),
+    ("range_sline",  "tagpu_range::SVS",        "tagpu_range::SFS"),
+    # tagpu_wikiview.c (paired in tagpu_vk_wikiview.c) -- the tech tree's unit view: one model
+    # under a perspective camera, into its own target
+    ("wikiview",     "tagpu_wikiview::VS",      "tagpu_wikiview::FS"),
 ]
 
-# ---------------------------------------------------------------- the restorer
+# ---------------------------------------------------------- the compute headers
 #
-# THE RESTORER'S COMPUTE SHADERS, read out of a HEADER rather than a .c:
-# `tagpu_restore_comp.h` holds them as macros, `TAGPU_RESTORE_<NAME>_CS`, and no
-# C file includes it -- this tool is its only reader. They are Vulkan GLSL as
-# written, so they skip the GL-330 transform and its residual check entirely;
-# what they share with the rest is the hash chain and the emitted header.
+# THE COMPUTE SHADERS, read out of HEADERS rather than a .c: each header holds
+# its shaders as macros, `<PREFIX><NAME>_CS`, and no C file includes it -- this
+# tool is its only reader. They are Vulkan GLSL as written, so they skip the
+# GL-330 transform and its residual check entirely; what they share with the
+# rest is the hash chain and the emitted header.
 #
-# A shader is assembled as `#version 450`, the variant's `#define` lines,
-# TAGPU_RESTORE_COMMON_CS (the push constants and the slot record every one of
-# them declares), and then its own macro. glslang does the preprocessing.
-COMPUTE_HDR    = "tagpu_restore_comp"
+# A shader is assembled as `#version 450`, the variant's `#define` lines, the
+# header's `<PREFIX>COMMON_CS` (the push constants, and whatever else every
+# shader of that header declares), and then its own macro. glslang does the
+# preprocessing.
+#
+# One row per header: its name under src/, its macro prefix, and the shaders it
+# must hold. The restorer's (tagpu_vk_restore.c) generates one CONV variant per
+# layer shape of the shipped models (`restore_shapes`); the mip chains' reducer
+# (tagpu_vk_chain.c) has no variants.
+COMPUTE_HDRS = [
+    ("tagpu_restore_comp", "TAGPU_RESTORE_", {"FILL_CS", "CONV_CS", "OUT_CS", "MIP_CS"}),
+    ("tagpu_chain_comp",   "TAGPU_CHAIN_",   {"REDUCE_CS"}),
+    ("tagpu_range_comp",   "TAGPU_RANGE_",   {"REACH_CS"}),
+]
+COMPUTE_NAMES  = {h for h, _, _ in COMPUTE_HDRS}
 RESTORE_MODELS = ("tiny", "full")
 
 
@@ -290,7 +327,7 @@ def conv_key(cin, cout, last, th):
 # Every C source a shader is read out of, in the order the headers are emitted.
 SOURCES = ["tagpu_gui_surf", "tagpu_native", "tagpu_shadow", "tagpu_terr",
            "tagpu_posedraw", "tagpu_fps", "tagpu_mark", "tagpu_scaffold",
-           "tagpu_fx", "tagpu_feat", "tagpu_huddraw"]
+           "tagpu_fx", "tagpu_feat", "tagpu_huddraw", "tagpu_range", "tagpu_wikiview"]
 
 # WHERE A VERTEX ATTRIBUTE'S LOCATION COMES FROM WHEN THE GLSL DOES NOT SAY.
 # Our passes all write `layout(location = N) in ...` and need nothing here, so
@@ -300,17 +337,17 @@ SOURCES = ["tagpu_gui_surf", "tagpu_native", "tagpu_shadow", "tagpu_terr",
 # shader, giving each attribute's location.
 ATTR_LOCATIONS = {}
 
-# Sources that are not `src/<name>.c`. `tagpu_restore_comp` is a header because
-# its shaders are macros (see extract_compute).
+# Sources that are not `src/<name>.c`. The compute headers are headers because
+# their shaders are macros (see extract_compute).
 HEADER_SOURCES = {# THE SHADOW SHADERS HAVE NO .c OF THEIR OWN. Their name
                   # stays `tagpu_shadow` in `SOURCES` and `PROGRAMS` on purpose
                   # -- the name is what generates the `inc/spirv/*.spv.h` that
                   # `tagpu_vk_shadow.c` includes.
                   "tagpu_shadow": "src/tagpu_shadow_glsl.h"}
 
-# The restorer's compute header is emitted last, as one more source; its
-# shaders are not in PROGRAMS, since a compute pipeline has one stage.
-SOURCES.append(COMPUTE_HDR)
+# The compute headers are emitted last, one more source each; their shaders
+# are not in PROGRAMS, since a compute pipeline has one stage.
+SOURCES.extend(h for h, _, _ in COMPUTE_HDRS)
 
 CC = os.environ.get("CC", "i686-w64-mingw32-gcc")
 
@@ -351,23 +388,23 @@ def unescape(s):
     return "".join(out)
 
 
-_MACRO = re.compile(r'^#define\s+TAGPU_RESTORE_(\w+_CS)\b')
-
-
-def extract_compute():
-    """The compute shaders out of tagpu_restore_comp.h, one entry per variant,
-    each the whole text glslang compiles.
+def extract_compute(hdr, prefix, want):
+    """The compute shaders out of the header `src/<hdr>.h`, whose macros are
+    `<prefix><NAME>_CS`, one entry per variant, each the whole text glslang
+    compiles. `want` is the set of NAME_CS the header must hold, no more.
 
     READ OUT OF THE HEADER AND NOT OUT OF A PREPROCESSED .c, because these are
-    macros that no translation unit expands. `#if LAST` in CONV is left for
-    glslang: the text is Vulkan GLSL, and nothing here parses its interface."""
-    path = DDRAW / "src" / ("%s.h" % COMPUTE_HDR)
+    macros that no translation unit expands. `#if LAST` in the restorer's CONV
+    is left for glslang: the text is Vulkan GLSL, and nothing here parses its
+    interface."""
+    macro = re.compile(r'^#define\s+%s(\w+_CS)\b' % re.escape(prefix))
+    path = DDRAW / "src" / ("%s.h" % hdr)
     if not path.exists():
         die("%s is not there" % path)
     lines = path.read_text().split("\n")
     bodies, i = {}, 0
     while i < len(lines):
-        m = _MACRO.match(lines[i])
+        m = macro.match(lines[i])
         if not m:
             i += 1
             continue
@@ -381,14 +418,13 @@ def extract_compute():
         i += 1
     common = bodies.pop("COMMON_CS", None)
     if common is None:
-        die("%s has no TAGPU_RESTORE_COMMON_CS" % path)
-    want = {"FILL_CS", "CONV_CS", "OUT_CS", "MIP_CS"}
+        die("%s has no %sCOMMON_CS" % (path, prefix))
     if set(bodies) != want:
         die("%s: expected the shaders %s and found %s"
             % (path, sorted(want), sorted(bodies)))
     out = {}
     for short, body in bodies.items():
-        if short == "CONV_CS":
+        if hdr == "tagpu_restore_comp" and short == "CONV_CS":
             for cin, cout, last, th in restore_shapes():
                 pre = ("#version 450\n#define CIN %d\n#define COUT %d\n#define LAST %d\n"
                        "#define TH %d\n" % (cin, cout, last, th))
@@ -442,12 +478,14 @@ def extract(cfile):
 
 OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage|texture|'
                     r'itexture|utexture|subpassInput)')
+MEMORY = re.compile(r'\b(coherent|volatile|restrict|readonly|writeonly)\b')
 
-# One declaration: qualifiers, storage qualifier, an optional PRECISION
-# qualifier, type, name, optional array.
+# One declaration: qualifiers, storage qualifier, the qualifiers after it (a
+# precision, or an opaque uniform's memory qualifiers: `uniform coherent
+# image2D`), type, name, optional array.
 #
-# THE PRECISION QUALIFIER IS CAPTURED SEPARATELY BECAUSE IT SITS ON THE OTHER
-# SIDE OF THE STORAGE ONE. GLSL takes it either way round: `flat out vec2`
+# THE QUALIFIERS AFTER THE STORAGE ONE ARE CAPTURED SEPARATELY BECAUSE THEY SIT
+# ON THE OTHER SIDE OF IT. GLSL takes it either way round: `flat out vec2`
 # puts the qualifier first, `uniform highp sampler2DArray x` puts the precision
 # after the storage qualifier. Folding the second into `quals` would put it back
 # in the FIRST position, which is legal but is not what the shader said, and the
@@ -455,7 +493,7 @@ OPAQUE = re.compile(r'^(sampler|isampler|usampler|image|iimage|uimage|texture|'
 # declaration would pass through untouched and reach glslang with no binding.
 _VAR = re.compile(r'^\s*((?:(?:flat|smooth|noperspective|centroid|highp|mediump|lowp)\s+)*)'
                   r'(in|out|uniform)\s+'
-                  r'((?:(?:highp|mediump|lowp)\s+)?)'
+                  r'((?:(?:highp|mediump|lowp|coherent|volatile|restrict|readonly|writeonly)\s+)*)'
                   r'([A-Za-z_]\w*)\s+'
                   r'([A-Za-z_]\w*)\s*'
                   r'((?:\[[^\]]*\])?)\s*$')
@@ -593,6 +631,9 @@ def parse(sh):
                 if not m:
                     continue
                 quals, kind, _prec, ty, name, arr = m.groups()
+                if MEMORY.search(_prec) and not (kind == "uniform" and OPAQUE.match(ty)):
+                    die("%s: `%s`: a memory qualifier on anything but an opaque uniform; "
+                        "the transform would drop it" % (sh.key, body.strip()))
                 n = arr_size(arr)
                 if kind == "uniform":
                     if OPAQUE.match(ty):
@@ -848,6 +889,13 @@ def tool_hash():
 # its consumer cannot drift apart while one of them is unwritten. A shader read
 # here that is deliberately never a program goes in this set, and the reason
 # goes beside it.
+# SHADERS DERIVED FROM ANOTHER BY ONE DEFINE, inserted after its version line:
+# one text in the C source, so tools/tascene's copy of it is the same string,
+# and a second SPIR-V where a pass needs what the define turns on.
+# tagpu_native::WFS writes gl_FragDepth, which a body must not pay for: a
+# fragment stage that writes its depth loses the early depth test.
+VARIANTS = {"tagpu_native::WFS": ("tagpu_native::FS", "TAGPU_HEIGHT_DEPTH")}
+
 NOT_PROGRAMS = frozenset({
     # the unposed unit vertex stage: no pass draws it, and it stays in the
     # source because tools/tascene extracts it (with tagpu_native::FS) as the
@@ -861,10 +909,15 @@ def build_all():
     Shader with `.vk` filled in."""
     texts = {}
     for cfile in SOURCES:
-        if cfile == COMPUTE_HDR:
+        if cfile in COMPUTE_NAMES:
             continue
         for name, src in extract(cfile).items():
             texts["%s::%s" % (cfile, name)] = normalise_blocks(src)
+    for key, (base, define) in VARIANTS.items():
+        head = "#version 330 core\n"
+        if not texts.get(base, "").startswith(head):
+            die("the variant %s needs %s, which does not open with %r" % (key, base, head))
+        texts[key] = head + "#define %s 1\n" % define + texts[base][len(head):]
 
     stage = {}
     for _, vs, fs in PROGRAMS:
@@ -932,11 +985,12 @@ def build_all():
 
     # THE COMPUTE SHADERS, untranslated: each is compiled as written, so its
     # Vulkan text IS its source and the residual check has nothing to compare.
-    for name, src in extract_compute().items():
-        key = "%s::%s" % (COMPUTE_HDR, name)
-        sh = Shader(key, "comp", src)
-        sh.vk = src
-        shaders[key] = sh
+    for hdr, prefix, want in COMPUTE_HDRS:
+        for name, src in extract_compute(hdr, prefix, want).items():
+            key = "%s::%s" % (hdr, name)
+            sh = Shader(key, "comp", src)
+            sh.vk = src
+            shaders[key] = sh
 
     return [shaders[k] for k in sorted(shaders)]
 
@@ -975,10 +1029,11 @@ def sym(key):
 
 
 def sym_key(name):
-    """`tagpu_fps_VS` back to `tagpu_fps::VS` -- the inverse of `sym`, which is
-    unambiguous because a shader symbol never contains `_` at the join and the
-    C file names are fixed in SOURCES."""
-    for cfile in SOURCES:
+    """`tagpu_fps_VS` back to `tagpu_fps::VS` -- the inverse of `sym`. The C
+    file names are fixed in SOURCES, and the LONGEST one the symbol starts with
+    is its file: `tagpu_range` is a prefix of `tagpu_range_comp`, so
+    `tagpu_range_comp_REACH_CS` would otherwise split after `tagpu_range`."""
+    for cfile in sorted(SOURCES, key=len, reverse=True):
         if name.startswith(cfile + "_"):
             return "%s::%s" % (cfile, name[len(cfile) + 1:])
     return name
@@ -992,7 +1047,7 @@ def emit(cfile, shaders, words):
          " *",
          " * The Vulkan (SPIR-V) edition of %s's shaders. The source of"
          % (HEADER_SOURCES.get(cfile,
-                               "%s%s" % (cfile, ".h" if cfile == COMPUTE_HDR else ".c"))),
+                               "%s%s" % (cfile, ".h" if cfile in COMPUTE_NAMES else ".c"))),
          " * truth is the GLSL string in that file; this is its translation, and",
          " * `make` fails if the two have drifted (tools/spirv-check.sh).",
          " *",

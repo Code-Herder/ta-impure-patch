@@ -52,7 +52,11 @@ typedef struct TAGPU_R3DTEX {
 int tagpu_r3d_atlas_texels(const char* gafframe, TAGPU_R3DTEX* t);
 int tagpu_r3d_ready(void);
 int tagpu_r3d_ensure(void);
-const char* tagpu_r3d_face_texframe(const char* fa, int owner);
+/* a face's texture frame (tagpu_render3do.c `face_texframe`): `anim` is the
+   frame a non-team animated face shows, 0 when the engine draws the piece with
+   a nonzero mode, TAGPU_R3D_ANIM_NONE when the anim state names no frame */
+#define TAGPU_R3D_ANIM_NONE (-1)
+const char* tagpu_r3d_face_texframe(const char* fa, int owner, int anim);
 int tagpu_r3d_face_colour(const char* fa);
 /* build-state (nanoframe) staging for one unit — the engine's own formulas,
    shared so every pass that stages a nanoframe uses the same ones. Takes
@@ -96,9 +100,14 @@ void tagpu_r3d_atlas_restore_want(void);
    back. NULL until the list is armed and has entries. */
 const TAGPU_RGLSL_FRAME* tagpu_r3d_atlas_restore_list(int* dim, int* n, unsigned* gen,
                                                       int* mips, float* aniso);
-/* The face-shade multiplier, 32 floats indexed by the SHD row a face takes,
-   or NULL until the calibration is built -- tagpu_render3do.c's `s_shadeK`
-   says how it is fitted. Rebuilt once, and again the first time the engine's
-   own PALETTE.SHD arrives after a frame with none. */
+/* The face-shade multiplier and the shade table, TAGPU_R3D_SHK_W x
+   TAGPU_R3D_SHK_H floats, row-major, or NULL until the calibration is built:
+   row 0 is the multiplier indexed by the SHD row a face takes
+   (tagpu_render3do.c's `s_shadeK` says how it is fitted), and row 1 + c is
+   the index the engine's table maps palette colour c to at each SHD row --
+   what a lit flat face writes into the composite, which the unit shader
+   tests against the composite's key. Rebuilt once, and again the first time
+   the engine's own PALETTE.SHD arrives after a frame with none. Its size is
+   tagpu_posedraw.h's, the hand-over's. */
 const float* tagpu_r3d_shade_k(void);
 #endif

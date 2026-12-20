@@ -1,8 +1,8 @@
 /* The page around the game, and the game frame: Impure's top bar and the wiki window. Inside the frame every length is in
    units through --u, the CSS pixels of the frame's height / 720, so the window reads the same at every resolution of one
-   aspect. The window's numbers are art/wiki/layout.json's, which the DLL reads too: wiki.js sets each as a custom
+   aspect. The window's numbers are art/wiki/layout.json's, which the DLL reads too: uikit.js sets each as a custom
    property of the frame, --w- and its path (row.pad -> --w-row-pad-0, --w-row-pad-1). The window is drawn in a skin: the whitebox (flat greys, 1 CSS pixel lines) or the kit of art/wiki/kit/, whose
-   parts wiki.js paints into each part's box (#frame.kit). Its text takes the replay HUD's styles, which wiki.js writes
+   parts uikit.js paints into each part's box (#frame.kit). Its text takes the replay HUD's styles, which uikit.js writes
    from art/hud/layout.json. */
 /* the replay HUD's faces, the files the DLL draws with */
 @font-face { font-family: 'Oswald'; font-weight: 500; src: url('../../../art/hud/fonts/oswald-500.ttf'); }
@@ -37,12 +37,13 @@ p.note { color: var(--muted); max-width: 90ch; margin: 12px auto 0; }
 #clock { font-variant-numeric: tabular-nums; color: #b7b7ae; }
 #paused { visibility: hidden; font-weight: 700; letter-spacing: .08em; padding: 0 calc(5 * var(--u)); border: 1px solid #e2e2da; }
 #frame.paused #paused { visibility: visible; }
-/* the gear at x W-44..W-16 (tagpu_menu.c, trigger_rect); the rewind button 3 left of it, shown only in a live
-   single-player recorded skirmish; the wiki button 3 left of the rewind button, or in its slot when it is absent */
+/* the gear at x W-44..W-16 (tagpu_menu.c, trigger_rect), drawn by the wiki's layer (layout.json button.config); the
+   rewind button 3 left of it, shown only in a live single-player recorded skirmish; the wiki button 3 left of the
+   rewind button, or in its slot when it is absent */
 .tb { position: absolute; top: calc(2 * var(--u)); width: calc(28 * var(--u)); height: calc(28 * var(--u)); padding: 0; box-sizing: border-box;
   background: #94948c; color: #1d1d1b; border: 1px solid #1d1d1b; font: 700 calc(16 * var(--u))/1 'DejaVu Sans', sans-serif; cursor: pointer; }
 .tb:active, .tb.on { background: #5c5c56; color: #e2e2da; }
-#b-gear { right: calc(16 * var(--u)); }
+#b-gear { right: calc(var(--w-button-config) * var(--u)); top: calc(var(--w-button-top) * var(--u)); width: calc(var(--w-button-side) * var(--u)); height: calc(var(--w-button-side) * var(--u)); }
 #b-rewind { right: calc(47 * var(--u)); }
 #b-wiki { right: calc(var(--w-button-right-0) * var(--u)); top: calc(var(--w-button-top) * var(--u)); width: calc(var(--w-button-side) * var(--u)); height: calc(var(--w-button-side) * var(--u)); }
 #frame.norewind #b-rewind { display: none; }
@@ -54,12 +55,6 @@ p.note { color: var(--muted); max-width: 90ch; margin: 12px auto 0; }
 /* while the window is open it takes all input: the margin of game around it swallows every click */
 #capture { position: absolute; inset: 0; z-index: 5; display: none; }
 #frame.open #capture { display: block; }
-
-/* ---- a kit's parts: each painted on a canvas (canvas.skin) behind its box's content, the box's own fill and lines
-   dropped; a kit's glyph icon replaces the whitebox's text glyph, which then takes no room ---- */
-canvas.skin { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
-#frame.kit [data-part] { isolation: isolate; background: none; border-color: transparent; }
-#frame.kit .gl { display: none; }
 
 /* ---- the window: --s per cent of the frame, centred. The skin places its title (--wt-*), close button (--wx-*) and
    body (--wb-*) and says how deep its panels' and bezel's frames are (--pn-*, --bz-*); wiki.js sets them ---- */
@@ -100,16 +95,22 @@ canvas.skin { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 
 /* the entry: title, subtitle, the lock badge, the stage, caption, keys, controls, and the text scrolling below */
 #entry { display: flex; flex-direction: column; gap: calc(var(--w-entry-gap) * var(--u)); min-width: 0; min-height: 0; padding: calc(var(--w-entry-pad-0) * var(--u)) calc(var(--w-entry-pad-1) * var(--u)) 0; }
 #e-title { margin: 0; line-height: var(--w-entry-title_line); }
-#badge { position: relative; align-self: flex-start; display: flex; align-items: center; gap: calc(var(--w-badge-gap) * var(--u)); height: calc(var(--w-badge-h) * var(--u));
+#badge, #t-badge { position: relative; align-self: flex-start; display: flex; align-items: center; gap: calc(var(--w-badge-gap) * var(--u)); height: calc(var(--w-badge-h) * var(--u));
   box-sizing: border-box; padding: 0 calc(var(--w-badge-pad) * var(--u)); }
-#badge[hidden] { display: none; }
-#badge i { width: calc(var(--w-badge-dot) * var(--u)); height: calc(var(--w-badge-dot) * var(--u)); border-radius: 50%; background: #d01818; border: 1px solid #5a0808; box-sizing: border-box; }
+#badge[hidden], #t-badge[hidden] { display: none; }
+#badge i, #t-badge i { width: calc(var(--w-badge-dot) * var(--u)); height: calc(var(--w-badge-dot) * var(--u)); border-radius: 50%; background: #d01818; border: 1px solid #5a0808; box-sizing: border-box; }
 .srow { flex: 1 1 0; min-height: calc(var(--w-stage-min) * var(--u)); display: flex; }
 #sbox { flex: 1; min-width: 0; position: relative; }
 #stage { position: absolute; left: calc(var(--bz-l) * var(--u)); right: calc(var(--bz-r) * var(--u)); top: calc(var(--bz-t) * var(--u));
   bottom: calc(var(--bz-b) * var(--u)); width: calc(100% - (var(--bz-l) + var(--bz-r)) * var(--u)); height: calc(100% - (var(--bz-t) + var(--bz-b)) * var(--u)); }
 #stage.try { cursor: none; }
-#ctl button { position: relative; height: calc(var(--w-controls-h) * var(--u)); padding: 0 calc(var(--w-controls-pad) * var(--u)); box-sizing: border-box;
+/* the frame's two layers over the stage canvas (wiki.js drawReplay): the stage HUD, which hud.js lays out at the frame's
+   corner, and the canvas of the TOP range (Leave's question, the viewer's cursor), the stage's size and place. Neither
+   takes the pointer: the page tests the stage's presses itself, as the DLL's hit map does */
+#stagehud { right: auto; bottom: auto; pointer-events: none; overflow: hidden; }
+#stagetop { position: absolute; left: calc(var(--bz-l) * var(--u)); top: calc(var(--bz-t) * var(--u)); width: calc(100% - (var(--bz-l) + var(--bz-r)) * var(--u));
+  height: calc(100% - (var(--bz-t) + var(--bz-b)) * var(--u)); pointer-events: none; }
+#ctl button, #t-row button { position: relative; height: calc(var(--w-controls-h) * var(--u)); padding: 0 calc(var(--w-controls-pad) * var(--u)); box-sizing: border-box;
   display: flex; align-items: center; justify-content: center; white-space: nowrap; }
 /* the caption and the keys strip keep fixed heights: a caption or a keycap appearing must not resize the stage under the
    player's cursor */
@@ -117,13 +118,36 @@ canvas.skin { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 
 #keys { flex: none; display: flex; flex-wrap: nowrap; overflow: hidden; gap: calc(var(--w-keys-gap) * var(--u)); align-items: center; height: calc(var(--w-strips-keys) * var(--u)); }
 .kc { position: relative; display: inline-flex; align-items: center; box-sizing: border-box; height: calc(var(--w-keycap-h) * var(--u)); padding: 0 calc(var(--w-keycap-pad) * var(--u)); }
 #ctl { display: flex; gap: calc(var(--w-controls-gap) * var(--u)); align-items: center; }
-#ctl button { min-width: calc(var(--w-controls-min) * var(--u)); }
+#ctl button, #t-row button { min-width: calc(var(--w-controls-min) * var(--u)); }
 #ctl button:disabled { opacity: .45; cursor: default; }
 #ctl .sp { display: flex; gap: calc(var(--w-controls-pair) * var(--u)); }
 #c-try { margin-left: calc(var(--w-controls-try) * var(--u)); }
 #p-text { flex: 0 0 calc(var(--w-text-share) * 1%); }
+/* a text entry (no demos): no stage, caption, keys or controls; its text takes their room */
+#entry.text .srow, #entry.text #caption, #entry.text #keys, #entry.text #ctl { display: none; }
+#entry.text #p-text { flex: 1 1 0; }
 #text p { margin: 0 0 calc(var(--w-text-para) * var(--u)); }
 #text .err { color: #c03030; }
+
+/* ---- the theatre: the page of an entry with "frame": "game" (wiki.js arrange). The tree's column, as wide as on the
+   normal page and the body's whole height, holds the entry's demos under its row; the rest is one column of the stage's
+   bezel, then the row, then the caption, the layout's gap between. The row holds the badge, the demo's title in what
+   the rest leaves, and the controls with About. The demos panel and the keys strip are not shown. About lies over the
+   stage's content box (the bezel's insets) at the right, `theatre.about` per cent of #sbox wide ---- */
+#win.theatre .wb { grid-template-columns: calc(var(--w-columns-0) * 1%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) calc(var(--w-controls-h) * var(--u)) calc(var(--w-strips-caption) * var(--u)); }
+#win.theatre #p-tree { grid-row: 1 / -1; }
+#win.theatre #p-demos, #win.theatre #entry, #win:not(.theatre) #t-row, #win:not(.theatre) #c-about { display: none; }
+#t-row { display: flex; align-items: center; gap: calc(var(--w-controls-gap) * var(--u)); min-width: 0; }
+#t-badge { flex: none; align-self: center; }
+#t-title { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; }
+#win.theatre #ctl { flex: none; }
+#about { position: absolute; z-index: 1; top: calc(var(--bz-t) * var(--u)); bottom: calc(var(--bz-b) * var(--u)); box-sizing: border-box; }
+#about[hidden] { display: none; }
+#about { right: calc(var(--bz-r) * var(--u)); width: calc(var(--w-theatre-about) * 1%); max-width: calc(var(--w-theatre-about_max) * var(--u)); display: flex; flex-direction: column;
+  gap: calc(var(--w-entry-gap) * var(--u)); padding: calc((var(--pn-t) + var(--w-entry-pad-0)) * var(--u)) calc((var(--pn-r) + var(--w-entry-pad-1)) * var(--u))
+  calc((var(--pn-b) + var(--w-entry-pad-0)) * var(--u)) calc((var(--pn-l) + var(--w-entry-pad-1)) * var(--u)); }
+#win.theatre #p-text { flex: 1 1 0; }
 
 /* ---- the whitebox: flat greys, 1 CSS pixel lines ---- */
 #frame:not(.kit) #win .wt { background: #a7a7a1; border-bottom: 1px solid #1d1d1b; box-sizing: border-box; }
@@ -133,15 +157,80 @@ canvas.skin { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 
 #frame:not(.kit) #p-text { border-top: 1px solid #8a8a86; }
 #frame:not(.kit) #tree .row:hover, #frame:not(.kit) #demos li:hover { background: #c2c2bd; }
 #frame:not(.kit) #tree .row, #frame:not(.kit) #demos li { margin-bottom: 0; }
-#frame:not(.kit) #tree .leaf.sel, #frame:not(.kit) #demos li.sel { background: #9d9d97; }
-#frame:not(.kit) #badge { border: 1px solid #8a1010; background: #ecd3d0; --ink: #8a1010; }
+#frame:not(.kit) #tree .row.sel, #frame:not(.kit) #demos li.sel { background: #9d9d97; }
+#frame:not(.kit) #badge, #frame:not(.kit) #t-badge { border: 1px solid #8a1010; background: #ecd3d0; --ink: #8a1010; }
 #frame:not(.kit) #sbox { background: #6e6e68; border: 1px solid #1d1d1b; box-sizing: border-box; }
-#frame:not(.kit) #ctl button { background: #b3b3ad; border: 1px solid #1d1d1b; }
-#frame:not(.kit) #ctl button:hover { background: #a2a29c; }
-#frame:not(.kit) #ctl button.on { background: #5c5c56; --ink: #f0f0ea; }
+#frame:not(.kit) #ctl button, #frame:not(.kit) #t-row button { background: #b3b3ad; border: 1px solid #1d1d1b; }
+#frame:not(.kit) #ctl button:hover, #frame:not(.kit) #t-row button:hover { background: #a2a29c; }
+#frame:not(.kit) #ctl button.on, #frame:not(.kit) #t-row button.on { background: #5c5c56; --ink: #f0f0ea; }
+#frame:not(.kit) #about { background: #d3d3ce; border: 1px solid #1d1d1b; }
 #frame:not(.kit) .kc { background: #f2f2ee; border: 1px solid #1d1d1b; border-bottom-width: calc(2.5 * var(--u)); border-radius: calc(2.5 * var(--u)); }
 
 /* ---- a kit: the window's part carries the faces, the title sits in its dark title groove ---- */
 #frame.kit #win { border: 0; background: none; }
 #frame.kit #win .wt { --ink: initial; --shade: initial; }
-#frame.kit #b-wiki { border: 0; }
+#frame.kit #b-wiki, #frame.kit #b-gear { border: 0; }
+
+/* ---- the tech tree entry (wiki.js `techEntry`, techtree.js): the theatre with the build tree on the stage. The demo
+   controls give way to the tree's (Fit, the zoom steps, All links); a unit picked opens its panel over the bezel's
+   right, where About opens, and the two never show together ---- */
+#win:not(.techtree) #tt-ctl, #win.techtree #c-play, #win.techtree #c-replay, #win.techtree #ctl .sp, #win.techtree #c-try { display: none; }
+#tt-ctl { display: flex; gap: calc(var(--w-controls-pair) * var(--u)); }
+#tt-ctl button.on, #c-links.on { --ink: #f0f0ea; }
+#win.techtree #stage { cursor: grab; }
+#win.techtree #stage.drag { cursor: grabbing; }
+#unit { position: absolute; z-index: 1; top: calc(var(--bz-t) * var(--u)); bottom: calc(var(--bz-b) * var(--u)); right: calc(var(--bz-r) * var(--u));
+  width: calc(var(--w-theatre-about) * 1%); max-width: calc(var(--w-theatre-about_max) * var(--u)); box-sizing: border-box; display: flex; flex-direction: column;
+  padding: calc((var(--pn-t) + var(--w-entry-pad-0)) * var(--u)) calc((var(--pn-r) + var(--w-entry-pad-1)) * var(--u))
+  calc((var(--pn-b) + var(--w-entry-pad-0)) * var(--u)) calc((var(--pn-l) + var(--w-entry-pad-1)) * var(--u)); }
+#unit[hidden] { display: none; }
+#unit .scr { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: calc(var(--w-entry-gap) * var(--u)); }
+#unit .uh { display: flex; gap: calc(4 * var(--u)); align-items: center; }
+#unit .uh img { width: calc(32 * var(--u)); height: calc(32 * var(--u)); image-rendering: pixelated; flex: none; background: #000; }
+#unit .uh > div { min-width: 0; flex: 1; }
+#unit .ut, #unit .us { display: block; }
+#unit .flags { display: flex; flex-wrap: wrap; gap: calc(2 * var(--u)); margin-top: calc(1 * var(--u)); }
+#unit .flag { border: 1px solid currentColor; padding: 0 calc(2 * var(--u)); opacity: .85; }
+#unit .flag.up { color: #b56ad0; }
+/* every kit part paints a canvas over its own box (uikit.css canvas.skin, inset 0): a button must be its own containing
+   block, or its part fills the panel */
+#unit button { position: relative; }
+#unit .ux { flex: none; align-self: flex-start; width: calc(17 * var(--u)); height: calc(var(--w-controls-h) * var(--u)); padding: 0; box-sizing: border-box; }
+#unit .view { position: relative; flex: none; height: calc(120 * var(--u)); background: radial-gradient(ellipse at 50% 70%, #3a3f30, #12140f 75%); }
+#unit .view canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+#unit .view .note { position: absolute; left: calc(2 * var(--u)); bottom: calc(1 * var(--u)); color: #b7b7ae; pointer-events: none; }
+#unit .vnote { opacity: .8; }
+#unit .acts { display: flex; flex-wrap: wrap; gap: calc(var(--w-controls-pair) * var(--u)); }
+#unit .acts button { position: relative; height: calc(var(--w-controls-h) * var(--u)); padding: 0 calc(var(--w-controls-pad) * var(--u));
+  min-width: calc(var(--w-controls-min) * var(--u)); box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+  white-space: nowrap; }
+#unit h4 { margin: 0 0 calc(1.5 * var(--u)); }
+#unit dl { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 0 calc(5 * var(--u)); margin: 0; }
+#unit dt { opacity: .7; } #unit dd { margin: 0; }
+/* the Weapons section (weapons.js): a card per weapon, then the rows of the markers and the explosions */
+#unit .wp-card { border: 1px solid #ffffff22; background: #0000002a; padding: calc(2.5 * var(--u)) calc(3 * var(--u)); margin-bottom: calc(2.5 * var(--u));
+  display: flex; flex-direction: column; gap: calc(1.5 * var(--u)); }
+#unit .wp-h { display: flex; gap: calc(3 * var(--u)); }
+#unit .wp-slot { color: #e8c66a; }
+#unit .wp-big { display: grid; grid-template-columns: repeat(4, 1fr); gap: calc(2 * var(--u)); }
+#unit .wp-big div { display: flex; flex-direction: column; align-items: center; background: #ffffff0d; padding: calc(1.5 * var(--u)) 0; }
+#unit .wp-big b { font-weight: inherit; }
+#unit .wp-card .flags { margin-top: 0; }
+#unit .wp-dim { opacity: .7; }
+#unit .wp-fold { cursor: pointer; opacity: .75; align-self: flex-start; }
+#unit .wp-vs { display: flex; gap: calc(3 * var(--u)); }
+#unit .wp-vs .wp-dim, #unit .wp-row .wp-dim { opacity: .7; }
+#unit .wp-rest { opacity: .7; padding: 0 calc(2 * var(--u)); }
+#unit .chip.foe { cursor: default; opacity: .75; }
+#unit .wp-row { display: grid; grid-template-columns: calc(56 * var(--u)) auto 1fr; gap: calc(3 * var(--u)); }
+#unit .wp-row > :last-child { text-align: right; }
+#unit .chips { display: flex; flex-wrap: wrap; gap: calc(1 * var(--u)); align-items: center; }
+#unit .chip { display: inline-flex; flex-direction: column; align-items: center; width: calc(30 * var(--u)); cursor: pointer; padding: calc(1 * var(--u)); }
+#unit .chip img { width: calc(24 * var(--u)); height: calc(24 * var(--u)); image-rendering: pixelated; background: #000; }
+#unit .chip span { max-width: 100%; overflow: hidden; white-space: nowrap; }
+#unit .chip:hover img { outline: 1px solid #e8c66a; }
+#unit .chip.up img { outline: 1px dashed #b56ad0; outline-offset: -1px; }
+#unit .chip.has img { outline: 1px solid #b56ad0; outline-offset: -1px; }
+#unit .chip.sel img { outline: 2px solid #e8c66a; }
+#unit .sep { opacity: .6; }
+#frame:not(.kit) #unit { background: #d3d3ce; border: 1px solid #1d1d1b; }
