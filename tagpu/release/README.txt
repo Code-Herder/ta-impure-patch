@@ -171,9 +171,10 @@ BUILDING
   extractor from its own build menu, or upgrades your extractor there. Shift
   queues several.
 
-  Reclaim sweep: with Reclaim selected (E), choose METAL, ENERGY or ALL in the
-  popup beside the button (E again cycles it), then drag a ring: the selected
-  builders share out what is inside it, nearest first.
+  Reclaim sweep: with Reclaim selected (E), choose METAL, ENERGY, M + E (both)
+  or STRUCTURES in the popup beside the button (E again cycles it), then drag a
+  ring: the selected builders share out what is inside it, nearest first.
+  STRUCTURES takes your own buildings; the other choices never touch one.
 
   The wiki button in the top bar opens tutorials for all of these, played in
   the game with your mod's units. It pauses a single-player game. The reclaim
